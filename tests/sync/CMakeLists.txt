@@ -404,6 +404,12 @@ tlc_test(tlc_out_of_credits_witness_past_reset WCreditsPastReset witnesses/WCred
 # another model that kept the limit's hold on the work (HoldOnItsModel).
 tlc_test(tlc_out_of_credits_witness_model_out WCreditsModelOut witnesses/WCreditsModelOut.cfg invariant PROPERTY BrokenModelOut)
 tlc_test(tlc_out_of_credits_witness_model_kept WCreditsModelKept witnesses/WCreditsModelKept.cfg invariant PROPERTY BrokenModelKept)
+# The wait a provider stated with a rate limit (the owner, 2026-11-30): a turn the person did not type opened before it
+# passed (NothingSentWhileHeld); what came during it goes once it passes (HeldDeliversAfterWait), and its reversed
+# witness, the server that kept it and never sent it.
+tlc_test(tlc_out_of_credits_witness_wait_sent WCreditsWaitSent witnesses/WCreditsWaitSent.cfg invariant PROPERTY BrokenWaitSent)
+tlc_test(tlc_out_of_credits_wait_delivers OutOfCredits OutOfCreditsWaitLive.cfg pass)
+tlc_test(tlc_out_of_credits_witness_wait_stuck WCreditsWaitStuck witnesses/WCreditsWaitStuck.cfg liveness)
 
 # QueueFrames.tla (models/QueueFrames.tla): a queue of any length reaching a window in frames (src/sync/pacer.h), with
 # every property on two instances, its reversed witnesses (the state sent with no pacer, as main before it; a diff that

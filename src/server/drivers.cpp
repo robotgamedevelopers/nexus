@@ -992,12 +992,14 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     Supervisor& sup = pending(id, r, now);
     if (!person && sup.creditsHeld()) {
         // Out of credits until the reset time the harness gave: nothing but the person's own prompt goes to the account
-        // before then (Supervisor::creditsHeld; OutOfCredits.tla Held). A bus message stays in its inbox and is
+        // before then (Supervisor::creditsHeld; OutOfCredits.tla Held). The same holds until a provider's stated wait
+        // passes (OutOfCredits.tla waits). A bus message stays in its inbox and is
         // delivered again later; a goal reminder is skipped, and the next comes at its time.
         pendingSup_.reset();
         pendingOut_ = Output{};
-        if (busRefusal) *busRefusal = "The recipient's account is out of credits until its reset time. Delivery "
-            "will retry.";
+        if (busRefusal) *busRefusal = sup.outHeld()
+            ? "The recipient's account is out of credits until its reset time. Delivery will retry."
+            : "The recipient's provider asked to wait after a rate limit. Delivery will retry once the wait passes.";
         return {};
     }
     // Into the turn that runs when its driver takes a message there (its hello named steer): the person, or another
@@ -2043,6 +2045,9 @@ int Drivers::waitMs(Millis now) const {
         if (const std::optional<Millis> d = t.sup.deadline()) {
             wait = std::min(wait, *d > now ? *d - now : 0);
         }
+        // A hold ends on the wall clock, which no deadline names: looked at each kCollectMs, so that what it kept (a
+        // wake, a recovery owed) goes soon after it passes (OutOfCredits.tla HeldDeliversAfterWait).
+        if (t.sup.creditsHeld()) wait = std::min<Millis>(wait, kCollectMs);
         // An exit is collected by polling for it: soon, once its output has ended, and within kCollectMs while a
         // process outside the driver's group holds its output open.
         if (t.proc && t.proc->brokenSince) {

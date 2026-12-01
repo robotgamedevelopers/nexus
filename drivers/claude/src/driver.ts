@@ -1909,9 +1909,11 @@ export class Driver {
             return;
         }
         // An out-of-credits limit says when the credits come back, if Claude said it (docs/driver-protocol.md resets_at):
-        // the rejected window's own reset time, else the one its error message names in words.
-        const resets = f.code !== 'usage-limit' ? undefined
-            : (t.rejectedLimit === 'usage-limit' ? t.rejectedResetsAt : undefined) ?? f.resetsAt;
+        // the rejected window's own reset time, else the one its error message names in words. A throttle says when to come
+        // back only from its own rejected window's reset time, never a guess.
+        const resets = f.code === 'usage-limit'
+            ? (t.rejectedLimit === 'usage-limit' ? t.rejectedResetsAt : undefined) ?? f.resetsAt
+            : f.code === 'rate-limit' && t.rejectedLimit === 'rate-limit' ? t.rejectedResetsAt : undefined;
         this.error(f.cause, f.fix, f.code, t.turn, resets);
         this.finish(t, 'error', r);
     }

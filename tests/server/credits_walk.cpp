@@ -3,7 +3,9 @@
 // (sync::withCredits, cursorFrom, cursorLook), driven by a seeded random walk: the person's prompts and stops, turns
 // answered, ended in an error or at the account's usage limit with no account to take the work (Drivers then calls
 // rotationExhausted), turns the person did not type (a wake, a prompt of the server's: a bus message or a goal
-// reminder), the reset time the harness gave coming, a switch of the session's account (the person's /select or the
+// reminder), turns ended in a rate limit or an overload with or without a wait the provider stated (and what came
+// during it kept: a wake the supervisor keeps, a bus message left in its inbox and tried again, sent once the wait
+// passes), the reset time the harness gave or the stated wait coming, a switch of the session's account (the person's /select or the
 // server's rotation, pinned or automatic: an automatic one stops the work at the limit and holds starting), and the
 // server restarting. No real time, no process, no socket: the driver's lines are given to the supervisor as messages,
 // both clocks are made up.
@@ -22,7 +24,7 @@
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
 //                                          --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale |
 //                                          --faulty-blind | --faulty-reset | --faulty-modelout |
-//                                          --faulty-modelkept]
+//                                          --faulty-modelkept | --faulty-waitsent]
 //
 // And the model limit (Glenn, 2026-12-02): Fable's own limit on the Claude account, reported as the driver now reports
 // it (a model-limit error, or a usage-limit error while its own reading shows Fable alone used up, which the
@@ -39,7 +41,8 @@
 // hold, as Supervisor::setAccount did, planted the same way); the cursor red while out, pulsing while a turn checks, as the window drew it before
 // Glenn's "No cursor is fine"); a lookup's result given to whatever account the session is on by then (stale); the
 // window before the check, which drew no bubble from what was known (blind); the reset times never looked at, so an
-// "out" answer and its bubble stay past theirs (reset). TLC rejects each.
+// "out" answer and its bubble stay past theirs (reset); a prompt of the server's taken as the person's while only
+// a provider's stated wait was ahead (waitsent). TLC rejects each.
 
 #include "accounts/registry.h"
 #include "cursor.h"
@@ -139,7 +142,8 @@ struct Layer : sync::Responder {
 
 int main(int argc, char** argv) {
     bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
-    bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false;
+    bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false,
+         waitSentFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -154,12 +158,13 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-reset") == 0) resetFault = true;
         else if (std::strcmp(argv[i], "--faulty-modelout") == 0) modelOutFault = true;
         else if (std::strcmp(argv[i], "--faulty-modelkept") == 0) modelKeptFault = true;
+        else if (std::strcmp(argv[i], "--faulty-waitsent") == 0) waitSentFault = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
             "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale | "
-            "--faulty-blind | --faulty-reset | --faulty-modelout | --faulty-modelkept]\n");
+            "--faulty-blind | --faulty-reset | --faulty-modelout | --faulty-modelkept | --faulty-waitsent]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -248,6 +253,8 @@ int main(int argc, char** argv) {
             const bool aboutCredits = e.problemCode == "usage-limit";
             // --faulty-said: the server before the rotation's notice went to the log, which told every limit.
             if (wasOut && aboutCredits && (said || shownInTranscript(e))) ++told;
+            // A rate limit or an overload never shows in the transcript, out or not: the log and the red cursor.
+            if (e.problemCode == "rate-limit" && shownInTranscript(e)) ++told;
         }
         // What a turn says of its account's credits, as Drivers passes it to the hub.
         if (out.usageLimit) hub->reportLimit(out.account, out.limitResetAt);
@@ -337,9 +344,12 @@ int main(int argc, char** argv) {
           << "\", flying |-> " << setOf([&](const char* name) { return c.flying().contains(name); });
         return r.str();
     };
+    // A bus message Drivers refused while held: it stays in its inbox and is tried again (OutOfCredits' due, with a
+    // wake the supervisor keeps).
+    bool busDue = false;
     const auto record = [&] {
         std::ostringstream r;
-        r << "[credits |-> \"" << (sup->credits().out ? "out" : "have") << "\", held |-> " << flag(sup->creditsHeld())
+        r << "[credits |-> \"" << (sup->credits().out ? "out" : "have") << "\", held |-> " << flag(sup->outHeld())
           << ", open |-> " << flag(running()) << ", errored |-> "
           << flag((sup->turnErrored() && !sup->limitErrored()) || sup->state().modelLimitPending)
           << ", bubbles |-> "
@@ -347,7 +357,8 @@ int main(int argc, char** argv) {
           << resetName(sup->credits().resetAt) << "\", given |-> \"" << resetName(givenAt) << "\", account |-> \""
           << account << "\", outOn |-> \"" << outOn() << "\", blockedOn |-> \"" << blockedOn() << "\", look |-> \""
           << look() << "\"" << hubRecord() << ", model |-> \"" << model << "\", pending |-> "
-          << flag(sup->state().modelLimitPending) << ", modelOut |-> " << modelOut << "]";
+          << flag(sup->state().modelLimitPending) << ", modelOut |-> " << modelOut << ", waits |-> "
+          << flag(sup->throttleHeld()) << ", due |-> " << flag(busDue || sup->wakeHeld()) << "]";
         return r.str();
     };
     // The hub told the driver layer the session's account (a person's switch, or the rotation): the supervisor takes
@@ -396,12 +407,13 @@ int main(int argc, char** argv) {
     pass();
     std::vector<std::string> trace{record()};
     int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0, kept = 0, switches = 0,
-        switchesOut = 0, blocked = 0;
+        switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0, keptTicks = 0, wakesDelivered = 0, wakesKept = 0,
+        busDelivered = 0;
     for (long k = 0; k < steps; ++k) {
         ++now;
         const std::uint64_t open = sup->state().openTurn;
         const bool wasOut = sup->credits().out;
-        switch (rng.below(20)) {
+        switch (rng.below(21)) {
             case 0: case 1:
                 // A prompt to an AI at rest opens a turn: its driver starts and says hello at once.
                 if (free()) {
@@ -455,24 +467,46 @@ int main(int argc, char** argv) {
                 break;
             case 7:
                 // A turn the person did not type: the harness's wake to an idle driver, or a prompt of the server's
-                // (a bus message, a goal reminder: Drivers passes person false). --faulty-sent: the server before the
-                // hold, which took the server's prompt as the person's.
+                // (a bus message, a goal reminder: Drivers passes person false), or the server's pass sending a wake
+                // kept through a stated wait (Supervisor::tick). --faulty-sent: the server before the hold, which took
+                // the server's prompt as the person's. --faulty-waitsent: the server before the stated wait was held,
+                // which took the server's prompt as the person's while only that wait was ahead.
                 if (free()) {
                     const bool heldBefore = sup->creditsHeld();
                     heldTries += heldBefore;
-                    if (sup->phase() == Phase::Idle && rng.below(2) == 0) {
+                    waitTries += sup->throttleHeld();
+                    const bool asPerson = sentFault || (waitSentFault && sup->throttleHeld() && !sup->outHeld());
+                    const std::size_t kind = rng.below(3);
+                    if (kind == 0 && sup->wakeHeld()) {
+                        take(sup->tick(now), wasOut);
+                        ++keptTicks;
+                        if (sup->state().openTurn != 0) ++wakesDelivered;
+                    } else if (kind == 1 && sup->phase() == Phase::Idle) {
+                        const bool keptBefore = sup->wakeHeld();
                         take(sup->message(Wake{"agents finished"}, now), wasOut);
+                        wakesKept += !keptBefore && sup->wakeHeld();
                     } else {
-                        take(sup->prompt("bus " + std::to_string(k % 10), now, sentFault), wasOut);
+                        take(sup->prompt("bus " + std::to_string(k % 10), now, asPerson), wasOut);
+                        // Refused while held, the message stays in its inbox; taken, it (or the one kept before it)
+                        // went.
+                        if (sup->state().openTurn != 0 || !sup->state().waiting.empty()) {
+                            busDelivered += busDue && !heldBefore;
+                            busDue = false;
+                        } else if (heldBefore) {
+                            busDue = true;
+                        }
                     }
                     settle();
                     if (heldBefore && sup->state().openTurn != 0) ++sent;
                 }
                 break;
             case 8:
-                // The reset time the harness gave comes.
+                // The reset time the harness gave, or the provider's stated wait, comes: the sooner of the two ahead.
                 if (sup->creditsHeld()) {
-                    gWall = sup->credits().resetAt * 1000;
+                    std::uint64_t at = 0;
+                    if (sup->outHeld()) at = sup->credits().resetAt;
+                    if (sup->throttleHeld() && (at == 0 || sup->throttledUntil() < at)) at = sup->throttledUntil();
+                    gWall = at * 1000;
                     ++resets;
                     // --faulty-reset: the hub that never looked at the reset times.
                     if (!resetFault) hub->creditsTick();
@@ -614,6 +648,20 @@ int main(int argc, char** argv) {
                     }
                 }
                 break;
+            case 20:
+                if (open != 0) {
+                    // A rate limit or an overload, after the harness's own retries: sometimes with a wait the
+                    // provider stated, ahead of the clock or (rarely) already passed. Nothing is retried for it.
+                    std::optional<std::uint64_t> wait;
+                    const std::size_t kind = rng.below(4);
+                    if (kind < 2) wait = gWall / 1000 + 30 + rng.below(300);
+                    else if (kind == 2) wait = gWall / 1000 - 1;
+                    take(sup->message(Error{"too many requests", "wait", open, ErrorCode::RateLimit, wait}, now),
+                         wasOut);
+                    take(sup->message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, now), wasOut);
+                    ++throttles;
+                }
+                break;
             case 19:
                 // The person's /model to the other model, or /effort alone, while nothing runs.
                 if (idle()) {
@@ -674,7 +722,7 @@ int main(int argc, char** argv) {
         pass();
         trace.push_back(record());
         // A faulty walk stops once its bug shows: the counters stay within the spec's small bounds.
-        const bool faulty = stack || said || stays || sentFault || lost || switchFault;
+        const bool faulty = stack || said || stays || sentFault || lost || switchFault || waitSentFault;
         if (modelOutFault && modelOut > 0) break;
         if (modelKeptFault && sup->state().modelLimitPending && model != "fable") break;
         if (faulty && (bubbles > 1 || told > 0 || sent > 0 || (bubbles > 0) != sup->credits().out ||
@@ -692,7 +740,8 @@ int main(int argc, char** argv) {
         << (sentFault ? ", faulty-sent" : "") << (lost ? ", faulty-lost" : "")
         << (switchFault ? ", faulty-switch" : "") << (staleFault ? ", faulty-stale" : "")
         << (blind ? ", faulty-blind" : "") << (resetFault ? ", faulty-reset" : "")
-        << (modelOutFault ? ", faulty-modelout" : "") << (modelKeptFault ? ", faulty-modelkept" : "") << ".\n";
+        << (modelOutFault ? ", faulty-modelout" : "") << (modelKeptFault ? ", faulty-modelkept" : "")
+        << (waitSentFault ? ", faulty-waitsent" : "") << ".\n";
     out << "EXTENDS TLC\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
@@ -711,14 +760,22 @@ int main(int argc, char** argv) {
         "by the server, %d by the person's /model, %d efforts that kept the hold, %d restarts and %d stops while held\n",
         modelLimits, fableReadings, autoSwitches, modelChoices, effortsHeld, heldRestarts, heldStops);
     const bool anyFault = stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind ||
-        resetFault || modelOutFault || modelKeptFault;
+        resetFault || modelOutFault || modelKeptFault || waitSentFault;
+    std::printf("credits_walk: the stated wait: %d throttles, %d server turns tried while a stated wait was ahead, %d "
+        "wakes kept, %d sent after it by the server's pass (%d passes with one kept), %d bus messages sent after it\n",
+        throttles, waitTries, wakesKept, wakesDelivered, keptTicks, busDelivered);
+    if (!anyFault && steps >= 500 && (throttles == 0 || waitTries == 0 || wakesKept == 0 || wakesDelivered == 0 ||
+            busDelivered == 0)) {
+        std::fprintf(stderr, "credits_walk: the walk reached too little of the stated wait\n");
+        return 1;
+    }
     if (!anyFault && steps >= 500 && (modelLimits == 0 || fableReadings == 0 || autoSwitches == 0 ||
             modelChoices == 0 || heldStops == 0)) {
         std::fprintf(stderr, "credits_walk: the walk reached too little of the model limit\n");
         return 1;
     }
     if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault ||
-          modelOutFault || modelKeptFault) &&
+          modelOutFault || modelKeptFault || waitSentFault) &&
             steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
             resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
             knownResets == 0 || aged == 0 || keptPastReuse == 0)) {
@@ -727,7 +784,7 @@ int main(int argc, char** argv) {
     }
     // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset
     // time come checks too little: say so loudly.
-    if (!(stack || said || stays || sentFault || lost || switchFault || modelOutFault || modelKeptFault) &&
+    if (!(stack || said || stays || sentFault || lost || switchFault || modelOutFault || modelKeptFault || waitSentFault) &&
             steps >= 500 && (limits == 0 ||
             outLimits == 0 || answers == 0 || restarts == 0 || heldTries == 0 || resets == 0 || kept == 0 ||
             switchesOut == 0 || blocked == 0)) {
