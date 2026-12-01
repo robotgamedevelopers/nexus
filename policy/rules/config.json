@@ -218,7 +218,7 @@
     "person_ink": "#ffffff",
     "radius": 25.2,
     "scanner_nudge_peak": 1,
-    "scanner_nudge_seconds": 0.3,
+    "scanner_nudge_seconds": 1.2,
     "sent_outline_width": 0,
     "show_notices": true,
     "show_tools": true,
