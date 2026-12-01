@@ -47,3 +47,18 @@ add_test(NAME build_unit_one_program_detects COMMAND ${CMAKE_COMMAND}
     -P "${PROJECT_SOURCE_DIR}/tests/build/one_program_check.cmake")
 set_tests_properties(build_unit_one_program_detects PROPERTIES LABELS unit TIMEOUT 30
     PASS_REGULAR_EXPRESSION "one_program:FAIL nexus-ui")
+# bin/ as the build made it: every nexus-* there is the program, a link to it, or on the shrinking list of
+# tests/build/one_program_bin_check.cmake, so a helper built by a custom command (go build, cargo), which is no
+# executable target, is held to one program too. The build tree is the helpers' bin/ (beside nexus; on macOS bin is a
+# link to the tree). Only where the link builds the program and its helpers.
+if(TARGET nexus AND NEXUS_LINK)
+    add_test(NAME build_unit_one_program_bin COMMAND ${CMAKE_COMMAND} "-DBIN=${CMAKE_BINARY_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/tests/build/one_program_bin_check.cmake")
+    set_tests_properties(build_unit_one_program_bin PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+add_test(NAME build_unit_one_program_bin_detects COMMAND ${CMAKE_COMMAND}
+    "-DWORK=${CMAKE_BINARY_DIR}/one_program_bin_planted"
+    "-DCHECK=${PROJECT_SOURCE_DIR}/tests/build/one_program_bin_check.cmake"
+    -P "${PROJECT_SOURCE_DIR}/tests/build/one_program_bin_planted.cmake")
+set_tests_properties(build_unit_one_program_bin_detects PROPERTIES LABELS unit TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "one_program_bin:FAIL nexus-sprint:")
