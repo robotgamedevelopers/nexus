@@ -77,6 +77,8 @@ set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart l
 set(e2e_dirs -loopback -outage -soak -restart -older
     -flush -secret -ais -signin -leaky -verified-claude -account-switch -takeover
     -install -install-stale -install-interrupt -silent)
+# The stop fixture takes each server's whole directory: the suffixes above made full, as every one appended below is.
+list(TRANSFORM e2e_dirs PREPEND ${e2e_dir})
 # Each harness that signs in through nexus's sign-in helper (drivers/rpc/nexus_rpc/enroll.py), through the real server,
 # link and helper, with only the vendor's CLI fake (fake_vendor.cpp, invoked as the harness's module invokes the real
 # one): Codex, Grok and Muse on the helper's local page (private_signin.py plays the browser and the vendor's approval),
