@@ -3342,15 +3342,15 @@ struct Builder {
         }
         // Out of credits: one bubble under everything the transcript shows, in hide mode too, on the AI's left edge as a
         // notice's bubble stands; never an entry, so it never stacks, and it goes when the credits come back
-        // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits" bold white, and the reset, when the harness
-        // gave one, regular white under it.
+        // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits on <account>" bold white, and the reset,
+        // when the harness gave one, regular white under it.
         if (const auto credits = view.outOfCredits ? view.outOfCredits(tab.id) : std::nullopt) {
             const auto bubble = element(element(column, Part::ReplyRow), Part::CreditsBubble);
             auto line = [&](std::string_view text, PrKitTextRole role) {
                 ink(label(bubble, text, textStyle(role, kChatTone)), 0xffffffu);
             };
-            line(kOutOfCredits, PrKitTextRole_Strong);
-            const std::string resets = resetsAtLine(*credits);
+            line(outOfCreditsLine(credits->account), PrKitTextRole_Strong);
+            const std::string resets = resetsAtLine(credits->resetAt);
             if (!resets.empty()) line(resets, PrKitTextRole_Body);
         }
         // The state cursor, on its own line under the last text: the busy one breathes, so frames go on while it shows.

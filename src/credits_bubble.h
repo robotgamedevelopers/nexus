@@ -17,8 +17,19 @@
 
 namespace nexus {
 
-// Its first line, bold white.
+// Its first line, bold white: "Out of credits on <account>" (Glenn, 2026-11-30: "Out of credits on <account email>"),
+// the account that ran out by its email, else its name; "Out of credits" alone when the server named none (an older
+// server).
 inline constexpr std::string_view kOutOfCredits = "Out of credits";
+std::string outOfCreditsLine(std::string_view account);
+
+// What the bubble shows, as the server says it (sync::Credits while out): when the credits reset (Unix seconds, 0: the
+// harness did not say) and the account that ran out (empty: not named).
+struct CreditsShown {
+    std::uint64_t resetAt = 0;
+    std::string account;
+    bool operator==(const CreditsShown&) const = default;
+};
 
 // Its fill, dark red: white text on it is 9.9:1 (WCAG AAA; sRGB #831a18).
 constexpr Oklch kCreditsFill{0.40f, 0.14f, 27};

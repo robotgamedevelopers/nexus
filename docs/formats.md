@@ -546,3 +546,8 @@ Appended within format 6 (`schema/Nexus.schema`, `src/server/credits.h`, `models
   reads not out: an older server never says it, and its window shows no bubble. An older window skips both and shows
   the red cursor alone. The server holds them in memory only, like the activity, and the store never writes them; a
   state file carries them as a link's state does.
+- `SessionChange.credits_account` (`string`, appended after `queue_keep`): the account that ran out, as the bubble
+  names it ("Out of credits on <account>"): its configured email, else its label, else its name, resolved by the
+  server from its accounts (`Hub::setCredits`); sent only while out. Absent, as a server before it leaves it, the
+  bubble says "Out of credits" alone; an older window skips it (schema's read rule) and its bubble says the same. It
+  reads through: no format number moves (`sync::kSchemaBuild`). In memory only, like the rest.

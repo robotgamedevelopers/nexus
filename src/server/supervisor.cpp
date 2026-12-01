@@ -168,7 +168,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         wakeNext_, joinNext_, finished_, failed_, held_, noCredential_, turnErrored_, crashed_, down_, lastFailure_,
         lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverCwd_, driverLimited_, driverKeepsOut_,
         driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_, driverSettles_,
-        nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), turnErrorRecovers_, recoveries_, forgetAt_,
+        nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
         owed_, owedWork_, recoverAt_};
 }
 
@@ -214,7 +214,10 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.reported_ = std::move(s.reported);
     sup.everReported_ = std::move(s.everReported);
     sup.settled_ = s.settled;
-    sup.credits_.restore(s.creditsShown, s.creditsReported);
+    // The swap record carries no account for the credits (Snapshot::creditsAccount): while out it is the session's.
+    if (s.creditsShown.out && s.creditsShown.account.empty()) s.creditsShown.account = sup.config_.account;
+    if (s.creditsReported != 0 && s.creditsAccount.empty()) s.creditsAccount = sup.config_.account;
+    sup.credits_.restore(s.creditsShown, s.creditsReported, std::move(s.creditsAccount));
     sup.turnErrorRecovers_ = s.turnErrorRecovers;
     sup.recoveries_ = s.recoveries;
     sup.forgetAt_ = s.forgetAt;
@@ -410,11 +413,11 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
     // A named selection can finish a pending handoff. advance() checks the new payer against
     // the checkpoint, just as recovery does when the selection was committed before a restart.
     config_.autoAccount = automatic;
-    // A switch of account takes the red away (Glenn, 2026-11-30: "I really need the ability to switch accounts while
-    // out of credits."): the credits that ran out were the old account's. The bubble, its reset time and its hold go;
-    // the red of the limit's error goes (an error that breaks the session stays: turnErrorRecovers_); and a hold the
-    // limit put on starting (rotationExhausted) lifts, so the prompts the person queued go on the new account. Nothing
-    // is sent that the person did not ask for: the switch is theirs, or the server's rotation.
+    // A switch of account takes the red away (Glenn, 2026-11-30; OutOfCredits.tla Switch): the credits that ran out
+    // were the old account's. The bubble, its reset time and its hold go; the red of the limit's error goes (an error
+    // that breaks the session stays: turnErrorRecovers_); and a hold the limit put on starting (rotationExhausted)
+    // lifts, so the prompts the person queued go on the new account. Nothing is sent that the person did not ask for:
+    // the switch is theirs, or the server's rotation.
     if (account != config_.account) {
         if (credits_.out()) {
             if (held_ && !noCredential_) {
@@ -769,7 +772,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         if (accountLimit && current && phase_ != Phase::Stopping) {
             out_.account = driverAccount_;
             out_.usageLimit = true;
-            credits_.limitReported(e->resetsAt);
+            credits_.limitReported(e->resetsAt, driverAccount_);
         }
         if (e->code == ErrorCode::NoCredential) {
             out_.account = driverAccount_;

@@ -462,6 +462,10 @@ public:
         bool settled = false;
         sync::Credits creditsShown{};
         std::uint64_t creditsReported = 0;
+        // The account the credits reports were of, and creditsShown.account: the swap record does not carry them
+        // (its format stays 1); while out they are the session's account (setAccount clears the credits on a change),
+        // so adopt() takes them from its config.
+        std::string creditsAccount;
         bool turnErrorRecovers = false;
         int recoveries = 0;
         Millis forgetAt = 0;

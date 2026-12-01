@@ -2683,11 +2683,20 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
     return true;
 }
 
+std::string Hub::creditsAccountText(const std::string& account) const {
+    if (account.empty()) return {};
+    const auto* known = accounts_ ? accounts_->account(account) : nullptr;
+    if (known && !known->email.empty()) return known->email;
+    if (known && !known->label.empty()) return known->label;
+    return account;
+}
+
 bool Hub::setCredits(SessionId id, Credits credits) {
     if (store_.find(id) == nullptr) {
         return false;
     }
     if (!credits.out) credits = {};
+    credits.account = creditsAccountText(credits.account);
     auto it = credits_.find(id);
     const Credits was = it == credits_.end() ? Credits{} : it->second;
     if (was == credits) {

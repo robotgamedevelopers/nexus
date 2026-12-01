@@ -3247,7 +3247,7 @@ void hideModeTranscript(Model& model, std::size_t tab) {
 void outOfCreditsBubbleShowsInHideMode() {
     Harness h;
     hideModeTranscript(h.model, 0);
-    std::optional<std::uint64_t> credits;
+    std::optional<CreditsShown> credits;
     h.view.outOfCredits = [&](std::size_t id) { return id == h.model.tab(0).id ? credits : std::nullopt; };
     CursorState state = CursorState::Idle;
     h.view.cursor = [&](std::size_t) { return state; };
@@ -3269,16 +3269,21 @@ void outOfCreditsBubbleShowsInHideMode() {
     CHECK(count("Out of credits") == 0);
     const std::uint64_t at = 1796090400;
     const std::string resets = resetsAtLine(at);
+    // Its first line names the account that ran out (Glenn, 2026-11-30: "Out of credits on <account email>").
+    const std::string account = "ada@example.com";
+    const std::string first = outOfCreditsLine(account);
+    CHECK(first == "Out of credits on ada@example.com");
+    CHECK(outOfCreditsLine("") == "Out of credits");
     for (const bool hide : {true, false}) {
         h.view.hideMode = hide;
-        credits = at;
+        credits = CreditsShown{at, account};
         state = CursorState::Down;
         for (int i = 0; i < 3; ++i) h.frame();
-        CHECK(count("Out of credits") == 1);
+        CHECK(count(first) == 1 && count("Out of credits") == 0);
         CHECK(!resets.empty() && count(resets) == 1);
         CHECK(h.hasText(h.window(), "The agent you started finished.") == !hide);     // hide mode hides the rest
         // White on the dark red, its text where a notice's text starts: the AI's left edge.
-        for (const std::string& text : {std::string(kOutOfCredits), resets}) {
+        for (const std::string& text : {first, resets}) {
             const auto label = prLayoutNodeParent(h.tree, h.findText(h.window(), text));
             const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, label));
             const PrColor ink = prColorFromColor16(prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color);
@@ -3289,7 +3294,7 @@ void outOfCreditsBubbleShowsInHideMode() {
             CHECK(std::abs(fill.r - 0.513f) < 0.004f && std::abs(fill.g - 0.103f) < 0.004f &&
                   std::abs(fill.b - 0.096f) < 0.004f && fill.a == 1);
         }
-        CHECK(near(h.bounds(h.findText(h.window(), "Out of credits")).left, notice.left));
+        CHECK(near(h.bounds(h.findText(h.window(), first)).left, notice.left));
         // Bold, and the reset line regular.
         const auto weight = [&](const std::string& text) {
             for (auto n = prLayoutNodeParent(h.tree, h.findText(h.window(), text)); n != h.window();
@@ -3300,23 +3305,27 @@ void outOfCreditsBubbleShowsInHideMode() {
             }
             return 0.f;
         };
-        CHECK(weight("Out of credits") > weight(resets));
+        CHECK(weight(first) > weight(resets));
         // The bubble stands under the AI's last words, above the cursor.
-        CHECK(h.bounds(h.findText(h.window(), "Out of credits")).top >
+        CHECK(h.bounds(h.findText(h.window(), first)).top >
               h.bounds(h.findText(h.window(), "Thanks.")).bottom);
         // A turn checks: the red cell breathes; the bubble stays one.
         state = CursorState::CreditsCheck;
         h.frame();
-        CHECK(h.view.breathing && count("Out of credits") == 1);
+        CHECK(h.view.breathing && count(first) == 1);
         // No reset time: no second line, none made up.
-        credits = 0;
+        credits = CreditsShown{0, account};
         h.frame();
-        CHECK(count("Out of credits") == 1 && !h.findTextStarting(h.window(), "Resets at"));
+        CHECK(count(first) == 1 && !h.findTextStarting(h.window(), "Resets at"));
+        // No account named (an older server): "Out of credits" alone, the reset line as before.
+        credits = CreditsShown{at, ""};
+        h.frame();
+        CHECK(count("Out of credits") == 1 && count(first) == 0 && count(resets) == 1);
         // The credits back: the bubble goes.
         credits.reset();
         state = CursorState::Busy;
         h.frame();
-        CHECK(count("Out of credits") == 0);
+        CHECK(count("Out of credits") == 0 && count(first) == 0);
     }
 }
 
