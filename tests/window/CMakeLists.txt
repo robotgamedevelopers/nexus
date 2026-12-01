@@ -394,6 +394,16 @@ if(NEXUS_WINDOW)
         tlc_test(tlc_window_account_picker_trace AccountPickerTrace AccountPickerTrace.cfg pass PICKERTRACE)
         tlc_test(tlc_window_account_picker_trace_cancel_rejected AccountPickerTrace AccountPickerTrace.cfg
             invariant PROPERTY Matches PICKERTRACE FAULTY cancel)
+        # The window's account state for a conversation (models/WindowLogin.tla): FrameHost walked over a fake server
+        # and link, each trace a behaviour of the spec.
+        add_executable(window_login_walk window_login_walk.cpp)
+        target_compile_options(window_login_walk PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(window_login_walk PRIVATE nexus_frame)
+        add_dependencies(model_checks window_login_walk)
+        foreach(seed 1 2 3)
+            tlc_test(tlc_window_login_trace_seed_${seed} WindowLoginTrace WindowLoginTrace.cfg pass
+                     SIMPLEWALK window_login_walk DATA WindowLoginTraceData SEED ${seed} STEPS 400)
+        endforeach()
     endif()
 
     # The frame budget (test_frames.cpp): the window's real frame code (src/frame_host.h) driven against slow fakes, each

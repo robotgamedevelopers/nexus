@@ -659,6 +659,82 @@ void signInCardHighlightsTheAccountBeingSignedIn() {
     CHECK(highlighted() == "third");
 }
 
+// A sign-in that reopened a flow this window held ends with that flow (models/WindowLogin.tla FlowLive, witness
+// WLoginReopen). Before, the flow ending unsigned left it pending for good: "Signing in to" highlighted, and once the
+// account was signed in some other way, the conversation was switched to it long after the person had given up.
+// Plant: drop `login.flow = offer->id` from FrameHost::startLogin; signingIn stays "second" and a switch is sent.
+void reopenedSignInEndsWithItsFlow() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    bool secondNeeds = true;
+    std::vector<sync::SignInOffer> offers;
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", secondNeeds},
+                                                {"third", "Third", true}}}});
+        w.link.state.sessions.setOffers(offers);
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    publish();
+    const auto mine = w.host.signIn.opener.token();
+    w.view.selectAccount("second");                     // claims "second"; the server opens its flow for this window
+    offers = {sync::SignInOffer{.id = 41, .account = "second", .provider = "claude", .opener = mine}};
+    publish();
+    w.view.loginAccount("third");                       // a newer pick: "second"'s claim is dropped, its flow stays
+    w.view.selectAccount("second");                     // back again: it reopens flow 41, sending nothing
+    CHECK(w.host.signingIn(37) == "second");
+    CHECK(w.host.loginTrace(37).action == 0 && w.host.loginTrace(37).flow == 41);
+    offers = {sync::SignInOffer{.id = 42, .account = "second", .provider = "claude", .opener = ""}};
+    publish();                                          // flow 41 expired; the server offers a fresh one to any window
+    CHECK(w.host.signingIn(37).empty());
+    const auto sent = w.link.sent.size();
+    secondNeeds = false;
+    offers.clear();
+    publish();                                          // "second" signed in another way: nothing moves
+    CHECK(w.link.sent.size() == sent);
+    for (std::size_t i = sent; i < w.link.sent.size(); ++i) CHECK(w.link.sent[i].kind != sync::ActionKind::SetAccount);
+}
+
+// A switch the native window's relay cut never reaches the server, so the tab stops waiting for it (models/
+// WindowLogin.tla SelectionSettles, witness WLoginStuckCut). Before, the account menu, picker and card stayed hidden
+// until some later action happened to be applied. Plant: drop the erase in FrameHost::pollLink's cut handling.
+void cutSwitchIsNotWaitedFor() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    auto publish = [&](std::uint64_t next) {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.cut.clear();
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", false}}}});
+        w.link.state.sessions.setNextAction(next);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    publish(1);
+    w.view.switchAccount("second");
+    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::SetAccount);
+    const auto number = w.link.sent.size();
+    CHECK(w.host.loginTrace(37).selection == number);
+    CHECK(!w.view.accountMenuRows());                   // hidden while the switch is in flight
+    LinkState lost = w.link.state;
+    lost.phase = sync::LinkPhase::Failed;
+    lost.problem = "nexus-link-relay in WSL2 ended (exit 1)";
+    lost.cut = {number};
+    w.link.state = lost;
+    w.link.changed = true;
+    w.host.pollLink();
+    publish(number);                                    // back: the server never applied it
+    CHECK(w.host.loginTrace(37).selection == 0);
+    CHECK(w.view.accountMenuRows().has_value());
+}
+
 void enterDuringAccountSwitchWaitsForServerState() {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
@@ -1068,6 +1144,8 @@ int main() {
     signInProgressEndsWithItsFlow();
     pickingAnotherAccountReplacesThePendingSignIn();
     signInCardHighlightsTheAccountBeingSignedIn();
+    reopenedSignInEndsWithItsFlow();
+    cutSwitchIsNotWaitedFor();
     enterDuringAccountSwitchWaitsForServerState();
     logoutUsesTheConfirmedAccountAndReturnsToSignIn();
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();

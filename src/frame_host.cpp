@@ -564,7 +564,15 @@ void FrameHost::pollLink() {
     LinkState s;
     if (link == nullptr || !link->poll(&s))
         return;
-    if (!s.cut.empty()) showCut(s.cut);
+    if (!s.cut.empty()) {
+        showCut(s.cut);
+        // A switch the link cut never reaches the server: its tab stops waiting for it, or the account menu, the
+        // picker and the sign-in card would stay hidden until some later action was applied (models/WindowLogin.tla
+        // SelectionSettles).
+        std::erase_if(accountSelections_, [&](const auto& pending) {
+            return std::find(s.cut.begin(), s.cut.end(), pending.second) != s.cut.end();
+        });
+    }
     // The first dashboard's address a tab would take (sync::boardAddress: checked as a tab's is; empty, none), for the
     // sprint tab's page, until the strip holds a tab for each dashboard.
     if (board != nullptr && s.phase == sync::LinkPhase::Connected)
@@ -1076,6 +1084,9 @@ void FrameHost::startLogin(const std::string& account, bool select) {
     signIn.choose(account);
     signInFeedback_.progress(selectedSession(), "Signing in to " + accountShownAs(*it) + "…");
     if (offer && offer->opener == signIn.opener.token()) {
+        // It rides that flow: when the flow ends unsigned, so does it (settleLogin), never left pending to switch the
+        // conversation whenever the account is signed in later (models/WindowLogin.tla FlowLive).
+        login.flow = offer->id;
         signInFeedback_.progress(selectedSession(), signIn.reopen(*offer));
         return;
     }
@@ -1108,9 +1119,11 @@ void FrameHost::settleLogin(sync::SessionId id) {
         return;
     }
     const auto* offer = offerFor(account);
-    const auto outcome = slotEnrollment(choice->needsSignIn,
-        login->second.action && accountState_.nextAction() > login->second.action,
-        offer && offer->opener == signIn.opener.token());
+    const bool owns = offer && offer->opener == signIn.opener.token();
+    // Its claim answered; or, for one that reopened a flow this window held, that flow gone or no longer this window's.
+    const bool ended = login->second.action ? accountState_.nextAction() > login->second.action
+        : login->second.flow && (!offer || offer->id != login->second.flow || !owns);
+    const auto outcome = slotEnrollment(choice->needsSignIn, ended, owns);
     if (outcome == SlotEnrollment::Verified) {
         if (login->second.switchFrom == session->info.account && account != session->info.account &&
             !accountSelections_.contains(id))
@@ -1610,6 +1623,21 @@ void FrameHost::pollBackground() {
     // A progress notice whose sign-in or switch is no longer running ends, action or not (models/SignInNotice.tla
     // FlowEnds): a claim the server refused, a login dropped with its session, a switch the server settled.
     signInFeedback_.sweep([this](std::uint64_t session) { return signInRunning(session); });
+}
+
+FrameHost::LoginTrace FrameHost::loginTrace(sync::SessionId session) const {
+    LoginTrace t;
+    if (const auto it = pendingLogins_.find(session); it != pendingLogins_.end()) {
+        t.account = it->second.account;
+        t.from = it->second.switchFrom.value_or("-");
+        t.action = it->second.action;
+        t.flow = it->second.flow;
+    }
+    if (const auto it = accountSelections_.find(session); it != accountSelections_.end()) t.selection = it->second;
+    for (const auto& [account, claim] : pendingClaims_) t.claims[account] = {claim.flow, claim.action};
+    for (const auto& [account, owner] : signIn.claimSessions)
+        if (owner == session) t.owned.push_back(account);
+    return t;
 }
 
 // Whether a sign-in or an account switch of `session` is still running in this window: a switch waiting for the
