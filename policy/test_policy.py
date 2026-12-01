@@ -270,9 +270,9 @@ class PersonalPolicy(unittest.TestCase):
                     "GIT_CONFIG_VALUE_1": str((installed / "git-hooks").resolve())})
                 self.assertNotIn("push guard", run.stderr)
         with self.subTest("a count that is not a number"):
-            run = launch("grok", {"GIT_CONFIG_COUNT": "x"})
-            self.assertNotEqual(run.returncode, 0)
-            self.assertIn("GIT_CONFIG_COUNT is not a number", run.stdout)
+            from nexus_policy import push_guard
+            with self.assertRaisesRegex(ValueError, "GIT_CONFIG_COUNT is not a number"):
+                push_guard({"GIT_CONFIG_COUNT": "x"}, home)
         with self.subTest("a guard others can change"):
             (installed / "git-hooks").chmod(0o777)
             run = launch("muse")
