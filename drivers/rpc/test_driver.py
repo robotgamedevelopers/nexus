@@ -1129,6 +1129,33 @@ class PastedImages(unittest.TestCase):
             self.assertIn("past the", refused[0])
 
 
+class DeliveryQuery(unittest.TestCase):
+    """nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave."""
+
+    def test_delivery_takes_the_sent_id(self):
+        from nexus_rpc.bus_tool import status_action
+        sent = "nx-3-" + "a" * 32
+        self.assertEqual(status_action({"action": "delivery", "id": sent}), "delivery " + sent)
+        self.assertEqual(status_action({"action": "who"}), "who")
+        for bad in ({"action": "delivery"}, {"action": "delivery", "id": "1796003830024-0"},
+                    {"action": "delivery", "id": sent + " who"}, {"action": "who", "id": sent}, {"action": "tell"}, []):
+            self.assertIsNone(status_action(bad), bad)
+
+    def test_the_query_sent_to_nexus_names_the_id(self):
+        turn = driver.Turn.__new__(driver.Turn)
+        asked = []
+
+        async def mail_request(kind, args, result):
+            asked.append((kind, args))
+            return result("DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.")
+        turn.mail_request = mail_request
+        sent = "nx-3-" + "b" * 32
+        answer = asyncio.run(turn.query_bus({"action": "delivery", "id": sent}))
+        self.assertEqual(asked, [("bus-query", {"action": "delivery " + sent})])
+        self.assertFalse(answer["isError"])
+        self.assertTrue(asyncio.run(turn.query_bus({"action": "delivery"}))["isError"])
+
+
 class RpcLines(unittest.TestCase):
     """driver.Rpc.read over an in-memory stream with the driver's line limit: no process, no clock."""
 

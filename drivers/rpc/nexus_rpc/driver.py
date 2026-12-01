@@ -399,12 +399,13 @@ class Turn:
         return await self.mail_request("bus-send", args, result)
 
     async def query_bus(self, args):
-        from .bus_tool import ACTIONS
+        from .bus_tool import status_action
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
-        if not isinstance(args, dict) or set(args) != {"action"} or args["action"] not in ACTIONS:
+        action = status_action(args)
+        if action is None:
             return result("Invalid status query.", True)
-        return await self.mail_request("bus-query", args, result)
+        return await self.mail_request("bus-query", {"action": action}, result)
 
     async def mail_request(self, kind, args, result):
         nonce = uuid.uuid4().hex

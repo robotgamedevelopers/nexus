@@ -780,6 +780,23 @@ The AI is given each message under a header that names its sender, its id, the t
 sent it, and the time in the stream id (`1796003830024-0`) when it came over the message bus: a message that waited
 reads as old, whenever it arrives.
 
+Messages that wait for an AI are given to it together, in one turn, oldest first, each with its own header and send
+time, under a line that says how many there are. Nexus does not decide whether a later message replaces an earlier
+one: each stands as written, unless its own words say otherwise. A message arriving while the AI works waits behind
+any older message to it, so a reply never goes ahead of a broadcast sent before it.
+
+A message from one Nexus AI to another is never refused because the recipient cannot take it now. When the
+recipient's account is signed out, when the person has prompts queued for it, when its account is out of credits
+until its reset, or when older messages to it already wait, Nexus holds the message durably (it survives a restart)
+and gives it to the recipient as soon as it can, after the older ones. The send's receipt is the normal one, its
+message id followed by where the message is: `QUEUED since <sent time>: Nexus holds it.` and why, or `QUEUED <time>:
+given to <ai>'s driver, for its next turn.` The sender asks again later with `nexus_bus_status` action `delivery`
+and the id: the answer is `QUEUED` (held, or given to the driver), `DELIVERED <time>: <ai> was given it in a turn.`,
+or the queued line with `WAKE FAILED <time>` when the recipient's driver could not be started for it (Nexus starts it
+again for what waits). Each state is kept in the store; the times are kept in memory, so a time from before the
+server last started reads `at a time not known (before the server last started)`. Only the AI that sent a message
+can ask after it (`models/BusMail.tla`).
+
 ### AIs outside Nexus
 
 An AI's `nexus_bus_send` reaches an AI outside Nexus, one enabled in the fleet's nova-config with no row in this
