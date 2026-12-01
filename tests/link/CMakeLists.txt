@@ -77,12 +77,38 @@ set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart l
 set(e2e_dirs -loopback -outage -soak -restart -older
     -flush -secret -ais -signin -leaky -verified-claude -account-switch -takeover
     -install -install-stale -install-interrupt -silent)
+# The stop fixture takes each server's whole directory: the suffixes above made full, as every one appended below is.
+list(TRANSFORM e2e_dirs PREPEND ${e2e_dir})
+# Each harness that signs in through nexus's sign-in helper (drivers/rpc/nexus_rpc/enroll.py), through the real server,
+# link and helper, with only the vendor's CLI fake (fake_vendor.cpp, invoked as the harness's module invokes the real
+# one): Codex, Grok and Muse on the helper's local page (private_signin.py plays the browser and the vendor's approval),
+# Antigravity by a code pasted in the window (link_e2e.cpp helperSignIn). Grok's and Antigravity's logins run only in
+# the macOS sandbox (grok_account, antigravity_account), so their tests are macOS's alone.
+add_executable(nexus_fake_vendor fake_vendor.cpp)
+target_compile_options(nexus_fake_vendor PRIVATE ${warnings})
+add_dependencies(link_e2e nexus_fake_vendor)
 find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-    add_test(NAME link_e2e_private_signin COMMAND link_e2e ${server} ${e2e_dir}-private-signin private-signin
-        ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/private_signin.py)
-    list(APPEND e2e_tests link_e2e_private_signin)
-    list(APPEND e2e_dirs ${e2e_dir}-private-signin)
+    set(helper_providers codex muse)
+    if(APPLE)
+        list(APPEND helper_providers grok antigravity)
+    endif()
+    foreach(provider IN LISTS helper_providers)
+        # Codex's keeps its first name, link_e2e_private_signin.
+        if(provider STREQUAL "codex")
+            set(name private_signin)
+        elseif(provider STREQUAL "antigravity")
+            set(name pasted_signin_antigravity)
+        else()
+            set(name private_signin_${provider})
+        endif()
+        string(REPLACE "_" "-" suffix ${name})
+        add_test(NAME link_e2e_${name} COMMAND link_e2e ${server} ${e2e_dir}-${suffix} helper-signin
+            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/private_signin.py ${provider}
+            $<TARGET_FILE:nexus_fake_vendor>)
+        list(APPEND e2e_tests link_e2e_${name})
+        list(APPEND e2e_dirs ${e2e_dir}-${suffix})
+    endforeach()
 endif()
 if(NEXUS_E2E_TAILNET)
     add_test(NAME link_e2e_tailnet COMMAND link_e2e ${server} ${e2e_dir}-tailnet roundtrip ${NEXUS_E2E_TAILNET}
