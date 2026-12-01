@@ -303,8 +303,11 @@ session's socket or reach it through a grant, and each sandbox is allowed its ow
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
 (by its real path, `/private/var/tmp/nova-reserve` on macOS, and only when it is a directory, never a link): a
 reservation taken inside the wall opens its `gate`, `all` and slot locks there to write. The RPC drivers' project shell
-and Codex's profile grant it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`); a machine without one
-gets nothing more, since making it would need `/var/tmp` itself.
+and Codex's profile grant it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`), and Claude's sandbox
+(`drivers/claude/src/wall.ts` `novaReserveDir`); a machine without one gets nothing more, since making it would need
+`/var/tmp` itself. The nova-reserve stand-in steers only `set` to nexus_reserve (`policy/nova_steer.py`): `run` and
+`status`, from the AI or from a test or a Makefile it runs, reach the real nova-reserve, so a build inside Nexus takes a
+slot in the host's one ledger, counted with every other build on the machine, and runs inside the same wall.
 
 - Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
