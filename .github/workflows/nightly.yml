@@ -23,8 +23,12 @@ on:
 permissions:
   contents: read
 
+# The scheduled run has a group that nothing else enters, so no dispatch can displace or cancel it. A GitHub group holds
+# one waiting run and a newer one cancels it, so each dispatch has a group of its own (its run id): it never replaces
+# another. What bounds the load is the nightly runners themselves: each runs one job at a time, so runs that overlap
+# queue job by job on them, and each job keeps its runner's own build directory.
 concurrency:
-  group: nightly
+  group: ${{ github.event_name == 'schedule' && 'nightly-schedule' || format('nightly-{0}-{1}', github.event_name, github.run_id) }}
   cancel-in-progress: false
 
 jobs:
