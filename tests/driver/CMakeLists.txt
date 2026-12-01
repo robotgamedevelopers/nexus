@@ -298,14 +298,18 @@ tlc_test(tlc_enroll_journal_witness_keep_pending EnrollJournal witnesses/WEnroll
          PROPERTY PendingResolved)
 tlc_test(tlc_enroll_journal_witness_unchecked EnrollJournal witnesses/WEnrollUnchecked.cfg action
          PROPERTY NeverOverwriteNewer)
+# 60 steps (about 140 records) keep each check under 5 s; every step kind but a refused publish shows up across the
+# three seeds. Each fault's seed is one whose walk reaches the faulty code (seed 6 abandons a record twice).
 foreach(seed 1 2 3)
     tlc_test(tlc_enroll_journal_trace_seed_${seed} EnrollJournalTrace EnrollJournalTrace.cfg pass PYWALK
-             PYSCRIPT enroll_walk.py DATA EnrollJournalTraceData SEED ${seed} STEPS 150)
+             PYSCRIPT enroll_walk.py DATA EnrollJournalTraceData SEED ${seed} STEPS 60)
 endforeach()
-foreach(fault no-sweep keep-pending)
+foreach(row "no-sweep;1" "keep-pending;6")
+    list(GET row 0 fault)
+    list(GET row 1 seed)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_enroll_journal_trace_faulty_${name}_rejected EnrollJournalTrace EnrollJournalTrace.cfg deadlock
-             PYWALK PYSCRIPT enroll_walk.py DATA EnrollJournalTraceData SEED 1 STEPS 150 FAULTY ${fault})
+             PYWALK PYSCRIPT enroll_walk.py DATA EnrollJournalTraceData SEED ${seed} STEPS 60 FAULTY ${fault})
 endforeach()
 # The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
