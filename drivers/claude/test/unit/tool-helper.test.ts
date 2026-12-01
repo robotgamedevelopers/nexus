@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { helperWait, logLine } from '../../src/tool-helper.js';
 import { kVaultDescription } from '../../src/vault.js';
 import { kRegistryDescription } from '../../src/registry.js';
+import { kConfigDescription } from '../../src/config.js';
 
 void test('a helper call logs its helper, action and exit, never an argument', () => {
     assert.equal(logLine('/srv/nexus-secrets', { action: 'exec', name: 'hunter2-job' }, 0), 'nexus-mcp: nexus-secrets exec exit 0');
@@ -30,4 +31,8 @@ void test('the registry tool says it is nova-config and records writes under the
     assert.match(kRegistryDescription, /^nova-config: /u);
     assert.match(kRegistryDescription, /recorded under your name/u);
     assert.match(kRegistryDescription, /needs the admin mark or the registry\.<kind>\.<op> capability/u);
+    // Two stores: each tool says which it reads, so a 0-row list in one is not taken for the other's answer.
+    assert.match(kRegistryDescription, /nexus_config is another store/u);
+    assert.match(kConfigDescription, /^This Nexus server's own fleet records \(fleet-config/u);
+    assert.match(kConfigDescription, /not the fleet's registry/u);
 });

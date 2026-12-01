@@ -335,12 +335,21 @@ if(TARGET nexus_roadmap_tool)
     add_test(NAME driver_roadmap COMMAND ${NEXUS_GO} test ./...)
     set_tests_properties(driver_roadmap PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/roadmap
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+    # The packaged helpers say this build's version, never "dev" (CMakeLists.txt nexus_go_version_flags).
+    add_test(NAME driver_roadmap_version COMMAND ${CMAKE_BINARY_DIR}/nexus-roadmap version)
+    string(REPLACE "." "\\." nexus_version_re "${PROJECT_VERSION}")
+    set_tests_properties(driver_roadmap_version PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "^nova-roadmap nexus-v${nexus_version_re}\n$")
 endif()
 
 if(TARGET nexus_cairn_tool)
     add_test(NAME driver_cairn COMMAND ${NEXUS_GO} test ./...)
     set_tests_properties(driver_cairn PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/cairn
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+    add_test(NAME driver_cairn_version COMMAND ${CMAKE_BINARY_DIR}/nexus-cairn version)
+    string(REPLACE "." "\\." nexus_version_re "${PROJECT_VERSION}")
+    set_tests_properties(driver_cairn_version PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "^nova-cairn nexus-v${nexus_version_re}\n$")
 endif()
 
 if(TARGET nexus_reserve_tool)

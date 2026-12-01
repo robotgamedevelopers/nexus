@@ -106,7 +106,7 @@ func (r request) check() error {
 	}
 	for _, a := range r.Args {
 		if actingName.MatchString(a) {
-			return errors.New("--as is the calling AI, set by Nexus; leave it out")
+			return errors.New("--as names another AI: Nexus acts only as the calling AI, and adds your own --as itself")
 		}
 		if a == "--" {
 			return errors.New("-- is refused: nova-sprint's flags go anywhere in the arguments")
@@ -335,6 +335,7 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	if err := dec.Decode(&r); err != nil {
 		return result{}, fmt.Errorf("the request does not read: %v", err)
 	}
+	r.Args = withoutOwnName(r.Args, ai)
 	if err := r.check(); err != nil {
 		return result{}, err
 	}
@@ -528,4 +529,25 @@ func withoutStarted(out []byte) (rest, line []byte) {
 		return out[i+1:], out[:i+1]
 	}
 	return nil, out
+}
+
+// withoutOwnName is args with every acting-name flag that names ai itself taken out (--as ai, --as=ai, in any
+// spelling check refuses): a next: line nova-sprint prints is in its command-line form, --as <you> and all, and an AI
+// passing it on as given means only itself. An acting name naming anyone else stays, for check to refuse.
+func withoutOwnName(args []string, ai string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if actingName.MatchString(a) {
+			if _, v, eq := strings.Cut(a, "="); eq && v == ai {
+				continue
+			}
+			if !strings.Contains(a, "=") && i+1 < len(args) && args[i+1] == ai {
+				i++
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	return out
 }

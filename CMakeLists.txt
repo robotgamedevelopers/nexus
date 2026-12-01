@@ -528,10 +528,12 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_ai_health)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
+    # The roadmap and Cairn helpers report this build's version (their `version` verb), never "dev".
+    set(nexus_go_version_flags "-ldflags=-X=main.version=nexus-v${PROJECT_VERSION}")
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap .
+                ${NEXUS_GO} build -trimpath -buildvcs=false ${nexus_go_version_flags} -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap .
         WORKING_DIRECTORY ${roadmap_src}
         DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
         VERBATIM)
@@ -539,7 +541,7 @@ if(NEXUS_LINK)
     set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn .
+                ${NEXUS_GO} build -trimpath -buildvcs=false ${nexus_go_version_flags} -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn .
         WORKING_DIRECTORY ${cairn_src}
         DEPENDS ${cairn_src}/go.mod ${cairn_src}/main.go ${cairn_src}/call.go ${cairn_src}/store.go
                 ${cairn_src}/inspect.go ${cairn_src}/memory.go ${cairn_src}/selftalk.go ${cairn_src}/verify.go

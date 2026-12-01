@@ -544,3 +544,27 @@ func TestTheSecretsExecLineGoesToTheLogNotTheAI(t *testing.T) {
 		t.Fatalf("log %q", log.String())
 	}
 }
+
+// A next: line is nova-sprint's command line, --as <you> and all; an AI that passes it on as given means itself, so
+// its own name is taken out and the helper adds the one --as. Any other name is still refused before anything runs.
+func TestTheCallersOwnActingNameIsDropped(t *testing.T) {
+	for _, args := range []string{
+		`["c1@1","--as","stella"]`, `["--as","stella","c1@1"]`, `["c1@1","--as=stella"]`, `["c1@1","-as","stella"]`,
+		`["c1@1","--AS=stella","--epoch","3"]`,
+	} {
+		f := &fake{}
+		if _, err := callWith(t, f, "stella", `{"action":"take","args":`+args+`}`); err != nil || len(f.calls) != 1 {
+			t.Fatalf("%s: %v", args, err)
+		}
+		argv := f.calls[0].argv
+		if n := slices.IndexFunc(argv, func(a string) bool { return actingName.MatchString(a) }); n != len(argv)-2 || argv[n+1] != "stella" || !slices.Contains(argv, "c1@1") {
+			t.Fatalf("%s: argv %q", args, argv)
+		}
+	}
+	for _, args := range []string{`["c1@1","--as","rowan"]`, `["c1@1","--as=rowan"]`, `["c1@1","--as"]`, `["c1@1","--as","stella","--as","rowan"]`} {
+		f := &fake{}
+		if _, err := callWith(t, f, "stella", `{"action":"take","args":`+args+`}`); err == nil || len(f.calls) != 0 || !strings.Contains(err.Error(), "names another AI") {
+			t.Fatalf("%s: err %v, %d runs", args, err, len(f.calls))
+		}
+	}
+}

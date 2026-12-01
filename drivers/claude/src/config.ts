@@ -5,8 +5,11 @@ import {callHelper} from './tool-helper.js';
 
 export interface ConfigContext extends ReserveContext { project?: string; scope?: string }
 
+/** Which store: this server's own fleet-config, never the fleet's registry (nexus_registry, kRegistryDescription). */
+export const kConfigDescription = 'This Nexus server\'s own fleet records (fleet-config, a store in the server\'s directory), not the fleet\'s registry: nova-config\'s machines, friends and the rest are nexus_registry\'s. Query fleet records or change one with an explicit capability. Use a kind (machine, service, friend, harness, model, provider, rented) followed by list, show, add, set or remove. Run operator-defined fleet jobs with action fleet apply, fleet status, or fleet cancel. Supply name (profile) and a unique runId; reuse the ID to retry. Use fleet targets to list approval digests for the inventory. Also supports fleet commit-guard (name is HEAD, a commit hash or a commit range in the session project), fleet rented (hourly costs and overdue rentals), history, inventory and friend watch (current directory).';
+
 export function configTool(getContext: () => ConfigContext | undefined) {
-    return tool('nexus_config', 'Query fleet records or change one with an explicit capability. Use a kind (machine, service, friend, harness, model, provider, rented) followed by list, show, add, set or remove. Run operator-defined fleet jobs with action fleet apply, fleet status, or fleet cancel. Supply name (profile) and a unique runId; reuse the ID to retry. Use fleet targets to list approval digests for the inventory. Also supports fleet commit-guard (name is HEAD, a commit hash or a commit range in the session project), fleet rented (hourly costs and overdue rentals), history, inventory and friend watch (current directory).', {
+    return tool('nexus_config', kConfigDescription, {
         action: z.string(),
         runId: z.string().optional(),
         kind: z.string().optional(),

@@ -142,5 +142,16 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(served, {tool["name"] for tool in listed})
 
 
+class StoreLabels(unittest.TestCase):
+    """nexus_config and nexus_registry read two stores; each description says which, so a 0-row list in one is not
+    taken for the other's answer."""
+
+    def test_config_and_registry_each_name_their_store(self):
+        from nexus_rpc import config_tool, registry_tool
+        self.assertIn("nexus_config is another store", registry_tool.TOOL["description"])
+        self.assertTrue(config_tool.TOOL["description"].startswith("This Nexus server's own fleet records (fleet-config"))
+        self.assertIn("not the fleet's registry", config_tool.TOOL["description"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -41,9 +41,15 @@ func call(raw []byte) (string, error) {
 		if err = json.Unmarshal([]byte(contents), &rows); err != nil {
 			return "", err
 		}
+		// A row whose verb is * is every other verb of its tool, as that tool's own help lists them (nova-sprint's:
+		// the list is nexus_sprint help, never a copy here). A name with no row of its own matches it.
+		exact := false
+		for _, row := range rows {
+			exact = exact || row.Tool == r.Tool && row.Verb == r.Name
+		}
 		var out strings.Builder
 		for _, row := range rows {
-			if (r.Tool == "" || row.Tool == r.Tool) && (r.Name == "" || row.Verb == r.Name) {
+			if (r.Tool == "" || row.Tool == r.Tool) && (r.Name == "" || row.Verb == r.Name || row.Verb == "*" && r.Tool != "" && !exact) {
 				fmt.Fprintf(&out, "%s %s — %s", row.Tool, row.Verb, row.Status)
 				if row.Nexus != "" {
 					fmt.Fprintf(&out, " — %s", row.Nexus)

@@ -3,7 +3,8 @@ import {z} from 'zod';
 import {callHelper} from './tool-helper.js';
 import type {VaultContext} from './vault.js';
 
-export const kRegistryDescription = "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, " +
+export const kRegistryDescription = "nova-config: the fleet's registry (its PostgreSQL, shared by the whole fleet; nexus_config is " +
+    "another store, this Nexus server's own fleet-config records) of machines, services, friends, harnesses, providers, " +
     'models and rented machines, and its history. Give nova-config\'s arguments in args, e.g. ["machine", "list", "--json"], ' +
     '["rented", "set", "box", "--return_by", "2026-12-01T00:00:00Z"] or ["history", "--max", "20"]; ["help"] lists every ' +
     "verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show, friend watch. A write (add, set, " +

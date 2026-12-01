@@ -46,3 +46,24 @@ func TestKitRefusesUnsupportedOperations(t *testing.T) {
 		}
 	}
 }
+
+// nova-sprint's verbs are not copied into the catalog (a copy drifted: friend set and policy show --list were
+// missing): one row stands for every verb nova-sprint's own help lists, and the server's services keep rows of
+// their own.
+func TestSprintCatalogIsNovaSprintsOwnList(t *testing.T) {
+	for _, name := range []string{"friend set", "policy show", "take", "work add", "stats reset"} {
+		raw, _ := json.Marshal(request{"catalog", "sprint", name})
+		out, err := call(raw)
+		if err != nil || !strings.Contains(out, "nexus_sprint <verb>") || !strings.Contains(out, "nova-sprint help lists") {
+			t.Errorf("%s: %q %v", name, out, err)
+		}
+	}
+	raw, _ := json.Marshal(request{"catalog", "sprint", "run"})
+	if out, err := call(raw); err != nil || !strings.Contains(out, "sprint run — pending") || strings.Contains(out, "<verb>") {
+		t.Errorf("run: %q %v", out, err)
+	}
+	raw, _ = json.Marshal(request{"catalog", "fleet", "no-such-play"})
+	if out, err := call(raw); err == nil {
+		t.Errorf("an unknown fleet verb matched: %q", out)
+	}
+}
