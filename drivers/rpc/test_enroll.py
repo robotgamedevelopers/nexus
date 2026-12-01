@@ -734,3 +734,62 @@ class EnrollmentRecovery(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# A fake vendor login that does what Codex's does on macOS (the webbrowser crate: LaunchServices, not PATH's `open`
+# or BROWSER): it asks whether this process may open an application through LaunchServices. It asks the sandbox
+# (sandbox_check, operation "lsopen") rather than opening one, so a broken guard fails the test without putting a
+# browser in front of anyone.
+BROWSER_PEER = """
+import ctypes, os, sys
+from pathlib import Path
+libsystem = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+libsystem.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+denied = libsystem.sandbox_check(os.getpid(), b'lsopen', 0)
+Path(sys.argv[1]).write_text('refused' if denied else 'allowed')
+"""
+
+
+class NoBrowserFromALogin(unittest.TestCase):
+    """A vendor login never opens a browser itself: on macOS it runs where LaunchServices opens are refused."""
+
+    def test_a_login_is_wrapped_on_macos_and_left_alone_elsewhere(self):
+        from nexus_rpc.account_runtime import NO_BROWSER_PROFILE, SANDBOX_EXEC, without_browser
+
+        command = ["/opt/codex", "login", "-c", "x=1"]
+        self.assertEqual(without_browser(command, platform="linux"), command)
+        with patch("nexus_rpc.account_runtime.os.access", return_value=True):
+            wrapped = without_browser(command, platform="darwin")
+            self.assertEqual(wrapped, [SANDBOX_EXEC, "-p", NO_BROWSER_PROFILE, *command])
+            self.assertEqual(without_browser(wrapped, platform="darwin"), wrapped)
+        self.assertIn("(deny lsopen)", NO_BROWSER_PROFILE)
+        with patch("nexus_rpc.account_runtime.os.access", return_value=False):
+            with self.assertRaisesRegex(ValueError, "cannot open a browser"):
+                without_browser(command, platform="darwin")
+
+    def test_every_login_the_runner_starts_is_wrapped(self):
+        from nexus_rpc.account_runtime import without_browser
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            command = [sys.executable, "-c", "pass"]
+            login = Login("codex", "fixture", home, command, process_env("codex", home))
+            self.addCleanup(login.close)
+            self.assertEqual(login.command, without_browser(command))
+
+    @unittest.skipUnless(sys.platform == "darwin", "LaunchServices is macOS's")
+    def test_a_fake_codex_cannot_open_a_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            said = home / "lsopen"
+            login = Login("codex", "fixture", home, [sys.executable, "-I", "-c", BROWSER_PEER, str(said)],
+                          process_env("codex", home))
+            self.addCleanup(login.close)
+            login.start()
+            self.assertIsNotNone(login.process, "the fake login did not start")
+            self.assertEqual(login.process.wait(timeout=30), 0)
+            self.assertEqual(said.read_text(), "refused")
+            # The control: the same peer outside the runner's wrapper is allowed, so "refused" above is the wrapper's.
+            unwrapped = home / "unwrapped"
+            subprocess.run([sys.executable, "-I", "-c", BROWSER_PEER, str(unwrapped)], check=True, timeout=30)
+            self.assertEqual(unwrapped.read_text(), "allowed")

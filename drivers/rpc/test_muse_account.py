@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from nexus_rpc.account_runtime import process_env
+from nexus_rpc.account_runtime import process_env, without_browser
 from nexus_rpc.backends import Failure, uuid7
 from nexus_rpc.driver import Rpc
 from nexus_rpc.muse_account import chat_command, grant_stamp, login_command, staged_login, subscription_tier
@@ -149,14 +149,14 @@ class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Failure) as signed_out:
                 await subscription_tier(rpc)
             self.assertTrue(signed_out.exception.revoked)
-        login = await asyncio.create_subprocess_exec(*login_command(BINARY, self.home),
+        login = await asyncio.create_subprocess_exec(*without_browser(login_command(BINARY, self.home)),
                                                     env=self.env, cwd=self.home,
                                                     stdin=-3, stdout=-3, stderr=-3)
         self.assertEqual(await asyncio.wait_for(login.wait(), 10), 0)
         async with self.host() as rpc:
             self.assertEqual(await subscription_tier(rpc), "Fixture")
         fixture.deny_login = True
-        denied = await asyncio.create_subprocess_exec(*login_command(BINARY, self.home),
+        denied = await asyncio.create_subprocess_exec(*without_browser(login_command(BINARY, self.home)),
                                                      env=self.env, cwd=self.home, stdin=-3, stdout=-3, stderr=-3)
         self.assertNotEqual(await asyncio.wait_for(denied.wait(), 10), 0)
         async with self.host() as rpc:
@@ -177,7 +177,7 @@ class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
         fixture.mint_unavailable = True
         with staged_login(self.home) as (stage, promote):
             env = {**self.env, **process_env("muse", stage)}
-            login = await asyncio.create_subprocess_exec(*login_command(BINARY, stage),
+            login = await asyncio.create_subprocess_exec(*without_browser(login_command(BINARY, stage)),
                                                         env=env, cwd=stage, stdin=-3, stdout=-3, stderr=-3)
             self.assertNotEqual(await asyncio.wait_for(login.wait(), 12), 0)
             self.assertIsNotNone(grant_stamp(stage))
@@ -215,7 +215,7 @@ class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
         prior = grant_stamp(self.home)
         with staged_login(self.home) as (stage, promote):
             env = {**self.env, **process_env("muse", stage)}
-            command = login_command(BINARY, stage)
+            command = without_browser(login_command(BINARY, stage))
             login = await asyncio.create_subprocess_exec(*command, env=env, cwd=stage, stdin=-3, stdout=-3, stderr=-3)
             self.assertEqual(await asyncio.wait_for(login.wait(), 10), 0)
             runner = enroll.Login("muse", "fixture", self.home, command, env, login_home=stage,
