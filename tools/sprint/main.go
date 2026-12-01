@@ -17,8 +17,9 @@
 // It is a thin wrapper: nova-sprint's output is returned as it printed it, and its exit status is this helper's. The
 // one thing it adds is the bus presence of an AI that lives in Nexus: the server keeps the AI's nova-bus hook, and when
 // that hook has been started again nova-sprint refuses with "hook in first"; the helper then runs the hook verb it
-// names for the caller (its role as nova-sprint named it) and the verb once more, and says so in the output. It never
-// hooks a caller in as a worker for a verb nova-sprint's help does not say a worker runs (forWorkers).
+// names for the caller and the verb once more, and says so in the output, but only for a row this AI hooked in itself
+// through this server, in that role, and only for a verb that acts, never a read (hooks.go, models/SprintRehook.tla).
+// It never hooks a caller in as a worker for a verb nova-sprint's help does not say a worker runs (forWorkers).
 package main
 
 import (
@@ -123,11 +124,13 @@ func (r request) check() error {
 	return nil
 }
 
-// caller is who the call is for, from the driver's context: the AI's name, its own directory and ais.json's admin mark.
+// caller is who the call is for, from the driver's context: the AI's name, its own directory and ais.json's admin mark;
+// and Hooks, this server's record of the rows its AIs hooked in through it (hooks.go), "" for none kept.
 type caller struct {
 	Name    string
 	Project string
 	Admin   bool
+	Hooks   string
 }
 
 // parseContext reads the context after mcp-call: [--admin] <ai> <services.json> [<dir>].
@@ -346,11 +349,28 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 		env = append(slices.Clone(env), "NOVA_SPRINT_AS="+ai, "NOVA_SPRINT_BUS_OWNER=nexus-server")
 	}
 	first, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
-	if err != nil || first.Code != 1 || r.Verb == "hook" {
+	if err != nil {
 		return first, err
 	}
+	first.Output = append(first.Output, keep(c.Hooks, ai, r.Verb, args, first)...)
+	if first.Code != 1 || r.Verb == "hook" {
+		return first, nil
+	}
+	if m := notHooked.FindSubmatch(first.Output); m != nil && string(m[1]) == ai {
+		first.Output = append(first.Output, joinYourself...)
+		return first, nil
+	}
 	role := hookIn(first.Output, ai)
-	if role == "" || workBoard(r.Verb) || role == "worker" && !forWorkers(ctx, l, r.Verb, run) {
+	if role == "" || workBoard(r.Verb) {
+		return first, nil
+	}
+	// Hooked in again only: a row this AI hooked in through this server, in the role nova-sprint names, for a verb
+	// that acts (models/SprintRehook.tla RehookOnlyOwn, ReadNeverHooks).
+	if why := decide(r.Verb, args, recordedRole(c.Hooks, ai), role); why != "" {
+		first.Output = append(first.Output, notAgain(why, role)...)
+		return first, nil
+	}
+	if role == "worker" && !forWorkers(ctx, l, r.Verb, run) {
 		return first, nil
 	}
 	hooked, err := run(ctx, l.argv(ai, "hook", []string{"--role", role}), env, l.Dir, nil)
@@ -425,6 +445,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	who.Hooks = hooksDir(servicesFile)
 	data, err := readServices(servicesFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "the server's services file cannot be read: %v\n", err)

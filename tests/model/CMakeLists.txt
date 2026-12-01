@@ -220,6 +220,8 @@ add_dependencies(model_checks reply_images_test)
 # `npm ci && npm run build` in drivers/claude first. Called from tests/driver.
 # With SIMPLEWALK <target> DATA <module>, the walk is that target, run as `<target> SEED STEPS <DATA>.tla
 # [--faulty-<FAULTY>]` (find_walk).
+# With GOTESTWALK <dir> TESTNAME <test> DATA <module>, the walk is that Go test in that module (tools/sprint's
+# TestSprintRehookWalk), run with the local Go, and FAULTY one of its faults.
 # With TSWALK, it is the Tailscale shim's lifecycle walk (src/tailscale/lifecycle/walk, run with the local Go: the
 # module has no dependency), and FAULTY one of its faults (ready, url, close, table, down). NODEADLOCK checks a spec
 # whose environment may come to rest (TLC's -deadlock).
@@ -238,7 +240,7 @@ function(tlc_test name module cfg expect)
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
-        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT" "" ${ARGN})
+        "CREDITMODE;PROPERTY;SEED;STEPS;AIS;BOARDS;WINDOWS;FAULTY;FORMAT;WORKERS;CAP;SPLIT;SPLITMODE;TEMPORALCFG;SIMPLEWALK;DATA;PYSCRIPT;GOTESTWALK;TESTNAME" "" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
     # place, each with every invariant (tlc.cmake, SPLIT); the spec defines A /\ B as P, so between them every property
     # of the cfg is checked. TEMPORALCFG optionally appends model configuration to just the temporal parts.
@@ -336,6 +338,9 @@ function(tlc_test name module cfg expect)
         endif()
     elseif(T_AGENTSWALK)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_GOTESTWALK)
+        list(APPEND defs -DGOTESTWALK=${T_GOTESTWALK} -DGO=${NEXUS_GO_LOCAL} -DTESTNAME=${T_TESTNAME} -DDATA=${T_DATA}
+             -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_TSWALK)
         list(APPEND defs -DTSWALK=${PROJECT_SOURCE_DIR}/src/tailscale/lifecycle -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})

@@ -355,6 +355,27 @@ if(TARGET nexus_sprint_tool)
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
 
+# Which rows the sprint helper hooks in again (tools/sprint/hooks.go, models/SprintRehook.tla): the spec on eight
+# steps, its three reversed witnesses (a hook on any "hook in first", a hook for a read, a record kept past the AI's own
+# unhook), and the helper's own code bound to it by SprintRehookTrace.tla over the traces tools/sprint/walk_test.go
+# writes, with two faulty helpers rejected.
+if(COMMAND tlc_test)
+    tlc_test(tlc_sprint_rehook_spec SprintRehook SprintRehook.cfg pass)
+    foreach(w Any Read Kept)
+        string(TOLOWER ${w} lower)
+        tlc_test(tlc_sprint_rehook_witness_${lower} WSprintRehook${w} witnesses/WSprintRehook${w}.cfg invariant)
+    endforeach()
+    set(sprint_walk GOTESTWALK ${PROJECT_SOURCE_DIR}/tools/sprint TESTNAME TestSprintRehookWalk DATA SprintRehookTraceData)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_sprint_rehook_trace_seed_${seed} SprintRehookTrace SprintRehookTrace.cfg pass ${sprint_walk}
+                 SEED ${seed} STEPS 300)
+    endforeach()
+    foreach(fault any read)
+        tlc_test(tlc_sprint_rehook_trace_faulty_${fault}_rejected SprintRehookTrace SprintRehookTrace.cfg deadlock
+                 ${sprint_walk} SEED 1 STEPS 300 FAULTY ${fault})
+    endforeach()
+endif()
+
 if(TARGET nexus_tools_tool)
     add_test(NAME driver_config_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/config_package.py ${CMAKE_BINARY_DIR}/nexus-config)
     set_tests_properties(driver_config_package PROPERTIES LABELS functional TIMEOUT 120)

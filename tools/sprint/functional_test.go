@@ -98,7 +98,7 @@ func (s *scratch) mcp(ai string, req map[string]any) result {
 	body, _ := json.Marshal(req)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	r, err := call(ctx, caller{Name: ai, Project: s.dir}, bytes.NewReader(body), s.l, execRun)
+	r, err := call(ctx, caller{Name: ai, Project: s.dir, Hooks: filepath.Join(s.dir, kHooksDir)}, bytes.NewReader(body), s.l, execRun)
 	if err != nil {
 		s.t.Fatalf("the tool call %s: %v", body, err)
 	}

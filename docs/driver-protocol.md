@@ -60,10 +60,15 @@ verb nova-sprint adds needs no change in Nexus. The driver adds to the helper's 
 brief, a policy file, a dump, a backup directory, a local stream repository, or any argument starting with `/`, `~` or
 `file:`) must be inside that directory, its links resolved and a relative path taken from it, unless the AI is the
 admin. It returns nova-sprint's output with its exit status, and when nova-sprint refuses with "hook in first" for
-this AI (its bus hook, which the server keeps, has started again) runs that hook and the verb once more, saying so;
-it hooks the AI in as a worker only for a verb whose `nova-sprint help` says a worker runs it, never for a
-coordinator's verb, and never for the work board's verbs (`work add`, `work done` and the rest), which need no sprint
-hook and take no file. nova-sprint runs with `NOVA_SPRINT_BUS_OWNER=nexus-server` beside `NOVA_SPRINT_AS`. nova-secrets
+this AI (its bus hook, which the server keeps, has started again) runs that hook and the verb once more, saying so,
+but only for a row this AI hooked in itself through this server, in the role it hooked in with, and only for a verb
+that acts: never for a read (help, version, show, queue, check, next, policy show, policy check, and identity and judge
+with no arguments). The server's record of those rows is `sprint-hooks/<ai>` beside its services.json, one role word,
+written when the AI's own hook (or up or restore, which hook it in as coordinator) succeeds or nova-sprint says it is
+already hooked in, and removed by the AI's own unhook (models/SprintRehook.tla). A row nova-sprint says "is not hooked
+in to the sprint" is never hooked in for the AI: the output says to call the hook action. It hooks the AI in as a
+worker only for a verb whose `nova-sprint help` says a worker runs it, never for a coordinator's verb, and never for
+the work board's verbs (`work add`, `work done` and the rest), which need no sprint hook and take no file. nova-sprint runs with `NOVA_SPRINT_BUS_OWNER=nexus-server` beside `NOVA_SPRINT_AS`. nova-secrets
 exec's own first line (`SECRETS EXEC STARTING ...`) is taken off the output and put on the helper's standard error,
 and the driver writes it to the server log, never to the AI (`nexus_secrets exec` keeps reporting its own start and exit
 lines to the AI, as that tool documents).

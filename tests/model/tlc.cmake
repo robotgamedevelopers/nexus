@@ -77,7 +77,9 @@
 #               (./walk) runs under GO, offline, with the local toolchain (the module needs no other); it is run
 #               first and writes TailscaleTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of ready, url,
 #               close, table, down, stale, sticky
-#   GO          with TSWALK: a go command, 1.21 or newer
+#   GO          with TSWALK or GOTESTWALK: a go command, 1.21 or newer
+#   GOTESTWALK  optional, in place of WALK: a Go module directory (tools/sprint) whose TESTNAME test is the walk: run
+#               under GO, offline, with NEXUS_SPRINT_WALK_SEED, _STEPS, _OUT (WORK/DATA.tla) and _FAULTY
 #   READYWALK   optional, in place of WALK: tests/model's readiness_walk; it is run first and writes
 #               AIReadinessTraceData.tla into WORK, with SEED and STEPS, and FAULTY stale for the book that takes a
 #               verdict whatever generation its check started at, or timed for the book whose every recheck reaches
@@ -310,6 +312,22 @@ elseif(DEFINED TSWALK AND NOT "${TSWALK}" STREQUAL "")
     message("${walk_out}")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "the Tailscale lifecycle's walk failed (${walk_rc}): ${walk_out}")
+    endif()
+elseif(DEFINED GOTESTWALK AND NOT "${GOTESTWALK}" STREQUAL "")
+    if(NOT DEFINED GO OR "${GO}" STREQUAL "" OR GO MATCHES "NOTFOUND$")
+        message(FATAL_ERROR "No go on PATH or in ~/sdk/bin when this build was configured. ${GOTESTWALK}'s trace checks "
+            "run its walk with Go 1.21 or newer (the fleet's sdk/bin has one): install it, configure again.")
+    endif()
+    # The module has no dependency: nothing is fetched (GOPROXY=off), and the local Go builds it (GOTOOLCHAIN=local).
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E env GOTOOLCHAIN=local GOPROXY=off GOWORK=off GOENV=off GOFLAGS=-mod=mod
+            NEXUS_SPRINT_WALK_SEED=${SEED} NEXUS_SPRINT_WALK_STEPS=${STEPS} NEXUS_SPRINT_WALK_OUT=${WORK}/${DATA}.tla
+            NEXUS_SPRINT_WALK_FAULTY=${FAULTY}
+            "${GO}" test -count=1 -run "^${TESTNAME}$" .
+        WORKING_DIRECTORY "${GOTESTWALK}"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+    if(NOT walk_rc EQUAL 0 OR NOT EXISTS "${WORK}/${DATA}.tla")
+        message(FATAL_ERROR "the walk ${TESTNAME} in ${GOTESTWALK} failed (${walk_rc}): ${walk_out}")
     endif()
 elseif(DEFINED CREDITWALK)
     execute_process(COMMAND "${CREDITWALK}" --credit-handoff "${CREDITMODE}" "${WORK}/CreditHandoffData.tla"

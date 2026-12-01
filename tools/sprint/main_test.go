@@ -203,6 +203,13 @@ func TestExitAndTextPassThrough(t *testing.T) {
 }
 
 func TestHookInFirstHooksAndRetriesOnce(t *testing.T) {
+	stella := with(t, "stella")
+	if err := recordRole(stella.Hooks, "stella", "worker"); err != nil {
+		t.Fatal(err)
+	}
+	callWith := func(t *testing.T, f *fake, _ string, body string) (result, error) {
+		return call(context.Background(), stella, strings.NewReader(body), testLauncher(t), f.run)
+	}
 	refused := result{Output: []byte("SPRINT REFUSED take: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}
 	takeHelp := result{Output: []byte("who: worker or coordinator\n")}
 	f := &fake{answers: []result{refused, takeHelp, {Output: []byte("HOOKED stella role=worker\n")}, {Output: []byte("TAKEN c1@1\n")}}}
@@ -410,6 +417,13 @@ func TestContextArguments(t *testing.T) {
 // first", so an AI whose row was once a worker's is told --role worker when it runs hold; the helper asks nova-sprint's
 // own help who the verb is for, and hooks a worker in only for a verb a worker runs.
 func TestACoordinatorsVerbNeverHooksTheCallerInAsAWorker(t *testing.T) {
+	hooked := map[string]caller{"stella": with(t, "stella"), "emma": with(t, "emma")}
+	if recordRole(hooked["stella"].Hooks, "stella", "worker") != nil || recordRole(hooked["emma"].Hooks, "emma", "coordinator") != nil {
+		t.Fatal("record")
+	}
+	callWith := func(t *testing.T, f *fake, ai string, body string) (result, error) {
+		return call(context.Background(), hooked[ai], strings.NewReader(body), testLauncher(t), f.run)
+	}
 	asWorker := result{Output: []byte("SPRINT REFUSED hold: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}
 	coordinatorHelp := result{Output: []byte("nova-sprint hold <row|stream|card>... --reason <why> [--dry-run]\nwho: coordinator\n")}
 	for _, verb := range []string{"hold", "stream add", "land"} {
