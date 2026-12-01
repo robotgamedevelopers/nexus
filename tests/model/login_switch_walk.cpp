@@ -122,7 +122,8 @@ public:
         accounts::Registry r;
         for (const std::string& a : kAccts) r.accounts.push_back(accounts::Account{a, "claude"});
         r.ais = {accounts::AI{"f", {"a1", "a2", "a3"}, "a1"}};
-        hub_->probeSignInWith([](const accounts::Account& a) { return a.name == "a2"; });
+        // The login files the helper keeps (nexus-claude-auth): a2's at the start, and each one an "as" step files.
+        hub_->probeSignInWith([this](const accounts::Account& a) { return a.name == "a2" || filed_.contains(a.name); });
         if (!hub_->useAccounts(r, nullptr).empty()) fail("useAccounts");
         hub_->adoptDefaults();
         hub_->secretsWith(&keeper_, &events_, [] { return true; }, [this] { return now_; });
@@ -138,6 +139,7 @@ public:
                 }
             }
             keeper_.files.erase(account.name);
+            filed_.erase(account.name);
             return std::string();
         });
         sync::SignInHooks hooks;
@@ -175,6 +177,7 @@ public:
                 std::string op;
                 std::size_t k;
                 std::string a;
+                std::string c = {};     // "as": the account the person signed in as
             };
             std::vector<Op> ops;
             for (std::size_t k = 0; k < 2; ++k) {
@@ -195,10 +198,14 @@ public:
                 if (running(a)) {
                     ops.push_back({"ok", 0, a});
                     ops.push_back({"fail", 0, a});
+                    // The person signs in as another of the accounts than the one the sign-in was started for.
+                    for (const std::string& c : kAccts) {
+                        if (c != a) ops.push_back({"as", 0, a, c});
+                    }
                 }
             }
             const Op& o = ops[pick(ops.size())];
-            step(o.op, o.k, o.a);
+            step(o.op, o.k, o.a, o.c);
         }
     }
 
@@ -206,7 +213,7 @@ public:
     bool fired() const {
         if (fault_ != Fault::None) return fired_;
         return movedOnOk_ > 0 && movedAtOnce_ > 0 && stayedOnFail_ > 0 && logouts_ > 0 && retires_ > 0 &&
-               bothWaiting_ > 0;
+               bothWaiting_ > 0 && movedOnAs_ > 0;
     }
 
     void write(const std::string& path, std::uint64_t seed) const {
@@ -239,7 +246,7 @@ private:
         return hub_->apply(a, why, "c1");
     }
 
-    void step(const std::string& op, std::size_t k, const std::string& a) {
+    void step(const std::string& op, std::size_t k, const std::string& a, const std::string& c) {
         const sync::SessionId id = ids_[k];
         std::string why;
         if (op == "claim") {
@@ -277,6 +284,20 @@ private:
             const bool waited = w.contains(a) && !w.at(a).empty();
             hub_->signInExited(a, hub_->signIns().flowOf(a)->first, "it exited 1");
             if (waited) ++stayedOnFail_;
+        } else if (op == "as") {
+            // The helper kept the login under c before the hub hears of it (nexus-claude-auth file_login), and the
+            // runner says which account that was (Hub::signInEnrolledAs).
+            const auto& w = hub_->switchesWaiting();
+            const std::set<sync::SessionId> waiting = w.contains(a) ? w.at(a) : std::set<sync::SessionId>{};
+            const std::uint64_t flow = hub_->signIns().flowOf(a)->first;
+            filed_.insert(c);
+            hub_->signInEnrolledAs(a, c, "claude", flow);
+            if (!hub_->signedIn().contains(c)) fail("the login kept under " + c + " did not sign it in");
+            if (running(a)) fail("the sign-in of " + a + " still runs after it ended as " + c);
+            for (sync::SessionId s : waiting) {
+                if (store_.find(s)->info.account != c) fail("a session waiting on " + a + " is not on " + c);
+                ++movedOnAs_;
+            }
         } else if (op == "start") {
             driver_[id] = on(k);
         } else if (op == "retire") {
@@ -290,7 +311,7 @@ private:
             if (!apply(out, &why) || !why.empty()) fail("the hub refused /logout of " + a + ": " + why);
             ++logouts_;
         }
-        record(op, k, a);
+        record(op, k, a, c);
     }
 
     template <class F>
@@ -307,7 +328,7 @@ private:
         return out + "}";
     }
 
-    void record(const std::string& op, std::size_t k, const std::string& a) {
+    void record(const std::string& op, std::size_t k, const std::string& a, const std::string& c) {
         std::string flow = "(", pending = "(";
         for (std::size_t j = 0; j < kAccts.size(); ++j) {
             const std::string& acct = kAccts[j];
@@ -329,7 +350,7 @@ private:
         pending += ")";
         std::ostringstream r;
         r << "[op |-> " << q(op) << ", s |-> " << q(kSessions[k]) << ", a |-> " << q(a.empty() ? kNone : a)
-          << ", on |-> " << fnOf([this](std::size_t j) { return q(on(j)); })
+          << ", c |-> " << q(c.empty() ? kNone : c) << ", on |-> " << fnOf([this](std::size_t j) { return q(on(j)); })
           << ", signedIn |-> " << setOf(hub_->signedIn()) << ", flow |-> " << flow << ", pending |-> " << pending
           << ", driver |-> " << fnOf([this](std::size_t j) { return q(driver_.at(ids_[j])); }) << "]";
         trace_.push_back(r.str());
@@ -348,6 +369,8 @@ private:
     std::map<std::string, std::uint64_t> process_;
     std::string initOn_, initSignedIn_;
     std::size_t movedOnOk_ = 0, movedAtOnce_ = 0, stayedOnFail_ = 0, logouts_ = 0, retires_ = 0, bothWaiting_ = 0;
+    std::size_t movedOnAs_ = 0;         // sessions moved to the account a sign-in ended as
+    std::set<std::string> filed_;       // the accounts whose login an "as" step filed (the probe reads it)
     bool fired_ = false;
     std::vector<std::string> trace_;
 };

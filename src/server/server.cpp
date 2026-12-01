@@ -980,6 +980,10 @@ void Server::openSignIn(const std::string& host) {
     e.enrolled = [this](const std::string& account, const std::string& provider, std::uint64_t id) {
         hub_->signInEnrolled(account, provider, id);
     };
+    e.enrolledAs = [this](const std::string& account, const std::string& actual, const std::string& provider,
+                          std::uint64_t id) {
+        hub_->signInEnrolledAs(account, actual, provider, id);
+    };
     e.exited = [this](const std::string& account, std::uint64_t id, const std::string& why) {
         hub_->signInExited(account, id, why);
     };
@@ -1005,8 +1009,23 @@ void Server::openSignIn(const std::string& host) {
                 hub_->signInExited(account, id, "install nexus-claude-auth beside nexus-server and configure the Claude executable");
                 return;
             }
-            signIns_->start(id, account, a->provider, {verifiedHelper_, "enroll", "--account-dir",
-                paths_.accounts + "/" + account, "--email", a->email, "--claude", authClaude_});
+            // The account's email only fills in the browser's login page. Whoever signs in, the login is kept: under
+            // this account when it is this one's, under the account whose email it is otherwise (--file, one for
+            // each other Claude account with an email), and the hub moves the conversation there
+            // (Hub::signInEnrolledAs).
+            std::vector<std::string> command{verifiedHelper_, "enroll", "--account-dir",
+                paths_.accounts + "/" + account, "--email", a->email, "--claude", authClaude_};
+            for (const auto& other : registry->accounts) {
+                if (other.name != account && other.requiresVerifiedEmail()) {
+                    std::error_code made;
+                    std::filesystem::create_directories(paths_.accounts + "/" + other.name, made);
+                    std::filesystem::permissions(paths_.accounts + "/" + other.name,
+                        std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, made);
+                    command.push_back("--file");
+                    command.push_back(other.email + "=" + paths_.accounts + "/" + other.name);
+                }
+            }
+            signIns_->start(id, account, a->provider, std::move(command));
             return;
         }
         if (a->provider == "claude") {

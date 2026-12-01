@@ -1403,6 +1403,8 @@ void switchNoticeBubble() {
     const std::string email = "subscriber@example.test";
     const auto end = static_cast<std::uint32_t>(prefix.size() + email.size());
     h.model.append(0, Entry{EntryKind::Notice, prefix + email + " (work)", end});
+    // The person's prompt between them: each switch is then its own event (switchRunIsOneBubble has the run).
+    h.model.append(0, Entry{EntryKind::Person, "carry on"});
     h.model.append(0, Entry{EntryKind::Notice, prefix + "spare", static_cast<std::uint32_t>(prefix.size())});
     const std::string line = prefix + email;
     const PrRect notice = [&] {
@@ -1430,6 +1432,49 @@ void switchNoticeBubble() {
                   std::abs(fill.b - 0.690f) < 0.004f && fill.a == 1);
             CHECK(near(h.bounds(h.findText(h.window(), text)).left, notice.left));
         }
+    }
+}
+
+// A run of account switches with nothing shown between them is one bubble, the latest (Glenn, 2026-12-01, of ten
+// "Switched to ..." bubbles stacked from going back and forth: "can you make them just a status notification that
+// replaces the previous one, not stacking like this?"). A switch the person then works after stays in the history
+// ("if I actually type some stuff and engage with the AI and the AI works then yes, sure stick it in the history").
+// Plant: drop the pop in itemsOf; every switch of the run shows.
+void switchRunIsOneBubble() {
+    const std::string prefix(kAccountSwitchPrefix);
+    for (const bool hide : {true, false}) {
+        Harness h;
+        h.view.hideMode = hide;
+        const auto switched = [&](const std::string& email) {
+            const auto end = static_cast<std::uint32_t>(prefix.size() + email.size());
+            h.model.append(0, Entry{EntryKind::Notice, prefix + email + " (work)", end});
+        };
+        const auto shows = [&](const std::string& email) {
+            return h.findText(h.window(), prefix + email) != kPrLayoutNodeNone;
+        };
+        const auto frames = [&] { for (int i = 0; i < 3; ++i) h.frame(); };
+        h.model.append(0, Entry{EntryKind::Person, "hello"});
+        switched("a@example.test");
+        frames();
+        CHECK(shows("a@example.test"));
+        // Back and forth, one at a time as the person does it: each replaces the one before.
+        switched("b@example.test");
+        frames();
+        CHECK(!shows("a@example.test") && shows("b@example.test"));
+        switched("a@example.test");
+        switched("c@example.test");
+        frames();
+        CHECK(!shows("a@example.test") && !shows("b@example.test") && shows("c@example.test"));
+        // The person types and the AI works: that switch is history now, and the next one is a bubble of its own.
+        h.model.append(0, Entry{EntryKind::Person, "do it"});
+        h.model.append(0, Entry{EntryKind::AI, "done"});
+        switched("d@example.test");
+        frames();
+        CHECK(shows("c@example.test") && shows("d@example.test"));
+        switched("e@example.test");
+        frames();
+        CHECK(shows("c@example.test") && !shows("d@example.test") && shows("e@example.test"));
+        CHECK(h.findText(h.window(), "do it") != kPrLayoutNodeNone && h.findText(h.window(), "done") != kPrLayoutNodeNone);
     }
 }
 
@@ -8615,15 +8660,15 @@ int main(int argc, char** argv) {
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(link.sent.size() == sent && h.active().draft == "draft kept again");
-        // The runner's refusal names the email that signed in beside the account's (signin_runner.cpp claudeEmailDiffers).
+        // The card carries no status text (Glenn, 2026-12-01: "Stop showing me status text in the popup"): a sign-in's
+        // failure is a notice in the conversation, never a caption in the card.
         const std::string failure = "Could not sign in to c@example.test. You signed in to Claude as other@example.test, "
-                                    "but this account is c@example.test. In the browser, switch Claude to c@example.test "
-                                    "(claude.ai \u203a your initials \u203a Log out, or switch account), then pick the "
-                                    "account again.";
+                                    "and no account here has that email.";
         h.model.append(h.model.active(), {EntryKind::Notice, failure});
         h.model.append(h.model.active(), {EntryKind::Notice, "c needs signing in: try again"});
         h.frame();
-        CHECK(h.hasText(h.view.accountMenu, failure));
+        CHECK(h.view.accountMenu != kPrLayoutNodeNone && !h.hasText(h.view.accountMenu, failure));
+        CHECK(!h.hasText(h.view.accountMenu, "Could not sign in") && !h.hasText(h.view.accountMenu, "Signing in to"));
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
         CHECK(h.active().draft == "draft kept again" && h.view.accountMenu != kPrLayoutNodeNone);
@@ -8978,6 +9023,7 @@ int main(int argc, char** argv) {
     aPromptShownFirstIsBoldInItsFirstFrame();
     noModelUnderThePrompt();
     switchNoticeBubble();
+    switchRunIsOneBubble();
     noAttentionDotOnTabs();
     driverErrorShowsItsDetailOneClickAway();
     namedBusBubbles();

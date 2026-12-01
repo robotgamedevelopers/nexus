@@ -1190,33 +1190,15 @@ struct Builder {
         }
     }
 
-    void signInFailure(PrLayoutNode parent, const SignInAccount& account) {
-        if (account.name.empty() || !model.tab_count()) return;
-        std::string_view message = view.signInFeedback ? view.signInFeedback(model.tab(model.active()).id) : std::string_view{};
-        const auto& entries = model.tab(model.active()).transcript;
-        const auto needed = account.name + " needs signing in:";
-        const auto failure = "Could not sign in to " + account.email + ". ";
-        // A failed browser return queues a fresh offer immediately after its failure notice.
-        for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-            if (it->kind != EntryKind::Notice) break;
-            if (it->text.starts_with(needed)) continue;
-            if (!account.email.empty() && it->text.starts_with(failure)) message = it->text;
-            break;
-        }
-        if (!message.empty()) {
-            auto appearance = textStyle(PrKitTextRole_BodySmall, kNoticeTone, PrKitTextAlign_Center);
-            appearance.wrap = PrKitWrap_Wrap;
-            caption(parent, message, appearance);
-        }
-    }
+    // The sign-in card and the account card carry no status text: no "Signing in to ...", no "did not finish", no
+    // reason a sign-in failed (Glenn, 2026-12-01: "Stop showing me status text in the popup"). The row being signed in
+    // is the highlighted one (AccountPicker), and the card goes when the login is there.
 
     void accountPanel(PrLayoutNode parent) {
         if (view.accounts.slotPicker()) return;
         const auto& selected = view.windowApp.signInAccount;
         if (view.windowApp.surface.items && !asking) {
             accountSelector(parent, *view.windowApp.surface.items);
-            if (view.accountMenu != kPrLayoutNodeNone && view.choiceKind.empty())
-                signInFailure(view.accountMenu, selected);
             return;
         }
         if (selected.name.empty()) return;
@@ -1239,7 +1221,6 @@ struct Builder {
             record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &ink);
             prLayoutTreeFrameSetStyle(tree, email, prLayoutStyleIntern(tree, &record));
         }
-        signInFailure(button, selected);
         label(button, look.words.sign_in_hint, textStyle(PrKitTextRole_BodySmall, PrKitTone_Inverse, PrKitTextAlign_Center));
         if (prKitActivated(kit, button) && view.activateSignIn)
             view.activateSignIn();
@@ -2056,6 +2037,21 @@ struct Builder {
                     const bool shortened = j + 1 < known->continues.size() && known->continues[j + 1];
                     height = known->height[j] + (shortened ? shorter : 0);
                 }
+            }
+            // An account switch replaces the switch shown just above it: a run of switches with nothing shown between
+            // them is one bubble, the latest (Glenn, 2026-12-01: "can you make them just a status notification that
+            // replaces the previous one, not stacking like this?"). A switch with something after it (a prompt, the
+            // AI's work) stays where it happened: "if I actually type some stuff and engage with the AI and the AI
+            // works then yes, sure stick it in the history."
+            if (!switchLine(e).empty() && !items.first.empty() && items.count.back() == 1 &&
+                    !switchLine(entries[items.first.back()]).empty()) {
+                items.first.pop_back();
+                items.lines.pop_back();
+                items.chars.pop_back();
+                items.count.pop_back();
+                items.height.pop_back();
+                items.continues.pop_back();
+                std::erase_if(items.declared, [&](const auto& d) { return d.first >= items.first.size(); });
             }
             items.first.push_back(uint32_t(i));
             items.lines.push_back(lines);
