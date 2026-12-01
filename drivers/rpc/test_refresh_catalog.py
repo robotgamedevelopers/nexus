@@ -1,0 +1,96 @@
+"""refresh_catalog's command line, for every harness: the offline fake harness (fake_harness.py) answers it."""
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from nexus_rpc import account_runtime, antigravity_account, grok_account, refresh_catalog
+
+HERE = Path(__file__).resolve().parent
+
+
+class RefreshCatalog(unittest.TestCase):
+    @contextlib.contextmanager
+    def account(self, provider, *, signed_in=True):
+        """A server home with one account of the provider, and the fake harness as its program."""
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            account = root / ".nexus/server/harness" / provider / "sample"
+            account.mkdir(parents=True, mode=0o700)
+            for parent in account.parents:
+                if parent == root:
+                    break
+                parent.chmod(0o755)
+            fake = root / provider
+            fake.write_text("#!" + sys.executable + "\n" + (HERE / "fake_harness.py").read_text())
+            fake.chmod(0o700)
+
+            def command(binary, home, cwd, **kwargs):
+                # The vendor's own launch line is the driver tests' (test_driver.run_fixture): the fake takes no flags.
+                (home / "room").mkdir(mode=0o700, exist_ok=True)
+                return [str(binary)]
+
+            with mock.patch.dict(os.environ, {"HOME": str(root)}), \
+                    mock.patch.object(grok_account, "chat_command", command), \
+                    mock.patch.object(antigravity_account, "chat_command", command):
+                if signed_in:
+                    account_runtime.store_receipt(account, provider)
+                yield root, account, fake
+
+    def test_grok_and_antigravity_refresh_from_the_command_line(self):
+        # Each lists its models to the named account's session, and the catalog the window's pickers read is written.
+        expected = {
+            "grok": {"gemini-4-neon": ["low", "medium", "high", "xhigh"], "gemini-4-carbon": [],
+                     "gemini-pro-orchestrator": []},
+            "antigravity": {"gemini-4-neon": ["low", "medium", "high", "xhigh"],
+                            "gemini-4-carbon": ["low", "medium", "high"], "gemini-pro-orchestrator": []},
+        }
+        for provider, models in expected.items():
+            with self.subTest(provider=provider), self.account(provider) as (root, account, fake):
+                (account / "acp-config-options").touch()
+                (account / "catalog-only").touch()
+                self.assertEqual(refresh_catalog.main([provider, str(fake), "--account", "sample"]), 0)
+                catalog = json.loads((root / ".nexus/server/catalogs" / f"{provider}.json").read_text())
+                self.assertEqual(catalog["models"], models)
+                self.assertEqual(catalog["order"], list(models))
+                # A catalog read only: the session is opened and nothing is prompted.
+                methods = (account / "methods.log").read_text().split()
+                self.assertIn("session/new", methods)
+                self.assertNotIn("session/prompt", methods)
+
+    def test_refusals_say_why(self):
+        # Grok and Antigravity need a signed-in account; the others take none. Each refusal says what to do and
+        # writes no catalog.
+        cases = (
+            (["grok", "{fake}"], True, "name its account with --account"),
+            (["antigravity", "{fake}", "--account", "sample"], False, "is not signed in"),
+            (["grok", "{fake}", "--account", "../x"], True, "invalid account name"),
+            (["muse", "{fake}", "--account", "sample"], True, "leave out --account"),
+        )
+        for argv, signed_in, said in cases:
+            provider = argv[0]
+            with self.subTest(argv=argv), self.account(provider, signed_in=signed_in) as (root, _, fake):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+                    refresh_catalog.main([a.format(fake=fake) for a in argv])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(said, stderr.getvalue())
+                self.assertFalse((root / ".nexus/server/catalogs").exists())
+
+    def test_a_session_with_no_models_is_an_error(self):
+        # Grok's session lists no model: the refresh fails saying so, never a silent success with no catalog.
+        with self.account("grok") as (root, _, fake):
+            with self.assertRaises(SystemExit) as raised:
+                refresh_catalog.main(["grok", str(fake), "--account", "sample"])
+            self.assertIn("listed no models", str(raised.exception.code))
+            self.assertFalse((root / ".nexus/server/catalogs/grok.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
