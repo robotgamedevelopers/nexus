@@ -1651,11 +1651,18 @@ int privateSignIn(const std::string& binary, const std::string& dir, const std::
     // Keep the drivers command's words free of spaces even if the source tree or interpreter path contains them.
     std::filesystem::create_symlink(python, dir + "/python");
     std::filesystem::create_symlink(fixture, dir + "/enroll.py");
+    // The words the enroller gives Codex (drivers/rpc/nexus_rpc/codex_account.py login_command): its ordinary browser
+    // login, ChatGPT only, the login kept in a file. Device auth was dropped for the browser login (f484b8b8); a fake
+    // that still asked for it exited 1 before writing anything, and the sign-in never finished.
     const std::string provider = dir + "/fake-codex";
     CHECK(writeFile(provider, R"(#!/bin/sh
 set -eu
+test "$#" = 5
 test "$1" = login
-test "$2" = --device-auth
+test "$2" = -c
+test "$3" = 'forced_login_method="chatgpt"'
+test "$4" = -c
+test "$5" = 'cli_auth_credentials_store="file"'
 umask 077
 printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-refresh"}}' > "$CODEX_HOME/auth.json"
 )"));
