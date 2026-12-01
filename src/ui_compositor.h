@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "pr/draw_list.h"
 #include "pr/layout_compositor.h"
 #include "pr/ui.h"
 
@@ -18,6 +19,15 @@ inline PrUi* createUi(PrLayoutTree* tree, PrLayoutClockFn now = nullptr, void* c
         .present = nullptr, .wantFrame = nullptr, .interval = 0, .canvasFilled = false};
     PrUiDesc ui{.tree = tree, .compositor = prLayoutCompositorCreate(&desc)};
     return prUiCreate(&ui);
+}
+
+// Makes the compositor's frame of what the last prUiFrame committed and drops it, as the window draws one after each of
+// its frames (Prax's studio window, renderFrame): a compositor wants a frame (PrAppOutput::wantsFrame) until it has made
+// one of each change. For a host that reads prUiOutput but shows nothing.
+inline void presentUi(PrUi* ui) {
+    PrDrawList* list = prDrawListCreate();
+    prLayoutCompositorPlay(prUiCompositor(ui), 0, list);
+    prDrawListRelease(list);
 }
 
 // Frees a context that createUi made, and then its compositor.

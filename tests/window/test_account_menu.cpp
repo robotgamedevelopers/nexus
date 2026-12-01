@@ -167,6 +167,7 @@ struct Window {
                 .background = PrKitBackground(PrKitBackground_App)});
             w.host.buildAbove(w.kit, root, w.extent);
         }, this);
+        presentUi(ui);
         const PrAppOutput out = prUiOutput(ui);
         editing = out.hasTextInput;
         wantsFrame = out.wantsFrame;

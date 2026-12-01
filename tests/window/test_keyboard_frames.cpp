@@ -191,6 +191,7 @@ struct Window {
                 .background = PrKitBackground(PrKitBackground_App)});
             w.host.buildAbove(w.kit, root, r.box);
         }, &round);
+        presentUi(ui);
         const PrAppOutput out = prUiOutput(ui);
         ++frameNo;
         if (out.hasTextInput && !editing) rose = frameNo;
