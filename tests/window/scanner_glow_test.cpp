@@ -21,7 +21,7 @@ int failures = 0;
     } while (0)
 
 // The shipped sweep (window_app.h TranscriptStyle: scannerCurve, scannerSeconds; config.json ui_style scanner_spread).
-const nexus::MotionCurve kCurve{{0, 0}, {0.08, 0}, {0.5, 1}, {0.58, 1}, {1, 0}};
+const nexus::MotionCurve kCurve{{0, 0}, {0.5, 1}, {1, 0}};
 
 nexus::ScannerSweep sweep(unsigned lamps, double decay) {
     return nexus::ScannerSweep{&kCurve, 1.5, 0.55, decay, lamps};
@@ -32,7 +32,7 @@ int level(double light) { return int(std::lround(light * 255)); }
 // The decay setting is what the glow does: a lamp the head left a while ago is lit by the glow, more with a slower
 // decay, not at all with none; the head's own light is the same whatever the decay.
 void decaySettingDrivesTheGlow() {
-    const double running = 0.57 * 1.5;   // the head at the last lamp; the first was passed at 0.08 of the cycle
+    const double running = 0.5 * 1.5;    // the head at the last lamp; the first was left at the start of the cycle
     const auto none = sweep(4, 0).lights(running);
     const auto quick = sweep(4, 0.2).lights(running);
     const auto slow = sweep(4, 0.7).lights(running);
@@ -41,8 +41,8 @@ void decaySettingDrivesTheGlow() {
         slower[0]);
     CHECK(level(none[0]) == 0);
     CHECK(quick[0] > none[0] && slow[0] > quick[0] + 0.3 && slower[0] > slow[0]);
-    // e^(-age/decay), age from when the head left the lamp: 0.08 of the cycle, a little later for its width.
-    CHECK(slow[0] > std::exp(-(0.57 - 0.08) * 1.5 / 0.7) && slow[0] < std::exp(-(0.57 - 0.15) * 1.5 / 0.7));
+    // e^(-age/decay), age from when the head left the lamp: the start of the cycle, a little later for its width.
+    CHECK(slow[0] > std::exp(-(0.5 - 0.0) * 1.5 / 0.7) && slow[0] < std::exp(-(0.5 - 0.07) * 1.5 / 0.7));
     CHECK(level(none[3]) == 255 && level(slow[3]) == 255);
     // The lamps between fall off toward the oldest: a trail, brightest next to the head.
     CHECK(slow[2] > slow[1] && slow[1] > slow[0]);
@@ -115,7 +115,7 @@ void aPipComesAndGoesWhole() {
             CHECK(changed.span(running) == before && changed.span(running + 1.5) == after);
             for (unsigned i = 0; i < std::min(before, after); ++i) CHECK(was[i] == is[i]);
             // The next cycle, at its far end, the head is on the last lamp there is.
-            const auto next = changed.lights(1.5 * 3.54);
+            const auto next = changed.lights(1.5 * 3.5);
             CHECK(level(next[after - 1]) == 255);
         }
     }
