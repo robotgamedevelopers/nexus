@@ -186,13 +186,13 @@ jobs:
           (cd tools/sprint && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
           # The fleet records helper (tools/config): its unit tests, on rows alone.
           (cd tools/config && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
-          for helper in roadmap cairn; do
+          for helper in cairn; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .)
           done
           # The Go helpers folded into nexus (tools/nexusgo) as one plain program, the tests' stand-in for nexus, under
           # each helper's name: the same dispatch nexus's nexus_go_main runs.
           (cd tools/nexusgo && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-go" .)
-          for helper in reserve; do ln -s nexus-go "$runtime/nexus-$helper"; done
+          for helper in reserve roadmap; do ln -s nexus-go "$runtime/nexus-$helper"; done
           export NEXUS_TEST_ROADMAP="$runtime/nexus-roadmap" NEXUS_TEST_CAIRN="$runtime/nexus-cairn"
           export NEXUS_TEST_RESERVE="$runtime/nexus-reserve"
           python3 -m venv "$runtime/venv"
@@ -306,12 +306,9 @@ jobs:
           helpers=$(mktemp -d "$RUNNER_TEMP/nexus-helpers.XXXXXX")
           trap 'rm -rf "$helpers"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          for helper in roadmap; do
-            (cd "../../tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$helpers/nexus-$helper" .)
-          done
           # The Go helpers folded into nexus (tools/nexusgo), as server-policy builds them.
           (cd ../../tools/nexusgo && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$helpers/nexus-go" .)
-          for helper in reserve; do ln -s nexus-go "$helpers/nexus-$helper"; done
+          for helper in reserve roadmap; do ln -s nexus-go "$helpers/nexus-$helper"; done
           export NEXUS_TEST_ROADMAP="$helpers/nexus-roadmap" NEXUS_TEST_RESERVE="$helpers/nexus-reserve"
           npm run build
           npm run lint
@@ -408,7 +405,7 @@ jobs:
   # stored data means. Go comes from the runner's machine (the fleet's sdk/bin); the compiler is built once per pin and
   # runner, and kept outside the workspace under ~/.cache/nexus-ci/<runner>/schema.
   # The roadmap (docs/roadmap.sexp) parses and docs/ROADMAP.md's tables are what it renders: the repository's own
-  # roadmap tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs), built here with the fleet's Go. First a copy of
+  # roadmap tool (tools/roadmap, nexus-roadmap: nova-roadmap's verbs, a verb of nexus), built here with the fleet's Go. First a copy of
   # the roadmap with its last parenthesis cut, which the check must refuse.
   roadmap:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -422,7 +419,9 @@ jobs:
         run: |
           set -euo pipefail
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          (cd tools/roadmap && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/nexus-roadmap" .)
+          # nexus-roadmap is a verb of nexus (tools/nexusgo): its Go half as a plain program, under the helper's name.
+          (cd tools/nexusgo && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/nexus-go" .)
+          ln -sf nexus-go "$RUNNER_TEMP/nexus-roadmap"
       - name: The check refuses a roadmap that does not parse, as planted
         shell: bash
         run: |

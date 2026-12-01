@@ -529,14 +529,6 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_ai_health)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
-    set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
-    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
-        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap .
-        WORKING_DIRECTORY ${roadmap_src}
-        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
-        VERBATIM)
-    add_custom_target(nexus_roadmap_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap)
     set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
@@ -549,7 +541,7 @@ if(NEXUS_LINK)
     # The Go helpers folded into the program (tools/nexusgo): one c-archive, linked into nexus below; each is a verb of
     # nexus and a link bin/nexus-<verb> to it (launch_mode.h kGoVerbs), made with the program's other names.
     include(cmake/nexusgo.cmake)
-    set(NEXUS_GO_VERBS reserve nova sprint secrets sandbox)
+    set(NEXUS_GO_VERBS reserve nova sprint secrets sandbox roadmap)
 
     foreach(helper IN ITEMS tools config)
         if(helper STREQUAL "tools")
@@ -738,7 +730,7 @@ if(TARGET nexus)
         # (the Go tools, nexus-claude-auth, and the sandbox's bwrap and socat on Linux) are built beside it.
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=1 NEXUS_HAS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_server_main nexus_signin_open nexus_link_relay_main)
-        add_dependencies(nexus nexus_roadmap_tool nexus_cairn_tool nexus_tools_tool
+        add_dependencies(nexus nexus_cairn_tool nexus_tools_tool
             nexus_config_tool)
         # The Go helpers (tools/nexusgo): one Go runtime in the program, whose nexus_go_main runs a helper by its verb or
         # name (launch_mode.h kGoVerbs).

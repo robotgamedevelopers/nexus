@@ -40,7 +40,7 @@
 // of (:id "<task id>" :state :done :evidence (...)) forms, applied in file-name
 // order and held to the same rule; one bad entry refuses the whole load.
 
-package main
+package roadmap
 
 import (
 	"errors"

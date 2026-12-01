@@ -11,7 +11,7 @@
 // Every refusal is a *Refusal, so the command that opens a file can print one line
 // and stop, never a partial parse.
 
-package main
+package roadmap
 
 import (
 	"fmt"

@@ -4,7 +4,7 @@
 // nova-work markers are generated; everything else on the page is written by
 // hand. The data is read as data, never evaluated, and the same data makes the
 // same bytes. `nova-roadmap help` is the manual.
-package main
+package roadmap
 
 import (
 	"errors"
@@ -18,11 +18,13 @@ import (
 	"strings"
 )
 
-// version is set at build time (-ldflags "-X main.version=v1.2.3"); otherwise
+// version is set at build time (-ldflags "-X nexus.local/roadmap.version=v1.2.3"); otherwise
 // the module version go install recorded, or "dev".
 var version string
 
-func main() {
+// Main is nexus-roadmap (nova-roadmap's verbs, and mcp-call): the verb roadmap of the one program (tools/nexusgo), run
+// with os.Args as the helper's own. It exits the process.
+func Main() {
 	if len(os.Args) == 2 && os.Args[1] == "mcp-call" {
 		os.Exit(mcpCall(os.Stdin, os.Stdout, os.Stderr))
 	}
