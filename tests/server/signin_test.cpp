@@ -78,6 +78,35 @@ sync::SecretValue secret(const std::string& s) {
 
 void urls() {
     sync::SignInTarget t;
+    // The choose-the-account form of Claude's sign-in (Glenn, 2026-12-01, of the authorize page taking the browser's
+    // own Claude session without a word: "it's a footgun"): Claude's login page with the email filled in, returning to
+    // the authorize page with the same query less the hint. The address claude.ai itself sends a browser with no
+    // session to has this shape.
+    const std::string authorize = "code=true&client_id=c1&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A"
+                                  "49862%2Fcallback&scope=user%3Aprofile+user%3Ainference&state=S1";
+    const std::string chosen = "https://claude.ai/login?email=glenn.fiedler%40gmail.com&selectAccount=true&returnTo="
+        "%2Foauth%2Fauthorize%3Fcode%3Dtrue%26client_id%3Dc1%26response_type%3Dcode%26redirect_uri%3Dhttp%253A%252F"
+        "%252Flocalhost%253A49862%252Fcallback%26scope%3Duser%253Aprofile%2Buser%253Ainference%26state%3DS1";
+    for (const std::string page : {"https://claude.com/cai/oauth/authorize?", "https://claude.ai/oauth/authorize?"}) {
+        CHECK(sync::claudeChooseAccountUrl(page + authorize + "&login_hint=other%40example.test",
+                                           "glenn.fiedler@gmail.com") == chosen);
+        CHECK(sync::claudeChooseAccountUrl(page + "login_hint=x%40y&" + authorize, "glenn.fiedler@gmail.com") == chosen);
+        CHECK(sync::claudeChooseAccountUrl(page + authorize, "glenn.fiedler@gmail.com") == chosen);
+    }
+    // Its host is one a Claude sign-in may open, and what comes back from it is the authorize page as it was.
+    CHECK(sync::urlHost(chosen) == "claude.ai");
+    CHECK(sync::queryValue(chosen.substr(chosen.find('?') + 1), "returnTo") == "/oauth/authorize?" + authorize);
+    CHECK(sync::queryValue(chosen.substr(chosen.find('?') + 1), "email") == "glenn.fiedler@gmail.com");
+    // Left as it is: no email, another page or host, a fragment, an empty query.
+    for (const std::string& same : {std::string("https://claude.com/cai/oauth/authorize?") + authorize,
+                                    std::string("https://platform.claude.com/oauth/authorize?") + authorize,
+                                    std::string("https://claude.com/other?") + authorize,
+                                    std::string("https://claude.ai.example.test/oauth/authorize?") + authorize,
+                                    std::string("https://claude.ai/oauth/authorize?") + authorize + "#frag",
+                                    std::string("https://claude.ai/oauth/authorize?")}) {
+        const bool first = same == std::string("https://claude.com/cai/oauth/authorize?") + authorize;
+        CHECK(sync::claudeChooseAccountUrl(same, first ? "" : "glenn.fiedler@gmail.com") == same);
+    }
     CHECK(sync::parseSignInUrl("claude", kUrl, &t));
     CHECK(t.port == 54545 && t.path == "/callback" && t.state == kState);
     CHECK(sync::parseSignInUrl("claude", "https://claude.ai/a?redirect_uri=http://127.0.0.1:9/cb/x&state=s", &t));
@@ -1011,6 +1040,80 @@ void hubSwitch() {
     CHECK(!claim("a2", "") && on() == "a1");
     // a3's provider has no in-app sign-in: no switch through it.
     CHECK(!claim("a3", "w3") && on() == "a1");
+}
+
+// The person signed in as another of the AI's accounts than the one the sign-in was started for (Glenn, 2026-12-01:
+// "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end." and "Stop with
+// the silly cross-account shit."). The login is that account's and the helper kept it there: that account is signed
+// in, the conversation that asked moves to it, and nothing is refused or said to have not finished.
+void hubEnrolledAs() {
+    store::MemFs fs;
+    Keeper k;
+    Server s(fs, k);
+    std::string why;
+    auto claim = [&](const std::string& account, const std::string& token) {
+        sync::Action a;
+        a.num = ++s.num;
+        a.kind = sync::ActionKind::SignInClaim;
+        a.session = 1;
+        a.account = account;
+        a.text = token;
+        return s.hub->apply(a, &why, "c1");
+    };
+    const auto on = [&] { return s.store.find(1)->info.account; };
+    // The session goes to a2, which is signed in, then asks for a1, which is not: a1's sign-in starts.
+    CHECK(claim("a2", "w1") && on() == "a2");
+    CHECK(claim("a1", "w1") && on() == "a2" && s.runner.started.size() == 1);
+    const auto flow = s.hub->signIns().flowOf("a1");
+    CHECK(flow.has_value());
+    if (!flow) return;
+    const std::size_t logins = s.responder.logins.size();
+    // Another flow's id, another provider, an account that is not there, or the asked account itself: nothing.
+    s.hub->signInEnrolledAs("a1", "a2", "claude", flow->first + 7);
+    s.hub->signInEnrolledAs("a1", "a2", "codex", flow->first);
+    CHECK(s.hub->signIns().live("a1") && s.responder.logins.size() == logins);
+    // The browser came back as a2: a2 holds the login. a1's flow ends, a2 is the one signed in, and the session that
+    // was waiting on a1 is on a2. No word of a failure in the conversation.
+    s.hub->signInEnrolledAs("a1", "a2", "claude", flow->first);
+    CHECK(s.hub->signedIn().count("a2") == 1 && s.hub->signedIn().count("a1") == 0);
+    CHECK(on() == "a2" && s.hub->switchesWaiting().count("a1") == 0);
+    CHECK(s.hub->signIns().stateOf(flow->first) == sync::SignInState::Failed);
+    CHECK(!holds(s.transcript(1), "did not finish") && !holds(s.transcript(1), "stays on"));
+    CHECK(!holds(s.transcript(1), "Could not sign in"));
+    CHECK(s.responder.logins.size() == logins + 1 && s.responder.logins.back() == "a2");
+
+    // A session sitting on the asked account, which has no login, moves too: here the browser gives a2 while the
+    // session is on a1.
+    store::MemFs fs2;
+    Keeper k2;
+    Server t(fs2, k2);
+    const auto at = [&] { return t.store.find(1)->info.account; };
+    CHECK(at() == "a1" && t.hub->signedIn().count("a1") == 0);
+    std::string said;
+    CHECK(t.hub->requestSignIn("a1", &said));
+    auto own = t.hub->signIns().flowOf("a1");
+    CHECK(own.has_value());
+    if (!own) return;
+    CHECK(t.act(sync::ActionKind::SignInClaim, own->first, "w1"));
+    t.hub->signInEnrolledAs("a1", "a2", "claude", own->first);
+    CHECK(at() == "a2" && t.hub->signedIn().count("a2") == 1);
+    CHECK(!holds(t.transcript(1), "did not finish") && !holds(t.transcript(1), "Could not sign in"));
+
+    // The login could not be read back under the account it belongs to: the sign-in ends as a failure that says so,
+    // and nothing moves.
+    store::MemFs fs3;
+    Keeper k3;
+    Server u(fs3, k3);
+    u.hub->probeSignInWith([](const accounts::Account&) { return false; });
+    u.hub->reportSignedIn("a2", false);
+    CHECK(u.hub->requestSignIn("a1", &said));
+    auto lost = u.hub->signIns().flowOf("a1");
+    CHECK(lost.has_value());
+    if (!lost) return;
+    CHECK(u.act(sync::ActionKind::SignInClaim, lost->first, "w1"));
+    u.hub->signInEnrolledAs("a1", "a2", "claude", lost->first);
+    CHECK(u.store.find(1)->info.account == "a1" && u.hub->signedIn().empty());
+    CHECK(u.hub->signIns().stateOf(lost->first) == sync::SignInState::Failed);
 }
 
 void cancelEnrollment() {
@@ -1985,7 +2088,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", hubSwitch}, {"hub_late", hub_late}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }},{"hub_late", hub_late}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

@@ -107,6 +107,13 @@ bool sameBytes(std::string_view a, std::string_view b);
 bool isQueryBytes(std::string_view query);
 // The value of `name` in a URL's query (the part after '?', without it), percent-decoded; empty when absent.
 std::string queryValue(std::string_view query, std::string_view name);
+// Claude's authorize page takes whichever account the browser is signed in to Claude as, and says so only in small
+// print ("Logged in as ..."): the login_hint is not read while a session is there (Glenn, 2026-12-01: "it's a
+// footgun"). This is the form of the same sign-in that asks which account first: Claude's own login page with
+// `email` filled in and selectAccount set, returning to the authorize page (the address claude.ai itself sends a
+// browser with no session to: /login?email=...&selectAccount=true&returnTo=/oauth/authorize?...). Only for Claude's
+// authorize page on claude.com or claude.ai, with an email; any other url comes back as it is.
+std::string claudeChooseAccountUrl(std::string_view url, std::string_view email);
 // Whether `token` may name a window's claim: 1 to kSignInTokenBytes letters and digits.
 bool isClaimToken(std::string_view token);
 // Whether a token printed by `claude setup-token` is a subscription login (an OAuth token), not an API key.

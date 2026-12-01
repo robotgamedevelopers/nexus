@@ -983,6 +983,8 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 tlc_test(tlc_login_switch_spec LoginSwitch LoginSwitch.cfg pass)
 tlc_test(tlc_login_switch_before_sign_in_rejected LoginSwitch witnesses/WSwitchBeforeSignIn.cfg invariant
          PROPERTY SwitchLandsSignedIn)
+tlc_test(tlc_login_switch_sign_in_as_misfiled_rejected LoginSwitch witnesses/WSignInAsMisfiled.cfg invariant
+         PROPERTY LoginIsItsAccounts)
 tlc_test(tlc_login_switch_logout_keeps_driver_rejected LoginSwitch witnesses/WLogoutKeepsDriver.cfg invariant
          PROPERTY DriverOnSignedIn)
 # Bound to the code: the hub's walks (login_switch_walk: claims of signed-in and unsigned accounts from both sessions,

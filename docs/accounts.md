@@ -277,13 +277,24 @@ automatic selections get this choice. Forks can set `fable_fallback_model` in se
 
 ### Signing in to the right Claude account
 
-Type `/login` in an AI’s prompt and press Enter to open the account picker. Choose the address you want to use. If the browser completes sign-in with a different email, Nexus shows the verification failure in the sign-in window.
+Type `/login` in an AI’s prompt and press Enter to open the account picker, or `/login <email>` to sign in to that
+account directly. Choose the address you want to use and sign in in the browser. That is all there is to it (Glenn,
+2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end.").
 
-Use the email on the centered sign-in card to choose the matching identity in Claude's browser page.
-Your browser may already be signed in to a different Claude account. Select the intended account,
-or sign out of Claude in that browser and sign in with the displayed email. Nexus accepts the grant
-only when Claude reports that email for the login just completed. A mismatch or missing identity
-leaves the selected slot awaiting sign-in.
+The account's email only fills in Claude's login page. The login is kept under the account whose email Claude reports
+for the login just completed, whichever account the sign-in was started for (Glenn, 2026-12-01: "Stop with the silly
+cross-account shit."):
+
+- the account you chose: it is signed in, and the conversation uses it;
+- another of the accounts here (your browser was signed in to Claude as it): the login is that account's, saved under
+  it, and the conversation moves to that account, so the account menu and the "Signed in to … as …" line show which
+  account the browser gave. Nothing is refused, and the account you chose is as it was;
+- an email that is no account's here: there is nowhere to keep that login, so it is refused in one line that names
+  the email that signed in.
+
+The sign-in card carries no status text: the row being signed in is the highlighted one, and the card goes when the
+login is there (Glenn, 2026-12-01: "Stop showing me status text in the popup"). `models/LoginSwitch.tla` holds the
+rule (SignInAs, LoginIsItsAccounts), and `link_e2e_verified_claude` runs it through the real server, helper and link.
 
 ### The server's login switch
 

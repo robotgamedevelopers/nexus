@@ -1884,6 +1884,49 @@ void Hub::signInEnrolled(const std::string& account, const std::string& provider
     }
 }
 
+// The person signed in as another of the accounts here than the one the sign-in was started for. The login is that
+// account's and the helper kept it there, so that account is signed in and the conversations that asked move to it:
+// nothing is refused and nothing is asked again (Glenn, 2026-12-01: "nexus says 'sign in with this account', i go to
+// the browser and sign in to that account. the end." and "Stop with the silly cross-account shit.").
+void Hub::signInEnrolledAs(const std::string& asked, const std::string& actual, const std::string& provider,
+                           std::uint64_t id) {
+    const auto flow = signIns_.flowOf(asked);
+    const accounts::Account* a = accounts_ ? accounts_->account(asked) : nullptr;
+    if (!flow || flow->first != id || !signInRunning(flow->second) || a == nullptr || a->provider != provider) {
+        return;
+    }
+    const accounts::Account* b = accounts_->account(actual);
+    if (b == nullptr || actual == asked || b->provider != provider || !probe_ || !probe_(*b)) {
+        signInExited(asked, id, "the login could not be kept under the account it belongs to; sign in again");
+        return;
+    }
+    // Who moves: the sessions waiting on asked's sign-in to switch, and those on asked itself, which has no login.
+    std::set<SessionId> moving;
+    if (const auto it = switchOnSignIn_.find(asked); it != switchOnSignIn_.end()) {
+        moving = std::move(it->second);
+        switchOnSignIn_.erase(it);
+    }
+    if (signedIn_.count(asked) == 0) {
+        for (SessionId session : store_.ids()) {
+            const StoredSession* s = store_.find(session);
+            if (s != nullptr && s->info.account == asked) moving.insert(session);
+        }
+    }
+    if (!moving.empty()) switchOnSignIn_[actual].insert(moving.begin(), moving.end());
+    // asked's flow ends without a word: nothing failed.
+    auto effects = signIns_.exited(asked, id, "its login is " + actual + "'s, kept there");
+    effects.notes.clear();
+    signInEffects(effects);
+    reportSignedIn(actual, true);
+    if (responder_ != nullptr) {
+        responder_->signedIn(actual);
+    }
+    if (const accounts::Account* now = accounts_->account(actual); now && !now->email.empty() &&
+            signedIn_.contains(actual)) {
+        noteAccount(actual, "Signed in to " + actual + " as " + now->email + ".");
+    }
+}
+
 void Hub::signInExited(const std::string& account, std::uint64_t id, const std::string& why) {
     auto effects = signIns_.exited(account, id, why);
     const auto* a = accounts_ ? accounts_->account(account) : nullptr;
