@@ -13,8 +13,8 @@ export const kToolResultCap = 64 * 1024;
 
 /** How to get the rest from a tool whose help shows narrowing arguments, by tool; others get kGeneralHint. */
 export const kNarrowingHints: Readonly<Record<string, string>> = {
-    nexus_sprint: 'Name one record: action show with args [<card>|<stream>|<row>] (nova-sprint help show); other verbs '
-        + 'take the arguments nova-sprint help <verb> lists.',
+    nexus_sprint: 'Name one record: action show with args [<name>]; for the queue, action queue with args ["--state", <state>] '
+        + 'or ["--json"] (nova-sprint help show, help queue).',
     nexus_registry: 'Read one record: args [<kind>, "show", <name>]; history takes --max <n> (nova-config help).',
     nexus_config: 'Read one record: action "<kind> show" with name; history takes limit and since.',
 };

@@ -30,8 +30,8 @@ class ResultCap(unittest.TestCase):
         out = cap("nexus_sprint", {"isError": False, **text(full)})
         end = notice("nexus_sprint", 1024 * 1024)
         self.assertEqual(end, "\n\n[Result truncated: the full result is 1048576 bytes; only its start is shown, 64 KiB "
-                              "with this note. Name one record: action show with args [<card>|<stream>|<row>] "
-                              "(nova-sprint help show); other verbs take the arguments nova-sprint help <verb> lists.]")
+                              "with this note. Name one record: action show with args [<name>]; for the queue, action "
+                              "queue with args [\"--state\", <state>] or [\"--json\"] (nova-sprint help show, help queue).]")
         got = out["content"][0]["text"]
         self.assertEqual(size(got), CAP)
         self.assertEqual(got, "a" * (CAP - size(end)) + end)

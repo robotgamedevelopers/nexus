@@ -28,8 +28,8 @@ void test('a result over the cap is cut to the cap with the exact notice and the
     const got = out.content[0]?.type === 'text' ? out.content[0].text : '';
     const notice = truncationNotice('nexus_sprint', 1024 * 1024);
     assert.equal(notice, '\n\n[Result truncated: the full result is 1048576 bytes; only its start is shown, 64 KiB with '
-        + 'this note. Name one record: action show with args [<card>|<stream>|<row>] (nova-sprint help show); other '
-        + 'verbs take the arguments nova-sprint help <verb> lists.]');
+        + 'this note. Name one record: action show with args [<name>]; for the queue, action queue with args ["--state", '
+        + '<state>] or ["--json"] (nova-sprint help show, help queue).]');
     assert.equal(bytes(got), kToolResultCap);
     assert.equal(got, 'a'.repeat(kToolResultCap - bytes(notice)) + notice);
     assert.equal(out.isError, false);
