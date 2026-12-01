@@ -394,7 +394,8 @@ private:
             if (rng_.chance(3)) lims_[k] = !lims_[k];     // else ais.json read again as it was
             const Supervisor* sup = drivers_->supervisor(ids_[k]);
             const bool working = sup != nullptr && sup->phase() == Phase::Working;
-            hub_->useAccounts(registry(), nullptr);
+            std::vector<std::string> report;     // nexus-server config reload: Hub::applyAccounts
+            if (!hub_->applyAccounts(registry(), "reload", &report)) fail("the hub refused a reload");
             serve();
             ++reloads_;
             sup = drivers_->supervisor(ids_[k]);
