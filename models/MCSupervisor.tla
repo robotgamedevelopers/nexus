@@ -27,6 +27,14 @@ NoReports == FALSE
 \* For an instance that takes one limit report in a behaviour (`MaxLimitReports <- OneLimit`).
 OneLimit == 1
 
+\* The liveness of the instances that take no reports (MCSupervisorAI.cfg, MCSupervisorAIUnknown.cfg), checked nightly:
+\* TLC's liveness check evaluates the fair actions on every edge, and since #427 widened what they do it costs those
+\* instances most of their time (tests/server/CMakeLists.txt says how much); their invariants and action properties
+\* stay per commit. AILive is one property so that a SPLIT can set it apart; SettlesEvenAbsentEnds is its second half
+\* beside SettlesOdd.
+AILive == Settles /\ AbsentEnds
+SettlesEvenAbsentEnds == SettlesEven /\ AbsentEnds
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================
