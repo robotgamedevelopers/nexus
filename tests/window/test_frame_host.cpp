@@ -659,6 +659,49 @@ void signInCardHighlightsTheAccountBeingSignedIn() {
     CHECK(highlighted() == "third");
 }
 
+// A fresh install is the primary conversation and no AIs (setup makes it alone; the server says "1 account and 0 AIs"):
+// its tab still has the sign-in card, which lists the account its session is on, and Enter on the card signs in to it.
+// On a cold Ubuntu and a cold Windows machine the window came up after setup with an empty tab and no card: the card's
+// options came from the server's list of AIs, where the primary conversation is not. Plant: activeAccountRoster
+// without the primary conversation's own roster; the picker is empty and the card's action sends nothing.
+void aFreshPrimaryConversationHasItsSignInCard() {
+    Window w(kPrimaryChat);
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 1;
+    chat->info = {kPrimaryChat, "claude", "main", "", ""};
+    chat->info.primaryAccount = sync::AccountChoice{"main", "main", true};
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});    // and no AIs
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    publish();
+    CHECK(w.model.tab_count() == 1 && w.model.tab(0).primaryChat());
+    if (w.model.tab_count() != 1) return;
+    CHECK(w.view.signInAccount().name == "main");       // the card is asked for
+    const auto picker = w.view.previewAccounts(0);      // and has its one account to list
+    CHECK(picker.has_value());
+    CHECK(picker && picker->options.size() == 1 && picker->options[0].name == "main" && picker->current == "main");
+    // Enter on the card: the sign-in is claimed for that account.
+    const std::size_t before = w.link.sent.size();
+    w.view.accountAction("sign_in:main");
+    CHECK(w.link.sent.size() > before);
+    CHECK(w.link.sent.size() > before && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+          w.link.sent.back().account == "main");
+    // Signed in: nothing to sign in to, and the account is still the tab's one choice.
+    chat->info.primaryAccount->needsSignIn = false;
+    publish();
+    CHECK(w.view.signInAccount().name.empty());
+    const auto after = w.view.previewAccounts(0);
+    CHECK(after && after->options.size() == 1 && after->options[0].name == "main");
+    // A session on another account than the one the server names for it has no roster made up for it.
+    chat->info.account = "other";
+    publish();
+    CHECK(!w.view.previewAccounts(0).has_value());
+}
+
 void enterDuringAccountSwitchWaitsForServerState() {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
@@ -1068,6 +1111,7 @@ int main() {
     signInProgressEndsWithItsFlow();
     pickingAnotherAccountReplacesThePendingSignIn();
     signInCardHighlightsTheAccountBeingSignedIn();
+    aFreshPrimaryConversationHasItsSignInCard();
     enterDuringAccountSwitchWaitsForServerState();
     logoutUsesTheConfirmedAccountAndReturnsToSignIn();
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();
