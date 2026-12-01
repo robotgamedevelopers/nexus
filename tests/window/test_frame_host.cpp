@@ -584,6 +584,37 @@ void signInProgressEndsWithItsFlow() {
     CHECK(w.view.signInFeedback(owner).empty());
 }
 
+// Picking another account while a sign-in is pending in the tab starts the new one at once and drops the old one; it
+// never answers "Finish the pending account sign-in first." (Glenn, 2026-12-01: "NO i don't want that.").
+void pickingAnotherAccountReplacesThePendingSignIn() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", true},
+                                                {"third", "Third", true}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    publish();
+    const auto owner = w.model.tab(w.model.active()).id;
+    w.view.selectAccount("second");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
+    const auto sent = w.link.sent.size();
+    w.view.selectAccount("third");
+    CHECK(w.link.sent.size() == sent + 1);
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "third");
+    CHECK(w.view.signInFeedback(owner).find("Finish the pending") == std::string_view::npos);
+    CHECK(w.view.signInFeedback(owner).starts_with("Signing in to"));
+    // And back again: the first choice is not stuck as pending either.
+    w.view.selectAccount("second");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
+}
+
 void enterDuringAccountSwitchWaitsForServerState() {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
@@ -919,6 +950,7 @@ int main() {
     signInFeedbackStaysInItsSession();
     signInNoticeEndsOnTheNextKey();
     signInProgressEndsWithItsFlow();
+    pickingAnotherAccountReplacesThePendingSignIn();
     enterDuringAccountSwitchWaitsForServerState();
     logoutUsesTheConfirmedAccountAndReturnsToSignIn();
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();

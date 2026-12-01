@@ -1040,9 +1040,15 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         if (select && current->info.account != account) setAccount(session, account, current->info.account);
         return;
     }
+    // The account picked now is the person's newest choice: it replaces a sign-in still pending in this tab, never
+    // waits behind it (Glenn, 2026-12-01: "NO i don't want that." of "Finish the pending account sign-in first.").
     if (const auto pending = pendingLogins_.find(session); pending != pendingLogins_.end() && pending->second.account != account) {
-        signInFeedback_.outcome(session, "Finish the pending account sign-in first.");
-        return;
+        if (const auto claim = signIn.claimSessions.find(pending->second.account);
+            claim != signIn.claimSessions.end() && claim->second == session) {
+            pendingClaims_.erase(pending->second.account);
+            signIn.claimSessions.erase(claim);
+        }
+        pendingLogins_.erase(pending);
     }
     if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
         signInFeedback_.outcome(selectedSession(), "Open Nexus on the server machine to sign in to " + accountShownAs(*it) + ".");
