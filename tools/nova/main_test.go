@@ -516,3 +516,89 @@ func TestSandboxEnvironmentHasNoAgentOrFleetSettings(t *testing.T) {
 		t.Errorf("nova-fleet's env lost the agent or the fleet's settings: %v", fleet)
 	}
 }
+
+// fakeSeat stands in for the machine's seat behind nova-secrets exec: what it would decrypt.
+var fakeSeat = map[string]string{"NOVA_PG_DSN": "postgres://fleet@db/fleet-dsn-value", "NOVA_PG_PASSWORD": "pg-password-value"}
+
+// fakeSecrets is a runner for nova-secrets exec over fakeSeat: it hands the --only values to the command it becomes,
+// as nova-secrets does, and records that command's line and environment in inner. Any other program runs as fake.
+func fakeSecrets(t *testing.T, got, inner *ran) runner {
+	return func(_ context.Context, path, dir string, args, env []string, out io.Writer) (int, error) {
+		*got = ran{path, dir, args, env}
+		if filepath.Base(path) != "nova-secrets" {
+			*inner = ran{path, dir, args, env}
+			io.WriteString(out, "PLAY RECAP\n")
+			return 0, nil
+		}
+		sep := slices.Index(args, "--")
+		if sep < 3 || args[0] != "exec" || args[1] != "--only" {
+			t.Fatalf("nova-secrets %v", args)
+		}
+		child := slices.Clone(env)
+		for _, name := range strings.Split(args[2], ",") {
+			child = append(child, name+"="+fakeSeat[name])
+		}
+		io.WriteString(out, "SECRETS EXEC STARTING as=studio keys=2 cmd=nova-fleet\n")
+		*inner = ran{args[sep+1], dir, args[sep+2:], child}
+		io.WriteString(out, "PLAY RECAP\n")
+		return 0, nil
+	}
+}
+
+// nexus_fleet install failed "no store: set NOVA_PG_DSN": nova-fleet runs under nova-secrets exec with the store's
+// DSN and password from the seat, for the admin and an AI granted secrets.exec, as check reads TAILSCALE_API_KEY.
+// No value is in this helper's arguments, its environment or what the AI is shown.
+func TestFleetGetsTheStoreFromTheSeat(t *testing.T) {
+	dir := bin(t, "nova-fleet", "nova-secrets")
+	env := []string{"PATH=" + dir, "HOME=/nonexistent"}
+	trusted := grants(t, "bot fleet.run\nbot secrets.exec\n")
+	for _, ctx := range [][]string{admin, {trusted, "bot"}} {
+		for _, c := range []struct{ raw, verb string }{
+			{`{"action":"install","args":["--tag","v1.2.3","hetzner2"]}`, "install"},
+			{`{"action":"check"}`, "check"},
+		} {
+			var got, inner ran
+			code, out := call(t, "fleet", ctx, c.raw, env, fakeSecrets(t, &got, &inner))
+			if code != 0 || filepath.Base(got.path) != "nova-secrets" || got.args[2] != "NOVA_PG_DSN,NOVA_PG_PASSWORD" {
+				t.Fatalf("%v %s: ran %s %v, exit %d %q", ctx, c.raw, got.path, got.args, code, out)
+			}
+			if inner.path != filepath.Join(dir, "nova-fleet") || inner.args[0] != c.verb {
+				t.Errorf("%v %s: became %s %v", ctx, c.raw, inner.path, inner.args)
+			}
+			for name, value := range fakeSeat {
+				if !slices.Contains(inner.env, name+"="+value) {
+					t.Errorf("%v %s: nova-fleet has no %s", ctx, c.raw, name)
+				}
+				shown := out + strings.Join(got.args, " ") + strings.Join(got.env, " ")
+				if strings.Contains(shown, value) {
+					t.Errorf("%v %s: %s's value is in the helper's line, environment or output", ctx, c.raw, name)
+				}
+			}
+		}
+	}
+}
+
+// Nothing is handed where it is not needed or not allowed: fleet.run alone (a play's arguments reach ansible-playbook),
+// the read-only verbs but check, an environment that names the store already, and a host with no nova-secrets.
+func TestFleetStoreIsHandedOnlyWhereItBelongs(t *testing.T) {
+	both := bin(t, "nova-fleet", "nova-secrets")
+	runOnly := grants(t, "bot fleet.run\n")
+	for _, c := range []struct {
+		ctx []string
+		raw string
+		env []string
+	}{
+		{[]string{runOnly, "bot"}, `{"action":"install","args":["hetzner2"]}`, []string{"PATH=" + both}},
+		{admin, `{"action":"plays"}`, []string{"PATH=" + both}},
+		{admin, `{"action":"help","args":["install"]}`, []string{"PATH=" + both}},
+		{nil, `{"action":"check"}`, []string{"PATH=" + both}},
+		{admin, `{"action":"install"}`, []string{"PATH=" + both, "NOVA_PG_DSN=from-the-environment"}},
+		{admin, `{"action":"install"}`, []string{"PATH=" + bin(t, "nova-fleet")}},
+	} {
+		var got ran
+		code, out := call(t, "fleet", c.ctx, c.raw, c.env, fake("PLAY RECAP\n", 0, &got))
+		if code != 0 || filepath.Base(got.path) != "nova-fleet" {
+			t.Errorf("%v %s %v: ran %s %v, exit %d %q", c.ctx, c.raw, c.env, got.path, got.args, code, out)
+		}
+	}
+}

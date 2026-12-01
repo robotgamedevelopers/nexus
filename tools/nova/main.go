@@ -160,6 +160,55 @@ func fleetAllowed(cmd command, context []string) error {
 		"or an explicit " + fleetCapability + " capability")
 }
 
+// storeSecrets are the fleet store's connection, which a play's inventory (nova-config inventory) and check read from
+// the environment: kept in the machine's seat, never in this helper's environment or the driver's.
+var storeSecrets = []string{"NOVA_PG_DSN", "NOVA_PG_PASSWORD"}
+
+// withStore is the command line that runs nova-fleet with the fleet store's DSN and password from the seat (for a call storeTrusted allows): nova-secrets
+// exec --only NOVA_PG_DSN,NOVA_PG_PASSWORD -- nova-fleet ..., as check already reads TAILSCALE_API_KEY from the seat
+// itself. nova-secrets puts the values into nova-fleet's environment alone: this helper never reads, prints or logs
+// them, and nothing of them is in an argument. For a play, up, commit-guard and check (what reads the store); not for
+// plays, show, rented and help, nor when the environment names the store already, nor on a host with no nova-secrets,
+// where nova-fleet's own "no store" line says what is missing. The server build's nexus-sops, when it is beside this
+// helper, is the sops nova-secrets decrypts with, as nexus_secrets exec's is.
+func withStore(cmd command, path string, args []string, self string, env []string) (string, []string) {
+	if cmd.ReadOnly && (len(args) == 0 || args[0] != "check") {
+		return path, args
+	}
+	for _, kv := range env {
+		if name, _, _ := strings.Cut(kv, "="); name == storeSecrets[0] {
+			return path, args
+		}
+	}
+	secrets, err := resolve("nova-secrets", self, env)
+	if err != nil {
+		return path, args
+	}
+	wrapped := []string{"exec", "--only", strings.Join(storeSecrets, ",")}
+	if self != "" {
+		if sops := filepath.Join(filepath.Dir(self), "nexus-sops"); executableFile(sops) {
+			wrapped = append(wrapped, "--sops", sops)
+		}
+	}
+	return secrets, append(append(wrapped, "--", path), args...)
+}
+
+func executableFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
+}
+
+// storeTrusted says whether a nexus_fleet call may be handed the store's secrets: the admin's, or an AI's whose server
+// grants hold secrets.exec (it can read the seat's values through nexus_secrets exec already). fleet.run alone hands
+// nothing: a play's arguments reach ansible-playbook, which could print what its environment holds.
+func storeTrusted(context []string) bool {
+	if len(context) > 0 && context[0] == "--admin" {
+		return true
+	}
+	return len(context) == 2 && filepath.IsAbs(context[0]) &&
+		capabilities.Granted(filepath.Dir(context[0]), context[1], "secrets.exec")
+}
+
 // mcpCall runs one tool call: its arguments decoded, its command found and run. The exit status is the command's,
 // or 2 with one "nexus-nova:" line when the call cannot be run.
 func mcpCall(ctx context.Context, tool string, context []string, raw []byte, self string, env []string, run runner, out io.Writer) int {
@@ -208,7 +257,11 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 	if tool == "sandbox" {
 		cmdEnv = sandboxEnv(cmdEnv)
 	}
-	code, err := run(ctx, path, cmd.Dir, cmd.Args, cmdEnv, out)
+	args := cmd.Args
+	if tool == "fleet" && storeTrusted(context) {
+		path, args = withStore(cmd, path, args, self, cmdEnv)
+	}
+	code, err := run(ctx, path, cmd.Dir, args, cmdEnv, out)
 	if err != nil {
 		return refuse(fmt.Errorf("could not run %s: %v", cmd.Program, err))
 	}
