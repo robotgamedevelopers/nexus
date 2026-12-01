@@ -331,6 +331,7 @@ class CodexAgents:
         self.root = root
         self.family = {root}
         self.running = set()
+        self.calls = set()  # (thread, item) of commands still in their exec_command call (codex_programs)
 
     def mark(self, child, running):
         if isinstance(child, str) and child != self.root:
@@ -361,18 +362,39 @@ class CodexAgents:
 
 
 def codex_programs(turn, agents, method, params):
-    """The AI's own programs Codex runs (driver.Turn.program): its shell, exec_command, runs a command that has not
-    ended within the call's yield on in the background and answers with its session; the turn may end while it runs.
-    Codex writes the command's commandExecution item at item/started (inProgress) and again at item/completed when it
-    ends, after the turn's end if it outlives it (fixtures/codex-0.167.2-background-program.json). A command of a
-    spawned agent counts too. Muse and Grok run none: Nexus gives them no shell of their own, and the served
-    project_shell ends each command, its process group with it, before the call returns."""
+    """The AI's own background programs Codex runs (driver.Turn.program): its shell, exec_command, runs a command that
+    has not ended within the call's yield on in the background and answers with its session; the turn may end while it
+    runs. Codex writes every command's commandExecution item at item/started (inProgress) and again at item/completed
+    when it ends, after the turn's end if it outlives it (fixtures/codex-0.167.2-background-program.json); nothing
+    marks the yield itself. So a command counts only once its call has returned with it still running: its thread's
+    model speaks again (a reasoning or agentMessage item starts there, which the model does only once every call of
+    its last response has its answer) or its thread's turn ends, while the command runs. A command that ends within
+    its call, almost all of them, never counts (Glenn, 2026-12-01: "phantom flashes of cells in the knight rider bar
+    for a few frames": each command Stella ran was a cell for the moments it ran; models/RpcChildAgents.tla
+    ForegroundNeverCounted). A command of a spawned agent counts too. Muse and Grok run none: Nexus gives them no
+    shell of their own, and the served project_shell ends each command, its process group with it, before the call
+    returns."""
     item = params.get("item")
     thread = params.get("threadId")
+    if not isinstance(thread, str) or thread not in agents.family:
+        return
     if (method in ("item/started", "item/completed") and isinstance(item, dict)
-            and item.get("type") == "commandExecution" and isinstance(item.get("id"), str)
-            and isinstance(thread, str) and thread in agents.family):
-        turn.program((thread, item["id"]), method == "item/started" and item.get("status") == "inProgress")
+            and item.get("type") == "commandExecution" and isinstance(item.get("id"), str)):
+        key = (thread, item["id"])
+        if method == "item/started" and item.get("status") == "inProgress":
+            agents.calls.add(key)
+        else:
+            agents.calls.discard(key)
+            turn.program(key, False)
+    elif ((method == "item/started" and isinstance(item, dict) and item.get("type") in CODEX_SAMPLED)
+            or method == "turn/completed"):
+        for key in sorted(k for k in agents.calls if k[0] == thread):
+            agents.calls.discard(key)
+            turn.program(key, True)
+
+
+# The items Codex starts on a thread only when its model samples again, after every call of its last response returned.
+CODEX_SAMPLED = ("reasoning", "agentMessage")
 
 
 class MuseAgents:
