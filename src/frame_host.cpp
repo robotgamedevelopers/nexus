@@ -419,8 +419,13 @@ std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
     }
     if (!browserCanReachPage(offer, this) && opener.gate() != offer.id)
         return "The sign-in callback is no longer waiting. Retry when this attempt ends.";
-    if (openUrl) openUrl(offer.url.bytes());
+    openPage(offer.url.bytes(), offer.account);
     return {};
+}
+
+void LinkSignIn::openPage(const std::string& url, const std::string& account) {
+    if (openSignIn) openSignIn(url, account);
+    else if (openUrl) openUrl(url);
 }
 
 void LinkSignIn::pollForward() {
@@ -444,7 +449,7 @@ void LinkSignIn::pollForward() {
                 : "Nexus could not connect to the private sign-in page over SSH. Click the account to retry.";
         } else if (state == SignInForward::State::Ready && !page.pendingUrl.empty() &&
                    ownsActiveSession(offer.account) && (!activeAccount || *activeAccount == offer.account)) {
-            if (openUrl) openUrl(page.pendingUrl.bytes());
+            openPage(page.pendingUrl.bytes(), offer.account);
             page.pendingUrl.clear();
             if (page.acknowledged) continue;
             page.acknowledged = true;
@@ -497,9 +502,7 @@ void LinkSignIn::step() {
             gateFlow_ = next.id;
         }
         // Handed to the window's UrlOpener (main.cpp), which opens it off the frame thread: this returns at once.
-        if (openUrl) {
-            openUrl(next.url.bytes());
-        }
+        openPage(next.url.bytes(), next.account);
         next.url.clear();
         sync::Action action;
         action.kind = sync::ActionKind::SignInOpened;

@@ -121,6 +121,24 @@ void opensOnOneMachine() {
     CHECK(f.opened.size() == 1);    // once
 }
 
+// The sign-in page opens in the browser kept for its account alone (signin_browser.h), never the default browser,
+// whose claude.ai session may be another account's (Glenn, 2026-12-01: sign-ins 94, 96 and 99 refused for the email).
+// Every way it opens names the account: the first open, here and across machines, and a reopen. Plant: LinkSignIn
+// opening through openUrl alone; nothing reaches openSignIn.
+void opensInTheAccountsOwnBrowser() {
+    for (const auto* local : {"laptop", "studio"}) {
+        Fixture f("studio.local", local);
+        std::vector<std::pair<std::string, std::string>> pages;
+        f.signIn.openSignIn = [&](const std::string& url, const std::string& account) { pages.emplace_back(url, account); };
+        f.signIn.received(offering("tokWindowA1", kUrl, "studio"));
+        f.signIn.step();
+        CHECK(f.opened.empty());
+        CHECK(pages.size() == 1 && pages[0] == std::make_pair(kUrl, std::string("claude-main")));
+        CHECK(f.signIn.reopen(f.signIn.opener.view().front()).empty());
+        CHECK(pages.size() == 2 && pages[1] == std::make_pair(kUrl, std::string("claude-main")));
+    }
+}
+
 void gatesAcrossMachines() {
     Fixture f("studio.local", "laptop");
     f.signIn.received(offering("tokWindowA1", kUrl, "studio"));
@@ -468,6 +486,7 @@ int main() {
     lockedClaimsNothing();
     opensOnOneMachine();
     gatesAcrossMachines();
+    opensInTheAccountsOwnBrowser();
     leavesAnotherWindowsFlow();
     lostForgetsTheView();
     refusesALookalike();

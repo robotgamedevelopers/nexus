@@ -126,6 +126,9 @@ public:
     bool loopback = false;              // established by the transport, independent of names in server offers
     std::optional<std::string> activeAccount; // roster-aware windows claim only on explicit input
     std::function<void(const std::string& url)> openUrl;    // empty: nothing is opened (the frame test)
+    // A sign-in page, in the browser profile kept for `account` alone (signin_browser.h; main.cpp: UrlOpener::openFor),
+    // so its session can only ever be that account's (Glenn, 2026-12-01). Empty: openUrl.
+    std::function<void(const std::string& url, const std::string& account)> openSignIn;
     std::function<void()> wake;         // post an app wake when the browser callback arrives, even while hidden
     // Where the gate comes from: a test seam; empty: a SignInGate.
     std::function<std::unique_ptr<SignInGate>(const sync::SignInTarget&)> openGate;
@@ -186,6 +189,7 @@ private:
                                                         // after the server refused it (received)
     std::set<std::uint64_t> codePutAway_;
     void pollForward();
+    void openPage(const std::string& url, const std::string& account);  // openSignIn, else openUrl
     struct ForwardedPage {
         std::unique_ptr<SignInForward> connection;
         sync::SecretValue pendingUrl;

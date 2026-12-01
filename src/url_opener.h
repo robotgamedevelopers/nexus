@@ -37,8 +37,11 @@ inline bool webLink(std::string_view url) {
 class UrlOpener {
 public:
     using Open = std::function<void(const std::string& url)>;
+    // A sign-in's page, in the browser profile of `account` on `server` (signin_browser.h openInAccountBrowser).
+    using OpenFor = std::function<void(const std::string& url, const std::string& server, const std::string& account)>;
 
-    explicit UrlOpener(Open open);
+    // `openFor` unset: a sign-in's page goes through `open` as any link does.
+    explicit UrlOpener(Open open, OpenFor openFor = nullptr);
     // Drops what is still queued (wiped) and waits for the one being opened, if any, for 2 s at most: a system call
     // stuck longer is left to finish on the opener's thread, detached (it holds the shared queue and its own `open`,
     // nothing of the opener's), so that the window closes all the same.
@@ -48,6 +51,8 @@ public:
 
     // Queues `url` and returns at once.
     void open(std::string url);
+    // Queues a sign-in's `url` for `account`'s own browser profile (openFor) and returns at once.
+    void openFor(std::string url, std::string server, std::string account);
     // open() as a function to hand on (LinkSignIn::openUrl, PraxBoard::Desc::open); valid while this opener lives.
     Open handle();
     // How many URLs the opener's thread has handed to the system so far.
