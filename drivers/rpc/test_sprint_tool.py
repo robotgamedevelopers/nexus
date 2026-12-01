@@ -40,14 +40,31 @@ class SprintTool(unittest.TestCase):
         self.assertEqual(log, "nexus-mcp: nexus-sprint stream add exit 0\n")
 
     def test_the_schema_offers_no_service_verb_and_no_acting_name(self):
-        verb = re.compile(sprint_tool.TOOL["inputSchema"]["properties"]["action"]["pattern"])
+        action = sprint_tool.TOOL["inputSchema"]["properties"]["action"]
+        verb, service = re.compile(action["pattern"]), re.compile(action["not"]["pattern"])
+        allowed = lambda text: verb.match(text) is not None and service.match(text) is None
         for refused in ("run", "worker", "dash", "run x", "Take", "take --as", "a b c d", ""):
-            self.assertIsNone(verb.match(refused), refused)
+            self.assertFalse(allowed(refused), refused)
+        self.assertTrue(allowed("runner") and allowed("dashboard"))
         # Every verb nova-sprint has, and one it adds later (work add), with no change here.
         for ok in ("take", "finish", "next", "hook", "land", "judge", "stream add", "policy set", "friend set",
                    "work add", "runner"):
-            self.assertIsNotNone(verb.match(ok), ok)
+            self.assertTrue(allowed(ok), ok)
         self.assertEqual(set(sprint_tool.TOOL["inputSchema"]["properties"]), {"action", "args", "stdin"})
+
+    def test_no_pattern_uses_lookaround(self):
+        # Go RE2 harnesses (Emma) refuse a whole toolbox over one lookahead in one schema pattern.
+        def patterns(node):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key == "pattern":
+                        yield value
+                    yield from patterns(value)
+            elif isinstance(node, list):
+                for value in node:
+                    yield from patterns(value)
+        for pattern in patterns(sprint_tool.TOOL["inputSchema"]):
+            self.assertNotRegex(pattern, r"\(\?[=!<]", pattern)
 
     def test_the_admin_mark_and_the_directory_go_as_the_driver_gave_them(self):
         ran = subprocess.CompletedProcess([], 0, b"", b"")
