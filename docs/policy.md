@@ -689,6 +689,12 @@ any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/clien
 window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
+A window row is never sent, in any state (Glenn, 2026-12-01: `/switch glenn.fiedler@gmail.com` went to the AI). The
+account commands (`/select`, `/switch`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
+and no picker is (the sign-in reminder's card up too); and a window row that nothing took by the time `prompt_key`
+decides (words after one that takes none, say) is answered with one line saying it was not sent and how to use it,
+the draft kept (`policy_window_commands_test`).
+
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
 | `/help` | window | no | runs | runs |

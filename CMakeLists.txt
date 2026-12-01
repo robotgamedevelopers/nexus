@@ -274,7 +274,7 @@ add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/ac
     src/sync/legacy_codec.cpp src/sync/tables_codec.cpp src/sync/tables_actions.cpp
     src/sync/hub.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp
     src/sync/signin.cpp src/sync/redial.cpp src/sync/disconnected.cpp src/sync/dashboards.cpp src/sync/attention.cpp
-    src/sync/problem_lines.cpp)
+    src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp)
 target_include_directories(nexus_sync PUBLIC src)
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_sync PUBLIC nexus_model nexus_accounts nexus_wire nexus_policy)
@@ -901,6 +901,11 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_quit_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_quit COMMAND policy_quit_test)
     set_tests_properties(policy_unit_quit PROPERTIES LABELS unit TIMEOUT 30)
+    add_executable(policy_window_commands_test tests/policy/window_commands.cpp)
+    target_link_libraries(policy_window_commands_test PRIVATE nexus_policy)
+    target_compile_options(policy_window_commands_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME policy_unit_window_commands COMMAND policy_window_commands_test)
+    set_tests_properties(policy_unit_window_commands PROPERTIES LABELS unit TIMEOUT 30)
     add_executable(policy_close_test tests/policy/close_command.cpp)
     target_link_libraries(policy_close_test PRIVATE nexus_policy)
     target_compile_options(policy_close_test PRIVATE ${NEXUS_WARNINGS})

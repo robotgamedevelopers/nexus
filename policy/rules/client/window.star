@@ -559,6 +559,18 @@ def handle(event, state, config):
                     "PageUp": "page_up", "PageDown": "page_down"}).items():
                 if not any([b[0] == chord and b[1] in ["account_picker", "account_action", "account_command"] for b in window["shortcuts"]]):
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["scroll_transcript", direction])
+        # The account commands typed in the prompt run as Nexus's own, never as a prompt to the AI (Glenn, 2026-12-01:
+        # "/switch glenn.fiedler@gmail.com" went to the AI). Only an open picker owns Enter over them; the sign-in
+        # reminder's card does not (_COMMANDS: a Nexus command runs signed out too), so they bind with the card up.
+        if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not state.get("ui", {}).get("choice_kind"):
+            command = state.get("ui", {}).get("draft", "").strip()
+            # /switch is /select by another name (Glenn, 2026-11-30: "switching did not work"): both, everywhere.
+            if command.split()[:1] in [["/select"], ["/switch"]]:
+                for chord in ["Enter", "Command+Enter"]:
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
+            elif command in ["/account", "/login"]:
+                for chord in ["Enter", "Command+Enter"]:
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", command[1:]])
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):
             ui = state.get("ui", {})
             saved = ui.get("signed_in_accounts", [])
@@ -569,14 +581,6 @@ def handle(event, state, config):
                         index = (saved.index(current) + step) % len(saved) if current in saved else (0 if step > 0 else -1)
                         if saved[index] != current:
                             window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "switch:" + saved[index]])
-            command = ui.get("draft", "").strip()
-            # /switch is /select by another name (Glenn, 2026-11-30: "switching did not work"): both, everywhere.
-            if command.split()[:1] in [["/select"], ["/switch"]]:
-                for chord in ["Enter", "Command+Enter"]:
-                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
-            elif command in ["/account", "/login"]:
-                for chord in ["Enter", "Command+Enter"]:
-                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", command[1:]])
             # A focused AI selection owns its keys over the draft's: Enter quotes it into the prompt even while the
             # draft holds /select, and its Shift+Up/Down are not the plain Up/Down of account switching.
             if ui.get("ai_selection"):
@@ -633,6 +637,15 @@ def handle(event, state, config):
             if state["key"] == "Enter":
                 return [{"op": "sign_out"}]
             return [{"op": "notice", "text": "Press Enter to sign out of the selected account."}]
+        # A command the window answers (_COMMANDS) that nothing above or its key took (words after one that takes none,
+        # say) is the window's, never a prompt: it is not sent, the draft stays, and the line says how to use it (Glenn,
+        # 2026-12-01: "/switch glenn.fiedler@gmail.com" went to the AI).
+        words = state["text"].split()
+        if (state["key"] in ["Enter", "Command+Enter"] and words and
+                _COMMANDS.get(words[0], ("", False))[0] == "window"):
+            usage = [k + ": " + v for k, v in _COMMAND_HELP.items() if k.split()[0] == words[0]]
+            return [{"op": "notice", "text": words[0] + " is a Nexus command, so it was not sent to the AI." +
+                     (" " + usage[0] if usage else "")}]
         # An empty Enter while the AI works with prompts queued, and nothing held to release: stop what it is doing and
         # read the queue (Glenn, 2026-11-30). The server stops the turn and opens the next with every queued prompt.
         if (state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False) and

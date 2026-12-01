@@ -116,6 +116,37 @@ int main() {
         CHECK(is(bound(window, "Enter"), WindowCommand::AccountMenu, "select"));
         CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
+    // Signed out with the sign-in reminder's card up, /switch or /select with an email typed (Glenn, 2026-12-01:
+    // "/switch glenn.fiedler@gmail.com" never ran): Enter is still the account menu's select, not the card's sign-in
+    // and never a send. Plant: guard the account-command block in window.star with `not window.get("account_items")`
+    // again.
+    for (const char* draft : {"/switch a2@example.test", "/select a2@example.test", "/switch", "/login", "/account"}) {
+        nexus::WindowApplication window;
+        nexus::SignInAccount account{"a1", "A1", "a1@example.test"};
+        const std::string ui = R"({"tabs":[{"kind":"ai","label":"rowan","group":"","type":""}],)"
+            R"("dismissed":false,"goal_active":false,"help_visible":false,"output_focused":false,"logout":false,)"
+            R"("accounts":[{"name":"a1","label":"a1@example.test"},{"name":"a2","label":"a2@example.test"}],)"
+            R"("current":"a1","highlighted":"a1","signed_in_accounts":["a2"],"ai_selection":false,"draft":")" +
+            std::string(draft) + "\"}";
+        window.update(host, "ai", "", true, false, 0, 1, "", account, false, {}, ui);
+        CHECK(!window.shortcuts.empty());
+        const std::string verb = std::string(draft).substr(1, std::string(draft).find(' ') - 1);
+        const std::string type = verb == "switch" ? "select" : verb;
+        CHECK(is(bound(window, "Enter"), WindowCommand::AccountMenu, type));
+        CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, type));
+    }
+    // The card up and nothing typed: Enter is still the card's (a Nexus command alone moves it).
+    {
+        nexus::WindowApplication window;
+        nexus::SignInAccount account{"a1", "A1", "a1@example.test"};
+        const std::string ui = R"({"tabs":[{"kind":"ai","label":"rowan","group":"","type":""}],)"
+            R"("dismissed":false,"goal_active":false,"help_visible":false,"output_focused":false,"logout":false,)"
+            R"("accounts":[{"name":"a1","label":"a1@example.test"},{"name":"a2","label":"a2@example.test"}],)"
+            R"("current":"a1","highlighted":"a1","signed_in_accounts":["a2"],"ai_selection":false,"draft":""})";
+        window.update(host, "ai", "", true, false, 0, 1, "", account, false, {}, ui);
+        const auto* enter = bound(window, "Enter");
+        CHECK(enter != nullptr && enter->command == WindowCommand::AccountAction && enter->type.starts_with("sign_in:"));
+    }
     // Reading keys on an AI tab: Command+F opens the find bar, Command+Shift+C copies a message; Command+G is not taken
     // until the bar is open, and Command+Shift+E folds nothing (a bus message always shows whole).
     {

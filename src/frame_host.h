@@ -52,6 +52,7 @@
 #include "signin_gate.h"
 #include "sync/sessions.h"
 #include "sync/signin.h"
+#include "sync/sign_in_notices.h"
 #include "tab_order.h"
 #include "view.h"
 
@@ -204,6 +205,11 @@ private:
 bool isInputEvent(const PrAppEvent& e);
 bool lockScreenTakes(const PrAppEvent& e);
 bool resetsIdle(const PrAppEvent& e);
+// A modifier key pressed alone (Shift, Control, Option, Command, Caps Lock, Fn): no action of the person's by itself.
+inline bool isModifierKey(PrAppKey key) {
+    return key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt || key == PrAppKey_Meta ||
+           key == PrAppKey_CapsLock || key == PrAppKey_Fn;
+}
 
 inline constexpr size_t kMaxAttachmentBytes = 32 * 1024 * 1024;
 inline constexpr size_t kMaxAttachmentsHeld = 4 * kMaxAttachmentBytes;
@@ -416,7 +422,8 @@ private:
     std::map<sync::SessionId, std::string> signInSelections_;
     struct PendingClaim { std::uint64_t flow, action; };
     sync::SessionId selectedSession() const;
-    std::map<sync::SessionId, std::string> signInFeedback_;
+    sync::SignInNotices signInFeedback_;     // each session's sign-in notice, each with an end (sync/sign_in_notices.h)
+    bool signInRunning(sync::SessionId session) const;
     std::map<std::string, PendingClaim> pendingClaims_; // until the offer changes or this link ends
     // /login after preparation: the selected session/account waiting for verified enrollment.
     struct PendingLogin {

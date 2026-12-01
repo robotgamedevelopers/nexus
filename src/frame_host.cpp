@@ -585,13 +585,13 @@ void FrameHost::pollLink() {
             const auto stillNeeded = needed(s.sessions);
             if (needed(accountState_) == true && stillNeeded == false) {
                 const auto* session = s.sessions.find(owner);
-                if (session && session->info.account == name) signInFeedback_.erase(owner);
+                if (session && session->info.account == name) signInFeedback_.end(owner);
                 view->chirp(view->windowApp.surface.readyChirp);
             } else if (claim != pendingClaims_.end() && stillNeeded == true && signIn.codeSent(claim->second.flow) &&
                     std::none_of(s.sessions.offers().begin(), s.sessions.offers().end(),
                         [&](const auto& offer) { return offer.id == claim->second.flow; })) {
-                signInFeedback_[owner] = "Antigravity did not complete sign-in after you submitted the code. "
-                    "Click your account to open a fresh Google sign-in page.";
+                signInFeedback_.outcome(owner, "Antigravity did not complete sign-in after you submitted the code. "
+                    "Click your account to open a fresh Google sign-in page.");
             }
         }
         if (phase == sync::LinkPhase::Connected) {
@@ -869,7 +869,7 @@ bool FrameHost::activateSignIn() {
     if (view->accountPicker) return true;
     if (!link) return false;
     if (model->tab_count() && accountSelections_.contains(mirror.session(model->tab(model->active()).id))) {
-        signInFeedback_[selectedSession()] = "Switching accounts. Your draft is kept. Press Enter when the selected account appears.";
+        signInFeedback_.progress(selectedSession(), "Switching accounts. Your draft is kept. Press Enter when the selected account appears.");
         return true;
     }
     const auto* choice = activeChoice();
@@ -877,35 +877,35 @@ bool FrameHost::activateSignIn() {
     const auto* offer = offerFor(choice->name);
     if (!choice->needsSignIn && !offer) return false;
     if (phase != sync::LinkPhase::Connected) {
-        signInFeedback_[selectedSession()] = "Reconnect to the Nexus server to sign in. Your draft is kept.";
+        signInFeedback_.outcome(selectedSession(), "Reconnect to the Nexus server to sign in. Your draft is kept.");
         return true;
     }
     const auto session = mirror.session(model->tab(model->active()).id);
     const auto* current = accountState_.find(session);
     if (!current) return false;
     if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_[selectedSession()] = "Open Nexus on the server machine to sign in to " + choice->name + ". Your draft is kept.";
+        signInFeedback_.outcome(selectedSession(), "Open Nexus on the server machine to sign in to " + choice->name + ". Your draft is kept.");
         return true;
     }
     if (offer && !offer->opener.empty()) {
         if (offer->opener != signIn.opener.token()) {
-            signInFeedback_[selectedSession()] = "This sign-in is open in another nexus window.";
+            signInFeedback_.outcome(selectedSession(), "This sign-in is open in another nexus window.");
             return true;
         }
         if (!signIn.ownsActiveSession(choice->name)) {
-            signInFeedback_[session] = "Continue this sign-in in the tab that started it.";
+            signInFeedback_.outcome(session, "Continue this sign-in in the tab that started it.");
             return true;
         }
         signIn.choose(choice->name);
-        signInFeedback_[selectedSession()] = signIn.reopen(*offer);
+        signInFeedback_.progress(selectedSession(), signIn.reopen(*offer));
         return true;
     }
     signIn.choose(choice->name);
     if (pendingClaims_.contains(choice->name)) {
-        signInFeedback_[selectedSession()] = "Waiting for the server to open sign-in…";
+        signInFeedback_.progress(selectedSession(), "Waiting for the server to open sign-in…");
         return true;
     }
-    signInFeedback_[selectedSession()].clear();
+    signInFeedback_.end(selectedSession());
     sync::Action action;
     action.kind = sync::ActionKind::SignInClaim;
     action.pastesCode = true;
@@ -942,6 +942,7 @@ void FrameHost::setAccount(sync::SessionId session, const std::string& target, c
     action.text = target;
     const auto number = link->send(std::move(action));
     if (accountState_.nextAction()) accountSelections_[session] = number;
+    signInFeedback_.personActed(session);   // a switch ends the session's sign-in notice (sync/sign_in_notices.h)
 }
 
 void FrameHost::chooseAccount(std::string account) {
@@ -1023,7 +1024,7 @@ std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string
 // Enroll the named slot independently of the account serving this conversation.
 void FrameHost::startLogin(const std::string& account, bool select) {
     if (!link || phase != sync::LinkPhase::Connected || !model->tab_count()) {
-        signInFeedback_[selectedSession()] = "Reconnect to the Nexus server to sign in.";
+        signInFeedback_.outcome(selectedSession(), "Reconnect to the Nexus server to sign in.");
         return;
     }
     const auto session = mirror.session(model->tab(model->active()).id);
@@ -1035,33 +1036,33 @@ void FrameHost::startLogin(const std::string& account, bool select) {
     if (it == roster->accounts.end() || !pickable(*it)) return;
     if (select && accountSelections_.contains(session)) return;
     if (!it->needsSignIn) {
-        signInFeedback_[session].clear();
+        signInFeedback_.end(session);
         if (select && current->info.account != account) setAccount(session, account, current->info.account);
         return;
     }
     if (const auto pending = pendingLogins_.find(session); pending != pendingLogins_.end() && pending->second.account != account) {
-        signInFeedback_[session] = "Finish the pending account sign-in first.";
+        signInFeedback_.outcome(session, "Finish the pending account sign-in first.");
         return;
     }
     if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_[selectedSession()] = "Open Nexus on the server machine to sign in to " + accountShownAs(*it) + ".";
+        signInFeedback_.outcome(selectedSession(), "Open Nexus on the server machine to sign in to " + accountShownAs(*it) + ".");
         return;
     }
     const auto* offer = offerFor(account);
     if (offer && !offer->opener.empty() && offer->opener != signIn.opener.token()) {
-        signInFeedback_[selectedSession()] = "This sign-in is open in another nexus window.";
+        signInFeedback_.outcome(selectedSession(), "This sign-in is open in another nexus window.");
         return;
     }
     if (pendingClaims_.contains(account)) {
-        if (offer && offer->opener == signIn.opener.token()) signInFeedback_[session] = signIn.reopen(*offer);
+        if (offer && offer->opener == signIn.opener.token()) signInFeedback_.progress(session, signIn.reopen(*offer));
         return;
     }
     auto& login = pendingLogins_[session];
     login = {account, select ? std::optional(current->info.account) : std::nullopt};
     signIn.choose(account);
-    signInFeedback_[selectedSession()] = "Signing in to " + accountShownAs(*it) + "…";
+    signInFeedback_.progress(selectedSession(), "Signing in to " + accountShownAs(*it) + "…");
     if (offer && offer->opener == signIn.opener.token()) {
-        signInFeedback_[selectedSession()] = signIn.reopen(*offer);
+        signInFeedback_.progress(selectedSession(), signIn.reopen(*offer));
         return;
     }
     login.action = claimAccount(session, account, current->info.aiName);
@@ -1101,11 +1102,11 @@ void FrameHost::settleLogin(sync::SessionId id) {
             !accountSelections_.contains(id))
             setAccount(id, account, session->info.account);
         pendingLogins_.erase(login);
-        signInFeedback_[id].clear();
+        signInFeedback_.end(id);
     } else if (outcome == SlotEnrollment::Failed) {
         pendingClaims_.erase(account);
         pendingLogins_.erase(login);
-        signInFeedback_[id] = "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /login for this account.";
+        signInFeedback_.outcome(id, "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /login for this account.");
     }
 }
 
@@ -1239,8 +1240,7 @@ void FrameHost::wire() {
         }
     };
     view->signInFeedback = [this](std::size_t tab) -> std::string_view {
-        const auto found = signInFeedback_.find(mirror.session(tab));
-        return found == signInFeedback_.end() ? std::string_view{} : std::string_view(found->second);
+        return signInFeedback_.text(mirror.session(tab));
     };
     view->activateSignIn = [this]() { return activateSignIn(); };
     view->clearOpen = [this](std::size_t tab) { mirror.clearOpen(tab); };
@@ -1583,10 +1583,27 @@ void FrameHost::pollBackground() {
     signIn.step();
     if (!signIn.problem.empty()) {
         const auto owner = signIn.claimSessions.find(signIn.problemAccount);
-        if (owner != signIn.claimSessions.end()) signInFeedback_[owner->second] = std::move(signIn.problem);
+        if (owner != signIn.claimSessions.end()) signInFeedback_.outcome(owner->second, std::move(signIn.problem));
         signIn.problemAccount.clear();
         signIn.problem.clear();
     }
+    // A progress notice whose sign-in or switch is no longer running ends, action or not (models/SignInNotice.tla
+    // FlowEnds): a claim the server refused, a login dropped with its session, a switch the server settled.
+    signInFeedback_.sweep([this](std::uint64_t session) { return signInRunning(session); });
+}
+
+// Whether a sign-in or an account switch of `session` is still running in this window: a switch waiting for the
+// server's answer, a login waiting for its enrollment, or a claim or an offer for one of the accounts it signs in to
+// (its own, the one its login names, and those it claimed).
+bool FrameHost::signInRunning(sync::SessionId session) const {
+    if (accountSelections_.contains(session) || pendingLogins_.contains(session)) return true;
+    const auto live = [&](const std::string& account) {
+        return !account.empty() && (pendingClaims_.contains(account) || offerFor(account) != nullptr);
+    };
+    if (const auto* current = accountState_.find(session); current && live(current->info.account)) return true;
+    for (const auto& [account, owner] : signIn.claimSessions)
+        if (owner == session && live(account)) return true;
+    return false;
 }
 
 void FrameHost::stepAttention(std::uint64_t nowMs) {
@@ -1970,6 +1987,12 @@ bool FrameHost::event(const PrAppEvent& e) {
     HitchScope scope(hitch, Phase::Input);
     if (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerDown)
         view->keyboardTabSelection = false;
+    // The person's next key in an AI's tab (typing, Enter, Escape, a paste, an account key) ends its session's sign-in
+    // notice before the key is handled, so a notice the key's own action writes still shows (sync/sign_in_notices.h;
+    // models/SignInNotice.tla Act). A modifier pressed alone is no action.
+    if (e.kind == PrAppEventKind_KeyDown && !isModifierKey(e.keyboard.key) && model && model->tab_count() &&
+            model->tab(model->active()).kind == TabKind::AI)
+        signInFeedback_.personActed(selectedSession());
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
