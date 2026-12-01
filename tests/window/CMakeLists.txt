@@ -28,6 +28,16 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME live_policy_unit COMMAND nexus_live_policy_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/live_policy)
         set_tests_properties(live_policy_unit PROPERTIES LABELS unit)
 
+        # The person's customization layer (src/ui_layer.h): a set is live at the next update, a bad one refused with
+        # the last good kept, a locked rule never set, undo restores, every change logged (ui_layer_test.cpp). No thread
+        # of its own, no clock, no network; its files are in its own working directory.
+        add_executable(nexus_ui_layer_tests ui_layer_test.cpp)
+        target_compile_options(nexus_ui_layer_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_ui_layer_tests PRIVATE nexus_view)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ui_layer)
+        add_test(NAME ui_layer_unit COMMAND nexus_ui_layer_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ui_layer)
+        set_tests_properties(ui_layer_unit PROPERTIES LABELS unit)
+
         # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
         # account switching on the arrows, output selection on Shift+arrows, /select. Pure logic.
         add_executable(nexus_travel_keys_tests travel_keys_test.cpp)

@@ -22,9 +22,13 @@ public:
     // The window starts its bundle reader before opening and adopts a ready program at frame boundaries.
     void watch(const std::string& path);
     uint64_t refresh();
-    // Adopt the bundle at path now, as the watcher would at its next read (for a caller with no watcher: tests, no
-    // thread and no time). The new generation, or 0 and why when it does not compile (the program in use stays).
+    // Adopt the bundle at path now, with the person's customization layer beside it (ui-layer.json), as the watcher
+    // would at its next read (for a caller with no watcher: tests, no thread and no time). The new generation, or 0 and
+    // why when it does not compile (the program in use stays).
     uint64_t adopt(const std::string& path, std::string& why);
+    // The same with the layer's text given in place of the file beside the bundle: a change checked before it is
+    // written (ui_layer.h).
+    uint64_t adoptLayer(const std::string& path, const std::string& layer, std::string& why);
     // Go back to the program in use before the last one adopted, when the window finds the new one's answer invalid:
     // a bad edit is refused whole and the last good program stays. False when there is none to go back to.
     bool reject();

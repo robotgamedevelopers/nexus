@@ -189,6 +189,10 @@ struct LimitOffer {
 void prepareStockClient();
 policy::Host* stockClient();
 
+// Why the window refuses the client policy in host (its app.window answer for an AI's tab with the prompt open, a
+// dashboard and a terminal, read by the window's own validator), or empty when it takes it.
+std::string windowPolicyProblem(policy::Host& host);
+
 class WindowApplication {
 public:
     void update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen, bool hasStatus,
