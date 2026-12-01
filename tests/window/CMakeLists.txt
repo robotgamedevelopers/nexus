@@ -450,6 +450,11 @@ if(NEXUS_WINDOW)
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/state_screenshot
             -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_state_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # The same with the help sheet open over the page, scrolled partway, at a size of its own (--help-sheet).
+        add_test(NAME window_help_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/help_screenshot
+            "-DEXTRA=--help-sheet;--help-scroll;300;--size;1280x800" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_help_screenshot PROPERTIES LABELS functional TIMEOUT 60)
     endif()
 
     # /restart's handshake with the real, built window, in a home of its own under the build directory
