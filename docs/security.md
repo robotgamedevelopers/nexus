@@ -50,7 +50,8 @@ An AI commits in its own home itself. Its `git pull`, `git fetch` and `git push`
 through its driver (`drivers/rpc/nexus_rpc/git_grant.py`): Git's ext transport takes the AI's GitHub URLs to two
 sockets the driver serves, and the driver runs ssh to github.com for each connection, outside the sandbox. The Codex,
 Antigravity, Grok and Muse drivers also serve `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet
-machine in the registry, never this one, or a copy between the AI's home and one) as tools (`broker_tools.py`). All three run on the person's own
+machine in the registry, never this one, or a copy between one and the AI's work directory or tmp, its TMPDIR and `/tmp`, landing at the path given; a
+copy_to makes a missing remote folder) as tools (`broker_tools.py`). All three run on the person's own
 GitHub login and ssh keys; the AI never reads a key or a token: its sandbox reads `~/.ssh/known_hosts` and
 `~/.ssh/config` but no key in `~/.ssh`, the walled shell's ssh view links only public keys, and `gh` runs only an
 allowlist of commands, subcommands and API endpoints and methods (the work of pull requests, issues, reviews, runs and

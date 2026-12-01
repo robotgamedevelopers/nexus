@@ -10,7 +10,9 @@ import asyncio
 import ipaddress
 import json
 import os
+import posixpath
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -38,13 +40,15 @@ TOOLS = [
      "inputSchema": {"type": "object", "required": ["args"], "additionalProperties": False, "properties": {
          "args": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}},
     {"name": SSH,
-     "description": "Run a command on a fleet machine by its ssh name (run), or copy a file from your home to one "
-                    "(copy_to) or from one into your home (copy_from).",
+     "description": "Run a command on a fleet machine by its ssh name (run), or copy a file to one (copy_to) or "
+                    "from one (copy_from). The local file is in your work directory or your tmp (TMPDIR or /tmp); a "
+                    "relative path is taken from your work directory. copy_to makes the remote folder if it is missing.",
      "inputSchema": {"type": "object", "required": ["action", "host"], "additionalProperties": False, "properties": {
          "action": {"type": "string", "enum": ["run", "copy_to", "copy_from"]},
          "host": {"type": "string"},
          "command": {"type": "string", "description": "For run: the shell command on the machine"},
-         "path": {"type": "string", "description": "For copy_to and copy_from: the file in your home"},
+         "path": {"type": "string", "description": "For copy_to: the file to send. For copy_from: where it lands, a file "
+                                                   "or a folder (ending in / or existing) that keeps the remote name"},
          "remote": {"type": "string", "description": "For copy_to and copy_from: the path on the machine"}}}},
 ]
 NAMES = {tool["name"] for tool in TOOLS}
@@ -320,27 +324,56 @@ def home_root(home):
         os.close(fd)
 
 
+def places(home, tmp=()):
+    """Where an AI's copy may read or write, each as the kernel names it: its work directory (the home, first) and its
+    temporary directories (`tmp`: its TMPDIR and /tmp, the process wall's tmp), each that exists. Glenn, 2026-11-30:
+    Nexus AIs are confined to their work directory and tmp."""
+    roots = [home_root(home)]
+    for folder in tmp:
+        try:
+            root = home_root(folder)
+        except OSError:
+            continue
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
 def in_home(root, real):
     return Path(real).is_relative_to(root) and ".git" not in Path(real).relative_to(root).parts
 
 
-def copy_out_of_home(home, path, into):
-    """A copy, in `into`, of a file in the AI's home (never its .git), checked where it is open: the AI's home is its
-    own to change while the copy is made, so nothing is checked by name and then used by name."""
-    root = home_root(home)
+def in_places(roots, real):
+    return any(in_home(root, real) for root in roots)
+
+
+def where(roots):
+    """The places named in an error: the work directory, then each temporary directory."""
+    return f"your work directory ({roots[0]})" + "".join(f" or {root}" for root in roots[1:])
+
+
+def outside(roots):
+    return ValueError(f"The file must be in {where(roots)}, outside any .git.")
+
+
+def copy_out_of_home(home, path, into, tmp=()):
+    """A copy, in `into`, of a file in the AI's home or one of its temporary directories (never in a .git), checked
+    where it is open: those are the AI's own to change while the copy is made, so nothing is checked by name and then
+    used by name. A relative path is taken from the home."""
+    roots = places(home, tmp)
     if not isinstance(path, str) or not path:
-        raise ValueError("Name a file in your home.")
+        raise ValueError(f"Name a file in {where(roots)}.")
     try:
-        fd = os.open(root / path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(roots[0] / path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
-        raise ValueError("Name a file in your home.") from None
+        raise ValueError(f"{path} is not a file you can read: name a file in {where(roots)}.") from None
     try:
         info = os.fstat(fd)
         real = Path(fd_path(fd))
-        if not stat.S_ISREG(info.st_mode) or real == root:
-            raise ValueError("Name a file in your home.")
-        if info.st_nlink != 1 or not in_home(root, real):
-            raise ValueError("The file must be in your home, outside its .git.")
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path} is not a file: name a file in {where(roots)}.")
+        if info.st_nlink != 1 or not in_places(roots, real):
+            raise outside(roots)
         folder = Path(tempfile.mkdtemp(dir=into))
         copy = folder / real.name
         with open(fd, "rb", closefd=False) as source, open(copy, "xb") as sink:
@@ -350,50 +383,57 @@ def copy_out_of_home(home, path, into):
         os.close(fd)
 
 
-def home_folder(home, path):
-    """An open descriptor of the folder in the AI's home that `path` names a file in, and the file's name; checked
-    where the folder is open. The name is a plain file name: never empty, `.`, `..` or `.git`."""
-    root = home_root(home)
-    if not isinstance(path, str) or not path or path.endswith("/"):
-        raise ValueError("Name a file in your home.")
-    name = PurePosixPath(path).name
-    if name in ("", ".", "..", ".git"):
-        raise ValueError("Name a file in your home, not a folder.")
+def target_folder(home, path, remote, tmp=()):
+    """An open descriptor of the folder a copy_from lands in, and the file's name in it; checked where the folder is
+    open. `path` names the file (a relative one is taken from the home), or a folder to land in: one ending in '/', or
+    one that exists, gets the file under the remote file's own name. Never `.`, `..` or in a .git."""
+    roots = places(home, tmp)
+    if not isinstance(path, str) or not path:
+        raise ValueError(f"Name where the file lands, in {where(roots)}.")
+    whole = roots[0] / path
+    into_folder = path.endswith("/") or os.path.isdir(whole)
+    if into_folder:
+        folder_path, name = whole, PurePosixPath(remote.rstrip("/")).name
+    else:
+        folder_path, name = roots[0] / PurePosixPath(path).parent, PurePosixPath(path).name
+    if name in ("", ".", "..", ".git", "~"):
+        raise ValueError("The remote path names no file: give the file's name in path." if into_folder else
+                         "Name the file itself, not a folder.")
     try:
-        folder = os.open(root / PurePosixPath(path).parent, os.O_RDONLY | os.O_DIRECTORY)
+        folder = os.open(folder_path, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
-        raise ValueError("Name a file in your home.") from None
-    if not in_home(root, fd_path(folder)):
+        raise ValueError(f"The folder {folder_path} does not exist: make it first, in {where(roots)}.") from None
+    if not in_places(roots, Path(fd_path(folder)) / name):
         os.close(folder)
-        raise ValueError("The file must be in your home, outside its .git.")
+        raise outside(roots)
     return folder, name
 
 
-def check_home_target(home, path):
-    """Refuse a copy_from before it runs when its file in the home could not be written (write_into_home checks
-    again, at the write)."""
-    folder, name = home_folder(home, path)
+def check_target(home, path, remote, tmp=()):
+    """Refuse a copy_from before it runs when its destination could not be written (write_target checks again, at the
+    write)."""
+    folder, name = target_folder(home, path, remote, tmp)
     try:
         if stat.S_ISLNK(os.lstat(name, dir_fd=folder).st_mode):
-            raise ValueError("The file in your home is a link: name the file itself.")
+            raise ValueError(f"{Path(fd_path(folder)) / name} is a link: name the file itself.")
     except FileNotFoundError:
         pass
     finally:
         os.close(folder)
 
 
-def write_into_home(home, path, source):
-    """Put `source` at `path` in the AI's home, through the folder's descriptor; never through a link."""
-    folder, name = home_folder(home, path)
+def write_target(home, path, remote, source, tmp=()):
+    """Put `source` where a copy_from lands, through the folder's descriptor; never through a link."""
+    folder, name = target_folder(home, path, remote, tmp)
     try:
         try:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=folder)
         except OSError:
-            raise ValueError("The file in your home is a link or not a file: name the file itself.") from None
+            raise ValueError("The destination is a link or not a file: name the file itself.") from None
         with open(fd, "wb") as sink:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("The file in your home is a link or not a file: name the file itself.")
+                raise ValueError("The destination is a link or not a file: name the file itself.")
             os.ftruncate(fd, 0)
             with open(source, "rb") as data:
                 shutil.copyfileobj(data, sink)
@@ -460,10 +500,33 @@ def this_machine(host):
     return False
 
 
-def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine):
+def remote_folder(remote):
+    """The folder a copy_to's remote path puts the file in, as a path for a remote shell (a leading ~/ dropped: the
+    shell starts in the home), or None when there is none to make."""
+    folder = remote.rstrip("/") if remote.endswith("/") else posixpath.dirname(remote)
+    folder = folder[2:] if folder.startswith("~/") else folder
+    return None if folder in ("", ".", "/", "~") else folder
+
+
+def mkdir_argv(host, remote):
+    """ssh's argv that makes a copy_to's remote folder, or None."""
+    folder = remote_folder(remote)
+    return None if folder is None else ["/usr/bin/ssh", *SSH_OPTIONS, "--", host, f"mkdir -p -- {shlex.quote(folder)}"]
+
+
+def no_folder(output):
+    """scp's output says the remote folder it was to write into is not there."""
+    return b"No such file or directory" in output
+
+
+SSH_OPTIONS = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no"]
+
+
+def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
     """ssh's or scp's argv for an AI's call and what to do once it succeeds (or None), or ValueError. The host must be
-    a fleet machine in `machines` and never this machine (`local`). A copy goes through `cwd`, the call's own folder,
-    so scp never names a path in the AI's home."""
+    a fleet machine in `machines` and never this machine (`local`). A copy reads from or lands in the AI's home or one
+    of its temporary directories (`tmp`), and goes through `cwd`, the call's own folder, so scp never names a path the
+    AI can change."""
     action, host = arguments.get("action"), arguments.get("host")
     if not isinstance(host, str) or not HOST.fullmatch(host):
         raise ValueError("Name a fleet machine by its ssh name.")
@@ -471,7 +534,7 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine):
         raise ValueError(f"{host} is not a fleet machine: name one from the registry (nova-config machine list).")
     if local(host):
         raise ValueError(f"{host} is this machine: nexus_ssh reaches only the fleet's other machines.")
-    options = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no"]
+    options = SSH_OPTIONS
     if action == "run":
         command = arguments.get("command")
         if not isinstance(command, str) or not command.strip():
@@ -481,14 +544,14 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine):
     if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
         raise ValueError("Give the path on the machine.")
     if action == "copy_to":
-        return ["/usr/bin/scp", "-q", *options, "--", str(copy_out_of_home(home, arguments.get("path"), cwd)),
+        return ["/usr/bin/scp", "-q", *options, "--", str(copy_out_of_home(home, arguments.get("path"), cwd, tmp)),
                 f"{host}:{remote}"], None
     if action == "copy_from":
         path = arguments.get("path")
-        check_home_target(home, path)
+        check_target(home, path, remote, tmp)
         incoming = Path(cwd) / "incoming"
         return (["/usr/bin/scp", "-q", *options, "--", f"{host}:{remote}", str(incoming)],
-                lambda: write_into_home(home, path, incoming))
+                lambda: write_target(home, path, remote, incoming, tmp))
     raise ValueError("The action is run, copy_to or copy_from.")
 
 
@@ -514,15 +577,16 @@ async def run(argv, cwd, timeout=600):
     return proc.returncode, bytes(output), truncated
 
 
-async def ssh_checked(arguments, home, cwd, registry):
+async def ssh_checked(arguments, home, cwd, registry, tmp=()):
     """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
     machines = await asyncio.to_thread(fleet_machines, registry)
-    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine)
+    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
 
 
-async def call(name, arguments, *, ai, home, registry=None, runner=run, ssh=ssh_checked):
+async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
-    fleet's machine list is read through (registry_tool)."""
+    fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
+    from or land in besides its home."""
     arguments = arguments if isinstance(arguments, dict) else {}
     with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:
         try:
@@ -533,7 +597,7 @@ async def call(name, arguments, *, ai, home, registry=None, runner=run, ssh=ssh_
             else:
                 if not home:
                     raise ValueError("This conversation has no home for ssh copies.")
-                argv, finish = await ssh(arguments, home, cwd, registry)
+                argv, finish = await ssh(arguments, home, cwd, registry, tmp)
                 target, command = arguments["host"], arguments["action"]
         except (ValueError, OSError) as error:
             # The log names the operation, never an argument, a body or a command's text (they stay in the transcript).
@@ -541,6 +605,15 @@ async def call(name, arguments, *, ai, home, registry=None, runner=run, ssh=ssh_
             return refused(str(error))
         try:
             code, output, truncated = await runner(argv, cwd)
+            mkdir = mkdir_argv(target, arguments["remote"]) if name == SSH and command == "copy_to" else None
+            if code and mkdir and no_folder(output):
+                # The remote folder is not there yet: make it, then copy once more.
+                made, said, _ = await runner(mkdir, cwd)
+                if made:
+                    log(ai, name, target, command, "refused")
+                    return refused(f"The folder for {arguments['remote']} does not exist on {target} and could not be "
+                                   f"made: {said.decode(errors='replace').strip() or 'mkdir -p failed'}")
+                code, output, truncated = await runner(argv, cwd)
             if code == 0 and finish:
                 finish()
         except ValueError as error:

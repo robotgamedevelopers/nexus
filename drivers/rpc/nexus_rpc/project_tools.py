@@ -528,7 +528,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                                 sender=sender)}
                         elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
                             # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
-                            result = await broker_tools.call(params["name"], params.get("arguments"), **broker)
+                            # A copy reads from or lands in the AI's work directory or its tmp (its TMPDIR and /tmp).
+                            result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
+                                                             tmp=(scratch, "/tmp"))
                         elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                             result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                         elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:

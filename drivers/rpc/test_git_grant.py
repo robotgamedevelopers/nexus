@@ -28,9 +28,10 @@ def registry(context, arguments):
                                                                                "items": items})}]}
 
 
-def fleet_ssh_argv(arguments, home, cwd):
+def fleet_ssh_argv(arguments, home, cwd, tmp=()):
     """ssh_argv with FLEET as the registry's machines, and studio as this machine."""
-    return broker_tools.ssh_argv(arguments, home, cwd, machines=FLEET, local=lambda host: host.startswith("studio"))
+    return broker_tools.ssh_argv(arguments, home, cwd, machines=FLEET, local=lambda host: host.startswith("studio"),
+                                 tmp=tmp)
 
 
 class FakeGrant:
@@ -292,9 +293,8 @@ class Broker(unittest.TestCase):
                     {"action": "copy_from", "host": "h", "path": ".git/hooks/pre-commit", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": "link", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": "..", "remote": "/x"},
-                    {"action": "copy_from", "host": "h", "path": "sub/..", "remote": "/x"},
-                    {"action": "copy_from", "host": "h", "path": ".", "remote": "/x"},
-                    {"action": "copy_from", "host": "h", "path": "sub/", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": "sub/..", "remote": "/"},
+                    {"action": "copy_from", "host": "h", "path": "sub/", "remote": "~"},
                     {"action": "copy_to", "host": "h", "path": "out.txt", "remote": "-oProxyCommand=x"}):
             with self.assertRaises(ValueError, msg=bad):
                 fleet_ssh_argv(bad, root, cwd)
@@ -473,7 +473,7 @@ class Broker(unittest.TestCase):
         async def runner(argv, cwd):
             return 0, b"ok", False
 
-        async def ssh(arguments, home, cwd, registry):
+        async def ssh(arguments, home, cwd, registry, tmp=()):
             return fleet_ssh_argv(arguments, home, cwd)
 
         calls = [("nexus_github", {"args": ["api", "repos/o/r/issues/1/comments?per_page=SECRET4", "-f",
@@ -495,6 +495,145 @@ class Broker(unittest.TestCase):
                      "tool=nexus_ssh target=hetzner2 command=run result=exit 0",
                      "tool=nexus_ssh target=- command=- result=refused"):
             self.assertIn(line, lines)
+
+
+class SshCopyPlaces(unittest.TestCase):
+    """nexus_ssh copies read from and land in the AI's work directory or its tmp, at the path given, and nowhere else
+    (Aurora and Johnny, 2026-11-30: copy_from landed in the project root, copy_to refused a file in tmp)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.home, self.tmp, self.other, self.cwd = (self.root / n for n in ("work", "tmp", "other", "cwd"))
+        for folder in (self.home / "sub", self.tmp / "deep", self.tmp / ".git", self.other, self.cwd):
+            folder.mkdir(parents=True)
+
+    def fetch(self, path, remote="/srv/data/report.txt"):
+        """A copy_from of `remote` to `path`, the fetched bytes put where scp puts them, then finish; where it landed."""
+        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": path, "remote": remote},
+                                      self.home, self.cwd, tmp=(self.tmp,))
+        self.assertEqual(argv[-2], f"h:{remote}")
+        Path(argv[-1]).write_text(f"fetched {path}")
+        finish()
+        return Path(argv[-1])
+
+    def test_copy_from_lands_at_the_destination_given(self):
+        for path, landed in (("got.txt", self.home / "got.txt"),
+                             ("sub/got.txt", self.home / "sub" / "got.txt"),
+                             (str(self.home / "sub" / "abs.txt"), self.home / "sub" / "abs.txt"),
+                             (str(self.tmp / "t.txt"), self.tmp / "t.txt"),
+                             (str(self.tmp / "deep" / "t.txt"), self.tmp / "deep" / "t.txt"),
+                             ("sub/", self.home / "sub" / "report.txt"),
+                             ("sub", self.home / "sub" / "report.txt"),
+                             (str(self.tmp / "deep"), self.tmp / "deep" / "report.txt")):
+            with self.subTest(path=path):
+                self.fetch(path)
+                self.assertEqual(landed.read_text(), f"fetched {path}")
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), ["got.txt", "sub"])
+        self.assertEqual(list(self.other.iterdir()), [])
+
+    def test_copy_from_refuses_a_destination_outside_the_work_directory_and_tmp(self):
+        (self.home / "out").symlink_to(self.other)
+        for path in (str(self.other / "x.txt"), "../other/x.txt", "out/x.txt", str(self.tmp / ".git" / "x"),
+                     str(self.tmp / ".git"), "/etc/x.txt"):
+            with self.subTest(path=path), self.assertRaises(ValueError) as caught:
+                fleet_ssh_argv({"action": "copy_from", "host": "h", "path": path, "remote": "/r/x.txt"},
+                               self.home, self.cwd, tmp=(self.tmp,))
+            if path != "/etc/x.txt":
+                self.assertIn(f"must be in your work directory ({self.home}) or {self.tmp}", str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "missing/x.txt", "remote": "/r/x"},
+                           self.home, self.cwd, tmp=(self.tmp,))
+        self.assertIn("does not exist", str(caught.exception))
+        # Without the tmp places, tmp is outside as everything else is.
+        with self.assertRaises(ValueError):
+            fleet_ssh_argv({"action": "copy_from", "host": "h", "path": str(self.tmp / "t.txt"), "remote": "/r"},
+                           self.home, self.cwd)
+        self.assertEqual(list(self.other.iterdir()), [])
+
+    def test_copy_to_sends_a_file_from_the_work_directory_or_tmp_only(self):
+        (self.tmp / "deep" / "built.bin").write_text("tmp file")
+        (self.home / "notes.txt").write_text("work file")
+        (self.other / "key").write_text("secret")
+        for path, sent in ((str(self.tmp / "deep" / "built.bin"), "tmp file"), ("notes.txt", "work file"),
+                           (str(self.home / "notes.txt"), "work file")):
+            argv, _ = fleet_ssh_argv({"action": "copy_to", "host": "h", "path": path, "remote": "/r/x"},
+                                     self.home, self.cwd, tmp=(self.tmp,))
+            self.assertEqual(Path(argv[-2]).read_text(), sent)
+            self.assertTrue(Path(argv[-2]).is_relative_to(self.cwd))
+        for path in (str(self.other / "key"), "../other/key"):
+            with self.subTest(path=path), self.assertRaises(ValueError) as caught:
+                fleet_ssh_argv({"action": "copy_to", "host": "h", "path": path, "remote": "/r/x"},
+                               self.home, self.cwd, tmp=(self.tmp,))
+            self.assertIn("must be in your work directory", str(caught.exception))
+
+    def test_the_remote_folder_a_copy_to_makes(self):
+        for remote, folder in (("/srv/a/b/f.txt", "/srv/a/b"), ("~/drop/f.txt", "drop"), ("drop/f", "drop"),
+                               ("/srv/a/", "/srv/a"), ("f.txt", None), ("/f.txt", None), ("~/f.txt", None),
+                               ("/srv/it's here/f", "/srv/it's here")):
+            self.assertEqual(broker_tools.remote_folder(remote), folder, remote)
+        self.assertEqual(broker_tools.mkdir_argv("h", "/srv/it's here/f")[-3:],
+                         ["--", "h", "mkdir -p -- '/srv/it'\"'\"'s here'"])
+        self.assertIsNone(broker_tools.mkdir_argv("h", "f.txt"))
+
+    def call(self, arguments, answers):
+        """broker_tools.call for nexus_ssh with a runner that answers each argv in turn; the argvs it was given."""
+        seen = []
+
+        async def runner(argv, cwd):
+            seen.append(argv)
+            return answers[len(seen) - 1]
+
+        async def ssh(arguments, home, cwd, registry, tmp=()):
+            return fleet_ssh_argv(arguments, home, cwd, tmp)
+
+        with mock.patch("sys.stderr"):
+            result = asyncio.run(broker_tools.call("nexus_ssh", arguments, ai="stella", home=str(self.home),
+                                                   tmp=(self.tmp,), runner=runner, ssh=ssh))
+        return result, seen
+
+    def test_copy_to_makes_a_missing_remote_folder_then_copies(self):
+        (self.tmp / "f.txt").write_text("x")
+        missing = (1, b'scp: dest open "/srv/new/f.txt": No such file or directory\n', False)
+        result, seen = self.call({"action": "copy_to", "host": "h", "path": str(self.tmp / "f.txt"),
+                                  "remote": "/srv/new/f.txt"}, [missing, (0, b"", False), (0, b"", False)])
+        self.assertFalse(result["isError"], result)
+        self.assertEqual([a[0] for a in seen], ["/usr/bin/scp", "/usr/bin/ssh", "/usr/bin/scp"])
+        self.assertEqual(seen[1][-3:], ["--", "h", "mkdir -p -- /srv/new"])
+        self.assertEqual(seen[0], seen[2])
+
+    def test_copy_to_says_plainly_when_the_remote_folder_cannot_be_made(self):
+        (self.home / "f.txt").write_text("x")
+        missing = (1, b"scp: /srv/locked/f.txt: No such file or directory\n", False)
+        result, seen = self.call({"action": "copy_to", "host": "h", "path": "f.txt", "remote": "/srv/locked/f.txt"},
+                                 [missing, (1, b"mkdir: /srv/locked: Permission denied\n", False)])
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["content"][0]["text"],
+                         "The folder for /srv/locked/f.txt does not exist on h and could not be made: "
+                         "mkdir: /srv/locked: Permission denied")
+        self.assertEqual(len(seen), 2)
+        # Any other failure is scp's own, with nothing made.
+        result, seen = self.call({"action": "copy_to", "host": "h", "path": "f.txt", "remote": "/srv/f.txt"},
+                                 [(1, b"scp: Connection refused\n", False)])
+        self.assertTrue(result["isError"])
+        self.assertEqual(len(seen), 1)
+
+    def test_copy_from_through_the_call_lands_in_tmp(self):
+        async def runner(argv, cwd):
+            Path(argv[-1]).write_text("fetched")
+            return 0, b"", False
+
+        async def ssh(arguments, home, cwd, registry, tmp=()):
+            return fleet_ssh_argv(arguments, home, cwd, tmp)
+
+        with mock.patch("sys.stderr"):
+            result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "copy_from", "host": "h", "remote": "/r/a.txt",
+                                                                 "path": str(self.tmp) + "/"},
+                                                   ai="stella", home=str(self.home), tmp=(self.tmp,), runner=runner,
+                                                   ssh=ssh))
+        self.assertFalse(result["isError"], result)
+        self.assertEqual((self.tmp / "a.txt").read_text(), "fetched")
+        self.assertFalse((self.home / "a.txt").exists())
 
 
 class GrantFunctional(unittest.TestCase):
