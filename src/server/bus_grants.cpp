@@ -14,22 +14,38 @@ namespace {
 
 // Only the bundled identity profile's documented launcher opts its AIs into this integration.
 // The executable/profile pair belongs to the fork. No registry program or profile comes from a message.
+// The launcher is either of two (docs/launcher.md): the one program's own (/nexus-server launch ai-driver ...,
+// or /nexus server launch ai-driver ...), or the Python reference (/policy -I -m nexus_policy ai-driver ...).
 // A launcher may run under absolute wrapper programs that each exec the rest (with-rowan-github
 // with-push-guard /policy -I -m nexus_policy ai-driver ...): the launcher is the last absolute word
-// before "-I", and every word before it must be an absolute path. 0 when there is no such word.
-std::size_t launcherAt(const std::vector<std::string>& argv) {
+// before "-I", "launch" or "server", and every word before it must be an absolute path.
+struct Launcher {
+    std::size_t at = 0;     // the launcher's program
+    std::size_t words = 0;  // the words that name the launcher, its command next; 0 when there is none
+};
+
+Launcher launcherIn(const std::vector<std::string>& argv) {
     const auto absolute = [](const std::string& word) { return !word.empty() && word.front() == '/'; };
     std::size_t at = 0;
     while (at + 1 < argv.size() && absolute(argv[at]) && absolute(argv[at + 1])) ++at;
-    return at + 1 < argv.size() && argv[at + 1] == "-I" ? at : 0;
+    if (at >= argv.size() || !absolute(argv[at])) return {};
+    const auto is = [&](std::size_t i, std::string_view word) { return i < argv.size() && argv[i] == word; };
+    if (is(at + 1, "-I") && is(at + 2, "-m") && is(at + 3, "nexus_policy")) return {at, 4};
+    if (is(at + 1, "launch")) return {at, 2};
+    if (is(at + 1, "server") && is(at + 2, "launch")) return {at, 3};
+    return {};
 }
 
-std::vector<std::string> queryFor(const std::vector<std::string>& whole) {
-    const std::vector<std::string> argv(whole.begin() + static_cast<std::ptrdiff_t>(launcherAt(whole)), whole.end());
-    if (argv.size() < 9 || argv[0].empty() || argv[0].front() != '/' || argv[1] != "-I" ||
-        argv[2] != "-m" || argv[3] != "nexus_policy" || (argv[4] != "ai-driver" && argv[4] != kOldAIDriver) ||
-        argv[5].empty() || argv[5].front() != '/') return {};
-    return {argv[0], "-I", "-m", "nexus_policy", "bus-roster", argv[5]};
+std::vector<std::string> queryFor(const std::vector<std::string>& argv) {
+    const Launcher l = launcherIn(argv);
+    const std::size_t command = l.at + l.words;
+    if (l.words == 0 || argv.size() < command + 5 || (argv[command] != "ai-driver" && argv[command] != kOldAIDriver) ||
+        argv[command + 1].empty() || argv[command + 1].front() != '/') return {};
+    std::vector<std::string> query(argv.begin() + static_cast<std::ptrdiff_t>(l.at),
+                                   argv.begin() + static_cast<std::ptrdiff_t>(command));
+    query.push_back("bus-roster");
+    query.push_back(argv[command + 1]);
+    return query;
 }
 
 bool endpoint(std::string_view text) {
@@ -96,9 +112,10 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs, const std:
         if (driver == table.drivers.end()) continue;
         const auto& argv = driver->second;
         const auto query = queryFor(argv);
-        const auto at = launcherAt(argv);
-        if (!query.empty() && (argv[at + 6] == "{ai}" || argv[at + 6] == kOldAIPlaceholder || argv[at + 6] == name) &&
-                              (argv[at + 7] == "{harness}" || argv[at + 7] == entry.harness)) {
+        const Launcher l = launcherIn(argv);
+        const std::size_t ai = l.at + l.words + 2;
+        if (!query.empty() && (argv[ai] == "{ai}" || argv[ai] == kOldAIPlaceholder || argv[ai] == name) &&
+                              (argv[ai + 1] == "{harness}" || argv[ai + 1] == entry.harness)) {
             wanted[query][name] = entry.harness;
             routes.emplace(name, query);
         }
@@ -125,7 +142,7 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs, const std:
                 state.problem.clear();
                 state.next = nowMs + 30000;
             } else {
-                state.problem = "Cannot read the message bus roster. Verify nexus_policy bus-roster for profile " +
+                state.problem = "Cannot read the message bus roster. Verify the launcher's bus-roster for profile " +
                                 command.back() + " and its nova-config registry connection.";
                 state.next = nowMs + 5000;
             }
@@ -142,7 +159,7 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs, const std:
             const bool requested = std::any_of(state.deliveries.begin(), state.deliveries.end(),
                 [&](const auto& pending) { return pending.second.required > state.started; });
             if (!state.pending.valid() && (nowMs >= state.next || (requested && state.problem.empty()))) {
-                Command lookup{command[0], {command.begin() + 1, command.end()}, "nexus_policy bus-roster"};
+                Command lookup{command[0], {command.begin() + 1, command.end()}, "the launcher's bus-roster"};
                 try {
                     state.pending = std::async(std::launch::async, [run = run_, lookup]() mutable {
                         auto extended = lookup;

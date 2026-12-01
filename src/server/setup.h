@@ -13,8 +13,8 @@
 //   stage      the one program, its helpers, the Claude driver (`npm ci`, `npm run build`, production modules only)
 //              and the formats file, in <dir>/setup-stage, as docs/builds.md "Staging a build of the one program"
 //   place      `builds place` with the evidence, the record <dir>/setup written, `builds current`
-//   python     the driver launcher's Python environment, <dir>/venv (uv, else python3 3.11 or newer): nexus_policy
-//              and nexus_rpc, never outside the server directory
+//   python     the drivers' Python environment, <dir>/venv (uv, else python3 3.11 or newer): nexus_rpc (and
+//              nexus_policy, the launcher's reference), never outside the server directory
 //   config     the drivers file for one AI, the installing harness on the account NAME (default main) in the
 //              workspace (default ~/NexusWorkspaces/<harness>), and the server config's `claude` program; a file
 //              already there is left as it is and said
@@ -113,6 +113,7 @@ struct DriverPaths {
     std::string node;        // claude: the node program
     std::string claudeMain;  // claude: <dir>/current/drivers/claude/dist/src/main.js
     std::string binary;      // other harnesses: their program
+    std::string launcher;    // the AI launcher, the one program: <dir>/current/bin/nexus-server (docs/launcher.md)
 };
 std::string driversText(const Options& o, const std::string& workspace, const DriverPaths& p);
 

@@ -1,6 +1,7 @@
 // Exercise sender decisions and per-profile refreshes without starting a registry, hook or provider.
 #include "server/bus_grants.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -31,10 +32,12 @@ int main() {
     table.ais["review"] = {"codex", "/working"};
     table.ais["author"] = {"codex", "/work"};  // its registry harness does not match this driver
     table.ais["sprinter"] = {"codex", "/sprint-work"};
-    table.drivers["claude"] = table.drivers["codex"];
+    // The one program's launcher (docs/launcher.md) reads the same roster: by the name nexus-server, and by the name
+    // nexus with the server word, under a wrapper.
+    table.drivers["claude"] = {"/install/nexus-server", "launch", "ai-driver", "/profile", "{ai}", "{harness}", "/driver"};
     table.ais["admin"] = {"claude", "/admin"};
-    table.drivers["muse"] = table.drivers["codex"];
-    table.drivers["muse"][5] = "/other";
+    table.drivers["muse"] = {"/wrap/with-push-guard", "/install/nexus", "server", "launch", "ai-driver", "/other",
+                             "{ai}", "{harness}", "/driver"};
     table.ais["writer"] = {"muse", "/other-work"};
     // Wrappers (a GitHub login, then the push guard) run the launcher; its AI's inbox is still the server's.
     table.drivers["guarded"] = table.drivers["codex"];
@@ -48,12 +51,21 @@ int main() {
     std::promise<void> releaseOld;
     const auto gate = releaseOld.get_future().share();
     BusGrants subscriptions([&](const Command& command, int timeout) {
-        const auto& args = command.arguments;
-        if (command.program != "/policy" || args.size() != 6 || args[5] != "--startup-policy" || args[0] != "-I" || args[1] != "-m" ||
-                args[2] != "nexus_policy" || args[3] != "bus-roster" || timeout <= 0)
+        auto args = command.arguments;
+        // Each launcher's own words before its command: the Python reference's, and the one program's by either name.
+        const std::vector<std::string> python = {"-I", "-m", "nexus_policy"};
+        if (command.program == "/policy" && args.size() >= 3 && std::equal(python.begin(), python.end(), args.begin()))
+            args.erase(args.begin(), args.begin() + 3);
+        else if (command.program == "/install/nexus-server" && !args.empty() && args[0] == "launch")
+            args.erase(args.begin());
+        else if (command.program == "/install/nexus" && args.size() >= 2 && args[0] == "server" && args[1] == "launch")
+            args.erase(args.begin(), args.begin() + 2);
+        else
             return CommandResult{};
-        if (args[4] == "/other") return success(header + "writer\tmuse\t127.0.0.1:6380\nlocal-only\tmuse\t\n");
-        if (args[4] != "/profile") return CommandResult{};
+        if (args.size() != 3 || args[2] != "--startup-policy" || args[0] != "bus-roster" || timeout <= 0)
+            return CommandResult{};
+        if (args[1] == "/other") return success(header + "writer\tmuse\t127.0.0.1:6380\nlocal-only\tmuse\t\n");
+        if (args[1] != "/profile") return CommandResult{};
         switch (revision.load()) {
             case HeldOld:
                 oldQueryCaptured = true;

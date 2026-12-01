@@ -225,7 +225,8 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
     std::string out = "# Made by `nexus server setup` (docs/setup.md): the installing harness as the primary conversation,\n"
                       "# on the account " + o.account + ", in " + workspace + ". docs/accounts.md says how to add AIs.\n";
     out += "primary " + o.harness + " " + o.account + " " + workspace + "\n";
-    const std::vector<std::string> launcher = {p.python, "-I", "-m", "nexus_policy", "primary-driver", o.harness};
+    // The one program's launcher (docs/launcher.md); a drivers file written before it keeps the Python one.
+    const std::vector<std::string> launcher = {p.launcher, "launch", "primary-driver", o.harness};
     std::vector<std::string> driver;
     if (o.harness == "claude") {
         driver = {p.node, p.claudeMain};
@@ -577,7 +578,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
 
     // config: the drivers file and the server's config.
     {
-        DriverPaths p{venvPython, node, dir + "/current/drivers/claude/dist/src/main.js", binary};
+        DriverPaths p{venvPython, node, dir + "/current/drivers/claude/dist/src/main.js", binary,
+                      dir + "/current/bin/nexus-server"};
         const std::string text = driversText(o, workspace, p);
         std::string had;
         if (!readFile(dir + "/drivers", &had)) {

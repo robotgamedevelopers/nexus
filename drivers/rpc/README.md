@@ -1,6 +1,7 @@
 # Nexus harness drivers
 
-`nexus server setup` (docs/setup.md) installs this Python 3.11+ package, with the policy launcher, into the server's
+`nexus server setup` (docs/setup.md) installs this Python 3.11+ package, with the Python reference of the AI
+launcher, into the server's
 own environment, `~/.nexus/server/venv`; by hand, `~/.nexus/server/venv/bin/python -m pip install ./policy
 ./drivers/rpc` from the checkout. Nothing goes outside the server's directory. The adapters use the
 installed vendor executables. The server and client binaries can keep running
@@ -10,11 +11,13 @@ Each command in the server's `drivers` file selects a protocol adapter and an ab
 path to the harness program. For example:
 
 ```text
-driver codex /home/me/.nexus/server/venv/bin/python -I -m nexus_policy ai-driver /home/me/nexus-profile {ai} {harness} /home/me/.nexus/server/venv/bin/python -I -m nexus_rpc.driver {harness} --binary /usr/local/bin/codex --account work
+driver codex /home/me/.nexus/server/current/bin/nexus-server launch ai-driver /home/me/nexus-profile {ai} {harness} /home/me/.nexus/server/venv/bin/python -I -m nexus_rpc.driver {harness} --binary /usr/local/bin/codex --account work
 signin codex /home/me/.nexus/server/venv/bin/python -I -m nexus_rpc.enroll codex --binary /usr/local/bin/codex
 ai reviewer codex /srv/review
 ```
 
+The first words start the [AI launcher](../../docs/launcher.md): the one program's, `nexus-server launch`, or the
+Python reference's, `<venv>/bin/python -I -m nexus_policy`, which take the same commands.
 The server supplies the session's actual account, working directory and resume ID.
 Configure a linked subscription account and instance in the server's accounts and
 AIs files. The program's home is a private server-owned directory at

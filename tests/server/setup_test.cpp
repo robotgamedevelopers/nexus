@@ -49,7 +49,8 @@ void record() {
 void drivers() {
     Options o;
     const DriverPaths p{"/h/.nexus/server/venv/bin/python", "/opt/homebrew/bin/node",
-                        "/h/.nexus/server/current/drivers/claude/dist/src/main.js", ""};
+                        "/h/.nexus/server/current/drivers/claude/dist/src/main.js", "",
+                        "/h/.nexus/server/current/bin/nexus-server"};
     const std::string text = driversText(o, "/h/NexusWorkspaces/claude", p);
     // The server reads it: one primary conversation for claude on main, its driver through the launcher.
     const DriverTable t = parseDriverTable(text, "/h");
@@ -58,15 +59,17 @@ void drivers() {
           t.primary->cwd == "/h/NexusWorkspaces/claude");
     CHECK(t.primaryDrivers.count("claude") == 1);
     const auto& cmd = t.primaryDrivers.at("claude");
-    CHECK(cmd.size() == 8 && cmd[0] == p.python && cmd[3] == "nexus_policy" && cmd[4] == "primary-driver" &&
-          cmd[6] == p.node && cmd[7] == p.claudeMain);
+    // The one program's launcher (docs/launcher.md), not Python's.
+    CHECK(cmd.size() == 6 && cmd[0] == p.launcher && cmd[1] == "launch" && cmd[2] == "primary-driver" &&
+          cmd[3] == "claude" && cmd[4] == p.node && cmd[5] == p.claudeMain);
+    CHECK(!has(text, "nexus_policy"));
     CHECK(t.drivers.count("claude") == 1 && has(text, "--account main"));
     CHECK(t.signins.empty());
 
     // Another harness: the RPC driver with its program, and its sign-in helper.
     o.harness = "codex";
     o.account = "work";
-    const DriverPaths q{"/h/v/bin/python", "", "", "/usr/local/bin/codex"};
+    const DriverPaths q{"/h/v/bin/python", "", "", "/usr/local/bin/codex", "/h/.nexus/server/current/bin/nexus-server"};
     const DriverTable c = parseDriverTable(driversText(o, "/h/w", q), "/h");
     CHECK(c.errors.empty());
     CHECK(c.primary && c.primary->harness == "codex" && c.primary->account == "work");
@@ -76,11 +79,12 @@ void drivers() {
     // A path with a space: the primary lines (JSON) still read, the space-split driver line is left out.
     o.harness = "claude";
     const DriverPaths spaced{"/Users/My Name/.nexus/server/venv/bin/python", "/opt/homebrew/bin/node",
-                             "/Users/My Name/.nexus/server/current/drivers/claude/dist/src/main.js", ""};
+                             "/Users/My Name/.nexus/server/current/drivers/claude/dist/src/main.js", "",
+                             "/Users/My Name/.nexus/server/current/bin/nexus-server"};
     const DriverTable sp = parseDriverTable(driversText(o, "/Users/My Name/NexusWorkspaces/claude", spaced), "/h");
     CHECK(sp.errors.empty());
     CHECK(sp.primary && sp.primary->cwd == "/Users/My Name/NexusWorkspaces/claude");
-    CHECK(sp.primaryDrivers.at("claude")[0] == spaced.python);
+    CHECK(sp.primaryDrivers.at("claude")[0] == spaced.launcher);
     CHECK(sp.drivers.empty());
 }
 
