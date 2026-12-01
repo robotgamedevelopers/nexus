@@ -21,6 +21,7 @@ ais_functional_out_of_credits               pr       NEXUS_SERVER_PARTS  # a usa
 claude_auth_verified                        pr       NEXUS_SERVER_PARTS  # the verified Claude login: enroll, access, renewal, and usage never renewing it
 sprint_board                                pr       NEXUS_WINDOW        # the dashboard tab
 window_state_screenshot                     pr       NEXUS_WINDOW+NEXUS_LINK  # the window drawn from a state
+window_image_bubble_screenshot              pr       NEXUS_WINDOW+NEXUS_LINK  # a pasted image then text in a person's bubble
 window_ios_state_shot_iphone                pr       NEXUS_IOS           # iOS: the window drawn from a state, on a simulator
 reply_image_functional                      pr       NEXUS_SERVER_PARTS  # an image a reply names: only from its AI's directory
 store_functional_adopt_lock                 pr       NEXUS_SERVER_PARTS  # the swap: the store's lock taken back across an exec
