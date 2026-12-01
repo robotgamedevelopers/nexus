@@ -133,6 +133,23 @@ runs:
         $head = git -C $prax rev-parse HEAD
         if ($LASTEXITCODE -ne 0 -or $head -ne $pin) { throw "the Prax checkout at $prax is at '$head', not $pin" }
         "PRAX_SOURCE=$prax" >> $env:GITHUB_ENV
+        # The build directory is shared by every branch that runs here, and two branches can pin different Prax
+        # commits. Prax fetches a patched dependency (QuickJS) into a tree named by its patches' hash, deletes the
+        # trees of other hashes and patches with the command it is given (Prax's cmake/dependencies.cmake,
+        # pr_patch_arguments), while FetchContent's stamps in the build directory still say the tree it extracted is
+        # there: after a configure at another pin the next one patches an emptied or an already patched tree and
+        # fails ("No such file", "patch does not apply"; both runners, 2026-12-01). So the fetched trees and their
+        # stamps belong to one pin: when the directory last configured with another, they are removed, and fetched
+        # again from the runner's download cache. What was compiled stays.
+        $record = "$env:NEXUS_BUILD\.nexus-prax-pin"
+        $last = if (Test-Path $record) { (Get-Content -Raw $record).Trim() } else { '' }
+        if ($last -ne $pin) {
+          $stale = @(Get-ChildItem -Force "$env:NEXUS_BUILD\_deps" -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '-(src|tmp|subbuild)(-[0-9a-f]+)?$' -and $_.Name -notlike 'prax-*' })
+          $stale += @(Get-Item -Force "$env:NEXUS_BUILD\CMakeFiles\fc-stamp", "$env:NEXUS_BUILD\CMakeFiles\fc-tmp" -ErrorAction SilentlyContinue)
+          $stale | Remove-Item -Recurse -Force
+          Write-Output "the build directory last configured with Prax '$last'; its fetched dependencies ($($stale.Count) directories) are fetched again for $pin"
+        }
         $deps = Get-Content -Raw "$prax\cmake\slang.cmake"
         $asset = 'windows-x86_64.zip'
         $hash = [regex]::Match($deps, '_pr_slang_asset ' + [regex]::Escape($asset) + '\)\s+set\(_pr_slang_hash ([0-9a-f]{64})').Groups[1].Value
@@ -160,6 +177,8 @@ runs:
         cmake -S . -B $env:NEXUS_BUILD -A x64 "-DFETCHCONTENT_SOURCE_DIR_PRAX=$env:PRAX_SOURCE" `
           -DNEXUS_WINDOW=ON -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=OFF "-DNEXUS_LTO=$env:NEXUS_LTO" "-DNEXUS_TLC_UNCAPPED=$env:TLC_UNCAPPED"
         if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+        # The Prax pin these fetched dependencies are for ("Prax at its pin").
+        Set-Content -NoNewline -Path "$env:NEXUS_BUILD\.nexus-prax-pin" -Value $env:PRAX_PIN
     - name: Build
       shell: pwsh
       env:
