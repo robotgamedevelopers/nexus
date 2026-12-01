@@ -1042,6 +1042,36 @@ void conversation_commands() {
 
 }
 
+// /usage for the ACP harnesses (server/conversation.star): Grok's billing period is its window, a month named Monthly; a
+// Grok account with no reading yet stays Unavailable; Antigravity, whose ACP reports no quota, says so in one line.
+void usage_of_acp_harnesses() {
+    MemoryStore store;
+    Hub hub(store, Limits{}, nullptr, [] { return std::string(); });
+    withSessions(hub, {"johnny", "emma", "jo"});
+    nexus::accounts::Registry registry;
+    registry.accounts = {{"g", "grok"}, {"a", "antigravity"}, {"h", "grok"}};
+    registry.ais = {{"johnny", {"g"}, "g"}, {"emma", {"a"}, "a"}, {"jo", {"h"}, "h"}};
+    hub.useAccounts(registry, nullptr);
+    for (const char* account : {"g", "a", "h"})
+        hub.reportSignedIn(account, true);
+    CHECK(hub.apply(act(ActionKind::SetAccount, 1, "g")));
+    CHECK(hub.apply(act(ActionKind::SetAccount, 2, "a")));
+    CHECK(hub.apply(act(ActionKind::SetAccount, 3, "h")));
+    const auto usage = [&](std::uint64_t session) {
+        CHECK(hub.apply(act(ActionKind::Send, session, "/usage")));
+        return store.find(session)->transcript.back()->text;
+    };
+    CHECK(usage(2) == "**Usage**\nAntigravity does not report usage");
+    CHECK(usage(3) == "**Usage**\nUnavailable");
+    hub.reportQuota("g", 43200, 37);
+    CHECK(usage(1) == "**Usage**\nMonthly 63% left");
+    hub.reportQuota("h", 10080, 12);
+    CHECK(usage(3) == "**Usage**\nWeekly 88% left");
+    // A limit the harness reported is a reading, for Antigravity too.
+    hub.reportQuota("a", 0, 100);
+    CHECK(usage(2) == "**Usage**\nIncluded 0% left");
+}
+
 // The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
 // /clear) are answered by Nexus in every state: out of credits (Hub::setCredits), signed out (an account whose email
 // needs a verified login the server has not got), and mid-turn. Nothing goes to the AI as a prompt (the responder is
@@ -3625,6 +3655,7 @@ const Case kCases[] = {
     {"hub_unknown_session_refused", hub_unknown_session_refused},
     {"hub_settings", hub_settings},
     {"conversation_commands", conversation_commands},
+    {"usage_of_acp_harnesses", usage_of_acp_harnesses},
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
     {"model_command_forms", model_command_forms},
     {"hub_model_limit_choice", hub_model_limit_choice},

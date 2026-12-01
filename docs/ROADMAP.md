@@ -272,7 +272,8 @@ Items from the 2026-11-30 provider-load review that were not done, each its own 
 | Antigravity sweeps up to 32 model switches on every turn to learn its efforts; sweep only when the saved list is missing or the offered models changed | ❌ |
 | Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login, with no limit on how many at once; one exclusive lock per account where the vendor's design allows it | ❌ |
 | Whether the Claude health check's claude --version contacts the network is unverified; check it, and set DISABLE_NONESSENTIAL_TRAFFIC there if it does | ❌ |
-| complete | 14% |
+| Antigravity's ACP reports its tier and no quota, so /usage says it does not report usage; agy's print mode reads its per-model quota without a turn (agy -p /quota --output-format json): look it up as Codex's is, only on a person's /usage and at most once per five minutes, once its output and its login refresh beside a running host are checked offline | ❌ |
+| complete | 12% |
 
 [Source data](roadmap.sexp)
 
