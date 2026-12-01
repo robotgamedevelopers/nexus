@@ -177,13 +177,14 @@ struct App {
         const auto scope = host.soundScope();
         return scope.empty() ? std::string{} : soundServer + " " + scope;
     }
-    void play(const Chirp& cue) {
+    void play(const Chirp& cue, bool startup = false) {
 #if !defined(_WIN32)
         if (restart && restart->phase() != RestartPhase::Idle) return;  // the new window plays from here on
 #endif
         const auto it = sessionQuiet.find(soundKey());
         audio.setQuiet(it == sessionQuiet.end() ? defaultQuiet : it->second);
-        audio.play(cue);
+        if (startup) audio.playStartup(cue);   // once in the process, whatever asks again (ui_audio_session.h)
+        else audio.play(cue);
     }
     Look look;
     PrFontSet* fonts = nullptr;
@@ -904,7 +905,7 @@ bool start(void* context, PrStudioApp* studio) {
         // The one launch failure the person must be told: on Windows nexus has no terminal, so a message box says it.
         showLaunchError(line);
     } else {
-        a.play(a.view.windowApp.surface.startupChirp);
+        a.play(a.view.windowApp.surface.startupChirp, true);
     }
     // Launch shows nothing and takes no focus (the owner 2026-11-10: "I want nothing visible no change, no input focus
     // change ... until the hotkey"); the link connects meanwhile. Only with no hotkey does launch show it, else never.

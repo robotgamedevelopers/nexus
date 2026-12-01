@@ -35,6 +35,12 @@ public:
 
     // The person's side. A cue of 0 is none. The newest cue wins over one still waiting; one is dropped while quiet.
     void request(std::uint64_t cue);
+    // The launch's cue (the startup chirp): requested as request() does the first time, refused every time after, so
+    // it is cued at most once in the process (the client's one UiAudio, main.cpp App). Nothing but the launch asks for
+    // it; a policy bundle adopted live, a reconnect, a module swap or a restart's re-show never cues it again (the owner,
+    // 2026-11-30: 3, then 4, startup chirps heard as client policy bundles were applied to a running client). False
+    // when refused.
+    bool requestStartup(std::uint64_t cue);
     void setQuiet(bool quiet);
     bool quiet() const { return quiet_; }
     bool waiting() const { return queued_ != 0; }
@@ -67,7 +73,7 @@ public:
 private:
     std::uint64_t queued_ = 0, heard_ = 0;
     double heardAt_ = 0;
-    bool open_ = false, quiet_ = false;
+    bool open_ = false, quiet_ = false, startupAsked_ = false;
     int refusals_ = 0, replays_ = 0;
     Note note_ = Note::None;
 };

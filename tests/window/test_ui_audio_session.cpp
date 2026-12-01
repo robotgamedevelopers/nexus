@@ -271,8 +271,43 @@ void startupChirpOnAHiddenLaunchIsHeardAtMostOnce() {
     }
 }
 
+// The startup chirp belongs to the launch alone (ui_audio_session.h requestStartup): the client adopting policy bundles
+// live, N of them with fake time between, asks again each time (the worst a reload could do) and is refused each time:
+// the launch's one chirp and no other, whether the launch's was heard or quiet (the owner, 2026-11-30: 3, then 4,
+// startup chirps heard as bundles were applied to a running client).
+void liveBundleAdoptionsCueNoStartupChirp() {
+    const std::uint64_t startup = 185 | (555ull << 16) | (850ull << 32);
+    constexpr int kAdoptions = 7;
+    {
+        Rig r;
+        r.out.toneChecks = 6;
+        CHECK(r.s.requestStartup(startup));    // the launch
+        r.run(40);
+        CHECK(r.out.played == 1 && r.opens == 1);
+        for (int n = 0; n < kAdoptions; ++n) {
+            CHECK(!r.s.requestStartup(startup));
+            CHECK(!r.s.waiting() && !r.s.wantsOpen());
+            r.run(40);
+        }
+        CHECK(r.out.played == 1 && r.opens == 1);
+        r.s.request(startup);                   // an ordinary cue still plays: only the startup ask is spent
+        r.run(40);
+        CHECK(r.out.played == 2);
+    }
+    {
+        Rig r;                                  // the launch's ask while quiet spends it too: no late chirp on /loud
+        r.s.setQuiet(true);
+        CHECK(r.s.requestStartup(startup));
+        r.s.setQuiet(false);
+        for (int n = 0; n < kAdoptions; ++n) CHECK(!r.s.requestStartup(startup));
+        r.run(400);
+        CHECK(r.out.played == 0 && r.opens == 0);
+    }
+}
+
 int main() {
     startupChirpOnAHiddenLaunchIsHeardAtMostOnce();
+    liveBundleAdoptionsCueNoStartupChirp();
     aCueOpensPlaysAndDrains();
     theNewestCueWins();
     aRefusalDropsOnlyItsCue();

@@ -17,10 +17,13 @@ class UiAudio {
 public:
     ~UiAudio();
     void play(const Chirp& cue);
+    // The startup chirp: played as play() does, the first call only (UiAudioSession::requestStartup).
+    void playStartup(const Chirp& cue);
     void setQuiet(bool quiet);
 private:
     static void render(void* context, float* samples, uint32_t frames);
     void run();
+    void request(const Chirp& cue, bool startup);
     std::mutex mutex_;
     std::condition_variable wake_;
     std::thread worker_;

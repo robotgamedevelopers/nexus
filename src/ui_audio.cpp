@@ -24,13 +24,22 @@ void UiAudio::setQuiet(bool quiet) {
     wake_.notify_one();
 }
 
-void UiAudio::play(const Chirp& cue) {
-    if (cue.gain <= 0) return;
+void UiAudio::play(const Chirp& cue) { request(cue, false); }
+
+void UiAudio::playStartup(const Chirp& cue) { request(cue, true); }
+
+void UiAudio::request(const Chirp& cue, bool startup) {
     std::lock_guard lock(mutex_);
-    if (session_.quiet()) return;
+    // The startup cue's one chance is spent by its first call, silent or quiet as that is.
     auto field = [](float value) { return uint64_t(std::lround(value)); };
-    session_.request(field(cue.startHz) | (field(cue.endHz) << 16) |
-        (field(cue.durationMs) << 32) | (uint64_t(cue.synth) << 47) | (field(cue.gain * 65535) << 48));
+    const uint64_t encoded = cue.gain <= 0 ? 0 : field(cue.startHz) | (field(cue.endHz) << 16) |
+        (field(cue.durationMs) << 32) | (uint64_t(cue.synth) << 47) | (field(cue.gain * 65535) << 48);
+    if (startup) {
+        if (!session_.requestStartup(encoded)) return;
+    } else {
+        session_.request(encoded);
+    }
+    if (!session_.waiting()) return;   // nothing queued: a silent cue, quiet, or the startup cue's second ask
     if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
     wake_.notify_one();
 }

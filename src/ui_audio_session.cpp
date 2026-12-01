@@ -6,6 +6,13 @@ void UiAudioSession::request(std::uint64_t cue) {
     if (cue && !quiet_) queued_ = cue;
 }
 
+bool UiAudioSession::requestStartup(std::uint64_t cue) {
+    if (startupAsked_) return false;
+    startupAsked_ = true;
+    request(cue);
+    return true;
+}
+
 void UiAudioSession::setQuiet(bool quiet) {
     quiet_ = quiet;
     if (quiet) queued_ = 0;
