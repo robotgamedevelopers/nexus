@@ -500,10 +500,14 @@ void enterHoldsAndEmptyEnterSendsExactlyTheText() {
 // An empty Enter while the AI works with prompts queued, and nothing held, asks the server to stop the turn and read the
 // queue (View::takeQueue; Glenn, 2026-11-30: "stop what you are doing and read any queued up prompts"). Idle, with
 // nothing queued, or with something held (which the empty Enter releases), it asks nothing; text in the prompt is held.
+// The take's sound, the nudge, is the frame host's (frame_host.cpp takeQueue, test_frame_host.cpp): the view plays none
+// of its own for it, and the hold keeps its own sound.
 void emptyEnterWhileWorkingTakesTheQueue() {
     Harness h;
     int takes = 0;
     h.view.takeQueue = [&] { ++takes; };
+    std::vector<const Chirp*> played;
+    h.view.playChirp = [&](const Chirp& cue) { played.push_back(&cue); };
     CursorState cursor = CursorState::Working;
     h.view.cursor = [&](std::size_t) { return cursor; };
     h.enter();                                      // working, nothing queued: nothing
@@ -515,12 +519,14 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     CHECK(h.active().queue.size() == 2 && h.active().draft.empty());
     h.enter();                                      // working, two queued: the take
     CHECK(takes == 1 && h.stops == 0 && h.active().transcript.empty() && h.active().held.empty());
+    CHECK(played.empty());
     h.type("   ");
     h.enter();                                      // whitespace only is empty
     CHECK(takes == 2 && h.active().draft.empty() && h.active().held.empty());
     h.type("later");
     h.enter();                                      // text is held, as ever
     CHECK(takes == 2 && h.active().held == "later");
+    CHECK(played.size() == 1 && played[0] == &h.view.windowApp.surface.holdChirp);
     h.enter();                                      // something held: the empty Enter releases it
     CHECK(takes == 2 && h.active().held.empty());
     cursor = CursorState::Idle;

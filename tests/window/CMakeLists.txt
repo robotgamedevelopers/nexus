@@ -326,6 +326,15 @@ if(NEXUS_WINDOW)
     add_test(NAME frame_host_unit COMMAND nexus_frame_host_tests)
     set_tests_properties(frame_host_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+    # The UI voice's cues (test_ui_audio_cue.cpp): the shipped nudge a little louder than the send blip, one-note cues as
+    # before, notes stepping cleanly. Rendered in memory, as the voice plays them: no device, no clock.
+    add_executable(nexus_ui_audio_cue_tests test_ui_audio_cue.cpp)
+    target_compile_options(nexus_ui_audio_cue_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ui_audio_cue_tests PRIVATE nexus_view nexus_ui_audio_cue)
+    target_compile_definitions(nexus_ui_audio_cue_tests PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+    add_test(NAME ui_audio_cue_unit COMMAND nexus_ui_audio_cue_tests)
+    set_tests_properties(ui_audio_cue_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     # The first switch from the Dashboard to an AI's tab as the iOS window draws it, above an on-screen keyboard whose
     # rect comes on time, early, late, with a gap or never (test_keyboard_frames.cpp): the focus and the keyboard settle
     # once and no frame asks for another. A kit with no window, the system's fonts, made-up time.
