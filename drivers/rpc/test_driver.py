@@ -233,6 +233,20 @@ class Protocol(unittest.TestCase):
                             ["session-not-found"] if n == 10 and "missing" in args else [],
                         )
 
+    def test_startup_instructions_once_per_conversation(self):
+        # Grok and Muse have no system prompt: the AI's standing instructions go with the first prompt of a
+        # conversation the driver began, and never again, so a delivered bus message carries only itself (Johnny,
+        # 2026-12-01: the whole startup text sat in front of every message, and the turn grew until it compacted).
+        for h in ("grok", "muse"):
+            for args, expected in (([], [True, False]), (["--resume", "missing"], [True, False]),
+                                   (["--resume", "provider-session"], [False, False])):
+                with self.subTest(h=h, args=args), self.driver(h, *args) as (p, account):
+                    for n in (10, 11):
+                        self.assertEqual(self.reply(p, n)[-1]["outcome"], "ok")
+                    sent = [json.loads(line) for line in (account / "contexts.jsonl").read_text().splitlines()]
+                    self.assertEqual([s["carried"] for s in sent], expected, sent)
+                    self.assertEqual([s["began"] for s in sent], expected, sent)
+
     def test_primary_conversation_and_driver_restart(self):
         for harness in HARNESSES:
             with self.subTest(harness=harness), tempfile.TemporaryDirectory() as home:
