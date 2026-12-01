@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc.account_runtime import process_env
 from nexus_rpc.codex_account import PROFILE, chat_command, grant_stamp, login_command, staged_login, user_temp_dir
 from nexus_rpc.driver import Rpc

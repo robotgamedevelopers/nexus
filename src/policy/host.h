@@ -71,6 +71,14 @@ std::string accountCommand(Host& host, const std::string& path, const std::strin
 std::string accountAfterLimit(Host& host, const std::string& path, const std::string& current,
     const std::vector<std::string>& linked, const std::vector<std::string>& eligible, std::string& why);
 
+// The rpc driver's tables (policy/rules/server/accounts.star, docs/driver-protocol.md "The driver's tables"): the server
+// policy's decide("driver_tables"), a JSON object of at most kDriverTablesLimit bytes, given to each driver in
+// kDriverTablesVariable as it starts and in a `tables` message when it changes while the driver runs. Empty, with why,
+// when the policy fails or answers anything else: the driver then refuses to start, and says so.
+inline constexpr const char* kDriverTablesVariable = "NEXUS_DRIVER_TABLES";
+inline constexpr std::size_t kDriverTablesLimit = 64 * 1024;
+std::string driverTables(Host& host, const std::string& path, std::string& why);
+
 // The process wall (policy/rules/server/wall.star, docs/policy.md "The process wall"): the directories nexus-server
 // and everything it starts may read and write, and each harness's own state. Glenn, 2026-11-30: "by default it
 // accesses the one work directory where the AIs are under, and tmp dirs and that's it".

@@ -41,6 +41,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import backends, codex_account, driver
 from wake_walk import App, Clock, Provider
 

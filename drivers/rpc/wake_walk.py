@@ -36,6 +36,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import backends, codex_account, driver
 
 AGENTS = [f"a{i}" for i in range(1, 41)]
@@ -369,7 +370,7 @@ class Walk:
         elif op == "turn-fail":
             self.app.end_turn("failed")
         elif op == "timeout":
-            asyncio.get_running_loop().time.now += driver.IDLE_GRACE + 1
+            asyncio.get_running_loop().time.now += driver.idle_grace() + 1
         elif op == "host-closes":
             self.app.close()
         elif op == "dread":

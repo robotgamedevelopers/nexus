@@ -160,8 +160,10 @@ class ProbeHost {
 public:
     virtual ~ProbeHost() = default;
     // Starts argv with standard input on /dev/null and its standard output on a non-blocking pipe (*out), standard
-    // error this process's (the server's log), in a process group of its own. -1 with why when it cannot.
-    virtual pid_t spawn(const std::vector<std::string>& argv, int* out, std::string* why) = 0;
+    // error this process's (the server's log), in a process group of its own, in this process's environment with each
+    // NAME=value of `env` in place of its own NAME. -1 with why when it cannot.
+    virtual pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* out,
+                        std::string* why) = 0;
     virtual ssize_t read(int fd, char* data, std::size_t size, int* err) = 0;
     virtual void close(int fd) = 0;
     virtual void killGroup(pid_t pid, int sig) = 0;
@@ -181,8 +183,10 @@ public:
         Ticket ticket;
         ProbeResult result;
     };
-    // Starts one; a spawn that fails is done at once, with why.
-    void start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now);
+    // Starts one, with `env` over this process's environment (ProbeHost::spawn); a spawn that fails is done at once,
+    // with why.
+    void start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now,
+               const std::vector<std::string>& env = {});
     std::size_t running() const { return running_.size(); }
     std::vector<pollfd> fds() const;
     int waitMs(Millis now) const;

@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import antigravity_account, codex_account, muse_account
 from nexus_rpc.account_runtime import (
     PENDING,

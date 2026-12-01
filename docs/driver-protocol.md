@@ -211,6 +211,7 @@ a notice. The reference drivers (`drivers/claude/src/images.ts`, `drivers/rpc/ne
 | `server` | `features` (array of strings, required) | what this server takes beyond version 1, written once, right after the driver's `hello` and before any `send`: `"secrets"` means it takes `ask-secret` (docs/secrets.md). A driver that does not know the kind skips it (rule 8) and never asks. |
 | `steer` | `turn` (required), `id` (whole number from 1, required), `text` (string, required) | a message from the person into the open turn `turn`, taken in after the tool calls running, before the next model call; written only to a driver whose hello names `"steer"` (below, "Steering a turn") |
 | `follow-up` | `turn` (required), `id` (whole number from 1, required), `text` (string, required) | a message from the person into the open turn `turn`, taken in only when the turn would otherwise settle; written only to a driver whose hello names `"follow-up"` (below) |
+| `tables` | `tables` (object, required) | the rpc driver's tables again, after the server's rules changed while the driver runs (below, "The driver's tables"); written only to a driver whose hello names `"tables"` and only when they differ from what it was last given |
 | `secret` | `ask` (whole number from 1, required), `outcome` (required: `"stored"` or `"refused"`), `reason` (non-empty string, required with `refused`: `"busy"`, `"no-client"`, `"cancelled"`, `"timeout"` or `"malformed"`; servers before the one-chance rule also sent `"unwritable"`, and `"unconfirmed"` with `stored`, and a driver still reads them) | the one answer to the driver's `ask-secret` numbered `ask`; never the value. `stored` is written only once the value is in its file and the file is durable: a value whose file cannot be written yet is held by the server and written again until it is (docs/secrets.md, "One chance"), so the answer may come long after the paste. `malformed` means what was pasted was not one token (the person is told why); the AI may ask again. |
 
 `settings` came into version 1 after it was first written. A driver that does not know it skips it, as any unknown kind
@@ -229,6 +230,30 @@ The server writes each prompt to a driver at most once and never sends it again.
 open, the server ends that turn itself and marks it as cut short: whether the harness took the prompt, or finished its
 reply, is unknown, and the person decides whether to send it again. Nothing of this is a transcript item: the server logs the
 cut and its cause (Glenn, 2026-11-29: "Hide these. they don't really add value to me. they are just noise.").
+
+## The driver's tables
+
+The rpc driver (drivers/rpc) works from data the server's rules serve, not from tables of its own: the server policy's
+`driver_tables` event (`policy/rules/server/accounts.star`, `src/policy/host.h` `driverTables`), a JSON object of at
+most 64 KiB. Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and
+data"; every AI on a harness works from the same table, by construction.
+
+- At its start, a session's driver and a check's (`--check`, `nexus-server check-ais`) find them in
+  `NEXUS_DRIVER_TABLES`. A driver started without them, or with tables that are not whole, refuses to start with an
+  `error` that says so (in a check, at the `arguments` step): nothing runs on tables of its own.
+- While it runs, a driver whose hello names `"tables"` is sent a `tables` message when the server's answer differs from
+  what it was last given: the server reads it again with its health scan (each second, and at once after `config
+  reload`), so an applied policy bundle reaches the running drivers. The driver uses the new tables from their next use;
+  tables that are not whole are refused, said on its standard error, and the ones it has stay. A driver taken over in a
+  swap keeps the tables it has until it restarts.
+
+| section | what | was |
+|---|---|---|
+| `check` | `idle_grace` (seconds a host kept for its sub-agents waits for the turn its harness begins itself), `deadline` (seconds a check's no-model start may take), `fixes` (the one fix for each check step: `arguments`, `definition`, `account`, `limit`) | `driver.py` `IDLE_GRACE`, `CHECK_DEADLINE`, `CHECK_FIXES` |
+
+Each section has a shared case table in `tests/policy/fixtures/driver-tables`: the policy's own test (`policy/native`,
+`driver_tables`) answers it from the server's rules, and `drivers/rpc/test_driver_tables.py` from the driver serving
+them. The driver's tests read the tables from the rules' literal (`drivers/rpc/served_tables.py`).
 
 ## Driver to server
 

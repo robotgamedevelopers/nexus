@@ -1439,6 +1439,8 @@ void Server::configApply(int fd, const std::string& request) {
 // AI whose inputs changed is a change to the book, which shows it Checking and checks it again.
 void Server::healthScan(Millis now) {
     nextHealthScan_ = now + kResolveMs;
+    // The server's rules may have changed (an applied policy bundle): each running driver gets the tables they serve.
+    if (drivers_) drivers_->refreshTables(now);
     health::World world;
     world.registry = hub_->accounts();
     world.tablePath = paths_.drivers;
@@ -1489,7 +1491,12 @@ void Server::healthScan(Millis now) {
             continue;
         }
         probing_[t.ai] = *s;
-        probes_->start(t, health::probeArgv(*s, t.deep), now);
+        // A check runs the driver as a session's start does: with the tables the server's rules serve.
+        std::string why;
+        const std::string tables = hub_->driverTables(why);
+        probes_->start(t, health::probeArgv(*s, t.deep), now,
+            tables.empty() ? std::vector<std::string>{}
+                           : std::vector<std::string>{std::string(policy::kDriverTablesVariable) + "=" + tables});
     }
 }
 
@@ -3042,6 +3049,15 @@ std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool
     std::map<std::string, Verdict> verdicts;
     health::Probes probes(health::posixProbes());
     std::uint64_t generation = 0;
+    // The driver tables the server's rules serve (its applied bundle, else the packaged rules), as a session's start.
+    std::vector<std::string> tablesEnv;
+    {
+        policy::Host rules("server");
+        std::string tablesWhy;
+        const std::string tables = policy::driverTables(rules, p.dir + "/policy.bundle.json", tablesWhy);
+        if (!tables.empty()) tablesEnv.push_back(std::string(policy::kDriverTablesVariable) + "=" + tables);
+        else std::fprintf(stderr, "nexus-server: the server serves no driver tables: %s\n", tablesWhy.c_str());
+    }
     for (const health::Subject& s : subjects) {
         if (auto v = health::before(s, health::realFiles(), p.home, p.drivers, self)) {
             verdicts[s.name] = *v;
@@ -3051,7 +3067,8 @@ std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool
                 "static"};
         } else {
             // A person asked (check-ais): the check goes as far as the provider.
-            probes.start(Ticket{s.name, ++generation, true}, health::probeArgv(s, true), static_cast<Millis>(nowMs()));
+            probes.start(Ticket{s.name, ++generation, true}, health::probeArgv(s, true), static_cast<Millis>(nowMs()),
+                tablesEnv);
         }
     }
     while (probes.running() > 0) {

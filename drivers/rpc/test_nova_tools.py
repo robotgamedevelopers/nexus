@@ -7,6 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import nova_tool
 from nexus_rpc.backends import served_methods
 from nexus_rpc.project_tools import progress_to

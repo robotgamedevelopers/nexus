@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import codex_account
 from nexus_rpc import broker_tools
 from nexus_rpc import project_tools

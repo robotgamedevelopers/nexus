@@ -6,6 +6,7 @@ import asyncio
 import unittest
 
 from muse_roster_walk import FAULTS, SID, FakeMuse, Walk
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import backends
 
 

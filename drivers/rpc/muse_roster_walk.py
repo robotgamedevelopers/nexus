@@ -30,6 +30,7 @@ import random
 import sys
 from pathlib import Path
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import backends
 
 KIDS = [f"subagent-{i}" for i in range(1, 81)]

@@ -1,4 +1,5 @@
 load("server/conversation.star", handle_event = "handle")
+load("server/accounts.star", "driver_tables")
 load("server/wall.star", "process_wall")
 
 # The server supplies linked accounts in configuration order and current eligibility.
@@ -6,6 +7,10 @@ def decide(event, context, config):
     if event == "process_wall":
         # What every process this server starts may read and write (server/wall.star, docs/policy.md).
         return process_wall(context, config)
+    if event == "driver_tables":
+        # The rpc driver's tables (server/accounts.star, docs/driver-protocol.md "The driver's tables"): served to each
+        # driver at its start, and again to a running one when they change.
+        return driver_tables(config)
     if event == "long_turn_seconds":
         # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
         return config.get("attention", {}).get("long_turn_seconds", 120)

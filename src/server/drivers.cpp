@@ -516,6 +516,36 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
 }
 
+std::string Drivers::driverTables() const {
+    std::string why;
+    std::string tables = hub_ != nullptr ? hub_->driverTables(why) : std::string();
+    if (hub_ == nullptr) why = "no hub is attached";
+    // Said once for each reason, not at every read.
+    if (!why.empty() && why != tablesWhy_)
+        std::fprintf(stderr, "nexus-server: the server serves no driver tables: %s\n", why.c_str());
+    tablesWhy_ = why;
+    return tables;
+}
+
+void Drivers::refreshTables(Millis now) {
+    std::string tables;
+    bool read = false;
+    for (auto& [id, t] : slots_) {
+        if (!t.proc || !t.proc->takesTables) continue;
+        const Phase phase = t.sup.phase();
+        if (phase != Phase::Idle && phase != Phase::Working && phase != Phase::Stopping) continue;
+        if (!read) {
+            tables = driverTables();
+            read = true;
+        }
+        if (tables.empty()) return;
+        if (t.proc->tables == tables) continue;
+        tell(*t.proc, "{\"kind\":\"tables\",\"tables\":" + tables + "}\n", now);
+        t.proc->tables = tables;
+        log(id, "the driver tables changed: the driver was given them");
+    }
+}
+
 bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {
     *scope = {};
     const sync::StoredSession* stored = store_.find(id);
@@ -1403,7 +1433,10 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             }
             auto proc = std::make_unique<Process>();
             std::string why;
-            proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
+            std::vector<std::string> env = wallEnv(c.argv);
+            proc->tables = driverTables();
+            if (!proc->tables.empty()) env.push_back(std::string(policy::kDriverTablesVariable) + "=" + proc->tables);
+            proc->pid = host_->spawn(c.argv, env, &proc->in, &proc->out, &why);
             if (proc->pid < 0) {
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;
@@ -1576,6 +1609,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (before == Phase::Starting && (after == Phase::Idle || after == Phase::Working)) {
             const auto* hello = std::get_if<driver::Hello>(&*item.message);
             p.nativeBus = hello && std::find(hello->features.begin(), hello->features.end(), "native-bus") != hello->features.end();
+            p.takesTables = hello && std::find(hello->features.begin(), hello->features.end(), "tables") != hello->features.end();
             driver::ServerInfo info;
             if (options_.secrets) info.features.push_back("secrets");
             if (p.nativeBus) {

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 
 REPO = Path(__file__).resolve().parents[2]
 

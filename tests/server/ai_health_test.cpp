@@ -484,7 +484,7 @@ public:
     std::map<pid_t, Proc> procs;
     pid_t next = 100;
     bool failSpawn = false;
-    pid_t spawn(const std::vector<std::string>&, int* out, std::string* why) override {
+    pid_t spawn(const std::vector<std::string>&, const std::vector<std::string>&, int* out, std::string* why) override {
         if (failSpawn) {
             *why = "no such program";
             return -1;

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import served_tables  # the driver tables, served as the server serves them
 from nexus_rpc import account_runtime
 
 HERE = Path(__file__).resolve().parent
@@ -273,7 +274,7 @@ class Check(unittest.TestCase):
     def test_a_slow_harness_misses_the_deadline(self):
         for harness in HARNESSES:
             with self.subTest(harness=harness):
-                line = self.failed(harness, "harness", version="slow", env={"NEXUS_TEST_CHECK_DEADLINE": "0.5"})
+                line = self.failed(harness, "harness", version="slow", env={"NEXUS_DRIVER_TABLES": served_tables.text(check={"deadline": 0.5})})
                 self.assertEqual(line["errno"], "ETIMEDOUT")
 
     def test_a_missing_harness_program(self):

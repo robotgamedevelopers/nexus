@@ -436,6 +436,11 @@ public:
         return policy::processWall(application_, bundlePath_(), context, why);
     }
 
+    // The rpc driver's tables (policy/host.h driverTables): the server policy's answer, empty with why when it fails.
+    std::string driverTables(std::string& why) const {
+        return policy::driverTables(application_, bundlePath_(), why);
+    }
+
     // Called by the server with its validated installer route. The workspace key in instance is the
     // 32-character lowercase hexadecimal fingerprint of that route's workspace. The conversation has no roster row.
     bool ensurePrimary(const SessionInfo& binding, std::string* why);

@@ -1,0 +1,29 @@
+{
+  "about": "The driver tables' check section (policy/rules/server/accounts.star): the policy's own test (policy/native driver_tables) answers each case from the server's rules, the driver's (drivers/rpc/test_driver_tables.py) from the driver serving them. The values are the driver's before they moved (driver.py IDLE_GRACE, CHECK_DEADLINE, CHECK_FIXES).",
+  "cases": [
+    {
+      "name": "idle_grace",
+      "value": 30
+    },
+    {
+      "name": "deadline",
+      "value": 10
+    },
+    {
+      "step": "arguments",
+      "fix": "Correct this AI's line in the server's drivers file."
+    },
+    {
+      "step": "definition",
+      "fix": "Start the driver through the Nexus AI launcher named in the drivers file, which supplies the AI's instructions on a private descriptor."
+    },
+    {
+      "step": "account",
+      "fix": "Make the account's directory under ~/.nexus/server/harness owned by the server's user and private (mode 0700)."
+    },
+    {
+      "step": "limit",
+      "fix": "Run this AI on a Mac, where this harness can enforce the limit, or set its \"limit\" to false in ais.json (refused for an AI with an API-billed account)."
+    }
+  ]
+}

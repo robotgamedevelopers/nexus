@@ -16,6 +16,7 @@ from collections import deque
 from contextlib import AsyncExitStack
 from pathlib import Path
 
+from . import tables
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
 from .backends import BACKENDS, IDLE, PROMPTS, Failure, turn_quota, usage_limit
 
@@ -41,22 +42,19 @@ DECIDE = "nexus-decide-"
 # The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
 # default: every AI the server adds must run and work. Codex has its own sandboxed shell.
 PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
-# How long a host kept for its sub-agents (Turn.idle) waits, once none runs, for the turn its harness begins itself to
-# give the AI their results, before it is ended. Muse begins it within a second of the last result; a judgement.
-IDLE_GRACE = 30
-# How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
-CHECK_DEADLINE = 10
 NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
-# The one action that fixes each step of a check (docs/driver-protocol.md, "Checking that a driver can start").
-CHECK_FIXES = {
-    "arguments": "Correct this AI's line in the server's drivers file.",
-    "definition": "Start the driver through the Nexus AI launcher named in the drivers file, which supplies the AI's "
-                  "instructions on a private descriptor.",
-    "account": "Make the account's directory under ~/.nexus/server/harness owned by the server's user and private "
-               "(mode 0700).",
-    "limit": "Run this AI on a Mac, where this harness can enforce the limit, or set its \"limit\" to false in ais.json "
-             "(refused for an AI with an API-billed account).",
-}
+# How long a host kept for its sub-agents (Turn.idle) waits for the turn its harness begins itself, how long a check's
+# no-model start may take, and the one fix for each step of a check: the server's tables (tables.py, "check").
+def idle_grace():
+    return tables.get("check")["idle_grace"]
+
+
+def check_deadline():
+    return tables.get("check")["deadline"]
+
+
+def check_fix(step):
+    return tables.get("check")["fixes"][step]
 
 
 def emit(kind, **fields):
@@ -294,13 +292,13 @@ class Turn:
     async def idle(self):
         """Between turns, with the host kept: reads it (backends.IDLE) until its harness has work for the AI, and
         returns the wake's prompt; the host is ended, and None returned, when it closes, or when nothing runs on it
-        and no such work comes within IDLE_GRACE. models/RpcWake.tla: Wake, Timeout, HostCloses; docs/policy.md,
+        and no such work comes within idle_grace(). models/RpcWake.tla: Wake, Timeout, HostCloses; docs/policy.md,
         "Nothing depends on remembering"."""
         proc, rpc = self.host
         reader = asyncio.ensure_future(IDLE[self.harness](rpc, self))
         try:
             while True:
-                await asyncio.wait([reader], timeout=IDLE_GRACE)
+                await asyncio.wait([reader], timeout=idle_grace())
                 if reader.done():
                     return reader.result()
                 if self.children == 0:
@@ -825,6 +823,14 @@ async def serve(args, reader=None):
                     vars(args).update(updates)
                 else:
                     error("other", "The setting is not a harness identifier.")
+            elif kind == "tables":
+                # The server's rules changed while this driver runs: the next use of a table reads the new one. A table
+                # that is not whole is refused, and the driver keeps the one it has.
+                try:
+                    tables.load(msg.get("tables"))
+                except ValueError as exc:
+                    print(f"nexus-rpc: the server's new driver tables were refused, the old ones stay: {exc}",
+                          file=sys.stderr, flush=True)
             elif kind == "server" and not (
                 isinstance(msg.get("features"), list) and all(isinstance(f, str) for f in msg["features"])
             ):
@@ -939,7 +945,7 @@ def check_cwd(cwd):
 
 
 def check_harness(args, provider, supports_limit):
-    """The harness program starts and answers --version, offline and with no model, within CHECK_DEADLINE."""
+    """The harness program starts and answers --version, offline and with no model, within check_deadline()."""
     binary = args.binary
     name = NAMES[args.harness]
     fix = f"Install a working {name} at {binary}, or correct --binary in this AI's line in the server's drivers file."
@@ -957,7 +963,7 @@ def check_harness(args, provider, supports_limit):
                            f"({exc.strerror or exc}).", fix, **os_fields(exc, binary)) from exc
     with proc:
         try:
-            output, _ = proc.communicate(timeout=CHECK_DEADLINE)
+            output, _ = proc.communicate(timeout=check_deadline())
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -965,7 +971,7 @@ def check_harness(args, provider, supports_limit):
                 pass
             proc.wait()
             raise CheckFailure("harness", f"The {name} program {binary} did not answer --version within "
-                               f"{CHECK_DEADLINE:g} seconds.", fix, path=binary, errno="ETIMEDOUT") from None
+                               f"{check_deadline():g} seconds.", fix, path=binary, errno="ETIMEDOUT") from None
     if proc.returncode < 0:
         raise CheckFailure("harness", f"The {name} program {binary} was ended by signal {-proc.returncode} when "
                            "asked for its version.", fix, path=binary, signal=-proc.returncode)
@@ -995,10 +1001,10 @@ def check_commit(args, provider):
     git = str(Path(args.cwd) / ".git")
     try:
         run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=args.cwd,
-                             env=process_env(args.harness, args.account_home), timeout=CHECK_DEADLINE,
+                             env=process_env(args.harness, args.account_home), timeout=check_deadline(),
                              start_new_session=True)
     except subprocess.TimeoutExpired:
-        raise CheckFailure("commit", f"{name}'s sandbox did not answer within {CHECK_DEADLINE:g} seconds when asked to "
+        raise CheckFailure("commit", f"{name}'s sandbox did not answer within {check_deadline():g} seconds when asked to "
                            f"write {git}.", fix, path=git, errno="ETIMEDOUT") from None
     except OSError as exc:
         raise CheckFailure("harness", f"The {name} program {args.binary} could not be started "
@@ -1037,13 +1043,13 @@ def check_session(args, provider):
             await proc.wait()
 
     try:
-        asyncio.run(asyncio.wait_for(probe(), 2 * CHECK_DEADLINE))
+        asyncio.run(asyncio.wait_for(probe(), 2 * check_deadline()))
     except Failure as exc:
         if exc.code == "no-credential":
             raise
         raise CheckFailure("session", f"{name} refused to start a session: {exc}", fix) from None
     except (TimeoutError, asyncio.TimeoutError):
-        raise CheckFailure("session", f"{name} did not start a session within {2 * CHECK_DEADLINE:g} seconds.", fix,
+        raise CheckFailure("session", f"{name} did not start a session within {2 * check_deadline():g} seconds.", fix,
                            errno="ETIMEDOUT") from None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CheckFailure("session", f"{name} could not start a session ({exc}).", fix) from None
@@ -1057,12 +1063,19 @@ def main():
     harness = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in BACKENDS else "unknown"
     provider = importlib.import_module(f".{harness}_account", __package__) if harness in BACKENDS else None
     supports_limit = getattr(provider, "SUPPORTS_LIMIT", False)
-    features = ["native-bus", "limit", "check"] if supports_limit else ["native-bus", "check"]
+    features = ["native-bus", "limit", "check", "tables"] if supports_limit else ["native-bus", "check", "tables"]
     if harness in STEERS:
         features += ["steer", "settled"]
     emit("hello", protocol=1, harness=harness, features=features)
     # Known before the arguments parse, so that a check's refusal of its own arguments says it is a check's.
     checking = "--check" in sys.argv[1:]
+    try:
+        tables.get("check")
+    except ValueError as exc:
+        # Nothing runs without the server's tables: the fix of every check step is in them.
+        emit("error", code="other", cause=str(exc), fix="Update the Nexus server and this driver from the same build.",
+             **({"check": "arguments"} if checking else {}))
+        return 1
     parser = argparse.ArgumentParser(exit_on_error=False, allow_abbrev=False)
     if checking:
         parser.error = refuse_arguments
@@ -1167,7 +1180,7 @@ def main():
             emit("error", code=exc.code, cause=str(exc), fix=sign_in_fix(args.account), check=step,
                  account=args.account)
         else:
-            error(exc.code, str(exc), fix=CHECK_FIXES[step], check=step)
+            error(exc.code, str(exc), fix=check_fix(step), check=step)
     except (ValueError, OSError, argparse.ArgumentError, SystemExit) as exc:
         if not checking:
             error("other", "Invalid startup arguments, account directory, scope or AI instructions.")
@@ -1182,7 +1195,7 @@ def main():
                     "account": "The account's directory cannot be used"}[step]
             detail = " ".join(str(exc).split()) if isinstance(exc, (ValueError, OSError, argparse.ArgumentError)) else ""
             # Read by the health check alone (a --check run), never a session's: so not in the server's message table.
-            emit("error", code="other", cause=f"{what}: {detail}" if detail else what + ".", fix=CHECK_FIXES[step],
+            emit("error", code="other", cause=f"{what}: {detail}" if detail else what + ".", fix=check_fix(step),
                  check=step, **fields)
     return 1
 

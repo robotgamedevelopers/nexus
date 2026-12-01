@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import antigravity_account, grok_account, muse_account
 from nexus_rpc.account_runtime import process_env
 from nexus_rpc.driver import DECIDE, Rpc, project_enabled

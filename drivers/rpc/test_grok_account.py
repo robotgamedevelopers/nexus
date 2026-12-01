@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import grok_account
 from nexus_rpc.account_runtime import process_env
 from nexus_rpc.backends import acp

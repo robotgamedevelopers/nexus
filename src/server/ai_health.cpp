@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <string_view>
 
 #include "driver/protocol.h"
 #include "policy/host.h"
@@ -210,7 +211,8 @@ public:
 
 class PosixProbes : public ProbeHost {
 public:
-    pid_t spawn(const std::vector<std::string>& argv, int* out, std::string* why) override {
+    pid_t spawn(const std::vector<std::string>& argv, const std::vector<std::string>& env, int* out,
+                std::string* why) override {
         if (argv.empty()) {
             *why = "no program is configured";
             return -1;
@@ -248,7 +250,20 @@ public:
         for (std::string& a : args) raw.push_back(a.data());
         raw.push_back(nullptr);
         pid_t pid = -1;
-        const int rc = posix_spawnp(&pid, raw[0], &files, &attr, raw.data(), environ);
+        // This process's environment, each variable `env` names given its value there.
+        std::vector<char*> vars;
+        for (char** e = environ; *e != nullptr; ++e) {
+            const std::string_view entry(*e);
+            const auto named = [&](const std::string& extra) {
+                const auto eq = extra.find('=');
+                return entry.size() > eq && entry.compare(0, eq + 1, extra, 0, eq + 1) == 0;
+            };
+            if (std::none_of(env.begin(), env.end(), named)) vars.push_back(*e);
+        }
+        std::vector<std::string> extras = env;
+        for (std::string& e : extras) vars.push_back(e.data());
+        vars.push_back(nullptr);
+        const int rc = posix_spawnp(&pid, raw[0], &files, &attr, raw.data(), vars.data());
         posix_spawn_file_actions_destroy(&files);
         posix_spawnattr_destroy(&attr);
         ::close(pipeFds[1]);
@@ -600,11 +615,12 @@ Probes::~Probes() {
     }
 }
 
-void Probes::start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now) {
+void Probes::start(const Ticket& ticket, const std::vector<std::string>& argv, Millis now,
+                   const std::vector<std::string>& env) {
     Running p;
     p.ticket = ticket;
     std::string why;
-    p.pid = host_.spawn(argv, &p.out, &why);
+    p.pid = host_.spawn(argv, env, &p.out, &why);
     if (p.pid < 0) {
         Done d{ticket, {}};
         d.result.spawnError = why.empty() ? std::string("it could not be started") : why;

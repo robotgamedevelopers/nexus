@@ -202,6 +202,11 @@ public:
     // to an ask comes back as its `secret` line (server/secret_lines.h), written to session `id`'s driver if that is
     // still alive past its hello (else it has nowhere to go, and is dropped). It never holds the value.
     void tellSecret(sync::SessionId id, const std::string& line);
+    // The rpc driver's tables (policy/host.h driverTables), read again: each running driver whose hello took them and
+    // that was given others is told them in a `tables` message (docs/driver-protocol.md "The driver's tables"). The
+    // server calls it with its health scan, so a change of the server's rules reaches the drivers within kResolveMs, and
+    // at once after `config reload`. A policy that fails changes nothing: each driver keeps the tables it has.
+    void refreshTables(Millis now);
     // The server is stopping: every driver is ended. Serve on until alive() is false.
     bool shutdown(Millis now);
     bool alive() const;     // any driver process not yet collected
@@ -265,6 +270,8 @@ private:
     struct Process {
         pid_t pid = -1;
         bool nativeBus = false;
+        bool takesTables = false;       // its hello's "tables": it takes the tables again while it runs
+        std::string tables;             // the driver tables it was last given (policy/host.h driverTables)
         int in = -1;                    // its standard input, our end
         int out = -1;                   // its standard output, our end
         std::string pending;            // bytes not yet written to it
@@ -291,6 +298,9 @@ private:
     // the server policy's lists for this machine's AIs, narrowed to the session's own directory for a driver whose `argv`
     // starts it limited (policy::limitedWall). Empty lists, never wider ones, when the policy fails.
     std::vector<std::string> wallEnv(const std::vector<std::string>& argv) const;
+    // The driver tables as the server's policy answers now: empty, and the reason logged, when it fails.
+    std::string driverTables() const;
+    mutable std::string tablesWhy_;     // why the last read of the driver tables failed (empty: it did not)
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;

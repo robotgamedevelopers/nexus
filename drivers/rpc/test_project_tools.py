@@ -6,6 +6,7 @@ from pathlib import Path
 
 from unittest import mock
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
                                      shell_command, ssh_hosts, ssh_view, toolchain_reads, workspace_root)
 

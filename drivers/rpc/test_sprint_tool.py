@@ -8,6 +8,7 @@ import subprocess
 import unittest
 from unittest import mock
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import sprint_tool, tool_helper
 
 

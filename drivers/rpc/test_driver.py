@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import account_runtime, backends, driver
 
 
@@ -43,11 +44,10 @@ def run_fixture():
             (home / "mcp-socket").write_text(str(kwargs["project_socket"]))
         return [binary]
 
-    # A test of --check may shorten the harness's deadline, or have os.listdir refuse one folder of its root as macOS
-    # privacy does (so that it holds as root too, whom chmod does not stop). The fake command stands in for the
-    # macOS sandbox a start needs, so the check's sandbox test is the machine's own only when the test asks for it.
-    from nexus_rpc import driver
-    deadline = float(os.environ.get("NEXUS_TEST_CHECK_DEADLINE", driver.CHECK_DEADLINE))
+    # A test of --check may have os.listdir refuse one folder of its root as macOS privacy does (so that it holds as
+    # root too, whom chmod does not stop); it shortens the harness's deadline in the tables it serves. The fake command
+    # stands in for the macOS sandbox a start needs, so the check's sandbox test is the machine's own only when the
+    # test asks for it.
     refused = os.environ.get("NEXUS_TEST_LISTDIR_EPERM")
     listdir = os.listdir
 
@@ -57,7 +57,7 @@ def run_fixture():
         return listdir(path)
 
     sandbox = getattr(provider, "NEEDS_SANDBOX", False) and "NEXUS_TEST_REAL_SANDBOX" in os.environ
-    with patch.object(provider, "chat_command", fake_command), patch.object(driver, "CHECK_DEADLINE", deadline), \
+    with patch.object(provider, "chat_command", fake_command), \
             patch.object(provider, "NEEDS_SANDBOX", sandbox, create=True), patch.object(os, "listdir", privacy):
         sys.exit(main())
 

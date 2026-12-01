@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc.account_runtime import process_env
 from nexus_rpc.backends import Failure, uuid7
 from nexus_rpc.driver import Rpc

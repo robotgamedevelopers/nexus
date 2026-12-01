@@ -836,6 +836,34 @@ pub unsafe extern "C" fn nexus_star_free_v1(p: *mut c_char) {
 mod tests {
     use super::*;
 
+    // The rpc driver's tables (policy/rules/server/accounts.star, docs/driver-protocol.md "The driver's tables"), as
+    // the packaged server rules answer driver_tables.
+    fn driver_tables() -> Value {
+        let program = Program::new(packaged("server").unwrap(), "server").unwrap();
+        serde_json::from_str(&program.decide("driver_tables", serde_json::json!({})).unwrap()).unwrap()
+    }
+
+    // A shared case table (tests/policy/fixtures/driver-tables): the driver's tests answer the same cases.
+    fn driver_cases(name: &str) -> Vec<Value> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/policy/fixtures/driver-tables/{name}.json"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let table: Value = serde_json::from_str(&text).unwrap();
+        table["cases"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn the_server_rules_serve_the_check_table() {
+        let check = &driver_tables()["check"];
+        let cases = driver_cases("check");
+        assert!(!cases.is_empty());
+        for case in cases {
+            match case.get("step") {
+                Some(step) => assert_eq!(check["fixes"][step.as_str().unwrap()], case["fix"], "{case}"),
+                None => assert_eq!(check[case["name"].as_str().unwrap()], case["value"], "{case}"),
+            }
+        }
+    }
+
     fn input(bundle: &str) -> Input {
         (Some(bundle.as_bytes().to_vec()), None, None)
     }

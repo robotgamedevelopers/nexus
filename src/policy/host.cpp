@@ -465,6 +465,23 @@ std::string joinWall(const std::vector<std::string>& paths) {
     return out;
 }
 
+std::string driverTables(Host& host, const std::string& path, std::string& why) {
+    why.clear();
+    const auto answer = host.decide(path, "driver_tables", "{}", why);
+    if (!why.empty()) return {};
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    if (!prJsonParse(doc.get(), pr(answer), nullptr) || prJsonKind(doc.get(), 0) != PrJsonKind_Object) {
+        why = "driver_tables must return an object (policy/rules/server/accounts.star)";
+        return {};
+    }
+    if (answer.size() > kDriverTablesLimit) {
+        why = "driver_tables answered " + std::to_string(answer.size()) + " bytes, past the limit of " +
+            std::to_string(kDriverTablesLimit);
+        return {};
+    }
+    return answer;
+}
+
 ProcessWall processWall(Host& host, const std::string& path, const WallContext& context, std::string& why) {
     std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
     prJsonWriterBeginObject(w.get());

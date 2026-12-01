@@ -38,6 +38,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import served_tables  # noqa: F401 (the driver tables, served as the server serves them)
 from nexus_rpc import backends, codex_account, driver
 from wake_walk import Clock, Proc
 
@@ -499,7 +500,7 @@ class Walk:
             self.failing = True
             self.feed({"kind": "stop", "turn": self.last})
         elif op == "timeout":
-            asyncio.get_running_loop().time.now += driver.IDLE_GRACE + 1
+            asyncio.get_running_loop().time.now += driver.idle_grace() + 1
         elif op == "serve":
             kind, n = self.lines.pop(0)
             if kind == "count":
