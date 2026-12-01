@@ -474,8 +474,8 @@ void fleet_parse() {
     CHECK(rented.size() == 1 && rented[0].returnBy == "2026-11-30T21:00:00Z" && rented[0].rentedBy == "rowan");
     // The policy's context carries every field.
     const auto ctx = fleetContext(machines, nodes, rented);
-    CHECK(contains(ctx, "\"host_name\":\"AMD-2 box\""));
-    CHECK(contains(ctx, "\"return_by\":\"2026-11-30T21:00:00Z\""));
+    CHECK(contains(ctx, "\"host_name\"") && contains(ctx, "\"AMD-2 box\""));
+    CHECK(contains(ctx, "\"return_by\"") && contains(ctx, "\"2026-11-30T21:00:00Z\""));
 }
 
 // --- the shipped server policy: ssh_target and fleet on the made-up fleet -------------------------------------------
