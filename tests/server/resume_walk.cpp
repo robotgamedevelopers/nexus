@@ -231,6 +231,21 @@ public:
                serverStopsResumed_ > 0 && personStops_ > 0 && takenBack_ > 0;
     }
 
+    // What the walk never did, of what fired() asks for: named when no attempt fires, so the cause is loud.
+    std::string missing() const {
+        std::string m;
+        const std::pair<const char*, std::size_t> counts[] = {
+            {"clean stops", cleanStops_}, {"crashes", crashes_}, {"partial restores", partial_},
+            {"agents-only tells", agentsOnlyTold_}, {"exits owed", exitsOwed_}, {"exits spent", exitsSpent_},
+            {"recoveries", recovers_}, {"reloads", reloads_}, {"tells of a", told_[0]}, {"tells of b", told_[1]},
+            {"server stops", serverStops_}, {"server stops resumed", serverStopsResumed_},
+            {"person stops", personStops_}, {"prompts taken back", takenBack_}};
+        for (const auto& [name, n] : counts) {
+            if (n == 0) m += std::string(m.empty() ? "" : ", ") + name;
+        }
+        return m;
+    }
+
     void write(const std::string& path, std::uint64_t seed) const {
         std::ofstream out(path);
         out << "---- MODULE ResumeInterruptedTraceData ----\n"
@@ -586,6 +601,7 @@ int main(int argc, char** argv) {
         : std::strcmp(argv[4], "--faulty-keep-mark") == 0 ? Fault::KeepMark : Fault::Untold;
     // A walk that never did what its check is about would pass for the wrong reason: try the seed's next attempts until
     // one does.
+    std::string last;
     for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {
         Walk walk(seed * 1000 + attempt, fault);
         walk.run(steps);
@@ -593,6 +609,8 @@ int main(int argc, char** argv) {
             walk.write(argv[3], seed);
             return 0;
         }
+        last = walk.missing();
     }
-    fail("no walk from seed " + std::to_string(seed) + " did what its check is about in 1000 attempts");
+    fail("no walk from seed " + std::to_string(seed) + " did what its check is about in 1000 attempts; the last " +
+         "never had: " + last);
 }
