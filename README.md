@@ -6,4 +6,4 @@
 
 Your AI follows the [setup instructions](docs/setup.md) and checks the running system with you.
 
-[Using nexus](docs/README.md) · [Customize your client](docs/policy.md) · [Supported harnesses](drivers/rpc/README.md)
+[Using nexus](docs/README.md) · [Customize your client](docs/policy.md) · [Supported harnesses](drivers/rpc/README.md) · [Windows (parked)](docs/windows.md)
