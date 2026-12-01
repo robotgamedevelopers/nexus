@@ -159,7 +159,7 @@ Primitives (`op` values a module returns), and what exists today:
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `run` | adapted | nexus_reserve run | Granted AI, bound project, network denied; bounded wait and expiring job-owned slot | tests/driver/reserve_run_package.py |
+| `run` | adapted | nexus_reserve run; `slots` is the number to take (nova-reserve run takes one, or every slot with --exclusive; its --slots only checks the capacity); no slot is exit 75 | Granted AI, bound project, network denied; bounded wait and expiring job-owned slot | tools/reserve/functional_test.go |
 | `set` | adapted | nexus_reserve set; explicit reserve.set grant; live leases survive a capacity decrease | Explicit reserve.set grant for the calling AI | tools/reserve/main_test.go |
 | `status` | adapted | nexus_reserve status; capacity and caller-owned lease | Calling session and host pool | tools/reserve/main_test.go |
 

@@ -553,11 +553,13 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_cairn_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn)
     set(reserve_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/reserve)
+    # Every source of the helper (run.go and proc_unix.go too, not main.go alone), so a change to any rebuilds it.
+    file(GLOB reserve_inputs CONFIGURE_DEPENDS ${reserve_src}/*.go)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
                 ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve .
         WORKING_DIRECTORY ${reserve_src}
-        DEPENDS ${reserve_src}/go.mod ${reserve_src}/main.go ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go
+        DEPENDS ${reserve_src}/go.mod ${reserve_inputs} ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
