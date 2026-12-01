@@ -457,11 +457,16 @@ int window(const std::string& program, const std::string& root) {
         {"org.gnome.desktop.wm.keybindings switch-group", "['<Super>Above_Tab', '<Alt>Above_Tab']"},
     };
     const std::string gsettings = root + "/fake/gsettings";
+    const std::string xdgMime = root + "/fake/xdg-mime";
+    bool hasXdgMime = true;
+    std::string browser = "firefox.desktop";
     ports.which = [&, base](const std::string& name) {
         if (name == "gsettings") return gnome ? gsettings : std::string();
+        if (name == "xdg-mime") return hasXdgMime ? xdgMime : std::string();
         return base.which(name);
     };
     ports.run = [&, base](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
+        if (argv[0] == xdgMime) return Run{0, browser.empty() ? std::string() : browser + "\n"};
         if (argv[0] != gsettings) return base.run(argv, cwd, capture);
         const std::string key = argv[2] + " " + argv[3];
         if (argv[1] == "get") {
@@ -548,6 +553,19 @@ int window(const std::string& program, const std::string& root) {
     Result ubuntu;
     CHECK(run(ctx, o, ports, ubuntu) == kExitOk);
     CHECK(sets == setsBefore && !has(joined(ubuntu.out), "bindsym") && !has(joined(ubuntu.out), "keyboard shortcuts"));
+    CHECK(!has(joined(ubuntu.out), "browser:"));
+
+    // No default browser (a lean desktop: xdg-mime answers nothing): said, with the line that fixes it; no xdg-mime at
+    // all: xdg-utils named.
+    browser.clear();
+    Result noBrowser;
+    CHECK(run(ctx, o, ports, noBrowser) == kExitOk);
+    CHECK(has(joined(noBrowser.out), "browser: this desktop has no default web browser") &&
+          has(joined(noBrowser.out), "xdg-settings set default-web-browser"));
+    hasXdgMime = false;
+    Result noMime;
+    CHECK(run(ctx, o, ports, noMime) == kExitOk);
+    CHECK(has(joined(noMime.out), "browser: xdg-open is missing (sudo apt install xdg-utils)"));
 
     stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
     return failures ? 1 : 0;

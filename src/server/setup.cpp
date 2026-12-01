@@ -812,6 +812,17 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 s.did("loaded the window's login item: Nexus starts hidden in each Wayland session, and now if one "
                       "is up");
             }
+            // browser: the sign-in page opens in this machine's default browser, through xdg-open, and its page returns
+            // to this machine; with none, Enter on the card opens nothing. Said here, where the AI installing reads it.
+            if (const std::string mime = ports.which("xdg-mime"); mime.empty()) {
+                s.note("browser: xdg-open is missing (sudo apt install xdg-utils), and the sign-in page opens through "
+                       "it in this machine's default browser");
+            } else if (const Run https = ports.run({mime, "query", "default", "x-scheme-handler/https"}, "/", true);
+                       https.code != 0 || trimmed(https.out).empty()) {
+                s.note("browser: this desktop has no default web browser, and the sign-in page opens in one on this "
+                       "machine: install one (sudo apt install firefox), or set one (xdg-settings set "
+                       "default-web-browser firefox.desktop)");
+            }
             // hotkey: no Wayland client takes a key itself, so the desktop's shortcut runs `nexus --toggle`.
             const std::string toggle = program + " --toggle";
             const std::string gsettings = ports.which("gsettings");
