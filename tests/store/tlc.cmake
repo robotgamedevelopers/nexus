@@ -24,6 +24,19 @@ foreach(v WORK MODELS MODULE CFG EXPECT)
     endif()
 endforeach()
 
+# The walks on real files place builds sealed (mode 555), as the store does, and remove them when they finish; one cut
+# short leaves them. WORK is made writable after each walk and before it is emptied, so nothing in the build tree is
+# left that cannot be deleted (tlc_unsealed.cmake): a CI runner's next checkout empties the whole tree.
+function(unseal dir)
+    if(EXISTS "${dir}")
+        execute_process(COMMAND chmod -R u+w "${dir}" RESULT_VARIABLE rc ERROR_VARIABLE err)
+        if(NOT rc EQUAL 0)
+            message(FATAL_ERROR "tlc.cmake: chmod -R u+w ${dir} failed (${rc}): ${err}")
+        endif()
+    endif()
+endfunction()
+
+unseal("${WORK}")
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}/tmp")
 file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.cfg")
@@ -37,6 +50,7 @@ if(DEFINED WALK AND NOT "${WALK}" STREQUAL "")
     endif()
     execute_process(COMMAND "${WALK}" ${walk_args} "${WORK}/${WALK_OUT}"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
+    unseal("${WORK}")
     message("${walk_out}")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "${WALK} failed (${walk_rc}): ${walk_out}")
