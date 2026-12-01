@@ -196,7 +196,7 @@
      ("fn-schema-re2" "done" "t-fn-schema-re2") ("fn-toolbox-loud" "done" "t-fn-toolbox-loud")
      ("fn-no-privacy-prompt" "done" "t-fn-no-privacy-prompt") ("fn-supervisor-reexec" "done" "t-fn-supervisor-reexec")))
   (:id "minimal-nexus" :type :roadmap :title "Nexus.app as small as possible: one binary, everything in Starlark and data"
-   :note "Glenn, live 2026-11-30: \"Ideally we make Nexus.app as small as possible, with everything in starlark and data\", \"Nexus.app by default runs a client\", \"And with args, runs the server\", \"ONE BINARY\", \"(MacOS you get it... but same idea everywhere)\", \"The data driven win.\" Earlier: \"if we can do work in starlark vs. C++, it's better, faster, easier to change.\" The rule: one executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols. File:line references are on origin/main fd007082, 2026-11-30. Items 14 to 18 refine and do not replace t-fn-one-exe, t-mh-tools-verbs and t-mh-claude-no-node; item 20 continues t-look-settings-sweep; item 6 coordinates with t-fn-ssh-gh-mcp and t-fn-l2."
+   :note "Glenn, live 2026-11-30: \"Ideally we make Nexus.app as small as possible, with everything in starlark and data\", \"Nexus.app by default runs a client\", \"And with args, runs the server\", \"ONE BINARY\", \"(MacOS you get it... but same idea everywhere)\", \"The data driven win.\" Earlier: \"if we can do work in starlark vs. C++, it's better, faster, easier to change.\" The rule: one executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols. File:line references are on origin/main fd007082, 2026-11-30. Items 14 to 17 refine and do not replace t-fn-one-exe and t-mh-tools-verbs; item 18 is the same goal as t-mh-claude-no-node; item 20 continues t-look-settings-sweep; item 6 coordinates with t-fn-ssh-gh-mcp and t-fn-l2."
    :rows (
      ("mn-1" "1. Tool schemas defined once, served to every harness")
      ("mn-2" "2. Failure classification table in server Starlark")
@@ -215,10 +215,11 @@
      ("mn-15" "15. The Go helpers folded into verbs of the one binary")
      ("mn-16" "16. nexus-ui folded into a verb")
      ("mn-17" "17. The RPC driver ported to a native verb, removing the Python runtime")
-     ("mn-18" "18. The Claude driver shrunk to a thin adapter around the SDK")
+     ("mn-18" "18. Remove Node: the Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol, with no Agent SDK and no Node runtime; tables and text in Starlark")
      ("mn-19" "19. nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark")
      ("mn-20" "20. The client UI behaviour still in C++ sized and moved")
-     ("mn-21" "21. Linux and Windows ship the same single binary, and server hosts get only it"))
+     ("mn-21" "21. Linux and Windows ship the same single binary, and server hosts get only it")
+     ("mn-22" "22. Dead code removal and clean-up passes, area by area, after each move lands"))
    :columns (("done" "done"))
    :cells (
      ("mn-1" "done" "t-mn-1") ("mn-2" "done" "t-mn-2") ("mn-3" "done" "t-mn-3") ("mn-4" "done" "t-mn-4")
@@ -226,7 +227,7 @@
      ("mn-9" "done" "t-mn-9") ("mn-10" "done" "t-mn-10") ("mn-11" "done" "t-mn-11") ("mn-12" "done" "t-mn-12")
      ("mn-13" "done" "t-mn-13") ("mn-14" "done" "t-mn-14") ("mn-15" "done" "t-mn-15") ("mn-16" "done" "t-mn-16")
      ("mn-17" "done" "t-mn-17") ("mn-18" "done" "t-mn-18") ("mn-19" "done" "t-mn-19") ("mn-20" "done" "t-mn-20")
-     ("mn-21" "done" "t-mn-21")))
+     ("mn-21" "done" "t-mn-21") ("mn-22" "done" "t-mn-22")))
   (:id "t-fn-l0" :type :task :title "L0, fleet plays: bench ssh tailnet-only and restricted; rented machines wiped and keys revoked at teardown" :state :todo
    :note "Glenn, 2026-11-30: \"The time to fix all this stuff is now with nexus\" and \"(in the sense that we can fix it easily now that we have a UI and meta-harness)\"; \"Please add all these to roadmap\". Plays only, independent of nexus (nova-tools): the controlkey role writes from=\"100.64.0.0/10\",restrict,pty on the control key and ssh-names adds a refused agent-forward probe; a `leave` play (not a new binary) removes the seat, the tailnet node, the runners and the box's deploy keys, then terminates the box and its volumes and reads each back. Plan: fleet-worker-security-plan.md. Security roadmap: fleet-workers f-ssh-limits and f-rented-wipe.")
   (:id "t-fn-l1" :type :task :title "L1: nexus-server the one service on a bench, running the sprint worker under its wall, hetzner2 first" :state :todo
@@ -1095,13 +1096,15 @@
    :note "2026-11-30, origin/main fd007082: CMakeLists.txt:488 and src/ui_tool.cpp. First of the folds, as t-fn-one-exe says. Related: t-nexus-ui-tool.")
   (:id "t-mn-17" :type :task :title "The RPC driver ported to a native verb, removing the Python runtime" :state :todo
    :note "2026-11-30, origin/main fd007082: drivers/rpc, Python, 6.6k lines. Port to a native verb, with the per-AI tables in Starlark; no Python interpreter ships. Refines t-fn-one-exe.")
-  (:id "t-mn-18" :type :task :title "The Claude driver shrunk to a thin adapter around the SDK" :state :todo
-   :note "2026-11-30: the Node driver keeps only the SDK adapter; its tables and text are in Starlark. Refines t-mh-claude-no-node (which asks for no Node at all); this item is the step before it.")
+  (:id "t-mn-18" :type :task :title "Remove Node: the Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol, with no Agent SDK and no Node runtime; tables and text in Starlark" :state :todo
+   :note "Glenn, 2026-11-30: \"We want to remove node actually.\" and \"Remember the dependency removal discussions we had already?\" (2026-11-29: \"Let's aggressively reduce our dependencies, where we can. Node.js definitely goes.\") The Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol: no Agent SDK, no Node runtime; its tables and text are in Starlark. The same goal as t-mh-claude-no-node, not a step before it.")
   (:id "t-mn-19" :type :task :title "nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark" :state :todo
    :note "2026-11-30: three Python policy files become Starlark.")
   (:id "t-mn-20" :type :task :title "The client UI behaviour still in C++ sized and moved" :state :todo
    :note "2026-11-30: not yet surveyed. First a size of the behaviour that is still C++ in the client, then the move to Starlark and data. Continues t-look-settings-sweep and t-personal-policy.")
   (:id "t-mn-21" :type :task :title "Linux and Windows ship the same single binary, and server hosts get only it" :state :todo
    :note "2026-11-30: nexus on Linux and nexus.exe on Windows, the same one-binary rule as Nexus.app. A server host installs that binary and nothing else (no Python, no Node, no helper executables). Windows is parked (see the parked area); the Linux half is not. Follows t-mh-one-binary.")
+  (:id "t-mn-22" :type :task :title "Dead code removal and clean-up passes, area by area, after each move lands" :state :todo
+   :note "Glenn, 2026-11-30: \"Also, do dead code removal and clean up passes.\" After each move above lands (a table to Starlark, a helper folded, a driver ported), the code it replaced is deleted in the same area, and a clean-up pass follows: unused files, tests, flags, dependencies and docs. Goes with the dependency removal Glenn asked for on 2026-11-29: \"Let's aggressively reduce our dependencies, where we can.\"")
   (:id "t-mh-freeze-nova" :type :task :title "nova-sprint and nova-tools frozen and archived once parity is proven inside nexus" :state :todo
    :note "Glenn, 2026-11-29: \"I don't want to maintain nova-sprint or nova-tools after we complete the merge into nexus. I think nexus is the only way I want to work now.\" Parity is proven by the schema benchmark running entirely inside nexus (nova-sprint's width benchmark) at no worse a score than standalone. Then: no further maintenance, each README points to nexus, the repositories set read-only. Archiving is Glenn's org-level action, his step. Before nova-tools is archived, the public Nova seed docs that reference it get an honest pointer to nexus (nova-tools' roadmap, t-nexus-seed-pointer). Matching entries: nova-sprint's and nova-tools' roadmaps.")))

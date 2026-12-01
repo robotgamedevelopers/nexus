@@ -369,10 +369,11 @@ Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everyth
 | 15. The Go helpers folded into verbs of the one binary | ❌ |
 | 16. nexus-ui folded into a verb | ❌ |
 | 17. The RPC driver ported to a native verb, removing the Python runtime | ❌ |
-| 18. The Claude driver shrunk to a thin adapter around the SDK | ❌ |
+| 18. Remove Node: the Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol, with no Agent SDK and no Node runtime; tables and text in Starlark | ❌ |
 | 19. nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark | ❌ |
 | 20. The client UI behaviour still in C++ sized and moved | ❌ |
 | 21. Linux and Windows ship the same single binary, and server hosts get only it | ❌ |
+| 22. Dead code removal and clean-up passes, area by area, after each move lands | ❌ |
 | complete | 0% |
 
 [Source data](roadmap.sexp)
