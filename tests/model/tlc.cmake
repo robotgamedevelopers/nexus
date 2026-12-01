@@ -80,7 +80,8 @@
 #   GO          with TSWALK: a go command, 1.21 or newer
 #   READYWALK   optional, in place of WALK: tests/model's readiness_walk; it is run first and writes
 #               AIReadinessTraceData.tla into WORK, with SEED and STEPS, and FAULTY stale for the book that takes a
-#               verdict whatever generation its check started at
+#               verdict whatever generation its check started at, or timed for the book whose every recheck reaches
+#               the provider
 #   ATTACHWALK  optional, in place of WALK: tests/model's attachments_walk; it is run first and writes
 #               PromptAttachmentsTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of sends-loading, drops,
 #               locked
@@ -606,10 +607,10 @@ elseif(DEFINED IMAGEWALK AND NOT "${IMAGEWALK}" STREQUAL "")
     endif()
 elseif(DEFINED READYWALK AND NOT "${READYWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}" "${WORK}/AIReadinessTraceData.tla")
-    if(FAULTY STREQUAL "stale")
-        list(APPEND walk_args "--faulty-stale")
+    if(FAULTY STREQUAL "stale" OR FAULTY STREQUAL "timed")
+        list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not stale")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not stale or timed")
     endif()
     execute_process(COMMAND "${READYWALK}" ${walk_args}
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
