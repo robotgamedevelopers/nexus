@@ -1,0 +1,23 @@
+{
+  "about": "Shared tool cases: every driver answers every case (drivers/rpc/test_tool_cases.py for Codex, Antigravity, Grok and Muse; drivers/claude/test/unit/tool-cases.test.ts for Claude). Each case is a call an AI makes: the driver must serve the tool, its schema must take the arguments, and the helper must get them as given (or as 'sent' says) with the server's binding as its context. The helpers' own behaviour for each case is tested beside them (tools/<name>). The 2026-12-01 dogfood sweep found each of these refused or wrong on Muse and Codex alike.",
+  "binding": {
+    "ai": "aurora",
+    "reserve": "/srv/nexus/reserve/7",
+    "vault": "/srv/nexus/vault/aurora/muse-1",
+    "services": "/srv/nexus/services.json",
+    "fleet": "/srv/nexus/fleet-config"
+  },
+  "cases": [
+    {"name": "bare help lists the catalog", "tool": "nexus_tools", "arguments": {"action": "help"}, "context": []},
+    {"name": "help for the sprint family", "tool": "nexus_tools", "arguments": {"action": "help", "tool": "sprint"}, "context": []},
+    {"name": "help for one sprint verb", "tool": "nexus_tools", "arguments": {"action": "help", "tool": "sprint", "name": "identity"}, "context": []},
+    {"name": "help for the go-cache-clean family", "tool": "nexus_tools", "arguments": {"action": "help", "tool": "go-cache-clean"}, "context": []},
+    {"name": "reserve run true on one slot", "tool": "nexus_reserve", "arguments": {"action": "run", "argv": ["true"], "slots": 1}, "context": ["/srv/nexus/reserve/7", "aurora", "$project"]},
+    {"name": "sprint identity as the calling AI", "tool": "nexus_sprint", "arguments": {"action": "identity"}, "context": ["aurora", "/srv/nexus/services.json"]},
+    {"name": "sprint show, a summary", "tool": "nexus_sprint", "arguments": {"action": "show"}, "context": ["aurora", "/srv/nexus/services.json"]},
+    {"name": "sprint show whole", "tool": "nexus_sprint", "arguments": {"action": "show", "full": true}, "context": ["aurora", "/srv/nexus/services.json"]},
+    {"name": "sprint queue whole", "tool": "nexus_sprint", "arguments": {"action": "queue", "args": ["--stream", "nexus"], "full": true}, "context": ["aurora", "/srv/nexus/services.json"]},
+    {"name": "fleet rented, with the fleet binding", "tool": "nexus_fleet", "arguments": {"action": "rented"}, "context": ["fleet", "/srv/nexus/fleet-config", "aurora"]},
+    {"name": "secrets names from the AI's vault on its account", "tool": "nexus_secrets", "arguments": {"action": "names"}, "context": ["/srv/nexus/vault/aurora/muse-1"]}
+  ]
+}

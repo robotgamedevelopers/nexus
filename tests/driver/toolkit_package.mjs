@@ -32,7 +32,7 @@ try {
     assert.equal(await call('nexus_bus_status',{action:'pending'}), 'Waiting 0');
     assert.match(await call('nexus_tools',{action:'plan',tool:'fleet',name:'prompt'}),/tasks:/);
     JSON.parse(await call('nexus_config',{action:'machine list'}));
-    assert.equal(await call('nexus_secrets',{action:'names'}), 'None.');
+    assert.match(await call('nexus_secrets',{action:'names'}), /^None. The vault this session reads, AI fixture on account first /);
     assert.equal((await client.callTool({name:'nexus_secrets',arguments:{action:'init'}})).isError,true);
     assert.match(await call('nexus_tools',{action:'catalog',tool:'reserve',name:'set'}),/reserve\.set/);
     assert.match(await call('nexus_tools',{action:'schema',tool:'config'}),/CREATE/);

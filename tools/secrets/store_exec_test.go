@@ -140,7 +140,7 @@ func TestRegistryRunsNovaConfigWithTheRegistryPasswordAndTheAIAsActor(t *testing
 	assert.Equal(t, "CONFIG REFUSED machine x: no such machine\n", text)
 	_, status = registry(execHost(h, "", 0, &runs), defaultRegistry, "stella", nil, "/", 0)
 	assert.Equal(t, 2, status)
-	text, status = registry(execHost(h, "", 0, &runs), registryConfig{"postgres://x", "MISSING"}, "stella", []string{"help"}, "/", 0)
+	text, status = registry(execHost(h, "", 0, &runs), registryConfig{DSN: "postgres://x", PasswordSecret: "MISSING"}, "stella", []string{"help"}, "/", 0)
 	assert.Equal(t, 125, status)
 	assert.Contains(t, text, "reason=no-name")
 }
@@ -154,7 +154,7 @@ func TestRegistryConfigFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "nova-registry.json"), []byte(`{"dsn":"postgres://nova_config@10.0.0.2:5432/nova","passwordSecret":"PG_PW"}`), 0o600))
 	c, err = readRegistry(dir)
 	require.NoError(t, err)
-	assert.Equal(t, registryConfig{"postgres://nova_config@10.0.0.2:5432/nova", "PG_PW"}, c)
+	assert.Equal(t, registryConfig{DSN: "postgres://nova_config@10.0.0.2:5432/nova", PasswordSecret: "PG_PW"}, c)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "nova-registry.json"), []byte(`{"dsn":"x","passwordSecret":"a b"}`), 0o600))
 	_, err = readRegistry(dir)
 	assert.Error(t, err)

@@ -37,7 +37,7 @@ async def check(tree):
                 assert (await call("nexus_bus_status", action="pending"))["content"][0]["text"] == "Waiting 0"
                 assert not (await call("nexus_config", action="machine list")).get("isError")
                 assert (await call("nexus_config", action="machine add", name="bench", fields={"user":"tester"}))["isError"]
-                assert (await call("nexus_secrets", action="names"))["content"][0]["text"] == "None."
+                assert (await call("nexus_secrets", action="names"))["content"][0]["text"].startswith("None. The vault this session reads, AI fixture on account first ")
                 assert (await call("nexus_secrets", action="init"))["isError"]
                 assert (await call("nexus_secrets", action="show", name="EXAMPLE"))["isError"]
                 assert {"nexus_secrets", "nexus_tools", "nexus_cairn", "nexus_reserve"} <= names

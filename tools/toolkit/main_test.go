@@ -46,3 +46,48 @@ func TestKitRefusesUnsupportedOperations(t *testing.T) {
 		}
 	}
 }
+
+// help answers every topic the catalog has: no topic lists every family and verb with the tool that runs it; each
+// family and each of its verbs (sprint's, whose manual is nova-sprint's own and live, included) has an answer; a topic
+// the catalog lacks is refused with the topics it has (the 2026-12-01 dogfood: "unknown upstream help topic" for bare
+// help and for tool=sprint, on Muse and on Codex alike).
+func TestHelpAnswersEveryCatalogTopic(t *testing.T) {
+	ask := func(tool, name string) (string, error) {
+		raw, _ := json.Marshal(map[string]string{"action": "help", "tool": tool, "name": name})
+		return call(raw)
+	}
+	all, err := rows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare, err := ask("", "")
+	if err != nil {
+		t.Fatalf("bare help: %v", err)
+	}
+	for _, row := range all {
+		if !strings.Contains(bare, row.Tool+" (nova-"+row.Tool+")\n") || !strings.Contains(bare, "  "+row.Verb+": ") {
+			t.Errorf("bare help lacks %s %s", row.Tool, row.Verb)
+		}
+		if row.Status != "pending" && !strings.Contains(bare, "  "+row.Verb+": "+how(row)+"\n") {
+			t.Errorf("bare help does not say how to call %s %s", row.Tool, row.Verb)
+		}
+		if out, err := ask(row.Tool, ""); err != nil || out == "" {
+			t.Errorf("help %s: %v", row.Tool, err)
+		}
+		if out, err := ask(row.Tool, row.Verb); err != nil || out == "" {
+			t.Errorf("help %s %s: %v", row.Tool, row.Verb, err)
+		}
+	}
+	if out, _ := ask("sprint", ""); !strings.Contains(out, `nexus_sprint {"action":"help"}`) || !strings.Contains(out, "take: nexus_sprint take") {
+		t.Errorf("help sprint does not say where its manual is or list its verbs:\n%s", out)
+	}
+	if _, err := ask("nope", ""); err == nil || !strings.Contains(err.Error(), "bus, cairn, config, fleet") || !strings.Contains(err.Error(), "sprint") {
+		t.Errorf("an unknown family is not refused with the families: %v", err)
+	}
+	if _, err := ask("reserve", "nope"); err == nil || !strings.Contains(err.Error(), "help, run, set, status") {
+		t.Errorf("an unknown verb is not refused with its family's topics: %v", err)
+	}
+	if out, err := ask("", "rented"); err != nil || !strings.Contains(out, "fleet rented: nexus_fleet rented") {
+		t.Errorf("a verb alone: %q %v", out, err)
+	}
+}

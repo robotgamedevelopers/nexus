@@ -18,7 +18,9 @@
 // one thing it adds is the bus presence of an AI that lives in Nexus: the server keeps the AI's nova-bus hook, and when
 // that hook has been started again nova-sprint refuses with "hook in first"; the helper then runs the hook verb it
 // names for the caller (its role as nova-sprint named it) and the verb once more, and says so in the output. It never
-// hooks a caller in as a worker for a verb nova-sprint's help does not say a worker runs (forWorkers).
+// hooks a caller in as a worker for a verb nova-sprint's help does not say a worker runs (whoRuns): a coordinator's verb from
+// a worker's row is refused in words that ask for no hook, and identity with no flags is read from show's snapshot.
+// show and queue return a summary unless the request says full (shape.go).
 package main
 
 import (
@@ -63,6 +65,9 @@ type request struct {
 	Verb  string   `json:"action"`
 	Args  []string `json:"args"`
 	Stdin *string  `json:"stdin"`
+	// Full returns show's and queue's output whole; without it they come back as a summary under kSummaryCap
+	// (shape.go). Every other verb's output is whole either way.
+	Full bool `json:"full"`
 }
 
 // launcher is how the server's sprint service runs nova-sprint: the argv before nova-sprint's own path (the
@@ -346,12 +351,35 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 		env = append(slices.Clone(env), "NOVA_SPRINT_AS="+ai, "NOVA_SPRINT_BUS_OWNER=nexus-server")
 	}
 	first, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
-	if err != nil || first.Code != 1 || r.Verb == "hook" {
+	if err != nil {
 		return first, err
 	}
-	role := hookIn(first.Output, ai)
-	if role == "" || workBoard(r.Verb) || role == "worker" && !forWorkers(ctx, l, r.Verb, run) {
+	if first.Code == 0 && !r.Full {
+		first.Output = shaped(r.Verb, args, first.Output)
+	}
+	if first.Code != 1 || r.Verb == "hook" {
 		return first, nil
+	}
+	role := hookIn(first.Output, ai)
+	if role == "" || workBoard(r.Verb) {
+		return first, nil
+	}
+	if role == "worker" {
+		switch who := whoRuns(ctx, l, r.Verb, run); {
+		case slices.Contains(who, "worker"):
+		case slices.Equal(who, []string{"coordinator"}):
+			// A coordinator's verb from a worker's row: hooking it in would enrol it as a worker and nova-sprint would
+			// refuse the verb anyway. Nexus keeps the AI's bus hook, so the refusal never asks it to hook in by hand.
+			if r.Verb == "identity" && len(args) == 0 {
+				// Reading the identity is no coordinator's act: it is in the snapshot show prints, which needs no hook.
+				return identityFromShow(ctx, l, ai, env, run, first)
+			}
+			return result{Output: []byte(fmt.Sprintf("SPRINT REFUSED %s: %s is the coordinator's verb (nova-sprint help %s: "+
+				"who: coordinator) and your sprint row is a worker's; Nexus keeps your bus hook, so there is nothing for you "+
+				"to hook in. Ask the coordinator, or read the record with nexus_sprint show.\n", r.Verb, r.Verb, r.Verb)), Code: 1}, nil
+		default:
+			return first, nil
+		}
 	}
 	hooked, err := run(ctx, l.argv(ai, "hook", []string{"--role", role}), env, l.Dir, nil)
 	if err != nil {
@@ -363,6 +391,9 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	again, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
 	if err != nil {
 		return again, err
+	}
+	if again.Code == 0 && !r.Full {
+		again.Output = shaped(r.Verb, args, again.Output)
 	}
 	note := fmt.Sprintf("nexus: your Nexus session's bus hook had started again, so nova-sprint hook --as %s --role %s was run first:\n", ai, role)
 	again.Output = append(append([]byte(note), hooked.Output...), append([]byte("\n"), again.Output...)...)
@@ -457,18 +488,40 @@ func main() {
 // whoLine is the line of `nova-sprint help <verb>` that says who runs the verb.
 var whoLine = regexp.MustCompile(`(?m)^who: (.*)$`)
 
-// forWorkers is whether nova-sprint's own help says a worker runs verb ("who: worker or coordinator"). nova-sprint
+// whoRuns is who nova-sprint's own help says runs verb (its "who:" line, as words: worker, coordinator), or nil. nova-sprint
 // names the row's recorded role in "hook in first", so a row once hooked as a worker is told --role worker even for a
 // coordinator's verb (hold, land, stream add); hooking it in then would enrol it in the worker pool. A verb whose help
 // does not say a worker runs it never hooks its caller in as a worker. Asking nova-sprint keeps a verb it adds right
 // with no change here.
-func forWorkers(ctx context.Context, l launcher, verb string, run runner) bool {
+func whoRuns(ctx context.Context, l launcher, verb string, run runner) []string {
 	help, err := run(ctx, append([]string{l.Sprint, "help"}, strings.Fields(verb)...), l.Env, l.Dir, nil)
 	if err != nil || help.Code != 0 {
-		return false
+		return nil
 	}
 	m := whoLine.FindSubmatch(help.Output)
-	return m != nil && slices.Contains(strings.Fields(string(m[1])), "worker")
+	if m == nil {
+		return nil
+	}
+	var who []string
+	for _, w := range strings.Fields(string(m[1])) {
+		if w == "worker" || w == "coordinator" {
+			who = append(who, w)
+		}
+	}
+	return who
+}
+
+// identityFromShow answers identity with no flags from show's snapshot (cold: no sprint hook), as nova-sprint
+// identity prints it; when show does not answer with a snapshot, refused is the answer.
+func identityFromShow(ctx context.Context, l launcher, ai string, env []string, run runner, refused result) (result, error) {
+	shown, err := run(ctx, l.argv(ai, "show", nil), env, l.Dir, nil)
+	if err != nil || shown.Code != 0 {
+		return refused, nil
+	}
+	if r, ok := identityOf(shown.Output); ok {
+		return r, nil
+	}
+	return refused, nil
 }
 
 // workBoard is whether verb is the work board's (work add, next, done, block, unblock, list, drop, renew): its verbs

@@ -54,7 +54,7 @@ type host struct {
 	state, project string
 }
 
-// newHost is a server directory of capacity slots whose tool-grants give test-ai sandbox.run, and a project beside it.
+// newHost is a server directory of capacity slots, and a project beside it.
 func newHost(t *testing.T, capacity string) host {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -65,9 +65,6 @@ func newHost(t *testing.T, capacity string) host {
 		if err := os.MkdirAll(d, 0700); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.WriteFile(filepath.Join(h.state, "tool-grants"), []byte("test-ai sandbox.run\n"), 0600); err != nil {
-		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(h.state, "reserve", "capacity"), []byte(capacity+"\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -142,8 +139,9 @@ func TestRunTakesTheSlotsAsked(t *testing.T) {
 	}
 }
 
-// What tests/driver/reserve_run_package.py checked (never registered as a test; carried here): no run without the
-// sandbox.run grant, a file outside the project is not readable from a job, and a job past its seconds is ended.
+// What tests/driver/reserve_run_package.py checked (never registered as a test; carried here), with the grant gone: a
+// run needs no tool-grants line, a file outside the project is not readable from a job, and a job past its seconds is
+// ended.
 func TestRunGrantWallAndDeadline(t *testing.T) {
 	h := newHost(t, "1")
 	outside := filepath.Join(filepath.Dir(h.project), "outside")
@@ -158,11 +156,8 @@ func TestRunGrantWallAndDeadline(t *testing.T) {
 	if code != 1 || !strings.Contains(message, "timed out") {
 		t.Fatalf("past its seconds: exit %d, %q", code, message)
 	}
-	if err := os.WriteFile(filepath.Join(h.state, "tool-grants"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	code, _, message = h.call("1", map[string]any{"action": "run", "argv": []string{"/bin/true"}})
-	if code != 1 || !strings.Contains(message, "sandbox.run") {
-		t.Fatalf("without the grant: exit %d, %q", code, message)
+	code, answer, message = h.call("1", map[string]any{"action": "run", "slots": 1, "argv": []string{"true"}})
+	if code != 0 || answer["exit"] != 0.0 {
+		t.Fatalf("without a grant: exit %d, %v, %q", code, answer, message)
 	}
 }

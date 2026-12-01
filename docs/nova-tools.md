@@ -120,32 +120,32 @@ Primitives (`op` values a module returns), and what exists today:
 
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `audit` | available | nexus_fleet audit | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `audit` | available | nexus_fleet audit | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `check` | available | nexus_fleet check | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `ci-rules` | available | nexus_fleet ci-rules | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `ci-rules` | available | nexus_fleet ci-rules | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `commit-guard` | available | nexus_fleet commit-guard | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `github-runners` | available | nexus_fleet github-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `health` | available | nexus_fleet health | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `github-runners` | available | nexus_fleet github-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `health` | available | nexus_fleet health | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `help` | available | nexus_fleet help | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `install` | available | nexus_fleet install | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `join` | available | nexus_fleet join | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `netwatch` | available | nexus_fleet netwatch | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `install` | available | nexus_fleet install | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `join` | available | nexus_fleet join | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `netwatch` | available | nexus_fleet netwatch | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `plays` | available | nexus_fleet plays | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `postgres` | available | nexus_fleet postgres | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `prompt` | available | nexus_fleet prompt | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `push-guard` | available | nexus_fleet push-guard | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `redis` | available | nexus_fleet redis | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `rented` | available | nexus_fleet rented | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `runner-packages` | available | nexus_fleet runner-packages | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `sdk-toolchain` | available | nexus_fleet sdk-toolchain | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `seat` | available | nexus_fleet seat | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `secrets-refresh` | available | nexus_fleet secrets-refresh | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `services` | available | nexus_fleet services | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `postgres` | available | nexus_fleet postgres | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `prompt` | available | nexus_fleet prompt | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `push-guard` | available | nexus_fleet push-guard | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `redis` | available | nexus_fleet redis | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `rented` | available | nexus_fleet rented | Every AI; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `runner-packages` | available | nexus_fleet runner-packages | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `sdk-toolchain` | available | nexus_fleet sdk-toolchain | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `seat` | available | nexus_fleet seat | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `secrets-refresh` | available | nexus_fleet secrets-refresh | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `services` | available | nexus_fleet services | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `show` | available | nexus_fleet show | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `ssh-names` | available | nexus_fleet ssh-names | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `tailscale` | available | nexus_fleet tailscale | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `up` | available | nexus_fleet up | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
-| `windows-runners` | available | nexus_fleet windows-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
+| `ssh-names` | available | nexus_fleet ssh-names | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `tailscale` | available | nexus_fleet tailscale | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `up` | available | nexus_fleet up | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `windows-runners` | available | nexus_fleet windows-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 
 ## nova-go-cache-clean
 
@@ -159,7 +159,7 @@ Primitives (`op` values a module returns), and what exists today:
 | Upstream verb | Status | Nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `run` | adapted | nexus_reserve run; `slots` is the number to take (nova-reserve run takes one, or every slot with --exclusive; its --slots only checks the capacity); no slot is exit 75 | Granted AI, bound project, network denied; bounded wait and expiring job-owned slot | tools/reserve/functional_test.go |
+| `run` | adapted | nexus_reserve run; `slots` is the number to take (nova-reserve run takes one, or every slot with --exclusive; its --slots only checks the capacity); no slot is exit 75 | Every AI, no grant: the bound project in the packaged wall, network denied; bounded wait and expiring job-owned slot | tools/reserve/functional_test.go |
 | `set` | adapted | nexus_reserve set; explicit reserve.set grant; live leases survive a capacity decrease | Explicit reserve.set grant for the calling AI | tools/reserve/main_test.go |
 | `status` | adapted | nexus_reserve status; capacity and caller-owned lease | Calling session and host pool | tools/reserve/main_test.go |
 
@@ -190,7 +190,7 @@ Primitives (`op` values a module returns), and what exists today:
 | `grant` | available | nexus_secrets grant | Selected AI and account; explicit secrets.grant capability | tests/driver/vault_package.py |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
 | `init` | adapted | nexus_secrets init | Selected AI and account; explicit secrets.init capability | tests/driver/vault_package.py |
-| `names` | available | nexus_secrets names | Selected AI and account | tests/driver/vault_package.py |
+| `names` | available | nexus_secrets names; the AI's vault on its account, and an empty one says which vault it read | Selected AI and account | tests/driver/vault_package.py |
 | `seat add` | available | nexus_secrets seat add | Selected AI and account; explicit secrets.seat.add capability | tests/driver/vault_package.py |
 | `seat list` | available | nexus_secrets seat list | Selected AI and account | tests/driver/vault_package.py |
 | `seat remove` | available | nexus_secrets seat remove | Selected AI and account; explicit secrets.seat.remove capability | tests/driver/vault_package.py |
@@ -214,8 +214,8 @@ Primitives (`op` values a module returns), and what exists today:
 | `report` | adapted | nexus_sprint report | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `release` | adapted | nexus_sprint release | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `beat` | adapted | nexus_sprint beat | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
-| `show` | adapted | nexus_sprint show | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
-| `queue` | adapted | nexus_sprint queue | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `show` | adapted | nexus_sprint show; a summary of at most 16 KB by default, full: true for nova-sprint's whole output | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `queue` | adapted | nexus_sprint queue; a summary of at most 16 KB by default, full: true for nova-sprint's whole output | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `stream add` | adapted | nexus_sprint stream add | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `stream set` | adapted | nexus_sprint stream set | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `stream remove` | adapted | nexus_sprint stream remove | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
@@ -236,7 +236,7 @@ Primitives (`op` values a module returns), and what exists today:
 | `stop` | adapted | nexus_sprint stop | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `start` | adapted | nexus_sprint start | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `stats reset` | adapted | nexus_sprint stats reset | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
-| `identity` | adapted | nexus_sprint identity | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `identity` | adapted | nexus_sprint identity; with no flags, any AI reads it (from show's snapshot when its row is a worker's) | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `backup` | adapted | nexus_sprint backup | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `restore` | adapted | nexus_sprint restore | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `clear` | adapted | nexus_sprint clear | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |

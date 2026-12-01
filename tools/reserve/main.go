@@ -235,7 +235,7 @@ func call(context string, in io.Reader, out io.Writer, principal ...string) erro
 		if len(principal) != 2 {
 			return errors.New("missing bound project")
 		}
-		return runProject(dir, owner, principal[0], principal[1], r, out)
+		return runProject(dir, owner, principal[1], r, out)
 	}
 	if len(r.Argv) > 0 || r.WaitSeconds != nil || r.Seconds != nil {
 		return errors.New("execution arguments apply only to a job")

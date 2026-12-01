@@ -7,10 +7,7 @@ package main
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,29 +19,12 @@ import (
 // server login's PATH (serverHost); when the Nexus executable carries the verb, its argv instead.
 func novaCommand(name string) []string { return []string{name} }
 
-// registryConfig is where the registry is: ~/.nexus/server/nova-registry.json when the server has one, else the
-// fleet's control node on this machine.
-type registryConfig struct {
-	DSN            string `json:"dsn"`
-	PasswordSecret string `json:"passwordSecret"`
-}
+// registryConfig is where the registry is (tools/capabilities Registry, which nexus_fleet reads the same way).
+type registryConfig = capabilities.Registry
 
-var defaultRegistry = registryConfig{"postgres://nova_config@127.0.0.1:5432/nova?sslmode=disable", "NOVA_PG_CONFIG_PASSWORD"}
+var defaultRegistry = capabilities.DefaultRegistry
 
-func readRegistry(serverDir string) (registryConfig, error) {
-	c := defaultRegistry
-	raw, err := capabilities.ReadOwned(filepath.Join(serverDir, "nova-registry.json"), 64<<10)
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
-	}
-	if err != nil {
-		return c, errors.New("CONFIG REFUSED: nova-registry.json in the server directory must be this login's, writable by no one else: " + err.Error())
-	}
-	if json.Unmarshal(raw, &c) != nil || c.DSN == "" || !envName.MatchString(c.PasswordSecret) {
-		return c, errors.New("CONFIG REFUSED: nova-registry.json in the server directory is not {\"dsn\": ..., \"passwordSecret\": NAME}")
-	}
-	return c, nil
-}
+func readRegistry(serverDir string) (registryConfig, error) { return capabilities.ReadRegistry(serverDir) }
 
 // registry runs nova-config args for ai and returns its output (values redacted) and exit status.
 func registry(h storeExecHost, c registryConfig, ai string, args []string, project string, seconds int) (string, int) {
@@ -52,8 +32,7 @@ func registry(h storeExecHost, c registryConfig, ai string, args []string, proje
 		return "nova-config: give its arguments in args, e.g. [\"machine\", \"list\"]\n", 2
 	}
 	h.environ = append(append([]string{}, h.environ...), "NOVA_PG_DSN="+c.DSN, "NOVA_ACTOR="+ai)
-	argv := append([]string{"/bin/sh", "-c", `NOVA_PG_PASSWORD="$` + c.PasswordSecret + `"; unset ` + c.PasswordSecret +
-		`; export NOVA_PG_PASSWORD; exec "$@"`, "sh"}, novaCommand("nova-config")...)
+	argv := append([]string{"/bin/sh", "-c", c.PasswordScript(), "sh"}, novaCommand("nova-config")...)
 	text, status := storeExec(h, storeExecRequest{Only: []string{c.PasswordSecret}, Command: append(argv, args...),
 		Cwd: cmp.Or(project, "/"), TimeoutSeconds: seconds}, project)
 	// Only nova-config's own words: not the exec's start and exit lines around them.
