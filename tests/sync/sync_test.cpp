@@ -1038,8 +1038,25 @@ void conversation_commands() {
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Using API Rate") != std::string::npos);
     hub.reportQuota("three", 10080, 0);
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Weekly 100% left") != std::string::npos);
-    // No reading for a window (here Fable, -1) reads "0% left", never a longer word.
-    CHECK(store.find(1)->transcript.back()->text.find("Fable 0% left") != std::string::npos);
+    // No reading for a window (here Fable, -1: Claude leaves it out while the session runs another model) has no row.
+    CHECK(store.find(1)->transcript.back()->text.find("Fable") == std::string::npos);
+    // A per-model window shows by the name it arrives with, after Weekly: nothing is looked for by name.
+    hub.reportQuota("three", 10080, 30, "Nimbus");
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Weekly 100% left\nNimbus 70% left") != std::string::npos);
+    // Every row of the answer reads "<window> N% left", for every harness.
+    for (const SessionId id : {SessionId{1}, SessionId{2}}) {
+        CHECK(hub.apply(act(ActionKind::Queue, id, "/usage")));
+        std::string_view rest = store.find(id)->transcript.back()->text;
+        CHECK(rest.starts_with("**Usage**\n"));
+        rest.remove_prefix(10);
+        while (!rest.empty()) {
+            const auto end = rest.find('\n');
+            const auto line = rest.substr(0, end);
+            CHECK(line == "Using API Rate" || line.ends_with("% left"));
+            if (end == rest.npos) break;
+            rest.remove_prefix(end + 1);
+        }
+    }
     CHECK(store.find(1)->transcript.back()->text.find("unavailable") == std::string::npos);
     CHECK(store.find(1)->transcript.back()->text.find("Using API Rate") == std::string::npos);
     hub.setVerifiedQuota("one", 50, -1, 27, true);
