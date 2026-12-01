@@ -326,7 +326,15 @@ std::vector<Subject> subjects(const World& w) {
             newest = used;
             if (w.signedIn.contains(used)) newestIn = used;
         }
-        if (!newest.empty()) s.account = newestIn.empty() ? newest : newestIn;
+        if (!newest.empty()) {
+            s.account = newestIn.empty() ? newest : newestIn;
+        } else if (!s.account.empty() && !w.signedIn.contains(s.account)) {
+            // No session yet, and its row's default is not signed in (never enrolled, say): another of its accounts
+            // that is signed in runs it as well, so it is judged by that one, never called not signed in while it can
+            // run (2026-11-30: stella's default codex-main was never enrolled while she worked on codex-space).
+            for (const auto& linked : ai.accounts)
+                if (w.signedIn.contains(linked) && w.registry->account(linked) != nullptr) { s.account = linked; break; }
+        }
         const accounts::Account* account = s.account.empty() ? nullptr : w.registry->account(s.account);
         s.accountProvider = account != nullptr ? account->provider : std::string();
         s.accountSignedIn = !s.account.empty() && w.signedIn.contains(s.account);

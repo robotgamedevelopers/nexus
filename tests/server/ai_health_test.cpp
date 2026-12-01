@@ -293,8 +293,15 @@ void subjects() {
         if (ai.name == "rowan") ai.accounts.push_back("claude-next");
     health::World wn = world(rn, kDrivers);
     wn.signedIn = {"grok-main", "claude-next"};
-    const auto none = health::subjects(wn);                 // no session yet: its row, as before
-    CHECK(none[1].account == "claude-main" && !none[1].accountSignedIn);
+    // No session yet: its row's default when that is signed in; the default never signed in (stella's codex-main,
+    // 2026-11-30) while another of its accounts is: judged by that one, ready, never "not signed in".
+    const auto none = health::subjects(wn);
+    CHECK(none[1].account == "claude-next" && none[1].accountSignedIn);
+    wn.signedIn = {"grok-main", "claude-main", "claude-next"};
+    CHECK(health::subjects(wn)[1].account == "claude-main");
+    wn.signedIn = {"grok-main"};
+    CHECK(health::subjects(wn)[1].account == "claude-main" && !health::subjects(wn)[1].accountSignedIn);
+    wn.signedIn = {"grok-main", "claude-next"};
     wn.sessions = {{"rowan", "claude-main"}, {"rowan", "claude-next"}, {"juno", "grok-main"}};
     const auto sn = health::subjects(wn);
     CHECK(sn[1].account == "claude-next" && sn[1].accountSignedIn);
