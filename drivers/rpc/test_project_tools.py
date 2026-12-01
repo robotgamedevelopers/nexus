@@ -169,7 +169,7 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
     """project_shell under the wall this server packages (tools/sandbox, built here as test_process_wall builds it):
     the wall an AI's shell runs in, never the login's own nova-sandbox, whose flags can differ (--write-files)."""
 
-    
+    @classmethod
     def setUpClass(cls):
         import shutil
         import subprocess
@@ -182,7 +182,7 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
                        cwd=Path(__file__).resolve().parents[2] / "tools" / "sandbox", env=env, check=True, timeout=300)
         cls.wall = cls.built / "nexus-sandbox"
 
-    
+    @classmethod
     def tearDownClass(cls):
         import shutil
         shutil.rmtree(cls.built, ignore_errors=True)
