@@ -43,9 +43,9 @@ def _command(state):
     if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/usage"]:
         return None
     cmd = words[0]
+    # /usage and /info answer with words after them too: they ask for nothing else (Glenn, 2026-12-01, of the
+    # window's commands: "Please do not show me noise like this").
     if cmd == "/usage":
-        if len(words) != 1:
-            return [{"op": "notice", "text": "Use /usage on its own."}]
         lines = ["**Usage**"]
         rows = [row for row in state.get("usage", []) if row["active"]]
         if not rows:
@@ -82,8 +82,6 @@ def _command(state):
     if not model or model == "default":
         model = order[0] if order else ""
     if cmd == "/info":
-        if len(words) != 1:
-            return [{"op": "notice", "text": "Use /info on its own."}]
         identity = state.get("identity", {})
         model = model or identity.get("model") or "unreported"
         target = catalog.get("resolved", {}).get(model)

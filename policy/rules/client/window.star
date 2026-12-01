@@ -69,6 +69,7 @@ _COMMAND_HELP = [
     (["/switch <email>"], "/select", "Switch to that account"),
     (["/account"], "/account", "Manage this AI's accounts"),
     (["/login"], "/login", "Sign in to an account"),
+    (["/login <email>"], "/login", "Sign in to that account"),
     (["/logout"], "/logout", "Sign out of this account"),
     (["/usage"], "/usage", "Show subscription usage"),
     (["/info"], "/info", "Show model, account and folders"),
@@ -101,6 +102,26 @@ def _command_rows(config):
 def _command_usage(name):
     # The rows of one command, for the line that says how to use it.
     return [forms[0] + ": " + text for forms, command, text in _COMMAND_HELP if forms[0].split(" ")[0] == name]
+
+# The one short line for a window command prompt_key could not run (its words, split): what is wrong with what was
+# typed, never that it was a command (Glenn, 2026-12-01: "Please do not show me noise like this").
+_COMMAND_PROBLEMS = {
+    "/quiet": "/quiet takes nothing, or off: /quiet mutes sounds and /quiet off turns them back on.",
+    "/loud": "/loud takes nothing after it: it turns sounds back on.",
+    "/quit": "/quit takes nothing after it: type /quit alone to quit this window.",
+    "/logout": "/logout takes nothing after it: it signs out of this conversation's account.",
+    "/secrets": "Use /secrets, /secrets NAME or /secrets set NAME.",
+}
+
+def _command_problem(words):
+    name = words[0]
+    if name in _COMMAND_PROBLEMS:
+        return _COMMAND_PROBLEMS[name]
+    if name in ["/account", "/login", "/switch", "/select"]:
+        # Their keys bind whenever the prompt is open and no picker is (handle, "window"): a picker is up.
+        return "Close the open picker first, then press Enter on " + name + "."
+    usage = _command_usage(name)
+    return name + " takes nothing after it." + (" " + usage[0] if usage else "")
 
 # Every Nexus slash command: where it is answered, and whether it needs the model (docs/policy.md, "The command table").
 # Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and "you should think about all the slash
@@ -742,7 +763,11 @@ def handle(event, state, config):
                                  "ArrowDown": "point:" + values[(index+1) % len(values)], "Enter": "choose:" + values[index]})
                 for chord, operation in keys.items():
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", operation])
-            completions = [("/model ", order), ("/effort ", efforts)]
+            # Tab completes an account's email after /login, /switch and /select from this AI's linked accounts, the
+            # /login card's rows in server order (ui.login_accounts, src/view.cpp).
+            accounts = ui.get("login_accounts", [])
+            completions = [("/model ", order), ("/effort ", efforts),
+                           ("/login ", accounts), ("/switch ", accounts), ("/select ", accounts)]
             if len(words) >= 2 and words[0] == "/model" and words[1] in models:
                 completions.append(("/model " + words[1] + " ", models[words[1]]))
             for command, choices in completions:
@@ -769,12 +794,15 @@ def handle(event, state, config):
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not state.get("ui", {}).get("choice_kind"):
             command = state.get("ui", {}).get("draft", "").strip()
             # /switch is /select by another name (Glenn, 2026-11-30: "switching did not work"): both, everywhere.
-            if command.split()[:1] in [["/select"], ["/switch"]]:
+            # Words after one are the window's too: /login <email or name> signs in to that account (src/view.cpp
+            # AccountMenu, the /login card's own sign-in), and /account <anything> opens the account dialog, as alone.
+            verb = command.split()[:1]
+            if verb in [["/select"], ["/switch"]]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
-            elif command in ["/account", "/login"]:
+            elif verb in [["/account"], ["/login"]]:
                 for chord in ["Enter", "Command+Enter"]:
-                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", command[1:]])
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", verb[0][1:]])
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):
             ui = state.get("ui", {})
             saved = ui.get("signed_in_accounts", [])
@@ -816,15 +844,18 @@ def handle(event, state, config):
                 window["shortcuts"] = _bind(window["shortcuts"], chord, ["clear_composer"])
         return window
     if event == "prompt_key":
-        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/help":
+        # Words after a window command do the obvious thing where there is one (/help anything opens help, /stop
+        # anything stops), and otherwise one short line says what is wrong with them; a window command is never sent
+        # (Glenn, 2026-12-01: "Please do not show me noise like this", of a generic line saying it was not sent).
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/help"]:
             return [{"op": "help"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/restart":
             return [{"op": "restart"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/restart"]:
             return [{"op": "notice", "text": "/restart takes nothing after it. It restarts this window only, never the server or any AI's session."}]
-        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() in ["/quiet", "/quiet off", "/loud"]:
-            return [{"op": "quiet" if state["text"].strip() == "/quiet" else "loud"}]
-        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/stop":
+        if state["key"] in ["Enter", "Command+Enter"] and " ".join(state["text"].split()) in ["/quiet", "/quiet on", "/quiet off", "/loud"]:
+            return [{"op": "loud" if " ".join(state["text"].split()) in ["/quiet off", "/loud"] else "quiet"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/stop"]:
             return [{"op": "stop"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/quit":
             return [{"op": "quit"}]
@@ -841,15 +872,13 @@ def handle(event, state, config):
             if state["key"] == "Enter":
                 return [{"op": "sign_out"}]
             return [{"op": "notice", "text": "Press Enter to sign out of the selected account."}]
-        # A command the window answers (_COMMANDS) that nothing above or its key took (words after one that takes none,
-        # say) is the window's, never a prompt: it is not sent, the draft stays, and the line says how to use it (Glenn,
-        # 2026-12-01: "/switch glenn.fiedler@gmail.com" went to the AI).
+        # A command the window answers (_COMMANDS) that nothing above or its key took is the window's, never a prompt
+        # (Glenn, 2026-12-01: "/switch glenn.fiedler@gmail.com" went to the AI): it is not sent, the draft stays, and
+        # one short line says what is wrong with it.
         words = state["text"].split()
         if (state["key"] in ["Enter", "Command+Enter"] and words and
                 _COMMANDS.get(words[0], ("", False))[0] == "window"):
-            usage = _command_usage(words[0])
-            return [{"op": "notice", "text": words[0] + " is a Nexus command, so it was not sent to the AI." +
-                     (" " + usage[0] if usage else "")}]
+            return [{"op": "notice", "text": _command_problem(words)}]
         # An empty Enter while the AI works with prompts queued, and nothing held to release: stop what it is doing and
         # read the queue (Glenn, 2026-11-30). The server stops the turn and opens the next with every queued prompt.
         if (state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False) and

@@ -2008,9 +2008,13 @@ bool FrameHost::event(const PrAppEvent& e) {
     // The person's next key in an AI's tab (typing, Enter, Escape, a paste, an account key) ends its session's sign-in
     // notice before the key is handled, so a notice the key's own action writes still shows (sync/sign_in_notices.h;
     // models/SignInNotice.tla Act). A modifier pressed alone is no action.
+    // The window's own line under the transcript (View::problem: a command's answer, why a prompt was not sent) ends
+    // the same way, for the same reason (Glenn, 2026-12-01: notices never stick); one the key writes still shows.
     if (e.kind == PrAppEventKind_KeyDown && !isModifierKey(e.keyboard.key) && model && model->tab_count() &&
-            model->tab(model->active()).kind == TabKind::AI)
+            model->tab(model->active()).kind == TabKind::AI) {
         signInFeedback_.personActed(selectedSession());
+        view->problem.clear();
+    }
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);

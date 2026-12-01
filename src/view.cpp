@@ -5034,6 +5034,16 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
+        // What /login, /switch and /select take after them, as the /login card shows it: Tab completes it (window.star).
+        if (active && active->kind == TabKind::AI && view.accountLoginRows) {
+            const auto rows = view.accountLoginRows(false);
+            if (!rows.empty()) {
+                prJsonWriterKey(w, sv("login_accounts"));
+                prJsonWriterBeginArray(w);
+                for (const auto& row : rows) prJsonWriterString(w, sv(row.text));
+                prJsonWriterEndArray(w);
+            }
+        }
         prJsonWriterKey(w, sv("ai_selection"));
         prJsonWriterBool(w, view.selection.hasAI());
         prJsonWriterKey(w, sv("find_open"));
@@ -5245,30 +5255,27 @@ struct Builder {
             case WindowCommand::AccountMenu: {
                 using Dialog = AccountMenuView::Dialog;
                 pickerInput = true;
-                if (key.type == "select" && model.tab_count()) {
+                if ((key.type == "select" || key.type == "login") && model.tab_count()) {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
                     // /switch is /select by another name (Glenn, 2026-11-30: "switching did not work").
-                    if (command != "/select" && command != "/switch") break;
-                    if (!address.empty()) {
+                    if (key.type == "select" && command != "/select" && command != "/switch") break;
+                    if (!address.empty() && (key.type == "select" || command == "/login")) {
+                        // /switch <account> switches to it; /login <account> starts its sign-in, the one the /login
+                        // card's row starts (FrameHost::startLogin), and the card shows it as the one signing in.
+                        auto& act = key.type == "select" ? view.selectAccount : view.loginAccount;
                         if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
                         const auto rows = view.accountLoginRows ? view.accountLoginRows(false) : std::vector<AccountMenuRow>{};
-                        std::vector<std::string> matches;
-                        std::string known;
-                        for (const auto& row : rows) {
-                            if (row.text == address) matches.push_back(row.account);
-                            known += (known.empty() ? "" : ", ") + row.text;
-                        }
-                        if (matches.size() != 1 || !view.selectAccount) {
-                            // Nothing is sent: the address is not one of this AI's accounts, and the problem names them.
-                            view.problem = known.empty() ? address + " is not one of this AI's accounts, and it has none."
-                                : address + " is not one of this AI's accounts. Its accounts are " + known + ".";
+                        const auto match = accountNamed(rows, address);
+                        if (!match || !act) {
+                            // Nothing is sent and the draft stays: the problem names the accounts there are.
+                            view.problem = noSuchAccount(rows, address);
                             break;
                         }
                         view.problem.clear();
                         model.set_draft(model.active(), {});
-                        view.selectAccount(matches.front());
+                        act(*match);
                         break;
                     }
                 }
