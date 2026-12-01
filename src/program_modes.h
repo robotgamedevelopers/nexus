@@ -7,6 +7,8 @@
 int nexusClientMain(int argc, char** argv);
 // The server (src/server/main.cpp): `<verb> ...`, the verbs nexus-server always had.
 int nexusServerMain(int argc, char** argv);
+// The window's customization layer (src/ui_tool.cpp): `nexus ui show|set|unset|undo|history|help`.
+int nexusUiMain(int argc, char** argv);
 // In-app sign-in's stand-in for a browser (src/server/signin_open.cpp).
 int nexusSigninOpenMain(int argc, char** argv);
 // The window's link inside WSL2, for the native window on Windows (src/link/relay_main.cpp).

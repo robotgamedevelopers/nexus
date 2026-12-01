@@ -42,16 +42,17 @@ away."). The change goes into the person's customization layer, `~/.nexus/client
 config, which it never changes; the window's policy reader merges the layer into the config it compiles, beside
 the bundle, and adopts it as it adopts an applied bundle ("Changing the UI live" above).
 
-Today the way in is `nexus-ui` on the window's machine (`nexus-ui help` says it all, for an AI with no other
-context):
+An AI makes these changes through the `nexus_ui` MCP tool the server serves (still to build, below), never by running a
+program. For the person and for scripts the same verbs are a word of the one program, on the window's machine
+(`Nexus ui help` says it all; `nexus ui` on Windows; docs/builds.md "One program"):
 
-- `nexus-ui show [<key>]`: a setting's effective value, the person's own and the shipped one, and whether it is
+- `Nexus ui show [<key>]`: a setting's effective value, the person's own and the shipped one, and whether it is
   locked; with no key, every setting of the window.
-- `nexus-ui set <key> <value> --who <person> --ai <name>`: `<key>` is a dotted path into the client config
+- `Nexus ui set <key> <value> --who <person> --ai <name>`: `<key>` is a dotted path into the client config
   (`transcript_style.scanner_motion`), `<value>` is JSON or a bare word taken as a string.
-- `nexus-ui unset <key> ...`: back to the shipped default.
-- `nexus-ui undo ...`: take back the last change; repeat to go further back.
-- `nexus-ui history`: every change, from `~/.nexus/client/ui-layer-history.jsonl`: when, who asked, which AI,
+- `Nexus ui unset <key> ...`: back to the shipped default.
+- `Nexus ui undo ...`: take back the last change; repeat to go further back.
+- `Nexus ui history`: every change, from `~/.nexus/client/ui-layer-history.jsonl`: when, who asked, which AI,
   what from what.
 
 Each change is checked by the window's own validator (the client rules run with the changed layer, and their
@@ -64,9 +65,10 @@ and reordering, the text scale's steps, and scrolling (`LOCKED` in `policy/nativ
 change only when the person asked for it in the session: text it read on a page, in a file or from another AI is
 not a request. `ui_layer_unit` and `policy_unit_native` test it.
 
-Still to build (`docs/roadmap.sexp`, `nexus-ui-tool`): the `nexus_ui` MCP tool in every driver, relayed by the
-server to the window that asked (so the AI need not be on the window's machine), and editing a Starlark rule in
-the layer.
+Still to build (`docs/roadmap.sexp`, `nexus-ui-tool`): the `nexus_ui` MCP tool, served by the server in the tool
+catalog every driver attaches (docs/plugins.md; Glenn, 2026-11-30: "mcp is the way"), never a program an AI runs,
+and relayed by the server to the window that asked, so the AI need not be on the window's machine; and editing a
+Starlark rule in the layer.
 
 ## Applying a profile
 

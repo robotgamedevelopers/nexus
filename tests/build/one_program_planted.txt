@@ -1,0 +1,3 @@
+nexus src/nexus_main.cpp
+launch_mode_test tests/build/launch_mode_test.cpp
+nexus-ui src/ui_tool.cpp
