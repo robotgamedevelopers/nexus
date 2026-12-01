@@ -111,6 +111,7 @@ bool parseServerLimits(const std::string& json, ServerLimits& out, std::string& 
 
 bool LimitsSource::reload(std::string& why, bool& changed) {
     changed = false;
+    why.clear();
     std::string answer = read_ ? read_(why) : std::string("{}");
     ServerLimits next;
     if (!why.empty() || !parseServerLimits(answer, next, why)) {
