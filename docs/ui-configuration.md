@@ -23,8 +23,9 @@ build, no deploy, no relaunch, no server restart.
    log says `nexus: client policy: <why>` once. A bundle that compiles but whose window answer the native validator
    refuses (an unknown key, a colour that is not `#RRGGBB`, a number out of range, `scanner_motion: "wobbly"`) is
    refused whole: the program in use before it comes back, and one line, `The client policy edit was refused: <why>.
-   The last good settings stay; fix client/window.star or config.json and apply again.`, shows at the end of the
-   transcript and in the log. Fix the edit and apply again; the fix is adopted at once.
+   The last good settings stay; fix client/window.star or config.json and apply again.`, goes to the client log;
+   the transcript stays clear, since the window still renders. Fix the edit and apply again; the fix is adopted at
+   once.
 5. Keep the change: commit it and land it through a pull request the same day (`AGENTS.md`, "Changing how nexus
    looks and behaves"), so every person and every release gets it.
 

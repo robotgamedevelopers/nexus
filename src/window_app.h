@@ -212,8 +212,8 @@ public:
     MessageCardStyle messageCard;
     TranscriptStyle transcriptStyle;
     float overlayOpacity = style::kOverlayOpacity;
-    // Why the last client policy edit was refused (its answer invalid; the last good policy stays in use), until the
-    // view takes it to show as its problem line, or an edit is adopted.
+    // Why the last client policy edit was refused (its answer invalid; the last good policy stays in use), until an
+    // edit is adopted. Said in the client log, never in the transcript: the window still renders.
     std::string refused;
 
 private:

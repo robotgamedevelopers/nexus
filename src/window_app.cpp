@@ -1023,8 +1023,8 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
     bool good = read();
     if (good && generation != appliedGeneration_)
         refused.clear();
-    // A policy edit adopted live whose answer is invalid is refused whole: the program in use before it comes back, and
-    // what shows stays as it was, with one line saying why (docs/ui-configuration.md, "Changing the UI live").
+    // A policy edit adopted live whose answer is invalid is refused whole: the program in use before it comes back, what
+    // shows stays as it was, and one line in the client log says why (docs/ui-configuration.md, "Changing the UI live").
     if (!good && appliedGeneration_ && generation != *appliedGeneration_ && host.reject()) {
         refused = "The client policy edit was refused: " + why +
             ". The last good settings stay; fix client/window.star or config.json and apply again.";

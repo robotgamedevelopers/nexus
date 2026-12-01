@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "pr/color_space.h"
@@ -5101,8 +5100,6 @@ struct Builder {
                 std::move(account),
                 view.accountPicker.has_value(),
                 active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active));
-            // A refused live edit says why once, at the end of the transcript; the last good look stays.
-            if (!view.windowApp.refused.empty()) view.problem = std::exchange(view.windowApp.refused, {});
         };
         describe();
         if (view.tabGroupGeneration != view.windowApp.layoutGeneration) {
