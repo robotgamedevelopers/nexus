@@ -183,6 +183,21 @@ class Broker(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 broker_tools.gh_argv(bad, gh="/gh", home=home, cwd=cwd)
 
+    def test_gh_takes_at_me_for_author_and_assignee_only(self):
+        # gh's own spelling of "my login" (2026-12-01, Emma: --author @me was refused as an @file). Exactly @me, and only
+        # as the value of --author, --assignee, -A or -a: any other @ argument is still a file gh would read.
+        for good in (["pr", "list", "--repo", "o/r", "--author", "@me"], ["pr", "list", "--repo", "o/r", "--author=@me"],
+                     ["issue", "list", "--repo", "o/r", "--assignee", "@me"], ["issue", "list", "-R", "o/r", "-a", "@me"],
+                     ["pr", "list", "-R", "o/r", "-A", "@me"], ["search", "prs", "--assignee=@me", "is:open"],
+                     ["pr", "create", "--repo", "o/r", "--title", "t", "--body", "b", "--assignee", "@me"]):
+            self.assertEqual(broker_tools.gh_argv(good, gh="/gh")[1:], good, msg=good)
+        for bad in (["pr", "list", "--repo", "o/r", "--author", "@me/x"], ["pr", "list", "--author", "@/etc/hosts"],
+                    ["pr", "list", "--search", "@me"], ["pr", "view", "@me"], ["api", "user", "-f", "x=@me"],
+                    ["pr", "list", "--label=@me"], ["pr", "list", "--author", "x", "@me"],
+                    ["api", "user", "-F", "@me"], ["pr", "list", "--author=@mee"]):
+            with self.assertRaises(ValueError, msg=bad):
+                broker_tools.gh_argv(bad, gh="/gh")
+
     def test_gh_api_is_the_work_and_never_keys_hooks_secrets_or_settings(self):
         for bad in (["api", "repos/o/r/keys"], ["api", "-X", "POST", "repos/o/r/keys", "-f", "key=x"],
                     ["api", "repos/o/r/hooks"], ["api", "-X", "POST", "repos/o/r/hooks", "-f", "name=web"],
