@@ -226,7 +226,9 @@ std::string helpText(const HelpSheet& sheet) {
             for (const auto& row : group.rows) {
                 std::string keys;
                 for (const auto& key : row.keys) keys += (keys.empty() ? "" : " ") + key;
-                out += keys + "  " + row.text + "\n";
+                std::string chords;
+                for (const auto& chord : row.chords) chords += (chords.empty() ? "" : ", ") + chord;
+                out += keys + "  " + row.text + (chords.empty() ? "" : "  (" + chords + ")") + "\n";
             }
         }
     }

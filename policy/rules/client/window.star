@@ -92,6 +92,10 @@ def _command_rows(config):
         rows.append({"id": command, "keys": list(forms), "chords": [], "text": text})
     for form, text in extra.items():
         rows.append({"id": form.split(" ")[0], "keys": [form], "chords": [], "text": text})
+    # A command with no line above still shows, unexplained, so a missing line is seen (and the help test fails).
+    for name in _COMMANDS:
+        if not [r for r in rows if r["id"] == name]:
+            rows.append({"id": name, "keys": [name], "chords": [], "text": ""})
     return rows
 
 def _command_usage(name):
@@ -183,9 +187,10 @@ def _close_words(config):
 # rebuild. A row no group names still shows, in a last group of its section (help.more_title), and the sheet lists it
 # under "ungrouped", which the shipped sheet keeps empty (tests/policy/help_sheet.cpp).
 
-# The keys that open and close the sheet from any tab: Command-? (Command-Shift-/ by position). A fork changes or
+# The keys that open and close the sheet from any tab: Command-?. macOS reports Command-Shift-/ as "?" with Shift held
+# (Prax's AppKit input keeps Shift in the key), so both spellings bind; the sheet shows the first. A fork changes or
 # empties them with help_keys in its config.
-_HELP_KEYS = ["Command+Shift+/"]
+_HELP_KEYS = ["Command+Shift+?", "Command+Shift+/"]
 
 # How a chord reads in the sheet, part by part: a modifier by its symbol, a key by its name or symbol.
 _HELP_KEY_NAMES = {
@@ -318,7 +323,8 @@ def _help_key_rows(config, names):
     row("stop", ["Command+Escape"], "Stop the AI")
     row("escape", [dismiss], "Close a menu, or hide Nexus")
     row("overlay", [hotkey.get("modifiers", "Command") + "+" + hotkey.get("code", "Backquote")], "Show or hide Nexus")
-    row("help", config.get("help_keys", _HELP_KEYS), "Show or close this help")
+    help_keys = config.get("help_keys", _HELP_KEYS)
+    row("help", help_keys, "Show or close this help", [_chord_label(help_keys[0], names)] if help_keys else None)
     # Model and account.
     for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
         if kind in ["model", "effort"]:

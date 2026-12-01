@@ -53,9 +53,11 @@ int main() {
     CHECK(extra.delivery == Delivery::None && !extra.text && extra.notices.size() == 1);
     CHECK(plan(host, "Enter", "/closer").delivery != Delivery::CloseSession);
     CHECK(plan(host, "Enter", "please /close confirm").delivery != Delivery::CloseSession);
-    bool listed = false;
-    for (const auto& line : plan(host, "Enter", "/help").notices) listed = listed || line.find("| `/close` | ") != std::string::npos;
-    CHECK(listed);
+    // /help opens the help sheet, whose slash commands list /close.
+    CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
+    std::string why;
+    const auto sheet = host.decide({}, "app.help", "{}", why);
+    CHECK(why.empty() && sheet.find("\"/close\"") != std::string::npos);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

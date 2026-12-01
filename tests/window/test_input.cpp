@@ -847,7 +847,7 @@ void quitCommandQuitsTheClientOnly() {
     h.type("/help");
     h.enter();
     h.frame();
-    CHECK(h.view.helpText.find("/quit") != std::string::npos);
+    CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/quit") != std::string::npos);
     CHECK(h.quits == 2);
 }
 
@@ -7292,52 +7292,38 @@ void slashRestartRestartsTheWindowOnly() {
     CHECK(h.view.problem.find("not supported here") != std::string::npos);
 }
 
-// /help is Markdown in sections: an intro, then headings each over a two-column table, one row per key or command,
-// and no line a run-on of several. /restart is among the commands, saying it restarts the window only.
-void helpReadsAsSections() {
+// /help opens the help sheet over the whole window: the slash commands and the keyboard, each in groups, one short row
+// per command or key, made from the live command table and bindings. /restart is among the commands. (Its keys, scroll
+// and frames: test_help_overlay.cpp.)
+void helpIsASheet() {
     Harness h;
     h.type("/help");
     h.enter();
     h.frame();
     h.frame();
-    const std::string& help = h.view.helpText;
-    CHECK(help.starts_with("## Nexus help\n"));
-    std::vector<std::string> headings;
-    std::size_t rows = 0, longest = 0;
-    bool inTable = false;
-    std::istringstream lines(help);
-    for (std::string line; std::getline(lines, line);) {
-        if (line.starts_with("### ")) {
-            headings.push_back(line.substr(4));
-            inTable = false;
-        } else if (line.starts_with("|")) {
-            CHECK(line.ends_with("|"));
-            if (!inTable) {
-                // Each table opens right below its heading: a header row, then the alignment row.
-                CHECK(!headings.empty());
-                inTable = true;
-            } else if (line != "|:--|:--|") {
+    CHECK(h.view.help.open && h.active().draft.empty());
+    const auto& sheet = h.view.help.sheet;
+    CHECK(sheet.sections.size() == 2 && sheet.sections[0].title == "Slash commands" &&
+          sheet.sections[1].title == "Keyboard");
+    CHECK(sheet.ungrouped.empty());
+    std::size_t rows = 0;
+    for (const auto& section : sheet.sections)
+        for (const auto& group : section.groups) {
+            CHECK(!group.title.empty() && !group.rows.empty());
+            for (const auto& row : group.rows) {
                 ++rows;
-                longest = std::max(longest, line.size());
+                // One idea a row: a short plain line.
+                CHECK(!row.text.empty() && row.text.size() <= 36 && row.text.find('\n') == std::string::npos);
             }
-        } else {
-            CHECK(!inTable || line.empty());
-            inTable = false;
         }
-    }
-    CHECK((headings == std::vector<std::string>{"Slash commands", "Window and overlay", "Tabs",
-                                                "Prompt and transcript", "Editing the prompt"}));
-    CHECK(rows >= 40 && longest < 300);
-    CHECK(help.find("| `/restart` | ") != std::string::npos);
-    CHECK(help.find("never the server or any AI's session") != std::string::npos);
-    for (const char* word : {"/goal <text>", "/login", "Command+Escape", "Shift+Enter", "PageUp",
-                             "Command+Shift+ArrowLeft", "Scroll the transcript", "⌘+ / ⌘−", "Focus protection",
-                             "| Double-click | Quote the double-clicked paragraph"})
+    CHECK(rows >= 40);
+    const std::string help = helpText(sheet);
+    for (const char* word : {"/goal <text>", "/login", "/restart", "Command+Escape", "Shift+Enter", "PageUp",
+                             "Command+Shift+ArrowLeft", "double-click", "Quote it in your prompt"})
         CHECK(help.find(word) != std::string::npos);
-    // It renders as headings over tables: the heading text, and the command in a cell of its own.
-    CHECK(h.view.helpTab == h.active().id);
-    CHECK(h.hasText(h.view.transcript, "Slash commands") && h.hasText(h.view.transcript, "Editing the prompt"));
-    CHECK(h.hasText(h.view.transcript, "/restart"));
+    CHECK(h.view.help.layer != kPrLayoutNodeNone);
+    CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "Editing the prompt"));
+    CHECK(h.hasText(h.view.help.layer, "/restart"));
 }
 
 void dragsStayInTheirZone() {
@@ -7421,7 +7407,7 @@ void commandRReloadsOnlyTheDashboard() {
     h.enter();
     h.frame();
     h.frame();
-    CHECK(h.view.helpText.find("| `Command+R` | On a dashboard tab: reload its page") != std::string::npos);
+    CHECK(helpText(h.view.help.sheet).find("Reload the dashboard  (Command+R)") != std::string::npos);
 }
 
 // Choosing the sprint tab takes its page back to the board: Command-1 from another tab and on the sprint tab itself, and
@@ -7859,7 +7845,7 @@ void cleanNoticePresentation() {
     checkTextPaint(h, "Edit example.cpp", 0x86c5ff, h.look.transcriptStyle.fill);
     checkTextPaint(h, "$ build", 0x86c5ff, h.look.transcriptStyle.fill);
     h.type("/help"); h.enter(); h.frame();
-    CHECK(h.view.helpTab == h.active().id && h.view.helpText.find("/goal <text>") != std::string::npos);
+    CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/goal <text>") != std::string::npos);
 }
 
 void activeGoalBubble() {
@@ -8573,10 +8559,13 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(h.active().draft.empty() && link.sent.size() == sent);
         CHECK(h.view.transcript != kPrLayoutNodeNone && h.view.accountMenu == kPrLayoutNodeNone);
-        CHECK(h.view.helpText.find("Scroll the transcript") != std::string::npos);
-        CHECK(h.view.helpText.find("⌘+ / ⌘−") != std::string::npos);
-        CHECK(h.view.helpText.find("/login") != std::string::npos);
-        CHECK(h.hasText(h.view.transcript, "Slash commands") && h.hasText(h.view.transcript, "/goal <text>"));
+        CHECK(h.view.help.open);
+        CHECK(helpText(h.view.help.sheet).find("Scroll a page") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("Larger text") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("/login") != std::string::npos);
+        CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "/goal <text>"));
+        closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
+        h.frame();
         h.model.append(h.model.active(), {EntryKind::Notice, "local history"});
         h.model.set_draft(h.model.active(), "/clear");
         h.frame();
@@ -8984,7 +8973,7 @@ int main(int argc, char** argv) {
     aTerminalWithNoShellShowsItsLine();
     dragsStayInTheirZone();
     slashRestartRestartsTheWindowOnly();
-    helpReadsAsSections();
+    helpIsASheet();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

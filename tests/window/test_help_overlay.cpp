@@ -1,0 +1,640 @@
+// Unit tests of the help sheet (/help; src/help_sheet.h, drawn by src/view.cpp Builder::helpSheet, its input taken by
+// FrameHost::event through helpInput; Glenn, 2026-12-01: "I suggest a full screen popup over the whole page, with cancel
+// on ESC to leave it. And separate out a nice display of the slash commands and the keyboard commands, grouped nicely
+// by function if possible."). The window's real frame code over a kit with no window, the server's state through a
+// fake link:
+//
+//   - /help and Command-? open it; Escape, Command-? or /help's key again close it; the draft is untouched.
+//   - It is modal: no key, text, paste, click or scroll reaches the prompt, the transcript, the strip or the dashboard.
+//   - It opens, holds and closes with no blank or partial frame: the first frame after the key has the whole sheet (or
+//     the whole page again), and every frame it holds is the same.
+//   - It scrolls by line, page and end on the keys, and by the scroll's pixels, within its range.
+//   - A resize lays it out again the very frame it lands, with no blank frame and no row clipped.
+//   - planHelp: the columns follow the width, and the breakpoints follow the policy's layout numbers.
+//   - Every key the window binds, in every state below, is on the sheet, and every row is in a group.
+//   - A rebound key shows as rebound, and a group changed in the person's layer shows, with no rebuild.
+//
+// Each test names the plant that turns it red. No clock (the frames' time is made up), no process, no socket, no
+// network.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "pr/font_set.h"
+#include "pr/kit.h"
+#include "pr/kit_panel.h"
+#include "pr/layout_query.h"
+#include "pr/layout_style.h"
+#include "pr/layout_tree.h"
+#include "pr/text.h"
+#include "pr/ui.h"
+
+#include "frame_host.h"
+#include "help_sheet.h"
+#include "model.h"
+#include "policy/application.h"
+#include "policy/host.h"
+#include "style.h"
+#include "test_link_port.h"
+#include "view.h"
+#include "window_app.h"
+
+namespace {
+
+using namespace nexus;
+
+int failures = 0;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+constexpr sync::SessionId kRowan = 7;
+constexpr double kFrame = 1.0 / 120;
+constexpr PrAppModifierFlags kCommandShift = PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift);
+
+struct FakeTerminals final : Terminals {
+    std::set<std::size_t> running;
+    bool open(std::size_t id) override { running.insert(id); return true; }
+    void close(std::size_t id) override { running.erase(id); }
+    void show(std::size_t, PrLayoutNode) override {}
+    void update(std::size_t) override {}
+    bool ended(std::size_t) override { return false; }
+    std::string title(std::size_t) override { return {}; }
+    void setTextScale(float) override {}
+};
+
+struct FakeBoard final : Board {
+    bool held = false;
+    int reloads = 0;
+    bool show(PrLayoutNode, PrVec2, std::string*) override { return true; }
+    void hidden() override {}
+    void setTextScale(float) override {}
+    void home() override {}
+    void reload() override { ++reloads; }
+    void hold(bool h) override { held = h; }
+};
+
+// One text the sheet draws, where it is drawn.
+struct Drawn {
+    std::string text;
+    PrRect frame{};
+    bool operator==(const Drawn& o) const {
+        return text == o.text && std::memcmp(&frame, &o.frame, sizeof frame) == 0;
+    }
+};
+
+// What a frame shows of the sheet: its layer's frame, its scroll, and every text in it where it is drawn.
+struct Shot {
+    bool shows = false;
+    PrRect layer{};
+    float scroll = 0;
+    std::vector<Drawn> texts;
+    bool operator==(const Shot& o) const {
+        return shows == o.shows && std::memcmp(&layer, &o.layer, sizeof layer) == 0 && scroll == o.scroll &&
+               texts == o.texts;
+    }
+};
+
+struct Window {
+    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
+    PrFontSet* fonts = prFontSetCreate(nullptr);
+    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrLayoutTree* tree = nullptr;
+    PrUi* ui = nullptr;
+    PrKit* kit = nullptr;
+    Look look;
+    Model model{std::vector<AIInfo>{}};
+    View view;
+    FrameHost host;
+    test::FakeLink link;
+    FakeTerminals terminals;
+    FakeBoard board;
+    int hides = 0;
+    double time = 1000;
+    PrVec2 extent{1728, 1117};
+
+    explicit Window(PrVec2 size = {1728, 1117}, std::shared_ptr<policy::Host> application = nullptr) : extent(size) {
+        prFontSetSetSystem(fonts, system);
+        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
+        PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
+        tree = prLayoutTreeCreate(&desc);
+        ui = prUiCreate(tree);
+        PrKitTheme theme = windowTheme(fonts, false);
+        kit = prKitCreate(ui, &theme);
+        if (application) view.application = std::move(application);
+        view.model = &model;
+        view.look = &look;
+        view.extent = extent;
+        view.terminals = &terminals;
+        view.board = &board;
+        view.hide = [this] { ++hides; };
+        host.model = &model;
+        host.view = &view;
+        host.ui = ui;
+        host.connect(&link, "server.test");
+        publish();
+        for (int i = 0; i < 3; ++i) frame();
+        model.select_tab(tabOf(TabKind::AI));
+        for (int i = 0; i < 3; ++i) frame();
+    }
+
+    ~Window() {
+        prKitDestroy(kit);
+        prUiDestroy(ui);
+        prLayoutTreeDestroy(tree);
+        prTextShaperDestroy(shaper);
+        prFontSetDestroy(fonts);
+        prFontSystemDestroy(system);
+    }
+
+    void publish() {
+        auto r = std::make_shared<sync::SessionView>();
+        r->id = kRowan;
+        r->info = {"rowan", "claude", "", "", ""};
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.heardMsAgo = 0;
+        link.state.sessions = sync::Sessions({r});
+        link.state.sessions.setAIs({{"rowan", {}}});
+        link.state.sessions.setDashboards({{"Dashboard", "http://100.64.0.10:8080/"}});
+        link.state.sessions.setNextAction(link.sent.size() + 1);
+        link.changed = true;
+    }
+
+    void frame() {
+        time += kFrame;
+        host.beginFrame(kit, fonts, time, prAppDisplayDefault());
+        PrUiFrameDesc desc{.time = time, .delta = kFrame, .extent = extent, .maxRounds = 4,
+            .display = prAppDisplayDefault(), .preferences = {}};
+        prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
+            Window& w = *static_cast<Window*>(context);
+            const PrLayoutNode root = prKitPanel(w.kit, kPrLayoutNodeNone, {}, PrKitPanelStyle{
+                .box = {.overflow = PrKitOverflow_Clip, .place = {.width = prKitPercent(100),
+                    .height = prKitPercent(100)}},
+                .background = PrKitBackground(PrKitBackground_App)});
+            w.host.build(w.kit, root);
+        }, this);
+    }
+
+    std::size_t tabOf(TabKind kind) const {
+        for (std::size_t i = 0; i < model.tab_count(); ++i)
+            if (model.tab(i).kind == kind) return i;
+        return model.tab_count();
+    }
+    const Tab& ai() const { return model.tab(tabOf(TabKind::AI)); }
+    PrRect bounds(PrLayoutNode node) const {
+        if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, node)) return {};
+        return prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+    }
+    bool valid(PrLayoutNode node) const { return node != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, node); }
+
+    // Input as the app hands it on (main.cpp): to the host first, then, unless the host took it, to the tree.
+    bool input(PrAppEvent e) {
+        e.time = time;
+        const bool taken = host.event(e);
+        if (!taken) prUiPushEvent(ui, kPrUiViewportMain, &e);
+        return taken;
+    }
+    bool key(PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0, const char* text = nullptr) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.modifiers = modifiers;
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        bool taken = input(e);
+        if (text != nullptr) {
+            PrAppEvent t{};
+            t.kind = PrAppEventKind_Text;
+            t.modifiers = modifiers;
+            t.input.text = PrStringView{text, std::strlen(text)};
+            taken = input(t) && taken;
+        }
+        e.kind = PrAppEventKind_KeyUp;
+        taken = input(e) && taken;
+        frame();
+        return taken;
+    }
+    bool type(const char* text) {
+        bool taken = true;
+        for (const char* c = text; *c != 0; ++c) {
+            const char one[2] = {*c, 0};
+            taken = key(PrAppKey(*c), 0, 0, one) && taken;
+        }
+        return taken;
+    }
+    bool enter(PrAppModifierFlags modifiers = 0) { return key(PrAppKey_Enter, PrAppKeyCode_Enter, modifiers); }
+    bool escape() { return key(PrAppKey_Escape, PrAppKeyCode_Escape); }
+    // Command-? as macOS reports it: "?" with Command and Shift held.
+    bool commandQuestion() { return key(PrAppKey('?'), PrAppKeyCode_Slash, kCommandShift); }
+    bool click(PrVec2 at) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_PointerDown;
+        e.pointer.position = at;
+        e.pointer.primary = true;
+        e.pointer.clicks = 1;
+        bool taken = input(e);
+        frame();
+        e.kind = PrAppEventKind_PointerUp;
+        taken = input(e) && taken;
+        frame();
+        return taken;
+    }
+    PrAppEvent scrollEvent(float dy) const {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_Scroll;
+        e.scroll.position = PrVec2{extent.x / 2, extent.y / 2};
+        e.scroll.delta = PrVec2{0, dy};
+        e.scroll.unit = PrAppScrollUnit_Pixel;
+        return e;
+    }
+    bool scroll(float dy) {
+        const bool taken = input(scrollEvent(dy));
+        frame();
+        return taken;
+    }
+    bool paste(const char* text) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_Paste;
+        e.input.text = PrStringView{text, std::strlen(text)};
+        const bool taken = input(e);
+        frame();
+        return taken;
+    }
+    bool promptFocused() const { return valid(view.prompt) && prUiFocus(ui) == view.prompt; }
+
+    // The sheet's scroll and its range, in px.
+    struct Scroll { float offset = 0, top = 0, bottom = 0, port = 0; };
+    Scroll scrollInfo() const {
+        Scroll s;
+        PrLayoutScrollInfo info{};
+        if (!valid(view.help.scroller) || !prLayoutNodeScrollInfo(tree, view.help.scroller, &info)) return s;
+        s.offset = prLayoutUnitToPx(info.offset.y);
+        s.top = prLayoutUnitToPx(info.range.top);
+        s.bottom = prLayoutUnitToPx(info.range.bottom);
+        s.port = prLayoutUnitToPx(info.portExtent.y);
+        return s;
+    }
+
+    void texts(PrLayoutNode node, std::vector<Drawn>& out) const {
+        if (prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Text) {
+            const auto t = prLayoutNodeText(tree, node);
+            out.push_back({std::string(t.data, t.size), bounds(node)});
+            return;
+        }
+        for (PrLayoutNode n = prLayoutNodeFirstChild(tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            texts(n, out);
+    }
+    Shot shot() const {
+        Shot s;
+        s.shows = view.help.open && valid(view.help.layer);
+        if (!s.shows) return s;
+        s.layer = bounds(view.help.layer);
+        s.scroll = scrollInfo().offset;
+        texts(view.help.layer, s.texts);
+        return s;
+    }
+    // Every text the sheet holds, the row descriptions and keys included: what a whole sheet draws.
+    std::size_t sheetTexts() const {
+        std::size_t n = 2 + view.help.sheet.closeKeys.size() + 1;   // title, intro, close keys, close text
+        for (const auto& section : view.help.sheet.sections) {
+            n += 1;
+            for (const auto& group : section.groups) {
+                n += 1;
+                for (const auto& row : group.rows) n += row.keys.size() + 1;
+            }
+        }
+        return n;
+    }
+};
+
+bool within(const PrRect& inner, const PrRect& outer) {
+    return inner.left >= outer.left - 0.5f && inner.right <= outer.right + 0.5f;
+}
+
+// /help opens the sheet; Escape closes it, the overlay staying up; Command-? opens and closes it over a draft, which is
+// untouched. Plants: open nothing on Delivery::Help; let Escape through to hide the overlay; clear the draft on
+// Command-?; bind only "Command+Shift+/" (macOS reports "?").
+void opensAndCloses() {
+    Window w;
+    const auto sent = w.link.sent.size();
+    w.type("/help");
+    w.enter();
+    CHECK(w.view.help.open && w.ai().draft.empty() && w.link.sent.size() == sent);
+    CHECK(w.escape());
+    CHECK(!w.view.help.open && w.hides == 0);
+    w.frame();
+    CHECK(w.promptFocused());
+    w.type("half a thought");
+    CHECK(w.commandQuestion());
+    CHECK(w.view.help.open && w.ai().draft == "half a thought");
+    CHECK(w.commandQuestion());
+    CHECK(!w.view.help.open && w.ai().draft == "half a thought");
+    // The other spelling, as a layout or platform that reports the unshifted key gives it.
+    CHECK(w.key(PrAppKey('/'), PrAppKeyCode_Slash, kCommandShift));
+    CHECK(w.view.help.open);
+    CHECK(w.escape());
+    w.frame();
+    CHECK(!w.view.help.open && w.ai().draft == "half a thought" && w.promptFocused());
+    CHECK(w.link.sent.size() == sent);
+}
+
+// While it is open nothing reaches what it covers: typing, Enter, a paste, a click, Command-1, Command-Escape. The
+// prompt has no focus. Plant: return false from helpInput for text, or for a key it does not scroll with.
+void modal() {
+    Window w;
+    w.type("keep");
+    CHECK(w.commandQuestion() && w.view.help.open);
+    const auto sent = w.link.sent.size();
+    const auto active = w.model.active();
+    CHECK(w.type("abc"));
+    CHECK(w.enter());
+    CHECK(w.enter(style::kCommand));
+    CHECK(w.paste("pasted"));
+    CHECK(w.click(PrVec2{w.extent.x / 2, w.extent.y - 40}));
+    CHECK(w.key(PrAppKey('1'), PrAppKeyCode_Digit1, style::kCommand));
+    CHECK(w.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand));
+    CHECK(w.view.help.open && w.ai().draft == "keep" && w.link.sent.size() == sent && w.model.active() == active);
+    CHECK(!w.promptFocused());
+    CHECK(w.board.held || w.model.tab(w.model.active()).kind != TabKind::Dashboard);
+    CHECK(w.escape() && !w.view.help.open);
+    w.frame();
+    CHECK(w.promptFocused() && w.ai().draft == "keep");
+}
+
+// Open, held, closed: the first frame after the key shows the whole sheet, every frame while it is held is that frame
+// again, and the first frame after Escape shows the page again, with no sheet. Plants: build the sheet's rows a frame
+// after its layer; plan it a frame late; let a held frame move (a scroll reset each frame).
+void stillFrames() {
+    for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{1280, 800}, PrVec2{860, 1117}}) {
+        Window w(size);
+        CHECK(!w.shot().shows);
+        w.commandQuestion();
+        const Shot first = w.shot();
+        CHECK(first.shows);
+        CHECK(first.layer.left <= 0.5f && first.layer.top <= 0.5f && first.layer.right >= size.x - 0.5f &&
+              first.layer.bottom >= size.y - 0.5f);
+        CHECK(first.texts.size() == w.sheetTexts());
+        for (int i = 0; i < 6; ++i) {
+            w.frame();
+            CHECK(w.shot() == first);
+        }
+        w.escape();
+        CHECK(!w.shot().shows && !w.valid(w.view.help.layer));
+        CHECK(w.valid(w.view.prompt));
+        const PrRect prompt = w.bounds(w.view.prompt);
+        for (int i = 0; i < 3; ++i) {
+            w.frame();
+            const PrRect again = w.bounds(w.view.prompt);
+            CHECK(std::memcmp(&prompt, &again, sizeof prompt) == 0);
+        }
+    }
+}
+
+// Down and Up move a line, Page Down and Space a page less a line, End and Command-Down to the bottom, Home and
+// Command-Up to the top; a trackpad's scroll moves by its pixels; none goes past the range, and a scrolled sheet is
+// still. Plants: scroll by a fixed 40 px; let End scroll past the range; drop the scroll event.
+void scrolling() {
+    Window w(PrVec2{1280, 800});
+    w.commandQuestion();
+    w.frame();
+    const auto start = w.scrollInfo();
+    CHECK(start.offset == start.top && start.bottom > start.top + start.port / 2);   // it overflows: there is somewhere to go
+    const auto& plan = w.view.help.plan;
+    const float line = plan.type.line(std::max(plan.type.text, plan.type.key), w.view.help.sheet.layout) +
+                       w.view.help.sheet.layout.rowGap * plan.type.em;
+    auto near = [](float a, float b) { return std::fabs(a - b) <= 1; };
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(near(w.scrollInfo().offset, start.top + line));
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(near(w.scrollInfo().offset, start.top));
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(near(w.scrollInfo().offset, start.top));                          // never above the top
+    w.key(PrAppKey_PageDown, PrAppKeyCode_PageDown);
+    const float page = std::max(line, start.port - line);
+    CHECK(near(w.scrollInfo().offset, std::min(start.bottom, start.top + page)));
+    w.key(PrAppKey(' '), PrAppKeyCode_Space, PrAppModifierFlag_Shift);
+    CHECK(near(w.scrollInfo().offset, start.top));
+    w.key(PrAppKey_End, PrAppKeyCode_End);
+    CHECK(near(w.scrollInfo().offset, start.bottom));
+    w.key(PrAppKey_PageDown, PrAppKeyCode_PageDown);
+    CHECK(near(w.scrollInfo().offset, start.bottom));                       // never below the bottom
+    const Shot bottom = w.shot();
+    for (int i = 0; i < 4; ++i) {
+        w.frame();
+        CHECK(w.shot() == bottom);
+    }
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp, style::kCommand);
+    CHECK(near(w.scrollInfo().offset, start.top));
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown, style::kCommand);
+    CHECK(near(w.scrollInfo().offset, start.bottom));
+    w.key(PrAppKey_Home, PrAppKeyCode_Home);
+    CHECK(near(w.scrollInfo().offset, start.top));
+    // A trackpad: by the event's pixels, as the window reads them.
+    for (const float dy : {120.0f, -120.0f}) {
+        w.key(PrAppKey_Home, PrAppKeyCode_Home);
+        w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+        const float before = w.scrollInfo().offset;
+        const PrAppEvent e = w.scrollEvent(dy);
+        const float by = prAppEventScrollPixels(&e, line).y;
+        CHECK(by != 0);
+        CHECK(w.scroll(dy));
+        CHECK(near(w.scrollInfo().offset, std::clamp(before + by, start.top, start.bottom)));
+    }
+    // The page under it never moved.
+    CHECK(w.view.help.open);
+}
+
+// A resize lands on a frame with the whole sheet laid out for the new size: the layer covers the new window, every text
+// is drawn, none is clipped at the sheet's edges, and the columns follow the width. Plants: keep the plan of the last
+// size for a frame; plan from the old extent.
+void resize() {
+    Window w(PrVec2{1728, 1117});
+    w.commandQuestion();
+    w.frame();
+    const int wide = w.view.help.plan.columns;
+    CHECK(wide >= 3 && !w.view.help.plan.stacked);
+    for (const PrVec2 size : {PrVec2{860, 1117}, PrVec2{2560, 1440}, PrVec2{1280, 800}, PrVec2{620, 900}}) {
+        w.extent = size;
+        w.frame();
+        const Shot s = w.shot();
+        CHECK(s.shows && s.layer.right >= size.x - 0.5f && s.layer.bottom >= size.y - 0.5f);
+        CHECK(s.texts.size() == w.sheetTexts());
+        const PrRect content = w.bounds(w.view.help.content);
+        CHECK(content.left >= -0.5f && content.right <= size.x + 0.5f);
+        for (const auto& t : s.texts) {
+            if (!within(t.frame, content) || t.frame.right - t.frame.left < 1)
+                std::fprintf(stderr, "%gx%g: \"%s\" at %g..%g, the sheet %g..%g\n", size.x, size.y, t.text.c_str(),
+                    t.frame.left, t.frame.right, content.left, content.right);
+            CHECK(within(t.frame, content) && t.frame.right - t.frame.left >= 1);
+        }
+        if (size.x < 1000) CHECK(w.view.help.plan.stacked && w.view.help.plan.columns == 1);
+        if (size.x > 2000) CHECK(w.view.help.plan.columns >= wide);
+        w.frame();
+        CHECK(w.shot() == s);
+    }
+}
+
+// planHelp: as the window widens the columns never fall, two or more stand the sections side by side, and the count
+// follows the policy's numbers: a wider gap or a lower max_columns moves the breakpoints. Plants: a fixed column count;
+// ignore column_gap.
+void breakpoints() {
+    HelpSheet sheet;
+    std::string why;
+    policy::Host host("client");
+    CHECK(helpSheetOf(host, sheet, why));
+    CHECK(sheet.sections.size() == 2);
+    auto plan = [&](const HelpSheet& s, float width) {
+        const HelpType type = helpType(s.layout, PrVec2{width, 1117}, 1);
+        HelpMeasure m;
+        for (std::size_t i = 0; i < s.sections.size(); ++i) {
+            m.keyWidth.push_back(6 * type.em);
+            m.textWidth.push_back(14 * type.em);
+        }
+        return planHelp(s, m, PrVec2{width, 1117}, 1);
+    };
+    int last = 0;
+    for (float width = 500; width <= 3600; width += 20) {
+        const HelpPlan p = plan(sheet, width);
+        CHECK(p.columns >= last && p.columns >= 1 && p.columns <= int(sheet.layout.maxColumns));
+        CHECK(p.stacked == (p.columns < 2));
+        CHECK(p.left >= p.margin - 0.5f && p.left + p.width <= width - p.margin + 0.5f);
+        if (!p.stacked) {
+            int taken = 0;
+            for (const int c : p.sectionColumns) taken += c;
+            CHECK(taken == p.columns);
+        }
+        last = p.columns;
+    }
+    CHECK(plan(sheet, 600).stacked && plan(sheet, 3000).columns >= 3);
+    // The breakpoints are the policy's: the first width with three columns moves out with a wider gap.
+    auto firstWith = [&](const HelpSheet& s, int columns) {
+        for (float width = 500; width <= 4000; width += 10)
+            if (plan(s, width).columns >= columns) return width;
+        return 0.0f;
+    };
+    HelpSheet wider = sheet;
+    wider.layout.columnGap *= 2;
+    CHECK(firstWith(wider, 3) > firstWith(sheet, 3));
+    HelpSheet two = sheet;
+    two.layout.maxColumns = 2;
+    CHECK(plan(two, 3600).columns == 2);
+}
+
+// The shipped profile: every key the window binds, on every kind of tab, with a picker open, with output focused, with
+// a draft and without, is on the sheet; every row is in a group, and every row says what it does. Plants: a binding
+// added to the window event with no help row; a row id in no group.
+void everyBindingOnTheSheet() {
+    policy::Host host("client");
+    HelpSheet sheet;
+    std::string why;
+    CHECK(helpSheetOf(host, sheet, why));
+    if (!sheet.ungrouped.empty())
+        for (const auto& id : sheet.ungrouped) std::fprintf(stderr, "in no help group: %s\n", id.c_str());
+    CHECK(sheet.ungrouped.empty());
+    std::set<std::pair<int, unsigned>> listed;
+    for (const auto& section : sheet.sections)
+        for (const auto& group : section.groups) {
+            CHECK(group.title != "More");
+            for (const auto& row : group.rows) {
+                CHECK(!row.text.empty() && !row.keys.empty());
+                for (const auto& chord : row.chords) {
+                    PrAppKey key{};
+                    PrAppModifierFlags modifiers{};
+                    CHECK(uiChord(chord, key, modifiers));
+                    listed.insert({int(key), unsigned(modifiers)});
+                }
+            }
+        }
+    const char* catalog = R"("catalog":{"order":["opus","sonnet"],"models":{"opus":["low","high"],"sonnet":[]}},)"
+        R"("model":"opus","effort":"high")";
+    for (const char* tab : {"ai", "terminal", "dashboard"})
+        for (const char* extra : {R"("draft":"")", R"("draft":"half")", R"("draft":"","output_focused":true)",
+                 R"("draft":"","signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":false)",
+                 R"("draft":"","choice_kind":"model")", R"("draft":"","goal_active":true)"})
+            for (const bool picker : {false, true}) {
+                WindowApplication window;
+                const std::string ui = std::string(R"({"tabs":[{"kind":")") + tab +
+                    R"(","label":"rowan","group":"","type":""}],"dismissed":false,"help_visible":false,)" +
+                    R"("logout":false,)" + catalog + "," + extra + "}";
+                window.update(host, tab, "", std::string(tab) == "ai", false, 0, 3, "", {}, picker, {}, ui);
+                for (const auto& s : window.shortcuts) {
+                    const bool found = listed.count({int(s.key), unsigned(s.modifiers)}) != 0;
+                    if (!found)
+                        std::fprintf(stderr, "%s tab, %s%s: key %d modifiers %u (command %d) is not on the help sheet\n",
+                            tab, extra, picker ? ", picker open" : "", int(s.key), unsigned(s.modifiers), int(s.command));
+                    CHECK(found);
+                }
+            }
+}
+
+// The person's layer (ui-layer.json, as `Nexus ui set` writes it) reaches the sheet the next time it opens, with no
+// rebuild: a rebound help key shows its new chord and opens the sheet, and a regrouped sheet shows the new groups, what
+// they leave out in a last group. Plants: read help_keys from the shipped default only; read groups from _HELP_GROUPS
+// only.
+void reboundAndRegrouped() {
+    auto host = std::make_shared<policy::Host>("client");
+    std::string why;
+    const std::string layer = R"({"version":1,"settings":{"help_keys":["Command+Shift+J"],)"
+        R"("help":{"groups":[{"section":"keys","title":"Most used","items":["stop","send_now"]},)"
+        R"({"section":"commands","title":"Everything","items":["/clear","/help"]}]}}})";
+    CHECK(host->adoptLayer("./help-overlay-test.bundle.json", layer, why) != 0 && why.empty());
+    if (!why.empty()) std::fprintf(stderr, "adoptLayer: %s\n", why.c_str());
+    Window w(PrVec2{1728, 1117}, host);
+    CHECK(!w.commandQuestion() || !w.view.help.open);   // the old key no longer opens it
+    if (w.view.help.open) w.escape();
+    CHECK(w.key(PrAppKey('J'), PrAppKeyCode_KeyJ, kCommandShift));
+    CHECK(w.view.help.open);
+    const auto& sheet = w.view.help.sheet;
+    bool rebound = false;
+    for (const auto& section : sheet.sections)
+        for (const auto& group : section.groups)
+            for (const auto& row : group.rows)
+                if (row.id == "help" && !row.chords.empty())
+                    rebound = row.chords == std::vector<std::string>{"Command+Shift+J"} && row.keys.size() == 1 &&
+                              row.keys[0].find('J') != std::string::npos;
+    CHECK(rebound);
+    CHECK(sheet.sections.size() == 2);
+    if (sheet.sections.size() == 2) {
+        const auto& keys = sheet.sections[1];
+        CHECK(!keys.groups.empty() && keys.groups.front().title == "Most used" && keys.groups.front().rows.size() == 2 &&
+              keys.groups.front().rows[0].id == "stop");
+        CHECK(keys.groups.back().title == "More");
+        const auto& commands = sheet.sections[0];
+        CHECK(!commands.groups.empty() && commands.groups.front().title == "Everything");
+    }
+    CHECK(std::find(sheet.ungrouped.begin(), sheet.ungrouped.end(), "find_open") != sheet.ungrouped.end());
+    // Drawn as it says: the new heading is on the sheet.
+    std::vector<Drawn> drawn;
+    w.texts(w.view.help.layer, drawn);
+    CHECK(std::any_of(drawn.begin(), drawn.end(), [](const Drawn& d) { return d.text == "Most used"; }));
+}
+
+} // namespace
+
+int main() {
+    opensAndCloses();
+    modal();
+    stillFrames();
+    scrolling();
+    resize();
+    breakpoints();
+    everyBindingOnTheSheet();
+    reboundAndRegrouped();
+    if (failures) {
+        std::fprintf(stderr, "help overlay tests: %d failure(s)\n", failures);
+        return 1;
+    }
+    std::printf("help overlay tests: all passed\n");
+    return 0;
+}

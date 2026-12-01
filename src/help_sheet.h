@@ -79,7 +79,7 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why);
 // Asks `host` (the client policy, no bundle path: its applied rules) for the sheet.
 bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why);
 
-// Every row of the sheet as one line, "<keys>  <text>", under its section's and group's titles: what the tests and a
+// Every row of the sheet as one line, "<keys>  <text>  (<chords>)", under its section's and group's titles: what the tests and a
 // log read.
 std::string helpText(const HelpSheet& sheet);
 

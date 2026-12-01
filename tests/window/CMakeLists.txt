@@ -356,6 +356,17 @@ if(NEXUS_WINDOW)
     add_test(NAME disconnected_unit COMMAND nexus_disconnected_tests)
     set_tests_properties(disconnected_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+    # The help sheet (/help; src/help_sheet.h, drawn by view.cpp, its input taken by FrameHost through helpInput):
+    # opened and closed by its keys with the draft untouched, modal, still across open, held and close, scrolled by
+    # keys and pixels, laid out again on a resize with nothing clipped; planHelp's breakpoints; every binding on the
+    # sheet and in a group; a rebound key and a regrouped sheet from the person's layer. Made-up time.
+    add_executable(nexus_help_overlay_tests test_help_overlay.cpp)
+    target_compile_options(nexus_help_overlay_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_help_overlay_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_help_overlay_tests PRIVATE nexus_frame)
+    add_test(NAME help_overlay_unit COMMAND nexus_help_overlay_tests)
+    set_tests_properties(help_overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     # Where every popup stands (view.cpp popupLayer, Prax's centred dialogs): each kind's card at the window's middle,
     # across and down, at three window sizes, the transcript scrolled; over the real frame code as the desktop app
     # builds it, a kit with no window and a fake link. The system's fonts, made-up time.
