@@ -2824,9 +2824,12 @@ struct Builder {
             select(plainLabel(label(parent, source, body)));
             return;
         }
-        // Desktop tables share the reply column. Mobile keeps its edge-to-edge table layout.
-        const bool wideTables = !NEXUS_PROCESSES && speaker == EntryKind::AI && std::any_of(paragraphs.begin(), paragraphs.end(),
-            [](const auto& p) { return !p.tableRows.empty(); });
+        // Desktop tables share the reply column. Mobile (iOS, the build with no processes) keeps its edge-to-edge table
+        // layout. Decided by `if constexpr`, so the desktop build has no condition that is always false (MSVC C4127).
+        bool wideTables = false;
+        if constexpr (!NEXUS_PROCESSES)
+            wideTables = speaker == EntryKind::AI && std::any_of(paragraphs.begin(), paragraphs.end(),
+                [](const auto& p) { return !p.tableRows.empty(); });
         if (wideTables) {
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, parent));
             auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
@@ -3428,7 +3431,7 @@ struct Builder {
                 }
                 other.changed = working ? view.time : -100;
                 other.busy = working;
-                other.spread = working ? 1 : 0;
+                other.spread = working ? 1.0f : 0.0f;
                 if (!working) other.count = 1;
             }
             other.time = view.time;
@@ -5530,7 +5533,7 @@ struct Builder {
     PrLayoutNode helpLabel(PrLayoutNode parent, std::string_view text, float size, float weight, PrColor color,
                            bool wrap) {
         auto appearance = textStyle(PrKitTextRole_Body, kChatTone);
-        appearance.wrap = wrap ? PrKitWrap_Wrap : PrKitWrap_Nowrap;
+        appearance.wrap = PrKitWrap(wrap ? PrKitWrap_Wrap : PrKitWrap_Nowrap);
         appearance.preserve = false;
         const auto node = label(parent, text, appearance);
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
@@ -5708,7 +5711,7 @@ struct Builder {
         layer.gradient = prLayoutGradientDefault();
         layer.gradient.space = PrColorSpace_Srgb;
         const bool across = side == PrRectSide_Left || side == PrRectSide_Right;
-        layer.gradient.angle = across ? 90 : 180;      // to the right, or down
+        layer.gradient.angle = across ? 90.0f : 180.0f;     // to the right, or down
         layer.gradient.stopCount = 2;
         layer.gradient.stops = stops;
         layer.repeatX = layer.repeatY = PrLayoutBackgroundRepeat_NoRepeat;
@@ -5728,7 +5731,7 @@ struct Builder {
         const PrTextureSource* source = view.help.banner.get();
         const PrColor16 solid = prColor16FromColor(background);
         PrColor16 clear = solid;
-        clear.a = 0;
+        clear.a = prFloat16FromFloat(0.0f);
         // Each fade's stops, from its side inward: the sheet's colour, then nothing.
         const PrLayoutColorStop in[2] = {{.position = prLayoutLengthPercent(0), .color = solid},
                                          {.position = prLayoutLengthPercent(100), .color = clear}};

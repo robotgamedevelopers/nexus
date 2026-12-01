@@ -193,9 +193,9 @@ void instructionIsThePlatformsWord() {
           "Press Return or click here to unlock with Face ID.");
     // This build (a desktop one in CI) picks the key-or-click words.
 #if !(defined(__APPLE__) && TARGET_OS_IPHONE)
-    CHECK(kLockInput == LockInput::KeyOrClick);
+    static_assert(kLockInput == LockInput::KeyOrClick);
 #else
-    CHECK(kLockInput == LockInput::Tap);
+    static_assert(kLockInput == LockInput::Tap);
 #endif
 }
 
