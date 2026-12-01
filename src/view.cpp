@@ -4914,8 +4914,12 @@ struct Builder {
             view.lastHighlightedAccount.clear();
         secretDialog(window);
         serverDialog(window);
+        view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
-        else view.help.layer = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+        else {
+            view.help.layer = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+            helpBannerWarm(window);
+        }
     }
 
     // The server dialog (server_choice.h), on iOS where nothing names the server: Prax's dialog, titled Server, saying
@@ -5545,6 +5549,11 @@ struct Builder {
             const float title = helpWidth(help.sheet.sections[i].title, type.section, s.sectionWeight);
             measured.textWidth[i] = std::max(measured.textWidth[i], title - measured.keyWidth[i] - s.keyGap * em);
         }
+        if (help.sheet.banner)
+            if (const PrTextureSource* banner = helpBannerSource(view)) {
+                const auto extent = prTextureSourceDesc(banner)->extent;
+                measured.banner = PrVec2{float(extent.x), float(extent.y)};
+            }
         help.measured = measured;
         help.plan = planHelp(help.sheet, measured, view.extent, scale);
         help.plannedExtent = view.extent;
@@ -5656,6 +5665,100 @@ struct Builder {
     // The help sheet over the whole window, the strip included: the canvas's colour edge to edge, the title and the
     // way out at the top, one line of what Nexus is, then the slash commands and the keyboard. It scrolls when it does
     // not fit. Still: nothing in it moves or asks for another frame.
+    // A background layer fading across a strip of the box `size` px in from `side`, by `stops` (two: at the strip's left
+    // or top, and at its right or bottom).
+    static PrLayoutBackgroundLayer helpFade(PrRectSide side, float size, const PrLayoutColorStop* stops) {
+        auto layer = prLayoutBackgroundLayerDefault();
+        layer.kind = PrLayoutImageKind_Gradient;
+        layer.gradient = prLayoutGradientDefault();
+        layer.gradient.space = PrColorSpace_Srgb;
+        const bool across = side == PrRectSide_Left || side == PrRectSide_Right;
+        layer.gradient.angle = across ? 90 : 180;      // to the right, or down
+        layer.gradient.stopCount = 2;
+        layer.gradient.stops = stops;
+        layer.repeatX = layer.repeatY = PrLayoutBackgroundRepeat_NoRepeat;
+        layer.size = PrLayoutBackgroundSize_Lengths;
+        layer.sizeX = across ? px(std::max(1.0f, size)) : prLayoutLengthPercent(100);
+        layer.sizeY = across ? prLayoutLengthPercent(100) : px(std::max(1.0f, size));
+        layer.positionX = side == PrRectSide_Right ? prLayoutLengthPercent(100) : prLayoutLengthPercent(0);
+        layer.positionY = side == PrRectSide_Bottom ? prLayoutLengthPercent(100) : prLayoutLengthPercent(0);
+        layer.origin = layer.clip = PrLayoutBackgroundBox_BorderBox;
+        return layer;
+    }
+
+    // The banner: a box of the sheet's colour, the image over it in screen blending, so that the image's black is the
+    // sheet's own colour and no box shows, then the fades over its edges, the colour coming in from each side. The image
+    // keeps its ratio at the plan's height and starts at the box's left: a box narrower than it crops its right.
+    PrLayoutNode helpBanner(PrLayoutNode parent, const HelpBannerPlan& b, PrColor background) {
+        const PrTextureSource* source = view.help.banner.get();
+        const PrColor16 solid = prColor16FromColor(background);
+        PrColor16 clear = solid;
+        clear.a = 0;
+        // Each fade's stops, from its side inward: the sheet's colour, then nothing.
+        const PrLayoutColorStop in[2] = {{.position = prLayoutLengthPercent(0), .color = solid},
+                                         {.position = prLayoutLengthPercent(100), .color = clear}};
+        const PrLayoutColorStop out[2] = {{.position = prLayoutLengthPercent(0), .color = clear},
+                                          {.position = prLayoutLengthPercent(100), .color = solid}};
+        PrLayoutBackgroundLayer layers[5];
+        uint32_t count = 0;
+        if (b.fadeLeft >= 1) layers[count++] = helpFade(PrRectSide_Left, b.fadeLeft, in);
+        if (b.fadeRight >= 1) layers[count++] = helpFade(PrRectSide_Right, b.fadeRight, out);
+        if (b.fadeTop >= 1) layers[count++] = helpFade(PrRectSide_Top, b.fadeTop, in);
+        if (b.fadeBottom >= 1) layers[count++] = helpFade(PrRectSide_Bottom, b.fadeBottom, out);
+        auto image = prLayoutBackgroundLayerDefault();
+        image.kind = PrLayoutImageKind_Image;
+        image.image = source;
+        image.repeatX = image.repeatY = PrLayoutBackgroundRepeat_NoRepeat;
+        image.size = PrLayoutBackgroundSize_Lengths;
+        image.sizeX = px(b.imageWidth);
+        image.sizeY = px(b.height);
+        image.positionX = prLayoutLengthPercent(0);
+        image.positionY = prLayoutLengthPercent(0);
+        image.origin = image.clip = PrLayoutBackgroundBox_BorderBox;
+        image.blendMode = PrDrawBlendMode_Screen;
+        layers[count++] = image;
+        const auto node = helpBox(parent, [&](PrLayoutBoxStyle& box, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+            box.width = px(b.width);
+            box.minWidth = px(b.width);
+            box.height = px(b.height);
+            box.margin[PrRectSide_Left] = px(b.left);
+            flex.shrink = 0;
+            d.background = solid;
+            d.backgroundLayers = prLayoutBackgroundIntern(tree, layers, count);
+        });
+        view.help.bannerNode = node;
+        return node;
+    }
+
+    // While the sheet is closed: the banner, drawn in a box of one pixel at the window's corner, too faint to see, so
+    // that the texture is made and on the device before the sheet first opens; the sheet then opens whole, banner and
+    // all, in its first frame.
+    void helpBannerWarm(PrLayoutNode window) {
+        const PrTextureSource* source = helpBannerSource(view);
+        if (source == nullptr) return;
+        auto image = prLayoutBackgroundLayerDefault();
+        image.kind = PrLayoutImageKind_Image;
+        image.image = source;
+        image.repeatX = image.repeatY = PrLayoutBackgroundRepeat_NoRepeat;
+        image.size = PrLayoutBackgroundSize_Cover;
+        auto box = prLayoutBoxStyleDefault();
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.position = PrLayoutPosition_Fixed;
+        box.inset[PrRectSide_Left] = px(0);
+        box.inset[PrRectSide_Top] = px(0);
+        box.inset[PrRectSide_Right] = box.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
+        box.width = box.height = px(1);
+        auto effect = prLayoutEffectStyleDefault();
+        effect.opacity = 0.002f;
+        auto decoration = prLayoutDecorationStyleDefault();
+        decoration.backgroundLayers = prLayoutBackgroundIntern(tree, &image, 1);
+        auto record = prLayoutStyleDefault();
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(tree, &effect);
+        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+        view.help.bannerNode = prUiElement(ui, window, prHashString(sv("help-banner-warm"), 0), prLayoutStyleIntern(tree, &record), 0);
+    }
+
     void helpSheet(PrLayoutNode window) {
         auto& help = view.help;
         planHelpSheet();
@@ -5697,20 +5800,31 @@ struct Builder {
             flex.shrink = 0;
         });
         help.content = content;
-        const auto header = helpBox(content, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+        const bool banner = plan.banner.shown && view.help.banner;
+        const auto header = helpBox(content, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            b.position = PrLayoutPosition_Relative;
+            if (banner) b.margin[PrRectSide_Bottom] = px(s.bannerGap * em);
             flex.direction = PrLayoutFlexDirection_Row;
             flex.alignItems = PrLayoutAlignment_Center;
             flex.justifyContent = PrLayoutAlignment_SpaceBetween;
             flex.columnGap = px(plan.columnGap);
         });
-        helpLabel(header, sheet.title, plan.type.title, s.titleWeight, c.title, true);
+        if (banner) helpBanner(header, plan.banner, c.background);
+        else helpLabel(header, sheet.title, plan.type.title, s.titleWeight, c.title, true);
         if (!sheet.closeKeys.empty() || !sheet.closeText.empty()) {
-            const auto close = helpBox(header, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            // Over the banner's top right, where it has faded into the sheet; beside the title when there is none.
+            const auto close = helpBox(header, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+                if (banner) {
+                    b.position = PrLayoutPosition_Absolute;
+                    b.inset[PrRectSide_Right] = px(0);
+                    b.inset[PrRectSide_Top] = px(0);
+                    b.inset[PrRectSide_Left] = b.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
+                }
                 flex.direction = PrLayoutFlexDirection_Row;
                 flex.alignItems = PrLayoutAlignment_Center;
                 flex.columnGap = px(s.pillGap * em * 1.5f);
                 flex.shrink = 0;
-            });
+            }, banner ? 1 : 0);
             for (const auto& key : sheet.closeKeys) helpKey(close, key);
             helpLabel(close, sheet.closeText, plan.type.text, s.textWeight, c.text, false);
         }
@@ -6353,6 +6467,21 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
     }
     if ((step.consumed || step.closed) && ui) prUiRequestFrame(ui);
     return step.consumed;
+}
+
+extern const unsigned char kHelpBanner[];
+extern const std::size_t kHelpBannerSize;
+
+const PrTextureSource* helpBannerSource(View& view) {
+    if (!view.help.bannerTried) {
+        view.help.bannerTried = true;
+        const PrImageCodecSet* codecs = replyImageCodecs();
+        const PrTextureSource* source = nullptr;
+        if (codecs != nullptr && prImageTextureSourceOpenBytes({kHelpBanner, kHelpBannerSize}, codecs, nullptr,
+                PrImageTextureColor_Srgb, &source) == PrStatus_Ok)
+            view.help.banner.reset(source);
+    }
+    return view.help.banner.get();
 }
 
 bool openHelp(View& view) {

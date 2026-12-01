@@ -241,6 +241,12 @@ _HELP_LAYOUT = {
     "line_height": 1.4, "row_gap": 0.45, "heading_gap": 0.55, "group_gap": 1.6, "section_gap": 0.9,
     "intro_gap": 2.2, "margin": 2.0, "column_gap": 2.6, "key_gap": 1.1, "max_columns": 4,
     "pill_padding_x": 0.42, "pill_padding_y": 0.08, "pill_radius": 0.32, "pill_gap": 0.35,
+    # The banner (help.banner): at most a fifth of the window's height, at least 5 ems while it has room; its word from
+    # 3.1% to 37% across the image, and a tenth of the image kept past it when a narrow window crops the right; its fades
+    # into the sheet, as shares of the drawn image; its gap above the intro.
+    "banner_max_height": 0.2, "banner_min_height": 5, "banner_word_left": 0.031, "banner_word_right": 0.37,
+    "banner_keep": 0.1, "banner_fade_left": 0.025, "banner_fade_right": 0.16, "banner_fade_top": 0.14,
+    "banner_fade_bottom": 0.38, "banner_gap": 0.5,
 }
 
 # OKLCH, from the window's palette: the canvas (ui_colors.background #0c0f13), its white text, the scanner's blue
@@ -264,6 +270,9 @@ def _help_config(config):
         "intro": help.get("intro", ""),
         "close_text": help.get("close_text", "Close"),
         "more_title": help.get("more_title", "More"),
+        # The Nexus banner (docs/nexus-banner.png, carried in the program) in place of the title text. Glenn,
+        # 2026-12-01: "Can you work in the nexus banner from the github?"
+        "banner": help.get("banner", True),
         "sections": help.get("sections", _HELP_SECTIONS),
         "groups": help.get("groups", _HELP_GROUPS),
     }
@@ -438,6 +447,7 @@ def _help_sheet(config):
     dismiss = ui_keys.get("dismiss", "Escape")
     return {
         "title": help["title"],
+        "banner": bool(help["banner"]),
         "intro": intro,
         "close": {"keys": [_chord_label(dismiss, names)], "text": help["close_text"]},
         "sections": out,
