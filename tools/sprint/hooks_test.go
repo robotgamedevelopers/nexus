@@ -47,7 +47,7 @@ func TestAnAIThatNeverHookedInHereIsNeverHookedIn(t *testing.T) {
 
 // with is a caller whose server keeps its record in a test directory of its own.
 func with(t *testing.T, ai string) caller {
-	return caller{Name: ai, Hooks: filepath.Join(t.TempDir(), kHooksDir)}
+	return withRuns(t, ai)
 }
 
 func callC(t *testing.T, c caller, f *fake, body string) result {
@@ -121,12 +121,14 @@ func TestOnlyARowHookedHereIsHookedInAgain(t *testing.T) {
 	}
 	for _, verb := range []string{"up", "restore"} {
 		c := with(t, "emma")
+		inProcess(t, (&fake{}).run)
 		callC(t, c, &fake{}, `{"action":"`+verb+`"}`)
 		if got := recordedRole(c.Hooks, "emma"); got != "coordinator" {
 			t.Fatalf("%s: %q", verb, got)
 		}
 		c = with(t, "emma")
-		callC(t, c, &fake{answers: []result{{Output: []byte("SPRINT REFUSED up: no\n"), Code: 1}}}, `{"action":"`+verb+`"}`)
+		inProcess(t, (&fake{answers: []result{{Output: []byte("SPRINT REFUSED up: no\n"), Code: 1}}}).run)
+		callC(t, c, &fake{}, `{"action":"`+verb+`"}`)
 		if got := recordedRole(c.Hooks, "emma"); got != "" {
 			t.Fatalf("refused %s recorded %q", verb, got)
 		}

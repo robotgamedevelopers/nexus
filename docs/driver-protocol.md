@@ -68,7 +68,15 @@ written when the AI's own hook (or up or restore, which hook it in as coordinato
 already hooked in, and removed by the AI's own unhook (models/SprintRehook.tla). A row nova-sprint says "is not hooked
 in to the sprint" is never hooked in for the AI: the output says to call the hook action. It hooks the AI in as a
 worker only for a verb whose `nova-sprint help` says a worker runs it, never for a coordinator's verb, and never for
-the work board's verbs (`work add`, `work done` and the rest), which need no sprint hook and take no file. nova-sprint runs with `NOVA_SPRINT_BUS_OWNER=nexus-server` beside `NOVA_SPRINT_AS`. nova-secrets
+the work board's verbs (`work add`, `work done` and the rest), which need no sprint hook and take no file.
+`up` and `restore` run as nova-sprint asks, without the store's passwords (`/usr/bin/env -u NOVA_PG_ADMIN_PASSWORD -u
+NOVA_SPRINT_PG_PASSWORD` before nova-sprint, inside the nova-secrets prefix, and neither in the helper's environment),
+and never under the call's deadline: each runs in a runner of its own in a new session (`nexus-sprint run-detached`,
+at most 3 hours), its files `sprint-runs/<ai>.<verb>.{pid,log,exit}` beside services.json. The call waits up to 9
+minutes: an ended run is returned as any verb is; one still running is said to be, with its output so far, and runs
+on. A later call of the same verb starts nothing while a run is known: it says the run still runs, or returns the
+ended run's output and exit status once (its files then go, and the call after starts a new run), or says the run's
+runner was ended with no exit status (models/SprintDetach.tla). nova-sprint runs with `NOVA_SPRINT_BUS_OWNER=nexus-server` beside `NOVA_SPRINT_AS`. nova-secrets
 exec's own first line (`SECRETS EXEC STARTING ...`) is taken off the output and put on the helper's standard error,
 and the driver writes it to the server log, never to the AI (`nexus_secrets exec` keeps reporting its own start and exit
 lines to the AI, as that tool documents).

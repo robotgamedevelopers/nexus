@@ -90,6 +90,7 @@ func (w *walker) do(body string, answer func() result) {
 		}
 		return result{Output: []byte("ok\n")}, nil
 	}
+	detach = inProcessDetacher(f)
 	if _, err := call(context.Background(), w.c, strings.NewReader(body), testLauncher(w.t), f); err != nil {
 		w.t.Fatalf("%s: %v", body, err)
 	}
@@ -195,8 +196,9 @@ func rehookWalk(t *testing.T, seed uint64, steps int, faulty string) []walkState
 	default:
 		t.Fatalf("unknown fault %q", faulty)
 	}
-	t.Cleanup(func() { decide = rehookRefusal })
-	w := &walker{t: t, rng: rand.New(rand.NewPCG(seed, 0x5eed)), c: caller{Name: walkAI, Hooks: filepath.Join(t.TempDir(), kHooksDir)}}
+	old := detach
+	t.Cleanup(func() { decide, detach = rehookRefusal, old })
+	w := &walker{t: t, rng: rand.New(rand.NewPCG(seed, 0x5eed)), c: withRuns(t, walkAI)}
 	w.s = walkState{sprint: "none", record: "none", own: "none", fresh: true, kind: "start", said: "ok", role: "none"}
 	w.states = []walkState{w.s}
 	for w.s.n < steps {

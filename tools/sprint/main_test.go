@@ -329,7 +329,7 @@ func TestPathArgumentsStayInTheCallersDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	real, _ := filepath.EvalSymlinks(project)
-	emma := caller{Name: "emma", Project: project}
+	emma := caller{Name: "emma", Project: project, Runs: filepath.Join(home, kRunsDir)}
 
 	// What the coordinator does today, from its own directory: briefs, a policy file, a backup, a local stream.
 	for _, c := range []struct {
@@ -349,6 +349,7 @@ func TestPathArgumentsStayInTheCallersDirectory(t *testing.T) {
 		{`{"action":"hold","args":["kim","--reason","x"]}`, []string{"hold", "kim", "--reason", "x"}},
 	} {
 		f := &fake{}
+		inProcess(t, f.run) // restore runs detached (detach.go)
 		if _, err := callAs(t, f, emma, c.body); err != nil || len(f.calls) != 1 {
 			t.Fatalf("%s: %v", c.body, err)
 		}

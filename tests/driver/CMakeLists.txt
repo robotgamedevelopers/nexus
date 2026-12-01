@@ -374,6 +374,24 @@ if(COMMAND tlc_test)
         tlc_test(tlc_sprint_rehook_trace_faulty_${fault}_rejected SprintRehookTrace SprintRehookTrace.cfg deadlock
                  ${sprint_walk} SEED 1 STEPS 300 FAULTY ${fault})
     endforeach()
+
+    # up and restore in a runner of their own (tools/sprint/detach.go, models/SprintDetach.tla): the spec on ten steps,
+    # two reversed witnesses (a second run started while one runs; an ended run told twice), and the code bound to it
+    # over the traces tools/sprint/walk_detach_test.go writes, with the same two faults in the code rejected.
+    tlc_test(tlc_sprint_detach_spec SprintDetach SprintDetach.cfg pass)
+    foreach(w Twice Told)
+        string(TOLOWER ${w} lower)
+        tlc_test(tlc_sprint_detach_witness_${lower} WSprintDetach${w} witnesses/WSprintDetach${w}.cfg invariant)
+    endforeach()
+    set(detach_walk GOTESTWALK ${PROJECT_SOURCE_DIR}/tools/sprint TESTNAME TestSprintDetachWalk DATA SprintDetachTraceData)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_sprint_detach_trace_seed_${seed} SprintDetachTrace SprintDetachTrace.cfg pass ${detach_walk}
+                 SEED ${seed} STEPS 300)
+    endforeach()
+    foreach(fault twice told)
+        tlc_test(tlc_sprint_detach_trace_faulty_${fault}_rejected SprintDetachTrace SprintDetachTrace.cfg deadlock
+                 ${detach_walk} SEED 1 STEPS 300 FAULTY ${fault})
+    endforeach()
 endif()
 
 if(TARGET nexus_tools_tool)

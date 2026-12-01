@@ -125,12 +125,14 @@ func (r request) check() error {
 }
 
 // caller is who the call is for, from the driver's context: the AI's name, its own directory and ais.json's admin mark;
-// and Hooks, this server's record of the rows its AIs hooked in through it (hooks.go), "" for none kept.
+// and Hooks, this server's record of the rows its AIs hooked in through it (hooks.go), "" for none kept; and Runs, where
+// its up and restore runs keep their files (detach.go).
 type caller struct {
 	Name    string
 	Project string
 	Admin   bool
 	Hooks   string
+	Runs    string
 }
 
 // parseContext reads the context after mcp-call: [--admin] <ai> <services.json> [<dir>].
@@ -348,6 +350,14 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	if !slices.Contains(cold, r.Verb) {
 		env = append(slices.Clone(env), "NOVA_SPRINT_AS="+ai, "NOVA_SPRINT_BUS_OWNER=nexus-server")
 	}
+	if slices.Contains(detachedVerbs, r.Verb) {
+		argv, bare := withoutPasswords(l, l.argv(ai, r.Verb, args), env)
+		res, ended, err := runDetached(ctx, c, ai, r.Verb, argv, bare, l.Dir)
+		if err == nil && ended {
+			res.Output = append(res.Output, keep(c.Hooks, ai, r.Verb, args, res)...)
+		}
+		return res, err
+	}
 	first, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
 	if err != nil {
 		return first, err
@@ -436,6 +446,9 @@ func readServices(name string) ([]byte, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "run-detached" {
+		os.Exit(runnerMain(os.Args[2:]))
+	}
 	if len(os.Args) < 2 || os.Args[1] != "mcp-call" {
 		fmt.Fprintln(os.Stderr, "expected mcp-call, [--admin], the calling AI's name, the server's services.json and the AI's directory")
 		os.Exit(2)
@@ -445,7 +458,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	who.Hooks = hooksDir(servicesFile)
+	who.Hooks, who.Runs = hooksDir(servicesFile), runsDir(servicesFile)
 	data, err := readServices(servicesFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "the server's services file cannot be read: %v\n", err)
