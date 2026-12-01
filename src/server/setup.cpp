@@ -291,6 +291,33 @@ const char* const kGnomeKeyPath = "/org/gnome/settings-daemon/plugins/media-keys
 const char* const kGnomeWmSchema = "org.gnome.desktop.wm.keybindings";
 const char* const kGnomeBinding = "<Alt>grave";
 
+// `text` in lower case (ASCII), as a desktop's name is compared.
+std::string lowered(std::string text) {
+    for (char& c : text)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return text;
+}
+
+// The person's step for the hotkey on a desktop setup does not bind itself (every one but GNOME), by its
+// XDG_CURRENT_DESKTOP, lowered: the one line or the one place to add Alt-` running `toggle`. Pure.
+std::string hotkeyStep(const std::string& desktop, const std::string& toggle) {
+    const auto is = [&](const char* name) { return desktop.find(name) != std::string::npos; };
+    if (is("sway"))
+        return "add `bindsym Mod1+grave exec " + toggle + "` to ~/.config/sway/config, then `swaymsg reload`";
+    if (is("hyprland"))
+        return "add `bind = ALT, grave, exec, " + toggle + "` to ~/.config/hypr/hyprland.conf (Hyprland reloads it)";
+    if (is("kde"))
+        return "in System Settings, Keyboard, Shortcuts, Add New, Command or Script: `" + toggle +
+               "`, then give it Alt-` (the key left of 1)";
+    if (is("river"))
+        return "add `riverctl map normal Alt grave spawn '" + toggle + "'` to ~/.config/river/init";
+    if (is("labwc"))
+        return "add `<keybind key=\"A-grave\"><action name=\"Execute\" command=\"" + toggle +
+               "\"/></keybind>` to the <keyboard> of ~/.config/labwc/rc.xml, then `labwc --reconfigure`";
+    return "bind Alt-` (the key left of 1) in your desktop's keyboard shortcuts to the command `" + toggle +
+           "` (sway: `bindsym Mod1+grave exec " + toggle + "`; setup binds it on GNOME, not on this desktop)";
+}
+
 // A gsettings string value: single-quoted, as GVariant's text form.
 std::string gvariantString(const std::string& text) {
     std::string out = "'";
@@ -788,12 +815,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             // hotkey: no Wayland client takes a key itself, so the desktop's shortcut runs `nexus --toggle`.
             const std::string toggle = program + " --toggle";
             const std::string gsettings = ports.which("gsettings");
-            const bool gnome = !gsettings.empty() &&
+            const std::string desktop = lowered(ctx.desktop);
+            const bool named = !desktop.empty();
+            const bool gnome = (!named || desktop.find("gnome") != std::string::npos) && !gsettings.empty() &&
                 ports.run({gsettings, "get", kGnomeKeysSchema, "custom-keybindings"}, "/", true).code == 0;
             if (!gnome) {
-                s.note("hotkey: bind Alt-` (the key left of 1) in your desktop's keyboard shortcuts to the command `" +
-                       toggle + "` (sway: `bindsym Mod1+grave exec " + toggle + "`; GNOME is bound by setup, this "
-                       "desktop is not)");
+                s.note("hotkey: " + hotkeyStep(desktop, toggle));
             } else if (o.dryRun) {
                 s.did("bind Alt-` in GNOME to `" + toggle + "` (gsettings), and take Alt-` from GNOME's switch-group");
             } else {

@@ -57,6 +57,8 @@ struct Context {
     bool macos = false;      // the launch agent and Nexus.app; else the systemd user unit and bin/nexus
     bool window = false;     // Linux: this build has the window (launch_mode.h programHasWindow); macOS always has
     std::string hostName;    // for the next step on Linux (the Mac's window names this machine)
+    std::string desktop;     // Linux: $XDG_CURRENT_DESKTOP ("ubuntu:GNOME", "sway", "KDE", "Hyprland"), which names the
+                             // hotkey's step; empty (over ssh, say): GNOME when its settings answer, else the general line
     unsigned cores = 4;      // ctest's -j
 };
 

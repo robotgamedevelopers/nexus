@@ -118,9 +118,10 @@ std::size_t UrlOpener::opened() const {
     return shared_->opened;
 }
 
-UrlOpener::Open systemBrowser(PrApp* app) {
+UrlOpener::Open systemBrowser(PrApp* app, std::function<void()> unopened) {
 #if defined(_WIN32)
     (void)app;
+    (void)unopened;
     return [](const std::string& url) {
         // COM for ShellExecuteW, started once on this thread (the opener's, never the frame thread) and ended as the
         // thread ends: each CoInitializeEx that succeeded (S_OK or S_FALSE) is balanced by one CoUninitialize.
@@ -164,7 +165,7 @@ UrlOpener::Open systemBrowser(PrApp* app) {
         }
     };
 #else
-    return [app](const std::string& url) {
+    return [app, unopened](const std::string& url) {
         if (app == nullptr) {
             return;
         }
@@ -172,6 +173,7 @@ UrlOpener::Open systemBrowser(PrApp* app) {
         if (status != PrStatus_Ok) {
             std::fprintf(stderr, "nexus: the system could not open a link of %zu bytes (status %d)\n", url.size(),
                          static_cast<int>(status));
+            if (unopened) unopened();
         }
     };
 #endif

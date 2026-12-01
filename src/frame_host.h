@@ -145,6 +145,11 @@ public:
         return found == claimSessions.end() || (activeTab && found->second == activeTab().first);
     }
     std::string problem;                // the last gate's failure, for the view's problem line; cleared when shown
+    // The system opened no browser for the last link (url_opener.h systemBrowser's unopened; main.cpp sets it on the
+    // frame thread): the next step says so on the sign-in's card, in place of a silent wait for its deadline. The URL
+    // is not shown: its page sends the browser back to this machine (the gate, or the server's own port), so a
+    // browser elsewhere could not finish the sign-in.
+    bool browserMissing = false;
     // The active tab's session and account, for the code ask (empty account: no account tab). Unset: none.
     std::function<std::pair<sync::SessionId, std::string>()> activeTab;
 

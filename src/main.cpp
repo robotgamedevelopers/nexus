@@ -225,6 +225,7 @@ struct App {
     const TabOrderStore* terminalStore = nullptr;
     const TabOrderStore* selectionStore = nullptr;
     std::vector<std::pair<std::size_t, std::string>> reopen;
+    std::atomic<bool> browserMissing{false};   // the opener's thread found no browser (url_opener.h unopened)
     std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
     // What the window does around the view each frame (frame_host.h): the kept preferences, the link, the terminals
     // and the board; and the hitch detector, always on, measuring each frame against the display's budget.
@@ -694,7 +695,12 @@ bool open(void* context, PrStudioWindow* window) {
         }
     }
     a.reopen.clear();
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    // A link the system could not open (no browser): the window says so on the sign-in card and shows again, as
+    // openExternal hid it to give the browser the screen.
+    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window), [&a] {
+        a.browserMissing = true;
+        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+    }));
     PraxBoard::Desc board;
     board.kit = prStudioWindowKit(window);
     board.fonts = a.fonts;
@@ -991,6 +997,11 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             a.lock->tick(lockNow());
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
+    if (e->kind == PrAppEventKind_Wake && a.browserMissing.exchange(false)) {
+        a.host.signIn.browserMissing = true;
+        if (a.overlay && !(overlayVisible(a) && overlayActive(a))) carryOut(a, OverlayAct::Show);
+        requestFrame(a);
+    }
 #if defined(__linux__)
     // `nexus --toggle` (overlay_toggle.h): each request is a press of the hotkey.
     if (e->kind == PrAppEventKind_Wake && a.overlay && a.toggle) {

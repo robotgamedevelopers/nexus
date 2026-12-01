@@ -359,6 +359,7 @@ int nexusServerMain(int argc, char** argv) {
         ctx.window = nexus::programHasWindow();
         char host[256] = {};
         if (gethostname(host, sizeof host - 1) == 0) ctx.hostName = host;
+        if (const char* desktop = std::getenv("XDG_CURRENT_DESKTOP")) ctx.desktop = desktop;
         const long cores = sysconf(_SC_NPROCESSORS_ONLN);
         ctx.cores = cores > 0 ? static_cast<unsigned>(cores) : 4;
         nexus::server::setup::Result r;
