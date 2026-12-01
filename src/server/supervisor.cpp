@@ -1,5 +1,6 @@
 #include "server/supervisor.h"
 #include "server/driver_messages.h"
+#include "sync/bus_peer.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -1023,11 +1024,18 @@ Output Supervisor::followUp(const std::string& text, Millis now) {
     return into(text, true, now);
 }
 
+Output Supervisor::bus(const std::string& text, Millis now) {
+    if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty()) {
+        return into(text, false, now, false);
+    }
+    return prompt(text, now, false);
+}
+
 // Into the open turn when the driver takes that kind and the turn is open, not stopping and not settled, and it holds
 // fewer than kMaxQueued the harness has not taken in (models/Steering.tla Steer, CanSteer, InTurn); otherwise a prompt
 // for the next turn, which waits however many wait already. A message the person writes is never refused for count or
 // size.
-Output Supervisor::into(const std::string& text, bool followUp, Millis now) {
+Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool person) {
     const bool takes = followUp ? driverFollowsUp_ : driverSteers_;
     if (phase_ == Phase::Working && takes && !settled_ && untaken() < kMaxQueued) {
         const std::uint64_t id = nextWritten_;
@@ -1050,7 +1058,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now) {
         effect(Effect::What::Notice, config_.name + "'s driver does not take a message into a turn that runs (its "
             "hello names no \"steer\"), so this one waits for the next turn.");
     }
-    return prompt(text, now);
+    return prompt(text, now, person);
 }
 
 Output Supervisor::refused(const std::string& cause, Millis now) {
@@ -1392,6 +1400,7 @@ void Supervisor::writeNext() {
         openPrompt_ = std::move(state_.waiting.front());
         state_.waiting.erase(state_.waiting.begin());
         wake = std::exchange(wakeNext_, false);
+        batchBus();
     }
     state_.summary = false;
     driver::Send send = sendOf(turn, prefix + openPrompt_);
@@ -1405,6 +1414,43 @@ void Supervisor::writeNext() {
     owedWork_ = false;
     out_.durable = true;
     phase_ = Phase::Working;
+}
+
+// Other AIs' messages that waited together go to the AI in one turn, oldest first, each as it came with the time it
+// was sent (Emma, 2026-12-01: a backlog of 27 took 27 turns). openPrompt_ holds the oldest, just taken from the front of
+// what waits; each bus message right behind it joins it, while the turn's prompt stays within four of the hub's text
+// limit and a protocol line. A prompt that is not another AI's message (the person's, a system prompt) ends the batch:
+// nothing is taken out of order (models/BusMail.tla OneTurnForTheBacklog, InOrder).
+void Supervisor::batchBus() {
+    if (!sync::busPrompt(openPrompt_) || state_.waiting.empty() || !sync::busPrompt(state_.waiting.front())) {
+        return;
+    }
+    std::vector<std::string> parts{std::move(openPrompt_)};
+    std::size_t size = parts.front().size();
+    while (!state_.waiting.empty() && sync::busPrompt(state_.waiting.front()) &&
+           size + state_.waiting.front().size() <= 4 * config_.maxEntryBytes) {
+        size += state_.waiting.front().size();
+        parts.push_back(std::move(state_.waiting.front()));
+        state_.waiting.erase(state_.waiting.begin());
+    }
+    std::string joined;
+    if (parts.size() > 1) {
+        joined = std::to_string(parts.size()) + " messages from other AIs waited for you. They are given here together, "
+            "oldest first, each with the time it was sent. Nexus does not decide whether a later one replaces an "
+            "earlier one: each stands as written, unless its own words say otherwise.";
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            joined += "\n\n[" + std::to_string(i + 1) + " of " + std::to_string(parts.size()) + "]\n" + parts[i];
+        }
+    }
+    if (parts.size() == 1 || !encode(sendOf(state_.nextTurn, joined)).error.empty()) {
+        // One alone, or a batch no line could carry: the oldest goes alone, the rest wait in order.
+        for (std::size_t i = parts.size(); i-- > 1;) {
+            state_.waiting.insert(state_.waiting.begin(), std::move(parts[i]));
+        }
+        openPrompt_ = std::move(parts.front());
+        return;
+    }
+    openPrompt_ = std::move(joined);
 }
 
 // With a driver configured, the AI in ais.json, no turn open, nothing waiting and starting not held back, the

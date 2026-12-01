@@ -244,6 +244,11 @@ public:
     // takes that kind and the turn is open, not stopping and not settled; otherwise it is a prompt (prompt()), waiting
     // for the next turn, with a notice when a steer could not be taken because the driver does not take steers.
     Output steer(const std::string& text, Millis now);
+    // Another AI's message (sync/bus_peer.h busPrompt), which the server is not the person: into the running turn when
+    // its driver takes a message there and nothing waits ahead of it, else after what waits, never ahead of an older
+    // message (Emma, 2026-12-01: a reply jumped ahead of older broadcasts; models/BusMail.tla InOrder). Held, as
+    // prompt(person false) is, while the credits are.
+    Output bus(const std::string& text, Millis now);
     Output followUp(const std::string& text, Millis now);
     // The person stopped the AI's work: a stop for the open turn, if one is open and no stop is out; while the
     // driver starts, the turn about to begin is cancelled. Otherwise nothing: no stop is kept for a later turn.
@@ -527,7 +532,7 @@ private:
     void receive(const driver::DriverMessage& message, Millis now);
     void flush();
     void cutOpen();
-    Output into(const std::string& text, bool followUp, Millis now);
+    Output into(const std::string& text, bool followUp, Millis now, bool person = true);
     // The queue's head, joined by `join` within the hub's text limit, written into the open turn as one steer, when the
     // driver takes it there now and nothing waits ahead of it (a prompt given back waits first, and the queue after it:
     // models/TakeQueue.tla QueuedOnceInOrder). Whether it was.
@@ -554,6 +559,7 @@ private:
     void take();
     void startDriver(Millis now);
     void writeNext();
+    void batchBus();
     void retire(Millis now);
     bool weaker() const;
     void stopWeaker(Millis now);
