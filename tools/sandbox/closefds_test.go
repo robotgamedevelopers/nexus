@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package main
+package sandbox
 
 import (
 	"path/filepath"

@@ -1,6 +1,6 @@
 //go:build functional
 
-package main
+package sandbox
 
 import (
 	"bytes"
@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"nexus.local/program/programtest"
 )
 
 // childArg gates the helper child: the test binary re-executed with it as its only
@@ -46,7 +47,8 @@ var (
 	buildErr  error
 )
 
-// bin builds nova-sandbox once for the package's functional tests.
+// bin builds nexus-sandbox once for the package's functional tests: a link to tools/nexusgo built as a plain program
+// (tools/program/programtest), as bin/ holds the helper.
 func bin(t *testing.T) string {
 	t.Helper()
 	buildOnce.Do(func() {
@@ -55,10 +57,9 @@ func bin(t *testing.T) string {
 			buildErr = err
 			return
 		}
-		binary = filepath.Join(dir, "nova-sandbox")
-		out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput()
+		binary, err = programtest.Build(dir, "sandbox")
 		if err != nil {
-			buildErr = &buildError{string(out)}
+			buildErr = &buildError{err.Error()}
 		}
 	})
 	require.NoError(t, buildErr)

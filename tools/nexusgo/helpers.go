@@ -10,10 +10,11 @@ import (
 	"os"
 	"strings"
 
-	"nexus.local/reserve"
 	"nexus.local/nova"
-	"nexus.local/sprint"
+	"nexus.local/reserve"
+	"nexus.local/sandbox"
 	"nexus.local/secrets"
+	"nexus.local/sprint"
 )
 
 // A helper: its verb (`nexus <verb> ...`), its name (nexus-<verb>, a link in bin/: argv[0]), and its main, which reads
@@ -29,6 +30,7 @@ var helpers = []helper{
 	{"nova", nova.Main},
 	{"sprint", sprint.Main},
 	{"secrets", secrets.Main},
+	{"sandbox", sandbox.Main},
 }
 
 // name is the helper's program name: nexus-<verb>.

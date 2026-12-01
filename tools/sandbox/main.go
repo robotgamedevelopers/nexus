@@ -1,7 +1,7 @@
 // Command nova-sandbox runs one command inside a wall the kernel enforces: the
 // directories you name are readable or writable and everything else on disk is denied
 // (sandbox-exec on macOS, Landlock and a seccomp filter on Linux).
-package main
+package sandbox
 
 import (
 	"fmt"
@@ -96,7 +96,9 @@ Exit: 0 PROBE OK; 1 PROBE FAILED; 2 the invocation is malformed.
 
 var verbUsage = map[string]string{"check": checkUsage, "probe": probeUsage}
 
-func main() {
+// Main is nexus-sandbox (nova-sandbox's code, the project wall): the verb sandbox of the one program
+// (tools/nexusgo), run with os.Args as the helper's own. It exits the process.
+func Main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Environ()))
 }
 

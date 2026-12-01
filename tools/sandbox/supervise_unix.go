@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package sandbox
 
 import (
 	"fmt"
@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"syscall"
+
+	"nexus.local/program"
 )
 
 // supervise runs the hidden child and returns its status. The child stays in this
@@ -16,11 +18,11 @@ import (
 // SIGQUIT are forwarded to the child's pid. On Linux, procAttr sets Pdeathsig so
 // the command dies with the waiter. There is no Pdeathsig on other systems.
 func supervise(args []string, env []string, stderr io.Writer) int {
-	self, err := os.Executable()
+	// The hidden child is this helper again, the program's verb sandbox (tools/program).
+	cmd, err := program.Command("sandbox", append([]string{applyVerb}, args...)...)
 	if err != nil {
 		return report(stderr, "", []refusal{refuse("sandbox_failed", "this binary could not be found: %v", err)})
 	}
-	cmd := exec.Command(self, append([]string{applyVerb}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, env
 	cmd.SysProcAttr = procAttr()
 	if err = cmd.Start(); err != nil {

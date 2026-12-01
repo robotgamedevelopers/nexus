@@ -365,8 +365,9 @@ jobs:
           go=$(command -v go || echo "$HOME/sdk/bin/go")
           out="$RUNNER_TEMP/nexus-nova-tools"
           mkdir -p "$out"
-          (cd tools/nova && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$out/nexus-nova" .)
-          (cd tools/sandbox && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$out/nexus-sandbox" .)
+          # nexus-nova and nexus-sandbox are verbs of nexus (tools/nexusgo): its Go half as a plain program, under their names.
+          (cd tools/nexusgo && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$out/nexus-go" .)
+          ln -sf nexus-go "$out/nexus-nova"; ln -sf nexus-go "$out/nexus-sandbox"
           { echo "NEXUS_TEST_NOVA=$out/nexus-nova"; echo "NEXUS_TEST_NOVA_SANDBOX=$out/nexus-sandbox"; } >> "$GITHUB_ENV"
       - name: The token wall
         working-directory: drivers/claude
@@ -949,8 +950,9 @@ jobs:
           go=$(command -v go || echo "$HOME/sdk/bin/go")
           out="$RUNNER_TEMP/nexus-nova-tools"
           mkdir -p "$out"
-          (cd tools/nova && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$out/nexus-nova" .)
-          (cd tools/sandbox && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$out/nexus-sandbox" .)
+          # nexus-nova and nexus-sandbox are verbs of nexus (tools/nexusgo): its Go half as a plain program, under their names.
+          (cd tools/nexusgo && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$out/nexus-go" .)
+          ln -sf nexus-go "$out/nexus-nova"; ln -sf nexus-go "$out/nexus-sandbox"
           { echo "NEXUS_TEST_NOVA=$out/nexus-nova"; echo "NEXUS_TEST_NOVA_SANDBOX=$out/nexus-sandbox"; } >> "$GITHUB_ENV"
       - name: The token wall
         working-directory: drivers/claude
@@ -1358,8 +1360,9 @@ jobs:
           go=$(command -v go || echo "$HOME/sdk/bin/go")
           out="$RUNNER_TEMP/nexus-nova-tools"
           mkdir -p "$out"
-          (cd tools/nova && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$out/nexus-nova" .)
-          (cd tools/sandbox && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$out/nexus-sandbox" .)
+          # nexus-nova and nexus-sandbox are verbs of nexus (tools/nexusgo): its Go half as a plain program, under their names.
+          (cd tools/nexusgo && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$out/nexus-go" .)
+          ln -sf nexus-go "$out/nexus-nova"; ln -sf nexus-go "$out/nexus-sandbox"
           { echo "NEXUS_TEST_NOVA=$out/nexus-nova"; echo "NEXUS_TEST_NOVA_SANDBOX=$out/nexus-sandbox"; } >> "$GITHUB_ENV"
       - name: The token wall
         working-directory: drivers/claude

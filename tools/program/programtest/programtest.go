@@ -4,6 +4,8 @@
 package programtest
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,20 +17,29 @@ import (
 // and the drivers run it. A build that fails fails the test.
 func Helper(t testing.TB, dir, verb string) string {
 	t.Helper()
+	link, err := Build(dir, verb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
+// Build is Helper for a caller with no test at hand (a build shared by a package's tests).
+func Build(dir, verb string) (string, error) {
 	_, here, _, ok := runtime.Caller(0)
 	if !ok {
-		t.Fatal("programtest: no source path for tools/nexusgo")
+		return "", errors.New("programtest: no source path for tools/nexusgo")
 	}
 	program := filepath.Join(dir, "nexus-go")
 	build := exec.Command("go", "build", "-o", program, ".")
 	build.Dir = filepath.Join(filepath.Dir(here), "..", "..", "nexusgo")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("programtest: building tools/nexusgo: %v\n%s", err, out)
+		return "", fmt.Errorf("programtest: building tools/nexusgo: %v\n%s", err, out)
 	}
 	link := filepath.Join(dir, "nexus-"+verb)
 	if err := os.Symlink("nexus-go", link); err != nil {
-		t.Fatal(err)
+		return "", err
 	}
-	return link
+	return link, nil
 }

@@ -1,4 +1,4 @@
-package main
+package sandbox
 
 // The seccomp-bpf program, built for one architecture from the wall's options. It is
 // pure, so unit tests build and interpret it on every OS for every architecture.

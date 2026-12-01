@@ -631,7 +631,7 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
     // hands it the server's): here the work directory and the extra one. Set for the run, as it is for every driver
     // nexus-server starts, and put back after.
     if (kNova === '' || kNovaSandbox === '') {
-        assert.fail(`${name}: NEXUS_TEST_NOVA and NEXUS_TEST_NOVA_SANDBOX name no nova tools' helper and packaged sandbox: build tools/nova and tools/sandbox (go build -o <dir>/nexus-nova . in each), and name them`);
+        assert.fail(`${name}: NEXUS_TEST_NOVA and NEXUS_TEST_NOVA_SANDBOX name no nova tools' helper and packaged sandbox: build tools/nexusgo (go build -o <dir>/nexus-go .), link nexus-nova and nexus-sandbox to it, and name them`);
     }
     const walls = [realpathSync(work), realpathSync(cache)].join(':');
     const before = { read: process.env['NEXUS_WALL_READ'], write: process.env['NEXUS_WALL_WRITE'] };

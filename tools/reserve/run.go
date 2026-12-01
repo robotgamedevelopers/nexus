@@ -10,7 +10,6 @@ import (
 	"nexus.local/capabilities"
 	"nexus.local/program"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -89,16 +88,12 @@ func runProject(dir, owner, actor, project string, r request, out io.Writer) err
 	if !allowed() {
 		return errors.New("requires explicit sandbox.run capability")
 	}
-	bin, err := program.BinDir()
-	if err != nil {
-		return err
-	}
-	wall := filepath.Join(bin, "nexus-sandbox")
-	if _, err = os.Stat(wall); err != nil {
-		return errors.New("packaged sandbox unavailable")
-	}
+	// The wall is the program's verb sandbox (tools/sandbox), in this same program (tools/program).
 	if runtime.GOOS == "linux" {
-		check := exec.Command(wall, "check")
+		check, err := program.Command("sandbox", "check")
+		if err != nil {
+			return err
+		}
 		check.Env = []string{"PATH=/usr/bin:/bin"}
 		v, err := check.Output()
 		abi := 0
@@ -156,7 +151,10 @@ func runProject(dir, owner, actor, project string, r request, out io.Writer) err
 	}
 	defer os.RemoveAll(tmp)
 	args := append([]string{"--write", project, "--write", tmp, "--env", "TMPDIR", "--net-deny", "--"}, r.Argv...)
-	cmd := exec.Command(wall, args...)
+	cmd, err := program.Command("sandbox", args...)
+	if err != nil {
+		return err
+	}
 	cmd.Dir = project
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + tmp, "TMPDIR=" + tmp, "LANG=C"}
 	buf := new(cappedOutput)

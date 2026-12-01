@@ -1,4 +1,4 @@
-package main
+package sandbox
 
 import (
 	"fmt"
@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"nexus.local/program"
 )
 
 // clientVerb is the hidden verb the probe runs inside the wall: nova-sandbox
@@ -33,7 +35,8 @@ type probeStep struct {
 // a scratch directory holds an inside and an outside, and each act is tried walled
 // without the flag under test (the control, which must succeed) and with it.
 func probe(stdout io.Writer, env []string) int {
-	self, err := os.Executable()
+	// This helper is the program's verb sandbox (tools/program): each walled step runs `<program> sandbox ...`.
+	self, err := program.Self()
 	root := ""
 	if err == nil {
 		root, err = os.MkdirTemp("", "nova-sandbox-probe-")
@@ -61,7 +64,7 @@ func probe(stdout io.Writer, env []string) int {
 		fmt.Fprintf(stdout, "PROBE STEP name=%s expect=%s got=%s%s\n", name, expect, got, tail)
 	}
 	run := func(s probeStep) bool {
-		cmd := exec.Command(self, slices.Concat([]string{"--write", in}, s.flags, []string{"--"}, s.argv)...)
+		cmd := exec.Command(self, slices.Concat([]string{"sandbox", "--write", in}, s.flags, []string{"--"}, s.argv)...)
 		cmd.Env, cmd.Dir = env, in
 		rc := 0
 		if err := cmd.Run(); err != nil {
@@ -93,7 +96,7 @@ func probe(stdout io.Writer, env []string) int {
 		line(s.name, s.expect, got, tail)
 		return allowed
 	}
-	client := func(kind, arg string) []string { return []string{self, clientVerb, kind, arg} }
+	client := func(kind, arg string) []string { return []string{self, "sandbox", clientVerb, kind, arg} }
 	readSelf := []string{"--read", filepath.Dir(self)}
 	deny, allowTo := []string{"--net-deny"}, func(addr string) []string { return []string{"--net-deny", "--net-allow", addr} }
 	exists := func(p string) func() bool { return func() bool { _, err := os.Stat(p); return err == nil } }
