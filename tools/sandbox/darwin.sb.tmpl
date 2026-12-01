@@ -20,7 +20,8 @@
 ;;                  --net-allow ports. Never (allow network*), which would grant every
 ;;                  unix socket on the machine.
 ;;   @@DENIES@@     each --deny, last so it wins over every grant above: no read,
-;;                  write, exec or socket there, even inside a --read or --write
+;;                  write, exec or socket there, even inside a --read or --write;
+;;                  then each --deny-sockets: no unix socket there, its files as granted
 
 (version 1)
 ;; The default deny does not report: with a reporting deny a large walled binary was
