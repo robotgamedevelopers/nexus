@@ -238,6 +238,12 @@
      ("install-from-ci" "9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host")
      ("install-client" "10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state")
      ("install-functional" "11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run")
+     ("install-linux-cold" "12. Linux cold proof: a clean Ubuntu 24.04 desktop, the docs' packages only, `nexus-server setup`, the hotkey and the sign-in card")
+     ("install-linux-ci" "13. A per-PR Linux window CI job (Wayland, fontconfig, libdecor on the runners by a nova-fleet play), within 2 minutes, never a skip")
+     ("install-linux-wlroots" "14. sway and other wlroots desktops: the overlay survives its first show (libdecor 0.2.2's 0x0 geometry), and a layer-shell overlay covers bars and panels as on GNOME")
+     ("install-linux-hotkey" "15. The hotkey on every Linux desktop: bound by setup on GNOME, the one line printed for sway, Hyprland, KDE, river and labwc; the GlobalShortcuts portal once Prax speaks it")
+     ("install-linux-browser" "16. A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL")
+     ("install-linux-papercuts" "17. Linux first ten minutes: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU")
      )
    :columns (("done" "done"))
    :cells (
@@ -246,6 +252,12 @@
      ("install-from-ci" "done" "t-install-from-ci")
      ("install-client" "done" "t-install-client")
      ("install-functional" "done" "t-install-functional")
+     ("install-linux-cold" "done" "t-install-linux-cold")
+     ("install-linux-ci" "done" "t-install-linux-ci")
+     ("install-linux-wlroots" "done" "t-install-linux-wlroots")
+     ("install-linux-hotkey" "done" "t-install-linux-hotkey")
+     ("install-linux-browser" "done" "t-install-linux-browser")
+     ("install-linux-papercuts" "done" "t-install-linux-papercuts")
      ))
   (:id "t-install-agent-handover" :type :task :title "Handover through the service manager without deadlock" :state :done
    :note "Found 2026-11-29 by Rowan: src/server/handover.cpp spawnServer kickstarts the agent while holding handover/'s flock, and the agent's supervisor waits in Step::Check (src/server/supervision.cpp) for that lock; the 2026-11-28 21:39 install timed out and its rollback did too. Branch rowan/handover-agent-deadlock. Layers settled with Glenn 2026-11-29. Fixed 2026-11-29: a handover whose start the launch agent takes releases handover's lock and awaits the agent's supervisor (Handover.tla Await, StartServes); 2026-11-30 install (t-install-command) starts the target through launchd or systemd only, never forking."
@@ -256,6 +268,21 @@
   (:id "t-install-from-ci" :type :task :title "Install CI-built, tested, signed builds by hash" :state :todo)
   (:id "t-install-client" :type :task :title "Client updates offered by the server, signature-checked, side by side, relaunch when idle" :state :todo)
   (:id "t-install-functional" :type :task :title "The whole install, failure and rollback tested against real launchd in CI" :state :todo)
+  (:id "t-install-linux-cold" :type :task :title "Linux cold proof on a clean Ubuntu 24.04 desktop" :state :done
+   :note "2026-12-01, Rowan: an AWS spot c7i.8xlarge, Ubuntu 24.04.5, GNOME 46 on Wayland (headless virtual monitor, lavapipe), main plus #576. The docs' two apt lines (18 s, 7 s), rustup, Go, Node, uv, the harness, clone, configure (10 s), build (205 s at -j32), then `build/nexus-server setup` (85 s: 293 unit tests passed, both units written, Alt-` bound in GNOME, SERVING). A real Alt-` through GNOME's shortcut showed the sign-in card. No step of the docs needed a guess on this path."
+   :evidence ("docs/setup.md Linux" "the cold run's screenshot, in Rowan's dogfood-2026-12-01/linux-window"))
+  (:id "t-install-linux-ci" :type :task :title "Per-PR Linux window CI job" :state :doing
+   :note "2026-12-01: nova-tools #6551 adds the window's packages to nova_runner_packages, played on amd-1, amd-2, amd-3 and vision (libdecor-0-dev was the one missing); nexus #591 adds the linux-window job and its cache-warm entry, loud on a missing package. Left: #6551 merged and released; #591's duration read on a warm runner.")
+  (:id "t-install-linux-wlroots" :type :task :title "sway and wlroots: first show, and a layer-shell overlay" :state :doing
+   :note "2026-12-01: the first show is fixed by the Prax fork's wayland-hidden-frame-geometry (a hidden window commits a first libdecor state at its size before it hides), pinned by rowan/linux-prax-sway and offered to Prax; tested live on sway 1.9 and GNOME 46, scales 1, 1.25 and 2, with the old pin dropped by sway as a control. Left: on sway the overlay is an ordinary tiled toplevel; covering bars and panels wants zwlr_layer_shell_v1 in Prax.")
+  (:id "t-install-linux-hotkey" :type :task :title "The hotkey on every Linux desktop" :state :doing
+   :note "2026-12-01: setup binds GNOME and prints the one line for sway, Hyprland, KDE, river and labwc (rowan/linux-hotkey-per-desktop). Left: the xdg-desktop-portal GlobalShortcuts portal (KDE, Hyprland, newer GNOME), which needs Prax to speak it; Ubuntu 24.04's GNOME 46 has none."
+   :evidence ("tests/server/setup_functional.cpp window: ctest setup_functional_window"))
+  (:id "t-install-linux-browser" :type :task :title "No default browser on a Linux desktop" :state :done
+   :note "2026-12-01: Prax's prAppOpenUrl reported Ok once xdg-open started and let it print the whole sign-in URL on the window's stderr (the journal). The window now runs xdg-open itself with stdio on /dev/null and reads its exit; on failure it shows the card again (no status text on the card, the owner's rule); setup says when xdg-mime has no https handler. The URL is never shown: its page returns to this machine's gate or port, so opening it elsewhere cannot finish the sign-in. Tested live on sway: Enter with no browser brings the card back, and the log holds no URL."
+   :evidence ("tests/window/test_url_opener.cpp opener: ctest window_functional_url_opener_opener" "tests/server/setup_functional.cpp window: ctest setup_functional_window"))
+  (:id "t-install-linux-papercuts" :type :task :title "What a Linux user meets in the first ten minutes" :state :todo
+   :note "2026-12-01, from the cold run: (1) libdecor has no plugins on a lean desktop (\"No plugins found, falling back on no decorations\"): harmless for the overlay, plain for --windowed; (2) the window logs nova-config machine list exiting 127 on every install outside the fleet; (3) window_terminal: an ssh host does not become the tab's title on Linux; (4) window_input: a table column ratio off with Linux fonts; (5) window_frame_budget: text_scale's first frame 4.58 ms against 4 ms on an x86 c7i; (6) each abandoned sign-in leaves a \"sign-in ended without a login\" notice in the transcript, and they stack; (7) a real GPU is untested on Linux (lavapipe only).")
   (:id "layers" :type :roadmap :title "Layers"
    :rows (
      ("window" "1. Window: tabs, transcript and prompt draw and take input")

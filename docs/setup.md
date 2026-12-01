@@ -171,10 +171,15 @@ The same steps as on macOS, with a systemd user unit as the server's login item.
   and now if the person is logged in;
 - binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
-  "switch windows of an application", which keeps Super-\`. On any other desktop it prints the one line to bind (for
-  sway, `bindsym Mod1+grave exec ~/.nexus/server/current/bin/nexus --toggle`): add it to the desktop's shortcuts.
-  Today the window is proven on GNOME alone: on sway and other wlroots desktops with Ubuntu 24.04's libdecor 0.2.2 the
-  overlay is dropped at its first show (a fix is with Prax's author; `nexus --windowed` works there).
+  "switch windows of an application", which keeps Super-\`. On any other desktop it prints the one line to bind, by the
+  desktop's name in `XDG_CURRENT_DESKTOP`; add it to the desktop's shortcuts. With `<nexus>` standing for
+  `~/.nexus/server/current/bin/nexus`: sway, `bindsym Mod1+grave exec <nexus> --toggle` in the sway config, then
+  `swaymsg reload`; Hyprland, `bind = ALT, grave, exec, <nexus> --toggle`; KDE, System Settings, Keyboard, Shortcuts,
+  Add New, the command `<nexus> --toggle` on Alt-\`; river and labwc get their own line too. Tested live on GNOME 46
+  and sway 1.9 (Ubuntu 24.04), at scales 1, 1.25 and 2;
+- says when the desktop has no default web browser. The sign-in page opens in one on this machine (its page returns
+  here), so install one (`sudo apt install firefox`) or set one (`xdg-settings set default-web-browser
+  firefox.desktop`) before the person signs in.
 
 On a machine with no systemd user manager (`systemctl --user` fails), run `build/nexus-server setup --no-login-item`:
 it starts the server from this session, and it does not come back after a restart. To keep the server running while

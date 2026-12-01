@@ -74,7 +74,13 @@ One robust way to put a new server and client in place, built on the takeover la
 | 9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host | ❌ |
 | 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
 | 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
-| complete | 40% |
+| 12. Linux cold proof: a clean Ubuntu 24.04 desktop, the docs' packages only, `nexus-server setup`, the hotkey and the sign-in card | ✅ |
+| 13. A per-PR Linux window CI job (Wayland, fontconfig, libdecor on the runners by a nova-fleet play), within 2 minutes, never a skip | ❌ |
+| 14. sway and other wlroots desktops: the overlay survives its first show (libdecor 0.2.2's 0x0 geometry), and a layer-shell overlay covers bars and panels as on GNOME | ❌ |
+| 15. The hotkey on every Linux desktop: bound by setup on GNOME, the one line printed for sway, Hyprland, KDE, river and labwc; the GlobalShortcuts portal once Prax speaks it | ❌ |
+| 16. A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL | ✅ |
+| 17. Linux first ten minutes: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU | ❌ |
+| complete | 36% |
 
 [Source data](roadmap.sexp)
 
