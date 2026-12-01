@@ -117,19 +117,21 @@ func (p jobProfile) plays() []string {
 	}
 	return []string{p.Play}
 }
-func (p jobProfile) allowed(dir, actor, name string) bool {
-	if !capabilities.Granted(filepath.Dir(dir), actor, "fleet."+p.Play+"."+name) {
-		return false
+
+// missing is the first grant the actor lacks to apply the profile, or "" when it holds them all.
+func (p jobProfile) missing(dir, actor, name string) string {
+	if grant := "fleet." + p.Play + "." + name; !capabilities.Granted(filepath.Dir(dir), actor, grant) {
+		return grant
 	}
 	if p.bootstrap() {
-		return true // fleet.up.PROFILE covers only the built-in Nexus enrollment.
+		return "" // fleet.up.PROFILE covers only the built-in Nexus enrollment.
 	}
 	for _, play := range p.plays() {
-		if !capabilities.Granted(filepath.Dir(dir), actor, "fleet."+play+"."+name) {
-			return false
+		if grant := "fleet." + play + "." + name; !capabilities.Granted(filepath.Dir(dir), actor, grant) {
+			return grant
 		}
 	}
-	return true
+	return ""
 }
 
 func setReceipt(dir, state string, exit *int) error {
@@ -163,8 +165,8 @@ func fleetJob(dir, actor, scope string, q request, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if !p.allowed(dir, actor, q.Name) {
-			return errors.New("fleet job requires an explicit grant")
+		if grant := p.missing(dir, actor, q.Name); grant != "" {
+			return capabilities.Refusal(filepath.Dir(dir), actor, grant)
 		}
 		if err := os.MkdirAll(runDir, 0700); err != nil {
 			return err
@@ -258,7 +260,7 @@ func workFleet(dir, actor, scope, name, id string) error {
 	if err != nil {
 		return err
 	}
-	allowed := func() bool { return p.allowed(dir, actor, name) }
+	allowed := func() bool { return p.missing(dir, actor, name) == "" }
 	if !allowed() {
 		state = "revoked"
 		return nil

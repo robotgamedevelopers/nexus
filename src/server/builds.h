@@ -159,6 +159,12 @@ int command(const std::string& serverDir, const std::vector<std::string>& args, 
 // `help`): what it does step by step, what it prints and its exit statuses. Empty for anything else.
 std::string help(const std::string& verb);
 
+// The verified Claude helper in the folder `dir` (dir/nexus-claude-auth) when its bytes' SHA-256 is `digest`, the
+// one this program was built with: an older helper renews a login itself, beside the server's renewer, and could send
+// a spent refresh token. One that differs (copied from another build) is refused, never run: empty, and `why` says
+// so. A missing helper is returned as its path, for the callers' own checks to name.
+std::string helperOfBuild(const std::string& dir, const std::string& digest, std::string* why);
+
 // A running server's hold on the build it was started from, for its life: the build folder's lock, shared.
 class BuildHold {
 public:

@@ -12,6 +12,9 @@
 #include "sync/formats.h"
 #include "server/swap_format.h"
 
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -2036,6 +2039,28 @@ Status holdBuild(const std::string& program, BuildHold& out, const std::function
     }
     out.hash_ = hash;
     return Status::ok();
+}
+
+std::string helperOfBuild(const std::string& dir, const std::string& digest, std::string* why) {
+    const std::string path = dir + "/nexus-claude-auth";
+    std::error_code ec;
+    if (std::filesystem::symlink_status(path, ec).type() == std::filesystem::file_type::not_found) return path;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        if (why) *why = path + " cannot be read to check it is this build's helper: refused, never run";
+        return {};
+    }
+    std::ostringstream contents;
+    contents << file.rdbuf();
+    const std::string found = sha256Hex(contents.str());
+    if (file.bad() || found != digest) {
+        if (why) {
+            *why = path + " is not this build's helper (sha256 " + found + ", this build's " + digest +
+                   "): refused, never run; place this build again (nexus builds place)";
+        }
+        return {};
+    }
+    return path;
 }
 
 } // namespace nexus::server::builds

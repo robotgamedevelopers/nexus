@@ -51,7 +51,10 @@ The server mode never touches AppKit: no application is made, so a server starte
 icon or menu (the bundle is also `LSUIElement`) and never takes the focus. Every server process the server starts
 (`serve` from `new`, a `service-child`, a bus hook's `bus-deliver`) is started as `<this program> server <verb>`
 (`src/server/home.h` `serverCommand`), so it is the server whatever the program is named; its helpers (the Go tools,
-`nexus-claude-auth`, the sandbox's bwrap and socat) are found in the build's `bin/` (`helperDirOf`).
+`nexus-claude-auth`, the sandbox's bwrap and socat) are found in the build's `bin/` (`helperDirOf`). The server runs only
+its own build's `nexus-claude-auth`: the program carries the helper's SHA-256 from its build, and a helper with other
+bytes (one copied from another build) is refused and never run, said in the server's log (`builds::helperOfBuild`,
+`builds_unit_helper`); an older helper renews a login beside the server's renewer.
 
 What runs as part of nexus on macOS, then, is Nexus.app and plain child processes it starts; no other application,
 bundle or separately signed program:

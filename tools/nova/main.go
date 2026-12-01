@@ -156,8 +156,12 @@ func fleetAllowed(cmd command, context []string) error {
 	if len(context) == 2 && capabilities.Granted(filepath.Dir(context[0]), context[1], fleetCapability) {
 		return nil
 	}
-	return errors.New("only plays, show, check, rented and help, with their own arguments, run without the admin mark " +
-		"or an explicit " + fleetCapability + " capability")
+	grants, principal := "<server-dir>", ""
+	if len(context) == 2 {
+		grants, principal = filepath.Dir(context[0]), context[1]
+	}
+	return errors.New("only plays, show, check, rented and help, with their own arguments, run without the admin " +
+		"mark; this call " + capabilities.Refusal(grants, principal, fleetCapability).Error())
 }
 
 // mcpCall runs one tool call: its arguments decoded, its command found and run. The exit status is the command's,

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 import { readAccount } from '../../src/account.js';
 import { Driver, parseArguments, type Host } from '../../src/driver.js';
-import { verifiedAccess } from '../../src/verified.js';
+import { verifiedAccess, verifiedAccessWaiting } from '../../src/verified.js';
 import { kSubscription, result } from '../fake-harness.js';
 import { TestHost, line, settle } from './host.js';
 
@@ -45,13 +45,25 @@ void test('access helper uses exact account and email; all bad output is withhel
         const body = `test "$#" = 7 && test "$1" = access && test "$2" = --account-dir && test "$3" = "${account}" && `
             + `test "$4" = --email && test "$5" = ${verified.email} && test "$6" = --claude && test "$7" = ${verified.claude} || exit 13\n`;
         assert.deepEqual(await run(body + "printf 'fresh-token\\n'"), { token: 'fresh-token' });
-        for (const code of [11, 12, 13, 1]) {
-            assert.equal(await run(`echo never-disclose >&2; echo never-disclose; exit ${code}`), code === 11 || code === 12 ? 'sign-in' : 'unavailable');
+        for (const code of [11, 12, 13, 14, 15, 16, 1]) {
+            assert.equal(await run(`echo never-disclose >&2; echo never-disclose; exit ${code}`),
+                code === 11 || code === 12 || code === 16 ? 'sign-in' : code === 14 || code === 15 ? 'wait' : 'unavailable');
         }
         assert.equal(await run('echo bogus; echo token'), 'unavailable');
     } finally {
         rmSync(temp, { recursive: true, force: true });
     }
+});
+
+void test('a driver waits while the renewer is due, and never renews itself', async () => {
+    const answers: ('wait' | { token: string } | 'sign-in')[] = ['wait', 'wait', { token: 'renewed' }];
+    let pauses = 0;
+    assert.deepEqual(await verifiedAccessWaiting(() => Promise.resolve(answers.shift() ?? 'sign-in'),
+        () => { pauses++; return Promise.resolve(); }), { token: 'renewed' });
+    assert.equal(pauses, 2);
+    assert.equal(await verifiedAccessWaiting(() => Promise.resolve('wait'), () => Promise.resolve(), 3), 'unavailable');
+    assert.equal(await verifiedAccessWaiting(() => Promise.resolve('sign-in'), () => Promise.reject(new Error('no pause'))),
+        'sign-in');
 });
 
 void test('every turn checks its verified grant; rotation resumes, refusal sends no prompt', async () => {

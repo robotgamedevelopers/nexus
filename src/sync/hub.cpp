@@ -1739,6 +1739,9 @@ void Hub::reportSignedIn(const std::string& account, bool signedIn) {
         }
         return;
     }
+    // A verified Claude login the server can renew is checked before anyone is asked to sign in: an ended access
+    // token is no lost login (docs/secrets.md "Renewing a Claude login").
+    if (accountRow && accountRow->requiresVerifiedEmail() && checkLogin_ && checkLogin_(*accountRow)) return;
     creditsAvailable_.erase(account);
     quota_.erase(account);
     refreshAll(checks_.forget(account));

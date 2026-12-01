@@ -87,13 +87,16 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["PLAY [join]", "TASK [x]", "PLAY RECAP"])
 
     async def test_progress_notifications_carry_the_callers_token(self):
-        writer = SimpleNamespace(lines=[], write=lambda b: writer.lines.append(json.loads(b)), drain=mock.AsyncMock())
-        self.assertIsNone(progress_to(writer, {}))
-        self.assertIsNone(progress_to(writer, {"_meta": {"progressToken": True}}))
-        progress = progress_to(writer, {"_meta": {"progressToken": "t1"}})
+        sent = []
+
+        async def send(message):
+            sent.append(json.loads(json.dumps(message)))
+        self.assertIsNone(progress_to(send, {}))
+        self.assertIsNone(progress_to(send, {"_meta": {"progressToken": True}}))
+        progress = progress_to(send, {"_meta": {"progressToken": "t1"}})
         await progress("PLAY [health]")
         await progress("PLAY RECAP")
-        self.assertEqual(writer.lines, [
+        self.assertEqual(sent, [
             {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": "t1", "progress": 1, "message": "PLAY [health]"}},
             {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": "t1", "progress": 2, "message": "PLAY RECAP"}}])
 

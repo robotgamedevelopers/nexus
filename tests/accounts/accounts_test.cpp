@@ -209,6 +209,35 @@ void retireAtIdle() {
     CHECK(!rd.ok && has(rd.errors, "retire_at_idle"));
 }
 
+// ais.json's "memory" (docs/accounts.md, "Where an AI's memory lives"): absent is nexus's own place for it, and the
+// file is saved as it was; given, an absolute directory other than "/", written back after the AI's flags, refused with
+// its line otherwise; a change is one report line.
+void memory() {
+    Registry r = sample();
+    CHECK(r.ais[0].memory.empty());
+    CHECK(accounts::aisText(r).find("\"memory\"") == std::string::npos);
+    Registry kept = r;
+    kept.ais[0].memory = "/Volumes/nova/ai/rowan/memory";
+    CHECK(accounts::problems(kept).empty());
+    const std::string f = accounts::aisText(kept);
+    CHECK(f.find(",\n      \"memory\": \"/Volumes/nova/ai/rowan/memory\",\n      \"accounts\": [") != std::string::npos);
+    Registry back;
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && back.ais == kept.ais);
+    CHECK(accounts::aisText(back) == f);
+    CHECK(has(accounts::changes(r, kept), "AI " + r.ais[0].name + "'s memory nexus's own -> /Volumes/nova/ai/rowan/memory"));
+    CHECK(has(accounts::changes(kept, r), "'s memory /Volumes/nova/ai/rowan/memory -> nexus's own"));
+    accounts::Read rd = accounts::readAIs(
+        "{\"version\": 2, \"ais\": [\n{\"name\": \"ada\", \"memory\": \"memory\"}]}", "/h/ais.json", &back);
+    CHECK(!rd.ok && has(rd.errors, "/h/ais.json:2: the AI \"ada\"'s \"memory\" \"memory\" is not an absolute directory"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"memory\": \"/\"}]}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"memory\" \"/\" is not"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"memory\": 7}]}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"memory\" is a number, not a string"));
+    Registry bad = r;
+    bad.ais[0].memory = "rel";
+    CHECK(has(accounts::problems(bad), "\"memory\" \"rel\" is not an absolute directory"));
+}
+
 void instances() {
     Registry r = sample();
     r.ais[0].instances = {{"studio", "studio", "/Volumes/nova/ai/rowan"}, {"rocketnet", "studio", "/work/rocketnet"},
@@ -1090,6 +1119,7 @@ const Group kGroups[] = {
     {"hub_probe", hubProbe},
     {"instances", instances},
     {"retire_at_idle", retireAtIdle},
+    {"memory", memory},
     {"hub_instances", hubInstances},
     {"limits", limits},
     {"keeps_out", keepsOut},
