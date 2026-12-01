@@ -44,6 +44,13 @@ target_include_directories(steer_place_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_options(steer_place_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk steer_place_walk)
 
+# The time on each line of server.log (src/server/log_stamp.h).
+add_executable(log_stamp_test log_stamp_test.cpp)
+target_link_libraries(log_stamp_test PRIVATE nexus_supervisor)
+target_compile_options(log_stamp_test PRIVATE ${warnings})
+add_test(NAME server_unit_log_stamp COMMAND log_stamp_test)
+set_tests_properties(server_unit_log_stamp PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
 target_compile_options(supervisor_test PRIVATE ${warnings})
@@ -139,7 +146,7 @@ add_dependencies(model_checks resume_walk)
 foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held
-              credits_kept credits_switch credits_cursor)
+              credits_kept credits_switch credits_cursor compaction)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

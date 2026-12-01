@@ -40,6 +40,7 @@
 #include "server/durable.h"
 #include "server/flush_gate.h"
 #include "server/home.h"
+#include "server/log_stamp.h"
 #include "server/migration.h"
 #include "server/pass.h"
 #include "server/login_life.h"
@@ -2465,7 +2466,72 @@ int goBackFromSwap(const Paths& p, const std::string& why) {
     return kFailedExit;
 }
 
+// Every line of server.log carries its time (server/log_stamp.h): with standard error the log file (launchd's or
+// systemd's, a regular file), a pipe takes its place, and a process forked here, before any thread, reads it and
+// writes each line to the file stamped. It ignores the signals that stop the server and ends when every writer has
+// gone (the server and everything it started, which inherit the pipe), so the last line of a crash still reaches the
+// file. A standard error that is a terminal or a pipe is left as it is: a server started by hand, or one a swap
+// started, whose log is stamped already. A stamper that cannot start is said in the log, which then goes unstamped.
+static void stampLog() {
+    struct stat st{};
+    if (::fstat(STDERR_FILENO, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    // Standard output too where it is the same file (launchd's and systemd's units name one log for both).
+    struct stat so{};
+    const bool sameOut = ::fstat(STDOUT_FILENO, &so) == 0 && so.st_dev == st.st_dev && so.st_ino == st.st_ino;
+    int fds[2];
+    if (::pipe(fds) != 0) {
+        std::fprintf(stderr, "nexus-server: server.log goes without times: no pipe: %s\n", std::strerror(errno));
+        return;
+    }
+    std::fflush(nullptr);
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        std::fprintf(stderr, "nexus-server: server.log goes without times: no stamper: %s\n", std::strerror(errno));
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return;
+    }
+    if (pid == 0) {
+        ::signal(SIGTERM, SIG_IGN);
+        ::signal(SIGINT, SIG_IGN);
+        ::signal(SIGHUP, SIG_IGN);
+        ::close(fds[1]);
+        // Nothing of the server's but the pipe and the log: a lock, a socket, a build's hold or a caller's pipe on
+        // standard input or output is never held past the server by this process.
+        ::close(STDIN_FILENO);
+        ::close(STDOUT_FILENO);
+        for (int fd = 3; fd < 1024; ++fd) {
+            if (fd != fds[0]) ::close(fd);
+        }
+        LogStamper stamper;
+        char buffer[65536];
+        for (;;) {
+            const ssize_t n = ::read(fds[0], buffer, sizeof buffer);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            timespec now{};
+            ::clock_gettime(CLOCK_REALTIME, &now);
+            std::tm local{};
+            ::localtime_r(&now.tv_sec, &local);
+            const std::string out = stamper.feed(std::string_view(buffer, static_cast<std::size_t>(n)),
+                logStamp(local, static_cast<int>(now.tv_nsec / 1000000), local.tm_gmtoff));
+            for (std::size_t at = 0; at < out.size();) {
+                const ssize_t w = ::write(STDERR_FILENO, out.data() + at, out.size() - at);
+                if (w < 0 && errno == EINTR) continue;
+                if (w <= 0) break;
+                at += static_cast<std::size_t>(w);
+            }
+        }
+        ::_exit(0);
+    }
+    ::close(fds[0]);
+    if (sameOut) ::dup2(fds[1], STDOUT_FILENO);
+    ::dup2(fds[1], STDERR_FILENO);
+    ::close(fds[1]);
+}
+
 int serve(const Paths& p) {
+    stampLog();
     umask(077);
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa{};

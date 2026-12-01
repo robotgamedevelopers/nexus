@@ -36,6 +36,25 @@ def _family_model(name, choices, resolved):
             latest = version
     return best
 
+# What an AI is told, in the turn, after its harness compacted its context mid-task: what it sees of the conversation is
+# then a summary, and an AI that reads its own instructions afresh starts over as if the session were new, introducing
+# itself in the middle of its work. One line, the same for every harness; it goes into the turn the server holds open
+# (a steer that shows nothing), as the server's other words to the AI do: the wake that opens a turn for finished
+# sub-agents, and the line that asks an interrupted AI to go on.
+COMPACTION_NOTE = ("[nexus: your context was just compacted, in the middle of your current task. Carry on with that " +
+                   "task from where you were; do not introduce yourself or start the session over.]")
+
+def compaction(context, config):
+    """The compaction note, and for context["harness"] the harness's limits from config.json "compaction": its own
+    auto-compaction size in tokens (auto_compact_tokens) and the share of its window past which the driver compacts at
+    the start of the next turn rather than mid-turn (boundary_percent); 0 leaves the harness's own."""
+    limits = config.get("compaction", {}).get(context.get("harness", ""), {})
+    return {
+        "note": config.get("compaction_note", COMPACTION_NOTE),
+        "auto_compact_tokens": limits.get("auto_compact_tokens", 0),
+        "boundary_percent": limits.get("boundary_percent", 0),
+    }
+
 def _command(state):
     words = state["text"].split()
     # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each

@@ -1,4 +1,4 @@
-load("server/conversation.star", handle_event = "handle")
+load("server/conversation.star", "compaction", handle_event = "handle")
 load("server/wall.star", "process_wall")
 
 # The server supplies linked accounts in configuration order and current eligibility.
@@ -19,6 +19,10 @@ def decide(event, context, config):
         if context["turn_open"] and context["queued"] > 0:
             return {"join": config.get("take_queue", {}).get("join", "\n\n")}
         return None
+    if event == "compaction":
+        # After a harness compacts an AI's context, the line the AI is told in its turn, and the harness's own limits
+        # (server/conversation.star, docs/policy.md "Compaction").
+        return compaction(context, config)
     if event == "model_after_limit":
         return config.get("fable_fallback_model", "opus")
     if event == "account_command":

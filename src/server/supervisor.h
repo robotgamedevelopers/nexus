@@ -146,6 +146,10 @@ struct Config {
     bool autoAccount = false;
     std::function<std::string()> continuationContext{};
     std::size_t maxEntryBytes = 32 * 1024;  // the hub's text limit: longer text is split into several entries
+    // What the AI is told, in the turn, after its harness compacted its context (a driver's `compacted`): the server
+    // policy's line (server.star decide "compaction", docs/policy.md "Compaction"), written into the open turn as a
+    // steer that shows nothing. Empty: nothing is written.
+    std::string compactionNote{};
     // Recovery of a broken session (kMaxRecoveries): how many within a window, the window, and the wait before each,
     // by the number already run in the window (the last repeats). 0 recoveries turns it off.
     int maxRecoveries = kMaxRecoveries;
@@ -207,6 +211,7 @@ struct Output {
     std::string account;
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
+    std::vector<std::string> logs{};    // lines for server.log alone, never the transcript (a compaction and its note)
     bool operator==(const Output&) const = default;
 };
 
@@ -399,6 +404,9 @@ public:
         std::uint64_t id = 0;
         bool followUp = false;
         std::string text;
+        // The server's own (the compaction note, compacted()): shown nowhere, never written again at the turn's end,
+        // and no message of the person's that a cut loses (models/CompactionNote.tla NoteNeverWaits, NoteNeverShown).
+        bool system = false;
         bool operator==(const Written&) const = default;
     };
     const std::vector<Written>& written() const { return written_; }
@@ -500,6 +508,8 @@ private:
     // models/TakeQueue.tla QueuedOnceInOrder). Whether it was.
     bool queueIntoTurn(const std::string& join);
     bool steering(const driver::DriverMessage& message, std::uint64_t open, Millis now);
+    // The driver's harness compacted the AI's context in `turn` (driver::Compacted): the compaction note into it.
+    void compacted(std::uint64_t turn);
     void giveBack();
     void cutWritten();
     void clearSteering();

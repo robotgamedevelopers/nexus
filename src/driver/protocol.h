@@ -87,6 +87,12 @@ struct ServerInfo {
     std::string sprint{};
     std::string sprintServices{};
     std::string nova{};         // nexus-nova (tools/nova): nexus_fleet, nexus_go_cache_clean, and with sandbox nexus_sandbox
+    // The harness's compaction, from the server policy for the hello's harness (server.star decide "compaction",
+    // docs/policy.md "Compaction"): the context size at which the harness compacts by itself (Codex
+    // model_auto_compact_token_limit), and the share of its context window past which the driver compacts at the
+    // start of the next turn instead of in the middle of one. 0: the harness's own.
+    std::uint64_t compactTokens = 0;
+    std::uint64_t compactPercent = 0;
     bool operator==(const ServerInfo&) const = default;
 };
 
@@ -297,8 +303,16 @@ struct BusSend {
     bool operator==(const BusSend&) const = default;
 };
 
+// The harness compacted the AI's context in turn `turn` (docs/driver-protocol.md, "Compaction"): what the AI sees of the
+// conversation was replaced by a summary, so the server tells it, in the turn, that it is in the middle of its task.
+// Written when the compaction begins where the harness says so, else when it ends; once for each compaction.
+struct Compacted {
+    std::uint64_t turn = 0;
+    bool operator==(const Compacted&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, Wake, Busy, Unknown>;
+    Queue, Settled, BusSend, BusQuery, Wake, Busy, Compacted, Unknown>;
 
 // ---- Encoding and decoding ----
 

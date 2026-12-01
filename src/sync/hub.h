@@ -431,6 +431,11 @@ public:
     // the registry as they start.
     void keepWith(AccountsKeeper* keeper) { keeper_ = keeper; }
     const accounts::Registry* accounts() const { return accounts_ ? &*accounts_ : nullptr; }
+    // A harness's compaction (policy/host.h compaction): the server policy's answer, for `harness` (empty: the note
+    // alone).
+    policy::Compaction compaction(const std::string& harness, std::string& why) const {
+        return policy::compaction(application_, bundlePath_(), harness, why);
+    }
     // The process wall for a driver started now (policy/host.h processWall): the server policy's answer.
     policy::ProcessWall processWall(const policy::WallContext& context, std::string& why) const {
         return policy::processWall(application_, bundlePath_(), context, why);

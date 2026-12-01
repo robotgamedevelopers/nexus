@@ -3037,7 +3037,127 @@ void testSteering() {
     }
 }
 
+// ---- a compaction: the AI is told, in its turn, that it is mid-task (docs/driver-protocol.md, "Compaction";
+// models/CompactionNote.tla) ----
+
+const std::string kNote = "[nexus: compacted mid-task; carry on]";
+
+// A supervisor with the compaction note whose driver named `features` and holds turn 1 of "hi" open.
+Supervisor noted(const std::vector<std::string>& features = {"steer", "settled"}, const std::string& note = kNote) {
+    Config c = config();
+    c.compactionNote = note;
+    c.maxEntryBytes = 1024;
+    Output first;
+    Supervisor s(c, {}, kStart, &first);
+    s.prompt("hi", kStart);
+    s.message(Hello{1, "h", features}, kStart + 1);
+    CHECK(s.phase() == Phase::Working && s.state().openTurn == 1);
+    return s;
+}
+
+void testCompaction() {
+    // In the open turn: the note goes in as a steer of the server's own, and nothing shows it (NoteNeverShown).
+    {
+        Supervisor s = noted();
+        const Output o = s.message(Compacted{1}, kStart + 2);
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, kNote}}));
+        CHECK(o.effects.empty() && !o.durable);
+        CHECK(s.written().size() == 1 && s.written()[0].system && s.written()[0].text == kNote);
+        CHECK(o.logs.size() == 1 && contains(o.logs[0], "told it is mid-task"));
+        CHECK(s.phase() == Phase::Working);
+        // A second compaction in the same turn is told again: each is its own.
+        const Output again = s.message(Compacted{1}, kStart + 3);
+        CHECK((written(again) == std::vector<ServerMessage>{driver::Steer{1, 2, kNote}}));
+        // The person's steer after it takes the next id: the server's numbering is one.
+        const Output person = s.steer("only the parser", kStart + 4);
+        CHECK((written(person) == std::vector<ServerMessage>{driver::Steer{1, 3, "only the parser"}}));
+    }
+    // Taken in by the harness, then the turn ends: nothing waits, nothing is written again.
+    {
+        Supervisor s = noted();
+        s.message(Compacted{1}, kStart + 2);
+        s.message(Queue{1, {1}, {}}, kStart + 3);
+        s.message(Queue{1, {}, {}}, kStart + 4);
+        CHECK(s.taken(1));
+        s.message(Settled{1, false}, kStart + 5);
+        const Output o = s.message(doneOf(1), kStart + 6);
+        CHECK(written(o).empty() && s.state().waiting.empty() && s.phase() == Phase::Idle);
+    }
+    // Never taken in (the turn ended first): the note was for that turn alone, so it never waits or opens a turn, while
+    // the person's message written into the same turn waits again (NoteNeverWaits).
+    {
+        Supervisor s = noted();
+        s.message(Compacted{1}, kStart + 2);
+        s.steer("and the lexer", kStart + 3);
+        s.message(Settled{1, false}, kStart + 4);
+        const Output o = s.message(doneOf(1), kStart + 5);
+        CHECK(sends(o, 2, "and the lexer"));
+        CHECK(s.state().waiting.empty());
+        s.message(Settled{2, false}, kStart + 6);
+        const Output next = s.message(doneOf(2), kStart + 7);
+        CHECK(written(next).empty() && s.phase() == Phase::Idle);
+    }
+    {
+        Supervisor s = noted();
+        s.message(Compacted{1}, kStart + 2);
+        s.message(Settled{1, false}, kStart + 3);
+        const Output o = s.message(doneOf(1), kStart + 4);
+        CHECK(written(o).empty() && s.state().waiting.empty() && s.phase() == Phase::Idle);
+    }
+    // The driver exits with the note untaken: the turn is cut, and the cut names no message of the person's.
+    {
+        Supervisor s = noted();
+        s.message(Compacted{1}, kStart + 2);
+        const Output o = s.exited("exited with status 1", kStart + 3);
+        for (const Effect& e : o.effects) {
+            CHECK(!contains(e.text, "written into the turn"));
+        }
+        CHECK(s.state().waiting.empty());
+    }
+    // Dropped, logged, never a protocol break: a turn not open, settled, a driver without steer, no note, a full turn.
+    {
+        Supervisor s = noted();
+        const Output o = s.message(Compacted{2}, kStart + 2);
+        CHECK(written(o).empty() && o.effects.empty() && s.phase() == Phase::Working);
+        CHECK(o.logs.size() == 1 && contains(o.logs[0], "no note: that turn is not open"));
+    }
+    {
+        Supervisor s = noted();
+        s.message(Settled{1, false}, kStart + 2);
+        const Output o = s.message(Compacted{1}, kStart + 3);
+        CHECK(written(o).empty() && s.phase() == Phase::Working);
+        CHECK(o.logs.size() == 1 && contains(o.logs[0], "settled"));
+    }
+    {
+        Supervisor s = noted({});
+        const Output o = s.message(Compacted{1}, kStart + 2);
+        CHECK(written(o).empty() && s.phase() == Phase::Working);
+        CHECK(o.logs.size() == 1 && contains(o.logs[0], "takes no steer"));
+    }
+    {
+        Supervisor s = noted({"steer", "settled"}, "");
+        const Output o = s.message(Compacted{1}, kStart + 2);
+        CHECK(written(o).empty() && o.logs.size() == 1 && contains(o.logs[0], "no note"));
+    }
+    {
+        Supervisor s = noted();
+        for (std::size_t i = 0; i < kMaxQueued; ++i) {
+            s.steer("m" + std::to_string(i), kStart + 2);
+        }
+        const Output o = s.message(Compacted{1}, kStart + 3);
+        CHECK(written(o).empty() && o.logs.size() == 1 && contains(o.logs[0], "as many messages"));
+    }
+    {
+        Supervisor s = noted();
+        s.message(Settled{1, false}, kStart + 2);
+        s.message(doneOf(1), kStart + 3);
+        const Output o = s.message(Compacted{1}, kStart + 4);
+        CHECK(written(o).empty() && s.phase() == Phase::Idle && o.logs.size() == 1);
+    }
+}
+
 const Group kGroups[] = {
+    {"compaction", testCompaction},
     {"start", testStart},
     {"turns", testTurns},
     {"waiting", testWaiting},

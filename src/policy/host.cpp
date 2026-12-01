@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -461,6 +462,50 @@ std::string joinWall(const std::vector<std::string>& paths) {
     for (const auto& path : paths) {
         if (!out.empty()) out += ':';
         out += path;
+    }
+    return out;
+}
+
+Compaction compaction(Host& host, const std::string& path, const std::string& harness, std::string& why) {
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterBeginObject(w.get());
+    prJsonWriterKey(w.get(), pr("harness"));
+    prJsonWriterString(w.get(), pr(harness));
+    prJsonWriterEndObject(w.get());
+    const auto ctx = prJsonWriterText(w.get());
+    why.clear();
+    const auto answer = host.decide(path, "compaction", std::string(ctx.data, ctx.size), why);
+    if (!why.empty()) return {};
+    const char* shape = "compaction must return {note: one line of 1 to 1024 bytes, auto_compact_tokens: a whole "
+        "number of 0 or more, boundary_percent: a whole number from 0 to 99}; see docs/policy.md \"Compaction\"";
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (!prJsonParse(d, pr(answer), nullptr) || prJsonKind(d, 0) != PrJsonKind_Object || prJsonCount(d, 0) != 3) {
+        why = shape;
+        return {};
+    }
+    Compaction out;
+    const auto note = prJsonMember(d, 0, pr("note"));
+    const auto text = prJsonString(d, note);
+    if (note == kPrJsonMissing || prJsonKind(d, note) != PrJsonKind_String || text.size == 0 ||
+        text.size > kMaxCompactionNoteBytes || std::string_view(text.data, text.size).find_first_of("\r\n") !=
+        std::string_view::npos) {
+        why = shape;
+        return {};
+    }
+    out.note.assign(text.data, text.size);
+    const std::pair<const char*, std::uint64_t*> numbers[] = {
+        {"auto_compact_tokens", &out.autoCompactTokens}, {"boundary_percent", &out.boundaryPercent}};
+    for (const auto& [key, into] : numbers) {
+        const auto field = prJsonMember(d, 0, pr(key));
+        const double n = prJsonNumber(d, field, -1);
+        const double most = std::string_view(key) == "boundary_percent" ? 99 : 1e15;
+        if (field == kPrJsonMissing || prJsonKind(d, field) != PrJsonKind_Number || n != std::trunc(n) || n < 0 ||
+            n > most) {
+            why = shape;
+            return {};
+        }
+        *into = static_cast<std::uint64_t>(n);
     }
     return out;
 }

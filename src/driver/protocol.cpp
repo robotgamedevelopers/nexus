@@ -235,6 +235,8 @@ struct ServerEncoder {
             w.str("sprintServices", m.sprintServices);
         }
         if (!m.nova.empty()) w.str("nova", m.nova);
+        if (m.compactTokens != 0) w.num("compactTokens", double(m.compactTokens));
+        if (m.compactPercent != 0) w.num("compactPercent", double(m.compactPercent));
     }
     void operator()(const BusResult& m) {
         w.str("kind", "bus-result").str("nonce", m.nonce).str("receipt", m.receipt).str("error", m.error);
@@ -324,6 +326,7 @@ struct DriverEncoder {
     void operator()(const Settled& m) { w.str("kind", "settled").turn(m.turn).boolean("aborted", m.aborted); }
     void operator()(const Wake& m) { w.str("kind", "wake").str("prompt", m.prompt); }
     void operator()(const Busy& m) { w.str("kind", "busy").boolean("busy", m.busy); }
+    void operator()(const Compacted& m) { w.str("kind", "compacted").turn(m.turn); }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -648,7 +651,9 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
     if (p.kind == "server") {
         return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false),
             f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false), f.str("vault", false), f.str("vaultContext", false), f.str("fleetConfig", false), f.str("fleetStore", false), f.str("fleetScope", false),
-            f.str("sprint", false), f.str("sprintServices", false), f.str("nova", false)}, f);
+            f.str("sprint", false), f.str("sprintServices", false), f.str("nova", false),
+            f.integer("compactTokens", false, 1, kMaxInteger).value_or(0),
+            f.integer("compactPercent", false, 1, 99).value_or(0)}, f);
     }
     if (p.kind == "bus-result") {
         BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};
@@ -813,6 +818,8 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         return result<DriverMessage>(Wake{f.str("prompt", true, true)}, f);
     if (kind == "busy")
         return result<DriverMessage>(Busy{f.boolean("busy", true)}, f);
+    if (kind == "compacted")
+        return result<DriverMessage>(Compacted{f.turn()}, f);
     return result<DriverMessage>(Unknown{kind}, f);
 }
 

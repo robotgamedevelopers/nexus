@@ -31,6 +31,7 @@
   "process_wall": {"work_roots": ["~/NexusWorkspaces"], "reads": []},
   "attention": {"long_turn_seconds": 120},
   "take_queue": {"join": "\n\n"},
+  "compaction": {"codex": {"auto_compact_tokens": 0, "boundary_percent": 80}},
   "notification_quiet_ais": [],
   "driver_messages": {
     "conversation_not_resumed": "{AI}'s {harness} couldn't find the earlier conversation, so it carries on in a fresh one.",

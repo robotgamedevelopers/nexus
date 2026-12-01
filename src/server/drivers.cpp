@@ -663,6 +663,10 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     c.recoveryWindow = options_.recoveryWindow;
     c.recoveryBackoff = options_.recoveryBackoff;
     c.maxEntryBytes = hub_->limits().text;
+    // The line the AI is told after a compaction: the same for every harness (Supervisor::compacted).
+    std::string why;
+    c.compactionNote = hub_->compaction({}, why).note;
+    if (!why.empty()) log(id, "compaction policy: " + why);
     return c;
 }
 
@@ -1570,7 +1574,9 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             }
             continue;   // a server that takes no secrets told the driver none, and skips its ask (rule 8)
         }
-        append(out, t.sup.message(*item.message, now));
+        Output said = t.sup.message(*item.message, now);
+        for (const std::string& line : said.logs) log(id, line);    // server.log's alone (a compaction and its note)
+        append(out, std::move(said));
         const Phase after = t.sup.phase();
         // Its hello: what this server takes beyond version 1, before anything else it is told.
         if (before == Phase::Starting && (after == Phase::Idle || after == Phase::Working)) {
@@ -1615,7 +1621,16 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 info.sprint = options_.sprint;
                 info.sprintServices = options_.sprintServices;
             }
-            if (!info.nova.empty() || !info.sprint.empty() || !info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
+            // The harness's compaction (server.star decide "compaction", docs/policy.md "Compaction"), for the harness
+            // its hello names: a policy that fails is logged, and the harness keeps its own.
+            if (hello && hub_ != nullptr) {
+                std::string why;
+                const policy::Compaction compaction = hub_->compaction(hello->harness, why);
+                if (!why.empty()) log(id, "compaction policy: " + why);
+                info.compactTokens = compaction.autoCompactTokens;
+                info.compactPercent = compaction.boundaryPercent;
+            }
+            if (info.compactTokens != 0 || info.compactPercent != 0 || !info.nova.empty() || !info.sprint.empty() || !info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }
     }
 }

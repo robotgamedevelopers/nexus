@@ -85,6 +85,21 @@ struct ProcessWall {
     std::vector<std::string> read, write, harness;
     std::vector<std::string> deny; // never readable or writable, even inside a grant (a limited AI's keep-outs)
 };
+// A harness's compaction (server.star decide "compaction", config.json "compaction", docs/policy.md "Compaction"):
+// the one line every AI is told, in its turn, after its harness compacted its context (the same for every harness,
+// Supervisor::compacted), and for `harness` (empty: none) the context size at which the harness compacts by itself and
+// the share of its window past which the driver compacts at the next turn's start instead of in a turn (0: the
+// harness's own, as every one where the policy says nothing).
+struct Compaction {
+    std::string note;
+    std::uint64_t autoCompactTokens = 0;
+    std::uint64_t boundaryPercent = 0;
+};
+constexpr std::size_t kMaxCompactionNoteBytes = 1024;
+// A policy that fails, or answers anything but {note: text of 1 to kMaxCompactionNoteBytes bytes on one line,
+// auto_compact_tokens: 0 or more, boundary_percent: 0 to 99}, gives no note, the harness's own compaction, and why.
+Compaction compaction(Host& host, const std::string& path, const std::string& harness, std::string& why);
+
 // The server policy's decide("process_wall"), then wallFloor on each list. A policy that fails or answers anything
 // but {read, write, harness} lists of strings gives an empty wall and why: nothing is granted, never more.
 ProcessWall processWall(Host& host, const std::string& path, const WallContext& context, std::string& why);

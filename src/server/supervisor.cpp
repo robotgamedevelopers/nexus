@@ -57,6 +57,8 @@ std::string kindOf(const DriverMessage& message) {
             return "wake";
         } else if constexpr (std::is_same_v<M, Busy>) {
             return "busy";
+        } else if constexpr (std::is_same_v<M, Compacted>) {
+            return "compacted";
         } else {
             return m.kind;
         }
@@ -816,6 +818,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             putFirst(w->prompt);
             wakeNext_ = true;
         }
+    } else if (const auto* c = std::get_if<Compacted>(&message)) {
+        compacted(c->turn);
     } else if (std::holds_alternative<Unknown>(message) || std::holds_alternative<AskSecret>(message)) {
         // a kind this version does not know: skipped; an ask for a secret is the server's (Drivers), not the turn's
     } else if (open == 0 || turnOf(message) != open) {
@@ -948,7 +952,7 @@ std::size_t Supervisor::untaken() const {
 void Supervisor::giveBack() {
     std::vector<std::string> back;
     for (const Written& w : written_) {
-        if (!taken(w.id)) {
+        if (!taken(w.id) && !w.system) {     // the compaction note was for that turn alone (NoteNeverWaits)
             back.push_back(w.text);
         }
     }
@@ -965,13 +969,50 @@ void Supervisor::giveBack() {
 void Supervisor::cutWritten() {
     std::size_t lost = 0;
     for (const Written& w : written_) {
-        lost += taken(w.id) ? 0 : 1;
+        lost += taken(w.id) || w.system ? 0 : 1;
     }
     if (lost != 0) {
         effect(Effect::What::Cut, plural(lost, "message", "messages") + " written into the turn may not have reached " +
             config_.name + "; send again what you still want it to have.", state_.openTurn);
     }
     clearSteering();
+}
+
+// The harness compacted the AI's context in `turn`: what the AI sees of its conversation is now a summary, and an AI
+// that reads its own instructions afresh may start over as if the session were new (introducing itself mid-task). So
+// the policy's note goes into the turn as a steer of the server's own, taken in before the harness's next model call:
+// it shows nothing, is never given back as a prompt at the turn's end, and a cut loses no message of the person's with
+// it. Only into the open turn, unsettled, of a driver that takes steers, with room in the turn; anything else (a
+// compaction that crossed the turn's end, a driver without steer, no note) is logged and dropped, never a protocol
+// break: a compaction is the harness's, and comes when it comes (models/CompactionNote.tla Note, Drop).
+void Supervisor::compacted(std::uint64_t turn) {
+    const std::string what = "the harness compacted the AI's context in turn " + std::to_string(turn);
+    std::string why;
+    if (config_.compactionNote.empty()) {
+        why = "the policy gives no note";
+    } else if (turn == 0 || turn != state_.openTurn || phase_ != Phase::Working) {
+        why = "that turn is not open";
+    } else if (settled_) {
+        why = "the turn has settled";
+    } else if (!driverSteers_) {
+        why = "its driver takes no steer";
+    } else if (untaken() >= kMaxQueued) {
+        why = "the turn holds as many messages as it can";
+    }
+    if (why.empty()) {
+        const std::uint64_t id = nextWritten_;
+        const Encoded line = encode(driver::Steer{turn, id, config_.compactionNote});
+        if (!line.error.empty()) {
+            why = "the note cannot be written: " + line.error;
+        } else {
+            ++nextWritten_;
+            written_.push_back(Written{id, false, config_.compactionNote, true});
+            command(Command::Kind::Write, {}, line.line);
+            out_.logs.push_back(what + "; told it is mid-task (steer " + std::to_string(id) + ")");
+            return;
+        }
+    }
+    out_.logs.push_back(what + "; no note: " + why);
 }
 
 void Supervisor::clearSteering() {

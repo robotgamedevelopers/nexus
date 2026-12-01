@@ -65,6 +65,12 @@ std::vector<ServerMessage> serverMessages() {
         ServerInfo{{}, "", "", "", "", "", "stella", "", "", "", "", "", "", "", "/build/bin/nexus-sprint", "/srv/services.json"}, ServerInfo{{}, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "/build/bin/nexus-nova"}, ServerInfo{{"secrets", "a feature from the future"}},
         SecretAnswer{1, true, ""}, SecretAnswer{kMaxInteger, false, "busy"}, SecretAnswer{3, false, "no-client"},
         SecretAnswer{5, true, "unconfirmed"}};
+    ServerInfo compaction{{}};
+    compaction.compactTokens = 200000;
+    compaction.compactPercent = 80;
+    all.push_back(compaction);
+    compaction.compactTokens = 0;
+    all.push_back(compaction);
     std::uint64_t turn = 1;
     for (const std::string& t : kTexts)
         all.push_back(Send{turn++, t});
@@ -701,6 +707,23 @@ void steering() {
     CHECK(encode(DriverMessage{Busy{true}}).line == "{\"kind\":\"busy\",\"busy\":true}\n");
     CHECK(encode(DriverMessage{Busy{false}}).line == "{\"kind\":\"busy\",\"busy\":false}\n");
     CHECK(roundTrips(DriverMessage{Busy{true}}) && roundTrips(DriverMessage{Busy{false}}));
+    // compacted: the harness compacted the AI's context in a turn (docs/driver-protocol.md, "Compaction").
+    CHECK(encode(DriverMessage{Compacted{3}}).line == "{\"kind\":\"compacted\",\"turn\":3}\n");
+    CHECK(roundTrips(DriverMessage{Compacted{kMaxTurn}}));
+    CHECK(!driverError("{\"kind\":\"compacted\"}").empty());
+    CHECK(!driverError("{\"kind\":\"compacted\",\"turn\":0}").empty());
+    // The server line's compaction: written only when set, and a share of the window from 1 to 99.
+    {
+        ServerInfo info{{}};
+        info.compactTokens = 200000;
+        info.compactPercent = 80;
+        CHECK(encode(ServerMessage{info}).line ==
+            "{\"kind\":\"server\",\"features\":[],\"compactTokens\":200000,\"compactPercent\":80}\n");
+        CHECK(encode(ServerMessage{ServerInfo{{}}}).line == "{\"kind\":\"server\",\"features\":[]}\n");
+        CHECK(!decodeServerMessage("{\"kind\":\"server\",\"features\":[],\"compactPercent\":100}").error.empty());
+        CHECK(!decodeServerMessage("{\"kind\":\"server\",\"features\":[],\"compactPercent\":0}").error.empty());
+        CHECK(!decodeServerMessage("{\"kind\":\"server\",\"features\":[],\"compactTokens\":-1}").error.empty());
+    }
     CHECK(!driverError("{\"kind\":\"busy\"}").empty());
     CHECK(!driverError("{\"kind\":\"busy\",\"busy\":1}").empty());
     for (const std::string& t : kTexts) {
