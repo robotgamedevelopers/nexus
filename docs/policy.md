@@ -47,9 +47,12 @@ uses the rules packaged with its binary.
 An applied bundle runs in place of the packaged rules, including after a new build is deployed. When the client or
 the server starts, and on `nexus-server status`, each compares its `policy.bundle.json` by content with what
 `nexus-policy apply <side> policy/rules` writes from its own build's commit: the entry point, every module it loads
-and `config.json`. If they differ, it prints one line beginning `WARNING:` that names the file, the first
-difference, and the fix: apply again from the build's commit, or remove the file to use the packaged rules. The
-client also shows that line at the end of the transcript. The host still starts with the applied bundle.
+and `config.json`. If they differ, the server prints one line beginning `WARNING:` that names the file, the
+first difference, and the fix: apply again from the build's commit, or remove the file to use the packaged rules. The
+client takes a differing bundle as what it is, the person's customization: it writes one plain line to the client log
+naming the file and the first difference, and nothing to the transcript. A bundle the client cannot use is said in the
+client log too (the policy reader's line), and the client keeps the packaged or the last good rules. Either host still
+starts with the applied bundle.
 
 ### After deploying a build
 
