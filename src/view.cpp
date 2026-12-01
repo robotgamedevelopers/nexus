@@ -206,6 +206,10 @@ enum class Part : unsigned char {
     SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
 };
 
+// The window's own scroll containers (the transcript, the goal bubble, the help sheet) show no scrollbars, as before Prax
+// drew them (its pin of 2026-11-30, d02474bf): they stay scrollable by the wheel, the keys and the trackpad.
+constexpr PrLayoutScrollbarWidth kNoScrollbars = PrLayoutScrollbarWidth_None;
+
 // The height of the kit text area with one line at text scale `k`, which the plus beside it centres on: the line, the
 // area's padding of 4 px above and below (kit_input.cpp kAreaPadding), and its 1 px borders, which do not scale. The
 // numbers are the kit's own, copied: Prax has no public query for a text area's height or padding (a request).
@@ -292,6 +296,7 @@ struct BoxRecipe {
                 box.minHeight = px(0);
                 box.overflowX = PrLayoutOverflow_Hidden;
                 box.overflowY = PrLayoutOverflow_Scroll;
+                box.scrollbarWidth = kNoScrollbars;
                 if (look.transcriptStyle.conversationPanel) {
                     box.width = prLayoutLengthPercent(look.prompt.width);
                     if (!flushTop) box.margin[PrRectSide_Top] = px(look.ui.footer_padding * k);
@@ -4201,6 +4206,7 @@ struct Builder {
             box.maxHeight = px(std::max(look.transcriptStyle.goalMinHeight,
                 view.extent.y * look.transcriptStyle.goalMaxHeightPercent / 100));
             box.overflowY = PrLayoutOverflow_Scroll;
+            box.scrollbarWidth = kNoScrollbars;
             record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
             record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
             prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
@@ -5793,6 +5799,7 @@ struct Builder {
             b.minHeight = px(0);
             b.overflowX = PrLayoutOverflow_Hidden;
             b.overflowY = PrLayoutOverflow_Scroll;
+            b.scrollbarWidth = kNoScrollbars;
             flex.direction = PrLayoutFlexDirection_Column;
         });
         help.scroller = scroller;

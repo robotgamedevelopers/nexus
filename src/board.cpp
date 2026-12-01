@@ -804,7 +804,7 @@ void PraxBoard::openPage() {
     // The board draws its charts with SVG made by createElementNS, and reads URLs.
     static PrJsHtmlBind* const kBinds[] = {prJsSvgBind, prJsUrlBind};
     PrJsHtmlEngineDesc engine{.binds = kBinds, .bindCount = 2, .console = nullptr, .context = this,
-        .realmOpened = realmOpened};
+        .realmOpened = realmOpened, .wait = nullptr};
     engine_ = prJsHtmlEngineCreate(&engine);
 
     PrHtmlHost host = prHtmlHostDefault();
