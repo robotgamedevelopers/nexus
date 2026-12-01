@@ -372,6 +372,12 @@ struct FrameHost {
     // window can show.
     std::string dashboardUrl(const std::string& name) const;
     std::string soundScope() const;
+    // The account `session`'s tab is signing in to now (startLogin until settleLogin ends it), else empty: the row the
+    // sign-in card highlights (AccountPicker::open signingIn).
+    std::string signingIn(sync::SessionId session) const {
+        const auto login = pendingLogins_.find(session);
+        return login == pendingLogins_.end() ? std::string() : login->second.account;
+    }
 
 private:
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its

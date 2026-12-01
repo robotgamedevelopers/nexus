@@ -615,6 +615,50 @@ void pickingAnotherAccountReplacesThePendingSignIn() {
     CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
 }
 
+// While a tab signs in to an account, the sign-in card highlights that account, never the one the session was on
+// (Glenn, 2026-12-01: "Signing in to glenn.fiedler@gmail.com…" under a highlighted rowan@mas-bandwidth.com). Both
+// ways in: Enter on the card (sign_in:) and /select. Plant: drop signingIn from FrameHost::previewAccounts; the
+// highlight stays on "first".
+void signInCardHighlightsTheAccountBeingSignedIn() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    std::string offered;    // the account whose flow the server opened for this window, once claimed
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", true}, {"second", "Second", true},
+                                                {"third", "Third", true}}}});
+        if (!offered.empty())
+            w.link.state.sessions.setOffers({sync::SignInOffer{.id = 41, .account = offered, .provider = "claude",
+                                                                .opener = w.host.signIn.opener.token()}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    const auto highlighted = [&] {
+        const auto picker = w.view.previewAccounts(0);
+        return picker ? picker->options.at(picker->highlighted).name : std::string("(none)");
+    };
+    publish();
+    CHECK(highlighted() == "first");                    // nothing pending: the session's account
+    w.view.accountAction("sign_in:second");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
+    CHECK(w.host.signingIn(37) == "second");
+    CHECK(highlighted() == "second");
+    offered = "second";
+    publish();                                          // frames go by while the browser is open
+    CHECK(w.host.signingIn(37) == "second");
+    CHECK(highlighted() == "second");
+    // The arrows step from the account being signed in.
+    w.view.pickerCommand("next");
+    CHECK(w.view.accountPicker && w.view.accountPicker->options.at(w.view.accountPicker->highlighted).name == "third");
+    w.view.pickerCommand("cancel");
+    w.view.selectAccount("third");                      // a newer pick replaces it, and the card follows
+    CHECK(highlighted() == "third");
+}
+
 void enterDuringAccountSwitchWaitsForServerState() {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
@@ -1014,6 +1058,7 @@ int main() {
     signInNoticeEndsOnTheNextKey();
     signInProgressEndsWithItsFlow();
     pickingAnotherAccountReplacesThePendingSignIn();
+    signInCardHighlightsTheAccountBeingSignedIn();
     enterDuringAccountSwitchWaitsForServerState();
     logoutUsesTheConfirmedAccountAndReturnsToSignIn();
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();

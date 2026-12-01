@@ -50,14 +50,21 @@ struct AccountPicker {
         return row.label;
     }
 
+    // `signingIn`: the account this tab is signing in to now (FrameHost's pending login), else empty. While it runs,
+    // its row is the one the card highlights, never the account the session was on before (Glenn, 2026-12-01: the
+    // card highlighted rowan@ under "Signing in to glenn.fiedler@…"); models/AccountPicker.tla Focus.
     static std::optional<AccountPicker> open(std::size_t tab, const sync::SessionView& session,
-                                             const sync::ServerAI& roster, int direction, bool emails = false) {
+                                             const sync::ServerAI& roster, int direction, bool emails = false,
+                                             const std::string& signingIn = {}) {
         auto options = rows(roster, emails);
         if (options.empty()) return std::nullopt;
         const bool automatic = !emails && offersAuto(roster) && session.info.autoAccount;
         AccountPicker picker{tab, session.id, std::move(options), 0,
                              automatic ? sync::kAutoAccountTarget : session.info.account, session.info.account};
-        const auto it = std::find_if(picker.options.begin(), picker.options.end(), [&](const auto& a) { return a.name == picker.current; });
+        const auto named = [&](const std::string& name) {
+            return std::find_if(picker.options.begin(), picker.options.end(), [&](const auto& a) { return a.name == name; });
+        };
+        const auto it = !signingIn.empty() && named(signingIn) != picker.options.end() ? named(signingIn) : named(picker.current);
         if (it == picker.options.end())
             picker.highlighted = direction < 0 ? picker.options.size() - 1 : 0;
         else {
