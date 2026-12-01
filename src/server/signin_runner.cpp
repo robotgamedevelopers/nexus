@@ -45,8 +45,8 @@ using nexus::kBrowserNames;
 // (the helper's address() rules, narrowed to ASCII so that it reads as it is); anything else, or no file, gives "".
 constexpr std::size_t kEmailBytes = 254;
 
-std::string signedInEmail(const std::string& configDir) {
-    const int fd = ::open((configDir + "/signed-in-email").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+std::string helperLine(const std::string& configDir, const char* name) {
+    const int fd = ::open((configDir + "/" + name).c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         return {};
     }
@@ -62,29 +62,46 @@ std::string signedInEmail(const std::string& configDir) {
     if (n < 2 || static_cast<std::size_t>(n) > kEmailBytes + 1 || buf[n - 1] != '\n') {
         return {};
     }
-    const std::string email(buf, static_cast<std::size_t>(n - 1));
-    for (const char c : email) {
+    const std::string line(buf, static_cast<std::size_t>(n - 1));
+    for (const char c : line) {
         const auto b = static_cast<unsigned char>(c);
         if (b < 33 || b > 126) {
             return {};
         }
     }
-    return email;
+    return line;
 }
 
-// Why a Claude login was refused for its email (the helper's exit 11), naming both emails when the helper said which
-// one signed in.
-std::string claudeEmailDiffers(const std::string& signedIn, const std::string& expected) {
-    const std::string fix = expected.empty() ?
-        "In the browser, switch Claude to the account you want (claude.ai › your initials › Log out, or "
-        "switch account), then pick the account again." :
-        "In the browser, switch Claude to " + expected + " (claude.ai › your initials › Log out, or switch "
-        "account), then pick the account again.";
-    if (signedIn.empty() || expected.empty()) {
-        return "Claude signed in with a different email than this account" +
-               (expected.empty() ? std::string() : " (" + expected + ")") + ". " + fix;
+std::string signedInEmail(const std::string& configDir) {
+    return helperLine(configDir, "signed-in-email");
+}
+
+// The Claude helper's other line (nexus-claude-auth file_login): the account the login was filed under when it is not
+// the one the sign-in was started for, by its directory's name. Taken only as an account's name is spelled (letters,
+// digits, '.', '_' and '-', at most 64, not starting with a dot); anything else, or no file, gives "".
+std::string filedUnder(const std::string& configDir) {
+    const std::string name = helperLine(configDir, "signed-in-account");
+    if (name.empty() || name.size() > 64 || name.front() == '.') {
+        return {};
     }
-    return "You signed in to Claude as " + signedIn + ", but this account is " + expected + ". " + fix;
+    for (const char c : name) {
+        const auto b = static_cast<unsigned char>(c);
+        if (!std::isalnum(b) && c != '.' && c != '_' && c != '-') {
+            return {};
+        }
+    }
+    return name;
+}
+
+// Why a Claude login could not be kept (the helper's exit 11): the email that signed in is no account's here. A login
+// for any account nexus knows is kept under that account, whichever one the sign-in was started for (Glenn,
+// 2026-12-01: "Stop with the silly cross-account shit.").
+std::string claudeEmailDiffers(const std::string& signedIn, const std::string& expected) {
+    if (signedIn.empty()) {
+        return "Claude signed in with an email that is no account's here" +
+               (expected.empty() ? std::string() : " (this one is " + expected + ")") + ".";
+    }
+    return "You signed in to Claude as " + signedIn + ", and no account here has that email.";
 }
 
 std::string randomWord() {
@@ -161,6 +178,7 @@ SignInRunner::SignInRunner(Options options, Events events) : options_(std::move(
                                                               const std::string& why) { acted_ = true; f(a, id, why); };
     }
     events_.enrolled = std::move(events.enrolled);
+    events_.enrolledAs = std::move(events.enrolledAs);
     events_.log = std::move(events.log);
 }
 
@@ -690,6 +708,7 @@ void SignInRunner::reap(const std::string& account, Proc& p, bool reported, std:
     p.code.wipe();
     // Read before the scratch directory goes: the helper's one line naming the email that signed in.
     const std::string signedIn = p.setupToken ? std::string() : signedInEmail(p.configDir);
+    const std::string filed = p.setupToken ? std::string() : filedUnder(p.configDir);
     std::error_code ec;
     std::filesystem::remove_all(p.configDir, ec);
     const std::uint64_t id = p.id;
@@ -701,7 +720,15 @@ void SignInRunner::reap(const std::string& account, Proc& p, bool reported, std:
         const std::string provider = p.provider;
         const std::string email = p.email;
         procs_.erase(account);
-        if (exitedZero && !endedByUs && !reported && events_.enrolled) {
+        if (exitedZero && !endedByUs && !reported && !filed.empty() && filed != account && events_.enrolledAs) {
+            // The login is another account's, and the helper kept it there: that account is the one signed in.
+            acted_ = true;
+            if (events_.log) {
+                events_.log("sign-in " + std::to_string(id) + ": " + account + ": signed in as " +
+                            (signedIn.empty() ? std::string("another account") : signedIn) + ", kept under " + filed);
+            }
+            events_.enrolledAs(account, filed, provider, id);
+        } else if (exitedZero && !endedByUs && !reported && events_.enrolled) {
             acted_ = true;
             events_.enrolled(account, provider, id);
         } else if (events_.exited) {

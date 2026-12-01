@@ -37,6 +37,7 @@ on:
 
 permissions:
   contents: read
+  actions: read  # the model jobs fetch the build job's artifact through the API (.github/model-programs-fetch.sh)
 
 jobs:
   # The shard table as the matrix: every shard for the nightly (prime), the pr rows for a pull request, or the shards
@@ -227,11 +228,15 @@ jobs:
           programs=$(bash .github/build-tests.sh --list build -L '^model$' -R "$names")
           echo "programs=$([ -n "$programs" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "programs these tests run: ${programs:-none}"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      # The build job's pack, fetched once per host for this run and shared by the host's runners, each fetch given up
+      # on a stall and made again (.github/model-programs-fetch.sh says why: actions/download-artifact took a job's
+      # whole 2 minutes on 2026-12-01).
+      - name: The build job's programs, from this host's cache or fetched
         if: steps.tests.outputs.programs == 'true'
-        with:
-          name: model-programs
-          path: ${{ runner.temp }}/model-programs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/model-programs-fetch.sh "$RUNNER_TEMP/model-programs" "$HOME/.cache/nexus-ci/model-programs"
       # The build job's programs into this build directory; then every program this job's tests run must be there
       # (--pack refuses one that is not).
       - name: The programs the job's tests run

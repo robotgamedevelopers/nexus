@@ -55,6 +55,14 @@ std::string noticeText(Host& host, const std::string& path, const std::string& k
 constexpr int kDefaultLongTurnSeconds = 120;
 int longTurnSeconds(Host& host, const std::string& path);
 
+// How long what is known of an account's credits is used again without asking (sync/credit_checks.h): the server
+// policy's decide("credits_reuse_seconds"), config.json credits.reuse_seconds. Scrubbing back to an account within it
+// shows its state at once. It never makes a lookup more often than once per five minutes (that is the rule, not a
+// setting); 0 uses nothing again. A policy that fails or answers anything but a whole number from 0 to one day reads
+// kDefaultCreditsReuseSeconds.
+constexpr int kDefaultCreditsReuseSeconds = 300;
+int creditsReuseSeconds(Host& host, const std::string& path);
+
 // An empty Enter while the AI works with prompts queued (sync::ActionKind::TakeQueue): the server policy's
 // decide("take_queue") says whether the open turn stops and the queue goes as the next turn's one prompt, and the text
 // that joins the queued prompts (config.json take_queue_join, a blank line by default). True with `join` set: take the

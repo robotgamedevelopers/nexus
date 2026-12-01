@@ -91,7 +91,8 @@ export interface HarnessStart {
     busSender?: string;
     noSandbox?: boolean;
     keepsOut: string[];                 // and kept out of these too (--keep-out <dir>; wall.ts limitOf)
-    cairn?: () => SessionToolContext | undefined;
+    memoryDir?: string;                 // the AI's own memory, whatever the account (--memory-dir; memory.ts)
+    cairn?:() => SessionToolContext | undefined;
     vault?: () => VaultContext | undefined;
     fleetConfig?: () => ReserveContext | undefined;
     sprint?: () => SprintContext | undefined;
@@ -186,12 +187,13 @@ export interface Arguments {
     noSandbox?: boolean;
     keepsOut?: string[];                // from the server, with --limit: more directories it is kept out of (--keep-out)
     check?: boolean;                    // from the server: check that the driver can start, then exit (check.ts)
+    memoryDir?: string;                 // from the server: the AI's memory directory, the same on every account (memory.ts)
 }
 
 /** What the driver's hello lists: the limit, peer messaging, steering, settled turns and --check (docs/driver-protocol.md). */
 export const kFeatures = ['limit', 'native-bus', 'steer', 'settled', 'check'] as const;
 
-const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd and --keep-out <dir>, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
+const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd, --keep-out <dir> and --memory-dir <dir>, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
     + '--account <name> (required), --model <model>, --effort <' + kEffortLevels.join('|') + '>, --setting-sources <user,project,local> and '
     + '--claude <path of a claude executable>; --check (from the server) checks that the driver can start, and exits';
 
@@ -203,7 +205,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
         if (name === "--no-sandbox") { a.noSandbox = true; continue; }
         if (name === '--check') { a.check = true; continue; }
         const value = argv[i + 1];
-        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude'].includes(name ?? '')) {
+        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir'].includes(name ?? '')) {
             return { error: `unknown or incomplete argument ${name ?? ''}; ${kUsage}` };
         }
         i++;
@@ -229,6 +231,13 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             case '--auth-claude':
                 if (claude !== undefined || !isAbsolute(value)) return { error: 'expected one absolute authentication CLI path' };
                 claude = value;
+                break;
+            case '--memory-dir':
+                // One directory, absolute, not the root, and nothing the sandbox would read as a pattern.
+                if (a.memoryDir !== undefined || !isAbsolute(value) || value === '/' || hasWildcard(value)) {
+                    return { error: `--memory-dir ${value} is not one absolute directory other than / without wildcard characters` };
+                }
+                a.memoryDir = value;
                 break;
             case '--account': a.account = value; break;
             case '--cwd': a.cwd = value; break;
@@ -796,6 +805,7 @@ export class Driver {
         if (this.args.busListener) start.busListener = this.args.busListener;
         if (this.args.gitRemote) start.gitRemote = this.args.gitRemote;
         if (this.args.readDirs) start.readDirs = this.args.readDirs;
+        if (this.args.memoryDir) start.memoryDir = this.args.memoryDir;
         if (resume === undefined) {
             start.sessionId = this.host.newSessionId();
         } else {

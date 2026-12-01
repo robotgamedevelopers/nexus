@@ -2,12 +2,14 @@
 """Nexus's trusted wrapper around Claude's account-private subscription login."""
 import argparse
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import http.client
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -21,6 +23,12 @@ STORE = "verified-claude.json"
 # The one thing a refused login hands the runner (signin_runner.cpp signedInEmail): the email Claude reported when it
 # differs from the account's, one line in the sign-in scratch directory, so the person can see which one signed in.
 SIGNED_IN = "signed-in-email"
+# The account a login was filed under when it is not the one the sign-in was started for (file_login): its directory's
+# name, one line, for the runner to read beside SIGNED_IN.
+FILED_UNDER = "signed-in-account"
+# How long a login waits for the lock of the account it belongs to before it is given up: that account's own sign-in
+# may hold it while its browser is open.
+FILE_WAIT_SECONDS = 30
 LOCK = "verified-claude.lock"
 # Ask the native client for a renewal while the old access token still has time left.
 REFRESH_MARGIN = 5 * 60 * 1000
@@ -78,7 +86,7 @@ def validate(grant):
 
 
 @contextlib.contextmanager
-def locked_account(path):
+def locked_account(path, wait=True):
     # Same-user 0700 account directories sit beneath the server's credential wall. Refuse links, case aliases and
     # unexpected owners. The runner creates the account directory, never the access command.
     if not path.is_absolute() or path.name not in os.listdir(path.parent):
@@ -91,7 +99,7 @@ def locked_account(path):
         fd = os.open(LOCK, os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR | os.O_NONBLOCK, 0o600, dir_fd=dfd)
         try:
             private_file(fd)
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield dfd
         finally:
             os.close(fd)
@@ -197,8 +205,10 @@ def fresh_stage(stage):
 
 
 def verified_login(claude, stage, email):
-    # With no email configured, the login is of whichever identity the person chooses in the browser, and that identity
-    # (what Claude reports for the login just completed) is stored with it for the server to read.
+    # The login is of whichever identity the person signs in as in the browser: the account's email only fills in the
+    # login page (Glenn, 2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that
+    # account. the end." and "Stop with the silly cross-account shit."). The identity Claude reports for the login just
+    # completed is returned with it; main files it under the account that identity is.
     hint = ["--email", email] if email else []
     login = run_cli(claude, ["auth", "login", "--claudeai", *hint], stage, enroll=True, timeout=600)
     if login.returncode:
@@ -210,9 +220,7 @@ def verified_login(claude, stage, email):
     if not isinstance(who, dict) or who.get("loggedIn") is not True or who.get("authMethod") != "claude.ai" or who.get("apiProvider") != "firstParty":
         raise Refusal(12)
     returned = who.get("email")
-    if address(returned) != (address(email) if email else address(returned)):
-        tell_signed_in(stage.parent, returned)
-        raise Refusal(11)
+    address(returned)
     grant = validate(read_json(stage / "config" / ".credentials.json").get("claudeAiOauth"))
     if grant["expiresAt"] <= time.time() * 1000:
         raise Refusal(12)
@@ -220,13 +228,57 @@ def verified_login(claude, stage, email):
     return returned, grant
 
 
-def tell_signed_in(scratch, returned):
-    # Only an address that passed address() crosses, and nothing else of Claude's output: no token, no grant. A
-    # failure to write leaves the refusal as it is.
+def tell(scratch, name, line):
+    # Only an address that passed address(), or an account directory's name, crosses, and nothing else of Claude's
+    # output: no token, no grant. A failure to write leaves the outcome as it is.
     with contextlib.suppress(OSError):
-        fd = os.open(scratch / SIGNED_IN, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(returned.encode() + b"\n")
+        out = os.open(scratch / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(out, "wb") as f:
+            f.write(line.encode() + b"\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+
+def tell_signed_in(scratch, returned):
+    tell(scratch, SIGNED_IN, returned)
+
+
+def filing(pairs):
+    # --file EMAIL=DIR, one for each other account a login may belong to: its email and its account directory.
+    out = []
+    for pair in pairs or []:
+        email, sep, path = pair.partition("=")
+        if not sep or not path:
+            raise Refusal(13)
+        out.append((address(email), Path(path)))
+    return out
+
+
+def file_login(scratch, account, dfd, hint, others, email, grant):
+    # The login is kept under the account whose email it is. The one the sign-in was started for: as ever. Another
+    # known account: saved there under that account's own lock (waited for, never taken while it is held: two
+    # sign-ins that each end as the other's account would otherwise wait on each other for ever), and its name told
+    # to the runner, so the server moves the conversation to the account that holds the login. An identity that is
+    # no account here cannot be kept anywhere it would be read from: refused, naming who signed in.
+    if hint is None or address(email) == address(hint):
+        save(dfd, account, email, grant)
+        return
+    tell_signed_in(scratch, email)
+    for other_email, other in others:
+        if other_email != address(email) or other.parent != account.parent or other == account:
+            continue
+        deadline = time.monotonic() + FILE_WAIT_SECONDS
+        while True:
+            try:
+                with locked_account(other, wait=False) as other_dfd:
+                    save(other_dfd, other, email, grant)
+                tell(scratch, FILED_UNDER, other.name)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Refusal(13)
+                time.sleep(0.2)
+    raise Refusal(11)
 
 
 def renew(claude, stage):
@@ -299,6 +351,51 @@ def included_windows(data):
     return weekly, fable, window("five_hour")
 
 
+def reset_instant(value):
+    """A reset time as whole Unix seconds, or 0: a number of seconds, or an ISO 8601 instant. Nothing else is one."""
+    seconds = None
+    if type(value) in (int, float) and math.isfinite(value):
+        seconds = value
+    elif isinstance(value, str) and 0 < len(value) <= 64:
+        with contextlib.suppress(ValueError, OverflowError):
+            text = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+            # Any number of fraction digits, as six: older Pythons read only three or six.
+            text = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], text, count=1)
+            stamp = datetime.datetime.fromisoformat(text)
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=datetime.timezone.utc)
+            seconds = stamp.timestamp()
+    if seconds is None or not 0 < seconds <= 2 ** 53:
+        return 0
+    return math.ceil(seconds)
+
+
+def usage_reading(data):
+    """What `usage` prints, five whole numbers and nothing else of the answer: the weekly, Fable and five-hour
+    percentages used (-1: not read); 1 when extra usage is on (the account may run past a used-up window, so nothing
+    is claimed of its credits), else 0; and when the credits come back, in Unix seconds: the latest reset of the
+    account's own windows that are used up (five-hour, weekly), 0 when none is used up or the answer gives no time. A
+    Fable-only limit is a model limit and gives no reset here."""
+    weekly, fable, short = included_windows(data)
+    extra = data.get("extra_usage")
+    beyond = 1 if isinstance(extra, dict) and extra.get("is_enabled") is True else 0
+    resets = 0
+
+    def used_up(percent, at):
+        nonlocal resets
+        if percent >= 100:
+            resets = max(resets, reset_instant(at))
+
+    for name, percent in (("seven_day", weekly), ("five_hour", short)):
+        window = data.get(name)
+        if isinstance(window, dict):
+            used_up(percent, window.get("resets_at"))
+    for item in data.get("limits") or []:
+        if isinstance(item, dict) and item.get("kind") == "weekly_all":
+            used_up(weekly, item.get("resets_at"))
+    return weekly, fable, short, beyond, resets
+
+
 def subscription_usage(bearer):
     conn = http.client.HTTPSConnection("api.anthropic.com", timeout=5)
     try:
@@ -311,7 +408,7 @@ def subscription_usage(bearer):
         body = response.read(BOUND + 1)
         if len(body) > BOUND:
             raise Refusal(13)
-        return included_windows(json.loads(body))
+        return usage_reading(json.loads(body))
     finally:
         conn.close()
 
@@ -321,6 +418,7 @@ def main():
     parser.add_argument("operation", choices=["enroll", "access", "usage"])
     parser.add_argument("--account-dir", required=True, type=Path)
     parser.add_argument("--email", default=None)
+    parser.add_argument("--file", action="append", default=None, metavar="EMAIL=ACCOUNT-DIR")
     parser.add_argument("--claude", required=True, type=Path)
     args = parser.parse_args()
     account = args.account_dir
@@ -328,6 +426,7 @@ def main():
         raise Refusal(13)
     if args.email is not None or args.operation == "access":
         address(args.email)
+    others = filing(args.file) if args.operation == "enroll" else []
     os.umask(0o077)
     with locked_account(account) as dfd:
         if args.operation == "enroll":
@@ -336,11 +435,12 @@ def main():
             if scratch != account / ".signin" or scratch.is_symlink() or not scratch.is_dir():
                 raise Refusal(13)
             (scratch / SIGNED_IN).unlink(missing_ok=True)
+            (scratch / FILED_UNDER).unlink(missing_ok=True)
             with tempfile.TemporaryDirectory(dir=scratch, prefix="login-") as raw:
                 stage = Path(raw)
                 fresh_stage(stage)
                 email, grant = verified_login(args.claude, stage, args.email)
-                save(dfd, account, email, grant)
+                file_login(scratch, account, dfd, args.email, others, email, grant)
             return
         store = read_store(account, args.email)
         grant = validate(store.get("credential"))
@@ -368,7 +468,8 @@ def read_store(account, email):
 
 
 def give(operation, grant):
-    # The network query happens after releasing the slot lock. Only percentages leave the helper.
+    # The network query happens after releasing the slot lock. Only five numbers leave the helper (usage_reading):
+    # three percentages, whether extra usage is on, and the reset time of a used-up window.
     if operation == "usage":
         print(*subscription_usage(grant["accessToken"]))
     else:

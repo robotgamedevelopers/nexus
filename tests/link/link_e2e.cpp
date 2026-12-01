@@ -66,6 +66,7 @@
 #include <cerrno>
 
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1767,8 +1768,14 @@ int verifiedClaude(const std::string& binary, const std::string& dir, const std:
     accounts::Account row{account, "claude"};
     row.email = "work@example.test";
     row.signInOnUse = true;
-    registry.accounts = {row, accounts::Account{other, "claude"}};
-    registry.ais = {{"fixture-ai", {account}, account}, {"fixture-other", {other}, other}};
+    // A second account of the same AI, whose email is the identity the fake provider gives for the "Other" code: a
+    // sign-in started for work that comes back as it is that account's login, kept there.
+    const std::string second = "second";
+    accounts::Account also{second, "claude"};
+    also.email = "other@example.test";
+    also.signInOnUse = true;
+    registry.accounts = {row, accounts::Account{other, "claude"}, also};
+    registry.ais = {{"fixture-ai", {account, second}, account}, {"fixture-other", {other}, other}};
     CHECK(writeFile(config + "/accounts.json", accounts::accountsText(registry)));
     CHECK(writeFile(config + "/ais.json", accounts::aisText(registry)));
     CHECK(writeFile(dir + "/config", "claude " + fakeClaude + "\n"));
@@ -1822,13 +1829,21 @@ int verifiedClaude(const std::string& binary, const std::string& dir, const std:
         w.session->add(signInAction(sync::ActionKind::SignInCallback, flow, opener,
                                     "code=" + code + "&state=" + kFakeState));
         if (wrong) {
-            if (!until([&] { return notice("You signed in to Claude as other@example.test, but this account is " +
-                                           row.email); })) {
+            // The browser came back as other@example.test, which is the account `second`'s email (Glenn, 2026-12-01:
+            // "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end." and
+            // "Stop with the silly cross-account shit."). Nothing is refused: the login is kept under second, the
+            // conversation moves there, and work is as it was, still to sign in. (An email that is no account's here
+            // is refused by name: signin_functional_enrollment_failure, claude_auth_verified.)
+            const auto onAccount = [&] { return w.session->state().sessions().front()->info.account; };
+            if (!until([&] { return onAccount() == second; })) {
                 CHECK(false);
                 return 1;
             }
+            CHECK(std::filesystem::exists(accounts + "/" + second + "/verified-claude.json"));
             CHECK(selectedNeedsLogin(true) && !std::filesystem::exists(verified));
             CHECK(readFile(accounts + "/" + account + "/oauth-token") == kFakeToken);
+            CHECK(!notice("did not finish") && !notice("Could not sign in") && !notice("different email"));
+            CHECK(control(dir, "config sign-in " + second) == "OK signed in");
         } else {
             if (!until([&] { return selectedNeedsLogin(false); })) { CHECK(false); return 1; }
             CHECK(std::filesystem::exists(verified) && control(dir, "config sign-in " + account) == "OK signed in");
@@ -2424,7 +2439,24 @@ std::string stageBuild(const std::string& binary, const std::string& stage, cons
     for (const std::string& d : {stage, stage + "/bin", stage + "/drivers"}) {
         if (::mkdir(d.c_str(), 0755) != 0 && errno != EEXIST) return {};
     }
-    if (runCommand(Command{"/bin/cp", {binary, stage + "/bin/nexus-server"}, "cp"}, 30).code != 0) return {};
+    // On macOS the program is Nexus.app's executable, and a build signed with a team identity binds the bundle's
+    // Info.plist and resources: a bare copy of the executable fails its signature and the kernel kills it at exec (the
+    // studio, 2026-12-01: every install test's server SIGKILLed, an empty server log). So the stage holds the bundle
+    // whole with bin/nexus-server a link into it, as docs/builds.md "Staging a build of the one program" stages one.
+    // Elsewhere (Linux) the program is copied as it is.
+    char resolved[PATH_MAX];
+    if (::realpath(binary.c_str(), resolved) == nullptr) return {};
+    const std::string program = resolved;
+    const std::string inBundle = ".app/Contents/MacOS/";
+    const std::size_t at = program.rfind(inBundle);
+    if (at != std::string::npos) {
+        const std::string bundle = program.substr(0, at + 4);
+        const std::string exe = program.substr(at + inBundle.size());
+        if (runCommand(Command{"/usr/bin/ditto", {bundle, stage + "/Nexus.app"}, "ditto"}, 60).code != 0) return {};
+        if (::symlink(("../Nexus.app/Contents/MacOS/" + exe).c_str(), (stage + "/bin/nexus-server").c_str()) != 0) return {};
+    } else if (runCommand(Command{"/bin/cp", {program, stage + "/bin/nexus-server"}, "cp"}, 30).code != 0) {
+        return {};
+    }
     const CommandResult formats = runCommand(Command{binary, {"builds", "formats"}, "builds formats"}, 30);
     if (formats.end != CommandResult::End::Exited || formats.code != 0 ||
         formats.out.find("format server-swap ") == std::string::npos) {

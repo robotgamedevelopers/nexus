@@ -205,6 +205,11 @@ struct Output {
     std::optional<bool> signedIn;
     bool usageLimit = false;
     std::string account;
+    // With usageLimit: when the harness said the usage comes back (Unix seconds; 0: it gave none), for what the hub
+    // knows of the account (Hub::reportLimit).
+    std::uint64_t limitResetAt = 0;
+    // A turn was answered with no error on this account: it has credits (Hub::reportAnswered).
+    std::optional<std::string> answeredOn;
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
     bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it

@@ -345,6 +345,7 @@ To widen it for your machine, add a directory to `process_wall.work_roots` (read
 | Client `text_zoom` | Integer `current` text scale step, signed key `delta`, inclusive `min` and `max` supported by the renderer | An integer in range. On an invalid answer the window keeps the current scale and reports the error. |
 | Server `account_after_limit` | `current` account name, `linked` names in configuration order, and `eligible` names of other signed-in linked subscriptions that have not exhausted this request | An eligible name, or `None` to stay. An invalid answer keeps the session on its current account and adds a notice. |
 | Server `long_turn_seconds` | none | A whole number of seconds from 0 to 86400: a turn that ran at least this long marks its session "needs you" when it ends (`src/sync/attention.h`); 0 turns it off. Stock policy reads `attention.long_turn_seconds`, 120 by default. Any other answer reads 120. |
+| Server `credits_reuse_seconds` | none | A whole number of seconds from 0 to 86400: how long what the server knows of an account's credits is used again without asking, so that switching back to an account shows its state at once (`src/sync/credit_checks.h`, "Credits at a switch" below); 0 uses nothing again. It never makes a usage lookup more often than once per account per five minutes: that is the rule, not a setting. Stock policy reads `credits.reuse_seconds`, 300 by default. Any other answer reads 300. |
 | Server `app.notice` kind `driver_error` | `id` (a message id, `src/server/driver_messages.h`), `ai`, `harness` (its display name), `harness_id`, `cause` (the error's cause as a sentence) | The plain sentence the transcript shows for a driver's or the server's error, ahead of its technical text (shown one click away). Stock policy words each id in `driver_messages` (`{AI}` the AI's name capitalised, `{ai}` as it is, `{harness}`, `{cause}`) and maps a harness id to a name through `harness_names` when given. A sentence over the transcript's limit, or a failing policy, leaves the technical text alone. |
 | Server `process_wall` | `home`, `ai_dirs` (each AI's directory on this machine), `temp` (TMPDIR as given and resolved, the login's temporary directory, `/tmp`, `/private/tmp`), `install` (this build's directory), `harness_state` (`~/.nexus/server/harness`) | `{read, write, harness}`, each a list of absolute directories: what every process the server starts may read and write (see "The process wall" below). The server drops what no policy may grant; a failing policy grants nothing. |
 | Server `model_after_limit` | `ai`, concrete `account`, current `model` after a Claude Fable limit | The model to offer on the same account, or `None` to omit this choice. Stock policy reads `fable_fallback_model`, defaulting to the Claude `opus` alias. The server resumes only when the person selects an available option. |
@@ -749,8 +750,9 @@ in one line that lists the choices, and nothing changes.
 bounded transcript handoff. `/goal <text>` stores the goal (a setting) and sends its text as the person's prompt, so
 while out of credits that prompt is the check, as any prompt of the person's is. `/usage` while out of credits shows
 what the server already knows of the account; Nexus sends no usage request of its own to the provider for it (AGENTS.md,
-"Nexus uses a provider's paid account as the client the provider expects": a lookup only when the person asks, at most
-once per five minutes per account). There is no `/status`: that is a harness's command, and passes to the AI.
+"Nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
+`/usage` or by switching a session to the account, at most once per five minutes per account, and once more after the
+account's reset time arrived). There is no `/status`: that is a harness's command, and passes to the AI.
 
 Every server answer is a notice marked `answer` (`Hub::applyMessage`, `Hub::set`: `/info`, `/usage`, the `/model` and
 `/effort` lists, a setting changed, `/goal`'s status, "Context compacted", a native service's reply, and the reason a
@@ -919,6 +921,57 @@ again. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, 
 `supervisor_unit_credits_switch`, `supervisor_unit_credits_cursor`, `sync_unit` `out_of_credits_reaches_the_window` and
 `window_functional_out_of_credits` test it. The hold is in memory too: a swap keeps it (the reset time travels with
 the credits; the account is the session's), a restart forgets it with the bubble.
+
+#### Credits at a switch
+
+Glenn, 2026-12-01: "when you switch, could you please check to see if the account has credits -- and if it does, go to
+a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for the latest selected account." and
+"This will fix the common case where one sub runs out, and then i want to quickly scrub my other accounts to switch to
+one that has credits available, see". A person's switch of a session's account (`/switch`, `/select`, Up or Down on an
+empty prompt, the picker) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
+account. yes. correct."). The server answers it from what it knows, or looks the account's usage up
+(`src/sync/credit_checks.h`, `Hub::set`, `Hub::usageLooked`):
+
+- **Ready, or out, at once.** The account has credits, or nothing is known of it: the session is ready, the blue cursor
+  and no bubble. The account is out: the "Out of credits" bubble above shows for the newly selected account, with its
+  email and its own "Resets at" line when a reset time was given, without a prompt sent to reach the limit first.
+  While a lookup runs nothing is drawn of it: the tab is ready until the answer says otherwise.
+- **Never another account's bubble.** The bubble is the session's current account's, always. The bubble of the account
+  just left goes in the same step as the switch, and an answer for an account the session has left never draws
+  anything, however late it arrives. So scrubbing through accounts never flickers: no bubble appears for a few frames
+  and goes.
+- **What is known.** A lookup's answer, or a turn's own evidence: a harness reported the account's usage limit (out,
+  with its reset time when it gave one), or a turn on it was answered with no error (it has credits). An answer is
+  used again for `credits.reuse_seconds` (300 by default), so switching back within that time shows the state with no
+  new lookup. A bubble already shown stays until a newer answer, a switch, or its reset time.
+- **The reset time.** Glenn, 2026-12-01: "the exception being I think if the account reset time has arrived! edge-y but
+  yes :)". An "out" answer stands only until the reset time it came with: at that time the bubble goes, the account is
+  unknown again, and the next lookup a person asks for runs even within the five minutes, once per reset. "Out" with
+  no reset time keeps the plain reuse time.
+- **Which accounts are looked up.** A verified Claude subscription (the helper's `usage`, which never renews the login)
+  and a Codex subscription on the standard RPC driver (`nexus_rpc.usage`): one lookup in flight per account, off the
+  server's loop, at most once per account per five minutes. Claude is out when its five-hour or its weekly window is
+  used up; a Fable-only limit is a model limit, never out of credits; with extra usage on nothing is claimed. Codex is
+  out when a window is used up and the account has no credits. The reset time is the latest reset of the used-up
+  windows, and "Resets at" is not drawn when the answer gives none. Every other account is never looked up, and shows
+  only what its own turns said: a legacy Claude slot with no email, Grok, Muse, Antigravity (an API-billed account has
+  no included usage and never shows the bubble from here). Nothing newer can be had of those without a turn, so a
+  turn's "out" with a reset time is used until that time, and one with none for the reuse time. A lookup that fails
+  claims nothing: the tab stays ready, never a false "Out of credits".
+- **It holds nothing.** A bubble shown from an answer puts no hold on the account: the person's prompt goes and is the
+  check, a turn answered with no error removes the bubble, and a wake or a bus message that reaches the limit takes
+  the rules above ("Out of credits").
+- **The server's own switch.** The rotation at a limit asks nothing of the account it moves to, and never moves a
+  session to an account known to be out (until its reset time, or for the reuse time when none was given). With
+  every other account known out, the session stays, out of credits, and the server log says so once, with the
+  soonest reset known; the transcript says nothing more, as above.
+
+`models/OutOfCredits.tla` holds the rules (`BubbleOnItsAccount`, `ShownIsKnownOut`, `NeverOutWithCredits`,
+`NoBubblePastReset`, `FreshOutIsShown`, `CheckEnds`, with reversed witnesses for a stale result painting the bubble,
+no bubble until a prompt reaches the limit, a failed lookup painting it, and an "out" shown past its reset time);
+`credits_walk` binds them to the hub and the supervisor together. What the server knows of an account's credits is
+held in memory only: a server that starts again, or is swapped, knows nothing of it, so the tab is ready until the
+next switch or the next turn says otherwise.
 
 ### Editing motion in the client profile
 

@@ -253,6 +253,14 @@ bool isKeptOut(std::string_view dir) {
 }
 const char* const kKeptOutRule = "an absolute directory other than \"/\", printable, at most 4096 bytes, as \"/data\"";
 
+// An AI's "memory": an absolute directory other than the root (isDir). That it exists, and is not one an AI may not
+// reach, is the driver's to check where it runs (drivers/claude/src/memory.ts).
+bool isMemory(std::string_view dir) {
+    return isKeptOut(dir);
+}
+const char* const kMemoryRule =
+    "an absolute directory other than \"/\", printable, at most 4096 bytes, as \"/Users/me/memory\"";
+
 } // namespace
 
 const Account* Registry::account(std::string_view name) const {
@@ -405,6 +413,10 @@ std::vector<std::string> problems(const Registry& r) {
                           "which is not in its \"accounts\"; add it to \"accounts\", or set \"default\" to one of " +
                           "them or to null");
         }
+        if (!f.memory.empty() && !isMemory(f.memory)) {
+            out.push_back("ais.json: the AI \"" + f.name + "\"'s \"memory\" \"" + f.memory + "\" is not " +
+                          kMemoryRule + "; correct it, or remove it to keep the AI's memory in nexus's own place");
+        }
         std::set<std::string> instances;
         for (const Instance& i : f.instances) {
             const std::string named = "ais.json: the AI \"" + f.name + "\"'s instance \"" + i.name + "\"";
@@ -477,7 +489,9 @@ std::string aisText(const Registry& r) {
         const AI& f = r.ais[i];
         s += std::string(i == 0 ? "\n" : ",\n") + "    {\n      \"name\": " + quoted(f.name) +
              (f.admin ? ",\n      \"admin\": true" : "") + ",\n      \"limit\": " + (f.limit ? "true" : "false") +
-             (f.retireAtIdle ? "" : ",\n      \"retire_at_idle\": false") + ",\n      \"accounts\": [";
+             (f.retireAtIdle ? "" : ",\n      \"retire_at_idle\": false") +
+             // Written only when given, so a file without it is saved as it was.
+             (f.memory.empty() ? std::string() : ",\n      \"memory\": " + quoted(f.memory)) + ",\n      \"accounts\": [";
         for (std::size_t k = 0; k < f.accounts.size(); ++k) {
             s += std::string(k == 0 ? "\n" : ",\n") + "        " + quoted(f.accounts[k]);
         }
@@ -629,10 +643,16 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
             continue;
         }
         AI f;
-        bool ok = onlyKeys(r, e, {"name", "admin", "limit", "retire_at_idle", "accounts", "default", "instances"},
-                           "an AI");
+        bool ok = onlyKeys(r, e, {"name", "admin", "limit", "retire_at_idle", "memory", "accounts", "default",
+                                  "instances"}, "an AI");
         ok = stringField(r, e, "name", "an AI", true, false, &f.name) && ok;
         const std::string named = f.name.empty() ? std::string("an AI") : "the AI \"" + f.name + "\"";
+        // Absent: nexus's own place for the AI's memory. Given: an absolute directory (isMemory).
+        if (stringField(r, e, "memory", named, false, false, &f.memory) && !f.memory.empty() && !isMemory(f.memory)) {
+            r.errorAt(e, named + "'s \"memory\" \"" + f.memory + "\" is not " + kMemoryRule,
+                      "correct it, or remove it to keep the AI's memory in nexus's own place for it");
+            ok = false;
+        }
         // Absent: not admin. An admin's "limit" defaults to false: it runs with no sandbox (problems() refuses an
         // admin that says "limit": true).
         ok = boolField(r, e, "admin", named, false, &f.admin) && ok;
@@ -844,6 +864,10 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
         if (was->limit != f.limit) {
             out.push_back("AI " + f.name + "'s limit " + (was->limit ? "true" : "false") + " -> " +
                           (f.limit ? "true" : "false"));
+        }
+        if (was->memory != f.memory) {
+            out.push_back("AI " + f.name + "'s memory " + (was->memory.empty() ? std::string("nexus's own") :
+                          was->memory) + " -> " + (f.memory.empty() ? std::string("nexus's own") : f.memory));
         }
         if (was->accounts != f.accounts) {
             out.push_back("AI " + f.name + "'s accounts " + list(was->accounts) + " -> " + list(f.accounts));

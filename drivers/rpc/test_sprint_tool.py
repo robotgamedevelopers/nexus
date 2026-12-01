@@ -39,9 +39,11 @@ class SprintTool(unittest.TestCase):
         _, log, _ = self.call(0, b"", b"", {"action": "stream add", "args": ["secret-stream", "--repo", "o/r"]})
         self.assertEqual(log, "nexus-mcp: nexus-sprint stream add exit 0\n")
 
-    def test_the_schema_offers_no_service_verb_and_no_acting_name(self):
+    def test_the_schema_offers_no_acting_name(self):
+        # The server's service verbs (run, worker, dash) are refused by nexus-sprint itself (tools/sprint/main_test.go), never
+        # by a lookahead here: Antigravity's toolbox does not build with one.
         verb = re.compile(sprint_tool.TOOL["inputSchema"]["properties"]["action"]["pattern"])
-        for refused in ("run", "worker", "dash", "run x", "Take", "take --as", "a b c d", ""):
+        for refused in ("Take", "take --as", "a b c d", ""):
             self.assertIsNone(verb.match(refused), refused)
         # Every verb nova-sprint has, and one it adds later (work add), with no change here.
         for ok in ("take", "finish", "next", "hook", "land", "judge", "stream add", "policy set", "friend set",

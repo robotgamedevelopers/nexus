@@ -30,6 +30,7 @@
   "auto_accounts": true,
   "process_wall": {"work_roots": ["~/NexusWorkspaces"], "reads": []},
   "attention": {"long_turn_seconds": 120},
+  "credits": {"reuse_seconds": 300},
   "take_queue": {"join": "\n\n"},
   "notification_quiet_ais": [],
   "driver_messages": {

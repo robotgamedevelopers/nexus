@@ -281,7 +281,7 @@ export const kRunsLaterUnderHome = [
 /** The names nexus-server keeps in its directory, ~/.nexus/server (src/server/home.h), whether they exist yet or not. */
 const kServerNames = [
     'config', 'drivers', 'nexus-config', 'store', 'server.sock', 'server.log', 'signin.sock', 'signin-bin', 'accounts', 'harness', 'vault', 'vault-jobs', 'tool-grants', 'fleet-config',
-    'services.json', 'policy.bundle.json', 'policy-runtime', 'nova-registry.json', 'catalogs', 'ai-info',
+    'services.json', 'policy.bundle.json', 'policy-runtime', 'nova-registry.json', 'catalogs', 'ai-info', 'ais',
 ];
 
 /**
@@ -291,24 +291,27 @@ const kServerNames = [
  * nexus-server and the other sessions read or run.
  */
 export function nexusOutsideState(home: string, configDir: string, list: (dir: string) => string[]): string[] {
-    const top = `${home}/.nexus`;
-    if (!configDir.startsWith(`${top}/`)) {
+    return outsideOf(`${home}/.nexus`, configDir, list, nexusNames(home));
+}
+
+/** The names nexus has in its own directories under `home` whether they exist yet or not: kServerNames, and `server`. */
+function nexusNames(home: string): (dir: string) => readonly string[] {
+    return (dir) => dir === `${home}/.nexus/server` ? kServerNames : dir === `${home}/.nexus` ? ['server'] : [];
+}
+
+/**
+ * Everything in `top` but the way down to `own`: at each level from `top` down to `own`, every other entry, those on
+ * disk (`list`) and those `names` gives for that level. `top` whole when `own` is not in it.
+ */
+export function outsideOf(top: string, own: string, list: (dir: string) => string[],
+    names: (dir: string) => readonly string[] = () => []): string[] {
+    if (!own.startsWith(`${top}/`)) {
         return [top];
     }
-    const steps = configDir.slice(top.length + 1).split('/');
     const out: string[] = [];
     let dir = top;
-    for (const step of steps) {
-        const names = new Set(list(dir));
-        if (dir === `${top}/server`) {
-            for (const n of kServerNames) {
-                names.add(n);
-            }
-        }
-        if (dir === top) {
-            names.add('server');
-        }
-        for (const n of names) {
+    for (const step of own.slice(top.length + 1).split('/')) {
+        for (const n of new Set([...list(dir), ...names(dir)])) {
             if (n !== step) {
                 out.push(`${dir}/${n}`);
             }
@@ -316,6 +319,25 @@ export function nexusOutsideState(home: string, configDir: string, list: (dir: s
         dir = `${dir}/${step}`;
     }
     return out;
+}
+
+/**
+ * `config` with every path that holds one of `own` (the AI's memory directory, both forms) replaced by everything in
+ * it but the way down to that one (outsideOf): the AI may write that directory, and still nothing beside it or above
+ * it. A path that is one of `own`, or inside one, stays (wallOptions refuses such a memory directory first).
+ */
+export function carveOut(config: readonly string[], own: readonly string[], home: string,
+    list: (dir: string) => string[] = listDir): string[] {
+    const out: string[] = [];
+    for (const p of config) {
+        const inner = own.find((m) => m !== p && within(m, p));
+        if (inner === undefined) {
+            out.push(p);
+        } else {
+            out.push(...carveOut(outsideOf(p, inner, list, nexusNames(home)), own, home, list));
+        }
+    }
+    return [...new Set(out)];
 }
 
 /**
@@ -891,16 +913,17 @@ export function hasWildcard(path: string): boolean {
 export function wallOptions(account: Account, home: string, cwd: string, stderr: (data: string) => void,
     egressPort: number, env: Readonly<Record<string, string | undefined>>,
     layers: { hook: boolean } = { hook: true }, limited = false, keepsOut: readonly string[] = [], writeDirs: readonly string[] = [],
-    readDirs: readonly string[] = []): WallOptions {
+    readDirs: readonly string[] = [], memoryDir?: string): WallOptions {
     // Claude's sandbox reads its paths as patterns: a wildcard character in one would grant or deny other places than it
     // names, so a home, directory or keep-out holding one refuses the start, as a configured directory does.
     const refuseWildcard = (path: string) => {
         if (hasWildcard(path)) throw new Error(`${path} holds a wildcard character (* ? [ ]) or a control character, which the sandbox would read as a pattern; use a directory without one`);
     };
-    [home, cwd, ...keepsOut].forEach(refuseWildcard);
+    [home, cwd, ...keepsOut, ...(memoryDir === undefined ? [] : [memoryDir])].forEach(refuseWildcard);
     const programs = programsOf(home, process.execPath, kDriverDir, env);
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
-    const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders'])];
+    const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders',
+        ...(memoryDir === undefined ? [] : [memoryDir])])];
     // An AI that is not limited is held to the process wall the server names (processWallDirs, docs/policy.md "The
     // process wall"): the limit's reads and writes, widened to the wall's directories.
     // Its directory by its real path, as the driver resolves a limited AI's once (run.ts prepare): Claude's file tools
@@ -939,11 +962,33 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     if (dotGitKind === 'other' || (dotGitKind === 'none' && process.platform === 'darwin')) {
         wall.config.push(...bothForms(dotGit));
     }
+    // The AI's own memory (memory.ts), the same on every account: its file tools and shell read and write that one
+    // directory, wherever it is (in ~/.nexus, nexus's own place for it), and nothing beside it or above it. Never one
+    // that is or holds a login, a keep-out or a file that runs outside the sandbox.
+    const memory = memoryDir === undefined ? [] : bothForms(memoryDir);
+    if (memory.some((m) => [...wall.secrets, ...keepsOut].some((p) => within(m, p) || within(p, m)) ||
+            wall.config.some((p) => within(p, m)))) {
+        throw new Error(`The AI's memory directory ${memoryDir ?? ''} is, holds or is inside a login, a keep-out or a file `
+            + 'that runs outside the sandbox; give the AI another "memory" in ais.json (docs/accounts.md)');
+    }
+    if (memory.length > 0) {
+        const carved = carveOut(wall.config, memory, home);
+        wall.config.splice(0, wall.config.length, ...carved);
+    }
     if (limit && wide) {
         widenToWall(limit, wide, [...wall.secrets, ...wall.config, ...keepsOut]);
     }
     const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
     const wideWrites = limit && wide ? limit.roots.filter((r) => r !== here) : [];
+    if (limit) {
+        for (const m of memory) {
+            limit.allowRead.push(m);
+            limit.allowWrite.push(m);
+            limit.roots.push(m);
+        }
+    }
+    // Claude's own limit on its file tools takes the memory as one of its working directories.
+    const memoryRoots = limit && memoryDir !== undefined ? [memoryDir] : [];
     for (const dir of new Set([...directories, ...readDirs.map(d => realpathSync(d))])) {
         const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
         if (!limit || !statSync(dir).isDirectory() || limitRefusal(dir, home) ||
@@ -963,7 +1008,8 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     };
     return {
         spawnClaudeCodeProcess: spawnWithToken(account.token, stderr),
-        ...(directories.length || wideWrites.length ? {additionalDirectories: [...new Set([...directories, ...wideWrites])]} : {}),
+        ...(directories.length || wideWrites.length || memoryRoots.length
+            ? {additionalDirectories: [...new Set([...directories, ...wideWrites, ...memoryRoots])]} : {}),
         sandbox: wallSandbox(wall, writable, egressPort, limit),
         settings: { permissions: { deny: wallDenyRules(wall, limit), ...permissions }, ...kNoSettingsHooks },
         hooks: layers.hook ? wallHooks(wall, here, home, realFs, limit) : {},

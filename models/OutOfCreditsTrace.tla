@@ -5,30 +5,47 @@
 (* code's cursor look is the spec's.                                       *)
 (*                                                                         *)
 (* tests/server/credits_walk drives the real driver supervisor             *)
-(* (Supervisor with server/credits.h, shownInTranscript) and the window's  *)
-(* cursor (sync::withCredits, cursorFrom, cursorLook) with a seeded random *)
-(* walk and writes OutOfCreditsTraceData.tla beside this module: one       *)
-(* record per step, the state after it. Each record after the first must   *)
-(* be one step of OutOfCredits' Next from the one before, or no change; a  *)
-(* record whose look is not the spec's is no step (a deadlock). Every      *)
-(* invariant of OutOfCredits is checked on the trace.                      *)
+(* (Supervisor with server/credits.h, shownInTranscript), the real hub     *)
+(* over it (sync::Hub with sync/credit_checks.h: the check of an account's *)
+(* credits at a person's switch, the lookups' results however late, the    *)
+(* rotation, the reset times) and the window's cursor (sync::withCredits,  *)
+(* cursorFrom, cursorLook) with a seeded random walk and writes            *)
+(* OutOfCreditsTraceData.tla beside this module: one record per step, the  *)
+(* state after it. Each record after the first must be one step of         *)
+(* OutOfCredits' Next from the one before, or no change; a record whose    *)
+(* look is not the spec's, or whose bubble's reset time is not the known   *)
+(* answer's, is no step (a deadlock). Every invariant of OutOfCredits is   *)
+(* checked on the trace.                                                   *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, OutOfCreditsTraceData
 
-VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, l
+VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
+          known, kreset, fresh, watch, shownOn, flying, l
 
 C == INSTANCE OutOfCredits
 
-specVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
-traceVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, l>>
+specVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
+              known, kreset, fresh, watch, shownOn, flying>>
+traceVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
+               known, kreset, fresh, watch, shownOn, flying, l>>
 
-Sound(r) == r.look = C!LookOf(r.credits, r.open, r.errored)
+\* The walk writes what the hub knows of each account as a record by account name.
+ByAccount(rec) == [a \in C!Accounts |-> rec[a]]
+
+\* The look the hub's bubble and the supervisor's activity give is the spec's, and the bubble drawn from an answer
+\* carries that answer's reset time.
+Sound(r) ==
+    /\ r.look = C!LookOf(IF r.credits = "out" \/ r.shownOn # "none" THEN "out" ELSE "have", r.open, r.errored)
+    /\ r.shownOn \in C!Accounts => r.shownReset = r.kreset[r.shownOn]
+    /\ r.shownOn = "none" => r.shownReset = "none"
 
 Is(k) ==
     LET r == Trace[k] IN
     /\ credits = r.credits /\ held = r.held /\ open = r.open /\ errored = r.errored /\ bubbles = r.bubbles
     /\ said = r.said /\ sent = r.sent /\ reset = r.reset /\ given = r.given /\ account = r.account
     /\ outOn = r.outOn /\ blockedOn = r.blockedOn
+    /\ known = ByAccount(r.known) /\ kreset = ByAccount(r.kreset) /\ fresh = r.fresh /\ watch = r.watch
+    /\ shownOn = r.shownOn /\ flying = r.flying
     /\ Sound(r)
 
 Becomes(k) ==
@@ -36,6 +53,8 @@ Becomes(k) ==
     /\ credits' = r.credits /\ held' = r.held /\ open' = r.open /\ errored' = r.errored /\ bubbles' = r.bubbles
     /\ said' = r.said /\ sent' = r.sent /\ reset' = r.reset /\ given' = r.given /\ account' = r.account
     /\ outOn' = r.outOn /\ blockedOn' = r.blockedOn
+    /\ known' = ByAccount(r.known) /\ kreset' = ByAccount(r.kreset) /\ fresh' = r.fresh /\ watch' = r.watch
+    /\ shownOn' = r.shownOn /\ flying' = r.flying
     /\ Sound(r)
 
 TraceMatches == Is(l)
@@ -65,5 +84,16 @@ ResetKept == C!ResetKept
 HeldWhileAhead == C!HeldWhileAhead
 AccountNamed == C!AccountNamed
 BlockedOnlyByItsAccount == C!BlockedOnlyByItsAccount
+WatchIsAccount == C!WatchIsAccount
+BubbleOnItsAccount == C!BubbleOnItsAccount
+ShownOnlyWatched == C!ShownOnlyWatched
+WatchingTurnShows == C!WatchingTurnShows
+ShownIsKnownOut == C!ShownIsKnownOut
+NeverOutWithCredits == C!NeverOutWithCredits
+NoBubblePastReset == C!NoBubblePastReset
+NoReusePastReset == C!NoReusePastReset
+FreshOutIsShown == C!FreshOutIsShown
+OneBubbleInAll == C!OneBubbleInAll
+FreshIsKnown == C!FreshIsKnown
 
 =============================================================================

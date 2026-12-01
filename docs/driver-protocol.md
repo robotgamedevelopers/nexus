@@ -18,6 +18,7 @@ The server starts the driver with these arguments:
 | `--model <model>` | the session's model, given when it has one (absent: the harness's default). The harness starts on it, so a driver started again (a handover, a resume) changes no model after its start, which a harness may show in the conversation as the person's own switch. A later change comes as a `settings` line. A value the drivers file's line gives is replaced |
 | `--effort <level>` | the session's effort, given when it has one, as `--model` |
 | `--keep-out <dir>` | with `--limit cwd` only, once per directory of ais.json's `"limit_keeps_out"` (`docs/accounts.md`, "limit"): one more absolute directory the limited AI is kept out of, on top of the ones the driver always keeps out. It only adds. A driver refuses it without `--limit cwd`, and refuses a directory that is not absolute, is `/` or holds a wildcard character (`*`, `?`, `[`, `]`: Claude's sandbox reads its paths as patterns, so the Claude driver also refuses to start in a working directory or with a HOME holding one); an older driver refuses the argument it does not know, so it never runs weaker |
+| `--memory-dir <dir>` | the Claude driver only, always given to it: the AI's own memory directory, the same on every account and in every directory it works in (`docs/accounts.md`, "Where an AI's memory lives"). The driver gives it to Claude as its auto-memory directory and lets the AI read and write it and nothing around it; it makes nexus's own place for it (`~/.nexus/server/ais/<AI>/memory`) when missing, and refuses to start when a directory ais.json names is not there. An older driver refuses the argument it does not know |
 | `--no-sandbox` | the AI is ais.json's admin (`docs/accounts.md`, "admin"): the driver runs the harness and every tool it serves with no sandbox at all, under the login's own access. Never given with `--limit cwd`; a driver refuses it beside `--limit`, `--keep-out` or a grant, and an older driver refuses the argument it does not know, so nothing runs unsandboxed by accident |
 | `--check` | the server's health check of the AI, given last and only to check: the driver does what its start does that reaches no model, no network service and nothing shared, writes `ready` or one `error` saying which step failed, and exits ([below](#checking-that-a-driver-can-start---check)). Never with `--resume`, `--model` or `--effort`; an older server never passes it |
 
@@ -59,17 +60,22 @@ verb nova-sprint adds needs no change in Nexus. The driver adds to the helper's 
 (a driver started with `--no-sandbox`) and the AI's own directory (its `--cwd`): a host file an argument names (a
 brief, a policy file, a dump, a backup directory, a local stream repository, or any argument starting with `/`, `~` or
 `file:`) must be inside that directory, its links resolved and a relative path taken from it, unless the AI is the
-admin. It returns nova-sprint's output with its exit status, and when nova-sprint refuses with "hook in first" for
-this AI (its bus hook, which the server keeps, has started again) runs that hook and the verb once more, saying so;
-it hooks the AI in as a worker only for a verb whose `nova-sprint help` says a worker runs it, never for a
-coordinator's verb, and never for the work board's verbs (`work add`, `work done` and the rest), which need no sprint
-hook and take no file. A coordinator's verb refused that way for a worker's row is refused in words that ask for no
-hook (the server keeps every AI's hook), and `identity` with no flags is read from `show`'s snapshot, which needs none.
+admin. It returns nova-sprint's output with its exit status. It runs only the verb the AI asked for and never acts as
+the AI without the AI asking: no sprint hook, no seat, no role (`models/SprintHook.tla`, `OnlyTheAIHooks`). When
+nova-sprint refuses with "hook in first" for this AI (it unhooked, or its bus hook, which the server keeps, has started
+again), the refusal is returned with the call that fixes it, `nexus_sprint {"action":"hook","args":["--role","<role>"]}`
+with the role nova-sprint has for the row, for the AI to make if it means to act; an unhook stays until the AI's own
+hook. A coordinator's verb refused that way for a worker's row is refused in words that name no worker's hook (its
+`nova-sprint help` says `who: coordinator`); the work board's verbs (`work add`, `work done` and the rest) need no
+sprint hook and take no file; and `identity` with no flags is read from `show`'s snapshot, which needs none.
 `show` with no record and `queue` return a summary of at most 16 KB unless the call says `full: true`; the verbs run as
 nova-sprint has them either way. nova-sprint runs with `NOVA_SPRINT_BUS_OWNER=nexus-server` beside `NOVA_SPRINT_AS`. nova-secrets
 exec's own first line (`SECRETS EXEC STARTING ...`) is taken off the output and put on the helper's standard error,
 and the driver writes it to the server log, never to the AI (`nexus_secrets exec` keeps reporting its own start and exit
-lines to the AI, as that tool documents).
+lines to the AI, as that tool documents). nova-sprint's UNSEEN line (open judgements older than the policy's
+`judgement_unseen`) keeps its count, but its fix, to run the bus hook under the harness's wake tool, is replaced by one
+an AI in Nexus can act on (`tools/sprint/unseen.go`): the server keeps its bus hook and shows it each NEEDS YOU as a
+turn, so the judgements wait for its answer, listed by `nexus_sprint next` and answered by `nexus_sprint judge`.
 
 The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
 server and session. The tool coordinates cooperating jobs on that host. Call `acquire`
