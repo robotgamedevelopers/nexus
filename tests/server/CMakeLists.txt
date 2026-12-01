@@ -496,6 +496,14 @@ foreach(seed 3 12 13)
     tlc_test(tlc_supervisor_trace_reports_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK REPORTS
              SEED ${seed} STEPS 1000)
 endforeach()
+# With swaps among the steps: the driver adopted alive, then retired at its idle point (Adopt, RetireStale). Seeds 1,
+# 4 and 6 retire two, two and three stale drivers; reports seed 6 retires one with agents and the harness's work about.
+foreach(seed 1 4 6)
+    tlc_test(tlc_supervisor_trace_swaps_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS
+             SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_supervisor_trace_swaps_reports_seed_6 SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS REPORTS
+         SEED 6 STEPS 1000)
 # A restart that loses the continuation must be rejected (seed 12 restarts with one owed).
 tlc_test(tlc_supervisor_trace_faulty_continue_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK REPORTS SEED 12 STEPS 1000 FAULTY continue)

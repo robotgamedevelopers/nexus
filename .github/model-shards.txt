@@ -40,8 +40,8 @@ supervisor-ai-big    pr       ^tlc_supervisor_ai_rest$                       -  
 supervisor-ai-unknown pr      ^tlc_supervisor_(ai_unknown$|limit)            -    -
 supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|steering)                 -    ^tlc_supervisor_(ai_temporal_[0-9]+|ai_rest|ai_unknown)$
 # A driver adopted from an older build (MCSupervisorStale.cfg: 21 s on four workers, most of it its liveness check).
-supervisor-stale     pr       ^tlc_supervisor_stale$                         -    -
-supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering|stale$)
+supervisor-stale     pr       ^tlc_supervisor_(stale$|witness_stale_|trace_swaps_) -    -
+supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering|stale$|witness_stale_|trace_swaps_)
 link-ensure          nightly  ^tlc_link_ensure$                              -    -
 link-one-window      nightly  ^tlc_link_one_window$                          -    -
 link-tabs            nightly  ^tlc_link_tabs$                                -    -
