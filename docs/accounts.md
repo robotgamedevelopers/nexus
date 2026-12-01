@@ -307,7 +307,7 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 With an empty prompt or with output focused, Up/Down cycles through this AI’s signed-in accounts for the current conversation. With a draft in focus, Up/Down moves the cursor between displayed lines.
 
-Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
+Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits, as Up and Down on an empty prompt do: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account. An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 
 
 Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.

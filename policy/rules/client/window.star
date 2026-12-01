@@ -60,6 +60,7 @@ _COMMAND_HELP = {
     "/compact": "Compact the current conversation context.",
     "/account": "Choose this AI's account: its signed-in accounts, and signing in to another.",
     "/select [email]": "Select an account for this conversation. Omit the email to choose from this AI’s slots.",
+    "/switch [email]": "The same as /select: switch this conversation to that account, or choose from the list.",
     "/login": "Choose a configured account slot to sign in. Other saved logins stay available.",
     "/logout": "Sign out of this AI's account and delete its saved login, after a confirm that names the email.",
     "/quiet": "Mute sounds for this conversation and selected account.",
@@ -511,7 +512,8 @@ def handle(event, state, config):
                         if saved[index] != current:
                             window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "switch:" + saved[index]])
             command = ui.get("draft", "").strip()
-            if command.split()[:1] == ["/select"]:
+            # /switch is /select by another name (Glenn, 2026-11-30: "switching did not work"): both, everywhere.
+            if command.split()[:1] in [["/select"], ["/switch"]]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
             elif command in ["/account", "/login"]:

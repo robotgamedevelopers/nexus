@@ -107,8 +107,8 @@ int main() {
         CHECK(is(bound(window, "Enter"), WindowCommand::OutputSelection, "quote"));
         CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
-    // /select typed: Enter and Command+Enter open the account menu's select, and the description is accepted.
-    for (const char* draft : {"/select", "/select a2@example.test"}) {
+    // /select or /switch (the same command, Glenn 2026-11-30: "switching did not work") typed: Enter and Command+Enter open the account menu's select, and the description is accepted.
+    for (const char* draft : {"/select", "/select a2@example.test", "/switch", "/switch a2@example.test"}) {
         nexus::WindowApplication window;
         describe(host, window, std::string(R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":false,"draft":")") +
             draft + "\"");

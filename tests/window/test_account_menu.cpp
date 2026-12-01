@@ -103,6 +103,7 @@ struct Window {
     std::vector<sync::SignInOffer> offers;
     std::uint64_t next = 1;
     std::vector<sync::EntryRef> notices;
+    sync::Credits credits;      // rowan's session: out of credits while `credits.out`
 
     explicit Window(PrVec2 size = PrVec2{1376, 1032}) : extent(size) {
         prFontSetSetSystem(fonts, system);
@@ -139,6 +140,7 @@ struct Window {
         auto r = std::make_shared<sync::SessionView>();
         r->id = kRowan;
         r->entries = notices;
+        r->credits = credits;
         r->info = {"rowan", "claude", current, "", ""};
         auto s = std::make_shared<sync::SessionView>();
         s->id = kStella;
@@ -710,6 +712,51 @@ void selectChoosesTheSessionSlot() {
     CHECK((picker.switches() == std::vector<std::string>{"7:a3", "set:7:a3"}));
 }
 
+// Out of credits on a1, every way of choosing another account still sends the switch (Glenn, 2026-11-30: "I really need
+// the ability to switch accounts while out of credits." and, of /switch, "switching did not work"): /switch and /select
+// with an email, /switch and /select alone (the keyboard list), and Up/Down on an empty prompt. The server then clears
+// the credits and takes the queued prompts on the new account (Supervisor::setAccount, supervisor_unit_credits_switch).
+// Plant: drop "/switch" from the policy's command words, or from AccountMenu's match in view.cpp.
+void switchWorksOutOfCredits() {
+    auto outOfCredits = [](Window& w) {
+        w.credits = sync::Credits{true, 1764720000, "person@home.test"};
+        w.publish();
+        w.frame();
+    };
+    for (const char* verb : {"/switch", "/select"}) {
+        Window direct;
+        outOfCredits(direct);
+        direct.command(std::string(verb) + " " + kLong);
+        CHECK(direct.switches() == std::vector<std::string>{"set:7:a2"});
+        CHECK(direct.model.tab(direct.model.active()).draft.empty());
+
+        Window picker;
+        outOfCredits(picker);
+        picker.command(verb);
+        picker.frame();
+        CHECK(picker.view.accounts.dialog == AccountMenuView::Dialog::Select);
+        CHECK(picker.model.tab(picker.model.active()).draft.empty());
+
+        // An email that is not one of this AI's accounts: nothing is sent, the draft stays, and the problem says so in
+        // plain words, naming the accounts that are.
+        Window unknown;
+        outOfCredits(unknown);
+        unknown.command(std::string(verb) + " glenn@unknown.test");
+        CHECK(unknown.switches().empty());
+        CHECK(unknown.link.sent.empty() || unknown.link.sent.back().kind != sync::ActionKind::Send);
+        CHECK(unknown.view.problem.find("glenn@unknown.test") != std::string::npos);
+        CHECK(unknown.view.problem.find("person@home.test") != std::string::npos);
+        CHECK(unknown.view.problem.find(kLong) != std::string::npos);
+        CHECK(unknown.model.tab(unknown.model.active()).draft == std::string(verb) + " glenn@unknown.test");
+    }
+    Window arrows;
+    outOfCredits(arrows);
+    arrows.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Down, PrAppKeyCode_ArrowDown));
+    arrows.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Down, PrAppKeyCode_ArrowDown));
+    arrows.frame();
+    CHECK(arrows.switches() == std::vector<std::string>{"set:7:a2"});
+}
+
 void loginEnrollsOnlyItsSlot() {
     Window w;
     w.view.loginAccount("a2"); // Already enrolled.
@@ -786,6 +833,7 @@ int main() {
     loginMouseClickDoesNotSelectTheTranscript();
     arrowsSelectOnlySavedSlots();
     selectChoosesTheSessionSlot();
+    switchWorksOutOfCredits();
     loginEnrollsOnlyItsSlot();
     logoutKeepsSelectedSlot();
     logoutOfTheLastAccountMovesNowhere();
