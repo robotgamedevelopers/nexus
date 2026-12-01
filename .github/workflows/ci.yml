@@ -314,6 +314,34 @@ jobs:
           bash ../../.github/node-tests.sh npm test
           (cd ../.. && bash .github/node-tests.sh --selftest)
 
+  # Every tool schema each driver lists with every binding on (the rpc driver, the bus tool's server, the Claude
+  # driver's MCP server), checked by the validators the harnesses use: the JSON Schema 2020-12 metaschema, the Go MCP
+  # SDK's schema package, every pattern under Go's regexp (RE2), ECMAScript and Python's re, and the keyword subset every
+  # harness shown it accepts (docs/ci-tiers.md "Tool schemas"). One schema a harness refuses and that harness's AI cannot
+  # run at all (Emma, 2026-12-01: a lookahead). First the checker's own tests and a plant per engine, which must be
+  # refused. Node, Go and Python from the runner's machine, as claude-driver and server-policy take them.
+  tool-schemas:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The checker's unit tests
+        run: bash .github/go-tests.sh tools/schemacheck ./...
+      - name: The drivers' listings
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd drivers/claude && npm ci --omit=optional --no-audit --no-fund && npm run build)
+          python3 -m venv "$RUNNER_TEMP/tool-schemas-venv"
+          "$RUNNER_TEMP/tool-schemas-venv/bin/python" -I -m pip --disable-pip-version-check install ./drivers/rpc
+          echo "PYTHON=$RUNNER_TEMP/tool-schemas-venv/bin/python" >> "$GITHUB_ENV"
+      - name: Each check refuses its planted pattern
+        run: bash .github/tool-schemas.sh --selftest
+      - name: Every tool schema, by every harness's rules
+        run: bash .github/tool-schemas.sh
+
   # Linux: everything but the window, which Prax cannot run here yet (no lib/app backend for Linux, no system fonts in
   # lib/font; CMakeLists.txt NEXUS_WINDOW): the window's logic over Prax's lib/process (on a workaround for its link
   # error at this pin, CMakeLists.txt "Prax's lib/process on Linux"), the link and nexus-server over mosh and the
