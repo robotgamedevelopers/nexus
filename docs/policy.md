@@ -306,8 +306,11 @@ session's socket or reach it through a grant, and each sandbox is allowed its ow
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
 (by its real path, `/private/var/tmp/nova-reserve` on macOS, and only when it is a directory, never a link): a
 reservation taken inside the wall opens its `gate`, `all` and slot locks there to write. The RPC drivers' project shell
-and Codex's profile grant it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`); a machine without one
-gets nothing more, since making it would need `/var/tmp` itself.
+and Codex's profile grant it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`), and Claude's sandbox
+(`drivers/claude/src/wall.ts` `novaReserveDir`); a machine without one gets nothing more, since making it would need
+`/var/tmp` itself. The nova-reserve stand-in steers only `set` to nexus_reserve (`policy/nova_steer.py`): `run` and
+`status`, from the AI or from a test or a Makefile it runs, reach the real nova-reserve, so a build inside Nexus takes a
+slot in the host's one ledger, counted with every other build on the machine, and runs inside the same wall.
 
 - Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
@@ -412,17 +415,26 @@ the next (`transcriptEdgesAreShared`, tests/window/test_input.cpp).
 #### Hide mode
 
 Command-H toggles hide mode (Glenn, 2026-11-30: "Can you please implement a mode where I can toggle hide for all
-non-AI responses", "if I go cmd-h", "Hide all the AI notes from other AIs", "Make hide the default."). With it on, an
-AI's transcript shows only what that AI wrote as prose and what the person wrote. Everything else is hidden:
+non-AI responses", "if I go cmd-h", "Hide all the AI notes from other AIs", "Make hide the default."). Hide mode hides
+AI-to-AI talk, chatter and the AI's command-line activity, and nothing aimed at the person (Glenn, 2026-11-30: "OK so
+hide mode does not apply to informational responses", "It's meant to hide AI to AI talk and chatter" and "and AI
+command line stuffs"):
 
-- tool lines: command blocks (`$ ssh ...`), every other tool call and what it shows;
-- notices: wakes when the AI's agents finish, and every other line nexus or the server writes, but an answer to the
-  person's own command (below);
-- messages from other AIs: bus messages (cards, notes and replies relayed into the conversation, shown as "message
-  from <sender>"), whoever sent them.
+- hidden, AI-to-AI talk: bus messages (cards, notes and replies relayed into the conversation, shown as "message from
+  <sender>"), whoever sent them, and sub-agent traffic (the `Agent:` and `SendMessage:` tool calls);
+- hidden, the AI's command-line activity: command blocks (`$ ssh ...`), their output, and every other tool call and
+  what it shows;
+- hidden, chatter: a notice the profile names as chatter (below; the stock profile names none);
+- shown, everything aimed at the person: the AI's prose, the person's messages, and every other notice: answers to the
+  person's commands, refusals, errors, sign-in, account switches, model fallbacks; the out of credits bubble is the
+  server's state and shows in either mode.
 
-An answer to the person's own command shows in hide mode, as the person's own messages do (Glenn, 2026-11-30: "while i
-was stuck in out of credits, /info didn't work": the answer to `/info` was hidden as a notice). The server marks it
+The classification is policy, `transcript_style.hide_mode` in the window profile (`policy/rules/config.json`):
+`kinds`, the entry kinds hide mode hides, any of `"tool"`, `"bus"` and `"notice"` (stock `["tool", "bus"]`; the AI's
+prose and the person's messages are never hidden, so `"ai"` and `"person"` are refused), and `notice_fragments`, at most
+32 case-sensitive strings naming the notices that are chatter (stock none). A malformed `hide_mode` is refused with the
+reason. An answer to the person's own command shows whatever the profile says, as the person's own messages do (Glenn,
+2026-11-30: "while i was stuck in out of credits, /info didn't work"). The server marks it
 (`answer`, "The command table" below): `/info`, `/usage`, `/model` and `/effort` alone (their lists) and their refusals, `/goal`'s status,
 "Context compacted", and why a command or prompt of the person's was not taken.
 

@@ -14,6 +14,10 @@ namespace nexus {
 // The word that puts the program in server mode: `nexus server serve --dir DIR`. The window takes no positional
 // argument (its options all start with `-`), so the word cannot be taken for one of them.
 inline constexpr std::string_view kServerModeWord = "server";
+// The word for the window's customization layer: `nexus ui show`, `nexus ui set <key> <value> ...` (src/ui_tool.cpp).
+// A verb of the one program, never a program of its own (Glenn, 2026-11-30: "The whole point is Nexus is single
+// executable").
+inline constexpr std::string_view kUiModeWord = "ui";
 // The compatibility name: a link of this name to the program runs it in server mode, so the launch agents, unit files,
 // ~/.local/bin/nexus-server and the scripts that call nexus-server keep working.
 inline constexpr std::string_view kServerName = "nexus-server";
@@ -24,11 +28,11 @@ inline constexpr std::string_view kLinkRelayName = "nexus-link-relay";
 inline constexpr const char* kBrowserNames[] = {"open", "xdg-open", "wslview", "sensible-browser", "www-browser",
                                                 "x-www-browser"};
 
-enum class LaunchMode { Client, Server, SigninOpen, LinkRelay };
+enum class LaunchMode { Client, Server, SigninOpen, LinkRelay, Ui };
 
 struct Launch {
     LaunchMode mode = LaunchMode::Client;
-    // How many arguments after argv[0] the mode does not see: 1 for the server word, else 0.
+    // How many arguments after argv[0] the mode does not see: 1 for the server or ui word, else 0.
     int skip = 0;
 };
 
@@ -38,7 +42,7 @@ std::string_view programName(std::string_view argv0);
 // The mode from argv[0] and argv[1] (empty when there is none). By name first: nexus-server is the server, whatever
 // follows; nexus-signin-open, or a browser's name (`open`, `xdg-open`, ...: the names in-app sign-in puts it on a PATH
 // under), is the sign-in helper; nexus-link-relay is the relay. Otherwise the server word as the first argument is the
-// server, and anything else (no argument, or the window's options, or what Finder adds) is the window.
+// server, the ui word the customization layer's verbs, and anything else (no argument, or the window's options, or what Finder adds) is the window.
 Launch launchModeOf(std::string_view argv0, std::string_view argv1);
 
 // argv as the mode takes it: without the `launch.skip` arguments after argv[0] (the server word), argv[0] first.

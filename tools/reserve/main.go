@@ -37,6 +37,31 @@ type lease struct {
 	Token     string `json:"token"`
 	Until     int64  `json:"expires_unix"`
 	Exclusive bool   `json:"exclusive"`
+	// The slots the lease takes: the request's slots, 1 unless given. 0 (a ledger written before slots were the
+	// number to take) reads 1. An exclusive lease takes every slot, whatever this says.
+	Slots int `json:"slots,omitempty"`
+}
+
+// taken is the slots l holds on a host of capacity slots.
+func (l lease) taken(capacity int) int {
+	if l.Exclusive {
+		return capacity
+	}
+	return max(1, l.Slots)
+}
+
+// noSlotExit is the helper's exit when a run found no slot within its wait: neither 0 (the command ran, its own exit
+// is in the answer) nor 1 (the request was refused or could not run). 75 is sysexits' EX_TEMPFAIL, "try again later".
+const noSlotExit = 75
+
+// noSlot is a run that found too few free slots within its wait.
+type noSlot struct {
+	want, free, capacity, waited int
+}
+
+func (e noSlot) Error() string {
+	return fmt.Sprintf("no slot: the run asked for %d of this host's %d slots, %d were free after waiting %d s; "+
+		"the command did not run. Try again later, or give waitSeconds to wait longer", e.want, e.capacity, e.free, e.waited)
 }
 
 type reply struct {
@@ -65,18 +90,34 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 	if (r.Action == "renew" || r.Action == "release") != (r.Lease != "") {
 		return out, false, errors.New("supply the lease token only for renew or release")
 	}
-	used := 0
+	// The slots to take (models/Reserve.tla Acquire): 1 unless given, never more than the host has.
+	want := 1
+	if r.Slots != nil {
+		if r.Action != "acquire" {
+			return out, false, errors.New("slots applies to set, acquire or run")
+		}
+		if r.Exclusive != nil && *r.Exclusive {
+			return out, false, errors.New("exclusive takes every slot; give slots or exclusive, not both")
+		}
+		want = *r.Slots
+		if want < 1 || want > capacity {
+			return out, false, fmt.Errorf("slots is the number of slots to take, 1 to this host's capacity, %d; %d asked", capacity, want)
+		}
+	}
 	for key, l := range leases {
 		if l.Until <= now.Unix() {
 			delete(leases, key)
-			continue
-		}
-		used++
-		if l.Exclusive {
-			used = capacity
 		}
 	}
-	out.Available = max(0, capacity-used)
+	// Free is the truth of the ledger an answer leaves (models/Reserve.tla SaidTrue).
+	free := func() int {
+		used := 0
+		for _, l := range leases {
+			used += l.taken(capacity)
+		}
+		return max(0, capacity-used)
+	}
+	out.Available = free()
 	mine, exists := leases[owner]
 	changed := false
 	switch r.Action {
@@ -91,8 +132,11 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 			if r.Exclusive != nil && exclusive != mine.Exclusive {
 				return out, false, errors.New("release your current reservation before changing its mode")
 			}
+			if r.Slots != nil && !mine.Exclusive && want != mine.taken(capacity) {
+				return out, false, errors.New("release your current reservation before changing its slots")
+			}
 		} else {
-			if out.Available == 0 || (exclusive && used != 0) {
+			if out.Available < want || (exclusive && out.Available != capacity) {
 				out.State = "busy"
 				return out, false, nil
 			}
@@ -101,12 +145,12 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 				return out, false, err
 			}
 			mine = lease{Token: hex.EncodeToString(token[:]), Until: now.Unix() + int64(minutes*60), Exclusive: exclusive, Job: r.job}
+			if !exclusive && want > 1 {
+				mine.Slots = want
+			}
 			leases[owner] = mine
 			exists, changed = true, true
-			out.Available--
-			if exclusive {
-				out.Available = 0
-			}
+			out.Available = free()
 		}
 		out.State = "held"
 	case "renew", "release":
@@ -128,7 +172,7 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 			delete(leases, owner)
 			exists = false
 			out.State = "released"
-			out.Available = max(0, capacity-len(leases))
+			out.Available = free()
 		} else {
 			mine.Until = now.Unix() + int64(minutes*60)
 			leases[owner] = mine
@@ -250,13 +294,9 @@ func operate(dir, owner string, r request, out io.Writer, principal ...string) e
 		}
 		capacity = *r.Slots
 		r.Action = "status"
-	} else if r.Slots != nil && r.job {
-		if *r.Slots != capacity {
-			return errors.New("capacity differs from the requested slot count")
-		}
-	} else if r.Slots != nil {
-		return errors.New("slots applies only to set")
+		r.Slots = nil
 	}
+	// Otherwise slots is the number to take, on acquire and run (transition); the capacity is this host's own.
 	ans, changed, err := transition(r, owner, leases, capacity, time.Now())
 	if err != nil {
 		return err
@@ -286,6 +326,10 @@ func main() {
 	}
 	if err := call(os.Args[2], os.Stdin, os.Stdout, os.Args[3:]...); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		var none noSlot
+		if errors.As(err, &none) {
+			os.Exit(noSlotExit)
+		}
 		os.Exit(1)
 	}
 }

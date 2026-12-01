@@ -13,7 +13,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, widenToWall,
+    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, novaReserveDir, kNovaReserveDir, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, widenToWall,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { kSocketRoot } from '../../src/git-grant.js';
@@ -846,4 +846,23 @@ void test('the production layout: an AI under the work root writes its directory
     assert.ok(limit.denyRead.includes(home), 'HOME is not read');
     assert.ok(!limit.allowRead.some((p) => p === home || p.startsWith(`${home}/.ssh`)), 'nothing in ~/.ssh is read again');
     assert.ok(wallDenyRules(w, limit).includes(`Read(/${home}/.ssh/**)`), 'nor by the file tools');
+});
+
+void test('the shell writes the host\'s nova-reserve ledger by its real path, never a link or a file there', () => {
+    const parent = join(scratch, 'var-tmp');
+    mkdirSync(parent);
+    const real = realpathSync(parent);
+    const at = (name: string): string | undefined => novaReserveDir(lstatSync, realpathSync, join(parent, name));
+    mkdirSync(join(parent, 'nova-reserve'));
+    assert.equal(at('nova-reserve'), `${real}/nova-reserve`, 'the ledger, its parent resolved');
+    mkdirSync(join(scratch, 'elsewhere'));
+    symlinkSync(join(scratch, 'elsewhere'), join(parent, 'linked'));
+    assert.equal(at('linked'), undefined, 'a link is never granted, nor what it points at');
+    writeFileSync(join(parent, 'file'), '');
+    assert.equal(at('file'), undefined, 'a file is not the ledger');
+    assert.equal(at('missing'), undefined, 'no ledger, no grant');
+    assert.equal(kNovaReserveDir, '/var/tmp/nova-reserve');
+    // macOS: /var/tmp is /private/var/tmp, the spelling the sandbox matches.
+    const mac = novaReserveDir(() => ({ isDirectory: () => true, isSymbolicLink: () => false }), realpath);
+    assert.equal(mac, '/private/var/tmp/nova-reserve');
 });
