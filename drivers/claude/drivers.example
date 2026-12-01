@@ -19,6 +19,14 @@
 # --claude <path> runs that claude executable instead of the SDK's own.
 #
 # Each driver line is one harness on one account; AIs on two accounts name two harnesses.
+#
+# One AI can run another driver of its harness without touching any other AI (docs/driver-protocol.md, "Choosing an
+# AI's driver"): name the alternative `driver <harness>:<name> ...`, and choose it with `ai-driver <ai>
+# <harness>:<name>`. The choice is read at the AI's next start; a turn running is never cut for it. Going back is
+# `ai-driver <ai> <harness>`, or no ai-driver line. If the chosen driver cannot start, the AI shows why and is never
+# started on the other line instead. For example, to try a newer build of the driver for alice alone:
+#   driver claude:next /opt/homebrew/bin/node /Users/me/nexus-next/drivers/claude/dist/src/main.js --account main
+#   ai-driver alice claude:next
 
 driver claude /opt/homebrew/bin/node /Users/me/nexus/drivers/claude/dist/src/main.js --account main --effort high
 driver claude-work /opt/homebrew/bin/node /Users/me/nexus/drivers/claude/dist/src/main.js --account work

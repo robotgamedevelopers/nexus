@@ -120,6 +120,10 @@ struct Config {
                                         // while the AI has no driver configured, and then nothing is taken
     std::string cwd;                    // the directory the harness works in
     std::string configured;             // where the driver is configured, for the fixes notices give
+    // The drivers-file line the command is (`codex`, or a named one `codex:native`: ResolvedDriver::line), as read
+    // for the AI's next start; empty when none is known (the walks', a test's). A driver started on another line is
+    // retired at its next quiet point (choiceMoved; models/DriverChoice.tla).
+    std::string line;
     std::string model;                  // the session's model and effort, written with each send (empty: the
     std::string effort;                 // harness's default)
     std::string account;                // the session's account: a driver runs under the one it was started with
@@ -213,6 +217,7 @@ struct Output {
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
     bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it
+    bool choiceRetired = false; // ... or one started on a driver line its AI no longer has chosen (choiceMoved)
     bool operator==(const Output&) const = default;
 };
 
@@ -291,7 +296,8 @@ public:
     // The driver's command, for the next start: empty when none is configured, and then no queued prompt is taken
     // and the AI shows down (activity()). With one configured again, what waits for it goes on (the
     // oldest queued prompt is taken), as at every step.
-    Output configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now);
+    Output configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now,
+                     std::string line = {});
     // The person set the session's model and effort: the next send is written after a settings line that gives them
     // to the driver, so they apply from the next turn; a turn already open keeps the ones it began with, and nothing
     // is written now. A field put back to the harness's default, which a settings line cannot say, ends the driver
@@ -350,6 +356,18 @@ public:
     Phase phase() const { return phase_; }
     Stage stage() const { return stage_; }
     bool alive() const { return phase_ != Phase::None; }
+    // The drivers-file line the driver alive was started on: empty with none, or for one adopted at a swap (the record
+    // does not carry it; it is stale by build, and retired at the same quiet point). line(): the one read now.
+    const std::string& driverLine() const { return driverLine_; }
+    const std::string& line() const { return config_.line; }
+    // The driver alive runs a line other than the one its AI has chosen now (models/DriverChoice.tla Moved): it is
+    // retired exactly as a stale one is (retireStale), at its next quiet point, never cutting work.
+    bool choiceMoved() const {
+        return alive() && !driverLine_.empty() && !config_.line.empty() && driverLine_ != config_.line;
+    }
+    // Whether its harness reports all its live work (Drivers::harnessReportsWork), for a driver of this build whose
+    // choice moved; a stale one keeps what its adoption read.
+    void setReportsWork(bool on) { if (!staleBuild_) staleReportsWork_ = on; }
     bool gathering() const { return !gathered_.empty(); }   // text of the open turn not yet in the session
     const std::string& gathered() const { return gathered_; }   // that text: the AI's block, still open
     const std::vector<std::string>& queue() const { return queue_; }    // the session's queue, oldest first
@@ -573,9 +591,11 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_, out_ and the stale* marks is in Snapshot: one added here goes there too, and into
-    // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
-    // carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image before held.
+    // Every field below but config_, out_, driverLine_ and the stale* marks is in Snapshot: one added here goes there
+    // too, and into snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale*
+    // marks are not carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image
+    // before held. Nor is driverLine_: an adopted driver is stale by build, retired at the quiet point a moved choice
+    // would retire it at, so its line is not needed (models/DriverChoice.tla Swap).
     Config config_;
     sync::DriverState state_;
     std::vector<std::string> queue_;    // the session's queue, as the store holds it once the output is committed
@@ -611,6 +631,7 @@ private:
     std::string driverEmail_;           // registry email verified by the alive driver
     std::string driverAccount_;         // the account the driver alive was started under
     std::string driverCwd_;             // the directory it was started in
+    std::string driverLine_;            // the drivers-file line it was started on (choiceMoved)
     bool driverLimited_ = false;        // whether it was started limited
     std::vector<std::string> driverKeepsOut_;   // and, limited, the directories it was told to keep out
     std::string driverModel_;           // the model and effort it was told (empty: the harness's default)

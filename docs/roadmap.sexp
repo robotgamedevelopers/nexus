@@ -238,6 +238,15 @@
      ("install-from-ci" "9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host")
      ("install-client" "10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state")
      ("install-functional" "11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run")
+     ("dep-l0-driver-choice" "12. Dependencies L0, each AI's driver chosen: `ai-driver <ai> <harness>[:<name>]` picks a named driver line per AI, read at each start, never cutting a turn or a kept host, never touching another AI; the base every driver move stands on")
+     ("dep-l1-launcher" "13. Dependencies L1, the launcher in C++: identity, profile driver_start on the embedded Starlark engine, the instructions and the bus roster; Python leaves the Claude path")
+     ("dep-l2-rpc-core" "14. Dependencies L2, the RPC core: JSON-RPC over a child's stdio in the server's poll loop, its framing, ids and scrubbed environment")
+     ("dep-l3-codex" "15. Dependencies L3, Codex native, behind L0's choice: start, resume, prompt, steer, stop, child agents, programs, quota, usage; its walks twinned in C++")
+     ("dep-l4-acp" "16. Dependencies L4, ACP native for Grok and Antigravity, with the served project tools and the sandbox folded in")
+     ("dep-l5-muse" "17. Dependencies L5, Muse native: its session protocol, roster and MCP; the Python driver is gone after this")
+     ("dep-l6-signin" "18. Dependencies L6, non-Claude sign-in native: enrollment for Codex, Grok, Antigravity and Muse")
+     ("dep-l7-claude-auth" "19. Dependencies L7, the Claude sign-in helper as a mode of the program; Python gone entirely")
+     ("dep-l8-claude" "20. Dependencies L8, Claude native (last), in four parts behind L0's choice: transport, the wall, tools, around the process; Node gone")
      )
    :columns (("done" "done"))
    :cells (
@@ -246,6 +255,15 @@
      ("install-from-ci" "done" "t-install-from-ci")
      ("install-client" "done" "t-install-client")
      ("install-functional" "done" "t-install-functional")
+     ("dep-l0-driver-choice" "done" "t-dep-l0-driver-choice")
+     ("dep-l1-launcher" "done" "t-dep-l1-launcher")
+     ("dep-l2-rpc-core" "done" "t-dep-l2-rpc-core")
+     ("dep-l3-codex" "done" "t-dep-l3-codex")
+     ("dep-l4-acp" "done" "t-dep-l4-acp")
+     ("dep-l5-muse" "done" "t-dep-l5-muse")
+     ("dep-l6-signin" "done" "t-dep-l6-signin")
+     ("dep-l7-claude-auth" "done" "t-dep-l7-claude-auth")
+     ("dep-l8-claude" "done" "t-dep-l8-claude")
      ))
   (:id "t-install-agent-handover" :type :task :title "Handover through the service manager without deadlock" :state :done
    :note "Found 2026-11-29 by Rowan: src/server/handover.cpp spawnServer kickstarts the agent while holding handover/'s flock, and the agent's supervisor waits in Step::Check (src/server/supervision.cpp) for that lock; the 2026-11-28 21:39 install timed out and its rollback did too. Branch rowan/handover-agent-deadlock. Layers settled with Glenn 2026-11-29. Fixed 2026-11-29: a handover whose start the launch agent takes releases handover's lock and awaits the agent's supervisor (Handover.tla Await, StartServes); 2026-11-30 install (t-install-command) starts the target through launchd or systemd only, never forking."
@@ -256,6 +274,20 @@
   (:id "t-install-from-ci" :type :task :title "Install CI-built, tested, signed builds by hash" :state :todo)
   (:id "t-install-client" :type :task :title "Client updates offered by the server, signature-checked, side by side, relaunch when idle" :state :todo)
   (:id "t-install-functional" :type :task :title "The whole install, failure and rollback tested against real launchd in CI" :state :todo)
+  ; The dependency layers (the owner, 2026-12-01: "so we can be dependency free", "Can we do the minimal thing now
+  ; please. esp. python and node."): each harness's driver moves from Node or Python into the one program, one harness
+  ; at a time, bottom up, each layer secured before the next.
+  (:id "t-dep-l0-driver-choice" :type :task :title "Each AI's choice of driver line, read at each start" :state :doing
+   :note "2026-12-01: the drivers file's named lines (`driver <harness>:<name> ...`) and `ai-driver <ai> <harness>[:<name>]`, refused per AI with the fix (no such line, another harness, a second line, malformed; check-ais lists one naming no AI). A driver on a line no longer chosen is retired at the quiet point a stale driver is (Supervisor::choiceMoved, Drivers::retireStale). No native driver yet: the mechanism, proven with a second ordinary line; a real install changes nothing."
+   :evidence ("models/DriverChoice.tla FlipCutsNothing RetireCutsNoWork OtherUntouched OneDriver StartsOnRead NoIdleOnOldChoice, six witnesses WChoice*: ctest tlc_driver_choice tlc_driver_choice_witness_*" "tests/server/driver_choice_test.cpp walk, models/DriverChoiceTrace.tla: ctest tlc_driver_choice_trace_seed_1..6, tlc_driver_choice_trace_faulty_shared_rejected, tlc_driver_choice_trace_faulty_ignored_rejected" "tests/server/driver_choice_test.cpp: ctest drivers_unit_choice_turn idle back other swap kept claude broken" "tests/server/driver_table_test.cpp choice choiceRefusals: ctest driver_table_test" "docs/driver-protocol.md Choosing an AI's driver"))
+  (:id "t-dep-l1-launcher" :type :task :title "The launcher (nexus_policy, ai_identity) in C++ on the embedded Starlark engine" :state :todo)
+  (:id "t-dep-l2-rpc-core" :type :task :title "JSON-RPC over a child's stdio in the server's poll loop" :state :todo)
+  (:id "t-dep-l3-codex" :type :task :title "Codex's driver native, behind the per-AI choice" :state :todo)
+  (:id "t-dep-l4-acp" :type :task :title "Grok's and Antigravity's ACP driver native, with the project tools and the sandbox" :state :todo)
+  (:id "t-dep-l5-muse" :type :task :title "Muse's driver native; the Python driver gone" :state :todo)
+  (:id "t-dep-l6-signin" :type :task :title "Sign-in for Codex, Grok, Antigravity and Muse native" :state :todo)
+  (:id "t-dep-l7-claude-auth" :type :task :title "The Claude sign-in helper a mode of the program; Python gone" :state :todo)
+  (:id "t-dep-l8-claude" :type :task :title "Claude's driver native, in four parts; Node gone" :state :todo)
   (:id "layers" :type :roadmap :title "Layers"
    :rows (
      ("window" "1. Window: tabs, transcript and prompt draw and take input")

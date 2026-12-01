@@ -284,8 +284,9 @@ public:
     // code and helpers (Supervisor::adoptedFromSwap), and is retired at its next idle point, so the next prompt starts
     // one of this build (Supervisor::retireStale; retireStale below); one idle now is retired here.
     bool adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from = {});
-    // `nexus-server stale`: one line for each driver adopted from an older build that still runs, with why it is kept
-    // (Supervisor::staleKept), or none.
+    // `nexus-server stale`: one line for each driver adopted from an older build that still runs, or started on a
+    // driver line its AI no longer has chosen (Supervisor::choiceMoved), with why it is kept (Supervisor::staleKept),
+    // or none.
     std::vector<std::string> staleReport() const;
 
     const Supervisor* supervisor(sync::SessionId id) const;   // for the tests

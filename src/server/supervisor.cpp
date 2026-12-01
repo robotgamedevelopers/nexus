@@ -243,12 +243,15 @@ Output Supervisor::adopted(Millis now) {
 }
 
 bool Supervisor::staleQuiet() const {
-    return staleBuild_ && staleReportsWork_ && !staleHeld_ && phase_ == Phase::Idle && state_.openTurn == 0 &&
-        state_.waiting.empty() && state_.continuationPrompt.empty() && childAgents_ == 0 && !harnessBusy_ && !down_;
+    // A driver of the build before a swap, or one on a driver line its AI no longer has chosen
+    // (models/DriverChoice.tla).
+    return (staleBuild_ || choiceMoved()) && staleReportsWork_ && !staleHeld_ && phase_ == Phase::Idle &&
+        state_.openTurn == 0 && state_.waiting.empty() && state_.continuationPrompt.empty() && childAgents_ == 0 &&
+        !harnessBusy_ && !down_;
 }
 
 std::string Supervisor::staleKept() const {
-    if (!staleBuild_ || staleQuiet()) return {};
+    if ((!staleBuild_ && !choiceMoved()) || staleQuiet()) return {};
     if (!staleReportsWork_) return "its harness runs work between turns its driver does not report";
     if (staleHeld_) return "its AI says retire_at_idle false in ais.json";
     if (down_) return "it is shown down";
@@ -270,14 +273,17 @@ Output Supervisor::retireStale(Millis now) {
         return finish();
     }
     retiring_ = true;
-    out_.staleRetired = true;
+    out_.staleRetired = staleBuild_;
+    out_.choiceRetired = !staleBuild_;
     endQuietly(now);
     advance(now);
     return finish();
 }
 
-Output Supervisor::configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now) {
+Output Supervisor::configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now,
+                              std::string line) {
     config_.command = std::move(command);
+    config_.line = std::move(line);
     config_.cwd = std::move(cwd);
     config_.configured = std::move(configured);
     advance(now);
@@ -1104,6 +1110,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     gathered_.clear();
     driverAccount_.clear();
     driverCwd_.clear();
+    driverLine_.clear();
     driverLimited_ = false;
     driverKeepsOut_.clear();
     driverModel_.clear();
@@ -1353,6 +1360,7 @@ void Supervisor::startDriver(Millis now) {
     driverAccount_ = config_.account;
     driverEmail_ = expectedEmail(config_.command);
     driverCwd_ = config_.cwd;
+    driverLine_ = config_.line;   // the choice read for this start (models/DriverChoice.tla StartsOnRead)
     driverAdmin_ = config_.admin && !config_.limited;
     driverLimited_ = config_.limited;
     driverKeepsOut_ = config_.limited ? config_.keepsOut : std::vector<std::string>{};

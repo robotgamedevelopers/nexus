@@ -1,6 +1,7 @@
-// Unit tests of the drivers file (src/server/driver_table.h): its two kinds of line, comments and blank lines, the home
+// Unit tests of the drivers file (src/server/driver_table.h): its kinds of line, comments and blank lines, the home
 // directory for an AI with none or one starting ~/, every line it does not understand, and what an AI with no
-// driver is told. Logic only: the file's text is a string.
+// driver is told, and each AI's choice of driver line (ai-driver) with its refusals. Logic only: the file's text is
+// a string.
 
 #include <cstdio>
 #include <string>
@@ -74,7 +75,7 @@ void refusals() {
         CHECK(has(t.errors[0], "line 1: a driver line is `driver <harness> <program>"));
         CHECK(has(t.errors[1], "line 2: an ai line is `ai <name> <harness> [<directory>]`"));
         CHECK(has(t.errors[2], "line 3: an ai line"));
-        CHECK(has(t.errors[3], "line 4: \"thing\" is not `driver`, `signin` or `ai`"));
+        CHECK(has(t.errors[3], "line 4: \"thing\" is not `driver`, `signin`, `ai` or `ai-driver`"));
     }
     CHECK(t.drivers.empty() && t.ais.empty());
 }
@@ -91,7 +92,7 @@ void resolve() {
     CHECK(has(cy.problem, "cy has no driver, so the prompt was not sent"));
     CHECK(has(cy.problem, "`ai cy <harness> [<directory>]` in /d/drivers"));
     CHECK(has(cy.problem, "`driver <harness> <program> [<argument>...]`"));
-    CHECK(has(cy.problem, "/d/drivers line 4: \"bad\" is not `driver`, `signin` or `ai`."));
+    CHECK(has(cy.problem, "/d/drivers line 4: \"bad\" is not `driver`, `signin`, `ai` or `ai-driver`."));
     // An AI whose harness has no driver.
     const ResolvedDriver bo = resolveDriver(t, "bo", "/d/drivers");
     CHECK(bo.command.empty());
@@ -102,6 +103,92 @@ void resolve() {
         std::vector<std::string>{"/program", "cy", "engine"}));
     // No file at all is an empty table.
     CHECK(has(resolveDriver(parseDriverTable("", "/h"), "ada", "/d/drivers").problem, "ada has no driver"));
+}
+
+// The per-AI choice of driver (`ai-driver`, docs/driver-protocol.md "Choosing an AI's driver";
+// models/DriverChoice.tla): a named driver line, an AI moved to it and back, and every refusal, each refusing its own
+// AI only, with the fix, and never falling back to the harness's own line.
+void choice() {
+    const std::string lines = "driver codex /bin/rpc {ai} {harness}\n"
+                              "driver codex:native /bin/native {ai} {harness}\n"
+                              "ai ada codex /w\nai bo codex /w\n";
+    // No ai-driver line: the harness's own line, for every AI.
+    const DriverTable none = parseDriverTable(lines, "/h");
+    CHECK(none.errors.empty() && none.choices.empty());
+    const ResolvedDriver adaBefore = resolveDriver(none, "ada", "/d/drivers");
+    CHECK(adaBefore.problem.empty() && adaBefore.line == "codex");
+    CHECK((adaBefore.command == std::vector<std::string>{"/bin/rpc", "ada", "codex"}));
+    // ada moved to the named line: {harness} is still the harness, and bo is untouched.
+    const DriverTable moved = parseDriverTable(lines + "ai-driver ada codex:native\n", "/h");
+    CHECK(moved.errors.empty() && moved.choiceProblems.empty());
+    const ResolvedDriver ada = resolveDriver(moved, "ada", "/d/drivers");
+    CHECK(ada.problem.empty() && ada.line == "codex:native" && ada.cwd == "/w");
+    CHECK((ada.command == std::vector<std::string>{"/bin/native", "ada", "codex"}));
+    const ResolvedDriver bo = resolveDriver(moved, "bo", "/d/drivers");
+    CHECK(bo.problem.empty() && bo.line == "codex");
+    CHECK((bo.command == std::vector<std::string>{"/bin/rpc", "bo", "codex"}));
+    // Back: the same operation, naming the harness's own line (or removing the ai-driver line).
+    const ResolvedDriver back =
+        resolveDriver(parseDriverTable(lines + "ai-driver ada codex\n", "/h"), "ada", "/d/drivers");
+    CHECK(back.problem.empty() && back.line == "codex" && back.command == adaBefore.command);
+    // An AI with no ai line takes its harness from its account, and its choice all the same.
+    const ResolvedDriver cy = resolveDriver(parseDriverTable(lines + "ai-driver cy codex:native\n", "/h"), "cy",
+                                            "/d/drivers", "codex");
+    CHECK(cy.problem.empty() && cy.line == "codex:native");
+    // The named line alone moves nobody.
+    CHECK(resolveDriver(moved, "bo", "/d/drivers").line == "codex");
+}
+
+void choiceRefusals() {
+    const std::string lines = "driver codex /bin/rpc\ndriver codex:native /bin/native\ndriver claude /bin/node\n"
+                              "ai ada codex\nai bo codex\nai cy claude\n";
+    auto refused = [&](const std::string& extra, const std::string& ai, const std::string& part) {
+        const DriverTable t = parseDriverTable(lines + extra, "/h");
+        CHECK(t.errors.empty());   // never the file's errors, which a primary conversation refuses
+        const ResolvedDriver r = resolveDriver(t, ai, "/d/drivers");
+        CHECK(r.command.empty() && r.line.empty());   // not started, and not on the harness's own line either
+        CHECK(has(r.problem, "so the prompt was not sent"));
+        if (!has(r.problem, part)) std::fprintf(stderr, "  problem: %s\n", r.problem.c_str());
+        CHECK(has(r.problem, part));
+        // Every other AI resolves as before.
+        CHECK(resolveDriver(t, "bo", "/d/drivers").problem.empty());
+        CHECK(resolveDriver(t, "cy", "/d/drivers").problem.empty());
+    };
+    // An unknown driver name.
+    refused("ai-driver ada codex:nope\n", "ada",
+            "line 7: `ai-driver ada codex:nope` names no driver line; add `driver codex:nope <program> "
+            "[<argument>...]` or remove the ai-driver line");
+    // A driver of a different harness than the AI's.
+    refused("ai-driver ada claude\n", "ada",
+            "ada runs codex, but `ai-driver ada claude` in /d/drivers (line 7) chooses a driver of claude");
+    refused("ai-driver ada claude\n", "ada", "Choose `codex` or a `codex:<name>` line, or remove the ai-driver line");
+    // A duplicate line, even naming the same driver.
+    refused("ai-driver ada codex:native\nai-driver ada codex:native\n", "ada",
+            "line 8: a second ai-driver line for ada (the first is line 7); keep one");
+    // A line not of the form.
+    refused("ai-driver ada\n", "ada", "line 7: an ai-driver line is `ai-driver <ai> <harness>[:<name>]`");
+    refused("ai-driver ada codex:native extra\n", "ada", "an ai-driver line is `ai-driver <ai> <harness>[:<name>]`");
+    refused("ai-driver ada codex:Bad!\n", "ada", "an ai-driver line is");
+    // A named driver line not of the form, and an ai line naming a named driver: the file's own errors.
+    const DriverTable bad =
+        parseDriverTable("driver codex:Na/me /bin/x\ndriver :x /bin/x\nai ada codex:native\n", "/h");
+    CHECK(bad.errors.size() == 3 && bad.drivers.empty() && bad.ais.empty());
+    if (bad.errors.size() == 3) {
+        CHECK(has(bad.errors[0], "line 1: a named driver line is `driver <harness>:<name> <program> [<argument>...]`"));
+        CHECK(has(bad.errors[1], "line 2: a named driver line"));
+        CHECK(has(bad.errors[2], "line 3: an ai line names a harness, not a named driver; name the harness here and "
+                                 "choose its driver with `ai-driver ada codex:native`"));
+    }
+    // An unknown AI: nothing changes for anyone, and check-ais says so with the fix.
+    const DriverTable stray =
+        parseDriverTable(lines + "ai-driver zed codex:native\nai-driver dee codex:native\n", "/h");
+    CHECK(stray.errors.empty() && stray.choiceProblems.empty());
+    const auto unknown = unknownChoiceAIs(stray, "/d/drivers", [](const std::string& n) { return n == "dee"; });
+    CHECK((unknown == std::vector<std::string>{"/d/drivers line 7: `ai-driver zed` names no AI (none in ais.json, no "
+                                                "`ai zed` line); fix the name or remove the line"}));
+    CHECK(unknownChoiceAIs(stray, "/d/drivers", [](const std::string&) { return true; }).empty());
+    CHECK(unknownChoiceAIs(parseDriverTable(lines + "ai-driver ada codex\n", "/h"), "/d/drivers",
+                           [](const std::string&) { return false; }).empty());   // ada has an ai line
 }
 
 // The accounts and AIs the drivers file implies, for a server that had none: each line's --account, its AIs
@@ -136,6 +223,8 @@ int main() {
     refusals();
     resolve();
     seed();
+    choice();
+    choiceRefusals();
     if (failures != 0) {
         std::fprintf(stderr, "driver_table_test: %d check(s) failed\n", failures);
         return 1;

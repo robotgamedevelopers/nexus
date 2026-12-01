@@ -88,6 +88,7 @@ void append(Output& into, Output from) {
     }
     if (from.answeredOn) into.answeredOn = from.answeredOn;
     into.staleRetired = into.staleRetired || from.staleRetired;
+    into.choiceRetired = into.choiceRetired || from.choiceRetired;
     into.taken += from.taken;
 }
 
@@ -393,8 +394,8 @@ ResolvedDriver Drivers::resolve(sync::SessionId id) const {
     if (primary && stored) {
         if (!table.errors.empty() || !table.primary || !table.primary->matches(stored->info) ||
                 !table.primaryDrivers.contains(table.primary->harness))
-            return {{}, {}, "The primary harness configuration changed. Reconnect to the current workspace."};
-        r = {table.primaryDrivers.at(table.primary->harness), table.primary->cwd, {}};
+            return {{}, {}, "The primary harness configuration changed. Reconnect to the current workspace.", {}};
+        r = {table.primaryDrivers.at(table.primary->harness), table.primary->cwd, {}, {}};
         if (std::find(r.command.begin(), r.command.end(), "--account") == r.command.end())
             r.command.insert(r.command.end(), {"--account", stored->info.account});
         if (!table.primary->resume.empty() && stored->driver.nextTurn == 1 && stored->driver.session.empty())
@@ -645,6 +646,7 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
         c.autoAccount = stored->info.autoAccount;
     }
     c.command = driver.command;
+    c.line = driver.problem.empty() ? driver.line : std::string();
     c.cwd = driver.cwd;
     c.keepsOut = keepsOut();
     if (stored != nullptr) {
@@ -720,7 +722,7 @@ Supervisor& Drivers::pending(sync::SessionId id, const ResolvedDriver& driver, M
         const bool none = !driver.problem.empty();
         const bool keepCwd = none || !listed(id);
         append(pendingOut_, pendingSup_->configure(none ? std::vector<std::string>{} : driver.command,
-            keepCwd ? pendingSup_->cwd() : driver.cwd, options_.table, now));
+            keepCwd ? pendingSup_->cwd() : driver.cwd, options_.table, now, none ? std::string() : driver.line));
     } else {
         const sync::StoredSession* stored = store_.find(id);
         pendingSup_.emplace(config(id, driver), stored != nullptr ? stored->driver : sync::DriverState{}, now,
@@ -987,7 +989,7 @@ Output Drivers::syncSlot(sync::SessionId id, Supervisor& sup, Millis now) {
     append(out, sup.setAdmin(adminOf(s->info), now));
     append(out, sup.setKeepsOut(keepsOut(), now));
     if (!none) {
-        append(out, sup.configure(r.command, dir, options_.table, now));
+        append(out, sup.configure(r.command, dir, options_.table, now, r.line));
     }
     if (here) {
         append(out, sup.setPlace(dir, true, now));
@@ -1142,7 +1144,7 @@ bool Drivers::showResolved(sync::SessionId id, const ResolvedDriver& driver) {
     const bool none = !driver.problem.empty();
     Supervisor& sup = it->second.sup;
     return run(id, sup.configure(none ? std::vector<std::string>{} : driver.command, none ? sup.cwd() : driver.cwd,
-        options_.table, now), now, false);
+        options_.table, now, none ? std::string() : driver.line), now, false);
 }
 
 bool Drivers::shutdown(Millis now) {
@@ -1419,6 +1421,12 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
                 " retired at idle: it runs build " + (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_) +
                 ", the server " + (options_.build.empty() ? std::string("(none)") : options_.build));
         }
+        if (o.choiceRetired) {
+            const Slot& r = slots_.at(id);
+            log(id, "driver " + (r.proc ? std::to_string(r.proc->pid) : std::string("(none)")) +
+                " retired at idle: it runs " + r.sup.driverLine() + ", and " + aiOf(id) + " has chosen " +
+                r.sup.line() + " since; the next start runs that");
+        }
         if (o.sessionCostUsd) {
             char cost[64];
             std::snprintf(cost, sizeof cost, "the session has cost $%.4f so far", *o.sessionCostUsd);
@@ -1459,7 +1467,10 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;
             }
-            log(id, "driver " + std::to_string(proc->pid) + " started: " + c.argv[0]);
+            // Which driver line the AI started on (its choice: docs/driver-protocol.md "Choosing an AI's driver").
+            const std::string& line = t.sup.driverLine();
+            log(id, "driver " + std::to_string(proc->pid) + " started" +
+                (line.empty() ? std::string() : " on " + line) + ": " + c.argv[0]);
             t.proc = std::move(proc);
             return;
         }
@@ -1929,16 +1940,20 @@ bool Drivers::retireAtIdleOf(sync::SessionId id) const {
 std::vector<std::string> Drivers::staleReport() const {
     std::vector<std::string> lines;
     for (const auto& [id, t] : slots_) {
-        if (!t.proc || !t.sup.staleBuild()) {
+        if (!t.proc || (!t.sup.staleBuild() && !t.sup.choiceMoved())) {
             continue;
         }
         std::string why = t.sup.staleKept();
         if (why.empty()) {
             why = waitsForSecret(id) ? "it waits for a secret it asked for" : "it is being retired";
         }
+        // What it runs that is not what the AI would start now: the build before a swap, or a driver line its AI no
+        // longer has chosen (models/DriverChoice.tla Moved).
+        const std::string runs = t.sup.staleBuild()
+            ? "runs build " + (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_)
+            : "runs driver " + t.sup.driverLine() + ", chosen now " + t.sup.line();
         lines.push_back("session " + std::to_string(id) + " " + aiOf(id) + " (" + sessionHarness(id) + "): driver " +
-                        std::to_string(t.proc->pid) + " runs build " +
-                        (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_) + ", kept: " + why);
+                        std::to_string(t.proc->pid) + " " + runs + ", kept: " + why);
     }
     return lines;
 }
@@ -1951,9 +1966,12 @@ bool Drivers::waitsForSecret(sync::SessionId id) const {
 }
 
 void Drivers::retireStale(sync::SessionId id, Supervisor& sup, Output& out, Millis now) const {
-    if (!sup.staleBuild()) {
+    if (!sup.staleBuild() && !sup.choiceMoved()) {
         return;
     }
+    // A driver on a line its AI no longer has chosen is retired as a stale one is: only when its harness reports all
+    // its live work (models/DriverChoice.tla reports, Quiet).
+    sup.setReportsWork(options_.retireAtIdle.contains(sessionHarness(id)));
     sup.setRetireAtIdle(retireAtIdleOf(id));   // as ais.json says now: a reload changes it
     if (sup.staleQuiet() && !waitsForSecret(id)) {
         append(out, sup.retireStale(now));

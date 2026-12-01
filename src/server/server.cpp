@@ -1322,8 +1322,9 @@ void Server::control(int fd) {
                          (bus_ ? bus_->listeners.namesStatus() + "\n" : std::string()));
         return;
     }
-    // `nexus-server stale`: each driver adopted from an older build that still runs, and why it is kept (Drivers::
-    // staleReport), on one line, tab-separated: `OK` and none, or `OK` and one entry per driver.
+    // `nexus-server stale`: each driver adopted from an older build, or on a line its AI no longer has chosen, that
+    // still runs, and why it is kept (Drivers::staleReport), on one line, tab-separated: `OK` and none, or `OK` and one
+    // entry per driver.
     if (request == "stale") {
         std::string reply = "OK";
         if (drivers_) {
@@ -3178,7 +3179,7 @@ int stale(const Paths& p) {
         return 1;
     }
     if (reply == "OK") {
-        std::printf("no driver from an older build runs\n");
+        std::printf("no driver from an older build, or on a driver line its AI no longer has chosen, runs\n");
         return 0;
     }
     for (std::size_t at = 3; at <= reply.size();) {
@@ -3389,6 +3390,7 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
         std::printf("checked from this process%s\n", startNothing ? ", starting nothing" : "");
     }
     std::fputs(health::table(rows).c_str(), stdout);
+    std::vector<std::string> unknown;
     // The primary conversation (the drivers file's `primary` line, docs/setup.md) is not one of the AIs above: say so,
     // so an empty table after `nexus server setup` does not read as nothing configured.
     {
@@ -3401,9 +3403,14 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
                         "docs/accounts.md adds AIs)\n",
                         table.primary->harness.c_str(), table.primary->account.c_str(), table.primary->cwd.c_str(),
                         p.log.c_str());
+        // An ai-driver line naming no AI changes nothing, but it is said, with its fix, and the check fails.
+        unknown = unknownChoiceAIs(table, p.drivers, [&rows](const std::string& name) {
+            return std::any_of(rows.begin(), rows.end(), [&name](const health::Row& r) { return r.name == name; });
+        });
+        for (const std::string& line : unknown) std::printf("%s\n", line.c_str());
     }
     const bool allReady = std::all_of(rows.begin(), rows.end(), [](const health::Row& r) { return r.state == "ready"; });
-    return allReady ? 0 : 1;
+    return allReady && unknown.empty() ? 0 : 1;
 }
 
 int status(const Paths& p) {

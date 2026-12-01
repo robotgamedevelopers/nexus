@@ -55,6 +55,16 @@ std::vector<std::string> commandWords(std::string_view value) {
     return out;
 }
 
+// `<harness>:<name>`: both parts of lowercase letters, digits and -, neither starting with -.
+bool isNamedLine(std::string_view line) {
+    const auto colon = line.find(':');
+    return colon != line.npos && accounts::isProvider(line.substr(0, colon)) &&
+        accounts::isProvider(line.substr(colon + 1));
+}
+
+// The harness a driver line belongs to: the part before the colon.
+std::string_view harnessOfLine(std::string_view line) { return line.substr(0, line.find(':')); }
+
 } // namespace
 
 std::string DriverTable::Primary::instance() const {
@@ -88,8 +98,23 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
             if (w[i] == kOldAIPlaceholder) table.oldNames.push_back(where + "`" + w[i] + "` is `{ai}` now");
             else if (w[i] == kOldAIDriver) table.oldNames.push_back(where + "`" + w[i] + "` is `ai-driver` now");
         }
-        if (w[0] == "driver" && w.size() >= 3) {
+        if (w[0] == "driver" && w.size() >= 3 && w[1].find(':') != std::string::npos && !isNamedLine(w[1])) {
+            table.errors.push_back(where + "a named driver line is `driver <harness>:<name> <program> [<argument>...]`,"
+                " its name of lowercase letters, digits and -");
+        } else if (w[0] == "driver" && w.size() >= 3) {
             table.drivers[w[1]] = std::vector<std::string>(w.begin() + 2, w.end());
+        } else if (w[0] == "ai-driver" && w.size() >= 2) {
+            const std::string& ai = w[1];
+            if (const auto first = table.choiceLines.find(ai); first != table.choiceLines.end()) {
+                table.choices.erase(ai);
+                table.choiceProblems[ai] = where + "a second ai-driver line for " + ai + " (the first is line " +
+                    std::to_string(first->second) + "); keep one";
+            } else if (w.size() != 3 || (w[2].find(':') != std::string::npos && !isNamedLine(w[2]))) {
+                table.choiceProblems[ai] = where + "an ai-driver line is `ai-driver <ai> <harness>[:<name>]`";
+            } else {
+                table.choices[ai] = w[2];
+            }
+            table.choiceLines.emplace(ai, number);
         } else if (w[0] == "primary" && w.size() >= 4 && accounts::isProvider(w[1]) && accounts::isName(w[2]) &&
                    accounts::isDir(tailAfter(line, 3)) && !table.primary) {
             table.primary = DriverTable::Primary{w[1], w[2], std::string(tailAfter(line, 3)), {}};
@@ -102,6 +127,9 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
             } else {
                 (w[0] == "signin" ? table.signins : table.primaryDrivers)[w[1]] = std::move(command);
             }
+        } else if (isAILine(w[0]) && (w.size() == 3 || w.size() == 4) && w[2].find(':') != std::string::npos) {
+            table.errors.push_back(where + "an ai line names a harness, not a named driver; name the harness here and "
+                "choose its driver with `ai-driver " + w[1] + " " + w[2] + "`");
         } else if (isAILine(w[0]) && (w.size() == 3 || w.size() == 4)) {
             std::string cwd = w.size() == 4 ? w[3] : home;
             if (cwd == "~" || cwd.rfind("~/", 0) == 0) {
@@ -113,8 +141,19 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
         } else if (isAILine(w[0])) {
             table.errors.push_back(where + "an ai line is `ai <name> <harness> [<directory>]`");
         } else {
-            table.errors.push_back(where + "\"" + w[0] + "\" is not `driver`, `signin` or `ai`");
+            table.errors.push_back(where + "\"" + w[0] + "\" is not `driver`, `signin`, `ai` or `ai-driver`");
         }
+    }
+    // A choice must name a driver line the file has: never a silent fall back to the harness's own.
+    for (auto it = table.choices.begin(); it != table.choices.end();) {
+        if (table.drivers.contains(it->second)) {
+            ++it;
+            continue;
+        }
+        table.choiceProblems[it->first] = "line " + std::to_string(table.choiceLines.at(it->first)) + ": `ai-driver " +
+            it->first + " " + it->second + "` names no driver line; add `driver " + it->second +
+            " <program> [<argument>...]` or remove the ai-driver line";
+        it = table.choices.erase(it);
     }
     if (table.primary) table.primary->resume = resume;
     return table;
@@ -149,7 +188,23 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
             "[<argument>...]` there. The file is read at each prompt." + errors;
         return r;
     }
-    auto d = table.drivers.find(harness);
+    // The AI's choice of driver line (ai-driver): one that does not read, or names another harness's line, refuses
+    // this AI's start with the fix. It never falls back to the harness's own line.
+    if (const auto p = table.choiceProblems.find(name); p != table.choiceProblems.end()) {
+        r.problem = name + "'s choice of driver in " + path + " does not read, so the prompt was not sent: " +
+            p->second + ". The file is read at each prompt.";
+        return r;
+    }
+    const auto chosen = table.choices.find(name);
+    const std::string line = chosen != table.choices.end() ? chosen->second : harness;
+    if (harnessOfLine(line) != harness) {
+        r.problem = name + " runs " + harness + ", but `ai-driver " + name + " " + line + "` in " + path +
+            " (line " + std::to_string(table.choiceLines.at(name)) + ") chooses a driver of " +
+            std::string(harnessOfLine(line)) + ", so the prompt was not sent. Choose `" + harness + "` or a `" +
+            harness + ":<name>` line, or remove the ai-driver line; the file is read at each prompt.";
+        return r;
+    }
+    auto d = table.drivers.find(line);
     if (d == table.drivers.end()) {
         r.problem = name + "'s harness, " + harness + ", has no driver, so the prompt was not sent. Add a "
             "line `driver " + harness + " <program> [<argument>...]` to " + path + "; the file is read at "
@@ -162,7 +217,19 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
         else if (r.command[i] == "{harness}") r.command[i] = harness;
     }
     r.cwd = f != table.ais.end() ? f->second.cwd : table.home;
+    r.line = line;
     return r;
+}
+
+std::vector<std::string> unknownChoiceAIs(const DriverTable& table, const std::string& path,
+                                          const std::function<bool(const std::string&)>& isAI) {
+    std::vector<std::string> out;
+    for (const auto& [ai, number] : table.choiceLines) {
+        if (table.ais.contains(ai) || isAI(ai)) continue;
+        out.push_back(path + " line " + std::to_string(number) + ": `ai-driver " + ai + "` names no AI (none in "
+                      "ais.json, no `ai " + ai + "` line); fix the name or remove the line");
+    }
+    return out;
 }
 
 } // namespace nexus::server
