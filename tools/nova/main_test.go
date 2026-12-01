@@ -120,6 +120,7 @@ func TestTheAdminAndAGrantedAIRunEveryPlayAsGiven(t *testing.T) {
 	dir := bin(t, "nova-fleet")
 	env := []string{"PATH=" + dir}
 	store := grants(t, "# the operator's grants\nbot fleet.run\n")
+	self := filepath.Join(bin(t, "nexus-secrets"), "nexus-nova")
 	for _, ctx := range [][]string{admin, {"--admin", store, "rowan"}, {store, "bot"}} {
 		for _, c := range []struct {
 			raw  string
@@ -131,11 +132,80 @@ func TestTheAdminAndAGrantedAIRunEveryPlayAsGiven(t *testing.T) {
 			{`{"action":"plays"}`, []string{"plays"}},
 		} {
 			var got ran
-			code, out := call(t, "fleet", ctx, c.raw, env, fake("PLAY RECAP\n", 0, &got))
-			if code != 0 || out != "PLAY RECAP\n" || !reflect.DeepEqual(got.args, c.args) {
-				t.Errorf("%v %s: ran %v, exit %d %q", ctx, c.raw, got.args, code, out)
+			var out strings.Builder
+			code := mcpCall(t.Context(), "fleet", ctx, []byte(c.raw), self, env, fake("PLAY RECAP\n", 0, &got), &out)
+			args := got.args
+			if len(ctx) > 1 && c.args[0] != "plays" {
+				// A play reads the record (its inventory): through nova-secrets exec, nova-fleet's command line whole
+				// after it (TestRecordVerbsReachTheRegistry).
+				args = args[len(args)-len(c.args):]
+			}
+			if code != 0 || out.String() != "PLAY RECAP\n" || !reflect.DeepEqual(args, c.args) {
+				t.Errorf("%v %s: ran %v, exit %d %q", ctx, c.raw, got.args, code, out.String())
 			}
 		}
+	}
+}
+
+// Every nexus_fleet verb that reads the record (rented, up and every play) reaches the fleet's registry as
+// nexus_registry does: its address from the server's nova-registry.json (or the control node's default), its password
+// from the server login's store by the packaged nova-secrets exec, the AI as the actor. The 2026-12-01 dogfood:
+// "nova-config rented list: no store: set NOVA_PG_DSN or --pg", from Muse and from Codex alike.
+func TestRecordVerbsReachTheRegistry(t *testing.T) {
+	dir := bin(t, "nova-fleet")
+	env := []string{"PATH=" + dir, "HOME=/nonexistent"}
+	store := grants(t, "")
+	selfDir := bin(t, "nexus-secrets", "nexus-sops")
+	self := filepath.Join(selfDir, "nexus-nova")
+	for _, ctx := range [][]string{{store, "aurora"}, {"--admin", store, "rowan"}} {
+		var got ran
+		var out strings.Builder
+		code := mcpCall(t.Context(), "fleet", ctx, []byte(`{"action":"rented","args":["--json"]}`), self, env,
+			fake("SECRETS EXEC STARTING seat=studio keys=1 command=sh\nRENTED TOTAL machines=0\n", 0, &got), &out)
+		if code != 0 || out.String() != "RENTED TOTAL machines=0\n" {
+			t.Fatalf("%v: exit %d, %q", ctx, code, out.String())
+		}
+		want := []string{"exec", "--only", "NOVA_PG_CONFIG_PASSWORD", "--sops", filepath.Join(selfDir, "nexus-sops"), "--",
+			"/bin/sh", "-c", `NOVA_PG_PASSWORD="$NOVA_PG_CONFIG_PASSWORD"; unset NOVA_PG_CONFIG_PASSWORD; export NOVA_PG_PASSWORD; exec "$@"`,
+			"sh", filepath.Join(dir, "nova-fleet"), "rented", "--json"}
+		if got.path != filepath.Join(selfDir, "nexus-secrets") || !reflect.DeepEqual(got.args, want) {
+			t.Fatalf("%v: ran %s %q", ctx, got.path, got.args)
+		}
+		ai := ctx[len(ctx)-1]
+		for _, e := range []string{"NOVA_PG_DSN=postgres://nova_config@127.0.0.1:5432/nova?sslmode=disable", "NOVA_ACTOR=" + ai} {
+			if !slices.Contains(got.env, e) {
+				t.Fatalf("%v: env lacks %s: %q", ctx, e, got.env)
+			}
+		}
+	}
+	// The server's own nova-registry.json names another registry: the fleet verbs follow it, as nexus_registry does.
+	server := filepath.Dir(store)
+	if err := os.WriteFile(filepath.Join(server, "nova-registry.json"), []byte(`{"dsn":"postgres://r@10.0.0.2/nova","passwordSecret":"PG_PW"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got ran
+	code, _ := 0, ""
+	var out strings.Builder
+	code = mcpCall(t.Context(), "fleet", []string{store, "aurora"}, []byte(`{"action":"rented"}`), self, env, fake("", 0, &got), &out)
+	if code != 0 || !slices.Contains(got.env, "NOVA_PG_DSN=postgres://r@10.0.0.2/nova") || got.args[2] != "PG_PW" {
+		t.Fatalf("nova-registry.json: exit %d %q %q", code, got.args, got.env)
+	}
+	// plays, show, help, check and commit-guard read no record and run as they are.
+	for _, raw := range []string{`{"action":"plays"}`, `{"action":"show"}`, `{"action":"help"}`, `{"action":"check"}`} {
+		var got ran
+		var out strings.Builder
+		if code := mcpCall(t.Context(), "fleet", []string{store, "aurora"}, []byte(raw), self, env, fake("", 0, &got), &out); code != 0 || got.path != filepath.Join(dir, "nova-fleet") {
+			t.Errorf("%s: exit %d, ran %s", raw, code, got.path)
+		}
+	}
+	// No packaged nexus-secrets beside the helper: refused in one line, nothing run.
+	var none strings.Builder
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("ran without nexus-secrets")
+		return 0, nil
+	}
+	if code := mcpCall(t.Context(), "fleet", []string{store, "aurora"}, []byte(`{"action":"rented"}`), filepath.Join(t.TempDir(), "nexus-nova"), env, never, &none); code != 2 || !strings.Contains(none.String(), "nexus-secrets") {
+		t.Fatalf("no nexus-secrets: exit %d %q", code, none.String())
 	}
 }
 

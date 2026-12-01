@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"nexus.local/capabilities"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -48,7 +47,7 @@ func (w *cappedOutput) Write(p []byte) (int, error) {
 func under(root, p string) bool {
 	return root == p || strings.HasPrefix(p, root+string(filepath.Separator))
 }
-func runProject(dir, owner, actor, project string, r request, out io.Writer) error {
+func runProject(dir, owner, project string, r request, out io.Writer) error {
 	if len(r.Argv) == 0 || len(r.Argv) > 256 || r.Argv[0] == "" || r.Lease != "" || r.Minutes != nil {
 		return errors.New("supply argv for a project job")
 	}
@@ -84,10 +83,10 @@ func runProject(dir, owner, actor, project string, r request, out io.Writer) err
 	if project == "/" || under(project, root) || under(root, project) {
 		return errors.New("project overlaps server state")
 	}
-	allowed := func() bool { return capabilities.Granted(root, actor, "sandbox.run") }
-	if !allowed() {
-		return errors.New("requires explicit sandbox.run capability")
-	}
+	// Every AI may run its project's command here, with no grant: the command runs only inside the packaged wall
+	// below (its project and a fresh scratch directory writable, the network closed, a minimal environment), which is
+	// narrower than nexus_sandbox run, which every AI may call. The wall is the gate; a grant on top of it only kept
+	// the AIs from reserve run (the 2026-12-01 dogfood: "requires explicit sandbox.run capability" on every AI).
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -119,7 +118,7 @@ func runProject(dir, owner, actor, project string, r request, out io.Writer) err
 	if r.Action == "run" {
 		until := time.Now().Add(time.Duration(wait) * time.Second)
 		for {
-			if !allowed() || ctx.Err() != nil || os.Getppid() != parent {
+			if ctx.Err() != nil || os.Getppid() != parent {
 				return errors.New("project run cancelled")
 			}
 			var buf bytes.Buffer
@@ -163,9 +162,6 @@ func runProject(dir, owner, actor, project string, r request, out io.Writer) err
 	cmd.Stderr = buf
 	cmd.WaitDelay = time.Second
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if !allowed() {
-		return errors.New("sandbox.run revoked")
-	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -202,8 +198,6 @@ func runProject(dir, owner, actor, project string, r request, out io.Writer) err
 			switch {
 			case ctx.Err() != nil || os.Getppid() != parent:
 				reason = "caller stopped"
-			case !allowed():
-				reason = "sandbox.run revoked"
 			case time.Now().After(deadline):
 				reason = "project job timed out"
 			case held != "" && time.Now().After(renew):

@@ -123,7 +123,9 @@ func TestTheOtherVaultActionsAreUnchangedByTheExecGate(t *testing.T) {
 	s := newExecServer(t)
 	text, err := s.call(t, "stella", "work", map[string]any{"action": "names"})
 	require.NoError(t, err, "names needs no capability")
-	assert.Equal(t, "None.", text)
+	// An empty vault says which vault it is: AI and account, the same binding for every harness (the 2026-12-01
+	// dogfood: a bare "None." read as "no names visible to my seat").
+	assert.True(t, strings.HasPrefix(text, "None. The vault this session reads, AI stella on account work (vault/stella/work"), text)
 	text, err = s.call(t, "stella", "work", map[string]any{"action": "set", "name": "NEW"})
 	require.NoError(t, err)
 	assert.True(t, strings.Contains(text, "/secrets set NEW"))

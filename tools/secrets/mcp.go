@@ -146,6 +146,14 @@ func adminAI(root, ai, account string) bool {
 	return false
 }
 
+// emptyNames is names' answer for a vault with no secret in it: which vault the session reads and how one gets there.
+func emptyNames(ai, account string) string {
+	return fmt.Sprintf("None. The vault this session reads, AI %s on account %s (vault/%s/%s in the server directory), "+
+		"holds no secret. The owner stores one with /secrets set NAME in this AI's tab on this account; a vault is the AI's "+
+		"on one account, so a value stored for this AI on another account is in that account's vault. nexus_secrets exec "+
+		"reads the server login's own store, not this vault.", ai, account, ai, account)
+}
+
 func mcpVault(args []string, in io.Reader, out io.Writer) error {
 	return mcpVaultOn(serverHost, args, in, out)
 }
@@ -290,7 +298,11 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		return errors.New("vault operation failed")
 	}
 	if public.Len() == 0 {
-		if q.Action == "names" || q.Action == "seat list" {
+		if q.Action == "names" {
+			// Which vault was read, so an empty one reads as empty and not as a binding gone wrong: the server binds
+			// every harness's session to vault/<AI>/<account> (src/server/drivers.cpp), the same way for each.
+			public.WriteString(emptyNames(ai, account))
+		} else if q.Action == "seat list" {
 			public.WriteString("None.")
 		} else {
 			public.WriteString("Done.")

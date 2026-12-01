@@ -8,11 +8,12 @@ NAME = "nexus_sprint"
 VERB = r"^(?!(?:run|worker|dash)(?: |$))[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$"
 TOOL = {
     "name": NAME,
-    "description": "Run a nova-sprint verb as yourself: action is the verb (any verb `nova-sprint help` lists, e.g. take, finish, next, land, \"stream add\"; run, worker and dash are the server's services), args the rest of its command line without --as (Nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. If your bus hook started again it hooks you in first, in the role nova-sprint names, and says so; a coordinator's verb never hooks you in as a worker. A file argument (a brief, a policy, a backup directory) is a path inside your own directory; a relative one is taken from it. stdin is the bus message for wake.",
+    "description": "Run a nova-sprint verb as yourself: action is the verb (any verb `nova-sprint help` lists, e.g. take, finish, next, land, \"stream add\"; run, worker and dash are the server's services), args the rest of its command line without --as (Nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. If your bus hook started again it hooks you in first, in the role nova-sprint names, and says so; a coordinator's verb never hooks you in as a worker. A file argument (a brief, a policy, a backup directory) is a path inside your own directory; a relative one is taken from it. stdin is the bus message for wake. show (no record) and queue return a summary unless full is true; identity with no flags reads the sprint's identity for any AI.",
     "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False, "properties": {
         "action": {"type": "string", "pattern": VERB},
         "args": {"type": "array", "maxItems": 256, "items": {"type": "string"}, "description": "The verb's arguments and flags, as nova-sprint help <verb> shows them, without --as"},
         "stdin": {"type": "string", "description": "The bus message for wake"},
+        "full": {"type": "boolean", "description": "show and queue: return nova-sprint's whole output; without it they return a summary of at most 16 KB"},
     }},
 }
 

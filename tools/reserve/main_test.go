@@ -268,3 +268,22 @@ func TestLedgerKeepsTheModel(t *testing.T) {
 		}
 	}
 }
+
+// Every AI may run a command under a slot: no tool-grants line is asked for, the packaged wall is the gate. With no
+// tool-grants file at all, a run gets past every check that is the caller's and stops only at the wall this test
+// binary has none of (the 2026-12-01 dogfood: "requires explicit sandbox.run capability", for every AI).
+func TestRunNeedsNoGrant(t *testing.T) {
+	root := t.TempDir()
+	project := t.TempDir()
+	ctx := filepath.Join(root, "reserve", "7")
+	for _, action := range []string{"run", "sandbox"} {
+		body := `{"action":"` + action + `","argv":["true"]}`
+		if action == "run" {
+			body = `{"action":"run","argv":["true"],"slots":1}`
+		}
+		err := call(ctx, strings.NewReader(body), &bytes.Buffer{}, "aurora", project)
+		if err == nil || err.Error() != "packaged sandbox unavailable" {
+			t.Fatalf("%s without a grant: %v, want it to reach the wall (packaged sandbox unavailable)", action, err)
+		}
+	}
+}

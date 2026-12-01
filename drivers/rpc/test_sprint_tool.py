@@ -47,7 +47,7 @@ class SprintTool(unittest.TestCase):
         for ok in ("take", "finish", "next", "hook", "land", "judge", "stream add", "policy set", "friend set",
                    "work add", "runner"):
             self.assertIsNotNone(verb.match(ok), ok)
-        self.assertEqual(set(sprint_tool.TOOL["inputSchema"]["properties"]), {"action", "args", "stdin"})
+        self.assertEqual(set(sprint_tool.TOOL["inputSchema"]["properties"]), {"action", "args", "stdin", "full"})
 
     def test_the_admin_mark_and_the_directory_go_as_the_driver_gave_them(self):
         ran = subprocess.CompletedProcess([], 0, b"", b"")

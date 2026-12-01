@@ -208,6 +208,18 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 	if tool == "sandbox" {
 		cmdEnv = sandboxEnv(cmdEnv)
 	}
+	if tool == "fleet" && readsRecord(cmd) {
+		if server, ai, ok := fleetServer(context); ok {
+			// The record is the fleet's registry: reached as nexus_registry reaches it (tools/capabilities Registry),
+			// its password from the server login's store by the packaged nova-secrets exec, never from the AI.
+			if path, cmd.Args, cmdEnv, err = withRegistry(server, ai, self, path, cmd.Args, cmdEnv); err != nil {
+				return refuse(err)
+			}
+			filter := &startedFilter{to: out}
+			defer filter.flush()
+			out = filter
+		}
+	}
 	code, err := run(ctx, path, cmd.Dir, cmd.Args, cmdEnv, out)
 	if err != nil {
 		return refuse(fmt.Errorf("could not run %s: %v", cmd.Program, err))

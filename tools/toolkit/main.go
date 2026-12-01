@@ -56,19 +56,7 @@ func call(raw []byte) (string, error) {
 		}
 		return out.String(), nil
 	case "help":
-		contents, err := read("help.json")
-		if err != nil {
-			return "", err
-		}
-		var manuals map[string]map[string]string
-		if err = json.Unmarshal([]byte(contents), &manuals); err != nil {
-			return "", err
-		}
-		manual, ok := manuals[r.Tool][r.Name]
-		if !ok {
-			return "", errors.New("unknown upstream help topic")
-		}
-		return manual, nil
+		return help(r.Tool, r.Name)
 	case "plays":
 		if r.Tool == "fleet" && r.Name == "" {
 			return read("plays.txt")

@@ -1,0 +1,113 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+
+	"nexus.local/capabilities"
+)
+
+// readsRecord is whether a nova-fleet call reads the fleet's record (nova-config, in the registry's PostgreSQL): rented
+// lists its rented rows, and up and every play run an inventory script that execs nova-config inventory. plays, show,
+// help and commit-guard read only what nova-fleet carries, and check says what the control node lacks, the store's
+// password among it, so it runs as it is.
+func readsRecord(cmd command) bool {
+	if cmd.Program != "nova-fleet" || len(cmd.Args) == 0 {
+		return false
+	}
+	switch cmd.Args[0] {
+	case "plays", "show", "help", "commit-guard", "check":
+		return false
+	}
+	return true
+}
+
+// fleetServer is the server's directory and the AI's name from nexus_fleet's context ([--admin] <fleet-config> <AI>),
+// which the driver gives from the server's binding; ok is false when the session has no fleet binding.
+func fleetServer(context []string) (server, ai string, ok bool) {
+	if len(context) > 0 && context[0] == "--admin" {
+		context = context[1:]
+	}
+	if len(context) != 2 || !filepath.IsAbs(context[0]) || filepath.Base(context[0]) != "fleet-config" || context[1] == "" {
+		return "", "", false
+	}
+	return filepath.Dir(context[0]), context[1], true
+}
+
+// withRegistry is nova-fleet's command line run through the packaged nova-secrets exec (nexus-secrets beside this
+// helper) with the registry's address in NOVA_PG_DSN, its password from the server login's store handed over as
+// NOVA_PG_PASSWORD, and the AI as the actor a write is recorded under: as nexus_registry runs nova-config
+// (tools/secrets registry.go).
+func withRegistry(server, ai, self, fleet string, args, env []string) (string, []string, []string, error) {
+	reg, err := capabilities.ReadRegistry(server)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if self == "" {
+		return "", nil, nil, errors.New("the record needs the server's packaged nexus-secrets, and this helper's own path is unknown")
+	}
+	dir := filepath.Dir(self)
+	secrets := filepath.Join(dir, "nexus-secrets")
+	if info, err := os.Stat(secrets); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return "", nil, nil, errors.New("the record needs the server's packaged nexus-secrets beside nexus-nova, and there is none")
+	}
+	argv := []string{"exec", "--only", reg.PasswordSecret}
+	if sops := filepath.Join(dir, "nexus-sops"); executableFile(sops) {
+		argv = append(argv, "--sops", sops)
+	}
+	argv = append(append(argv, "--", "/bin/sh", "-c", reg.PasswordScript(), "sh", fleet), args...)
+	env = append(append([]string(nil), env...), "NOVA_PG_DSN="+reg.DSN, "NOVA_ACTOR="+ai)
+	return secrets, argv, env, nil
+}
+
+func executableFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
+}
+
+// kStarted begins the line nova-secrets exec prints before it becomes the command (its seat, key count and command,
+// never a value): the server's business, not the AI's.
+const kStarted = "SECRETS EXEC STARTING "
+
+// startedFilter passes everything on but a first line that is nova-secrets exec's own; flush passes on what it held
+// when the output ended inside that line's first bytes.
+type startedFilter struct {
+	to      io.Writer
+	head    []byte
+	decided bool
+}
+
+func (f *startedFilter) Write(p []byte) (int, error) {
+	if f.decided {
+		return f.to.Write(p)
+	}
+	f.head = append(f.head, p...)
+	n := min(len(f.head), len(kStarted))
+	if !bytes.Equal(f.head[:n], []byte(kStarted[:n])) {
+		f.decided = true
+		_, err := f.to.Write(f.head)
+		f.head = nil
+		return len(p), err
+	}
+	i := bytes.IndexByte(f.head, '\n')
+	if i < 0 {
+		return len(p), nil
+	}
+	f.decided = true
+	_, err := f.to.Write(f.head[i+1:])
+	f.head = nil
+	return len(p), err
+}
+
+func (f *startedFilter) flush() error {
+	if f.decided || len(f.head) == 0 {
+		return nil
+	}
+	f.decided = true
+	_, err := f.to.Write(f.head)
+	f.head = nil
+	return err
+}

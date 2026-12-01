@@ -476,7 +476,7 @@
     "verb": "audit",
     "status": "available",
     "nexus": "nexus_fleet audit",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -492,7 +492,7 @@
     "verb": "ci-rules",
     "status": "available",
     "nexus": "nexus_fleet ci-rules",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -508,7 +508,7 @@
     "verb": "github-runners",
     "status": "available",
     "nexus": "nexus_fleet github-runners",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -516,7 +516,7 @@
     "verb": "health",
     "status": "available",
     "nexus": "nexus_fleet health",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -532,7 +532,7 @@
     "verb": "install",
     "status": "available",
     "nexus": "nexus_fleet install",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -540,7 +540,7 @@
     "verb": "join",
     "status": "available",
     "nexus": "nexus_fleet join",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -548,7 +548,7 @@
     "verb": "netwatch",
     "status": "available",
     "nexus": "nexus_fleet netwatch",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -564,7 +564,7 @@
     "verb": "postgres",
     "status": "available",
     "nexus": "nexus_fleet postgres",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -572,7 +572,7 @@
     "verb": "prompt",
     "status": "available",
     "nexus": "nexus_fleet prompt",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -580,7 +580,7 @@
     "verb": "push-guard",
     "status": "available",
     "nexus": "nexus_fleet push-guard",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -588,7 +588,7 @@
     "verb": "redis",
     "status": "available",
     "nexus": "nexus_fleet redis",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -596,7 +596,7 @@
     "verb": "rented",
     "status": "available",
     "nexus": "nexus_fleet rented",
-    "scope": "Every AI; runs the installed nova-fleet, its output streamed back",
+    "scope": "Every AI; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -604,7 +604,7 @@
     "verb": "runner-packages",
     "status": "available",
     "nexus": "nexus_fleet runner-packages",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -612,7 +612,7 @@
     "verb": "sdk-toolchain",
     "status": "available",
     "nexus": "nexus_fleet sdk-toolchain",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -620,7 +620,7 @@
     "verb": "seat",
     "status": "available",
     "nexus": "nexus_fleet seat",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -628,7 +628,7 @@
     "verb": "secrets-refresh",
     "status": "available",
     "nexus": "nexus_fleet secrets-refresh",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -636,7 +636,7 @@
     "verb": "services",
     "status": "available",
     "nexus": "nexus_fleet services",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -652,7 +652,7 @@
     "verb": "ssh-names",
     "status": "available",
     "nexus": "nexus_fleet ssh-names",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -660,7 +660,7 @@
     "verb": "tailscale",
     "status": "available",
     "nexus": "nexus_fleet tailscale",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -668,7 +668,7 @@
     "verb": "up",
     "status": "available",
     "nexus": "nexus_fleet up",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -676,7 +676,7 @@
     "verb": "windows-runners",
     "status": "available",
     "nexus": "nexus_fleet windows-runners",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
   {
@@ -692,7 +692,7 @@
     "verb": "run",
     "status": "adapted",
     "nexus": "nexus_reserve run; `slots` is the number to take (nova-reserve run takes one, or every slot with --exclusive; its --slots only checks the capacity); no slot is exit 75",
-    "scope": "Granted AI, bound project, network denied; bounded wait and expiring job-owned slot",
+    "scope": "Every AI, no grant: the bound project in the packaged wall, network denied; bounded wait and expiring job-owned slot",
     "evidence": "tools/reserve/functional_test.go"
   },
   {
@@ -819,7 +819,7 @@
     "tool": "secrets",
     "verb": "names",
     "status": "available",
-    "nexus": "nexus_secrets names",
+    "nexus": "nexus_secrets names; the AI's vault on its account, and an empty one says which vault it read",
     "scope": "Selected AI and account",
     "evidence": "tests/driver/vault_package.py"
   },
@@ -971,7 +971,7 @@
     "tool": "sprint",
     "verb": "show",
     "status": "adapted",
-    "nexus": "nexus_sprint show",
+    "nexus": "nexus_sprint show; a summary of at most 16 KB by default, full: true for nova-sprint's whole output",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
     "evidence": "tools/sprint/main_test.go"
   },
@@ -979,7 +979,7 @@
     "tool": "sprint",
     "verb": "queue",
     "status": "adapted",
-    "nexus": "nexus_sprint queue",
+    "nexus": "nexus_sprint queue; a summary of at most 16 KB by default, full: true for nova-sprint's whole output",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
     "evidence": "tools/sprint/main_test.go"
   },
@@ -1147,7 +1147,7 @@
     "tool": "sprint",
     "verb": "identity",
     "status": "adapted",
-    "nexus": "nexus_sprint identity",
+    "nexus": "nexus_sprint identity; with no flags, any AI reads it (from show's snapshot when its row is a worker's)",
     "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
     "evidence": "tools/sprint/main_test.go"
   },

@@ -415,8 +415,10 @@ func TestACoordinatorsVerbNeverHooksTheCallerInAsAWorker(t *testing.T) {
 	for _, verb := range []string{"hold", "stream add", "land"} {
 		f := &fake{answers: []result{asWorker, coordinatorHelp}}
 		r, err := callWith(t, f, "stella", `{"action":"`+verb+`","args":["x","--reason","y"]}`)
-		if err != nil || r.Code != 1 || string(r.Output) != string(asWorker.Output) {
-			t.Fatalf("%s: %v %+v", verb, err, r)
+		// Refused in words that ask for no hook: Nexus keeps the AI's bus hook (the 2026-12-01 dogfood).
+		if err != nil || r.Code != 1 || !strings.Contains(string(r.Output), "is the coordinator's verb") ||
+			strings.Contains(string(r.Output), "hook in first") || strings.Contains(string(r.Output), "nova-sprint hook") {
+			t.Fatalf("%s: %v %q", verb, err, r.Output)
 		}
 		for _, c := range f.calls {
 			if slices.Contains(c.argv, "hook") {
