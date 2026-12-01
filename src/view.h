@@ -482,10 +482,19 @@ struct View {
         unsigned count = 1;
         bool busy = false;
         double changed = -100, started = 0, time = 0;
+        double nudged = -100;                   // the last nudge: the flash, and the sweep from the left (ScannerNudge)
         float spread = 0;
         ScannerSpans spans;                     // the lamps the head crosses, by cycle (scanner_glow.h)
     };
     std::unordered_map<std::size_t, Scanner> scanners;
+    // The empty Enter that interrupts the AI of tab "tab" (Tab::id) at the frame's time: its scanner flashes and its sweep
+    // starts again from the left (scanner_glow.h ScannerNudge). A tab with no scanner drawn yet has nothing to flash.
+    void nudgeScanner(std::size_t tab) {
+        const auto found = scanners.find(tab);
+        if (found == scanners.end()) return;
+        found->second.nudged = time;
+        found->second.spans.clear();     // the sweep's cycles count again from the nudge
+    }
     double time = 0;                            // the frame's time in seconds, for the busy cursor's breathe
     size_t energyTab = SIZE_MAX;
     std::string energyAccount;

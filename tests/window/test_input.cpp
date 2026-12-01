@@ -5589,6 +5589,76 @@ int scannerFrames(int argc, char** argv) {
     return 0;
 }
 
+// `nexus_input_tests --nudge-shot DIR`: the scanner at the nudge (the empty Enter that interrupts a working AI; Glenn,
+// 2026-12-01: "make the whole knight rider display flash bright then quickly fade on the nudge too" and "reset it to
+// left of sweep."), drawn at 2x through the window's offscreen frame on made-up time: one frame before the nudge (the
+// head mid-sweep), at it (every lamp at the peak), half way through the fade, and at its end (the sweep from the left
+// edge). Writes DIR/nudge-0-before.png, nudge-1-at.png, nudge-2-mid.png, nudge-3-end.png, each the strip cropped, and
+// DIR/nudge-strip.png with the four stacked top to bottom in that order.
+int nudgeShot(const char* dir) {
+    const PrVec2 extent{520, 260};
+    const float ratio = 2;
+    const uint32_t w = uint32_t(extent.x * ratio), hgt = uint32_t(extent.y * ratio);
+    Harness h;
+    h.extent = h.view.extent = extent;
+    h.model.append(0, Entry{EntryKind::AI, "Working with eight agents."});
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.view.activeAgents = [](std::size_t) { return 8u; };
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    shot.frameAt(1000, 1.0 / 60); // the sweep starts here
+    const auto& style = h.view.windowApp.transcriptStyle;
+    const double nudged = 1000 + 3 + 0.6;   // two cycles warm, then the head well along the strip
+    for (double t = 1000 + 1.0 / 60; t < nudged - 1.0 / 60; t += 1.0 / 60) shot.frameAt(t, 1.0 / 60);
+    struct Still {
+        const char* name;
+        double time;
+    };
+    const Still stills[] = {{"nudge-0-before", nudged - 1.0 / 60}, {"nudge-1-at", nudged},
+        {"nudge-2-mid", nudged + style.scannerNudgeSeconds / 2}, {"nudge-3-end", nudged + style.scannerNudgeSeconds}};
+    uint32_t x0 = 0, y0 = 0, cw = 0, ch = 0;
+    std::vector<uint8_t> strip;
+    double last = nudged - 2.0 / 60;
+    for (const Still& still : stills) {
+        if (still.time == nudged) {
+            h.view.time = nudged;
+            h.view.nudgeScanner(h.model.tab(h.model.active()).id);
+        }
+        for (double t = last + 1.0 / 60; t < still.time - 1e-9; t += 1.0 / 60) shot.frameAt(t, 1.0 / 60);
+        shot.frameAt(still.time, 1.0 / 60);
+        last = still.time;
+        PrLayoutTree* tree = prUiTree(shot.ui());
+        PrLayoutNode row = kPrLayoutNodeNone;
+        for (auto n = prLayoutNodeFirstChild(tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            row = n;
+        if (!cw) {
+            PrRect lamps{1e9f, 1e9f, -1e9f, -1e9f};
+            for (auto n = prLayoutNodeFirstChild(tree, row); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n)) {
+                const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
+                lamps = {std::min(lamps.left, r.left), std::min(lamps.top, r.top), std::max(lamps.right, r.right),
+                    std::max(lamps.bottom, r.bottom)};
+            }
+            const float padX = 28 * ratio, padY = 16 * ratio;
+            x0 = uint32_t(std::max(0.f, lamps.left * ratio - padX));
+            y0 = uint32_t(std::max(0.f, lamps.top * ratio - padY));
+            cw = std::min(w - x0, uint32_t((lamps.right - lamps.left) * ratio + 2 * padX)) & ~1u;
+            ch = std::min(hgt - y0, uint32_t((lamps.bottom - lamps.top) * ratio + 2 * padY)) & ~1u;
+        }
+        std::vector<uint8_t> bytes, crop(size_t(cw) * ch * 4);
+        if (!shot.pixels(bytes, false)) return 1;
+        for (uint32_t y = 0; y < ch; ++y)
+            std::memcpy(&crop[size_t(y) * cw * 4], &bytes[(size_t(y0 + y) * w + x0) * 4], size_t(cw) * 4);
+        strip.insert(strip.end(), crop.begin(), crop.end());
+        const std::string path = std::string(dir) + "/" + still.name + ".png";
+        if (!writePng(crop, {cw, ch}, path.c_str())) return 1;
+        std::printf("wrote %s (%.3f s after the nudge)\n", path.c_str(), still.time - nudged);
+    }
+    const std::string path = std::string(dir) + "/nudge-strip.png";
+    if (!writePng(strip, {cw, ch * 4}, path.c_str())) return 1;
+    std::printf("wrote %s: before, at, mid-fade, end, top to bottom\n", path.c_str());
+    return 0;
+}
+
 // `nexus_input_tests --cursor-states-shot DIR`: the state cursor in its four looks (cursor.h CursorLook) drawn at 2x
 // (offscreen.h) under one reply, side by side, left to right: idle (solid grey: stopped, waiting for input), working
 // (the pulse), lost (the hollow outline: nexus does not know right now) and broken (red). Writes
@@ -8241,6 +8311,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--pip-phase-shot") return pipPhaseShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
+    if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--glow") {
         scannerLampsGlowWithTheirLight();
         scannerGlowPixelsAroundTheLitLamps();

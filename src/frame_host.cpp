@@ -1536,6 +1536,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             action.session = session;
             nudges_[session] = link->send(std::move(action));
             view->chirp(view->windowApp.surface.nudgeChirp);
+            view->nudgeScanner(model->tab(model->active()).id);    // and the scanner flashes, its sweep from the left
         }
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.

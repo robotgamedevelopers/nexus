@@ -61,8 +61,10 @@ CueLevel levelOf(const Chirp& cue) {
     return cueLevel(renderCue(cue, kRate), kRate * kCueLoudnessMs / 1000);
 }
 
-// The shipped sounds: the nudge is set, is not the send blip, and sounds a little louder than it, by the loudest 50 ms
-// and by the peak: 3 to 4.5 dB (the aim is 3.5, "slightly louder", never alarming).
+// The shipped sounds: the nudge (Glenn chose nudge-a, 2026-12-01: "nudge-a for sure. 100%": two plain sine notes,
+// 660 then 990 Hz) is set, is not the send blip, and sounds a little louder than it: 3 to 4.5 dB by the loudest 50 ms
+// (the aim is 3.5, "slightly louder", never alarming). Its peak stays above the blip's and never more than 4.5 dB
+// above: a longer, gentler strike, about 1.6 dB up.
 void shippedNudgeIsSlightlyLouderThanTheBlip() {
     AccountSurface surface;
     CHECK(readSurfaceFrom(read("policy/rules/config.json"), surface));
@@ -70,7 +72,7 @@ void shippedNudgeIsSlightlyLouderThanTheBlip() {
     const Chirp& nudge = surface.nudgeChirp;
     CHECK(send.gain > 0 && nudge.gain > 0);
     CHECK(packCue(nudge) != packCue(send));
-    CHECK(nudge.notes == 2 && nudge.endHz > nudge.startHz);     // a rising two-note chime
+    CHECK(nudge.notes == 2 && nudge.endHz > nudge.startHz && !nudge.synth);    // a rising two-note sine chime
     CHECK(nudge.durationMs >= 150 && nudge.durationMs <= 300);
     const auto blip = levelOf(send), nudged = levelOf(nudge);
     const double louder = cueDecibels(nudged.loudest) - cueDecibels(blip.loudest);
@@ -80,7 +82,7 @@ void shippedNudgeIsSlightlyLouderThanTheBlip() {
     std::printf("nudge: peak %.2f dBFS, loudest 50 ms %.2f dBFS, rms %.2f dBFS (+%.2f dB loudest, +%.2f dB peak)\n",
         cueDecibels(nudged.peak), cueDecibels(nudged.loudest), cueDecibels(nudged.rms), louder, peak);
     CHECK(louder >= 3 && louder <= 4.5);
-    CHECK(peak >= 3 && peak <= 4.5);
+    CHECK(peak > 0 && peak <= 4.5);
     // The example client profile ships the same nudge.
     AccountSurface example;
     CHECK(readSurfaceFrom(read("policy/examples/keyboard-client.json"), example));
