@@ -1,8 +1,11 @@
 module nexus.local/nexusgo
 
-go 1.23
+go 1.26.0
 
-require nexus.local/reserve v0.0.0
+require (
+	nexus.local/nova v0.0.0
+	nexus.local/reserve v0.0.0
+)
 
 require (
 	nexus.local/capabilities v0.0.0 // indirect
@@ -11,6 +14,7 @@ require (
 
 replace (
 	nexus.local/capabilities => ../capabilities
+	nexus.local/nova => ../nova
 	nexus.local/program => ../program
 	nexus.local/reserve => ../reserve
 )

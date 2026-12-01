@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"nexus.local/reserve"
+	"nexus.local/nova"
 )
 
 // A helper: its verb (`nexus <verb> ...`), its name (nexus-<verb>, a link in bin/: argv[0]), and its main, which reads
@@ -23,6 +24,7 @@ type helper struct {
 
 var helpers = []helper{
 	{"reserve", reserve.Main},
+	{"nova", nova.Main},
 }
 
 // name is the helper's program name: nexus-<verb>.
@@ -60,7 +62,7 @@ func run(argv []string) int {
 	for i, h := range helpers {
 		verbs[i] = h.verb
 	}
-	fmt.Fprintf(os.Stderr, "nexus: no such Go helper; the helpers are %s, as nexus <verb> or under the name nexus-<verb>\n",
+	fmt.Fprintf(os.Stderr, "nexus: no such Go helper; the helpers are %s (nexus <verb>, or the name nexus-<verb>)\n",
 		strings.Join(verbs, ", "))
 	return 2
 }

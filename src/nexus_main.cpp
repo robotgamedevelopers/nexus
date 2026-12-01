@@ -1,7 +1,8 @@
 // main() of the one program, nexus (docs/builds.md "One program"): the window by default, the server with the server
 // word (`nexus server <verb> ...`) or under the name nexus-server, and the helpers the server and the link start under
-// their names (launch_mode.h), the Go helpers among them (`nexus <verb>` or nexus-<verb>, tools/nexusgo). On macOS it is the executable of Nexus.app, so every mode runs under the application's
-// one signing identity, and a privacy grant made to Nexus.app covers the server and everything it starts.
+// their names (launch_mode.h), the Go helpers among them (`nexus <verb>` or nexus-<verb>, tools/nexusgo). On macOS it
+// is the executable of Nexus.app, so every mode runs under the application's one signing identity, and a privacy grant
+// made to Nexus.app covers the server and everything it starts.
 //
 // The mode is chosen before anything else runs: the server and the helpers never touch AppKit, so a server started by
 // launchd or over ssh has no Dock icon, no menu bar and never takes the focus; only the window's main makes an
@@ -52,7 +53,7 @@ int main(int argc, char** argv) {
 #if NEXUS_HAS_GO
         return nexus_go_main(n, args);
 #else
-        std::fprintf(stderr, "nexus: this build has no Go helpers (they are the Linux and macOS builds' with the link)\n");
+        std::fprintf(stderr, "nexus: this build has no Go helpers (the Linux and macOS builds with the link have)\n");
         return 2;
 #endif
     case nexus::LaunchMode::Client:

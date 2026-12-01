@@ -8,7 +8,7 @@
 // exits with the command's own exit status: the nova-* command's messages and exit codes pass through unchanged. A
 // request this program cannot run (bad arguments, no such command on this host) is one line beginning "nexus-nova:"
 // and exit 2, nova-tools' status for a malformed invocation.
-package main
+package nova
 
 import (
 	"context"
@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"nexus.local/capabilities"
+	"nexus.local/program"
 )
 
 // The environment a nova-* command gets: what it needs to find its tools, the login's ssh agent and the fleet's
@@ -215,7 +216,9 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 	return code
 }
 
-func main() {
+// Main is nexus-nova: the verb nova of the one program (tools/nexusgo), run with os.Args as the helper's own. It exits
+// the process.
+func Main() {
 	if len(os.Args) < 3 || os.Args[1] != "mcp-call" {
 		fmt.Fprintln(os.Stderr, "usage: nexus-nova mcp-call <fleet|sandbox|go-cache-clean> [<nexus-sandbox>] < arguments.json")
 		os.Exit(2)
@@ -225,6 +228,11 @@ func main() {
 		fmt.Println("nexus-nova: the arguments could not be read or exceed 1 MiB")
 		os.Exit(2)
 	}
-	self, _ := os.Executable()
+	// The nova-tools commands are looked for beside nexus-nova first: in the build's bin/ (tools/program), where its
+	// link is, never beside the program the link leads to (Nexus.app/Contents/MacOS on macOS).
+	self := ""
+	if bin, err := program.BinDir(); err == nil && bin != "" {
+		self = filepath.Join(bin, "nexus-nova")
+	}
 	os.Exit(mcpCall(context.Background(), os.Args[2], os.Args[3:], raw, self, os.Environ(), execRunner, os.Stdout))
 }

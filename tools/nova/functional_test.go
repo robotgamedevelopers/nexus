@@ -1,6 +1,6 @@
 //go:build functional
 
-package main
+package nova
 
 // Functional: the real runner starts /bin/sh, so it is not a unit test (go test -tags=functional).
 

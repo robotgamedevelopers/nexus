@@ -1,9 +1,9 @@
 # The Go half of the one program (tools/nexusgo, docs/builds.md "One program"): every Go helper (tools/reserve and the
 # rest) in one Go c-archive, libnexusgo.a, linked into nexus, so one Go runtime serves them all and bin/ holds no Go
-# program of its own; bin/nexus-<verb> is a link to nexus (CMakeLists.txt). Built with the machine's Go (GOTOOLCHAIN=local,
-# as the helpers always were) and cgo, by the C compiler nexus is built with, for each architecture nexus is (macOS:
-# CMAKE_OSX_ARCHITECTURES, joined by lipo; else the host's). Defines the imported target nexus_go (link it, and add a
-# dependency on nexus_go_archive) and NEXUS_GO.
+# program of its own; bin/nexus-<verb> is a link to nexus (CMakeLists.txt). Built with the machine's Go
+# (GOTOOLCHAIN=local, as the helpers always were) and cgo, by the C compiler nexus is built with, for each architecture
+# nexus is (macOS: CMAKE_OSX_ARCHITECTURES, joined by lipo; else the host's). Defines the imported target nexus_go
+# (link it, and add a dependency on nexus_go_archive) and NEXUS_GO.
 #
 # A second Go c-archive in the same program would bring a second Go runtime, which collides with the first: the
 # Tailscale shim (src/tailscale, NEXUS_TAILSCALE) joins this archive as a package when nexus links it, never as its own.

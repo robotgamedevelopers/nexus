@@ -549,9 +549,9 @@ if(NEXUS_LINK)
     # The Go helpers folded into the program (tools/nexusgo): one c-archive, linked into nexus below; each is a verb of
     # nexus and a link bin/nexus-<verb> to it (launch_mode.h kGoVerbs), made with the program's other names.
     include(cmake/nexusgo.cmake)
-    set(NEXUS_GO_VERBS reserve)
+    set(NEXUS_GO_VERBS reserve nova)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
+    foreach(helper IN ITEMS tools sandbox secrets config sprint)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()
@@ -739,7 +739,7 @@ if(TARGET nexus)
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=1 NEXUS_HAS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_server_main nexus_signin_open nexus_link_relay_main)
         add_dependencies(nexus nexus_roadmap_tool nexus_cairn_tool nexus_tools_tool nexus_sandbox_tool
-            nexus_secrets_tool nexus_config_tool nexus_sprint_tool nexus_nova_tool)
+            nexus_secrets_tool nexus_config_tool nexus_sprint_tool)
         # The Go helpers (tools/nexusgo): one Go runtime in the program, whose nexus_go_main runs a helper by its verb or
         # name (launch_mode.h kGoVerbs).
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_GO=1)

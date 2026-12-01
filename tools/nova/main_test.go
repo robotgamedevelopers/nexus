@@ -1,4 +1,4 @@
-package main
+package nova
 
 // Unit tests: a fake runner stands in for every nova-* command, so no process starts, no clock is read and nothing
 // touches the network. Each case would fail if the mapping it names were planted wrong (an argument dropped, a flag

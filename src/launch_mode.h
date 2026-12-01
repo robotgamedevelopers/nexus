@@ -2,8 +2,9 @@
 // the server (`nexus server <verb> ...`, or the compatibility name nexus-server), one of the two small helpers the
 // server and the window's link run as children of this same program: in-app sign-in's stand-in for a browser
 // (nexus-signin-open, and the browser names it answers to on a sign-in's PATH) and the window's link inside WSL2
-// (nexus-link-relay), or a Go helper (`nexus <verb> ...`, or the name nexus-<verb>: kGoVerbs, tools/nexusgo). One program means one code-signing identity: on macOS a privacy grant made once to Nexus.app
-// covers every mode (cmake/macos_signing.cmake). Pure: the decision from the program's name and its first argument.
+// (nexus-link-relay), or a Go helper (`nexus <verb> ...`, or the name nexus-<verb>: kGoVerbs, tools/nexusgo). One
+// program means one code-signing identity: on macOS a privacy grant made once to Nexus.app covers every mode
+// (cmake/macos_signing.cmake). Pure: the decision from the program's name and its first argument.
 
 #pragma once
 
@@ -32,7 +33,7 @@ inline constexpr const char* kBrowserNames[] = {"open", "xdg-open", "wslview", "
 // link bin/nexus-reserve -> nexus the server, the drivers and the AIs' tools run). All of them are one Go c-archive
 // linked into the program (tools/nexusgo, CMakeLists.txt), whose nexus_go_main dispatches on the same list, in the same
 // order (tools/nexusgo TestVerbsAreLaunchModes). No window option and no server word is one of these.
-inline constexpr std::string_view kGoVerbs[] = {"reserve"};
+inline constexpr std::string_view kGoVerbs[] = {"reserve", "nova"};
 inline constexpr std::string_view kGoNamePrefix = "nexus-";
 
 enum class LaunchMode { Client, Server, SigninOpen, LinkRelay, Ui, GoHelper };
