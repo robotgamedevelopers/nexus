@@ -3362,18 +3362,6 @@ struct Builder {
             }
         }
         // Keep the reason alongside the conversation if a prompt could not be sent.
-        if (view.helpTab == tab.id) {
-            // The help's tables take the transcript's whole width, so that keys and descriptions wrap between words,
-            // not inside a key, as they did in a bubble of the reply's width in a normal window.
-            const auto bubble = element(element(column, Part::ReplyRow), Part::CaptionBubble);
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
-            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-            box.width = prLayoutLengthPercent(100);
-            box.maxWidth = prLayoutLengthPercent(100);
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
-            message(bubble, view.helpText, EntryKind::Notice);
-        }
         if (!view.problem.empty()) {
             message(element(element(column, Part::ReplyRow), Part::CaptionBubble), view.problem, EntryKind::Notice);
         }
@@ -3685,8 +3673,6 @@ struct Builder {
         }
         const bool logout = tab.draft == "/logout";
         const auto first = tab.draft.find_first_not_of(" \t\r\n");
-        const bool help = first != std::string::npos &&
-            std::string_view(tab.draft).substr(first, tab.draft.find_last_not_of(" \t\r\n") - first + 1) == "/help";
         policy::MessagePlan plan;
         std::string why;
         const std::string aiName(tab.displayName());
@@ -3699,19 +3685,13 @@ struct Builder {
             view.problem = uiFormat(look.words.prompt_failure, {{"reason", why.empty() ? look.words.prompt_limit : why}});
             return;
         }
-        view.helpTab.reset();
-        if (help && plan.delivery == policy::Delivery::None && !plan.notices.empty()) {
-            view.helpText.clear();
-            for (const auto& line : plan.notices) {
-                if (!view.helpText.empty()) view.helpText += "\n";
-                view.helpText += line;
+        if (plan.delivery == policy::Delivery::Help) {
+            // The sheet over the whole window (help_sheet.h); the typed /help ran, so it leaves the draft.
+            if (openHelp(view)) {
+                model.set_draft(active, {});
+                if (state.signedOut && view.accountAction) view.accountAction("dismiss");
+                view.problem.clear();
             }
-            view.helpTab = tab.id;
-            view.cutFollow = true;
-            view.cutTab = tab.id;
-            model.set_draft(active, {});
-            if (state.signedOut && view.accountAction) view.accountAction("dismiss");
-            view.problem.clear();
             return;
         }
         if (plan.delivery == policy::Delivery::ClearLocal) {
@@ -4934,6 +4914,8 @@ struct Builder {
             view.lastHighlightedAccount.clear();
         secretDialog(window);
         serverDialog(window);
+        if (view.help.open) helpSheet(window);
+        else view.help.layer = view.help.scroller = view.help.content = kPrLayoutNodeNone;
     }
 
     // The server dialog (server_choice.h), on iOS where nothing names the server: Prax's dialog, titled Server, saying
@@ -5030,7 +5012,7 @@ struct Builder {
         prJsonWriterKey(w, sv("goal_active"));
         prJsonWriterBool(w, active && view.goal && !view.goal(active->id).empty());
         prJsonWriterKey(w, sv("help_visible"));
-        prJsonWriterBool(w, active && view.helpTab == active->id);
+        prJsonWriterBool(w, view.help.open);
         prJsonWriterKey(w, sv("output_focused"));
         prJsonWriterBool(w, view.promptDismissed);
         if (active && active->kind == TabKind::AI && view.accountMenuRows) {
@@ -5286,6 +5268,10 @@ struct Builder {
             case WindowCommand::HideMode:
                 toggleHideMode();
                 break;
+            case WindowCommand::Help:
+                // Command-? opens the sheet from any tab; while it is open its input is helpInput's, which closes it.
+                (void)openHelp(view);
+                break;
             case WindowCommand::ReloadDashboard:
                 // The policy binds it on dashboard tabs only; the tab is checked again here, as a key and a tab change
                 // can land in one frame.
@@ -5441,6 +5427,316 @@ struct Builder {
         popupShown(refused ? "refusal" : "disconnected", card);
     }
 
+    // --- The help sheet (help_sheet.h; View::help) ------------------------------------------------------------------
+
+    // The sheet's font at `size` px and `weight`, made once and kept while the theme's font set stays.
+    PrTextFont* helpFont(float size, float weight) {
+        auto& help = view.help;
+        if (help.fontSet != kit->theme.fonts) {
+            help.fonts.clear();
+            help.fontSet = kit->theme.fonts;
+        }
+        const std::pair<int, int> key{int(std::lround(size * 16)), int(std::lround(weight))};
+        auto found = help.fonts.find(key);
+        if (found == help.fonts.end()) {
+            const PrTextFont* base = kit->fonts[PrKitTextRole_Body];
+            PrFontStyle face = prTextFontStyle(base);
+            face.size = float(key.first) / 16;
+            face.weight = float(key.second);
+            const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.ui, .familyCount = 1,
+                .style = face, .locale = prTextFontLocale(base)};
+            found = help.fonts.emplace(key, std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)>(
+                prTextFontCreate(&desc), prTextFontRelease)).first;
+        }
+        return found->second.get();
+    }
+
+    // The width of `text` set in the sheet's font, rounded up.
+    float helpWidth(std::string_view text, float size, float weight) {
+        if (!view.windowShaper && !fallbackTabShaper)
+            fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+        auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+        if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+        if (!shaper) return float(text.size()) * size * 0.6f;
+        const PrTextLayoutDesc desc{.text = sv(text), .font = helpFont(size, weight), .shaper = shaper};
+        prTextLayoutSet(tabLayout.get(), &desc);
+        return std::ceil(prTextLayoutExtent(tabLayout.get()).x);
+    }
+
+    // A box under `parent` in the sheet, styled by `make` (a flex box by default), above everything when `z`.
+    PrLayoutNode helpBox(PrLayoutNode parent,
+                         const std::function<void(PrLayoutBoxStyle&, PrLayoutFlexStyle&, PrLayoutDecorationStyle&)>& make,
+                         int z = 0) {
+        auto box = prLayoutBoxStyleDefault();
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.display = PrLayoutDisplay_Flex;
+        auto flex = prLayoutFlexStyleDefault();
+        auto decoration = prLayoutDecorationStyleDefault();
+        make(box, flex, decoration);
+        auto record = prLayoutStyleDefault();
+        if (z != 0) {
+            box.zIndexed = 1;
+            auto effect = prLayoutEffectStyleDefault();
+            effect.zIndex = z;
+            record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(tree, &effect);
+        }
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
+        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+        return prUiElement(ui, parent, 0, prLayoutStyleIntern(tree, &record), 0);
+    }
+
+    // A line of the sheet's text: its font, line height and colour. `wrap`: it breaks between words when its box is
+    // narrower than it (a description in a narrow window); otherwise it stays on one line.
+    PrLayoutNode helpLabel(PrLayoutNode parent, std::string_view text, float size, float weight, PrColor color,
+                           bool wrap) {
+        auto appearance = textStyle(PrKitTextRole_Body, kChatTone);
+        appearance.wrap = wrap ? PrKitWrap_Wrap : PrKitWrap_Nowrap;
+        appearance.preserve = false;
+        const auto node = label(parent, text, appearance);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
+        font.font = helpFont(size, weight);
+        font.letterSpacing = 0;
+        font.lineHeight = prLayoutLineHeightPx(size * view.help.sheet.layout.lineHeight);
+        record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
+        auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+        colors.color = prColor16FromColor(color);
+        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+        return node;
+    }
+
+    // The plan for this window's size and text scale (planHelp), measured again only when either or the sheet changed.
+    void planHelpSheet() {
+        auto& help = view.help;
+        const float scale = k();
+        if (help.plannedGeneration == help.sheetGeneration && help.plannedExtent.x == view.extent.x &&
+                help.plannedExtent.y == view.extent.y && help.plannedK == scale)
+            return;
+        const auto& s = help.sheet.layout;
+        const HelpType type = helpType(s, view.extent, scale);
+        const float em = type.em;
+        HelpMeasure measured;
+        for (const auto& section : help.sheet.sections) {
+            float keys = 0, texts = 0;
+            for (const auto& group : section.groups) {
+                texts = std::max(texts, helpWidth(group.title, type.heading, s.headingWeight) - keys);
+                for (const auto& row : group.rows) {
+                    float cell = 0;
+                    for (std::size_t i = 0; i < row.keys.size(); ++i)
+                        cell += helpWidth(row.keys[i], type.key, s.keyWeight) + 2 * s.pillPaddingX * em +
+                                (i > 0 ? s.pillGap * em : 0);
+                    keys = std::max(keys, cell);
+                    texts = std::max(texts, helpWidth(row.text, type.text, s.textWeight));
+                }
+            }
+            // A heading spans its column: the description's room makes up what the key cell leaves of it.
+            measured.keyWidth.push_back(keys);
+            measured.textWidth.push_back(texts);
+        }
+        // The section titles span their columns too.
+        for (std::size_t i = 0; i < help.sheet.sections.size(); ++i) {
+            const float title = helpWidth(help.sheet.sections[i].title, type.section, s.sectionWeight);
+            measured.textWidth[i] = std::max(measured.textWidth[i], title - measured.keyWidth[i] - s.keyGap * em);
+        }
+        help.measured = measured;
+        help.plan = planHelp(help.sheet, measured, view.extent, scale);
+        help.plannedExtent = view.extent;
+        help.plannedK = scale;
+        help.plannedGeneration = help.sheetGeneration;
+    }
+
+    // One key, drawn as the transcript draws code: its text on the key fill, in a rounded box.
+    void helpKey(PrLayoutNode parent, std::string_view text) {
+        const auto& s = view.help.sheet.layout;
+        const auto& c = view.help.sheet.colors;
+        const float em = view.help.plan.type.em;
+        const auto pill = helpBox(parent, [&](PrLayoutBoxStyle& box, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+            padding(box, s.pillPaddingY * em, s.pillPaddingX * em, s.pillPaddingY * em, s.pillPaddingX * em);
+            flex.shrink = 0;
+            flex.alignItems = PrLayoutAlignment_Center;
+            d.background = prColor16FromColor(c.keyFill);
+            radius(d, s.pillRadius * em);
+        });
+        helpLabel(pill, text, view.help.plan.type.key, s.keyWeight, c.key, false);
+    }
+
+    // A group: its heading, then a row for each key or command, every description at the key column's right.
+    void helpGroup(PrLayoutNode parent, const HelpGroup& group) {
+        const auto& s = view.help.sheet.layout;
+        const auto& c = view.help.sheet.colors;
+        const auto& plan = view.help.plan;
+        const float em = plan.type.em;
+        const auto box = helpBox(parent, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            flex.direction = PrLayoutFlexDirection_Column;
+            flex.rowGap = px(s.rowGap * em);
+            flex.shrink = 0;
+        });
+        const auto heading = helpLabel(box, group.title, plan.type.heading, s.headingWeight, c.heading, true);
+        {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, heading));
+            auto b = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            // The heading's gap is its own less the row gap the column puts after every child.
+            b.margin[PrRectSide_Bottom] = px(std::max(0.0f, (s.headingGap - s.rowGap) * em));
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &b);
+            prLayoutTreeFrameSetStyle(tree, heading, prLayoutStyleIntern(tree, &record));
+        }
+        const float rowHeight = plan.type.line(std::max(plan.type.text, plan.type.key), s);
+        for (const auto& row : group.rows) {
+            const auto line = helpBox(box, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+                b.minHeight = px(rowHeight);
+                flex.direction = PrLayoutFlexDirection_Row;
+                flex.alignItems = PrLayoutAlignment_Center;
+                flex.shrink = 0;
+            });
+            const auto keys = helpBox(line, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+                b.width = px(plan.keyColumn);
+                b.minWidth = px(plan.keyColumn);
+                b.margin[PrRectSide_Right] = px(plan.keyGap);
+                flex.direction = PrLayoutFlexDirection_Row;
+                flex.wrap = PrLayoutFlexWrap_Wrap;
+                flex.alignItems = PrLayoutAlignment_Center;
+                flex.columnGap = px(s.pillGap * em);
+                flex.rowGap = px(s.pillGap * em);
+                flex.shrink = 0;
+            });
+            for (const auto& key : row.keys) helpKey(keys, key);
+            const auto text = helpLabel(line, row.text, plan.type.text, s.textWeight, c.text, true);
+            prKitPlace(kit, text, {.flex = PrKitFlex_Fill});
+        }
+    }
+
+    // A section: its title over a rule, then its groups flowing down the columns the plan gave it.
+    void helpSection(PrLayoutNode parent, std::size_t index) {
+        const auto& sheet = view.help.sheet;
+        const auto& s = sheet.layout;
+        const auto& c = sheet.colors;
+        const auto& plan = view.help.plan;
+        const float em = plan.type.em;
+        const auto& section = sheet.sections[index];
+        const int columns = plan.stacked ? 1 : plan.sectionColumns[index];
+        const float width = float(columns) * plan.column + float(columns - 1) * plan.columnGap;
+        const auto box = helpBox(parent, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            b.width = px(width);
+            flex.direction = PrLayoutFlexDirection_Column;
+            flex.shrink = 0;
+        });
+        const auto head = helpBox(box, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+            b.margin[PrRectSide_Bottom] = px(s.sectionGap * em);
+            b.border[PrRectSide_Bottom] = prLayoutUnitFromPx(1);
+            d.borderStyle[PrRectSide_Bottom] = PrDrawBorderStyle_Solid;
+            d.borderColor[PrRectSide_Bottom] = prColor16FromColor(c.rule);
+            flex.direction = PrLayoutFlexDirection_Column;
+        });
+        helpLabel(head, section.title, plan.type.section, s.sectionWeight, c.section, true);
+        const auto row = helpBox(box, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            flex.direction = PrLayoutFlexDirection_Row;
+            flex.alignItems = PrLayoutAlignment_FlexStart;
+            flex.columnGap = px(plan.columnGap);
+        });
+        const auto& where = plan.groupColumn[index];
+        for (int column = 0; column < columns; ++column) {
+            const auto col = helpBox(row, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+                b.width = px(plan.column);
+                flex.direction = PrLayoutFlexDirection_Column;
+                flex.rowGap = px(s.groupGap * em);
+                flex.shrink = 0;
+            });
+            for (std::size_t g = 0; g < section.groups.size(); ++g)
+                if (g < where.size() && where[g] == column) helpGroup(col, section.groups[g]);
+        }
+    }
+
+    // The help sheet over the whole window, the strip included: the canvas's colour edge to edge, the title and the
+    // way out at the top, one line of what Nexus is, then the slash commands and the keyboard. It scrolls when it does
+    // not fit. Still: nothing in it moves or asks for another frame.
+    void helpSheet(PrLayoutNode window) {
+        auto& help = view.help;
+        planHelpSheet();
+        const auto& sheet = help.sheet;
+        const auto& s = sheet.layout;
+        const auto& c = sheet.colors;
+        const auto& plan = help.plan;
+        const float em = plan.type.em;
+        const auto layer = helpBox(window, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+            b.position = PrLayoutPosition_Fixed;
+            b.inset[PrRectSide_Left] = px(0);
+            b.inset[PrRectSide_Top] = px(0);
+            b.inset[PrRectSide_Right] = b.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
+            b.width = px(view.extent.x);
+            b.height = px(view.extent.y);
+            b.overflowX = b.overflowY = PrLayoutOverflow_Hidden;
+            flex.direction = PrLayoutFlexDirection_Column;
+            d.background = prColor16FromColor(c.background);
+        }, 100);
+        help.layer = layer;
+        popupShown("help", layer);
+        const auto scroller = helpBox(layer, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            b.width = prLayoutLengthPercent(100);
+            b.height = prLayoutLengthPercent(100);
+            b.minHeight = px(0);
+            b.overflowX = PrLayoutOverflow_Hidden;
+            b.overflowY = PrLayoutOverflow_Scroll;
+            flex.direction = PrLayoutFlexDirection_Column;
+        });
+        help.scroller = scroller;
+        // Centred down a window it fits in; from the margin in one it overflows.
+        const float body = plan.height - 2 * plan.margin;
+        const float top = body < view.extent.y - 2 * plan.margin ? std::floor((view.extent.y - body) / 2) : plan.margin;
+        const auto content = helpBox(scroller, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            b.width = px(plan.width);
+            b.margin[PrRectSide_Left] = px(plan.left);
+            padding(b, top, 0, plan.margin, 0);
+            flex.direction = PrLayoutFlexDirection_Column;
+            flex.shrink = 0;
+        });
+        help.content = content;
+        const auto header = helpBox(content, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            flex.direction = PrLayoutFlexDirection_Row;
+            flex.alignItems = PrLayoutAlignment_Center;
+            flex.justifyContent = PrLayoutAlignment_SpaceBetween;
+            flex.columnGap = px(plan.columnGap);
+        });
+        helpLabel(header, sheet.title, plan.type.title, s.titleWeight, c.title, true);
+        if (!sheet.closeKeys.empty() || !sheet.closeText.empty()) {
+            const auto close = helpBox(header, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+                flex.direction = PrLayoutFlexDirection_Row;
+                flex.alignItems = PrLayoutAlignment_Center;
+                flex.columnGap = px(s.pillGap * em * 1.5f);
+                flex.shrink = 0;
+            });
+            for (const auto& key : sheet.closeKeys) helpKey(close, key);
+            helpLabel(close, sheet.closeText, plan.type.text, s.textWeight, c.text, false);
+        }
+        const auto intro = helpLabel(content, sheet.intro, plan.type.intro, s.textWeight, c.intro, true);
+        {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, intro));
+            auto b = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            b.margin[PrRectSide_Bottom] = px(s.introGap * em);
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &b);
+            prLayoutTreeFrameSetStyle(tree, intro, prLayoutStyleIntern(tree, &record));
+        }
+        const auto sections = helpBox(content, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+            flex.direction = plan.stacked ? PrLayoutFlexDirection_Column : PrLayoutFlexDirection_Row;
+            flex.alignItems = PrLayoutAlignment_FlexStart;
+            flex.columnGap = px(plan.columnGap);
+            flex.rowGap = px(2 * s.groupGap * em);
+        });
+        for (std::size_t i = 0; i < sheet.sections.size(); ++i) helpSection(sections, i);
+        // A scroll asked for before the sheet had a layout (a screenshot's), once it has one.
+        if (help.scrollTo) {
+            PrLayoutScrollInfo info{};
+            if (prLayoutNodeScrollInfo(tree, scroller, &info) && info.portExtent.y.raw > 0) {
+                auto target = info.offset;
+                target.y = prLayoutUnitFromPx(std::clamp(*help.scrollTo, prLayoutUnitToPx(info.range.top),
+                    prLayoutUnitToPx(info.range.bottom)));
+                prLayoutNodeSetScroll(tree, scroller, target);
+                help.scrollTo.reset();
+            }
+        }
+    }
+
     void page(PrLayoutNode window, bool composing) {
         popupParent_ = window;
         view.disconnectedCard = kPrLayoutNodeNone;
@@ -5475,7 +5771,14 @@ struct Builder {
             pickerInput = true;
             if (view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt) prUiSetFocus(ui, kPrLayoutNodeNone);
         }
-        if (view.board) view.board->hold(disconnectedHolds(view));
+        // The help sheet covers the whole window and takes every input (helpInput): the prompt keeps its text and has
+        // no focus, so no caret is drawn; nothing stays selected; the dashboard holds the page it drew.
+        if (view.help.open) {
+            view.selection.clear();
+            pickerInput = true;
+            if (view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt) prUiSetFocus(ui, kPrLayoutNodeNone);
+        }
+        if (view.board) view.board->hold(disconnectedHolds(view) || view.help.open);
         if (view.windowApp.surface.items && !asking) window = element(window, Part::AIPanels);
         for (const auto panel : panels) {
             switch (panel) {
@@ -6045,6 +6348,94 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
     }
     if ((step.consumed || step.closed) && ui) prUiRequestFrame(ui);
     return step.consumed;
+}
+
+bool openHelp(View& view) {
+    if (view.help.open) return true;
+    std::string why;
+    HelpSheet sheet;
+    if (!view.application || !helpSheetOf(*view.application, sheet, why)) {
+        view.problem = "/help: " + (why.empty() ? std::string("the client policy gives no help sheet") : why);
+        return false;
+    }
+    view.help.sheet = std::move(sheet);
+    ++view.help.sheetGeneration;
+    view.help.open = true;
+    view.help.scrollTo.reset();     // the sheet's nodes are new: it opens at its top
+    view.selection.clear();
+    return true;
+}
+
+void closeHelp(View& view) {
+    view.help.open = false;
+    view.help.scrollTo.reset();
+}
+
+namespace {
+
+// The help sheet's scroll, moved by `dy` px (or to an end), within its range.
+void scrollHelp(View& view, PrUi* ui, float dy, int end = 0) {
+    if (ui == nullptr || view.help.scroller == kPrLayoutNodeNone) return;
+    PrLayoutTree* tree = prUiTree(ui);
+    if (!prLayoutNodeIsValid(tree, view.help.scroller)) return;
+    PrLayoutScrollInfo info{};
+    if (!prLayoutNodeScrollInfo(tree, view.help.scroller, &info)) return;
+    auto target = info.offset;
+    const float top = prLayoutUnitToPx(info.range.top), bottom = prLayoutUnitToPx(info.range.bottom);
+    const float now = prLayoutUnitToPx(info.offset.y);
+    const float to = end < 0 ? top : end > 0 ? bottom : std::clamp(now + dy, top, bottom);
+    target.y = prLayoutUnitFromPx(to);
+    prLayoutNodeSetScroll(tree, view.help.scroller, target);
+    prUiRequestFrame(ui);
+}
+
+} // namespace
+
+bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
+    const auto& plan = view.help.plan;
+    const float line = plan.type.line(std::max(plan.type.text, plan.type.key), view.help.sheet.layout) +
+                       view.help.sheet.layout.rowGap * plan.type.em;
+    float page = view.extent.y * 0.9f;
+    if (ui != nullptr && view.help.scroller != kPrLayoutNodeNone && prLayoutNodeIsValid(prUiTree(ui), view.help.scroller)) {
+        PrLayoutScrollInfo info{};
+        if (prLayoutNodeScrollInfo(prUiTree(ui), view.help.scroller, &info))
+            page = std::max(line, prLayoutUnitToPx(info.portExtent.y) - line);   // a page less a line, as Safari
+    }
+    switch (e.kind) {
+    case PrAppEventKind_KeyDown: {
+        const auto modifiers = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
+        const auto key = e.keyboard.key;
+        PrAppKey dismissKey{};
+        PrAppModifierFlags dismissModifiers{};
+        const bool dismiss = uiChord(view.windowApp.surface.keys.dismiss.empty() ? std::string_view("Escape")
+                                         : std::string_view(view.windowApp.surface.keys.dismiss), dismissKey, dismissModifiers) &&
+                             key == dismissKey && modifiers == dismissModifiers;
+        bool helpKey = false;
+        for (const auto& binding : view.windowApp.shortcuts)
+            helpKey = helpKey || (binding.command == WindowCommand::Help && binding.key == key && binding.modifiers == modifiers);
+        if (dismiss || helpKey) {
+            closeHelp(view);
+            if (ui != nullptr) prUiRequestFrame(ui);
+            return true;
+        }
+        const bool plain = modifiers == 0, command = modifiers == style::kCommand;
+        if ((plain && key == PrAppKey_Up)) scrollHelp(view, ui, -line);
+        else if (plain && key == PrAppKey_Down) scrollHelp(view, ui, line);
+        else if (plain && key == PrAppKey_PageUp) scrollHelp(view, ui, -page);
+        else if ((plain && key == PrAppKey_PageDown) || (plain && key == PrAppKey(' '))) scrollHelp(view, ui, page);
+        else if (modifiers == PrAppModifierFlag_Shift && key == PrAppKey(' ')) scrollHelp(view, ui, -page);
+        else if ((plain && key == PrAppKey_Home) || (command && key == PrAppKey_Up)) scrollHelp(view, ui, 0, -1);
+        else if ((plain && key == PrAppKey_End) || (command && key == PrAppKey_Down)) scrollHelp(view, ui, 0, 1);
+        return true;
+    }
+    case PrAppEventKind_Scroll: {
+        const PrVec2 pixels = prAppEventScrollPixels(&e, line);
+        scrollHelp(view, ui, pixels.y);
+        return true;
+    }
+    default:
+        return true;    // a key up, text, a paste, a press, a drop: nothing under the sheet takes it
+    }
 }
 
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
