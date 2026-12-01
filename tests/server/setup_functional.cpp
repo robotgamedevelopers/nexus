@@ -528,6 +528,27 @@ int window(const std::string& program, const std::string& root) {
     CHECK(sets == setsBefore);
     CHECK(has(joined(other.out), "hotkey: bind Alt-`") && has(joined(other.out), toggle));
 
+    // A desktop that names itself gets its own line, and GNOME's settings are left alone even where they answer (sway
+    // and GNOME on one machine): sway's bindsym, Hyprland's bind, KDE's settings.
+    gnome = true;
+    for (const auto& [name, line] : std::vector<std::pair<std::string, std::string>>{
+             {"sway", "bindsym Mod1+grave exec " + toggle},
+             {"Hyprland", "bind = ALT, grave, exec, " + toggle},
+             {"KDE", "Keyboard, Shortcuts"}}) {
+        ctx.desktop = name;
+        Result named;
+        CHECK(run(ctx, o, ports, named) == kExitOk);
+        CHECK(sets == setsBefore);
+        if (!has(joined(named.out), line)) std::fprintf(stderr, "%s: no line %s in\n%s", name.c_str(), line.c_str(),
+                                                        joined(named.out).c_str());
+        CHECK(has(joined(named.out), line));
+    }
+    // GNOME by name binds as before (Ubuntu says "ubuntu:GNOME").
+    ctx.desktop = "ubuntu:GNOME";
+    Result ubuntu;
+    CHECK(run(ctx, o, ports, ubuntu) == kExitOk);
+    CHECK(sets == setsBefore && !has(joined(ubuntu.out), "bindsym") && !has(joined(ubuntu.out), "keyboard shortcuts"));
+
     stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
     return failures ? 1 : 0;
 }
