@@ -4,12 +4,13 @@
 // counter, the drivers run over an in-memory Drivers::Host harness, the values' files are the server's AccountFiles
 // over MemFs, and the values are fake ones the walk makes up.
 //
-//   secrets_walk <seed> <steps> [--format 3|4]
+//   secrets_walk <seed> <steps> [--format 3|4|7]
 //       [--faulty-store-late | --faulty-echo | --faulty-driver | --faulty-driver-echo | --faulty-retire-silent]
 //       <out.tla>
 //
-// --format is the format of the windows that take requests and of their actions (3 unless given): CI walks both, so
-// both the hand-written codec and schema's tables carry the values the model checks.
+// --format is the format of the windows that take requests and of their actions (3 unless given; 4, or 7, the state
+// format the server writes now, sync::kStateFormat): CI walks each, so both the hand-written codec and schema's tables
+// carry the values the model checks.
 //
 // The pieces are the real ones, wired as nexus-server and the windows wire them: Drivers over an in-memory fake
 // harness (Drivers::Host) starting a driver per AI session, writing `server` (`features: ["secrets"]`) after each
@@ -917,7 +918,7 @@ int main(int argc, char** argv) {
     }
     if (args.size() != 3) {
         std::fprintf(stderr,
-            "usage: secrets_walk <seed> <steps> [--format 3|4|5] "
+            "usage: secrets_walk <seed> <steps> [--format 3|4|7] "
             "[--faulty-store-late | --faulty-echo | --faulty-driver | --faulty-driver-echo | --faulty-retire-silent] "
             "<out.tla>\n");
         return 2;
