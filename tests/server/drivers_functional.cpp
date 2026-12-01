@@ -268,6 +268,7 @@ struct Server {
             ::poll(fds.data(), static_cast<nfds_t>(fds.size()), wait);
             bool changed = false;
             CHECK(drivers->serve(now(), &changed));
+            hub->serveMail();   // as the server's pass does (Server::apply)
             see();
         }
         return done();
@@ -1069,15 +1070,16 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(primary->info.contextEpoch == 0);
     CHECK(primary->transcript.back()->kind == EntryKind::Bus && primary->transcript.back()->text == "bea\n/clear");
 
-    // The open turn stays open, the next incoming turn waits. Older explicitly queued work has priority.
+    // The open turn stays open, the next incoming turn waits. Older explicitly queued work has priority: a message
+    // behind it is held, its receipt kept, never refused, and given after it (models/BusHold.tla PersonFirst).
     CHECK(receive("99-0", "/model literal"));
     CHECK(s.driver().waiting == std::vector<std::string>{"/model literal"});
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "human queued")));
-    CHECK(!receive("101-0", "later") && !s.hub->hasBusReceipt("ada", "101-0"));
+    CHECK(receive("101-0", "later") && s.hub->hasBusReceipt("ada", "101-0"));
+    CHECK(s.store.find(kAda)->mail.size() == 1 && !has(readFile(sends), "later\n"));
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
-    CHECK(s.serveUntil([&] { return has(readFile(sends), "human queued\n") && idle(s); }, 10));
-    CHECK(receive("101-0", "later"));
     CHECK(s.serveUntil([&] { return has(readFile(sends), "later\n") && idle(s); }, 10));
+    CHECK(s.store.find(kAda)->mail.empty());
     const std::string observed = readFile(sends);
     CHECK(observed == "send 1:\n/clear\nsend 2:\n/model literal\nsend 3:\nhuman queued\nsend 4:\nlater\n");
     CHECK(s.store.find(2)->driver.nextTurn == 1);

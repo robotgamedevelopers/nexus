@@ -215,10 +215,10 @@ server's state is.
 | --- | --- | --- | --- |
 | record | 1 | | an AI tab's, by name: migrated at open |
 | record | 2 | | by session, unframed, entry kinds 0 to 2 |
-| record | 3 | 3 | by session; each change framed by its length, each entry framed in it; trailing fields skipped. Appended since: an info's frame carries the instance (`str`) and optional Auto marker (`0xA2`), a driver's with the summary flag (`u8`) and its session's directory (`str`), followed by the optional session account (`0xA1`, `str`) |
+| record | 3 | 3 | by session; each change framed by its length, each entry framed in it; trailing fields skipped. Appended since: an info's frame carries the instance (`str`) and optional Auto marker (`0xA2`), a driver's with the summary flag (`u8`) and its session's directory (`str`), followed by the optional session account (`0xA1`, `str`); the change kinds hold (6) and release (7) of a held bus message ("Held bus messages", below) |
 | snapshot | 1, 2 | | AI tabs (1 before drivers): migrated at open |
 | snapshot | 3 | | by session, unframed, entry kinds 0 to 2 |
-| snapshot | 4 | 4 | by session; each session framed, each entry framed in it; trailing fields skipped. Appended since, after the driver: the summary flag, its session's directory, then the instance, then the optional session account (`0xA1`, `str`) and optional Auto marker (`0xA2`) |
+| snapshot | 4 | 4 | by session; each session framed, each entry framed in it; trailing fields skipped. Appended since, after the driver: the summary flag, its session's directory, then the instance, then the optional session account (`0xA1`, `str`) and optional Auto marker (`0xA2`); last, the held bus messages (`0xA7`) |
 
 - The Auto marker records automatic subscription selection. Its absence preserves the stored named selection.
 - Absent instance: **the AI's default instance**, settled at the server's start with a notice, as above.
@@ -492,6 +492,28 @@ Rolling back to a build from before this one: an older reader skips the tag as i
 closed session reads there as open again, with its transcript, and counts toward that build's limit of 16 as every
 session did then; nothing is lost. A SetInfo that build writes to such a session (a settle of its account, say)
 carries no tag, so after rolling forward again that session stays open.
+### Held bus messages
+
+No format number changes: records stay 3/3 and snapshots 4/4 (`src/store/store.h`, `models/BusHold.tla`). A bus
+message that finds its recipient's person with prompts queued, a message held before it, or a prompt waiting for the
+next turn is held for that session instead of refused (owner, 2026-11-30: no message is refused for how many wait or
+how big they are), and given to the AI once those are taken (`Hub::deliverBus`, `Hub::serveMail`).
+
+- A hold is a change of kind 6 whose frame is the message: `str` its receipt key, `str` its Bus entry's text (the
+  sender's label, a line feed, the text shown), `str` the prompt the AI is given. It commits in one record with the
+  receipt's counter, so a retry of the same message is answered from the store and never held twice.
+- A release is a change of kind 7 with an empty frame: the oldest held message leaves. It commits in one record with
+  the message's Bus entry and the driver's change that gives it, so a crash gives it once or not at all.
+- Each record holds one message, never the list, so the journal grows in proportion to the messages
+  (`durable_unit_held_journal`). The driver's record, which writes its waiting prompts whole, holds at most one held
+  message at a time, because a held message is given only when nothing waits for a turn.
+- A session's snapshot frame ends, after `0xA6`, with the tag `0xA7`, a `u32` count and each held message as a hold's
+  frame holds it, when it holds any. No tag: none held, as in every older snapshot.
+- A reader from before them skips both kinds and the tag, as it skips any later change or trailing extension. Rolling
+  back to it while messages are held leaves those messages unread there (their receipts stay, so none is given twice),
+  and a compaction by that build drops them; a build with the hold reads them again only if no such compaction ran.
+  `store_unit_held_mail` pins the bytes, the replay, the refusal of a release with none held, and the snapshot.
+
 ### Attention marks, the window's view and plain-language notices
 
 Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models/Attention.tla`):

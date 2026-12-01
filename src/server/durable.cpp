@@ -76,6 +76,7 @@ bool DurableStore::open(store::Fs& fs, const std::string& dir, std::string* why,
         }
         t.queue = session.queue;
         t.driver = toState(session.driver);
+        for (const store::Mail& m : session.mail) t.mail.push_back(sync::HeldMail{m.key, m.text, m.prompt});
     }
     return true;
 }
@@ -137,6 +138,11 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
             sc.entry = store::Entry{kContextBoundary, "Context cleared.", true, 0};
         } else if (c.take) {
             sc.kind = store::Change::Kind::Dequeue;
+        } else if (c.release) {
+            sc.kind = store::Change::Kind::Release;
+        } else if (c.hold) {
+            sc.kind = store::Change::Kind::Hold;
+            sc.mail = store::Mail{c.hold->key, c.hold->text, c.hold->prompt};
         } else if (c.info) {
             sc.kind = store::Change::Kind::SetInfo;
             sc.info = toStored(*c.info);

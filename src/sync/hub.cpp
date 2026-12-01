@@ -34,6 +34,18 @@ SessionChange closeChange() {
     return c;
 }
 
+SessionChange holdChange(HeldMail mail) {
+    SessionChange c;
+    c.hold = std::move(mail);
+    return c;
+}
+
+SessionChange releaseHeld() {
+    SessionChange c;
+    c.release = true;
+    return c;
+}
+
 bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std::vector<SessionChange>& changes,
               std::string* why) {
     auto refuse = [&](const std::string& what) {
@@ -60,8 +72,9 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
             return refuse("session " + std::to_string(id) + ": a close is the last change of a step to a session held");
         }
     }
-    // Every take must find a prompt in the queue at its point of the step.
+    // Every take must find a prompt in the queue at its point of the step, and every release a held bus message.
     std::size_t queued = had == nullptr ? 0 : had->queue.size();
+    std::size_t held = had == nullptr ? 0 : had->mail.size();
     for (const SessionChange& c : changes) {
         if (c.close) {
             continue;
@@ -69,8 +82,15 @@ bool stepFits(SessionId id, const StoredSession* had, SessionId next, const std:
         if (c.take && queued == 0) {
             return refuse("session " + std::to_string(id) + ": a take from a queue with nothing left in it");
         }
+        if (c.release && held == 0) {
+            return refuse("session " + std::to_string(id) + ": a release of held bus mail with none held");
+        }
         if (c.take) {
             --queued;
+        } else if (c.release) {
+            --held;
+        } else if (c.hold) {
+            ++held;
         } else if (!c.driver && !c.entry && !c.info && !c.clearTranscript) {
             ++queued;
         }
@@ -88,6 +108,10 @@ void applyStoredChange(StoredSession& s, const SessionChange& c) {
         ++s.info.contextEpoch;
     } else if (c.take) {
         s.queue.erase(s.queue.begin());
+    } else if (c.release) {
+        s.mail.erase(s.mail.begin());
+    } else if (c.hold) {
+        s.mail.push_back(*c.hold);
     } else if (c.info) {
         s.info = *c.info;
     } else if (c.driver) {
@@ -420,7 +444,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
         (activity->second.first == Activity::Busy || activity->second.first == Activity::Working);
     const auto& driver = session->driver;
     if (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
-            driver.modelLimitPending || !session->queue.empty()) {
+            driver.modelLimitPending || !session->queue.empty() || !session->mail.empty()) {
         const std::string refused = "This session was not closed: " + session->info.aiName +
             " is working in it, or prompts are waiting in it. Stop it (Command-Escape), let it finish, and close it "
             "again.";
@@ -562,10 +586,16 @@ std::string Hub::busStatus(SessionId from, const std::string& action) const {
     if (action != "pending" && action != "show codex-wake") return {};
     std::size_t count = 0;
     std::string items;
+    // What waits for a turn, then what is held behind the person's prompts (deliverBus), in the order the AI gets them.
+    std::vector<std::string> mail;
     for (const auto& waiting : source->driver.waiting) {
         const auto match = std::find_if(source->busPrompts.begin(), source->busPrompts.end(),
             [&](const auto& item) { return item.second == waiting; });
-        if (match == source->busPrompts.end() || !waiting.starts_with("Nexus message from ")) continue;
+        if (match != source->busPrompts.end()) mail.push_back(waiting);
+    }
+    for (const auto& held : source->mail) mail.push_back(held.prompt);
+    for (const auto& waiting : mail) {
+        if (!waiting.starts_with("Nexus message from ")) continue;
         const auto header = waiting.find('\n'), subject = waiting.find("\nSubject: ");
         if (header == waiting.npos || subject == waiting.npos) continue;
         auto end = waiting.find('\n', subject + 10);
@@ -649,12 +679,17 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
     std::string prompt = "Nexus message from " + sender + " (id " + id + ")";
     if (!replyTo.empty()) prompt += "\nIn reply to: " + replyTo;
     prompt += "\nSubject: " + subject + "\n\n" + body;
-    return deliverBus(to, id, sender, subject + "\n\n" + body, prompt, &why, target, true) ? id : std::string{};
+    bool held = false;
+    if (!deliverBus(to, id, sender, subject + "\n\n" + body, prompt, &why, target, true, &held)) return {};
+    // Held behind the recipient's queued prompts or what waits for its turn: the receipt says so plainly. Nothing to
+    // retry: the server gives it to the AI after them, once (models/BusHold.tla).
+    return held ? id + "\nQueued: " + to + " has earlier prompts to take first; Nexus delivers this message after them, "
+                  "once. There is nothing to send again." : id;
 }
 
 bool Hub::deliverBus(const std::string& recipient, const std::string& key, const std::string& sender,
                      const std::string& displayBody, const std::string& promptBody, std::string* why,
-                     SessionId target, bool native) {
+                     SessionId target, bool native, bool* held) {
     if (why) why->clear();
     const auto refuse = [&](const std::string& problem) {
         if (why) *why = problem;
@@ -684,34 +719,101 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
         sessionId = store_.nextId();
         if (!createSession(Action{0, ActionKind::Create, 0, recipient, {}, {}}, why, {}, true)) return false;
     }
+    const auto heldNow = [&] {
+        const auto* s = store_.find(sessionId);
+        return s && std::any_of(s->mail.begin(), s->mail.end(), [&](const HeldMail& m) { return m.key == receipt; });
+    };
     if (native) {
         receipt = "nexus:mail:" + std::to_string(sessionId) + ":" + key;
-        if (store_.applied(receipt)) return true;
+        if (store_.applied(receipt)) {
+            if (held) *held = heldNow();
+            return true;
+        }
     }
     const auto& session = *store_.find(sessionId);
     const auto* account = accounts_->account(session.info.account);
     if (account && (needsVerifiedLogin(*account) || !signedIn_.contains(account->name)))
         return refuse("Sign in to the recipient's account to receive this message.");
-    if (!session.queue.empty())
-        return refuse("The recipient has older queued prompts. Delivery will retry after they are taken.");
 
+    const auto label = native ? std::string(kNativeBusPrefix) + sender : sender;
+    HeldMail mail{receipt, label + "\n" + displayBody, promptBody};
+    // Out of credits until a reset time, a message from the message bus is refused and stays in its inbox, which
+    // delivers it again (OutOfCredits.tla Held); a native one has no inbox, so it is held here until then.
+    const bool creditsHeld = responder_->busHeld(sessionId);
+    // Behind the person's queued prompts, a message held before it, or a prompt waiting for a turn, the message is held:
+    // never refused for what is ahead of it, and given to the AI once they are taken (serveMail; models/BusHold.tla).
+    if (!session.queue.empty() || !session.mail.empty() || !session.driver.waiting.empty() || (native && creditsHeld)) {
+        if (!native && creditsHeld)
+            return refuse("The recipient's account is out of credits until its reset time. Delivery will retry.");
+        // The walk's faulty run alone (testRefuseBehindQueue): refused behind the queue, as before the hold, and lost.
+        if (testRefuseBehindQueue_ && !session.queue.empty())
+            return refuse("The recipient has older queued prompts. Delivery will retry after they are taken.");
+        std::string problem;
+        if (!store_.commit(sessionId, {holdChange(std::move(mail))}, receipt, 1, &problem)) return refuse(problem);
+        if (held) *held = true;
+        return true;
+    }
     std::string problem;
-    auto changes = responder_->prepareBus(sessionId, promptBody, problem);
+    if (!give(sessionId, mail, false, &problem)) return refuse(problem);
+    if (held) *held = false;
+    return true;
+}
+
+// One bus message to the AI: the responder's changes, its Bus entry, and its receipt (a message given as it came) or
+// its release from the held list (one held), committed in one step, so it is given once across a crash.
+bool Hub::give(SessionId sessionId, const HeldMail& mail, bool release, std::string* why) {
+    std::string problem;
+    auto changes = responder_->prepareBus(sessionId, mail.prompt, problem);
     if (!problem.empty()) {
         responder_->sent(sessionId, false);
-        return refuse(problem);
+        if (why) *why = problem;
+        return false;
     }
-    const auto label = native ? std::string(kNativeBusPrefix) + sender : sender;
     // After the AI's text the steer closed (Supervisor::into flushes its growing block first): the message stands below
     // every word of the reply shown when it was taken in (models/SteerPlace.tla Placed).
     auto at = changes.begin();
     while (at != changes.end() && at->entry && at->entry->kind == EntryKind::AI) ++at;
-    changes.insert(at, SessionChange{entry(EntryKind::Bus, label + "\n" + displayBody), promptBody});
-    const bool accepted = store_.commit(sessionId, changes, receipt, 1, &problem);
+    changes.insert(at, SessionChange{entry(EntryKind::Bus, mail.text), mail.prompt});
+    if (release) changes.push_back(releaseHeld());
+    const bool accepted = store_.commit(sessionId, changes, release ? std::string{} : mail.key, release ? 0 : 1, &problem);
     responder_->sent(sessionId, accepted);
-    if (!accepted) return refuse(problem);
+    if (!accepted) {
+        if (why) *why = problem;
+        return false;
+    }
     refresh(sessionId);
     return true;
+}
+
+// The held bus messages whose turn has come: in each session, while nothing of the person's is queued, nothing waits
+// for a turn and the account may be sent to, the oldest held message is given to the AI (models/BusHold.tla Release).
+// So the person's queued prompts always go first, and at most one held message waits for a turn at a time.
+bool Hub::serveMail(std::vector<std::string>* report) {
+    bool changed = false;
+    if (!responder_) return false;
+    for (const auto id : store_.ids()) {
+        for (;;) {
+            const auto* s = store_.find(id);
+            if (!s || s->mail.empty() || !s->queue.empty() || !s->driver.waiting.empty() || responder_->busHeld(id))
+                break;
+            const HeldMail mail = s->mail.front();
+            std::string problem;
+            if (!give(id, mail, true, &problem)) {
+                // Not given now (its AI out of the roster, say): it stays held, and is tried again on the next pass.
+                // Said once for each new cause.
+                auto& said = mailRefused_[id];
+                if (report && said != problem && !store_.failed())
+                    report->push_back("session " + std::to_string(id) + ": a held bus message waits: " + problem);
+                said = problem;
+                break;
+            }
+            mailRefused_.erase(id);
+            changed = true;
+            if (store_.failed()) return changed;
+        }
+        if (store_.failed()) break;
+    }
+    return changed;
 }
 
 bool Hub::applyMessage(const Action& action, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder) {

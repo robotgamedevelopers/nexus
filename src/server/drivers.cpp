@@ -733,6 +733,11 @@ std::vector<sync::SessionChange> Drivers::prepareBus(sync::SessionId id, const s
     return preparePrompt(id, prompt, &why, false);
 }
 
+bool Drivers::busHeld(sync::SessionId id) const {
+    const auto it = slots_.find(id);
+    return it != slots_.end() && it->second.sup.creditsHeld();
+}
+
 std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, const std::string& prompt,
                                                        std::string* busRefusal, bool person) {
     const Millis now = options_.clock();

@@ -186,7 +186,14 @@ turn it sent; it refuses one while a stop is written, while the driver starts or
 for any other turn. The driver refuses locally after it ends, from a harness it has replaced, before
 any turn, and while the open turn is being stopped. The server derives the sender from the driver
 session. It answers with `bus-result` carrying the same nonce, a `receipt` on success or an `error` on
-refusal. Retrying the same delivery with the original nonce returns the same receipt. A reply must
+refusal. Retrying the same delivery with the original nonce returns the same receipt. A message is never refused for
+what is ahead of it: when the recipient's person has prompts queued, a message held before it waits, or a prompt waits
+for the recipient's next turn, or while the recipient's account is out of credits until a reset time, the server holds
+it, durable with its receipt, and gives it to the AI once those are taken. The person's queued prompts go first, ahead
+of every message that came after them, and one held message at most waits for a turn at a time (`models/BusHold.tla`,
+`Hub::serveMail`). The receipt of a held message is the id, then a line that starts `Queued: ` and says so; there is
+nothing to send again, and a retry while it is still held answers the same. Nothing of it shows in either transcript
+until it is given. A reply must
 name a receipt held by the replying conversation and address the original sender. Nexus delivers it to that sender’s original conversation. The server records the message and receipt together before it confirms delivery. The native path uses the existing driver connection and the Nexus store. It requires no Redis instance, listener registration or separately installed hook.
 
 ## Pasted images

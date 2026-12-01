@@ -50,6 +50,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(bus_delivery_trace PRIVATE ${warnings})
     add_dependencies(model_checks bus_delivery_trace)
 
+    # The hub holding bus messages behind the person's queue, for BusHoldTrace.tla (src/sync/hub.cpp serveMail).
+    add_executable(bus_hold_walk bus_hold_walk.cpp)
+    target_link_libraries(bus_hold_walk PRIVATE nexus_durable)
+    target_compile_options(bus_hold_walk PRIVATE ${warnings})
+    add_dependencies(model_checks bus_hold_walk)
+
     add_executable(trace_walk trace_walk.cpp)
     target_link_libraries(trace_walk PRIVATE nexus_model)
     target_compile_options(trace_walk PRIVATE ${warnings})
@@ -410,6 +416,24 @@ tlc_test(tlc_bus_delivery_trace BusDeliveryTrace BusDeliveryTrace.cfg pass BUSDE
 # A pass that acknowledges before its flush (PassOrder::Fault::ReleaseBeforeFlush): AckOnlyDurable rejects its trace.
 tlc_test(tlc_bus_delivery_trace_faulty_release_rejected BusDeliveryTrace BusDeliveryTrace.cfg invariant
          PROPERTY AckOnlyDurable BUSDELIVERYTRACE FAULTY release-before-flush)
+# A bus message behind the person's queued prompts (models/BusHold.tla): held, never refused, given once after them.
+# The spec with its liveness; the reversed witnesses (refused behind the queue, released over the person's queue,
+# released over a waiting prompt, released in two records); the code's walks on three seeds; and the walk of the hub
+# that refuses behind the queue, as main did before the hold, rejected.
+tlc_test(tlc_bus_hold_spec BusHold BusHold.cfg pass WORKERS 4)
+foreach(witness Refuse:NeverLost Jump:PersonFirst Pile:OneMailWaits TwoStep:NeverTwice)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
+    string(TOLOWER "${fault}" name)
+    tlc_test(tlc_bus_hold_witness_${name} BusHold witnesses/WBusHold${fault}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3)
+    tlc_test(tlc_bus_hold_trace_${seed} BusHoldTrace BusHoldTrace.cfg pass SIMPLEWALK bus_hold_walk
+             DATA BusHoldTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_bus_hold_trace_faulty_refuse BusHoldTrace BusHoldTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK bus_hold_walk DATA BusHoldTraceData SEED 1 STEPS 400 FAULTY refuse)
 tlc_test(tlc_bus_delivery_peer_spec BusPeerFilter BusPeerFilter.cfg pass)
 foreach(witness Cached:DecisionMatchesEvidence Outage:DecisionMatchesEvidence Stall:DecisionMatchesEvidence
                 Forget:FilteredNeverStored)

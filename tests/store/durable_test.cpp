@@ -14,6 +14,7 @@
 #include "sync/hub.h"
 #include "sync/mirror.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -753,6 +754,169 @@ void test_native_bus() {
     CHECK(ds.find(1) && ds.find(1)->busPrompts.empty());
 }
 
+// The AI's side of a bus message for the tests below: admitted as Drivers::prepareBus admits it, into the open turn
+// (steered) or waiting for the next; busHeld as Drivers::busHeld says while the credits are held.
+class HoldingAI final : public Responder {
+public:
+    const SessionStore* store = nullptr;
+    std::vector<std::string> prepared, steered;
+    bool credits = false;
+    SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+    std::vector<SessionChange> prepareBus(SessionId id, const std::string& prompt, std::string&) override {
+        prepared.push_back(prompt);
+        auto d = store->find(id)->driver;
+        if (d.openTurn != 0) {
+            steered.push_back(prompt);
+            return {};
+        }
+        d.waiting.push_back(prompt);
+        return {SessionChange{nullptr, {}, d}};
+    }
+    bool busHeld(SessionId) const override { return credits; }
+    std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+    std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
+    std::vector<SessionChange> stop(SessionId) override { return {}; }
+    void sent(SessionId, bool) override {}
+    void configured(SessionId, const SessionInfo&) override {}
+};
+
+std::size_t busEntries(const StoredSession* s) {
+    return s == nullptr ? 0 : std::size_t(std::count_if(s->transcript.begin(), s->transcript.end(),
+        [](const EntryRef& e) { return e->kind == EntryKind::Bus; }));
+}
+
+// A native send to an AI whose person has prompts queued (the owner's ruling, 2026-11-30: no message is refused for
+// how many wait): held on the server, durable with its receipt, which says it is queued; nothing shown until it is
+// given; given once, after the person's prompts, by serveMail, across restarts (models/BusHold.tla).
+void test_native_bus_held() {
+    store::MemFs fs;
+    HoldingAI ai;
+    accounts::Registry registry;
+    for (const auto* name : {"ada", "bo"}) registry.ais.push_back({name, {}, {}, {}});
+    std::string why, receipt;
+    const std::string nonce(32, 'a');
+    auto open = [&](server::DurableStore& ds, std::unique_ptr<Hub>& hub) {
+        CHECK(openOn(fs, ds));
+        ai.store = &ds;
+        hub = std::make_unique<Hub>(ds, Limits{}, &ai);
+        hub->useAccounts(registry, nullptr);
+    };
+    {
+        server::DurableStore ds;
+        std::unique_ptr<Hub> hub;
+        open(ds, hub);
+        CHECK(hub->apply(ensure(1, "ada"), &why, "w"));
+        CHECK(hub->apply(ensure(2, "bo"), &why, "w"));
+        CHECK(ds.commit(2, {SessionChange{nullptr, "the person's prompt"}}, {}, 0, &why));
+        receipt = hub->sendBus(1, nonce, "bo", "Review", "Please check.", {}, why);
+        CHECK(why.empty());
+        CHECK(receipt.starts_with("nx-1-" + nonce + "\nQueued: bo has earlier prompts"));
+        CHECK(receipt.find("retry") == std::string::npos);
+        const auto* bo = ds.find(2);
+        CHECK(bo && bo->mail.size() == 1 && busEntries(bo) == 0 && ai.prepared.empty());
+        CHECK(hub->busStatus(2, "pending").find("Waiting 1") == 0);
+        CHECK(hub->sendBus(1, nonce, "bo", "Review", "Please check.", {}, why) == receipt);
+        CHECK(ds.find(2)->mail.size() == 1);
+        CHECK(!hub->serveMail());    // the person's prompt first
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        std::unique_ptr<Hub> hub;
+        open(ds, hub);
+        const auto* bo = ds.find(2);
+        CHECK(bo && bo->mail.size() == 1 && bo->queue.size() == 1);
+        CHECK(hub->sendBus(1, nonce, "bo", "Review", "Please check.", {}, why) == receipt);
+        // The person's prompt taken into waiting: the message still waits behind it.
+        auto d = bo->driver;
+        d.waiting = {bo->queue.front()};
+        CHECK(ds.commit(2, {takeQueued(), SessionChange{nullptr, {}, d}}, {}, 0, &why));
+        CHECK(!hub->serveMail() && ai.prepared.empty());
+        // Its turn opens: the message is given, steered into it, below it, once.
+        d.waiting.clear();
+        d.openTurn = d.nextTurn++;
+        CHECK(ds.commit(2, {SessionChange{nullptr, {}, d}}, {}, 0, &why));
+        CHECK(hub->serveMail());
+        CHECK(ai.prepared.size() == 1 && ai.steered.size() == 1 && ai.prepared[0].find("Please check.") != std::string::npos);
+        bo = ds.find(2);
+        CHECK(bo && bo->mail.empty() && busEntries(bo) == 1);
+        CHECK(!hub->serveMail());
+    }
+    fs.crash(fs.plan_all(false));
+    server::DurableStore ds;
+    std::unique_ptr<Hub> hub;
+    open(ds, hub);
+    CHECK(!hub->serveMail() && ai.prepared.size() == 1 && busEntries(ds.find(2)) == 1);
+    CHECK(hub->sendBus(1, nonce, "bo", "Review", "Please check.", {}, why) == "nx-1-" + nonce);
+    CHECK(ai.prepared.size() == 1);
+}
+
+// Many messages to an AI that is busy: the first waits for its turn, the rest are held as one record each, so the
+// journal grows in proportion to the messages, and the driver's record (its waiting list, written whole) holds one.
+void test_held_journal() {
+    store::MemFs fs;
+    HoldingAI ai;
+    accounts::Registry registry;
+    for (const auto* name : {"ada", "bo"}) registry.ais.push_back({name, {}, {}, {}});
+    std::string why;
+    server::DurableStore ds;
+    store::StoreOptions keep;
+    keep.compact_bytes = std::uint64_t(1) << 40;
+    CHECK(openOn(fs, ds, keep));
+    ai.store = &ds;
+    Hub hub(ds, Limits{}, &ai);
+    hub.useAccounts(registry, nullptr);
+    CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+    CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+    auto logBytes = [&] {
+        std::uint64_t size = 0;
+        CHECK(fs.size("store/log", size).is_ok());
+        return size;
+    };
+    const std::string body(200, 'x');
+    auto sendSome = [&](int from, int to) {
+        for (int i = from; i < to; ++i) {
+            char nonce[33];
+            std::snprintf(nonce, sizeof nonce, "%032x", i + 1);
+            CHECK(!hub.sendBus(1, nonce, "bo", "Message " + std::to_string(i), body, {}, why).empty());
+        }
+    };
+    const auto start = logBytes();
+    sendSome(0, 200);
+    const auto half = logBytes();
+    sendSome(200, 400);
+    const auto whole = logBytes();
+    const auto* bo = ds.find(2);
+    CHECK(bo && bo->driver.waiting.size() == 1 && bo->mail.size() == 399);
+    // Linear: the second 200 cost what the first did (within 10%); a whole waiting list in each record would cost
+    // about three times as much.
+    CHECK((whole - half) * 10 <= (half - start) * 11);
+}
+
+// Out of credits until a reset time: a native message is held (it has no inbox to wait in) and given once they are
+// back; a message from the message bus is refused and stays in its inbox, as the locked rule says.
+void test_held_credits() {
+    store::MemFs fs;
+    HoldingAI ai;
+    accounts::Registry registry;
+    for (const auto* name : {"ada", "bo"}) registry.ais.push_back({name, {}, {}, {}});
+    std::string why;
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    ai.store = &ds;
+    Hub hub(ds, Limits{}, &ai);
+    hub.useAccounts(registry, nullptr);
+    CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+    CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+    ai.credits = true;
+    const auto receipt = hub.sendBus(1, std::string(32, 'c'), "bo", "Hi", "Hello.", {}, why);
+    CHECK(receipt.find("\nQueued: ") != std::string::npos && ds.find(2)->mail.size() == 1);
+    CHECK(!hub.receiveBus("bo", "1000-0", "eve", "Hi", "Hi", &why) && why.find("out of credits") != std::string::npos);
+    CHECK(!hub.serveMail() && ai.prepared.empty());
+    ai.credits = false;
+    CHECK(hub.serveMail() && ai.prepared.size() == 1 && ds.find(2)->mail.empty());
+}
+
 // A native send to a name that is not an AI of this Nexus (docs/accounts.md "AIs outside Nexus"): one in the sending
 // AI's bus roster is handed to the server to send on the message bus (*relay), with its words unchanged; one in neither
 // list is refused, saying why and what to do; nexus/<name> is the Nexus AI <name>; no other name holds '/'. A relay's
@@ -956,7 +1120,8 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus},
-                         {"native_bus_outside", test_native_bus_outside},
+                         {"native_bus_outside", test_native_bus_outside}, {"native_bus_held", test_native_bus_held},
+                         {"held_journal", test_held_journal}, {"held_credits", test_held_credits},
                          {"close", test_close}, {"close_batch", test_close_batch}};
 
 } // namespace

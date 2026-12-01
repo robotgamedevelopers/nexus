@@ -244,7 +244,44 @@ void get_closed(Reader& r, Info& info) {
     }
 }
 
-// A change's fields: an append's entry, an enqueue's prompt, a driver, an info; a dequeue has none.
+// A held bus message: str key, str text, str prompt (a Hold change's frame, and each of a snapshot's 0xA7 tail).
+void put_mail(Writer& w, const Mail& m) {
+    w.str(m.key);
+    w.str(m.text);
+    w.str(m.prompt);
+}
+
+void get_mail(Reader& r, Mail& m) {
+    m.key = r.str();
+    m.text = r.str();
+    m.prompt = r.str();
+}
+
+// Optional trailing tag, last in a session's snapshot frame (after 0xA6): the bus messages it holds, oldest first.
+// Absent, it holds none (every older snapshot). An older reader skips it as any trailing extension.
+constexpr std::uint8_t kHeldMail = 0xA7;
+
+void put_held(Writer& w, const std::vector<Mail>& mail) {
+    if (mail.empty()) return;
+    w.u8(kHeldMail);
+    w.u32(std::uint32_t(mail.size()));
+    for (const Mail& m : mail) put_mail(w, m);
+}
+
+void get_held(Reader& r, std::vector<Mail>& mail) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kHeldMail) return;
+    const std::uint32_t n = extension.u32();
+    for (std::uint32_t i = 0; i < n && extension.ok(); ++i) {
+        Mail m;
+        get_mail(extension, m);
+        mail.push_back(std::move(m));
+    }
+    r = extension;
+}
+
+// A change's fields: an append's entry, an enqueue's prompt, a driver, an info, a hold's message; a dequeue and a
+// release have none.
 void put_change(Writer& w, const Change& c) {
     if (c.kind == Change::Kind::Append) {
         put_entry(w, c.entry);
@@ -262,6 +299,8 @@ void put_change(Writer& w, const Change& c) {
         put_auto_account(w, c.info);
         put_goal(w, c.info);
         put_closed(w, c.info);
+    } else if (c.kind == Change::Kind::Hold) {
+        put_mail(w, c.mail);
     }
 }
 
@@ -535,6 +574,10 @@ void Store::apply(std::uint64_t session, std::span<const Change> changes, const 
                 t.queue.push_back(c.prompt);
             } else if (c.kind == Change::Kind::Dequeue) {
                 t.queue.erase(t.queue.begin());     // commit and replay refuse a dequeue from an empty queue
+            } else if (c.kind == Change::Kind::Hold) {
+                t.mail.push_back(c.mail);
+            } else if (c.kind == Change::Kind::Release) {
+                t.mail.erase(t.mail.begin());       // commit and replay refuse a release with none held
             } else if (c.kind == Change::Kind::SetInfo) {
                 t.info = c.info;
             } else {
@@ -565,6 +608,7 @@ std::string Store::refusal(std::uint64_t session, std::span<const Change> change
         return "session " + std::to_string(session) + " is not held, and the step does not make it";
     }
     std::size_t queued = t == nullptr ? 0 : t->queue.size();
+    std::size_t held = t == nullptr ? 0 : t->mail.size();
     for (const Change& c : changes) {
         if (c.kind == Change::Kind::Enqueue) {
             ++queued;
@@ -573,6 +617,13 @@ std::string Store::refusal(std::uint64_t session, std::span<const Change> change
                 return "session " + std::to_string(session) + ": a dequeue from a queue with nothing left in it";
             }
             --queued;
+        } else if (c.kind == Change::Kind::Hold) {
+            ++held;
+        } else if (c.kind == Change::Kind::Release) {
+            if (held == 0) {
+                return "session " + std::to_string(session) + ": a release of held bus mail with none held";
+            }
+            --held;
         }
     }
     return std::string();
@@ -734,6 +785,11 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
+        } else if (kind == std::uint8_t(Change::Kind::Hold) && framed) {
+            c.kind = Change::Kind::Hold;
+            get_mail(in, c.mail);
+        } else if (kind == std::uint8_t(Change::Kind::Release) && framed) {
+            c.kind = Change::Kind::Release;
         } else if (kind == std::uint8_t(Change::Kind::SetInfo) && format >= 2) {
             c.kind = Change::Kind::SetInfo;
             get_info(in, c.info);
@@ -820,7 +876,8 @@ Bytes Store::encode_snapshot() const {
         put_auto_account(frame, t.info);
         put_goal(frame, t.info);
         put_closed(frame, t.info);
-        put_working(frame, t.driver);   // last: an older reader skips it without losing the tags before it
+        put_working(frame, t.driver);   // an older reader skips it without losing the tags before it
+        put_held(frame, t.mail);        // last, after 0xA6, for the same reason
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -908,6 +965,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             get_goal(in, t.info);
             get_closed(in, t.info);
             get_working(in, t.driver);
+            get_held(in, t.mail);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

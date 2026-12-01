@@ -13,6 +13,7 @@
 #include "store/store.h"
 #include "fixtures/main_store.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -2139,8 +2140,80 @@ struct Group {
     void (*run)();
 };
 
+// Bus messages held for a session (docs/formats.md "Held bus messages"): a hold is a change of kind 6 whose frame is
+// the message (str key, str text, str prompt), a release one of kind 7 with an empty frame, so a record holds one
+// message and never the list; both replay, a release with none held is refused, and the snapshot carries what is held
+// after the tag 0xA7, last in the session's frame.
+void test_held_mail() {
+    MemFs fs;
+    auto hold = [](const std::string& n) {
+        Change c;
+        c.kind = Change::Kind::Hold;
+        c.mail = Mail{"nexus:mail:2:" + n, "nexus/ada\n" + n, "prompt " + n};
+        return c;
+    };
+    Change release;
+    release.kind = Change::Kind::Release;
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada")));
+        CHECK(o.s->commit(1, std::vector<Change>{release}).code() == Status::Code::Refused);
+        CHECK_OK(o.s->commit(1, std::vector<Change>{hold("m1")}, "nexus:mail:2:m1", 1));
+        CHECK_OK(o.s->commit(1, std::vector<Change>{hold("m2")}));
+        CHECK_OK(o.s->commit(1, std::vector<Change>{append("nexus/ada\nm1", 5), release}));
+        CHECK(o.s->session(1)->mail.size() == 1 && o.s->session(1)->mail[0].key == "nexus:mail:2:m2");
+        CHECK(o.s->commit(1, std::vector<Change>{release, release}).code() == Status::Code::Refused);
+    }
+    {
+        Writer want;
+        want.u8(kRecordFormat);
+        want.u8(kRecordReader);
+        want.u64(1);
+        want.u32(1);
+        want.u8(std::uint8_t(Change::Kind::Hold));
+        Writer frame;
+        frame.str("nexus:mail:2:m1");
+        frame.str("nexus/ada\nm1");
+        frame.str("prompt m1");
+        want.bytes(frame.out());
+        want.str("nexus:mail:2:m1");
+        want.u64(1);
+        Journal j(fs, "store");
+        Journal::Recovery r;
+        CHECK_OK(j.open(r));
+        CHECK(r.records.size() == 4 && r.records[1] == want.out());
+        Writer releaseWant;
+        releaseWant.u8(std::uint8_t(Change::Kind::Release));
+        releaseWant.u32(0);
+        const auto& last = r.records.back();
+        CHECK(last.size() > releaseWant.out().size() + 12 &&
+              std::equal(releaseWant.out().begin(), releaseWant.out().end(),
+                         last.end() - std::ptrdiff_t(releaseWant.out().size() + 12)));
+    }
+    fs.crash(fs.plan_all(false));
+    StoreOptions small;
+    small.compact_bytes = 1;
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->mail.size() == 1 && o.s->session(1)->mail[0].text == "nexus/ada\nm2" &&
+              o.s->session(1)->mail[0].prompt == "prompt m2" && o.s->applied("nexus:mail:2:m1") == 1);
+        CHECK_OK(o.s->commit(1, std::vector<Change>{hold("m3")}));   // compacts: the snapshot carries both
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->mail.size() == 2 && o.s->session(1)->mail[0].prompt == "prompt m2" &&
+              o.s->session(1)->mail[1].prompt == "prompt m3" && o.s->session(1)->transcript.size() == 1);
+        CHECK(o.s != nullptr && o.report.skipped == 0);
+    }
+}
+
 const Group kGroups[] = {
     {"codec", test_codec},
+    {"held_mail", test_held_mail},
     {"memfs", test_memfs},
     {"journal", test_journal},
     {"journal_crash", test_journal_crash},

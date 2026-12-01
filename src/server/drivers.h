@@ -169,6 +169,8 @@ public:
     // are held (Supervisor::creditsHeld): nothing changes, and the next reminder comes at its time.
     std::vector<sync::SessionChange> remind(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) override;
+    // Out of credits until a reset time (Supervisor::creditsHeld): a bus message waits, held by the hub.
+    bool busHeld(sync::SessionId id) const override;
     std::vector<sync::SessionChange> queue(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> resetContext(sync::SessionId, const sync::DriverState&, bool compact) override;
     std::string aiInfo(const std::string&) const override;

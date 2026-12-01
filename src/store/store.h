@@ -30,7 +30,9 @@
 // A record: u8 format (3); u8 the oldest format a reader must know to read it (3); u64 session (0: none); u32 count,
 // then each change: u8 kind and its frame (bytes: a u32 length and the bytes), which holds for an append the entry,
 // for an enqueue str prompt, for a dequeue nothing (the queue's oldest prompt leaves it), for a driver the driver and
-// its tail, for an info the info and its tail; then str client (empty: none) and u64 its new counter. An entry: its
+// its tail, for an info the info and its tail, for a hold (6) the held bus message (str key, str text, str prompt),
+// for a release (7) nothing (the oldest held message leaves); then str client (empty: none) and u64 its new counter.
+// Hold and release are deltas, so the bytes of N held messages grow as N, never as the whole list per record. An entry: its
 // frame, holding u8 kind, u8 closed, str text. An info: str AI, str harness, str account, str model, str effort;
 // its tail: str instance. A driver: u64 next turn, u64 open turn, str session, u32 waiting prompts (str); its tail: u8
 // summary (1: the next send carries a summary of the conversation), str the directory its session was made in. The
@@ -43,7 +45,9 @@
 // default instance, no summary owed, and the directory not known. A driver record or session snapshot frame may
 // end with 0xA1 and str session account. An absent owner makes a harness ID ineligible for resume. An info (a SetInfo
 // change, or a session's frame in the snapshot) of a closed session ends with the tag 0xA5, after every other tag; an
-// older reader skips it (the session reads as open there), and a frame without it is a session still open.
+// older reader skips it (the session reads as open there), and a frame without it is a session still open. A session's
+// snapshot frame ends, after 0xA6, with the tag 0xA7 and its held bus messages (u32 count, then each as a hold's) when
+// it holds any; an older reader skips the tag, and the hold and release changes, as it skips anything later.
 //
 // Across versions (docs/formats.md): a reader skips, in a framed format, what a later one adds at the end of a frame
 // or of the record (a change of a kind it does not know is skipped whole), keeps an entry kind it does not know as it
@@ -114,21 +118,33 @@ struct Info {
     bool operator==(const Info&) const = default;
 };
 
+// A bus message held for a session (sync's HeldMail): its receipt key, its entry's text, the prompt its AI is given.
+struct Mail {
+    std::string key;
+    std::string text;
+    std::string prompt;
+    bool operator==(const Mail&) const = default;
+};
+
 struct Session {
     Info info;
     std::vector<Entry> transcript;
     std::vector<std::string> queue;
     Driver driver;
+    std::vector<Mail> mail{};   // the bus messages held, oldest first (tag 0xA7 in the snapshot)
     bool operator==(const Session&) const = default;
 };
 
 struct Change {
-    enum class Kind : std::uint8_t { Append = 1, Enqueue = 2, SetDriver = 3, Dequeue = 4, SetInfo = 5 };
+    enum class Kind : std::uint8_t {
+        Append = 1, Enqueue = 2, SetDriver = 3, Dequeue = 4, SetInfo = 5, Hold = 6, Release = 7
+    };
     Kind kind = Kind::Append;
     Entry entry;          // Append: the entry added at the end of the transcript
     std::string prompt;   // Enqueue: the prompt added at the end of the queue. Dequeue: the oldest prompt leaves it
     Driver driver;        // SetDriver: the session's driver, replaced whole
     Info info;            // SetInfo: what the session is, replaced whole; first in a step, it makes the next session
+    Mail mail;            // Hold: a bus message added at the end of the held mail. Release: the oldest held leaves it
 };
 
 struct StoreOptions {

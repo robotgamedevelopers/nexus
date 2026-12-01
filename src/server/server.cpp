@@ -1975,6 +1975,11 @@ PassOrder::Outcome Server::apply(std::string* why) {
     if (!drain_.draining() && !stopping_ && healthServe(nowMs())) changed = true;
     // Process explicit goal cancellation above before admitting reminders in this same pass.
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveGoals()) changed = true;
+    // Bus messages held behind the person's queued prompts, each given to its AI once their turn has come
+    // (Hub::serveMail; models/BusHold.tla).
+    std::vector<std::string> mailSaid;
+    if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveMail(&mailSaid)) changed = true;
+    for (const auto& line : mailSaid) std::fprintf(stderr, "nexus-server: %s\n", line.c_str());
     if (hub_->failed()) {
         // What reached the disk is unknown: stop before acknowledging anything more. A restart reopens the store from
         // what is durable, and the windows reconnect.

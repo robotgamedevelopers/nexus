@@ -68,7 +68,18 @@ struct DriverState {
     bool operator==(const DriverState&) const = default;
 };
 
-// What the server holds of one session: what it is, its whole transcript, its queue, and its driver's state.
+// A bus message held for a session behind the work ahead of it (Hub::deliverBus): its receipt key, the Bus entry's
+// text (the sender's label, a line feed, the text shown) and the prompt its AI is given. Durable, oldest first: the
+// hub gives the oldest to the AI once nothing of the person's is queued and nothing waits (models/BusHold.tla).
+struct HeldMail {
+    std::string key;
+    std::string text;
+    std::string prompt;
+    bool operator==(const HeldMail&) const = default;
+};
+
+// What the server holds of one session: what it is, its whole transcript, its queue, its driver's state, and the bus
+// messages held for it.
 struct StoredSession {
     SessionInfo info;
     std::vector<EntryRef> transcript;
@@ -76,12 +87,15 @@ struct StoredSession {
     DriverState driver;
     // Original driver envelope for each bus entry, indexed by its position in transcript. Server-only.
     std::map<std::size_t, std::string> busPrompts{};
+    // Bus messages held behind the person's queued prompts and what waits, oldest first. Server-only.
+    std::vector<HeldMail> mail{};
 };
 
 // One change to a session: an entry at the end of its transcript; or (entry null) a prompt at the end of its queue;
 // or (driver set) its driver's state, replaced whole; or (take set) the oldest prompt of its queue leaves it; or (info
 // set) what it is, replaced whole: a step whose first change is an info makes the session, when the store does not
-// hold it and its id is the store's next.
+// hold it and its id is the store's next; or (hold set) a bus message at the end of its held mail; or (release set)
+// the oldest held message leaves it. Hold and release are deltas: a record holds one message, never the whole list.
 struct SessionChange {
     EntryRef entry;
     std::string prompt; // queued text, or the original driver envelope when appending a Bus entry
@@ -91,6 +105,8 @@ struct SessionChange {
     bool clearTranscript = false;
     // The session closes: the last change of its step. It stays in the store as it is, and takes no step again.
     bool close = false;
+    std::optional<HeldMail> hold = std::nullopt;
+    bool release = false;
 };
 
 // The take change: the oldest queued prompt leaves the queue.
@@ -99,6 +115,10 @@ SessionChange takeQueued();
 SessionChange infoChange(SessionInfo info);
 // The close change.
 SessionChange closeChange();
+// The hold change: `mail` at the end of the session's held bus messages.
+SessionChange holdChange(HeldMail mail);
+// The release change: the oldest held bus message leaves the held list.
+SessionChange releaseHeld();
 
 class SessionStore {
 public:
@@ -193,6 +213,9 @@ public:
         why = "The session has no message bus responder.";
         return {};
     }
+    // Whether nothing but the person's own prompt may go to session `id`'s account now (out of credits until a reset
+    // time): a bus message is then not given to the AI, but held (Hub::deliverBus, serveMail).
+    virtual bool busHeld(SessionId) const { return false; }
     // The changes a queue of `prompt` makes: the prompt at the end of the queue first, then anything that follows (the
     // oldest taken at once, when the AI is free), committed the same way.
     virtual std::vector<SessionChange> queue(SessionId id, const std::string& prompt) = 0;
@@ -325,6 +348,13 @@ public:
     static constexpr std::uint64_t kGoalIntervalMs = 5 * 60 * 1000;
     void goalsWith(std::function<std::uint64_t()> clock) { goalClock_ = std::move(clock); }
     bool serveGoals(); // due reminders, without reinterpreting their text as application commands
+    // The held bus messages whose turn has come, each given to its AI once, oldest first, only while nothing of the
+    // person's is queued and nothing waits for a turn in its session (models/BusHold.tla). True when one was given;
+    // a message not given now stays held, and a new reason for that is put in *report.
+    bool serveMail(std::vector<std::string>* report = nullptr);
+    // The walk's faulty run alone (tests/model/bus_hold_trace.cpp --faulty-refuse): a bus message behind the person's
+    // queued prompts refused, as before it was held, which TLC must reject (models/BusHold.tla NeverLost).
+    void testRefuseBehindQueue() { testRefuseBehindQueue_ = true; }
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
@@ -616,9 +646,15 @@ public:
     void injectSignInCallbackFault() { signIns_.injectCallbackFault(); }
 
 private:
+    // A bus message to `recipient`'s session, once by its receipt: given to the AI now, or (with the person's prompts
+    // queued, a message held before it, or a prompt waiting for a turn) held, durable with its receipt, and given by
+    // serveMail. *held says which.
     bool deliverBus(const std::string& recipient, const std::string& receipt, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why,
-                    SessionId target = 0, bool native = false);
+                    SessionId target = 0, bool native = false, bool* held = nullptr);
+    bool give(SessionId id, const HeldMail& mail, bool release, std::string* why);
+    std::map<SessionId, std::string> mailRefused_;  // each session's last reason a held message was not given
+    bool testRefuseBehindQueue_ = false;
     std::vector<SignInOffer> publicOffers() const;
     void needSignIn(const std::string& account);
     void needAll();
