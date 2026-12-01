@@ -428,9 +428,9 @@ def listed_tools(*, shell=False, broker=None, toolkit_path=None, reserve=None, f
     return tools
 
 
-def progress_to(writer, params):
+def progress_to(send, params):
     """A tool's output streamed to the harness as it comes: an MCP progress notification per line, when the call
-    carried a progressToken, else nothing (the result still carries the output)."""
+    carried a progressToken, else nothing (the result still carries the output). `send` writes one message."""
     meta = params.get("_meta")
     token = meta.get("progressToken") if isinstance(meta, dict) else None
     if not isinstance(token, (str, int)) or isinstance(token, bool):
@@ -440,11 +440,26 @@ def progress_to(writer, params):
     async def progress(line):
         nonlocal count
         count += 1
-        note = {"jsonrpc": "2.0", "method": "notifications/progress",
-                "params": {"progressToken": token, "progress": count, "message": line}}
-        writer.write(json.dumps(note).encode() + b"\n")
-        await writer.drain()
+        await send({"jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": {"progressToken": token, "progress": count, "message": line}})
     return progress
+
+
+async def answer_each(reader, writer, respond):
+    """Serve one harness connection: read its JSON-RPC lines and answer each request (respond(msg, send) -> the
+    reply) on `writer`, one line each. `send` writes one message whole; a notification (no id) is not answered."""
+    lock = asyncio.Lock()
+
+    async def send(message):
+        async with lock:
+            writer.write(json.dumps(message).encode() + b"\n")
+            await writer.drain()
+
+    while line := await reader.readline():
+        msg = json.loads(line)
+        if "id" not in msg:
+            continue
+        await send(await respond(msg, send))
 
 
 def _room_link(base, sid):
@@ -509,74 +524,72 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
         socket =Path(ipc).resolve() / "mcp"
         clients = set()
 
+        async def respond(msg, send):
+            reply = {"jsonrpc": "2.0", "id": msg["id"]}
+            try:
+                method, params = msg.get("method"), msg.get("params", {})
+                if method == "initialize":
+                    result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
+                              "serverInfo": {"name": "nexus_project", "version": "1"}}
+                elif method == "ping":
+                    result = {}
+                elif method == "tools/list":
+                    result = {"tools": listed_tools(
+                        shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
+                        fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
+                        nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
+                        sender=sender)}
+                elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
+                    # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
+                    # A copy reads from or lands in the AI's work directory or its tmp (its TMPDIR and /tmp).
+                    result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
+                                                     tmp=(scratch, "/tmp"))
+                elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
+                    result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
+                elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
+                    result = await asyncio.to_thread(reserve_tool.call, reserve, params.get("arguments", {}))
+                elif method == "tools/call" and sprint and params.get("name") == sprint_tool.NAME:
+                    result = await asyncio.to_thread(sprint_tool.call, sprint, params.get("arguments", {}))
+                elif method == "tools/call" and fleet_config and params.get("name") == config_tool.NAME:
+                    result = await asyncio.to_thread(config_tool.call, fleet_config, params.get("arguments", {}))
+                elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
+                    result = await asyncio.to_thread(vault_tool.call, vault, params.get("arguments", {}))
+                elif method == "tools/call" and vault and params.get("name") == registry_tool.NAME:
+                    result = await asyncio.to_thread(registry_tool.call, vault, params.get("arguments", {}))
+                elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
+                    result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
+                elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
+                    result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
+                elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
+                      and (params["name"] != "nexus_sandbox" or sandbox)):
+                    result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
+                                                  progress_to(send, params), fleet=nova_fleet)
+                elif method == "tools/call" and root and params.get("name") == COMMAND:
+                    result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
+                elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
+                    result = await query_bus(params.get("arguments"))
+                elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
+                    # A reply to a nova-bus message goes back over the nova-bus, threaded with --re,
+                    # when this AI holds a sender grant; Nexus-native ids stay native.
+                    if sender and bus_tool.bus_reply(params.get("arguments")):
+                        result = await asyncio.to_thread(bus_tool.respond, sender, msg)
+                    else:
+                        result = await native_send(bus_tool.native_args(params.get("arguments")))
+                elif method == "tools/call" and sender and params.get("name") == bus_tool.TOOL:
+                    result = await asyncio.to_thread(bus_tool.respond, sender, msg)
+                else:
+                    reply["error"] = {"code": -32601, "message": "Unknown project tool or method"}
+                if "error" not in reply:
+                    reply["result"] = result
+            except (KeyError, TypeError, OSError, ValueError, TimeoutError):
+                reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
+            return reply
+
         async def serve(reader, writer):
             task = asyncio.current_task()
             clients.add(task)
             try:
-                while line := await reader.readline():
-                    msg = json.loads(line)
-                    if "id" not in msg:
-                        continue
-                    reply = {"jsonrpc": "2.0", "id": msg["id"]}
-                    try:
-                        method, params = msg.get("method"), msg.get("params", {})
-                        if method == "initialize":
-                            result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
-                                      "serverInfo": {"name": "nexus_project", "version": "1"}}
-                        elif method == "ping":
-                            result = {}
-                        elif method == "tools/list":
-                            result = {"tools": listed_tools(
-                                shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
-                                fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
-                                nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
-                                sender=sender)}
-                        elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
-                            # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
-                            # A copy reads from or lands in the AI's work directory or its tmp (its TMPDIR and /tmp).
-                            result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
-                                                             tmp=(scratch, "/tmp"))
-                        elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
-                            result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
-                        elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
-                            result = await asyncio.to_thread(reserve_tool.call, reserve, params.get("arguments", {}))
-                        elif method == "tools/call" and sprint and params.get("name") == sprint_tool.NAME:
-                            result = await asyncio.to_thread(sprint_tool.call, sprint, params.get("arguments", {}))
-                        elif method == "tools/call" and fleet_config and params.get("name") == config_tool.NAME:
-                            result = await asyncio.to_thread(config_tool.call, fleet_config, params.get("arguments", {}))
-                        elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
-                            result = await asyncio.to_thread(vault_tool.call, vault, params.get("arguments", {}))
-                        elif method == "tools/call" and vault and params.get("name") == registry_tool.NAME:
-                            result = await asyncio.to_thread(registry_tool.call, vault, params.get("arguments", {}))
-                        elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
-                            result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
-                        elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
-                            result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
-                        elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
-                              and (params["name"] != "nexus_sandbox" or sandbox)):
-                            result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
-                                                          progress_to(writer, params), fleet=nova_fleet)
-                        elif method == "tools/call" and root and params.get("name") == COMMAND:
-                            result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
-                        elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
-                            result = await query_bus(params.get("arguments"))
-                        elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
-                            # A reply to a nova-bus message goes back over the nova-bus, threaded with --re,
-                            # when this AI holds a sender grant; Nexus-native ids stay native.
-                            if sender and bus_tool.bus_reply(params.get("arguments")):
-                                result = await asyncio.to_thread(bus_tool.respond, sender, msg)
-                            else:
-                                result = await native_send(bus_tool.native_args(params.get("arguments")))
-                        elif method == "tools/call" and sender and params.get("name") == bus_tool.TOOL:
-                            result = await asyncio.to_thread(bus_tool.respond, sender, msg)
-                        else:
-                            reply["error"] = {"code": -32601, "message": "Unknown project tool or method"}
-                        if "error" not in reply:
-                            reply["result"] = result
-                    except (KeyError, TypeError, OSError, ValueError, TimeoutError):
-                        reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
-                    writer.write(json.dumps(reply).encode() + b"\n")
-                    await writer.drain()
+                await answer_each(reader, writer, respond)
             except (ConnectionError, ValueError):
                 pass
             finally:
