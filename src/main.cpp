@@ -1974,7 +1974,15 @@ int nexusClientMain(int argc, char** argv) {
             options.presence = PrAppPresence_Accessory;
         // start() creates the overlay's window itself, so that nexus holds it before its first frame.
         a.overlayWindow = a.overlay ? &window : nullptr;
-        PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = a.overlay ? nullptr : &window,
+        // The codecs Prax decodes a font's image glyphs with (a bitmap emoji font's: Apple Color Emoji, Noto Color
+        // Emoji). Without them Prax has no decoder for such a glyph: an emoji took its width in the line and drew
+        // nothing.
+        const std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> glyphCompress(
+            prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
+        const std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> glyphImages(
+            glyphCompress ? prImageCodecSetCreateDefault(glyphCompress.get()) : nullptr, prImageCodecSetDestroy);
+        PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .compress = glyphCompress.get(),
+            .images = glyphImages.get(), .window = a.overlay ? nullptr : &window,
             .lastWindow = PrStudioAppLastWindow_Stop, .start = start, .event = appEvent, .shutdown = shutdown,
             .context = &a};
         PrStatus status = prStudioAppRun(&desc);
