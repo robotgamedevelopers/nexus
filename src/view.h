@@ -492,6 +492,7 @@ struct View {
         double nudged = -100;                   // the last nudge: the flash, and the sweep from the left (ScannerNudge)
         float spread = 0;
         ScannerSpans spans;                     // the lamps the head crosses, by cycle (scanner_glow.h)
+        ScannerCount held;                      // the agents working, as the strip shows them (scanner_count_hold)
     };
     std::unordered_map<std::size_t, Scanner> scanners;
     // The empty Enter that interrupts the AI of tab "tab" (Tab::id) at the frame's time: its scanner flashes and its sweep

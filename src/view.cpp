@@ -3408,6 +3408,14 @@ struct Builder {
             const bool working = away == CursorLook::Pulse;
             auto [entry, fresh] = view.scanners.try_emplace(id);
             auto& other = entry->second;
+            // Its count waits out the same hold as the showing tab's (ScannerCount), so a strip shown again draws the
+            // count that held, never one that came and went while it was away.
+            const unsigned heard = working ? std::max(1u, view.activeAgents ? view.activeAgents(id) : 1u) : 1u;
+            if (working && (fresh || !other.busy)) other.held.reset(heard, view.time);
+            if (working) {
+                other.count = other.held.hear(heard, view.time, look.transcriptStyle.scannerCountHold);
+                view.breathing |= other.held.waiting();
+            }
             if (fresh || away == CursorLook::Outline || working != other.busy) {
                 if (working && (fresh || !other.busy)) {
                     other.started = view.time;
@@ -3433,7 +3441,14 @@ struct Builder {
         }
         if (busy || drawn == CursorLook::Grey || outline) {
             const bool reduced = !idleAnimation(view.lastInput);
-            const unsigned count = busy ? std::max(1u, view.activeAgents ? view.activeAgents(tab.id) : 1u) : 1u;
+            // The agents working, as the strip draws them: a count that changes shows only once it has held for
+            // scanner_count_hold seconds, so one that comes and goes inside it never adds or removes a lamp (Glenn,
+            // 2026-12-01: "phantom flashes of cells in the knight rider bar for a few frames"; ScannerCount in
+            // scanner_glow.h). Starting to work shows the count at once.
+            const unsigned heard = busy ? std::max(1u, view.activeAgents ? view.activeAgents(tab.id) : 1u) : 1u;
+            if (busy && (scannerFresh || !scanner.busy)) scanner.held.reset(heard, view.time);
+            const unsigned count = busy ? scanner.held.hear(heard, view.time, look.transcriptStyle.scannerCountHold) : 1u;
+            view.breathing |= busy && scanner.held.waiting();
             if (scannerFresh && !outline) {
                 scanner.count = count;
                 scanner.spread = 1;

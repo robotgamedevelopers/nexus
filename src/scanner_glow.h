@@ -138,6 +138,36 @@ struct ScannerSweep {
     }
 };
 
+// The number of lamps the strip shows while an AI works (Glenn, 2026-12-01: "In Stella I am still seeing phantom flashes
+// of cells in the knight rider bar for a few frames", "I really want this to be fixed. It looks terrible."): the count
+// of agents working moves the strip only once it has held for `hold` seconds (transcript_style scanner_count_hold). A
+// count that changes and comes back inside the hold changes nothing on screen, so no lamp ever shows for a moment; a
+// change that holds adds or removes its lamps whole, at the strip's end, as ever (above). Pure: time is an argument.
+struct ScannerCount {
+    unsigned shown = 1;     // the count the strip draws
+    unsigned heard = 1;     // the count last reported, waiting out the hold while it differs from `shown`
+    double since = 0;       // when `heard` was first reported
+
+    // Start afresh at `count`, shown at once: the strip starting to work, or a tab's first strip.
+    void reset(unsigned count, double now) {
+        shown = heard = count;
+        since = now;
+    }
+
+    // The count reported at `now`; returns the count to draw.
+    unsigned hear(unsigned count, double now, double hold) {
+        if (count != heard) {
+            heard = count;
+            since = now;
+        }
+        if (heard != shown && !(now - since < hold)) shown = heard;
+        return shown;
+    }
+
+    // A change is waiting out its hold: frames must go on until it is shown or forgotten.
+    bool waiting() const { return heard != shown; }
+};
+
 // The nudge's flash (Glenn, 2026-12-01: "can you make the whole knight rider display flash bright then quickly fade on
 // the nudge too?" and "reset it to left of sweep."): at the empty Enter that interrupts a working AI (sounds.nudge),
 // every lamp lights to `peak` at once and the flash fades back to the sweep over `seconds`, easing out (fast at first,

@@ -181,6 +181,7 @@ struct TranscriptStyle {
     float scannerGap = 0.15f * style::kU;
     float scannerSeconds = 1.5f, scannerPeak = 3, scannerPulseFloor = 0.12f;
     float scannerNudgePeak = 1, scannerNudgeSeconds = 1.2f;     // the nudge's flash (scanner_glow.h ScannerNudge)
+    float scannerCountHold = 0.25f;     // a change of the agents working shows once it has held this long (ScannerCount)
     float listItemGapLines = 0.5f;
     float listGap = 0.4f; // em between a list marker and its text
     bool markdown = true;
