@@ -3,7 +3,7 @@
 // over those words and the notes already written (memory), and a reader that
 // flags self-talk, sentences where the writer passes a standing verdict on
 // themselves.
-package main
+package cairn
 
 import (
 	"cmp"
@@ -109,7 +109,9 @@ func help(w io.Writer, path string) bool {
 
 var version = "dev"
 
-func main() {
+// Main is nexus-cairn (nova-cairn's verbs, and mcp-call): the verb cairn of the one program (tools/nexusgo), run with
+// os.Args as the helper's own. It exits the process.
+func Main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 

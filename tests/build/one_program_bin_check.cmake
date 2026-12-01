@@ -15,7 +15,6 @@ set(allowed
     nexus-policy            # the policy engine (Rust, policy/engine): folding in (rowan/fold-policy-engine)
     nexus-claude-auth       # a script the Claude driver runs (drivers/claude), not a compiled program
     nexus-server-leaky      # a test's alone (tests/link), EXCLUDE_FROM_ALL and never staged
-    nexus-cairn             # Go, tools/cairn: folding into tools/nexusgo
     nexus-config            # Go, tools/config: folding into tools/nexusgo
     nexus-tools             # Go, tools/toolkit: folding into tools/nexusgo
 )

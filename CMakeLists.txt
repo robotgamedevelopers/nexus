@@ -529,19 +529,10 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_ai_health)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
-    set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
-    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn
-        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn .
-        WORKING_DIRECTORY ${cairn_src}
-        DEPENDS ${cairn_src}/go.mod ${cairn_src}/main.go ${cairn_src}/call.go ${cairn_src}/store.go
-                ${cairn_src}/inspect.go ${cairn_src}/memory.go ${cairn_src}/selftalk.go ${cairn_src}/verify.go
-        VERBATIM)
-    add_custom_target(nexus_cairn_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn)
     # The Go helpers folded into the program (tools/nexusgo): one c-archive, linked into nexus below; each is a verb of
     # nexus and a link bin/nexus-<verb> to it (launch_mode.h kGoVerbs), made with the program's other names.
     include(cmake/nexusgo.cmake)
-    set(NEXUS_GO_VERBS reserve nova sprint secrets sandbox roadmap)
+    set(NEXUS_GO_VERBS reserve nova sprint secrets sandbox roadmap cairn)
 
     foreach(helper IN ITEMS tools config)
         if(helper STREQUAL "tools")
@@ -730,8 +721,7 @@ if(TARGET nexus)
         # (the Go tools, nexus-claude-auth, and the sandbox's bwrap and socat on Linux) are built beside it.
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=1 NEXUS_HAS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_server_main nexus_signin_open nexus_link_relay_main)
-        add_dependencies(nexus nexus_cairn_tool nexus_tools_tool
-            nexus_config_tool)
+        add_dependencies(nexus nexus_tools_tool nexus_config_tool)
         # The Go helpers (tools/nexusgo): one Go runtime in the program, whose nexus_go_main runs a helper by its verb or
         # name (launch_mode.h kGoVerbs).
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_GO=1)
