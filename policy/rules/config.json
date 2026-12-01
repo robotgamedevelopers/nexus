@@ -171,7 +171,6 @@
     "weight": 400
   },
   "transcript_style": {
-    "scanner_seconds": 1.36,
     "bus_ink": "#86c5ff",
     "code_background": true,
     "code_fill": "#303030",
