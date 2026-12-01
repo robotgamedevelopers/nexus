@@ -326,16 +326,24 @@ tlc_test(tlc_supervisor_limit_wide MCSupervisor MCSupervisorLimitWide.cfg pass W
 # The limit with the AI taken out of ais.json and put back (MCSupervisorLimitAI.cfg: 15,450 states, 40 s on
 # two workers), nightly; per commit, the walk's limit changes meet its removals in tlc_supervisor_trace_ais_*.
 tlc_test(tlc_supervisor_limit_ai MCSupervisor MCSupervisorLimitAI.cfg pass WORKERS 8 NIGHTLY CAP 900)
-# The AI taken out of ais.json and put back: per commit with no server restart (MCSupervisorAI.cfg, split
-# as the instances above, its Settles halves each in a CI shard of their own), and nightly with a restart while it is out as well (MCSupervisorAIRestart.cfg,
-# 65,189 states, 62 s on eight workers on an M-series Mac, most of it the liveness check). The walk's restarts while
-# the AI is out are checked per commit (tlc_supervisor_trace_ais_*).
+# The AI taken out of ais.json and put back, with no server restart (MCSupervisorAI.cfg, 32,163 distinct states), and
+# with no AIs list held (a start whose committed files do not read), then the first list applied
+# (MCSupervisorAIUnknown.cfg, 14,803 distinct states): their invariants and action properties per commit
+# (tlc_supervisor_ai_rest in a CI shard of its own, tlc_supervisor_ai_unknown), their liveness (AILive: Settles and
+# AbsentEnds) nightly (tlc_supervisor_ai_temporal_1 and _2, each in a nightly shard of its own, and
+# tlc_supervisor_ai_unknown_live). TLC's liveness check evaluates the fair actions (Timeout, ExitKilled) on every
+# edge, and #427 widened them: with no state more, the liveness took MCSupervisorAIUnknown from 72 s to 117 s on one
+# worker of a bench (AbsentEnds alone 49 s to 122 s, Settles 40 s to 83 s; its invariants 5 s either way) and
+# MCSupervisorAI from 3 min 31 s to 5 min 54 s, past the per-commit caps. MCSupervisor.tla defines AILive.
 tlc_test(tlc_supervisor_ai MCSupervisor MCSupervisorAI.cfg pass WORKERS 8 SHARD
-    SPLIT Settles=SettlesOdd+SettlesEven)
+    SPLIT AILive=SettlesOdd+SettlesEvenAbsentEnds)
+tlc_test(tlc_supervisor_ai_unknown MCSupervisor MCSupervisorAIUnknown.cfg pass WORKERS 8 SPLITMODE rest:AILive)
+tlc_test(tlc_supervisor_ai_unknown_live MCSupervisor MCSupervisorAIUnknown.cfg pass WORKERS 8 NIGHTLY
+    SPLITMODE as:AILive=AILive)
+# Nightly with a restart while the AI is out as well (MCSupervisorAIRestart.cfg, 65,189 states, 62 s on eight workers
+# on an M-series Mac, most of it the liveness check). The walk's restarts while the AI is out are checked per commit
+# (tlc_supervisor_trace_ais_*).
 tlc_test(tlc_supervisor_ai_restart MCSupervisor MCSupervisorAIRestart.cfg pass WORKERS 8 NIGHTLY CAP 900)
-# No AIs list held (a start whose committed files do not read), then the first list applied: per commit, in
-# supervisor-rest (5,571 states, 6 s on eight workers).
-tlc_test(tlc_supervisor_ai_unknown MCSupervisor MCSupervisorAIUnknown.cfg pass WORKERS 8)
 tlc_test(tlc_supervisor_queue MCSupervisor MCSupervisorQueue.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_wide MCSupervisor MCSupervisorWide.cfg pass WORKERS 8 NIGHTLY CAP 900)
 tlc_test(tlc_supervisor_switch_wide MCSupervisor MCSupervisorSwitchWide.cfg pass WORKERS 8 NIGHTLY CAP 900)

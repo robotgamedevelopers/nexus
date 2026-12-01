@@ -199,6 +199,13 @@ Recovers == {0 - (MaxRestarts + k) : k \in 1 .. MaxRecovered}
 RecoverOf(k) == 0 - (MaxRestarts + k)
 ServerPrompts == Resumes \cup Recovers
 
+\* Whether an instance takes the driver's reports of child agents and its harness's own work (AgentReports), and of
+\* usage and model limits (LimitReports, at most MaxLimitReports of them): TRUE here, and the trace's; the instances
+\* that spend their states on something else replace them with MCSupervisor's NoReports.
+AgentReports == TRUE
+LimitReports == TRUE
+MaxLimitReports == 1000
+
 Init ==
     /\ sent = 0
     /\ restarts = 0
@@ -223,12 +230,20 @@ Init ==
 RecordOutput(history, event) == Append(history, event)
 Fx(x, e) == [x EXCEPT !.fx = RecordOutput(@, e)]
 
+\* The fields the driver's reports set (a continuation, the agents and busy marks, a stop of the last turn, a limit's
+\* error) are cleared only in the instances that take the reports: elsewhere they never leave their cleared values.
+\* TLC copies the whole record for each EXCEPT clause, on every edge the liveness check reads, and the clauses
+\* alone made MCSupervisorAI and MCSupervisorAIUnknown half as fast again (and more) with not one state more.
+ClearCont(x) == IF LimitReports THEN [x EXCEPT !.cont = 0, !.pend = FALSE, !.exh = {}] ELSE x
+ClearLerr(x) == IF LimitReports THEN [x EXCEPT !.lerr = FALSE] ELSE x
+ClearAgents(x) == IF AgentReports THEN [x EXCEPT !.agents = FALSE, !.busy = FALSE] ELSE x
+ClearAstop(x) == IF AgentReports THEN [x EXCEPT !.astop = 0] ELSE x
+
 \* The text gathered for the open turn goes into the tab as the AI's entry.
 Flush(x) == IF x.gathered THEN [Fx(x, E("F", x.open, 0)) EXCEPT !.gathered = FALSE] ELSE x
 
 \* The open turn ends without its done: a notice that it was cut short. The prompt is never written again.
-CutOpen(x) == [Fx(x, E("X", x.open, 0)) EXCEPT !.fate[x.prompt] = "cut", !.open = 0, !.prompt = 0,
-                                                 !.cont = 0, !.pend = FALSE, !.exh = {}]
+CutOpen(x) == ClearCont([Fx(x, E("X", x.open, 0)) EXCEPT !.fate[x.prompt] = "cut", !.open = 0, !.prompt = 0])
 
 \* Whether a session that breaks recovers by itself: TRUE; the witness WSupBrokenStays replaces it with FALSE.
 Recovering == TRUE
@@ -246,7 +261,7 @@ PutFirst(x, r) ==
 \* and the bit alone, kept from the error to the next turn, would nearly double that instance's states for the
 \* colour (MCSupervisor.cfg: 88,224 distinct states without it, 163,268 with). The recovery instances
 \* (MCSupervisorRecoverOne, Two), the witness WSupBrokenStays and the trace check (SupervisorTrace) keep it.
-TurnErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE, !.lerr = FALSE] ELSE x
+TurnErred(x) == IF MaxRecoveries > 0 THEN ClearLerr([x EXCEPT !.errored = TRUE]) ELSE x
 \* The open turn's usage or model limit: shown down as an error is, but no broken session: it owes no recovery at Close
 \* (Supervisor::receive, turnErrorRecovers_).
 LimitErred(x) == IF MaxRecoveries > 0 THEN [x EXCEPT !.errored = TRUE, !.lerr = TRUE] ELSE x
@@ -280,8 +295,8 @@ End(x) == QuietEnd(Abandon(x))
 \* The open turn's done. A driver that said it has no credential exits next: it is ended, never given a prompt. A turn
 \* with an error of its own owes a recovery: told to go on if it was working, not if it was stopped.
 Close(x) ==
-    LET y == [x EXCEPT !.fate[x.prompt] = "answered", !.open = 0, !.prompt = 0, !.phase = "idle",
-                       !.finished = TRUE, !.failed = 0, !.cont = 0, !.pend = FALSE, !.exh = {}]
+    LET y == ClearCont([x EXCEPT !.fate[x.prompt] = "answered", !.open = 0, !.prompt = 0, !.phase = "idle",
+                                 !.finished = TRUE, !.failed = 0])
         z == IF x.errored /\ ~x.lerr THEN Owe(y, x.phase = "working") ELSE y
     IN IF x.nocred THEN QuietEnd(z) ELSE z
 
@@ -292,10 +307,10 @@ WriteNextWith(V(_), x) ==
     IF x.phase = "idle" /\ (x.cont # 0 \/ x.waiting # <<>>)
     THEN LET c == x.cont # 0
              p == IF c THEN x.cont ELSE Head(x.waiting) IN
-         [x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = IF c THEN @ ELSE Tail(@),
+         ClearLerr([x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = IF c THEN @ ELSE Tail(@),
                    !.written = RecordOutput(@, [p |-> p, t |-> x.next, v |-> V(x), sum |-> x.summary \/ c]), !.fate[p] = "open",
                    !.phase = "working", !.told = V(x), !.summary = FALSE, !.errored = FALSE, !.owe = FALSE,
-                   !.owework = FALSE, !.lerr = FALSE]
+                   !.owework = FALSE])
     ELSE x
 Told(x) == [m |-> IF x.setting.m # "" THEN x.setting.m ELSE x.told.m,
             e |-> IF x.setting.e # "" THEN x.setting.e ELSE x.told.e]
@@ -313,11 +328,10 @@ Drop(x) ==
 StartDriverWith(D(_), x) ==
     IF x.phase = "none" /\ (x.waiting # <<>> \/ x.cont # 0) /\ ~x.blocked /\ ~x.down /\ x.here /\ ~x.absent
     THEN LET y == D(x) IN
-         [y EXCEPT !.phase = "starting", !.procs = @ + 1, !.finished = FALSE, !.nocred = FALSE,
-                   !.agents = FALSE, !.busy = FALSE,
+         ClearAgents([y EXCEPT !.phase = "starting", !.procs = @ + 1, !.finished = FALSE, !.nocred = FALSE,
                    !.resumed = IF y.unconf THEN "" ELSE y.session, !.drv = y.account,
                    !.told = IF y.unconf THEN Default ELSE y.setting,
-                   !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim]
+                   !.retiring = FALSE, !.ddir = y.dir, !.dlim = y.lim])
     ELSE x
 StartDriver(x) == StartDriverWith(Drop, x)
 
@@ -356,16 +370,16 @@ AdvanceWith(Tk(_), x) == AdvanceAll(Tk, Retire, WriteNext, x)
 Advance(x) == AdvanceWith(Take, x)
 
 \* Every step starts with no effects, and is not a stop, a sign-in or a removal until it says so.
-Fresh == [s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE, !.astop = 0]
+Fresh == ClearAstop([s EXCEPT !.fx = <<>>, !.asked = FALSE, !.signin = FALSE, !.removing = FALSE])
 
 \* The driver is gone: a failed start is one that finished no turn (and was not ended for an account change).
 ExitedWith(x) ==
     LET y == IF x.phase = "ending" THEN x ELSE Abandon(x)
         count == ~y.finished /\ ~y.blocked /\ ~y.down /\ ~y.retiring
         f == IF count THEN y.failed + 1 ELSE y.failed
-        z == [y EXCEPT !.phase = "none", !.stage = "none", !.procs = @ - 1, !.failed = f, !.finished = FALSE,
+        z == ClearAgents([y EXCEPT !.phase = "none", !.stage = "none", !.procs = @ - 1, !.failed = f, !.finished = FALSE,
                        !.nocred = FALSE, !.gathered = FALSE, !.drv = "", !.told = Default, !.retiring = FALSE,
-                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE, !.agents = FALSE, !.busy = FALSE]
+                       !.ddir = "", !.dlim = FALSE, !.refusing = FALSE])
     IN IF count /\ f >= MaxFailedStarts THEN [Fx(z, E("N", 0, 0)) EXCEPT !.blocked = TRUE] ELSE z
 
 \* An error of code no-credential (v): the driver ends the open turn, if any, and exits (protocol rule 11). No
@@ -433,13 +447,6 @@ Gather(x, m) == IF m.t = x.open /\ x.open # 0 THEN [x EXCEPT !.gathered = TRUE] 
 \* that spend their changes on something else replace it with MCSupervisor's NoLimitChanges. With it, a driver may
 \* also say hello without the "limit" feature ("1n"), and one started limited that does is ended.
 LimitChanges == TRUE
-
-\* Whether an instance takes the driver's reports of child agents and its harness's own work (AgentReports), and of
-\* usage and model limits (LimitReports, at most MaxLimitReports of them): TRUE here, and the trace's; the instances
-\* that spend their states on something else replace them with MCSupervisor's NoReports.
-AgentReports == TRUE
-LimitReports == TRUE
-MaxLimitReports == 1000
 
 \* The messages a driver may write here: every kind, for turns about the open one.
 Turns(x) == {t \in {x.open - 1, x.open, x.open + 1, x.next - 1, x.next} : t >= 1}
@@ -603,11 +610,10 @@ Settled(x) == Unresolved(IF x.open # 0 THEN CutOpen(x) ELSE x)
 Tells(x) == LET y == Settled(x) IN Interrupted(x) /\ y.cont = 0 /\ ~FirstIsServers(y)
 Restarted(x) ==
     LET y == Resumed(Settled(x), Interrupted(x), ResumeOf(restarts + 1)) IN
-    [y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE, !.finished = FALSE, !.failed = 0,
-              !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "", !.told = Default,
-              !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
-              !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.agents = FALSE, !.busy = FALSE,
-              !.lerr = FALSE]
+    ClearLerr(ClearAgents([y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE,
+              !.finished = FALSE, !.failed = 0, !.blocked = FALSE, !.nocred = FALSE, !.down = FALSE, !.procs = 0, !.drv = "",
+              !.told = Default, !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
+              !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0]))
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
