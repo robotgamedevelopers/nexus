@@ -2425,6 +2425,9 @@ std::string stageBuild(const std::string& binary, const std::string& stage, cons
         return {};
     }
     if (!writeFile(stage + "/formats", formats.out) || !writeFile(stage + "/drivers/marker", marker + "\n")) return {};
+    // A helper of the build's own, so a driver's ServerInfo names this build's folder (`toolkit`).
+    const std::string helper = stage + "/bin/nexus-tools";
+    if (!writeFile(helper, "#!/bin/sh\nexit 0\n") || ::chmod(helper.c_str(), 0755) != 0) return {};
     std::string hash;
     if (!server::builds::hashTree(stage, &hash).is_ok()) return {};
     if (!writeFile(stage + ".evidence", server::builds::evidenceText(server::builds::Evidence{hash, "pass", "link_e2e install_swap"})))
@@ -2450,7 +2453,10 @@ bool handoverFree(const std::string& dir) {
 // with this process as the job) swaps the server to the second build. Then: the same server process; ada's driver the
 // same process, never sent the prompt again, a settings line or "please continue"; the turn's text still coming after
 // the swap and its done arriving; the person's entries in the transcript only the one prompt; the service's helper
-// the same process; and the job never asked to start anything.
+// the same process; and the job never asked to start anything. After the done, the adopted driver (of the first
+// build, told its helpers) is retired at idle: logged, ended, nothing shown; a second prompt starts a fresh driver,
+// another process, told the second build's helpers (`toolkit` under builds/<second hash>/bin). Before 2026-12-01 the
+// adopted driver kept the first build until something else ended it.
 //
 // `stale` (install_stale_supervisor): the job's supervisor is from before the swap, as the studio's was on 2026-11-30
 // (build 89af07c1): it judges its child by the build it spawned, so a child it finds serving another build with no
@@ -2753,6 +2759,52 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(notices == 0);
     // The service's helper is the same process, still running.
     CHECK(::kill(board, 0) == 0);
+
+    // The adopted driver still runs the first build and was told its helpers. Idle now, it is retired quietly: logged,
+    // ended, nothing shown and the activity grey; the next prompt starts a fresh driver, told the second build's helpers.
+    const std::string toolkitA = "builds/" + hashA + "/bin/nexus-tools";
+    const std::string toolkitB = "builds/" + hashB + "/bin/nexus-tools";
+    if (swapped != std::string::npos) CHECK(finalLog.substr(0, swapped).find(toolkitA) != std::string::npos);
+    const std::string retiredLine = "driver " + std::to_string(driver) + " retired at idle: it runs build " + hashA +
+                                    ", the server " + hashB;
+    CHECK(waitFor([&] { return readFile(dir + "/server.log").find(retiredLine) != std::string::npos; }, kStallSeconds));
+    server::install::Processes retired;
+    CHECK(waitFor([&] {
+        return control->processes(&retired, &known, &why) && retired.drivers.count(sid("ada")) == 0;
+    }, kStallSeconds));
+    pump();
+    if (const sync::SessionView* v = adaView()) {
+        CHECK(v->activity == sync::Activity::Idle);
+        for (const sync::EntryRef& e : v->entries) CHECK(e->kind != EntryKind::Notice);   // nothing shown for it
+    }
+    link.send(act(sync::ActionKind::Send, sid("ada"), "again"));
+    CHECK(until([&] {
+        const sync::SessionView* v = adaView();
+        return v != nullptr && adaText() == words + words && v->activity == sync::Activity::Idle;
+    }));
+    server::install::Processes fresh;
+    CHECK(control->processes(&fresh, &known, &why));
+    CHECK(fresh.pid == pid && fresh.drivers.count(sid("ada")) == 1 && fresh.drivers.at(sid("ada")) != driver);
+    const std::string retiredLog = readFile(dir + "/server.log");
+    const std::size_t retiredAt = retiredLog.find(retiredLine);
+    if (retiredAt != std::string::npos) {
+        const std::string afterRetire = retiredLog.substr(retiredAt);
+        CHECK(afterRetire.find(toolkitB) != std::string::npos && afterRetire.find(toolkitA) == std::string::npos);
+        CHECK(count(afterRetire, "fake driver read: {\"kind\":\"send\"") == 1);
+        CHECK(afterRetire.find("turn cut short") == std::string::npos);
+    }
+    std::vector<std::string> personsAfter;
+    std::size_t noticesAfter = 0;
+    if (const sync::SessionView* v = adaView()) {
+        for (const sync::EntryRef& e : v->entries) {
+            if (e->kind == EntryKind::Person) personsAfter.push_back(e->text);
+            if (e->kind == EntryKind::Notice) ++noticesAfter;
+        }
+    }
+    CHECK((personsAfter == std::vector<std::string>{"go", "again"}));
+    CHECK(noticesAfter == 0);
+    std::printf("ada's driver %d retired at idle; the fresh driver %d runs %s\n", static_cast<int>(driver),
+                fresh.drivers.count(sid("ada")) == 1 ? static_cast<int>(fresh.drivers.at(sid("ada"))) : -1, hashB.c_str());
 
     std::printf("install_swap: %s\n", failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;   // the link shuts down, then the Server stops the swapped server

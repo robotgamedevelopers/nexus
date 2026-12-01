@@ -638,6 +638,105 @@ void testBusy() {
     CHECK(s.activity() != Activity::Busy && !s.holdsWork());
 }
 
+// ---- stale build: a driver adopted from an older build by a swap ----
+
+// The supervisor a newer image adopts from `s` (Supervisor::snapshot, adopt), its driver marked as running the build before.
+Supervisor swapped(const Supervisor& s) {
+    Supervisor a = Supervisor::adopt(config(), s.snapshot());
+    a.adoptedFromSwap();
+    return a;
+}
+
+// A driver adopted from an older build is retired at its next idle point, quietly, and only there (Supervisor.tla
+// RetireStale, StaleRetireNeverCutsWork): idle, it is ended at once, nothing in the transcript, no failed start, the AI
+// shown idle, never red, and no recovery owed; working, only after its turn's done; with child agents or the harness's
+// own work running, only once they end; a driver this image started, never. A prompt that waits while the stale one
+// ends starts the replacement, which is this image's (the mark clear).
+void testStaleBuild() {
+    using sync::Activity;
+    // Idle when adopted: ended at once, quietly.
+    {
+        Supervisor before = working();
+        before.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        CHECK(before.phase() == Phase::Idle && !before.staleBuild() && !before.staleQuiet());
+        CHECK(before.retireStale(kStart + 3) == Output{});     // a driver this image started: never
+        Supervisor s = swapped(before);
+        CHECK(s.staleBuild() && s.staleQuiet());
+        Output o = s.retireStale(kStart + 3);
+        CHECK(o.staleRetired && ended(s, o) && kinds(o) == std::vector<Kind>{Kind::CloseInput});
+        CHECK(o.effects.empty() && s.retiring());
+        CHECK(s.activity() == Activity::Idle && s.shownActivity() == Activity::Idle && !s.owed());
+        o = s.exited("exited with status 0", kStart + 4);
+        CHECK(o.effects.empty() && o.commands.empty());
+        CHECK(s.phase() == Phase::None && s.failedStarts() == 0 && !s.crashed() && !s.held() && !s.owed());
+        CHECK(s.activity() == Activity::Idle && !s.staleBuild());
+        // The next prompt starts a driver of this image's build, resuming the harness session; it is never retired.
+        o = s.prompt("next", kStart + 5);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && s.phase() == Phase::Starting && !s.staleBuild());
+        o = s.message(Hello{1, "h"}, kStart + 6);
+        CHECK(sends(o, 2, "next"));
+        s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 7);
+        CHECK(s.phase() == Phase::Idle && !s.staleQuiet() && s.retireStale(kStart + 8) == Output{});
+    }
+    // Working when adopted: its turn runs to its done, then it is retired.
+    {
+        Supervisor s = swapped(working());
+        CHECK(s.staleBuild() && !s.staleQuiet());
+        CHECK(s.retireStale(kStart + 2) == Output{} && s.phase() == Phase::Working && s.state().openTurn == 1);
+        s.message(Text{1, "answer"}, kStart + 3);
+        Output o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+        CHECK(whats(o) == std::vector<What>{What::Reply});
+        CHECK(s.staleQuiet());
+        o = s.retireStale(kStart + 5);
+        CHECK(o.staleRetired && ended(s, o) && o.effects.empty());
+    }
+    // Idle with child agents, or with work of its harness's own: left to run; retired once they end.
+    for (const bool agents : {true, false}) {
+        Supervisor before = working();
+        if (agents) {
+            before.message(ChildAgents{1}, kStart + 2);
+        } else {
+            before.message(Busy{true}, kStart + 2);
+        }
+        before.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        Supervisor s = swapped(before);
+        CHECK(s.phase() == Phase::Idle && s.staleBuild() && !s.staleQuiet());
+        CHECK(s.retireStale(kStart + 4) == Output{} && s.phase() == Phase::Idle);
+        CHECK(s.activity() == (agents ? Activity::Working : Activity::Busy));
+        if (agents) {
+            s.message(ChildAgents{0}, kStart + 5);
+        } else {
+            s.message(Busy{false}, kStart + 5);
+        }
+        CHECK(s.staleQuiet());
+        const Output o = s.retireStale(kStart + 6);
+        CHECK(o.staleRetired && ended(s, o));
+    }
+    // A prompt that arrives while the stale driver ends waits, shown busy, and starts the replacement at its exit; so
+    // does a prompt queued for later.
+    for (const bool queued : {false, true}) {
+        Supervisor before = working();
+        before.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        Supervisor s = swapped(before);
+        CHECK(s.retireStale(kStart + 3).staleRetired);
+        Output o = queued ? s.queued("later", kStart + 4) : s.prompt("later", kStart + 4);
+        CHECK(o.commands.empty() && s.phase() == Phase::Ending);
+        CHECK(s.state().waiting == std::vector<std::string>{"later"} && s.activity() == Activity::Busy);
+        CHECK(!queued || o.taken == 1);
+        o = s.exited("exited with status 0", kStart + 5);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && s.phase() == Phase::Starting && !s.staleBuild());
+        CHECK(s.failedStarts() == 0 && !s.crashed());
+        o = s.message(Hello{1, "h"}, kStart + 6);
+        CHECK(sends(o, 2, "later"));
+    }
+    // A driver ended for another reason before its idle point (it exits by itself) takes the mark with it.
+    {
+        Supervisor s = swapped(working());
+        s.exited("exited with status 1", kStart + 2);
+        CHECK(!s.staleBuild() && !s.staleQuiet());
+    }
+}
+
 // ---- activity: the window's state cursor ----
 
 // Busy from the prompt until the turn's done (the start, the turn, the stop); Idle with nothing running, waiting or to
@@ -3077,6 +3176,7 @@ const Group kGroups[] = {
     {"holds_work", testHoldsWork},
     {"wake", testWake},
     {"busy", testBusy},
+    {"stale_build", testStaleBuild},
     {"signin", testSignIn},
     {"steering", testSteering},
 };

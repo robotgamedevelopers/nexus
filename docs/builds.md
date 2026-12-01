@@ -498,6 +498,15 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   (`PromptOnce`), no `settings` line and no "please continue" is sent, and nothing is shown in any conversation
   (`NothingAsPerson`). A turn in progress reads on from the byte where the old image stopped, and its background
   agents never notice (`SwapKeepsWork`). It logs `swapped from <hash>: <n> drivers, <m> services adopted`.
+- **An adopted driver retires at idle.** An adopted driver still runs the old build's code and was told the old
+  build's helper paths, so it is ended quietly at its next idle point: no turn open, nothing queued, no child agents,
+  its harness not busy, and no sign-in it asked for waiting (at the adoption itself when it is already idle, else when
+  its turn or its agents end). It is closed as a stop is, nothing is shown, the activity stays grey, and its exit is
+  neither a failed start nor a crash; the next prompt or bus wake starts a fresh driver from the new build that resumes
+  the conversation, and a prompt that arrives while it ends waits for it. It logs `driver <pid> retired at idle: it
+  runs build <old>, the server <new>` (`Supervisor.tla` `RetireStale`, `StaleRetireNeverCutsWork`,
+  `StaleEventuallyFresh`; witnesses `WSupStaleCutsTurn`, `WSupStaleNeverRetired`). Until 2026-12-01 an adopted driver
+  kept the old build forever.
 - **A swap refused.** A request it cannot carry out (the target not placed or not tested, no swap point before the
   deadline) is answered `ERROR` with the reason, and the server drains instead, exactly as it would have been asked to.
   An exec that fails returns to the old image, which says why in its log, listens again and drains. A new image that

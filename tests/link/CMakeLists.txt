@@ -57,7 +57,8 @@ add_test(NAME link_e2e_signin_leaky COMMAND link_e2e $<TARGET_FILE:nexus-server-
 # server stopped until the next starts, and resending unacknowledged actions), then after SIGKILL (found by silence).
 add_test(NAME link_e2e_takeover COMMAND link_e2e ${server} ${e2e_dir}-takeover takeover)
 # An install mid-turn (link_e2e.cpp installSwap): the server swapped in place under a streaming turn, the same
-# driver and service processes, the turn done after the swap, nothing sent to the driver again.
+# driver and service processes, the turn done after the swap, nothing sent to the driver again; then the adopted
+# driver retired at idle and a second prompt answered by a fresh driver told the new build's helpers.
 add_test(NAME link_e2e_install_swap COMMAND link_e2e ${server} ${e2e_dir}-install install_swap
          $<TARGET_FILE:nexus_fake_driver>)
 # An install under a service manager's supervisor from before the swap (link_e2e.cpp installSwap, stale; the studio,

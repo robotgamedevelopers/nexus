@@ -205,7 +205,8 @@ add_dependencies(model_checks reply_images_test)
 # (hide-unkeyed, hotkey-hides, strand). With GLIDEWALK, it is glide_walk (the board's scroller), and FAULTY keyup its one fault.
 # With STRIPWALK, it is strip_walk (the AI strip, AIS ais), and FAULTY one of its faults (forget, wait).
 # With SUPWALK, it is tests/server's supervisor_walk (an AI tab's driver supervisor), and FAULTY one of its faults
-# (turn, resume, queue, ...); REPORTS has it send the driver's reports of child agents, busy and limits.
+# (turn, resume, queue, ...); REPORTS has it send the driver's reports of child agents, busy and limits; SWAPS has
+# swaps adopt the driver alive and retire it, stale, at its idle point.
 # With ACCWALK, it is tests/accounts' accounts_walk (the hub's accounts and ais), and FAULTY one of its faults
 # (stay, harness). Called from tests/accounts.
 # With RECONNECTWALK, it is tests/sync's reconnect_walk (the window's link making its session again), and FAULTY one of
@@ -234,7 +235,7 @@ function(tlc_test name module cfg expect)
     if(NOT NEXUS_SERVER_PARTS)
         return()
     endif()
-    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
+    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
@@ -397,6 +398,9 @@ function(tlc_test name module cfg expect)
     endif()
     if(T_REPORTS)
         list(APPEND defs -DREPORTS=ON)
+    endif()
+    if(T_SWAPS)
+        list(APPEND defs -DSWAPS=ON)
     endif()
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${tlc_script})
     nexus_tlc_processors(${T_WORKERS} processors)
