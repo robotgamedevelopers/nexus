@@ -590,7 +590,6 @@ bool Supervisor::queueIntoTurn(const std::string& join) {
     effect(Effect::What::Prompt, joined, state_.openTurn);
     written_.push_back(Written{id, false, joined});
     command(Command::Kind::Write, {}, line.line);
-    command(Command::Kind::Write, {}, line.line);  // PLANTED: a second steer, must fail take_queue_walk
     return true;
 }
 
