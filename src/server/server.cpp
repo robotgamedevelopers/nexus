@@ -22,6 +22,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -48,6 +49,7 @@
 #include "server/secret_lines.h"
 #include "server/service_manifest.h"
 #include "server/service_process.h"
+#include "server/sha256.h"
 #include "server/signin_runner.h"
 #include "server/start_order.h"
 #include "server/supervise_state.h"
@@ -58,6 +60,7 @@
 #include "store/store.h"
 #include "sync/formats.h"
 #include "sync/hub.h"
+#include "sync/secrets.h"
 
 extern char** environ;
 
@@ -107,9 +110,31 @@ long long wallMs() {
 
 // How often the stored logins' ends are checked: an hour, so a notice is at most an hour late against days of warning.
 constexpr Millis kLoginCheckMs = 60ULL * 60 * 1000;
+// How often the renewer looks at each account in use; the helper says whether its login is due (half its life).
+constexpr Millis kRenewCheckMs = 60ULL * 1000;
+// Renewals deferred in a row (the endpoint unreachable, or refusing for now) before the account's sessions are told.
+constexpr int kRenewDeferredTell = 5;
 
 std::string errnoText(const std::string& what) {
     return what + ": " + std::strerror(errno);
+}
+
+// The digest of an account's stored verified Claude login (empty: none): only to tell whether it changed.
+std::string verifiedStoreDigest(const std::string& accountDir) {
+    std::ifstream file(accountDir + "/verified-claude.json", std::ios::binary);
+    if (!file) return {};
+    std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::string digest = sha256Hex(bytes);
+    sync::wipeBytes(bytes);
+    return digest;
+}
+
+// The verified Claude helper in `dir` when it is this build's (builds::helperOfBuild), else empty, said loudly.
+std::string helperOfThisBuild(const std::string& dir) {
+    std::string why;
+    std::string path = builds::helperOfBuild(dir, NEXUS_CLAUDE_AUTH_SHA256, &why);
+    if (path.empty()) std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
+    return path;
 }
 
 // The user on the other end of a connected Unix socket: getpeereid on macOS, SO_PEERCRED on Linux.
@@ -438,6 +463,23 @@ private:
     bool usageChanged_ = false;     // a lookup's end changed what a window gets: the pass says so (apply)
     std::string verifiedHelper_;
     std::string authClaude_;
+    // The server's renewer of verified Claude logins (docs/secrets.md "Renewing a Claude login", models/Renewal.tla):
+    // one helper run at a time, each account looked at every kRenewCheckMs while a driver runs on it. Drivers never
+    // renew. The helper decides whether the login is due; the last outcome told of each account, so a held one is
+    // said once.
+    void renewLogins(Millis now, bool startNew);
+    std::future<CommandResult> pendingRenew_;
+    std::string renewing_;
+    std::map<std::string, Millis> nextRenew_;
+    std::map<std::string, std::string> renewTold_;
+    // Accounts whose driver's token was refused while the store holds a login: renewed now (--now). renewingNow_: the
+    // run in flight is one.
+    RenewAsked renewAsked_;
+    bool renewingNow_ = false;
+    std::map<std::string, int> renewDeferred_;
+    // The stored login's digest when the run in flight started: an interrupted or revoked answer about a login a
+    // sign-in has since replaced is of no login now.
+    std::string renewingStore_;
     std::unique_ptr<store::Fs> fs_;
     std::unique_ptr<store::Fs> secretFs_;
     std::unique_ptr<AccountFiles> secretFiles_;
@@ -578,7 +620,7 @@ bool Server::restoreAll(std::string* why) {
     machine_ = machine;
     host_ = host;
     probes_ = std::make_unique<health::Probes>(health::posixProbes());
-    if (!paths_.bin.empty()) verifiedHelper_ = paths_.bin + "/nexus-claude-auth";
+    if (!paths_.bin.empty()) verifiedHelper_ = helperOfThisBuild(paths_.bin);
     const char* path = std::getenv("PATH");
     authClaude_ = settings_.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings_.claude;
     Drivers::Options driverOptions{paths_.drivers, paths_.home, Timing{}, nowMs,
@@ -654,6 +696,20 @@ bool Server::restoreAll(std::string* why) {
     // An account is taken as signed in from the start when its login is there, usable, and not past its end, until
     // its driver says otherwise (a no-credential or authentication error): for a claude account, its oauth-token,
     // where the driver reads it (server/home.h accountsDir, under HOME whatever --dir says; server/login_life.h).
+    // A driver's token refused on a verified Claude account whose store holds a login: renewed now (--now) before
+    // anyone is asked to sign in; the renewal's answer decides (revoked or interrupted: needsSignIn). Refused again
+    // soon after: the login itself is refused, and the person signs in.
+    hub_->checkLoginWith([this](const accounts::Account& a) {
+        if (verifiedHelper_.empty() || authClaude_.empty() ||
+            !hasVerifiedClaude(paths_.accounts + "/" + a.name, a.email)) return false;
+        const bool asked = renewAsked_.urgent(a.name);
+        const bool running = pendingRenew_.valid() && renewing_ == a.name;
+        if (!renewAsked_.refused(a.name, running, nowMs())) return false;
+        if (asked || running) return true;
+        std::fprintf(stderr, "nexus-server: %s: a driver's token was refused; its login is renewed before any "
+                     "sign-in is asked\n", a.name.c_str());
+        return true;
+    });
     hub_->probeSignInWith([logins = paths_.accounts, home = paths_.home](const accounts::Account& a) {
         if (a.requiresVerifiedEmail()) return hasVerifiedClaude(logins + "/" + a.name, a.email);
         if (sync::enrollsByHelper(a.provider)) {
@@ -817,7 +873,7 @@ SwapPoint Server::swapPoint() const {
     p.secretOpen = hub_->secretDeadline().has_value();
     p.secretHeld = hub_->secretRetryAt().has_value();
     p.signInRunning = hub_->signInProcessRuns();
-    p.usageRunning = !usageLookups_.empty();
+    p.usageRunning = !usageLookups_.empty() || pendingRenew_.valid();
     p.stopsQueued = !controlStops_.empty();
     p.lockHeld = store_.lockDescriptor() >= 0;
     p.pushRunning = config_ && config_->pushRunning();
@@ -1770,6 +1826,107 @@ std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot
                           "--email", slot.email, "--claude", authClaude_}, "Claude subscription usage"};
 }
 
+// The renewer's helper run and what it said (src/server/nexus-claude-auth renew): its one word, or its refusal. A
+// renewal held (interrupted, revoked) is told once in the account's sessions and asks for a sign-in; never retried.
+void Server::renewLogins(Millis now, bool startNew) {
+    const auto* registry = hub_->accounts();
+    if (pendingRenew_.valid()) {
+        if (pendingRenew_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        const CommandResult result = pendingRenew_.get();
+        const std::string account = renewing_;
+        std::string outcome;
+        if (result.end == CommandResult::End::Exited && result.code == 0) {
+            std::istringstream words(result.out);
+            words >> outcome;
+        } else if (result.end == CommandResult::End::Exited) {
+            switch (result.code) {
+            case 11: outcome = "refused: the stored login's email is not the account's"; break;
+            case 12: outcome = "refused: the account has no verified login"; break;
+            case 17: outcome = "refused: the installed Claude CLI's OAuth settings could not be read (" + authClaude_ +
+                               "); update or reinstall Claude Code"; break;
+            default: outcome = "refused (exit " + std::to_string(result.code) + "): check the account directory's "
+                               "files and their modes"; break;
+            }
+        } else {
+            outcome = result.end == CommandResult::End::TimedOut ? "cut: the helper ran past its limit"
+                                                                  : "could not run " + verifiedHelper_;
+        }
+        if (result.end == CommandResult::End::Exited && result.code == 15) outcome = "deferred";
+        const bool askedNow = renewingNow_;
+        renewingNow_ = false;
+        outcome = renewOutcome(outcome, renewingStore_, verifiedStoreDigest(paths_.accounts + "/" + account));
+        if (outcome != "deferred") renewDeferred_.erase(account);
+        if (renewAsked_.ended(account, askedNow, outcome, nowMs())) {
+            // Drivers held for a refused token start again, on the stored token (renewed, or live already); an account
+            // the hub took for signed out is signed in again (its login works).
+            if (!hub_->signedIn().contains(account)) hub_->reportSignedIn(account, true);
+            drivers_->signedIn(account);
+        }
+        if (outcome == "renewed") {
+            std::fprintf(stderr, "nexus-server: %s: login renewed\n", account.c_str());
+            renewTold_.erase(account);
+        } else if (outcome == "not-due") {
+            renewTold_.erase(account);
+        } else if (outcome == "deferred") {
+            if (++renewDeferred_[account] == kRenewDeferredTell) {
+                hub_->tellAccount(account, "The renewal of " + account + "'s login has not reached Anthropic for " +
+                                  std::to_string(kRenewDeferredTell) + " minutes; nexus keeps trying, and the login is "
+                                  "kept. Check this machine's network.");
+            }
+            std::fprintf(stderr, "nexus-server: %s: login renewal deferred: the endpoint could not be reached, refused "
+                         "for now, or the account was busy; tried again in a minute\n", account.c_str());
+        } else if (outcome == "interrupted" || outcome == "revoked") {
+            // Told once; the sign-in is asked each time (the hub keeps one request open), so a sign-out between is
+            // never left without one.
+            const std::string text = outcome == "interrupted"
+                ? "The renewal of " + account + "'s login could not be confirmed after two tries, and nexus never "
+                  "sends it a third time (Anthropic would end the login). Sign in to continue."
+                : "Anthropic ended " + account + "'s login (its renewal was refused). Sign in to continue.";
+            if (renewTold_[account] != outcome) hub_->tellAccount(account, text);
+            renewTold_[account] = outcome;
+            hub_->needsSignIn(account, text);
+        } else if (renewTold_[account] != outcome) {
+            renewTold_[account] = outcome;
+            {
+                // A refusal nexus cannot get past alone (the CLI's settings unreadable, the store's files): said once.
+                std::fprintf(stderr, "nexus-server: %s: login renewal %s\n", account.c_str(), outcome.c_str());
+                hub_->tellAccount(account, "nexus cannot renew " + account + "'s login: " + outcome + ".");
+            }
+        }
+    }
+    if (!registry || !startNew || verifiedHelper_.empty() || authClaude_.empty()) return;
+    for (const auto& slot : registry->accounts) {
+        if (!slot.requiresVerifiedEmail()) continue;
+        const bool askedNow = renewAsked_.asked(slot.name);
+        const Drivers::AccountUse use = drivers_->accountUse(slot.name);
+        // An account no one uses is renewed when next used, never on a timer; one whose driver's token was refused,
+        // now (owed: at the renewer's pace). Whether it is signed in is not asked: the store is what is renewed (a
+        // sign-out removes it).
+        if (!use.inUse && !askedNow) continue;
+        auto& due = nextRenew_[slot.name];
+        if (due > now && !renewAsked_.urgent(slot.name)) continue;
+        due = now + kRenewCheckMs;
+        if (!hasVerifiedClaude(paths_.accounts + "/" + slot.name, slot.email)) {
+            renewAsked_.take(slot.name);
+            continue;
+        }
+        std::vector<std::string> args = {"renew", "--account-dir", paths_.accounts + "/" + slot.name, "--email",
+                                         slot.email, "--claude", authClaude_};
+        if (use.busy) args.push_back("--busy");
+        if (askedNow) {
+            args.push_back("--now");
+            renewAsked_.take(slot.name);
+        }
+        const nexus::Command command{verifiedHelper_, args, "Claude login renewal"};
+        renewing_ = slot.name;
+        renewingNow_ = askedNow;
+        renewingStore_ = verifiedStoreDigest(paths_.accounts + "/" + slot.name);
+        // The helper bounds its own connect and exchange (40 s); the limit is above them, never their cut.
+        pendingRenew_ = std::async(std::launch::async, [command] { return runCommand(command, 120); });
+        return;
+    }
+}
+
 void Server::tick() {
     services_->tick(nowMs());
     link::freezeClock();
@@ -1824,6 +1981,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     // A refresh running is always finished, so it never stands between the server and its swap point
     // (SwapPoint::usageRunning); a new one starts only while the server is neither stopping, draining nor swapping.
     refreshSubscriptionUsage(!drain_.draining() && !stopping_ && swapTarget_.empty());
+    renewLogins(now, !drain_.draining() && !stopping_ && swapTarget_.empty());
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
         bus_->refresh(dirNow("drivers"), hub_->accounts(), now, settings_.prefixedBusNames ? sprintBus_ : std::string());
@@ -1834,7 +1992,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     pass_.owner = {0};
     int waitMs = std::min(kMaxWaitMs, drivers_->waitMs(nowMs()));
     // A usage lookup in flight is looked at again soon, so its answer reaches the window when it lands.
-    if (!usageLookups_.empty()) waitMs = std::min(waitMs, kUsagePollMs);
+    if (!usageLookups_.empty() || pendingRenew_.valid()) waitMs = std::min(waitMs, kUsagePollMs);
     waitMs = std::min(waitMs, services_->waitMs(nowMs()));
     if (const std::optional<std::uint64_t> due = drain_.untilDeadline(static_cast<std::uint64_t>(nowMs()))) {
         waitMs = std::min(waitMs, static_cast<int>(std::min<std::uint64_t>(*due, static_cast<std::uint64_t>(kMaxWaitMs))));
@@ -3110,7 +3268,7 @@ std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool
     world.machine = serverMachine(settings.machine, host);
     world.hostName = host;
     world.home = p.home;
-    if (!self.empty()) world.verifiedHelper = store::dir_of(self) + "/nexus-claude-auth";
+    if (!self.empty()) world.verifiedHelper = helperOfThisBuild(store::dir_of(self));
     const char* path = std::getenv("PATH");
     world.authClaude = settings.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings.claude;
     const std::vector<health::Subject> subjects = health::subjects(world);

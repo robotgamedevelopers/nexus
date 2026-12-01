@@ -311,11 +311,11 @@ Every AI set up the same by construction: fleet benches, one Nexus executable, s
 | Parity: catalog refresh for every harness | ❌ |
 | Don't interrupt AIs, and when one is interrupted, ask it to please continue | ❌ |
 | Commands never eaten: a Nexus command runs at once even while the AI is busy; /model accepts an alias plus an effort, with a confirmation | ❌ |
-| A tool-schema check against Go's RE2, so a pattern a harness refuses is caught before it ships | ❌ |
+| A tool-schema check against Go's RE2, so a pattern a harness refuses is caught before it ships | ✅ |
 | A harness toolbox failure is shown loudly, never a hang | ❌ |
 | Never a macOS privacy prompt, Local Network included: the local server is reached over loopback only and the embedded Tailscale never touches the LAN | ❌ |
 | A supervisor that re-execs itself in place | ❌ |
-| complete | 0% |
+| complete | 3% |
 
 [Source data](roadmap.sexp)
 

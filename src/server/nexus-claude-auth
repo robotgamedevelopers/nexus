@@ -1,5 +1,19 @@
 #!/usr/bin/python3 -I
-"""Nexus's trusted wrapper around Claude's account-private subscription login."""
+"""Nexus's trusted wrapper around Claude's account-private subscription login.
+
+Operations (docs/secrets.md, "Verified Claude sign-in"; models/Renewal.tla):
+  enroll   the browser sign-in, through the Claude CLI, in a fresh private home; saves the verified grant.
+  access   prints the stored access token for a driver. It never renews: a token past its end is exit 14 (the
+           server's renewer is due to renew it; ask again), an interrupted renewal is exit 16 and a refused one 12.
+  renew    the server's renewer, one account at a time: renews the stored grant when it is due, with the same OAuth
+           refresh the Claude CLI makes (its endpoint and client id are read from the installed CLI), under the
+           account's lock, with a write-ahead journal, and saves the reply before anything uses it. It prints one
+           word: renewed, not-due, deferred (tried again on the next run, a resend owed included), interrupted or
+           revoked. --busy: a turn is open (renewed only at the
+           token's end); --now: renewed though not due (a driver's token was refused while the store holds a login).
+Every operation waits a bounded time for the account's lock, then exits 15 (busy: ask again).
+  usage    the subscription's usage windows, read with the stored access token as it is (never renewed).
+"""
 import argparse
 import contextlib
 import datetime
@@ -8,8 +22,10 @@ import hashlib
 import http.client
 import json
 import math
+import mmap
 import os
 import re
+import resource
 import shutil
 import stat
 import subprocess
@@ -17,6 +33,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 BOUND = 65536
 STORE = "verified-claude.json"
@@ -26,17 +43,61 @@ SIGNED_IN = "signed-in-email"
 # The account a login was filed under when it is not the one the sign-in was started for (file_login): its directory's
 # name, one line, for the runner to read beside SIGNED_IN.
 FILED_UNDER = "signed-in-account"
-# How long a login waits for the lock of the account it belongs to before it is given up: that account's own sign-in
-# may hold it while its browser is open.
-FILE_WAIT_SECONDS = 30
 LOCK = "verified-claude.lock"
-# Ask the native client for a renewal while the old access token still has time left.
-REFRESH_MARGIN = 5 * 60 * 1000
+# The renewal's write-ahead journal. It is the directory older helpers (before the server owned renewal) used as their
+# renewal stage, so that an older helper, still run by a driver adopted across a swap, reads a journal as a stage of
+# the same login whose grant is unusable, and refuses (exit 12) rather than send the journalled refresh token again.
+JOURNAL = ".verified-claude-renew"
+# A token is given to a driver only with this much of its life left.
+ACCESS_MARGIN = 60 * 1000
+# Renewal is due at half the access token's life; with a turn open on the account it waits until the token has ended
+# (a renewal ends the access token it replaces, which a running Claude holds alone: models/Renewal.tla NoTurnBroken).
+RENEW_AT = 0.5
+# A grant saved before the store recorded when it was obtained: its life is taken to have started this long before
+# its end (Claude's access tokens last hours; a shorter one is only renewed sooner).
+ASSUMED_LIFE = 8 * 60 * 60 * 1000
+# The life given an access token whose reply stated none: short, so that it is renewed again soon.
+SHORT_LIFE = 10 * 60 * 1000
+# The token endpoint: connect (name, TCP, TLS) and then the exchange, each bounded. Nothing is retried in here.
+CONNECT_SECONDS = 10
+EXCHANGE_SECONDS = 30
+
+
+# How long an operation waits for the account's lock (a renewal or a sign-in's save holds it for seconds) before it
+# gives up: exit 15, "busy, ask again". Never a wait without end.
+LOCK_TRIES = 200
+LOCK_PAUSE = 0.1
+# A sign-in's save waits longer than the server lets a renewal run (120 s): a person's completed sign-in is never
+# dropped for a renewal holding the lock.
+ENROLL_LOCK_TRIES = 1500
+# A login filed under another account (file_login) waits as long for that account's lock: its renewal may hold it.
+FILE_LOCK_TRIES = ENROLL_LOCK_TRIES
 
 
 class Refusal(Exception):
     def __init__(self, code):
         self.code = code
+
+
+def pause():
+    """The wait between tries for the account's lock. The tests replace it."""
+    time.sleep(LOCK_PAUSE)
+
+
+def sync(fd):
+    """Make what was written to `fd` (a file or a directory) durable. On macOS fsync leaves it in the drive's cache;
+    F_FULLFSYNC flushes it (where the file system cannot, fsync is what there is)."""
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+        except OSError:
+            pass
+    os.fsync(fd)
+
+
+def step(name):
+    """A point of the renewal (models/Renewal.tla): the trace walk and the crash tests replace this. It does nothing."""
 
 
 def private_file(fd):
@@ -46,8 +107,8 @@ def private_file(fd):
         raise Refusal(13)
 
 
-def read_json(path, *, private=True):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def read_json(path, *, private=True, dir_fd=None):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as f:
         if private:
             private_file(fd)
@@ -86,9 +147,10 @@ def validate(grant):
 
 
 @contextlib.contextmanager
-def locked_account(path, wait=True):
+def locked_account(path, tries=None):
     # Same-user 0700 account directories sit beneath the server's credential wall. Refuse links, case aliases and
-    # unexpected owners. The runner creates the account directory, never the access command.
+    # unexpected owners. The runner creates the account directory, never the access command. The lock is held across
+    # a whole operation: for a renewal, from reading the store through the journal, the request and the save.
     if not path.is_absolute() or path.name not in os.listdir(path.parent):
         raise Refusal(12)
     dfd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -99,7 +161,14 @@ def locked_account(path, wait=True):
         fd = os.open(LOCK, os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR | os.O_NONBLOCK, 0o600, dir_fd=dfd)
         try:
             private_file(fd)
-            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for _ in range(tries or LOCK_TRIES):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    pause()
+            else:
+                raise Refusal(15)
             yield dfd
         finally:
             os.close(fd)
@@ -111,27 +180,57 @@ def write_json(path, value):
     with path.open("x", encoding="utf8") as f:
         json.dump(value, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         f.flush()
-        os.fsync(f.fileno())
+        sync(f.fileno())
 
 
-def save(dfd, account, email, grant):
-    store = {"version": 1, "email": email, "credential": validate(grant)}
-    raw = json.dumps(store, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-    if len(raw) > BOUND:
-        raise Refusal(12)
-    name = account / ".verified-claude.write"
-    name.unlink(missing_ok=True)
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+def durable_replace(dfd, name, raw, temp, point=None):
+    """Write `raw` to `name` in the directory `dfd`: a private temporary file, synced with its directory entry, renamed
+    over `name`, and the directory synced, so that a crash or a power loss at any point leaves the old file or the new
+    one, whole, and from the point on, the temporary file too (a renewal's answer is never lost with it)."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(temp, dir_fd=dfd)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(raw)
             f.flush()
-            os.fsync(f.fileno())
-        os.replace(name, account / STORE)
-        os.fsync(dfd)
+            sync(f.fileno())
+        sync(dfd)
+        if point:
+            step(point)
+        os.replace(temp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        sync(dfd)
     finally:
-        if os.path.lexists(name):
-            os.unlink(name)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp, dir_fd=dfd)
+
+
+def encode(value):
+    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    if len(raw) > BOUND:
+        raise Refusal(12)
+    return raw
+
+
+def save(dfd, account, email, grant, obtained):
+    """Save the store; it is returned (its binding names it in the journal)."""
+    # `.verified-claude.write` is the name older helpers used for this temporary file: a logout removes it.
+    store = {"version": 1, "email": email, "credential": validate(grant), "obtainedAt": obtained}
+    durable_replace(dfd, STORE, encode(store), ".verified-claude.write", "store-written")
+    return store
+
+
+def guard(dfd, store):
+    """The journal at rest: a guard bound to the stored grant, holding no grant. An older helper (a driver adopted
+    across a swap runs the helper of its own build, which renewed through the Claude CLI in this very directory, its
+    stage) reads it as its stage of the stored grant, finds no usable grant in it and refuses (exit 12): it never
+    sends a refresh token of the server's renewer. Written wherever the journal would otherwise be removed."""
+    write_journal(dfd, binding(store), "guard", point=False)
+
+
+def keep_sign_in(dfd, account, email, grant, obtained):
+    """A sign-in's new login: saved, and the journal of the grant it replaces made the new store's guard."""
+    guard(dfd, save(dfd, account, email, grant, obtained))
 
 
 def cli_command(claude, args, stage, enroll, private_tools=None):
@@ -254,78 +353,34 @@ def filing(pairs):
     return out
 
 
-def file_login(scratch, account, dfd, hint, others, email, grant):
-    # The login is kept under the account whose email it is. The one the sign-in was started for: as ever. Another
-    # known account: saved there under that account's own lock (waited for, never taken while it is held: two
-    # sign-ins that each end as the other's account would otherwise wait on each other for ever), and its name told
-    # to the runner, so the server moves the conversation to the account that holds the login. An identity that is
-    # no account here cannot be kept anywhere it would be read from: refused, naming who signed in.
+def file_login(scratch, account, hint, others, email, grant):
+    # The login is kept under the account whose email it is, saved with the journal made its guard (keep_sign_in),
+    # under that account's own lock, taken for the save alone (a bounded wait: the renewer or a driver may hold it for
+    # a moment, never a person at a browser). The one the sign-in was started for: as ever. Another known account:
+    # saved there, and its name told to the runner, so the server moves the conversation to the account that holds the
+    # login. An identity that is no account here cannot be kept anywhere it would be read from: refused, naming who
+    # signed in.
     if hint is None or address(email) == address(hint):
-        save(dfd, account, email, grant)
+        keep_under(account, ENROLL_LOCK_TRIES, email, grant)
         return
     tell_signed_in(scratch, email)
     for other_email, other in others:
         if other_email != address(email) or other.parent != account.parent or other == account:
             continue
-        deadline = time.monotonic() + FILE_WAIT_SECONDS
-        while True:
-            try:
-                with locked_account(other, wait=False) as other_dfd:
-                    save(other_dfd, other, email, grant)
-                tell(scratch, FILED_UNDER, other.name)
-                return
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise Refusal(13)
-                time.sleep(0.2)
+        keep_under(other, FILE_LOCK_TRIES, email, grant)
+        tell(scratch, FILED_UNDER, other.name)
+        return
     raise Refusal(11)
 
 
-def renew(claude, stage):
-    config = stage / "config"
-    # Ask the CLI for subscription usage in an empty, tool-free session. It refreshes its own subscription; there
-    # are no user messages or model calls. Only use renewed credentials that the CLI has written back to disk.
-    events = [
-        {"type": "control_request", "request_id": "start", "request": {"subtype": "initialize"}},
-        {"type": "control_request", "request_id": "usage", "request": {"subtype": "get_usage", "skip_behaviors": True}},
-    ]
-    data = b"".join(json.dumps(e).encode() + b"\n" for e in events)
-    run_cli(claude, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                     "--no-session-persistence", "--strict-mcp-config", "--settings", '{"disableAllHooks":true}',
-                     "--setting-sources", "", "--tools", ""], stage, input_data=data, timeout=60)
-    return validate(read_json(config / ".credentials.json").get("claudeAiOauth"))
-
-
-def refresh_and_save(claude, account, dfd, store):
-    # A refresh can rotate the refresh token before our envelope is replaced. Keep the CLI's private working
-    # copy until the replacement is durable, then a retry can recover a renewal interrupted at that boundary.
-    stage = account / ".verified-claude-renew"
-    grant = store["credential"]
-    binding = hashlib.sha256(json.dumps(store, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    if stage.exists():
-        info = stage.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise Refusal(13)
-        try:
-            same = read_json(stage / "source.json").get("sha256") == binding
-        except FileNotFoundError:
-            same = False
-        if not same:
-            shutil.rmtree(stage)
-    if not stage.exists():
-        stage.mkdir(mode=0o700)
-        fresh_stage(stage)
-        write_json(stage / "config" / ".credentials.json", {"claudeAiOauth": grant})
-        write_json(stage / "config" / ".claude.json", {
-            "oauthAccount": {"emailAddress": store["email"]}, "hasCompletedOnboarding": True})
-        write_json(stage / "source.json", {"sha256": binding})
-    updated = validate(read_json(stage / "config" / ".credentials.json").get("claudeAiOauth"))
-    if updated == grant:
-        updated = renew(claude, stage)
-    if updated != grant:
-        save(dfd, account, store["email"], updated)
-    shutil.rmtree(stage)
-    return updated
+def keep_under(account, tries, email, grant):
+    # A sign-in's save under the account's lock. A lock not free in time gives the sign-in up (13, as the runner reads
+    # an enroll that could not keep its login), the login kept nowhere.
+    try:
+        with locked_account(account, tries) as dfd:
+            keep_sign_in(dfd, account, email, grant, clock())
+    except Refusal as refusal:
+        raise Refusal(13) if refusal.code == 15 else refusal
 
 
 def included_windows(data):
@@ -413,45 +468,439 @@ def subscription_usage(bearer):
         conn.close()
 
 
+
+
+# ---- The renewer (models/Renewal.tla) ----
+#
+# Only the server's renewer renews, one account at a time, under the account's lock held across the whole renewal:
+#   read the store and the journal; if the journal is this grant's, never send its refresh token again;
+#   when due: connect to the token endpoint (a failure here: the request never left: deferred, nothing written);
+#   commit the journal ("sending, from this grant"), durably; send the refresh; read the reply;
+#   a grant: save it durably (synced, renamed, directory synced), then clear the journal: renewed;
+#   invalid_grant: the provider ended this login: the journal says revoked: sign in again;
+#   any other answer that is the provider's refusal (a 4xx, 429, 503): nothing was spent: clear the journal: deferred;
+#   no answer read (a timeout, a reset, a crash, any 5xx but 503, a reply that is not a grant): interrupted. The journal
+#   stays, and its refresh token is never sent again: the account is shown "renewal interrupted; sign in to continue".
+
+def clock():
+    """Milliseconds since 1970. The trace walk replaces it."""
+    return time.time() * 1000
+
+
+def binding(store):
+    # The whole store, as older helpers bound their stage to it: a journal names the grant it was written for.
+    return hashlib.sha256(json.dumps(store, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def journal_state(dfd):
+    """None: no journal. "partial": its directory with no committed record (cut before any request left). Else the
+    committed record: {"sha256", "phase"}: guard (at rest), sending (a first request, its outcome unknown until the
+    run ends), resending (the one resend), revoked, or absent (an older helper's stage)."""
+    try:
+        info = os.stat(JOURNAL, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise Refusal(13)
+    jfd = os.open(JOURNAL, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+    try:
+        try:
+            record = read_json("source.json", dir_fd=jfd)
+        except FileNotFoundError:
+            return "partial"
+    finally:
+        os.close(jfd)
+    if not isinstance(record.get("sha256"), str) or record.get("phase") not in (
+            None, "sending", "resending", "revoked", "guard"):
+        raise Refusal(12)
+    return record
+
+
+def write_journal(dfd, key, phase, point=True):
+    """Commit the journal: durable on return (the directory, its record and the account directory's entry synced).
+    Its config/.credentials.json holds no grant, so that an older helper reading it as its stage refuses (exit 12)."""
+    try:
+        os.mkdir(JOURNAL, 0o700, dir_fd=dfd)
+        if point:
+            step("journal-dir")
+    except FileExistsError:
+        pass
+    jfd = os.open(JOURNAL, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+    try:
+        private_dir(jfd)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir("config", 0o700, dir_fd=jfd)
+        cfd = os.open("config", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=jfd)
+        try:
+            private_dir(cfd)
+            durable_replace(cfd, ".credentials.json", b"{}", ".credentials.json.write")
+        finally:
+            os.close(cfd)
+        durable_replace(jfd, "source.json", encode({"version": 2, "sha256": key, "phase": phase}), "source.json.write")
+    finally:
+        os.close(jfd)
+    sync(dfd)
+
+
+def private_dir(fd):
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise Refusal(13)
+
+
+def legacy_grant(dfd, grant):
+    """An older helper's stage of this very grant: the grant its Claude CLI wrote back, when it is a renewal (a valid
+    grant other than the stored one); else None (its refresh token may have been sent: interrupted)."""
+    try:
+        jfd = os.open(JOURNAL, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+        try:
+            staged = read_json("config/.credentials.json", dir_fd=jfd).get("claudeAiOauth")
+        finally:
+            os.close(jfd)
+        staged = validate(staged)
+    except (Refusal, OSError, ValueError):
+        return None
+    return staged if staged != grant else None
+
+
+def written_grant(dfd, store, grant):
+    """The grant a run left in the store's temporary file, synced, when it was cut before the rename (its outcome is
+    known: the reply is on disk), or a cut sign-in's save: a private, whole store of the same email whose refresh token
+    is not the stored one. None otherwise."""
+    try:
+        written = read_json(".verified-claude.write", dir_fd=dfd)
+        if type(written.get("version")) is not int or written["version"] != 1:
+            return None
+        if address(written.get("email")) != address(store["email"]):
+            return None
+        credential = validate(written.get("credential"))
+    except (Refusal, OSError, ValueError):
+        return None
+    if credential["refreshToken"] == grant["refreshToken"]:
+        return None
+    obtained = written.get("obtainedAt")
+    if isinstance(obtained, bool) or not isinstance(obtained, (int, float)) or not math.isfinite(obtained):
+        obtained = None
+    return credential, obtained
+
+
+def due(store, grant, busy, forced, now):
+    end = grant["expiresAt"]
+    obtained = store.get("obtainedAt")
+    if isinstance(obtained, bool) or not isinstance(obtained, (int, float)) or not math.isfinite(obtained) or obtained >= end:
+        obtained = end - ASSUMED_LIFE
+    if now >= end - ACCESS_MARGIN:
+        return True     # ended, for a driver: renewed whatever runs (a running Claude's token is ending anyway)
+    if busy:
+        return False    # a turn holds this access token: a renewal would end it (NoTurnBroken)
+    # --now: a driver's token was refused while this store holds a login; renewing is how to tell a dead login (the
+    # provider says invalid_grant) from a dead access token.
+    return forced or now >= obtained + (end - obtained) * RENEW_AT
+
+
+class OAuthSettings:
+    def __init__(self, url, client_id):
+        self.url = url
+        self.client_id = client_id
+
+
+ANCHOR = b'{BASE_API_URL:"https://api.anthropic.com"'
+TOKEN_URL = re.compile(rb'[{,]TOKEN_URL:"(https://[A-Za-z0-9.-]{1,200}/v1/oauth/token)"')
+CLIENT_ID = re.compile(rb'[{,]CLIENT_ID:"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"')
+
+
+def oauth_settings(claude):
+    """The token endpoint and client id of the installed Claude CLI's production OAuth configuration, the object that
+    begins with its production API base, read from the CLI's own file (a compiled binary or its script). Exactly one
+    such object, with one of each, on Claude's own hosts; else exit 17."""
+    try:
+        with open(claude.resolve(strict=True), "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            at = m.find(ANCHOR)
+            if at < 0 or m.find(ANCHOR, at + 1) >= 0:
+                raise Refusal(17)
+            window = m[at:at + 8192]
+    except (OSError, ValueError):
+        raise Refusal(17)
+    following = window.find(b"BASE_API_URL:", len(ANCHOR))
+    if following > 0:
+        window = window[:following]
+    urls, ids = TOKEN_URL.findall(window), CLIENT_ID.findall(window)
+    if len(urls) != 1 or len(ids) != 1:
+        raise Refusal(17)
+    url = urls[0].decode("ascii")
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.port is not None or parts.username or not (host == "claude.ai" or host.endswith(".claude.com") or
+                                                        host.endswith(".anthropic.com")):
+        raise Refusal(17)
+    return OAuthSettings(url, ids[0].decode("ascii"))
+
+
+class NeverLeft(Exception):
+    """No connection was made: no byte of the request left this machine."""
+
+
+class Unknown(Exception):
+    """The request may have left, and no whole answer was read."""
+
+
+class Transport:
+    """The token endpoint over HTTPS (certificates verified). Tests and the trace walk replace TRANSPORT."""
+
+    def connect(self, url):
+        parts = urlsplit(url)
+        conn = http.client.HTTPSConnection(parts.hostname, 443, timeout=CONNECT_SECONDS)
+        try:
+            conn.connect()
+        except (OSError, http.client.HTTPException):
+            conn.close()
+            raise NeverLeft()
+        return conn
+
+    def exchange(self, conn, url, body):
+        try:
+            conn.sock.settimeout(EXCHANGE_SECONDS)
+            conn.request("POST", urlsplit(url).path, body=body, headers={
+                "Content-Type": "application/json", "Accept": "application/json"})
+            response = conn.getresponse()
+            data = response.read(BOUND + 1)
+            if len(data) > BOUND:
+                raise Unknown()
+            return response.status, data
+        except (OSError, http.client.HTTPException):
+            raise Unknown()
+        finally:
+            conn.close()
+
+
+TRANSPORT = Transport()
+
+
+def classify(status, data):
+    """granted, revoked (the provider ended this login), refused (it answered and spent nothing) or unknown."""
+    if status == 200:
+        return "granted"
+    try:
+        reply = json.loads(data)
+    except ValueError:
+        reply = None
+    error = reply.get("error") if isinstance(reply, dict) else None
+    if isinstance(error, dict):
+        error = error.get("type")
+    # As the Claude CLI tells them apart: invalid_grant is a dead refresh token, unless the answer carries an
+    # error_uri, the account held by the provider (its refresh token is kept).
+    if status in (400, 401) and error == "invalid_grant" and not (isinstance(reply, dict) and reply.get("error_uri")):
+        return "revoked"
+    if 400 <= status < 500 or status == 503:
+        return "refused"
+    return "unknown"
+
+
+def granted(data, old, obtained):
+    """The new grant from a 200 answer, over the old one's other fields; None only when it carries no refresh token
+    nexus could send next (the old one is spent). Whatever else is wrong with it, the refresh token is kept: a reply
+    with no usable access token or life is saved with a short life (SHORT_LIFE: the renewer renews it again soon), and
+    scopes without inference keep the old ones (a refresh never widens them; the provider says so at the next use)."""
+    try:
+        reply = json.loads(data)
+    except ValueError:
+        return None
+    if not isinstance(reply, dict):
+        return None
+    refresh = reply.get("refresh_token")
+    if refresh is None and token(reply.get("access_token")):
+        refresh = old["refreshToken"]    # as the Claude CLI takes it: a grant with no new refresh token keeps the old
+    if not token(refresh):
+        return None
+    new = dict(old)
+    new["refreshToken"] = refresh
+    life = reply.get("expires_in")
+    access = reply.get("access_token")
+    if token(access) and not isinstance(life, bool) and isinstance(life, (int, float)) and math.isfinite(life) and life > 0:
+        new["accessToken"] = access
+        new["expiresAt"] = int(obtained + min(life, 366 * 86400) * 1000)
+    else:
+        # A short life, never an ended grant: an older helper renews a grant near its end, and the journal is still
+        # the old grant's until this run makes it the new one's guard. No access token: the old one is kept (dead,
+        # most likely: a driver refused with it asks the renewer to renew now).
+        new["accessToken"] = access if token(access) else old["accessToken"]
+        new["expiresAt"] = int(obtained + SHORT_LIFE)
+    scopes = reply.get("scope")
+    if isinstance(scopes, str) and "user:inference" in scopes.split():
+        new["scopes"] = scopes.split()
+    return new
+
+
+def renew(claude, account, dfd, email, busy, forced=False):
+    """One run of the renewer. A refresh token is sent at most twice, and never after its successor was saved: a first
+    request whose outcome is unknown (no reply read, or none saved) is sent once more, journalled again first (the
+    first request may never have reached the provider, and giving up loses the login for certain); a resend that
+    renews nothing (its outcome unknown, refused as spent, or refused for now) ends with interrupted and nothing is
+    sent again. Only a first request the provider refuses without spending it (429, 503, another 4xx) is tried again
+    as a first request: the provider said it took nothing."""
+    store = read_store(account, email)
+    grant = validate(store.get("credential"))
+    key = binding(store)
+    state = journal_state(dfd)
+    now = clock()
+    if state is None:
+        guard(dfd, store)
+        state = {"sha256": key, "phase": "guard"}
+    step("lock")
+    resend = False
+    if state == "partial" or state["sha256"] != key:
+        # A journal of no grant now (cut before its record, or of a grant since replaced): the stored grant's guard.
+        guard(dfd, store)
+        step("clear")
+    elif state.get("phase") == "revoked":
+        return "revoked"
+    elif state.get("phase") != "guard":
+        # A run cut after its reply was written (the temporary file, synced), or an older helper's renewal whose
+        # Claude CLI wrote its grant back: the outcome is known, and the grant is kept.
+        written = written_grant(dfd, store, grant)
+        adopted = written[0] if written else legacy_grant(dfd, grant)
+        if adopted is not None:
+            saved = save(dfd, account, store["email"], adopted, (written[1] if written and written[1] else now))
+            step("save")
+            guard(dfd, saved)
+            step("clear")
+            return "renewed"
+        if state.get("phase") == "resending":
+            return "interrupted"
+        if state.get("phase") is None:
+            # An older helper's stage of the stored grant, its outcome unknown (its first request): made this
+            # helper's journal of a first request (its grant emptied), so that the older helper, still run by an
+            # adopted driver, refuses rather than sending the refresh token again; the one resend is this helper's.
+            write_journal(dfd, key, "sending")
+            step("poison")
+            return "deferred"
+        resend = True
+    if not due(store, grant, busy, forced, now):
+        return "not-due"
+    settings = oauth_settings(claude)
+    body = encode({"grant_type": "refresh_token", "refresh_token": grant["refreshToken"],
+                   "client_id": settings.client_id, "scope": " ".join(grant["scopes"])})
+    try:
+        conn = TRANSPORT.connect(settings.url)
+    except NeverLeft:
+        return "deferred"
+    try:
+        write_journal(dfd, key, "resending" if resend else "sending")
+    except BaseException:
+        conn.close()
+        raise
+    step("journal")
+    try:
+        status, data = TRANSPORT.exchange(conn, settings.url, body)
+    except Unknown:
+        step("lost")
+        return "interrupted" if resend else "deferred"
+    step("reply")
+    outcome = classify(status, data)
+    if outcome == "granted":
+        new = granted(data, grant, now)
+        if new is None:
+            return "interrupted" if resend else "deferred"
+        saved = saved_whole(dfd, account, store["email"], new, now)
+        step("save")
+        guard(dfd, saved)
+        step("clear")
+        return "renewed"
+    if outcome == "revoked":
+        if resend:
+            # Spent: the first request reached the provider and its answer was lost. The login is gone; the journal
+            # stays as it is (resending), and nothing is sent again.
+            step("revoke")
+            return "interrupted"
+        write_journal(dfd, key, "revoked")
+        step("revoke")
+        return "revoked"
+    if outcome == "refused":
+        if resend:
+            # The one resend is spent whatever the provider said: the journal stays (resending), nothing is sent again.
+            return "interrupted"
+        # A first request the provider refused without spending it: the journal goes back to the guard.
+        guard(dfd, store)
+        step("clear")
+        return "deferred"
+    return "interrupted" if resend else "deferred"
+
+
+def saved_whole(dfd, account, email, grant, obtained):
+    """Save a grant just received: its refresh token is the only live one, so a failed save (a full disk, an
+    interrupted write) is tried again a few times before the run gives up (its journal then says interrupted)."""
+    for attempt in range(3):
+        try:
+            return save(dfd, account, email, grant, obtained)
+        except OSError:
+            if attempt == 2:
+                raise
+
+
+def access(account, dfd, email):
+    """The stored access token, for a driver, never renewed here. Exit 14: it has ended and the renewer is due to renew
+    it (ask again); 16: its renewal was interrupted (its one resend failed too); 12: the provider ended the login."""
+    store = read_store(account, email)
+    grant = validate(store.get("credential"))
+    if grant["expiresAt"] > clock() + ACCESS_MARGIN:
+        return grant
+    state = journal_state(dfd)
+    if isinstance(state, dict) and state["sha256"] == binding(store):
+        if state.get("phase") == "revoked":
+            raise Refusal(12)
+        if state.get("phase") == "resending":
+            raise Refusal(16)
+    raise Refusal(14)        # ended; a first request's outcome unknown included: the renewer sends it once more
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["enroll", "access", "usage"])
+    parser.add_argument("operation", choices=["enroll", "access", "renew", "usage"])
     parser.add_argument("--account-dir", required=True, type=Path)
     parser.add_argument("--email", default=None)
     parser.add_argument("--file", action="append", default=None, metavar="EMAIL=ACCOUNT-DIR")
     parser.add_argument("--claude", required=True, type=Path)
+    parser.add_argument("--busy", action="store_true", help="renew: a turn is open on the account")
+    parser.add_argument("--now", action="store_true", help="renew: now, though not due (a driver's token was refused)")
     args = parser.parse_args()
     account = args.account_dir
     if not args.claude.is_absolute():
         raise Refusal(13)
-    if args.email is not None or args.operation == "access":
+    if args.email is not None or args.operation in ("access", "renew"):
         address(args.email)
     others = filing(args.file) if args.operation == "enroll" else []
     os.umask(0o077)
-    with locked_account(account) as dfd:
-        if args.operation == "enroll":
-            # The runner reaps the process group and removes .signin after a crash or cancellation.
-            scratch = Path(os.environ["CLAUDE_CONFIG_DIR"])
-            if scratch != account / ".signin" or scratch.is_symlink() or not scratch.is_dir():
-                raise Refusal(13)
-            (scratch / SIGNED_IN).unlink(missing_ok=True)
-            (scratch / FILED_UNDER).unlink(missing_ok=True)
-            with tempfile.TemporaryDirectory(dir=scratch, prefix="login-") as raw:
-                stage = Path(raw)
-                fresh_stage(stage)
-                email, grant = verified_login(args.claude, stage, args.email)
-                file_login(scratch, account, dfd, args.email, others, email, grant)
-            return
-        store = read_store(account, args.email)
-        grant = validate(store.get("credential"))
-        now = time.time() * 1000
-        # Only access renews, for a driver, which then starts Claude again on the new token. A renewal ends the access
-        # token it replaces, and a running Claude holds only that token (it has no refresh grant of its own), so a
-        # renewal for a usage reading would end the turn that Claude is running.
-        if args.operation == "access" and grant["expiresAt"] <= now + REFRESH_MARGIN:
-            grant = refresh_and_save(args.claude, account, dfd, store)
-        if grant["expiresAt"] <= time.time() * 1000:
+    # No core file: this process holds a refresh token.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if args.operation == "enroll":
+        # The runner reaps the process group and removes .signin after a crash or cancellation. The browser sign-in
+        # touches only .signin: the account's lock is taken for the save alone, so that drivers and the renewer are
+        # never kept waiting for a person at a browser.
+        scratch = Path(os.environ["CLAUDE_CONFIG_DIR"])
+        if scratch != account / ".signin" or scratch.is_symlink() or not scratch.is_dir():
             raise Refusal(13)
+        # The account's directory is checked (its owner, mode, no link) before the browser opens, not after a
+        # completed sign-in.
+        with locked_account(account):
+            pass
+        (scratch / SIGNED_IN).unlink(missing_ok=True)
+        (scratch / FILED_UNDER).unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch, prefix="login-") as raw:
+            stage = Path(raw)
+            fresh_stage(stage)
+            email, grant = verified_login(args.claude, stage, args.email)
+            file_login(scratch, account, args.email, others, email, grant)
+        return
+    with locked_account(account) as dfd:
+        if args.operation == "renew":
+            print(renew(args.claude, account, dfd, args.email, args.busy, args.now))
+            return
+        if args.operation == "access":
+            grant = access(account, dfd, args.email)
+        else:
+            grant = validate(read_store(account, args.email).get("credential"))
+            if grant["expiresAt"] <= clock():
+                raise Refusal(13)
     give(args.operation, grant)
 
 
