@@ -155,12 +155,14 @@ window               pr       -                                              -  
 # checks join supervisor-rest (35), and the window's three large specs (attention_spec 32, ai_readiness_two 31,
 # spec_no_board 21) run in window-specs. Run 46536119899: the catch-all window at 238 tests took 74 s;
 # the RPC driver's checks (rpc_child_agents_kept 26 s) join window-specs.
+# Runs 46538351966 and 46539144659, with every runner busy, put packs at 100-111 s (models-journal 111, models-supervisor
+# 102, models-sync 100, models-apps 92): accounts-rest, journal, supervisor-rest, supervisor-ai-rest and watch-app
+# now run alone, and the sign-in checks apart from placement and migration (18 jobs).
 pack models-store            store-lock relay
-pack models-journal          accounts-rest journal
-pack models-supervisor       supervisor-rest supervisor-ai-rest
 pack models-ai-unknown       supervisor-ai-unknown handover-unread
-pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
-pack models-apps             watch-app claude-rest link-rest
+pack models-signin           signin-rest signin-trace-1 signin-trace-2
+pack models-placement        placement-rest migration
+pack models-apps             claude-rest link-rest
 pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
 pack models-install          window-install handover-agent-swap
