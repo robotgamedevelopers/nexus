@@ -8,7 +8,9 @@ import sys
 
 # The calls that run a command, and how long the driver waits for each (s): the helper's own limit and a margin.
 # "*" is every action of a helper: nexus-sprint ends any nova-sprint verb itself at 10 minutes (tools/sprint kDeadline).
-LONG_CALLS = {"nexus-reserve": {"run": 10815, "sandbox": 10815}, "nexus-secrets": {"exec": 615, "registry": 615},
+# nexus-secrets ssh (nexus_ssh) ends ssh or scp itself at 10 minutes (tools/secrets/ssh.go sshTimeout).
+LONG_CALLS = {"nexus-reserve": {"run": 10815, "sandbox": 10815},
+              "nexus-secrets": {"exec": 615, "registry": 615, "ssh": 615},
               "nexus-sprint": {"*": 615}}
 
 
@@ -35,13 +37,14 @@ def started_lines(helper, stderr):
     return "".join(kept)
 
 
-def call(helper, arguments, *context):
+def call(helper, arguments, *context, env=None):
+    """One call of a helper, which starts with no environment but `env` (nexus_ssh hands on the login's ssh agent)."""
     body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 1024 * 1024:
         return {"isError": True, "content": [{"type": "text", "text": "Tool request exceeds 1 MiB"}]}
     calls = LONG_CALLS.get(os.path.basename(str(helper)), {})
     timeout = calls.get(arguments.get("action"), calls.get("*", 15))
-    proc = subprocess.run([helper, "mcp-call", *context], input=body, env={}, capture_output=True, timeout=timeout)
+    proc = subprocess.run([helper, "mcp-call", *context], input=body, env=env or {}, capture_output=True, timeout=timeout)
     # The driver's standard error is the server's log (src/server/drivers.cpp spawns it inheriting descriptor 2).
     print(log_line(helper, arguments, proc.returncode), file=sys.stderr, flush=True)
     stderr = proc.stderr.decode()

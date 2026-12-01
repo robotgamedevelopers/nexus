@@ -30,6 +30,8 @@ type vaultRequest struct {
 	TimeoutSeconds int
 	// registry: nova-config's arguments (registry.go)
 	Args []string
+	// ssh: nexus_ssh's own arguments (ssh.go)
+	SSH *sshRequest `json:"ssh"`
 }
 
 // A model chooses an operator-installed job by name. Only the owner chooses its
@@ -200,6 +202,21 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		text, status := registry(host, c, ai, q.Args, project, q.TimeoutSeconds)
 		if status != 0 {
 			return errors.New(strings.TrimRight(text, "\n"))
+		}
+		_, err = io.WriteString(out, text)
+		return err
+	case "ssh":
+		// Every AI with the tool may call it: what it reaches is the fleet's other machines, and its own home (ssh.go).
+		if q.SSH == nil {
+			return errors.New("invalid ssh request")
+		}
+		host, err := machine()
+		if err != nil {
+			return err
+		}
+		text, failed := sshBrokerOn(host, root, ai, project).call(*q.SSH, project)
+		if failed {
+			return errors.New(text)
 		}
 		_, err = io.WriteString(out, text)
 		return err

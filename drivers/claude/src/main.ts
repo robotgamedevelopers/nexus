@@ -177,7 +177,8 @@ function startHarness(start: HarnessStart, account: Account): Harness {
                 ...(start.queryBus ? {nexus_bus_status: 'mcp__nexus__nexus_bus_status'} : {}),
                 ...(start.fleetConfig ? {nexus_config: 'mcp__nexus__nexus_config'} : {}),
                 ...(start.sprint ? {nexus_sprint: 'mcp__nexus__nexus_sprint'} : {}),
-                ...(start.vault ? {nexus_secrets: 'mcp__nexus__nexus_secrets'} : {}),
+                // nexus_ssh by its own name, as the shell's ssh stand-in names it (ssh.ts).
+                ...(start.vault ? {nexus_secrets: 'mcp__nexus__nexus_secrets', nexus_ssh: 'mcp__nexus__nexus_ssh'} : {}),
                 ...(start.cairn ? {nexus_cairn: 'mcp__nexus__nexus_cairn'} : {}),
                 ...(start.sendMail || start.busSender ? {[sendName]: `mcp__nexus__${sendName}`} : {}),
             },

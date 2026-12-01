@@ -1,30 +1,28 @@
 """GitHub and ssh for an AI as Nexus tools: run by the driver, outside the AI's sandbox, on the person's own logins.
 
 nexus_github runs `gh` with the person's GitHub login (pull requests, issues, checks, the API); nexus_ssh runs a command
-on a fleet machine, or copies a file between the AI's home and one, with the person's ssh setup. The AI never reads the
+on a fleet machine, or copies a file between the AI's home and one, with the person's ssh setup, through the account's
+nexus-secrets helper (tools/secrets/ssh.go), which the Claude driver calls for the same tool. The AI never reads the
 token or a key: gh runs only the commands, subcommands and API endpoints on its allowlists (the work of pull
 requests, issues, reviews, runs and releases; never a credential, a key, a hook, a secret or a setting), and reads no
 local file but a release's files from the AI's home, copied first. Each call is one plain line in the server log
 (git_grant.log)."""
 import asyncio
-import ipaddress
-import json
 import os
 import re
 import shutil
 import signal
-import socket
 import stat
 import subprocess
 import sys
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 if sys.platform == "darwin":
     import fcntl
 
-from . import registry_tool
 from .git_grant import log
+from .tool_helper import call as call_helper
 
 GITHUB = "nexus_github"
 SSH = "nexus_ssh"
@@ -120,7 +118,6 @@ GRAPHQL_MUTATIONS = {
     "addPullRequestReviewComment", "addPullRequestReviewThread", "addPullRequestReviewThreadReply",
     "submitPullRequestReview", "updatePullRequestReview", "deletePullRequestReview", "dismissPullRequestReview",
     "updatePullRequestReviewComment", "deletePullRequestReviewComment", "resolveReviewThread", "unresolveReviewThread"}
-HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 LIMIT = 131072
 
 
@@ -350,148 +347,6 @@ def copy_out_of_home(home, path, into):
         os.close(fd)
 
 
-def home_folder(home, path):
-    """An open descriptor of the folder in the AI's home that `path` names a file in, and the file's name; checked
-    where the folder is open. The name is a plain file name: never empty, `.`, `..` or `.git`."""
-    root = home_root(home)
-    if not isinstance(path, str) or not path or path.endswith("/"):
-        raise ValueError("Name a file in your home.")
-    name = PurePosixPath(path).name
-    if name in ("", ".", "..", ".git"):
-        raise ValueError("Name a file in your home, not a folder.")
-    try:
-        folder = os.open(root / PurePosixPath(path).parent, os.O_RDONLY | os.O_DIRECTORY)
-    except OSError:
-        raise ValueError("Name a file in your home.") from None
-    if not in_home(root, fd_path(folder)):
-        os.close(folder)
-        raise ValueError("The file must be in your home, outside its .git.")
-    return folder, name
-
-
-def check_home_target(home, path):
-    """Refuse a copy_from before it runs when its file in the home could not be written (write_into_home checks
-    again, at the write)."""
-    folder, name = home_folder(home, path)
-    try:
-        if stat.S_ISLNK(os.lstat(name, dir_fd=folder).st_mode):
-            raise ValueError("The file in your home is a link: name the file itself.")
-    except FileNotFoundError:
-        pass
-    finally:
-        os.close(folder)
-
-
-def write_into_home(home, path, source):
-    """Put `source` at `path` in the AI's home, through the folder's descriptor; never through a link."""
-    folder, name = home_folder(home, path)
-    try:
-        try:
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=folder)
-        except OSError:
-            raise ValueError("The file in your home is a link or not a file: name the file itself.") from None
-        with open(fd, "wb") as sink:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("The file in your home is a link or not a file: name the file itself.")
-            os.ftruncate(fd, 0)
-            with open(source, "rb") as data:
-                shutil.copyfileobj(data, sink)
-    finally:
-        os.close(folder)
-
-
-def fleet_machines(registry):
-    """The fleet's machines, (name, address), from the registry (nova-config machine list), or ValueError."""
-    if not registry:
-        raise ValueError("No fleet registry is bound to this conversation, so no machine can be named as the fleet's.")
-    try:
-        result = registry_tool.call(registry, {"args": ["machine", "list", "--json"]})
-    except (OSError, subprocess.TimeoutExpired):
-        raise ValueError("The fleet's registry could not be read.") from None
-    try:
-        if result.get("isError"):
-            raise ValueError
-        items = json.loads(result["content"][0]["text"])["items"]
-        return [(str(i["fields"]["name"]), str(i["fields"].get("address") or "")) for i in items]
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise ValueError("The fleet's registry could not be read: "
-                         f"{result.get('content', [{}])[0].get('text', '')[:200]}") from None
-
-
-def is_fleet_machine(host, machines):
-    """True if `host` names a fleet machine: its name, `<name>.<tailnet>.ts.net`, or its address (as remote.h)."""
-    host = host.lower().rstrip(".")
-    for name, address in machines:
-        name = name.lower().rstrip(".")
-        if host in (name, address.lower().rstrip(".")) or re.fullmatch(re.escape(name) + r"\.[^.]+\.ts\.net", host):
-            return True
-    return False
-
-
-def this_machine(host):
-    """True if ssh to `host` reaches this machine: the name ssh connects to is this machine's, or resolves to a
-    loopback, unspecified or link-local address, or to an address this machine holds (it can bind it)."""
-    try:
-        shown = subprocess.run(["/usr/bin/ssh", "-G", "--", host], capture_output=True, text=True, timeout=15,
-                               stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        raise ValueError(f"ssh could not read its settings for {host}.") from None
-    target = next((line.split(None, 1)[1].strip() for line in shown.splitlines() if line.startswith("hostname ")),
-                  host).lower().rstrip(".")
-    own = socket.gethostname().lower().rstrip(".").split(".")[0]
-    if {host.lower().rstrip("."), target} & {"localhost", own, own + ".local"}:
-        return True
-    try:
-        addresses = socket.getaddrinfo(target, 22, type=socket.SOCK_STREAM)
-    except OSError:
-        return False
-    for family, _, _, _, address in addresses:
-        ip = ipaddress.ip_address(address[0].split("%")[0])
-        ip = ip.ipv4_mapped or ip if ip.version == 6 else ip
-        if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
-            return True
-        try:
-            with socket.socket(family, socket.SOCK_DGRAM) as probe:
-                probe.bind((address[0], 0))
-            return True
-        except OSError:
-            pass
-    return False
-
-
-def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine):
-    """ssh's or scp's argv for an AI's call and what to do once it succeeds (or None), or ValueError. The host must be
-    a fleet machine in `machines` and never this machine (`local`). A copy goes through `cwd`, the call's own folder,
-    so scp never names a path in the AI's home."""
-    action, host = arguments.get("action"), arguments.get("host")
-    if not isinstance(host, str) or not HOST.fullmatch(host):
-        raise ValueError("Name a fleet machine by its ssh name.")
-    if not is_fleet_machine(host, machines):
-        raise ValueError(f"{host} is not a fleet machine: name one from the registry (nova-config machine list).")
-    if local(host):
-        raise ValueError(f"{host} is this machine: nexus_ssh reaches only the fleet's other machines.")
-    options = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no"]
-    if action == "run":
-        command = arguments.get("command")
-        if not isinstance(command, str) or not command.strip():
-            raise ValueError("Give the command to run.")
-        return ["/usr/bin/ssh", *options, "--", host, command], None
-    remote = arguments.get("remote")
-    if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
-        raise ValueError("Give the path on the machine.")
-    if action == "copy_to":
-        return ["/usr/bin/scp", "-q", *options, "--", str(copy_out_of_home(home, arguments.get("path"), cwd)),
-                f"{host}:{remote}"], None
-    if action == "copy_from":
-        path = arguments.get("path")
-        check_home_target(home, path)
-        incoming = Path(cwd) / "incoming"
-        return (["/usr/bin/scp", "-q", *options, "--", f"{host}:{remote}", str(incoming)],
-                lambda: write_into_home(home, path, incoming))
-    raise ValueError("The action is run, copy_to or copy_from.")
-
-
 async def run(argv, cwd, timeout=600):
     proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
@@ -514,35 +369,54 @@ async def run(argv, cwd, timeout=600):
     return proc.returncode, bytes(output), truncated
 
 
-async def ssh_checked(arguments, home, cwd, registry):
-    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
-    machines = await asyncio.to_thread(fleet_machines, registry)
-    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine)
 
 
-async def call(name, arguments, *, ai, home, registry=None, runner=run, ssh=ssh_checked):
-    """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
-    fleet's machine list is read through (registry_tool)."""
+async def ssh_helper(arguments, registry):
+    """nexus_ssh, run by the account's nexus-secrets helper (tools/secrets/ssh.go), the one implementation the Claude
+    driver calls too: `registry` is the conversation's vault binding (helper, store, home). The helper reads the fleet
+    from the registry, refuses this machine and any machine not in it, copies only through the home by checked
+    descriptors, and runs /usr/bin/ssh or /usr/bin/scp on the server login's own ssh setup, with its agent."""
+    helper, *binding = registry
+    agent = os.environ.get("SSH_AUTH_SOCK")
+    return await asyncio.to_thread(call_helper, helper, {"action": "ssh", "ssh": arguments}, *binding,
+                                   env={"SSH_AUTH_SOCK": agent} if agent else None)
+
+
+EXIT = re.compile(r"Exit (-?\d+)\n")
+
+
+async def call(name, arguments, *, ai, home, registry=None, runner=run, ssh=ssh_helper):
+    """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding nexus_ssh
+    runs through (ssh_helper)."""
     arguments = arguments if isinstance(arguments, dict) else {}
+    if name == SSH:
+        # The log names the operation, never an argument or a command's text (they stay in the transcript): the host
+        # and action only once the helper ran the call, so they are a fleet machine and one of the three.
+        try:
+            if not home:
+                raise ValueError("This conversation has no home for ssh copies.")
+            if not registry:
+                raise ValueError("No fleet registry is bound to this conversation, so no machine can be named as the "
+                                 "fleet's.")
+            result = await ssh(arguments, registry)
+        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+            log(ai, name, "-", "-", "refused")
+            return refused(str(error) if isinstance(error, ValueError) else f"The call did not finish: {error}")
+        ran = EXIT.match(result["content"][0]["text"] if result.get("content") else "")
+        if ran:
+            log(ai, name, arguments["host"], arguments["action"], f"exit {ran.group(1)}")
+        else:
+            log(ai, name, "-", "-", "refused")
+        return result
     with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:
         try:
-            finish = None
-            if name == GITHUB:
-                argv = gh_argv(arguments.get("args"), home=home, cwd=cwd)
-                target, command = "github.com", gh_operation(arguments["args"])
-            else:
-                if not home:
-                    raise ValueError("This conversation has no home for ssh copies.")
-                argv, finish = await ssh(arguments, home, cwd, registry)
-                target, command = arguments["host"], arguments["action"]
+            argv = gh_argv(arguments.get("args"), home=home, cwd=cwd)
+            target, command = "github.com", gh_operation(arguments["args"])
         except (ValueError, OSError) as error:
-            # The log names the operation, never an argument, a body or a command's text (they stay in the transcript).
             log(ai, name, "-", "-", "refused")
             return refused(str(error))
         try:
             code, output, truncated = await runner(argv, cwd)
-            if code == 0 and finish:
-                finish()
         except ValueError as error:
             log(ai, name, target, command, "refused")
             return refused(str(error))

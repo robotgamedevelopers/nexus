@@ -3,7 +3,6 @@ import asyncio
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -16,21 +15,24 @@ from nexus_rpc import broker_tools
 from nexus_rpc import project_tools
 from nexus_rpc.git_grant import SOCKET_ROOT, GitGrant, git_env, parse_alias, parse_repository, ssh_argv
 
-
-FLEET = [("hetzner2", "100.64.0.2"), ("mini-m5", "100.64.0.3"), ("h", ""), ("studio", "100.64.0.1")]
-
-
-def registry(context, arguments):
-    """nexus_registry's answer to machine list --json, as nova-config prints it."""
-    assert arguments == {"args": ["machine", "list", "--json"]}
-    items = [{"fields": {"name": name, "address": address}} for name, address in FLEET]
-    return {"isError": False, "content": [{"type": "text", "text": json.dumps({"result": {"status": "ok"},
-                                                                               "items": items})}]}
+# A conversation's vault binding: the account's nexus-secrets helper, its slot, and the AI's home.
+VAULT = ("/srv/bin/nexus-secrets", "/srv/vault/stella/work", "/Users/stella/work")
 
 
-def fleet_ssh_argv(arguments, home, cwd):
-    """ssh_argv with FLEET as the registry's machines, and studio as this machine."""
-    return broker_tools.ssh_argv(arguments, home, cwd, machines=FLEET, local=lambda host: host.startswith("studio"))
+def said(text, error=False):
+    """A helper's answer, as tool_helper.call gives it."""
+    return {"isError": error, "content": [{"type": "text", "text": text}]}
+
+
+class FakeHelper:
+    """tool_helper.call in place of nexus-secrets: records each call and answers `answer`."""
+
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, helper, arguments, *context, env=None):
+        self.calls.append((helper, arguments, *context, env))
+        return self.answer
 
 
 class FakeGrant:
@@ -264,109 +266,61 @@ class Broker(unittest.TestCase):
         self.assertFalse(result["isError"])
         self.assertEqual(seen, [("tar", True)])
 
-    def test_ssh_runs_on_a_named_machine_and_copies_only_within_the_home(self):
-        root = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(shutil.rmtree, root)
-        cwd = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(shutil.rmtree, cwd)
-        (root / ".git" / "hooks").mkdir(parents=True)
-        (root / "out.txt").write_text("x")
-        (root / "sub").mkdir()
-        argv, finish = fleet_ssh_argv({"action": "run", "host": "hetzner2", "command": "uptime"}, root, cwd)
-        self.assertEqual(argv[0], "/usr/bin/ssh")
-        self.assertEqual(argv[-3:], ["--", "hetzner2", "uptime"])
-        self.assertIsNone(finish)
-        argv, _ = fleet_ssh_argv({"action": "copy_to", "host": "mini-m5", "path": "out.txt", "remote": "/tmp/o"},
-                                        root, cwd)
-        self.assertEqual(argv[-1], "mini-m5:/tmp/o")
-        self.assertEqual((Path(argv[-2]).name, Path(argv[-2]).read_text()), ("out.txt", "x"))
-        self.assertTrue(Path(argv[-2]).is_relative_to(cwd))
-        (root / "link").symlink_to("/etc/hosts")
-        (root / "inside").symlink_to(root / "out.txt")
-        argv, _ = fleet_ssh_argv({"action": "copy_to", "host": "h", "path": "inside", "remote": "/tmp"}, root, cwd)
-        self.assertEqual(Path(argv[-2]).read_text(), "x")
-        for bad in ({"action": "run", "host": "-oProxyCommand=sh", "command": "x"},
-                    {"action": "copy_to", "host": "h", "path": "../escape", "remote": "/tmp"},
-                    {"action": "copy_to", "host": "h", "path": "/etc/hosts", "remote": "/tmp"},
-                    {"action": "copy_to", "host": "h", "path": "link", "remote": "/tmp"},
-                    {"action": "copy_from", "host": "h", "path": ".git/hooks/pre-commit", "remote": "/x"},
-                    {"action": "copy_from", "host": "h", "path": "link", "remote": "/x"},
-                    {"action": "copy_from", "host": "h", "path": "..", "remote": "/x"},
-                    {"action": "copy_from", "host": "h", "path": "sub/..", "remote": "/x"},
-                    {"action": "copy_from", "host": "h", "path": ".", "remote": "/x"},
-                    {"action": "copy_from", "host": "h", "path": "sub/", "remote": "/x"},
-                    {"action": "copy_to", "host": "h", "path": "out.txt", "remote": "-oProxyCommand=x"}):
-            with self.assertRaises(ValueError, msg=bad):
-                fleet_ssh_argv(bad, root, cwd)
+    # nexus_ssh itself (what ssh and scp run, the fleet, this machine, the home's links) is the nexus-secrets helper's,
+    # one implementation for this driver and the Claude driver, tested in tools/secrets/ssh_test.go.
 
-    def test_a_copy_lands_only_in_the_home_even_if_the_home_changes_under_it(self):
-        root = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(shutil.rmtree, root)
-        outside = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(shutil.rmtree, outside)
-        home, cwd = root / "home", root / "cwd"
-        home.mkdir()
-        cwd.mkdir()
-        (home / "sub").mkdir()
-        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "sub/got.txt", "remote": "/r"},
-                                             home, cwd)
-        self.assertEqual(argv[-2:], ["h:/r", str(cwd / "incoming")])
-        (cwd / "incoming").write_text("fetched")
-        finish()
-        self.assertEqual((home / "sub" / "got.txt").read_text(), "fetched")
-        # The folder checked before the copy is swapped for a link out of the home before the file is written.
-        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "sub/got.txt", "remote": "/r"},
-                                             home, cwd)
-        shutil.rmtree(home / "sub")
-        (home / "sub").symlink_to(outside)
-        with self.assertRaises(ValueError):
-            finish()
-        self.assertEqual(list(outside.iterdir()), [])
-        # A hard link to a file elsewhere is neither read nor written.
-        (outside / "key").write_text("secret")
-        os.link(outside / "key", home / "hard")
-        with self.assertRaises(ValueError):
-            fleet_ssh_argv({"action": "copy_to", "host": "h", "path": "hard", "remote": "/r"}, home, cwd)
-        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "hard", "remote": "/r"},
-                                             home, cwd)
-        with self.assertRaises(ValueError):
-            finish()
-        self.assertEqual((outside / "key").read_text(), "secret")
+    def test_ssh_goes_to_the_vault_helper_as_its_ssh_action(self):
+        helper = FakeHelper(said("Exit 0\nup 3 days"))
+        run = {"action": "run", "host": "hetzner2", "command": "uptime"}
+        with mock.patch("sys.stderr"), mock.patch.object(broker_tools, "call_helper", helper), \
+                mock.patch.dict(os.environ, {"SSH_AUTH_SOCK": "/tmp/agent.sock"}):
+            result = asyncio.run(broker_tools.call("nexus_ssh", run, ai="stella", home=VAULT[2], registry=VAULT))
+        self.assertEqual(result, said("Exit 0\nup 3 days"))
+        self.assertEqual(helper.calls, [(VAULT[0], {"action": "ssh", "ssh": run}, VAULT[1], VAULT[2],
+                                         {"SSH_AUTH_SOCK": "/tmp/agent.sock"})])
+        # With no agent the helper starts with no environment at all; its refusal or a command's failure is the AI's.
+        helper = FakeHelper(said("evil.example is not a fleet machine: name one from the registry (nova-config "
+                                 "machine list).", True))
+        environ = {k: v for k, v in os.environ.items() if k != "SSH_AUTH_SOCK"}
+        with mock.patch("sys.stderr"), mock.patch.object(broker_tools, "call_helper", helper), \
+                mock.patch.dict(os.environ, environ, clear=True):
+            result = asyncio.run(broker_tools.call("nexus_ssh", {**run, "host": "evil.example"}, ai="stella",
+                                                   home=VAULT[2], registry=VAULT))
+        self.assertTrue(result["isError"])
+        self.assertIn("not a fleet machine", result["content"][0]["text"])
+        self.assertIsNone(helper.calls[0][-1])
 
-    def test_a_copy_from_goes_through_the_call_and_into_the_home(self):
-        home = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(shutil.rmtree, home)
+    def test_ssh_without_a_home_or_a_registry_calls_nothing(self):
+        helper = FakeHelper(said("Exit 0\n"))
+        run = {"action": "run", "host": "hetzner2", "command": "x"}
+        with mock.patch("sys.stderr"), mock.patch.object(broker_tools, "call_helper", helper):
+            unbound = asyncio.run(broker_tools.call("nexus_ssh", run, ai="stella", home=VAULT[2], registry=None))
+            homeless = asyncio.run(broker_tools.call("nexus_ssh", run, ai="stella", home=None, registry=VAULT))
+        self.assertTrue(unbound["isError"])
+        self.assertIn("registry", unbound["content"][0]["text"])
+        self.assertTrue(homeless["isError"])
+        self.assertIn("no home", homeless["content"][0]["text"])
+        self.assertEqual(helper.calls, [])
 
-        async def runner(argv, cwd):
-            Path(argv[-1]).write_text("fetched")
-            return 0, b"", False
+    def test_a_helper_that_cannot_finish_is_a_refusal(self):
+        def stuck(helper, arguments, *context, env=None):
+            raise subprocess.TimeoutExpired([helper], 615)
 
-        with mock.patch("sys.stderr"), mock.patch.object(broker_tools.registry_tool, "call", registry), \
-                mock.patch.object(broker_tools, "this_machine", lambda host: False):
-            result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "copy_from", "host": "hetzner2",
-                                                                 "path": "got.txt", "remote": "/r"},
-                                                   ai="stella", home=str(home), registry=("/v",), runner=runner))
-        self.assertFalse(result["isError"], result)
-        self.assertEqual((home / "got.txt").read_text(), "fetched")
+        with mock.patch("sys.stderr"), mock.patch.object(broker_tools, "call_helper", stuck):
+            result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "run", "host": "hetzner2", "command": "x"},
+                                                   ai="stella", home=VAULT[2], registry=VAULT))
+        self.assertTrue(result["isError"])
+        self.assertIn("did not finish", result["content"][0]["text"])
 
     def test_every_harness_with_ssh_reads_the_fleet_through_its_registry_binding(self):
         # nexus_ssh needs the conversation's registry binding (the vault the server sends with every driver's
         # "server" line, whatever the harness). Each harness kind that had nexus_ssh still gets the binding and
-        # reaches a fleet machine; none that had no broker gains one.
+        # reaches a fleet machine through it; none that had no broker gains one.
         from nexus_rpc.backends import BACKENDS
         from nexus_rpc.driver import PROJECT_HARNESSES, broker_binding, project_enabled
         cwd = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, cwd)
         vault = ("/srv/bin/nexus-secrets", "/srv/vault/stella/work", str(cwd))
-        seen = []
-
-        def read(context, arguments):
-            seen.append(context)
-            return registry(context, arguments)
-
-        async def runner(argv, folder):
-            return 0, b"up", False
-
         self.assertEqual(set(BACKENDS), {"codex", "antigravity", "grok", "muse"})
         for harness in sorted(BACKENDS):
             for limit in (True, False):
@@ -376,80 +330,15 @@ class Broker(unittest.TestCase):
                 self.assertEqual(binding is not None, had_ssh, msg=(harness, limit))
                 if not binding:
                     continue
-                seen.clear()
-                with mock.patch("sys.stderr"), mock.patch.object(broker_tools.registry_tool, "call", read), \
-                        mock.patch.object(broker_tools, "this_machine", lambda host: False):
+                helper = FakeHelper(said("Exit 0\nup"))
+                with mock.patch("sys.stderr"), mock.patch.object(broker_tools, "call_helper", helper):
                     result = asyncio.run(broker_tools.call(
-                        "nexus_ssh", {"action": "run", "host": "hetzner2", "command": "uptime"}, runner=runner,
-                        **binding))
+                        "nexus_ssh", {"action": "run", "host": "hetzner2", "command": "uptime"}, **binding))
                 self.assertFalse(result["isError"], msg=(harness, limit, result))
-                self.assertEqual(seen, [vault], msg=(harness, limit))
-
-    def test_ssh_reaches_only_the_fleets_other_machines(self):
-        root = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(shutil.rmtree, root)
-        for host in ("hetzner2", "HETZNER2", "hetzner2.tail1234.ts.net", "100.64.0.2", "hetzner2."):
-            argv, _ = fleet_ssh_argv({"action": "run", "host": host, "command": "uptime"}, root, root)
-            self.assertEqual(argv[-2:], [host, "uptime"])
-        for host in ("localhost", "127.0.0.1", "github.com", "evil.example", "hetzner2.evil.example", "studio",
-                     "studio.tail1234.ts.net", "hetzner2.a.b.ts.net"):
-            with self.assertRaises(ValueError, msg=host):
-                fleet_ssh_argv({"action": "run", "host": host, "command": "uptime"}, root, root)
-
-        async def runner(argv, cwd):
-            raise AssertionError("ssh ran")
-
-        with mock.patch("sys.stderr"):
-            result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "run", "host": "hetzner2", "command": "x"},
-                                                   ai="stella", home=str(root), registry=None, runner=runner))
-        self.assertTrue(result["isError"])
-        self.assertIn("registry", result["content"][0]["text"])
-        with mock.patch.object(broker_tools.registry_tool, "call", registry):
-            self.assertEqual(broker_tools.fleet_machines(("/v",)), FLEET)
-        with mock.patch.object(broker_tools.registry_tool, "call",
-                               lambda context, arguments: {"isError": True, "content": [{"text": "no password"}]}):
-            with self.assertRaises(ValueError):
-                broker_tools.fleet_machines(("/v",))
-
-    def test_this_machine_by_its_names_and_its_addresses(self):
-        class Probe:
-            local = ()
-
-            def __init__(self, family, kind):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def bind(self, address):
-                if address[0] not in Probe.local:
-                    raise OSError("not here")
-
-        def ssh_says(hostname):
-            return mock.patch.object(broker_tools.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
-                a, 0, stdout=f"user glenn\nhostname {hostname}\nport 22\n"))
-
-        def resolves(address):
-            return mock.patch.object(broker_tools.socket, "getaddrinfo",
-                                     lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 22))])
-
-        with mock.patch.object(broker_tools.socket, "gethostname", lambda: "studio.local"), \
-                mock.patch.object(broker_tools.socket, "socket", Probe):
-            for alias, hostname, address, local, expected in (
-                    ("hetzner2", "100.64.0.2", "100.64.0.2", (), False),
-                    ("box", "localhost", "127.0.0.1", (), True),
-                    ("box", "studio", "100.64.0.1", (), True),
-                    ("studio.local", "studio.local", "100.64.0.1", (), True),
-                    ("box", "box.example", "127.0.0.2", (), True),
-                    ("box", "box.example", "0.0.0.0", (), True),
-                    ("box", "box.example", "169.254.1.1", (), True),
-                    ("box", "box.example", "100.64.0.1", ("100.64.0.1",), True)):
-                with ssh_says(hostname), resolves(address):
-                    Probe.local = local
-                    self.assertEqual(broker_tools.this_machine(alias), expected, msg=(alias, hostname, address))
+                self.assertEqual([c[0:4] for c in helper.calls],
+                                 [(vault[0], {"action": "ssh", "ssh": {"action": "run", "host": "hetzner2",
+                                                                       "command": "uptime"}}, vault[1], vault[2])],
+                                 msg=(harness, limit))
 
     def test_each_call_is_one_line_in_the_server_log(self):
         async def runner(argv, cwd):
@@ -473,8 +362,11 @@ class Broker(unittest.TestCase):
         async def runner(argv, cwd):
             return 0, b"ok", False
 
-        async def ssh(arguments, home, cwd, registry):
-            return fleet_ssh_argv(arguments, home, cwd)
+        async def ssh(arguments, registry):
+            # The helper ran a fleet machine's call, and refused another's.
+            if arguments["host"] == "hetzner2":
+                return said("Exit 0\nok")
+            return said(f"{arguments['host']} is not a fleet machine: name one from the registry.", True)
 
         calls = [("nexus_github", {"args": ["api", "repos/o/r/issues/1/comments?per_page=SECRET4", "-f",
                                             "body=SECRET1"]}),
@@ -485,7 +377,8 @@ class Broker(unittest.TestCase):
                  ("nexus_ssh", {"action": "run", "host": "SECRET7", "command": "echo x"})]
         with mock.patch("sys.stderr") as stderr:
             for name, arguments in calls:
-                asyncio.run(broker_tools.call(name, arguments, ai="stella", home=str(home), runner=runner, ssh=ssh))
+                asyncio.run(broker_tools.call(name, arguments, ai="stella", home=str(home), registry=VAULT,
+                                              runner=runner, ssh=ssh))
         lines = "".join(c.args[0] for c in stderr.write.call_args_list)
         self.assertNotIn("SECRET", lines)
         for line in ("tool=nexus_github target=github.com command=api POST repos/o/r/issues/1/comments result=exit 0",
