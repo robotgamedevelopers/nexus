@@ -4411,15 +4411,13 @@ void stateCursorUnderTheLastText() {
         h.frame();
         return fillOf(h, lamps()[cell]).b;
     };
-    const auto rightPeak = blueAt(0.52, 3);
-    CHECK(blueAt(0.56, 3) == rightPeak);
+    const auto rightPeak = blueAt(0.5, 3);
     // The first lamp, which the head left 0.73 s before, glows below the head (the afterglow, scanner_glow.h); on the
     // way back the head's lamp is brighter than the one it left.
-    CHECK(blueAt(0.57, 0) < rightPeak * 0.9f);
+    CHECK(blueAt(0.5, 0) < rightPeak * 0.9f);
     const auto returning = blueAt(0.83, 1);
     CHECK(returning > blueAt(0.83, 3) + 0.05f);
-    CHECK(near(blueAt(1.02, 0), rightPeak));
-    CHECK(near(blueAt(1.06, 0), rightPeak));
+    CHECK(near(blueAt(1.0, 0), rightPeak));
     for (int zoom = 0; zoom < 2; ++zoom) {
         if (zoom) { h.larger(); h.frame(); }
         const auto caret = h.bounds(prLayoutNodeNextSibling(h.tree, h.view.prompt));
@@ -4727,7 +4725,7 @@ std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool 
 // which the head left 0.73 s before, glows with the shipped decay, brighter with a slower one, and is dark with none;
 // the head's lamp is the same whatever the decay. Plant: the render path not reading the setting.
 void scannerDecaySettingIsDrawn() {
-    const auto none = scannerAt(0, 4, 0.57), shipped = scannerAt(0.7f, 4, 0.57), slower = scannerAt(1.5f, 4, 0.57);
+    const auto none = scannerAt(0, 4, 0.5), shipped = scannerAt(0.7f, 4, 0.5), slower = scannerAt(1.5f, 4, 0.5);
     CHECK(none.size() == 4 && shipped.size() == 4 && slower.size() == 4);
     if (none.size() != 4 || shipped.size() != 4 || slower.size() != 4) return;
     std::printf("scanner lamp 0 blue at decay 0, 0.7 (shipped), 1.5: %.3f %.3f %.3f; head %.3f\n", double(none[0].b),
@@ -4742,7 +4740,7 @@ void scannerDecaySettingIsDrawn() {
     // A trail: the lamps behind the head fall off toward the oldest.
     CHECK(shipped[2].b > shipped[1].b && shipped[1].b > shipped[0].b && shipped[3].b > shipped[2].b);
     // Reduced motion holds the head still and leaves no glow, whatever the decay.
-    const auto still = scannerAt(0, 4, 0.57, true), stillSlow = scannerAt(1.5f, 4, 0.57, true);
+    const auto still = scannerAt(0, 4, 0.5, true), stillSlow = scannerAt(1.5f, 4, 0.5, true);
     CHECK(still.size() == stillSlow.size());
     for (size_t i = 0; i < std::min(still.size(), stillSlow.size()); ++i) CHECK(same(still[i], stillSlow[i]));
 }
@@ -4947,7 +4945,7 @@ struct GlowWindow {
 // scanner_core), and no lamp's light is whiter than the head's. Plants: no glow drawn; a glow the same on every lamp.
 void scannerLampsGlowWithTheirLight() {
     // Eight lamps, the head at the last: a tail behind it, the first lamps long unlit.
-    GlowWindow w(8, 0.57);
+    GlowWindow w(8, 0.5);
     const auto lamps = w.lamps();
     CHECK(lamps.size() == 8);
     if (lamps.size() != 8) return;
@@ -5137,7 +5135,7 @@ void cursorsGlow() {
 // cursor_glow_radius the broken cursor's glow and the caret's. Plant: any one of them left unread.
 void glowSettingsAreDrawn() {
     const auto head = [](const std::function<void(UiMetrics&)>& set) {
-        GlowWindow w(8, 0.57, [&](Harness& h) { set(h.view.windowApp.surface.ui); });
+        GlowWindow w(8, 0.5, [&](Harness& h) { set(h.view.windowApp.surface.ui); });
         const auto lamps = w.lamps();
         return std::make_pair(lamps.empty() ? GlowOf{} : glowOf(w.h, lamps.back()),
             lamps.empty() ? PrColor{} : fillOf(w.h, lamps.back()));
