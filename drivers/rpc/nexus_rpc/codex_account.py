@@ -18,7 +18,10 @@ SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_f
 # approval"): every tool project_tools.listed_tools can list but project_shell (Codex has its own shell).
 APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
-                  "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean")
+                  "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret")
+# How long Codex waits for a nexus tool's answer: nexus_ask_secret's, past the server's 10-minute dialog deadline
+# (secret_tool.TIMEOUT_SECONDS), so the server's own timeout answers first. Codex's default is 60 s.
+TOOL_TIMEOUT_SECONDS = 660
 # A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
 NEEDS_SANDBOX = True
 _AUTH = (
@@ -243,7 +246,8 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         settings = admin_settings()
         if project_socket:
             settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
-                             "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)])])
+                             "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
+                             f"mcp_servers.nexus.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}"])
         return [binary, "app-server", "--stdio", *_AUTH, *(item for setting in settings for item in ("-c", setting))]
     if not SUPPORTS_LIMIT:
         raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
@@ -274,6 +278,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     if project_socket:
         settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                          "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
+                         f"mcp_servers.nexus.tool_timeout_sec={TOOL_TIMEOUT_SECONDS}",
                          *(f'mcp_servers.nexus.tools.{name}.approval_mode="approve"' for name in APPROVED_TOOLS)])
     elif bus_sender:
         import sys
