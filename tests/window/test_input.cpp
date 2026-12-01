@@ -8543,7 +8543,11 @@ int main(int argc, char** argv) {
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(link.sent.size() == sent && h.active().draft == "draft kept again");
-        const std::string failure = "Could not sign in to c@example.test. The signed-in email differs.";
+        // The runner's refusal names the email that signed in beside the account's (signin_runner.cpp claudeEmailDiffers).
+        const std::string failure = "Could not sign in to c@example.test. You signed in to Claude as other@example.test, "
+                                    "but this account is c@example.test. In the browser, switch Claude to c@example.test "
+                                    "(claude.ai \u203a your initials \u203a Log out, or switch account), then pick the "
+                                    "account again.";
         h.model.append(h.model.active(), {EntryKind::Notice, failure});
         h.model.append(h.model.active(), {EntryKind::Notice, "c needs signing in: try again"});
         h.frame();

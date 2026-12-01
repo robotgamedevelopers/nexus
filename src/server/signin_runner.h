@@ -116,6 +116,7 @@ private:
         sync::TokenScanner token;
         sync::UrlScanner url{"claude"};     // the runner runs `claude setup-token`: its hosts
         std::string provider;
+        std::string email;          // the account's email, the Claude helper's --email (none: any identity is taken)
         bool setupToken = false;
         sync::CodeHandoff code;     // its URL once, and its pasted code: asked once, written once (sync/signin.h)
         std::uint64_t killAt = 0;   // when SIGKILL follows the SIGTERM; 0: not ending

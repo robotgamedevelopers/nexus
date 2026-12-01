@@ -135,7 +135,20 @@ class Helper(unittest.TestCase):
                 fail = self.call("enroll",mode)
                 self.assertEqual((fail.returncode,fail.stdout,fail.stderr),(code,b"",b""))
                 self.assertEqual(self.path.read_bytes(), prior)
+                told = self.scratch / "signed-in-email"
+                if mode == "wrong":
+                    # The one line the runner reads: the email Claude reported, nothing else of its output.
+                    self.assertEqual(told.read_bytes(), b"other@example.test\n")
+                    self.assertEqual(stat.S_IMODE(told.stat().st_mode), 0o600)
+                    told.unlink()
                 self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_wrong_email_line_is_fresh_each_login(self):
+        # A line left from an earlier refusal never outlives the next login, and a matching login writes none.
+        self.assertEqual(self.call("enroll","wrong").returncode,11)
+        self.assertTrue((self.scratch / "signed-in-email").exists())
+        self.assertEqual(self.call("enroll").returncode,0)
+        self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_legacy_file_is_not_evidence(self):
         (self.account / "oauth-token").write_text("legacy-opaque-token")

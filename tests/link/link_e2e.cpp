@@ -1815,7 +1815,11 @@ int verifiedClaude(const std::string& binary, const std::string& dir, const std:
         w.session->add(signInAction(sync::ActionKind::SignInCallback, flow, opener,
                                     "code=" + code + "&state=" + kFakeState));
         if (wrong) {
-            if (!until([&] { return notice("signed-in email differs"); })) { CHECK(false); return 1; }
+            if (!until([&] { return notice("You signed in to Claude as other@example.test, but this account is " +
+                                           row.email); })) {
+                CHECK(false);
+                return 1;
+            }
             CHECK(selectedNeedsLogin(true) && !std::filesystem::exists(verified));
             CHECK(readFile(accounts + "/" + account + "/oauth-token") == kFakeToken);
         } else {
