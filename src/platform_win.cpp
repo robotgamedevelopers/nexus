@@ -8,6 +8,9 @@
 #endif
 #include <windows.h>
 
+#include <fcntl.h>
+#include <io.h>
+
 #include <cstdio>
 #include <string>
 
@@ -26,15 +29,6 @@ std::wstring wide(const std::string& text) {
     return out;
 }
 
-std::string narrow(const std::wstring& text) {
-    const int n = WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0, nullptr, nullptr);
-    std::string out(std::size_t(n > 0 ? n : 0), '\0');
-    if (n > 0) {
-        WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n, nullptr, nullptr);
-    }
-    return out;
-}
-
 } // namespace
 
 std::string startErrorLog(const std::string& home) {
@@ -46,14 +40,36 @@ std::string startErrorLog(const std::string& home) {
     if (home.empty()) {
         return {};
     }
-    const std::wstring path = wide(home) + L"\\nexus.log";
-    FILE* file = nullptr;
-    if (_wfreopen_s(&file, path.c_str(), L"a", stderr) != 0 || file == nullptr) {
+    const std::string path = home + "\\nexus.log";
+    if (!appendStderrTo(path)) {
         return {};
     }
-    setvbuf(stderr, nullptr, _IONBF, 0);
-    gErrorLog = narrow(path);
+    gErrorLog = path;
     return gErrorLog;
+}
+
+bool appendStderrTo(const std::string& path) {
+    // Opened sharing reading, writing and deleting, so the log can be read (type, Get-Content -Wait, an editor) while
+    // the window runs; _wfreopen_s would open it shared with nobody.
+    const HANDLE log = CreateFileW(wide(path).c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (log == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(log), _O_WRONLY | _O_APPEND | _O_TEXT);
+    if (fd == -1) {
+        CloseHandle(log);
+        return false;
+    }
+    // A GUI program's stderr has no descriptor: give the stream one (NUL), then point that descriptor at the log.
+    FILE* file = nullptr;
+    const bool ok = _wfreopen_s(&file, L"NUL", L"w", stderr) == 0 && file != nullptr && _dup2(fd, _fileno(stderr)) == 0;
+    _close(fd);
+    if (!ok) {
+        return false;
+    }
+    setvbuf(stderr, nullptr, _IONBF, 0);
+    return true;
 }
 
 void showLaunchError(const std::string& text) {

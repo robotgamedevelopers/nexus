@@ -1035,7 +1035,7 @@ void cursor_looks() {
     CHECK(cursorLook(CursorState::None) == CursorLook::None);
     for (const auto s : {CursorState::None, CursorState::Busy, CursorState::Working, CursorState::Down, CursorState::Lost})
         CHECK(cursorLook(s) != CursorLook::Grey);
-    CHECK(nexus::kLostOutlinePoints == 1.5f);
+    static_assert(nexus::kLostOutlinePoints == 1.5f);
 }
 
 void fork_restore_accepts_only_reachable_groups() {
