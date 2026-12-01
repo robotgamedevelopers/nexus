@@ -235,9 +235,10 @@ public:
         if (churn_ && r >= 960 && (absent_ || removals_ < kMaxRemovals)) {
             return aiChurn(rng);
         }
-        // With --swaps: a stale driver at its idle point is retired, as Drivers takes it, mostly at once; a swap
-        // adopts the driver alive (never one starting: Drivers::swappable), from a range no other step draws first.
-        if (swaps_ && s.staleQuiet() && r % 3 == 0) {
+        // With --swaps: a stale driver at its idle point is retired before anything else, as Drivers takes it (at the
+        // adoption, and at each pass before a prompt); a swap adopts the driver alive (never one starting:
+        // Drivers::swappable), from a range no other step draws first.
+        if (swaps_ && s.staleQuiet()) {
             return take("retire-stale", "", 0, "", s.retireStale(now_));
         }
         if (swaps_ && r >= 940 && r < 960 && alive && s.phase() != Phase::Starting && !s.shuttingDown() &&
