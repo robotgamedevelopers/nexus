@@ -263,6 +263,34 @@ void caretIsTheOppositePip() {
     for (int f = 0; f < 240; ++f) CHECK(std::abs(odd.opposite(f / 60.0 + 1.0) - odd.light(f / 60.0)) < 1e-9);
 }
 
+// Blips never show (Glenn, 2026-11-30: "every few second she creates extra pips briefly and deletes them again within
+// 0.25 secs."): four agents, spiking to eight for 0.25 s every 3 s, seen frame by frame at 60 Hz for 12 s, always show
+// four pips, and the head's range never moves from four. An agent that lasts shows kScannerPipSeconds after it
+// started, and one that ends goes at once. Plant: the pips shown as the agents seen (they flickered to eight).
+void blipsNeverShow() {
+    nexus::ScannerPips pips;
+    nexus::ScannerExtent extent;
+    pips.reset(0, 4);
+    int shownOther = 0, moved = 0;
+    for (int f = 0; f < 12 * 60; ++f) {
+        const double now = f / 60.0;
+        const unsigned seen = f % 180 >= 100 && f % 180 < 115 ? 8u : 4u;
+        const unsigned shown = pips.shown(now, seen);
+        extent.set(now, shown, kKeep);
+        shownOther += shown != 4;
+        moved += extent.at(now) != 4.0;
+    }
+    if (shownOther || moved) std::fprintf(stderr, "blips: %d frames showed another count, %d moved the range\n", shownOther, moved);
+    CHECK(shownOther == 0 && moved == 0);
+    pips.reset(0, 4);
+    for (int f = 0; f < 60; ++f) {
+        const unsigned shown = pips.shown(f / 60.0, f < 6 ? 4u : 6u);
+        CHECK(shown == (f < 36 ? 4u : 6u));
+    }
+    for (int f = 60; f < 70; ++f) CHECK(pips.shown(f / 60.0, 3) == 3);
+    CHECK(pips.seen.size() <= 3);
+}
+
 } // namespace
 
 int main() {
@@ -275,6 +303,7 @@ int main() {
     aChangeNeverFlickers();
     theExtentIsAFunctionOfTime();
     caretIsTheOppositePip();
+    blipsNeverShow();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

@@ -459,6 +459,7 @@ struct View {
         double changed = -100, started = 0, time = 0;
         float spread = 0;
         ScannerExtent extent;                   // the lamps the head crosses, eased over time (scanner_glow.h)
+        ScannerPips pips;                       // the agents seen, to the pips shown (scanner_glow.h)
     };
     std::unordered_map<std::size_t, Scanner> scanners;
     double time = 0;                            // the frame's time in seconds, for the busy cursor's breathe

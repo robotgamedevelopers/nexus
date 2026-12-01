@@ -42,6 +42,36 @@ inline double sampleMotion(const MotionCurve& curve, double time) {
     return std::lerp(start->second, end->second, (1 - std::cos(3.141592653589793 * t)) / 2);
 }
 
+// How long an agent must last before its pip shows. Glenn, 2026-11-30: "every few second she creates extra pips briefly
+// and deletes them again within 0.25 secs." An AI that pokes its idle sub-agents now and then has them running for a
+// moment each time; 0.5 s is twice those blips, so they never show, and under a third of a 1.5 s sweep, so an agent
+// that really starts shows within a third of a pass.
+inline constexpr double kScannerPipSeconds = 0.5;
+
+// The count of pips shown, from the count of agents seen each frame: the least seen over the last kScannerPipSeconds.
+// So a pip appears only once its agent has lasted that long, an agent that comes and goes sooner never shows, and a
+// pip goes as soon as its agent does (whole; the head's range then glides in, ScannerExtent). Pure in time: `shown`
+// enters what is seen at `now` and answers from what was entered.
+struct ScannerPips {
+    std::vector<std::pair<double, unsigned>> seen;   // (time first seen, count), oldest first
+    double seconds = kScannerPipSeconds;
+
+    unsigned shown(double now, unsigned count) {
+        if (seen.empty() || seen.back().second != count) seen.push_back({now, count});
+        // An entry still counts while the one after it began less than `seconds` ago (a hair of slack for frame times
+        // that are sums of sixtieths).
+        std::size_t first = 0;
+        while (first + 1 < seen.size() && seen[first + 1].first <= now - seconds + 1e-9) ++first;
+        seen.erase(seen.begin(), seen.begin() + std::ptrdiff_t(first));
+        unsigned least = seen.front().second;
+        for (const auto& [at, n] : seen) least = std::min(least, n);
+        return least;
+    }
+
+    // Start again with `count` shown at once (the AI starts working).
+    void reset(double now, unsigned count) { seen.assign(1, {now, count}); }
+};
+
 // How long the end of the head's range takes to glide to a new count of lamps.
 inline constexpr double kScannerExtentSeconds = 0.25;
 

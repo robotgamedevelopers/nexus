@@ -4414,9 +4414,13 @@ void stateCursorUnderTheLastText() {
     agents = 4;
     state = CursorState::Working;
     h.frame();
+    // A pip shows once its agent has lasted kScannerPipSeconds (ScannerPips, scanner_glow.h).
+    CHECK(lamps().size() == 1);
+    h.time += nexus::kScannerPipSeconds;
+    h.frame();
     CHECK(lamps().size() == agents);
-    // The agents came mid-cycle: the cycle under way finishes over the one lamp, and the next crosses all four
-    // (scanner_glow.h), so phases count from the next cycle.
+    // The pips came mid-cycle: the head's range glides out to all four over kScannerExtentSeconds (scanner_glow.h),
+    // done before the next cycle, so phases count from the next cycle.
     auto blueAt = [&](double phase, unsigned cell) {
         h.time = h.view.scanners.at(h.model.tab(h.model.active()).id).started +
             h.look.transcriptStyle.scannerSeconds * (1 + phase) - 1.0 / 60;
@@ -4811,19 +4815,20 @@ int differingOutside(const ScannerFrame& a, const ScannerFrame& b, PrRect cell, 
 }
 
 // A pip comes and goes whole (Glenn, 2026-11-30: "Please just add/remove pips as a whole, don't do anything else."):
-// drawn at the moment of the change with one agent more, or one fewer, every pixel outside that agent's lamp is the
-// same, so the head keeps its place and its timing, the afterglow and the lamps' places and sizes stay, and nothing
+// drawn at the moment its pip comes (kScannerPipSeconds after its agent started) or goes (as its agent ends), with one
+// agent more or one fewer, every pixel outside that agent's lamp is the same, so the head keeps its place and its timing, the afterglow and the lamps' places and sizes stay, and nothing
 // jumps; the lamps already there stay where they were, read then and later. Changes come at several moments of a
 // cycle, the head at the far end among them (on the lamp removed). Plants: the head's span rescaled at once (the old
 // (lamps - 1) * sweep), the spacing eased in from squeezed (the old scannerSpread tween).
 void scannerPipsComeAndGoWhole() {
     const int cycle = 90;   // frames in a cycle, scanner_seconds 1.5 at 60 Hz
+    const int pip = int(std::lround(nexus::kScannerPipSeconds * 60));   // an agent shows once it has lasted this
     for (const unsigned n : {1u, 3u}) {
         for (const int change : {cycle + 20, cycle + 47, cycle + 75}) {
             for (const int later : {0, 12}) {
                 const int at = std::min(change + later, 2 * cycle - 1);
                 const auto steady = scannerFrame([n](int) { return n; }, at);
-                const auto added = scannerFrame([n, change](int f) { return f < change ? n : n + 1; }, at);
+                const auto added = scannerFrame([n, change, pip](int f) { return f < change - pip ? n : n + 1; }, at);
                 const auto full = scannerFrame([n](int) { return n + 1; }, at);
                 const auto removed = scannerFrame([n, change](int f) { return f < change ? n + 1 : n; }, at);
                 CHECK(steady.lamps.size() == n && added.lamps.size() == n + 1 && full.lamps.size() == n + 1 &&
@@ -4859,7 +4864,8 @@ void scannerPipsComeAndGoWhole() {
 // new lamp dark.
 void scannerSweepExpandsWithThePips() {
     const int cycle = 90, far = cycle + cycle / 2;
-    const auto added = scannerFrame([](int f) { return f < cycle + 20 ? 3u : 4u; }, far);
+    const int pip = int(std::lround(nexus::kScannerPipSeconds * 60));   // an agent shows once it has lasted this
+    const auto added = scannerFrame([pip](int f) { return f < cycle + 20 - pip ? 3u : 4u; }, far);
     const auto removed = scannerFrame([](int f) { return f < cycle + 20 ? 4u : 3u; }, far);
     CHECK(added.lamps.size() == 4 && removed.lamps.size() == 3);
     if (added.lamps.size() != 4 || removed.lamps.size() != 3 || added.bytes.empty() || removed.bytes.empty()) return;
@@ -4874,6 +4880,81 @@ void scannerSweepExpandsWithThePips() {
         light(removed, removed.lamps[2]));
     for (unsigned i = 0; i < 3; ++i) CHECK(light(added, added.lamps[3]) > light(added, added.lamps[i]));
     for (unsigned i = 0; i < 2; ++i) CHECK(light(removed, removed.lamps[2]) > light(removed, removed.lamps[i]));
+}
+
+// The pips drawn are the agents there are, every frame (Glenn, 2026-11-30: "it happens when the knight rider lights go
+// near the right. every 2nd time."): a steady count of 1, 4 and 8 agents drawn frame by frame through two whole cycles
+// at 60 Hz has that many lamps in every frame, the turns at the far end among them, and at each turn nothing lit stands
+// past the last lamp beyond its glow: the head and its afterglow light only the lamps there are. Plants: the lamps
+// drawn from the sweep's reach or the head's place, a head past the last lamp drawn as a lamp of its own.
+void scannerDrawsOnlyItsPips() {
+    const int cycle = 90;
+    for (const unsigned n : {1u, 4u, 8u}) {
+        const PrVec2 extent{720, 400};
+        const float ratio = 2;
+        Harness h;
+        h.extent = h.view.extent = extent;
+        h.model.append(0, Entry{EntryKind::AI, "Working with the agents."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [n](std::size_t) { return n; };
+        OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+        int wrong = 0, litPast = 0;
+        const float glow = std::ceil(UiMetrics{}.scanner_glow_radius * 1.1f * 1.5f * 2);
+        for (int f = 0; f <= 2 * cycle; ++f) {
+            shot.frame();
+            PrLayoutTree* tree = prUiTree(shot.ui());
+            PrLayoutNode last = kPrLayoutNodeNone;
+            for (auto c = prLayoutNodeFirstChild(tree, h.view.conversation); c != kPrLayoutNodeNone;
+                 c = prLayoutNodeNextSibling(tree, c)) last = c;
+            std::vector<PrRect> lamps;
+            for (auto c = prLayoutNodeFirstChild(tree, last); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(tree, c)) {
+                const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, c, PrLayoutCoordinates_Viewport));
+                lamps.push_back({r.left * ratio, r.top * ratio, r.right * ratio, r.bottom * ratio});
+            }
+            if (lamps.size() != n) {
+                if (!wrong) std::fprintf(stderr, "%u agents, frame %d: %zu lamps drawn\n", n, f, lamps.size());
+                ++wrong;
+                continue;
+            }
+            // At the far end, and the frames either side of it: nothing lit past the last lamp's glow.
+            const int phase = f % cycle;
+            if (phase < cycle / 2 - 6 || phase > cycle / 2 + 12) continue;
+            std::vector<uint8_t> px;
+            if (!shot.pixels(px, false)) {
+                ++wrong;
+                continue;
+            }
+            const uint32_t width = uint32_t(extent.x * ratio);
+            const PrRect end = lamps.back();
+            for (uint32_t y = uint32_t(std::max(0.f, end.top)); y < uint32_t(end.bottom); ++y)
+                for (uint32_t x = uint32_t(end.right + glow) + 1; x < width; ++x) {
+                    const uint8_t* p = &px[(size_t(y) * width + x) * 4];
+                    litPast += int(p[0]) + p[1] + p[2] > 300;
+                }
+        }
+        if (wrong || litPast)
+            std::fprintf(stderr, "%u agents: %d frames with another count of lamps, %d lit pixels past the last lamp\n", n,
+                wrong, litPast);
+        CHECK(wrong == 0 && litPast == 0);
+    }
+}
+
+// Blips never show (Glenn, 2026-11-30: "every few second she creates extra pips briefly and deletes them again within
+// 0.25 secs."): four agents that spike to eight for 0.25 s every 3 s draw four lamps, the very frames a steady four
+// draws, in the middle of a blip, at its end and after it. Plant: the pips drawn as the agents seen (eight lamps for
+// the blip's quarter second).
+void scannerBlipsNeverShow() {
+    const auto blipping = [](int f) { return f % 180 >= 100 && f % 180 < 115 ? 8u : 4u; };
+    for (const int at : {107, 114, 130, 180 + 110}) {
+        const auto steady = scannerFrame([](int) { return 4u; }, at);
+        const auto blipped = scannerFrame(blipping, at);
+        CHECK(steady.lamps.size() == 4 && blipped.lamps.size() == 4);
+        const int differing = differingOutside(steady, blipped, PrRect{-10, -10, -10, -10});
+        if (blipped.lamps.size() != 4 || differing)
+            std::fprintf(stderr, "frame %d of a blipping four: %zu lamps, %d pixels unlike a steady four\n", at,
+                blipped.lamps.size(), differing);
+        CHECK(differing == 0);
+    }
 }
 
 // The sweep is a function of the time since the AI began working, not of when its tab was last shown (Glenn,
@@ -8159,6 +8240,8 @@ int main(int argc, char** argv) {
         scannerDecaySettingIsDrawn();
         scannerPipsComeAndGoWhole();
         scannerSweepExpandsWithThePips();
+        scannerDrawsOnlyItsPips();
+        scannerBlipsNeverShow();
         scannerKeepsItsTimeAcrossTabs();
         return failures ? 1 : 0;
     }
@@ -8850,6 +8933,8 @@ int main(int argc, char** argv) {
     scannerDecaySettingIsDrawn();
     scannerPipsComeAndGoWhole();
     scannerSweepExpandsWithThePips();
+    scannerDrawsOnlyItsPips();
+    scannerBlipsNeverShow();
     scannerKeepsItsTimeAcrossTabs();
     scannerLampsGlowWithTheirLight();
     scannerGlowPixelsAroundTheLitLamps();

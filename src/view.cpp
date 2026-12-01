@@ -3423,7 +3423,11 @@ struct Builder {
         }
         if (busy || drawn == CursorLook::Grey || outline) {
             const bool reduced = !idleAnimation(view.lastInput);
-            const unsigned count = busy ? std::max(1u, view.activeAgents ? view.activeAgents(tab.id) : 1u) : 1u;
+            const unsigned agents = busy ? std::max(1u, view.activeAgents ? view.activeAgents(tab.id) : 1u) : 1u;
+            // The pips shown: an agent shows once it has lasted kScannerPipSeconds, so one that comes and goes sooner
+            // never flickers a pip (ScannerPips, scanner_glow.h). Starting to work shows the count at once.
+            if (busy && (scannerFresh || !scanner.busy || scanner.pips.seen.empty())) scanner.pips.reset(view.time, agents);
+            const unsigned count = busy ? scanner.pips.shown(view.time, agents) : 1u;
             if (scannerFresh && !outline) {
                 scanner.count = count;
                 scanner.spread = 1;
