@@ -37,9 +37,10 @@ supervisor-ai-2      nightly  ^tlc_supervisor_ai_temporal_2$                 -  
 supervisor-recover   nightly  ^tlc_supervisor_recover$                     -    -
 # The AI, limit and steering instances with their witnesses and walks (about 150 s of TLC between them).
 supervisor-ai-big    pr       ^tlc_supervisor_ai_rest$                       -    -
-supervisor-ai-unknown pr      ^tlc_supervisor_(ai_unknown$|limit)            -    -
+supervisor-ai-unknown pr      ^tlc_supervisor_(ai_unknown$|limit)            -    ^tlc_supervisor_limits$
+supervisor-reports   pr       ^tlc_supervisor_(agents$|limits$|witness_(stop_idle_anyway|agents_forgotten|continue_twice)$|trace_reports_seed_|trace_faulty_continue_rejected$) - -
 supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|steering)                 -    ^tlc_supervisor_(ai_temporal_[0-9]+|ai_rest|ai_unknown)$
-supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering)
+supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering|agents$|witness_(stop_idle_anyway|agents_forgotten|continue_twice)$|trace_reports_seed_|trace_faulty_continue_rejected$)
 link-ensure          nightly  ^tlc_link_ensure$                              -    -
 link-one-window      nightly  ^tlc_link_one_window$                          -    -
 link-tabs            nightly  ^tlc_link_tabs$                                -    -
@@ -158,10 +159,14 @@ window               pr       -                                              -  
 # Runs 46538351966 and 46539144659, with every runner busy, put packs at 100-111 s (models-journal 111, models-supervisor
 # 102, models-sync 100, models-apps 92): accounts-rest, journal, supervisor-rest, supervisor-ai-rest and watch-app
 # now run alone, and the sign-in checks apart from placement and migration (18 jobs).
+# #427's supervisor checks that fit a pull request (agents 17 s, limits 24 s, their three reversed witnesses, the
+# report trace seeds 3, 12 and 13 and the lost-continuation fault) run in supervisor-reports with accounts-rest (35 s);
+# agents_recover and limits_wide are model_nightly (NIGHTLY in tests/server/CMakeLists.txt).
 pack models-store            store-lock relay
 pack models-ai-unknown       supervisor-ai-unknown handover-unread
 pack models-signin           signin-rest signin-trace-1 signin-trace-2
 pack models-placement        placement-rest migration
+pack models-reports          supervisor-reports accounts-rest
 pack models-apps             claude-rest link-rest
 pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
