@@ -384,10 +384,15 @@ public:
         }
         LineReader reader;
         std::string reply;
-        const bool ok = sendAll(fd, "swap " + hash + "\n") && reader.readLine(fd, &reply, kSocketTimeoutMs);
+        if (!sendAll(fd, "swap " + hash + "\n")) {
+            ::close(fd);
+            return SwapReply::Closed;
+        }
+        // Sent: the server reads it when its loop comes round, perhaps after this wait. No answer is not a no.
+        const bool ok = reader.readLine(fd, &reply, kSocketTimeoutMs);
         ::close(fd);
         if (!ok) {
-            return SwapReply::Closed;
+            return SwapReply::Unanswered;
         }
         if (reply == "OK") {
             return SwapReply::Accepted;
@@ -1095,6 +1100,7 @@ struct Handover::Run {
                 const std::uint64_t drainBegan = now();
                 bool asked = false;
                 pid_t swapPid = 0;          // the process swapping (asked, or seen saying `swapping`), 0 for none
+                bool swapUnanswered = false; // a swap sent whose answer was lost: until a probe says, it may be taken
                 std::uint64_t gapBegan = 0; // when its socket went away
                 bool inGap = false;
                 for (;;) {
@@ -1132,6 +1138,13 @@ struct Handover::Run {
                     // `status` until it execs, so serving without saying it, the swap is over: carried out, given up
                     // at its deadline, or refused by the target (the image exec'd back drains). Until then nothing
                     // times out here: the server gives the swap up by itself at its deadline.
+                    // Serving the build before, saying no swap, after a swap whose answer was lost: it did not take
+                    // it (a request is answered before a later one is), so it is asked again.
+                    if (swapUnanswered && seen.swapping.empty() && seen.pid == swapPid && seen.build != rtgt &&
+                        !seen.draining) {
+                        asked = false;
+                    }
+                    swapUnanswered = false;
                     swapPid = seen.swapping.empty() ? 0 : seen.pid;
                     if (!seen.swapping.empty()) {
                         asked = true;
@@ -1220,7 +1233,14 @@ struct Handover::Run {
                                 outcome = Status::failed(why);
                                 next = Step::Unlock;
                                 break;
-                            } else if (sr == SwapReply::Closed) {
+                            } else if (sr == SwapReply::Unanswered && !fault(Fault::LostSwapReply)) {
+                                // Asked, the answer lost: it may swap yet. Its process is the one swapping until a
+                                // probe says otherwise, so a socket away while it lives is the exec, never a server
+                                // gone (Install.tla SwapUnanswered, SwapNeverCold).
+                                swapPid = seen.pid;
+                                swapUnanswered = true;
+                                drainAsked = true;
+                            } else if (sr == SwapReply::Closed || sr == SwapReply::Unanswered) {
                                 asked = false;  // it is going or gone: the next probe says which
                                 drainAsked = true;
                             }

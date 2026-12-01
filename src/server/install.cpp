@@ -369,7 +369,18 @@ bool Engine::endSupervisor(pid_t* who, const char* what, std::string* why) {
     return false;
 }
 
+bool Engine::serverStillRuns() {
+    return options_.fault != Fault::EndLiveSup && before_.pid > 0 && os_.alive(before_.pid);
+}
+
 bool Engine::startThroughManager(std::string* why) {
+    // Gone means its process ended, never only its socket away: an exec's gap (a swap) closes the socket and keeps the
+    // process, and a supervisor ended now would end the swapped server with every turn (Install.tla StopSup).
+    if (serverStillRuns()) {
+        *why = "the server (process " + std::to_string(before_.pid) + ") still runs with its socket away: nothing is "
+               "ended and nothing is started beside it";
+        return false;
+    }
     // The server has gone (drained at a quiet point, or none ran): its work ended with nothing open.
     emit("drained");
     // A supervisor that would take the server back up outside the job, or the job's own from before the swap, is ended
@@ -978,9 +989,18 @@ public:
     // Never forks: the manager's job starts the server, and its supervisor finishes the handover (Delegated).
     handover::StartReply stepStart(const std::string& expectedBuild, std::uint64_t elapsed_ms, std::uint64_t limit_ms,
                                    std::string* why) override {
-        (void)expectedBuild;
-        (void)elapsed_ms;
-        (void)limit_ms;
+        // Its process still running, the server is in a swap's exec or finishing its exit: waited for, and the
+        // handover's next probe sees the target serve (the swap) or nothing (then it has gone) (Install.tla
+        // LiveServes).
+        if (engine_.serverStillRuns()) {
+            if (elapsed_ms < limit_ms) {
+                return handover::StartReply::Waiting;
+            }
+            *why = "the server (process " + std::to_string(engine_.before().pid) + ") still runs, not serving " +
+                   expectedBuild + " after " + std::to_string(limit_ms / 1000) + " s: nothing was ended and nothing "
+                   "started beside it. See server.log";
+            return handover::StartReply::Failed;
+        }
         return engine_.startThroughManager(why) ? handover::StartReply::Delegated : handover::StartReply::Failed;
     }
     void keepStarted() override {}

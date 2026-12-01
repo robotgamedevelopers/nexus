@@ -116,6 +116,8 @@ enum class Fault {
     StarterUnread,   // a handover goes on when the launch agent's supervisor cannot read the target (before 2026-11-30)
     AwaitSupersededFails,  // the code before 2026-11-30: a handover the launch agent finished, superseded by a later one
                            // before it looked, reported as failed (await_superseded_fails)
+    LostSwapReply,   // the code before 2026-11-30 21:41: a swap sent whose answer was lost is taken as no swap, its
+                     // process forgotten, so the exec's gap reads as the server gone (Install.tla swap-gap-cold)
 };
 
 // Seam over layer 2 (`Builds`) so unit tests run in memory without touching disk.
@@ -145,7 +147,11 @@ enum class SwapReply {
     Accepted,        // the server answered `OK` to `swap <hash>`: it swaps at its swap point (and drains until then)
     Refused,         // it answered `ERROR <why>; draining instead`: the target is not one it swaps to, and it drains
     UnknownRequest,  // a server from before the swap answered `ERROR unknown request;...`
-    Closed,          // the server closed or vanished before answering
+    Closed,          // no server took the request: its socket was gone, or refused the connection
+    Unanswered,      // the request was sent and no answer came in time: the server may still take it (its loop was
+                     // busy), so the swap is as good as asked and its process is watched through the exec (the studio,
+                     // 2026-11-30: a lost `OK` made the exec look like the server ending, the supervisor was ended,
+                     // and it took the swapped server with it; models/Install.tla SwapGapCold)
     Failed,          // an unexpected socket or protocol failure
 };
 

@@ -128,6 +128,10 @@ struct FakeServer final : ServerPort {
     int gapPolls = 2;
     int gapLeft = 0;
     bool crashInGap = false;
+    // The answer to the next swap is lost (the server's loop answered after the handover's wait): `lostTaken` it
+    // takes the swap all the same, else it never read it.
+    int lostAnswers = 0;
+    bool lostTaken = true;
     int swapRequests = 0;
     int swaps = 0;
     std::set<std::string> starterUnreadable;  // builds the supervisor that would start them cannot read
@@ -241,6 +245,13 @@ struct FakeServer final : ServerPort {
             }
             *why = "build " + hash + " does not take a swap; draining instead";
             return SwapReply::Refused;
+        }
+        if (lostAnswers > 0) {
+            --lostAnswers;
+            if (lostTaken) {
+                swapTo = hash;
+            }
+            return SwapReply::Unanswered;
         }
         swapTo = hash;  // swapping, not draining (Handover.tla DrainStep)
         return SwapReply::Accepted;
@@ -1322,6 +1333,46 @@ void testSwap() {
             said = said || e.find("still runs, so nothing was started beside it") != std::string::npos;
         }
         CHECK(said);
+    }
+
+    // 6b. The swap's answer is lost and the server takes it, execing at once (the studio, 2026-11-30 21:41): the
+    //     process it saw is watched through the gap, nothing is started, stopped or asked again, and B2 serves with
+    //     the work (Install.tla SwapUnanswered, SwapNeverCold).
+    {
+        Rig g;
+        g.srv.lostAnswers = 1;
+        g.srv.gapPolls = 5;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.swapRequests == 1 && g.srv.swaps == 1 && g.srv.build == kB2);
+        CHECK(g.srv.startCalls == 0 && g.srv.stopCalls == 0 && g.srv.drainRequests == 0);
+        CHECK(g.srv.turnOpen && g.srv.agents);
+    }
+
+    // 6c. Reversed (Fault::LostSwapReply, the code before): the lost answer forgets the process, the gap reads as the
+    //     server gone, and the target is started beside the swapping process.
+    {
+        Rig g;
+        g.srv.lostAnswers = 1;
+        g.srv.gapPolls = 5;
+        g.opts.fault = Fault::LostSwapReply;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        (void)h.to(kB2, r);
+        CHECK(g.srv.startCalls >= 1);
+    }
+
+    // 6d. The answer lost and the swap never read: the server serves B1 saying no swap, and is asked again, once.
+    {
+        Rig g;
+        g.srv.lostAnswers = 1;
+        g.srv.lostTaken = false;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.swapRequests == 2 && g.srv.swaps == 1 && g.srv.build == kB2);
+        CHECK(g.srv.startCalls == 0 && g.srv.stopCalls == 0 && g.srv.drainRequests == 0);
     }
 
     // 7. The target crashes once exec'd (SwapCrashed): the process ends, and the handover starts B2 as for any target

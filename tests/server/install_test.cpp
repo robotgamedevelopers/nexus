@@ -122,6 +122,11 @@ struct World {
     std::map<std::uint64_t, pid_t> drivers = {{1, 300}};
     std::map<std::string, pid_t> services = {{"sprint-board", 400}};
     bool knowsProcesses = true;
+    // The swap's answer lost (the studio, 2026-11-30 21:41): the handover asks the engine's start while the server's
+    // process execs the target, its socket away (inGap), as the handover before the fix did.
+    bool gapLost = false;
+    bool inGap = false;
+    int startRefusals = 0;
     // An outside supervisor.
     bool sup = false;
     bool supIgnoresTerm = false;
@@ -167,7 +172,7 @@ struct FakeOs final : Os {
     bool alive(pid_t pid) override {
         if (pid == kSupPid) return w.sup;
         if (pid == kJobPid) return w.jobSupAlive;
-        if (pid == w.pid) return w.serving;
+        if (pid == w.pid) return w.serving || w.inGap;
         for (const auto& [id, p] : w.drivers) {
             if (p == pid) return w.serving;
         }
@@ -189,7 +194,7 @@ struct FakeOs final : Os {
         if (pid == kJobPid && w.jobSupAlive) {
             w.jobSupSignals.push_back(sig);
             w.events.push_back("job-sup-term");
-            if (w.serving) w.jobSupEndedWhileServing = true;
+            if (w.serving || w.inGap) w.jobSupEndedWhileServing = true;
             w.jobSupAlive = false;
             return true;
         }
@@ -233,9 +238,10 @@ struct Rig {
     FakeControl control{w};
     std::unique_ptr<Engine> engine;
 
-    explicit Rig(bool interrupt = false) {
+    explicit Rig(bool interrupt = false, Fault fault = Fault::None) {
         Options o;
         o.interrupt = interrupt;
+        o.fault = fault;
         std::uint64_t t = 0;
         o.now_ms = [t]() mutable { return t += 100; };
         o.sleep_ms = [](std::uint64_t) {};
@@ -251,6 +257,29 @@ struct Rig {
                 const bool rollingBack = w.handovers.size() > 1;
                 if (rollingBack && w.rollbackExit != 0) return w.rollbackExit;
                 if (!rollingBack && w.handoverExit >= 0) return w.handoverExit;
+                if (w.serving && allowSwap && w.gapLost) {
+                    // The exec's gap, the answer lost: the start asked while the process runs ends nothing.
+                    w.serving = false;
+                    w.inGap = true;
+                    std::string why;
+                    if (!engine->startThroughManager(&why)) {
+                        ++w.startRefusals;
+                    } else if (w.jobSupEndedWhileServing) {
+                        // The supervisor ended took its child, the swapped server, with it: the job starts it cold.
+                        w.inGap = false;
+                        w.serving = true;
+                        w.build = hash;
+                        w.pid += 100;
+                        w.drivers.clear();
+                        out->push_back("serving " + hash);
+                        return 0;
+                    }
+                    w.inGap = false;
+                    w.serving = true;
+                    w.build = hash;
+                    out->push_back("serving " + hash);
+                    return 0;
+                }
                 if (w.serving && allowSwap) {
                     // The swap: the same process, its drivers and services.
                     w.build = hash;
@@ -279,6 +308,52 @@ struct Rig {
     }
     int run(Result& r) { return engine->run(kNew, r); }
 };
+
+void testSwapGap() {
+    // The swap's answer lost and the job's supervisor of another build (the studio, 2026-11-30 21:41): a start asked in
+    // the exec's gap ends no supervisor and starts nothing, the swap carries on, and the same process serves the target
+    // with its drivers (Install.tla StopSup, LiveServes, SwapNeverCold).
+    {
+        Rig g;
+        g.w.gapLost = true;
+        g.w.jobSupBuild = "2a08793e";
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.startRefusals == 1);
+        CHECK(g.w.jobSupSignals.empty() && !g.w.jobSupEndedWhileServing && g.w.jobSupAlive);
+        CHECK(g.w.starts == 0);
+        CHECK(has(r.out, "swapped in place: 1 drivers and 1 services went on"));
+        CHECK(g.engine->before().otherSupervisor == kJobPid);
+    }
+    // Reversed (Fault::EndLiveSup, the code before): the supervisor is ended with the swapped server running, the job
+    // starts the target cold, and the drivers did not go on.
+    {
+        Rig g(false, Fault::EndLiveSup);
+        g.w.gapLost = true;
+        g.w.jobSupBuild = "2a08793e";
+        Result r;
+        (void)g.run(r);
+        CHECK(g.w.startRefusals == 0);
+        CHECK(!g.w.jobSupSignals.empty() && g.w.jobSupEndedWhileServing);
+        CHECK(g.w.starts == 1);
+        CHECK(!has(r.out, "swapped in place"));
+    }
+    // serverStillRuns: the process seen before, alive with its socket away; after a drain's exit, gone.
+    {
+        Rig g;
+        g.w.handoverExit = 0;
+        Result r;
+        (void)g.run(r);
+        g.w.serving = false;
+        g.w.inGap = true;
+        CHECK(g.engine->serverStillRuns());
+        std::string why;
+        CHECK(!g.engine->startThroughManager(&why));
+        CHECK(why.find("still runs") != std::string::npos);
+        g.w.inGap = false;
+        CHECK(!g.engine->serverStillRuns());
+    }
+}
 
 void testEngine() {
     // Under the job: a swap, the same process, every driver and service went on; the job is never started.
@@ -521,6 +596,7 @@ int main(int argc, char** argv) {
         {"processes", testProcesses},
         {"tools", testTools},
         {"engine", testEngine},
+        {"swap-gap", testSwapGap},
         {"command", testCommand},
     };
     int ran = 0;

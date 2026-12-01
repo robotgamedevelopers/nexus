@@ -147,6 +147,8 @@ enum class Fault {
     RollbackStop,  // a rollback that cannot swap hands over anyway (a drain and a start, or the supervisor's kill)
     InterruptSwaps,  // --interrupt asks a swap (the code before 2026-11-30)
     KeepUnreader,    // the job's supervisor of another build is kept to start the target (the code before 2026-11-30)
+    EndLiveSup,      // a supervisor is ended, and the job started, while the server's process still runs (the code
+                     // before 2026-11-30 21:41; with a lost swap answer, Install.tla swap-gap-cold)
 };
 
 struct Options {
@@ -198,8 +200,13 @@ public:
     int run(const std::string& hash, Result& r);
 
     // The start a handover asks for (its wrapped ServerPort::stepStart): ends an outside supervisor, whose server has
-    // drained by now, then starts the manager's job. Never forks. False with why.
+    // drained by now, then starts the manager's job. Never forks. False with why, and false, ending nothing, while the
+    // server's process seen before the handover still runs (serverStillRuns).
     bool startThroughManager(std::string* why);
+    // Whether the process of the server seen serving before the handover still runs. Its socket away is not its end:
+    // a swap's exec closes the socket and keeps the process, and a supervisor ended then takes the swapped server with
+    // it (the studio, 2026-11-30 21:41; models/Install.tla StopSup, SwapNeverCold).
+    bool serverStillRuns();
     // Whether the handover may ask a swap (its wrapped PlacementPort::takesSwap): not of a server outside the manager,
     // and not under a supervisor from before the swap.
     bool swapAllowed() const {

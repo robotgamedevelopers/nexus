@@ -54,13 +54,23 @@
 (*   interrupt-swaps --interrupt asks a swap (InterruptNeverSwaps)         *)
 (*   keep-unreader  the job's supervisor of another build is kept to start *)
 (*                  the target: it halts (NeverHalts)                      *)
+(*   swap-gap-cold  the code before 2026-11-30 21:41: a swap whose answer  *)
+(*                  is lost leaves no process watched, the exec is taken   *)
+(*                  for a server gone, and the job's supervisor is ended   *)
+(*                  with the swapped server running: it kills it, and the  *)
+(*                  job starts the target cold (SwapNeverCold)             *)
+(*                                                                         *)
+(* SwapUnanswered, GapServes, SwapSeen and LiveServes are the exec's gap: *)
+(* the server's process runs while its socket is away, and install waits  *)
+(* for it rather than end anything (handover.cpp SwapReply::Unanswered,   *)
+(* install.cpp serverStillRuns).                                          *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Fault
 
 ASSUME Fault \in {"none", "fork", "early-stop", "swap-outside", "no-confirm", "swap-stale", "rollback-stop",
-                  "interrupt-swaps", "keep-unreader"}
+                  "interrupt-swaps", "keep-unreader", "swap-gap-cold"}
 
 VARIABLES pc,       \* install's step: idle, handover, stopsup, start, confirm, rollback, done
           where,    \* the server: "manager" (the job's), "outside", "none" (no server)
@@ -77,12 +87,18 @@ VARIABLES pc,       \* install's step: idle, handover, stopsup, start, confirm, 
           result,   \* none, ok, rolledback, deferred, failed
           intr,     \* install --interrupt
           reads,    \* the job's supervisor is of the target's build: it reads the target's files
-          halted    \* a supervisor started the target, could not read it, and halted: nothing serves
+          halted,   \* a supervisor started the target, could not read it, and halted: nothing serves
+          gap,      \* the server execs the target: its process runs, its socket is away until the target serves
+          knows,    \* install watches the swapping process through the gap (it holds its pid)
+          swapped,  \* ghost: a swap carried the server to the target in place
+          cold      \* ghost: after a swap, a server was started cold (every turn cut: the studio, 2026-11-30 21:41)
+
+ext == <<gap, knows, swapped, cold>>
 
 vars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted>>
+          halted, gap, knows, swapped, cold>>
 
-Pcs == {"idle", "handover", "stopsup", "start", "confirm", "rollback", "done"}
+Pcs == {"idle", "handover", "swapgap", "stopsup", "start", "confirm", "rollback", "done"}
 
 TypeOK ==
     /\ pc \in Pcs
@@ -93,6 +109,7 @@ TypeOK ==
     /\ forked \in BOOLEAN /\ cut \in BOOLEAN
     /\ result \in {"none", "ok", "rolledback", "deferred", "failed"}
     /\ intr \in BOOLEAN /\ reads \in BOOLEAN /\ halted \in BOOLEAN
+    /\ gap \in BOOLEAN /\ knows \in BOOLEAN /\ swapped \in BOOLEAN /\ cold \in BOOLEAN
 
 Init ==
     /\ pc = "idle"
@@ -106,30 +123,66 @@ Init ==
     /\ forked = FALSE /\ cut = FALSE
     /\ result = "none"
     /\ intr \in BOOLEAN /\ reads \in BOOLEAN /\ halted = FALSE
+    /\ gap = FALSE /\ knows = FALSE /\ swapped = FALSE /\ cold = FALSE
 
 \* The person's work, whenever a server runs.
 WorkStart == /\ where # "none" /\ ~work /\ work' = TRUE
              /\ UNCHANGED <<pc, where, build, sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result,
-                            intr, reads, halted>>
+                            intr, reads, halted>> /\ UNCHANGED ext
 WorkEnd == /\ work /\ work' = FALSE
            /\ UNCHANGED <<pc, where, build, sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result,
-                          intr, reads, halted>>
+                          intr, reads, halted>> /\ UNCHANGED ext
 
 Inspect == /\ pc = "idle"
            /\ repair' = (where = "outside")
            /\ pc' = "handover"
            /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, healthy, forked, cut, result, intr,
-                          reads, halted>>
+                          reads, halted>> /\ UNCHANGED ext
+
+\* Whether install may ask the server to swap: under the job, a build before that takes one, a supervisor that keeps one.
+SwapAsked == /\ pc = "handover" /\ where # "none" /\ build = "old" /\ oldSwaps
+             /\ (~repair \/ Fault = "swap-outside")
+             /\ (~stale \/ Fault = "swap-stale")
+             /\ (~intr \/ Fault = "interrupt-swaps")
 
 \* In place: the same process, its work goes on. A stale supervisor (swap-stale only) sees its child serve a build it
-\* did not spawn and drains it.
-Swap == /\ pc = "handover" /\ where # "none" /\ build = "old" /\ oldSwaps
-        /\ (~repair \/ Fault = "swap-outside")
-        /\ (~stale \/ Fault = "swap-stale")
-        /\ (~intr \/ Fault = "interrupt-swaps")
+\* did not spawn and drains it. The answer came: the exec's gap is the handover's wait (Handover.tla SrvSwap).
+Swap == /\ SwapAsked
         /\ build' = "new" /\ pc' = "confirm"
         /\ draining' = stale
+        /\ swapped' = TRUE
         /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, result, intr, reads, halted>>
+        /\ UNCHANGED <<gap, knows, cold>>
+
+\* The swap's answer is lost (the server's loop answered after the handover's 4 s wait), and the server takes the swap
+\* anyway and execs at once: its process runs, its socket is away. Install watches that process through the gap
+\* (handover.cpp SwapReply::Unanswered): the pid it saw before asking. The code before 2026-11-30 forgot it
+\* (swap-gap-cold).
+SwapUnanswered == /\ SwapAsked
+                  /\ gap' = TRUE /\ build' = "new" /\ pc' = "swapgap"
+                  /\ knows' = (Fault # "swap-gap-cold")
+                  /\ draining' = stale
+                  /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, result, intr, reads,
+                                 halted, swapped, cold>>
+
+\* The image exec'd serves the target: the drivers and services adopted, the work going on.
+GapServes == /\ gap /\ where # "none"
+             /\ gap' = FALSE /\ swapped' = TRUE
+             /\ UNCHANGED <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut,
+                            result, intr, reads, halted, knows, cold>>
+
+\* Install sees the target serve: the swap is done, on to the confirm.
+SwapSeen == /\ pc = "swapgap" /\ ~gap /\ where # "none"
+            /\ pc' = "confirm"
+            /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result,
+                           intr, reads, halted>> /\ UNCHANGED ext
+
+\* The bug (swap-gap-cold): the socket away and no process watched, install takes the exec for a server gone and goes on
+\* as after a drain: the supervisor to end, or the job's start.
+GapGone == /\ pc = "swapgap" /\ gap /\ ~knows
+           /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
+           /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result,
+                          intr, reads, halted>> /\ UNCHANGED ext
 
 \* Whether the server's going leaves a supervisor to end before the job starts the target: one outside the job, the
 \* job's from before the swap, the job's of another build (it would start a target it may not read), or any under
@@ -140,40 +193,50 @@ Drain == /\ pc = "handover" /\ where # "none" /\ ~work
          /\ where' = "none" /\ build' = "none"
          /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
          /\ UNCHANGED <<sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-                        halted>>
+                        halted>> /\ UNCHANGED ext
 
 Defer == /\ pc = "handover" /\ where # "none" /\ work /\ ~intr
          /\ pc' = "done" /\ result' = "deferred"
          /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, intr,
-                        reads, halted>>
+                        reads, halted>> /\ UNCHANGED ext
 
 NoServer == /\ pc = "handover" /\ where = "none"
             /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
             /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result,
-                           intr, reads, halted>>
+                           intr, reads, halted>> /\ UNCHANGED ext
 
 \* --interrupt: work that outlasts the drain's grace is stopped, as the operator asked; not install's doing (cut).
 Interrupt == /\ pc = "handover" /\ where # "none" /\ work /\ intr
              /\ where' = "none" /\ build' = "none" /\ work' = FALSE
              /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
-             /\ UNCHANGED <<sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result, intr, reads, halted>>
+             /\ UNCHANGED <<sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result, intr, reads, halted>> /\ UNCHANGED ext
 
 \* The planted bug: the outside supervisor ended while its server serves; its SIGTERM stops the server and its work.
 EarlyStop == /\ Fault = "early-stop" /\ pc = "handover" /\ sup /\ where # "none"
              /\ sup' = FALSE /\ where' = "none" /\ build' = "none" /\ work' = FALSE
              /\ cut' = (cut \/ work)
              /\ pc' = "start"
-             /\ UNCHANGED <<stale, oldSwaps, draining, repair, healthy, forked, result, intr, reads, halted>>
+             /\ UNCHANGED <<stale, oldSwaps, draining, repair, healthy, forked, result, intr, reads, halted>> /\ UNCHANGED ext
 
 \* Every supervisor that would bring the server back up outside the job, or keep a swap from it, ended once the server
-\* has gone: nothing it ran ends.
-StopSup == /\ pc = "stopsup" /\ where = "none"
+\* has gone: nothing it ran ends. "Gone" is its process ended, never only its socket away (install.cpp
+\* serverStillRuns). The code before 2026-11-30 (swap-gap-cold) ended the job's supervisor with its server's process
+\* still running: the supervisor's SIGTERM stopped its child, then SIGKILLed it at 5 s, with its work.
+StopSup == /\ pc = "stopsup" /\ (where = "none" \/ Fault = "swap-gap-cold")
            /\ sup' = FALSE /\ stale' = FALSE /\ reads' = TRUE /\ pc' = "start"
-           /\ UNCHANGED <<where, build, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, halted>>
+           /\ where' = "none" /\ build' = "none" /\ work' = FALSE /\ cut' = (cut \/ work) /\ gap' = FALSE
+           /\ UNCHANGED <<oldSwaps, draining, repair, healthy, forked, result, intr, halted, knows, swapped, cold>>
+
+\* The server's process still runs where install would end a supervisor or start the job: it waits (install.cpp
+\* ManagedStart, StartReply::Waiting), and a server that comes to serve the target is the swap, seen.
+LiveServes == /\ pc \in {"stopsup", "start"} /\ where = "manager" /\ ~gap /\ build = "new"
+              /\ pc' = "confirm"
+              /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result,
+                             intr, reads, halted>> /\ UNCHANGED ext
 
 \* The job's supervisor starts the target. One of another build that cannot read it finds it damaged, stops it and halts
 \* (the studio, 2026-11-30): nothing serves.
-Start == /\ pc = "start"
+Start == /\ pc = "start" /\ where = "none"
          /\ IF reads \/ Fault = "fork"
                THEN /\ where' = IF Fault = "fork" THEN "outside" ELSE "manager"
                     /\ build' = "new" /\ halted' = halted
@@ -181,7 +244,8 @@ Start == /\ pc = "start"
          /\ forked' = (forked \/ Fault = "fork")
          /\ pc' = "confirm"
          /\ stale' = FALSE /\ draining' = FALSE
-         /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, cut, result, intr, reads>>
+         /\ cold' = (cold \/ swapped)
+         /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, cut, result, intr, reads, gap, knows, swapped>>
 
 Passes == where = "manager" /\ build = "new" /\ healthy /\ ~draining
 
@@ -190,7 +254,7 @@ Confirm == /\ pc = "confirm"
                  THEN pc' = "done" /\ result' = "ok"
                  ELSE pc' = "rollback" /\ result' = result
            /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, intr,
-                          reads, halted>>
+                          reads, halted>> /\ UNCHANGED ext
 
 \* A swap back: the server under the job, its supervisor keeping a swap, and the build before taking one.
 CanSwapBack == where = "manager" /\ ~stale /\ oldSwaps
@@ -199,14 +263,14 @@ CanSwapBack == where = "manager" /\ ~stale /\ oldSwaps
 RollbackSwap == /\ pc = "rollback" /\ CanSwapBack
                 /\ build' = "old" /\ draining' = FALSE
                 /\ pc' = "done" /\ result' = "rolledback"
-                /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted>>
+                /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted>> /\ UNCHANGED ext
 
 \* The swap back never reaches its swap point before its deadline: given up, the target serves on (it hands over at a
 \* quiet point by itself), and install fails saying so.
 RollbackStuck == /\ pc = "rollback" /\ CanSwapBack
                  /\ pc' = "done" /\ result' = "failed"
                  /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut,
-                                intr, reads, halted>>
+                                intr, reads, halted>> /\ UNCHANGED ext
 
 \* A server that serves and cannot be swapped back is left serving the target: nothing is stopped, install fails loudly.
 \* `rollback-stop` hands over anyway: the server is stopped (the drain's start, or a stale supervisor's kill at its
@@ -218,17 +282,19 @@ RollbackCannot == /\ pc = "rollback" /\ where # "none" /\ ~CanSwapBack
                         ELSE /\ result' = "failed"
                              /\ UNCHANGED <<where, build, work, cut, stale, draining>>
                   /\ pc' = "done"
-                  /\ UNCHANGED <<sup, oldSwaps, repair, healthy, forked, intr, reads, halted>>
+                  /\ UNCHANGED <<sup, oldSwaps, repair, healthy, forked, intr, reads, halted>> /\ UNCHANGED ext
 
 \* No server serves: the job starts the old build; nothing runs, so nothing is cut.
 RollbackStart == /\ pc = "rollback" /\ where = "none"
                  /\ where' = "manager" /\ build' = "old" /\ stale' = FALSE /\ draining' = FALSE
                  /\ pc' = "done" /\ result' = "rolledback"
-                 /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted>>
+                 /\ cold' = (cold \/ swapped)
+                 /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted, gap, knows,
+                                swapped>>
 
 Rollback == RollbackSwap \/ RollbackStuck \/ RollbackCannot \/ RollbackStart
 
-Step == Inspect \/ Swap \/ Drain \/ Defer \/ Interrupt \/ NoServer \/ EarlyStop \/ StopSup \/ Start \/ Confirm
+Step == Inspect \/ Swap \/ SwapUnanswered \/ GapServes \/ SwapSeen \/ GapGone \/ LiveServes \/ Drain \/ Defer \/ Interrupt \/ NoServer \/ EarlyStop \/ StopSup \/ Start \/ Confirm
         \/ Rollback
 
 Next == Step \/ WorkStart \/ WorkEnd
@@ -249,6 +315,9 @@ HealthyInstalls == (pc = "done" /\ healthy) => result \in {"ok", "deferred"}
 NeverHalts == ~halted
 \* install --interrupt never asks a swap: the same process never goes from the build before to the target.
 InterruptNeverSwaps == [][(intr /\ where # "none" /\ build = "old" /\ build' = "new") => FALSE]_vars
+\* A swap that succeeded is never followed by a cold start: once the target served in the same process, no server is
+\* started fresh (the studio, 2026-11-30 21:41: a lost swap answer, the supervisor ended, every turn cut).
+SwapNeverCold == ~cold
 \* The install ends.
 Ends == <>(pc = "done")
 

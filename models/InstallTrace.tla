@@ -16,14 +16,14 @@ EXTENDS Integers, Sequences, TLC, InstallTraceData
 CONSTANTS Fault
 
 VARIABLES pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted, l
+          halted, gap, knows, swapped, cold, l
 
 I == INSTANCE Install
 
 specVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-              reads, halted>>
+              reads, halted, gap, knows, swapped, cold>>
 traceVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-               reads, halted, l>>
+               reads, halted, gap, knows, swapped, cold, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
@@ -60,6 +60,7 @@ NeverCutsWork == I!NeverCutsWork
 OkIsConfirmed == I!OkIsConfirmed
 HealthyInstalls == I!HealthyInstalls
 NeverHalts == I!NeverHalts
+SwapNeverCold == I!SwapNeverCold
 InterruptNeverSwaps == I!InterruptNeverSwaps
 
 =============================================================================

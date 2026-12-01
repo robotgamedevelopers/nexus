@@ -587,7 +587,13 @@ The steps:
      supervisor from before the swap or of another build than the target (it may not read the target's files: on
      2026-11-30 an older supervisor found the target damaged and halted), are ended first: SIGTERM, then SIGKILL
      after 10 s. Neither has a server then, so
-     nothing it ran ends. A supervisor that outlived its server would otherwise restart it outside again, or keep the
+     nothing it ran ends. "Gone" is the server's process ended, never only its socket away: a swap's exec closes the
+     socket and keeps the process, so while the process the inspect saw still runs, nothing is ended and nothing is
+     started; the handover waits, and sees the target serve in the same process (`models/Install.tla` StopSup,
+     LiveServes, SwapNeverCold). On 2026-11-30 at 21:41 the studio's server took a swap after the handover had stopped
+     waiting for its `OK`. The handover took the exec's gap for a server gone and install ended the job's supervisor,
+     whose stop took the swapped server with every turn, and the job started the target cold. A swap sent with no answer
+     is now taken as asked: its process is watched through the gap, and asked again only if it serves on saying no swap. A supervisor that outlived its server would otherwise restart it outside again, or keep the
      next install from swapping. Then the job is started (its supervisor now of the current build) (`launchctl kickstart` without `-k`, or
      `systemctl --user start`), and its supervisor finishes the handover. It resumes `handover/state` once the lock is
      free and starts the target, or rolls back (Handover, steps 4 and 5).
