@@ -596,8 +596,15 @@ void FrameHost::pollLink() {
         }
         if (phase == sync::LinkPhase::Connected) {
             for (const auto& session : s.sessions.sessions()) {
+                // The prompt a take-queue opens the next turn with already had its sound, the nudge, when the person
+                // pressed the empty Enter (view->takeQueue): no send blip after it. Once the server has applied the take
+                // (or from a server that numbers no actions, the first state after it), the mark goes either way.
+                const auto nudge = nudges_.find(session->id);
+                const bool nudged = nudge != nudges_.end() &&
+                    (!s.sessions.nextAction() || nudge->second < s.sessions.nextAction());
+                if (nudged) nudges_.erase(nudge);
                 const auto* previous = accountState_.find(session->id);
-                if (!previous) continue;
+                if (!previous || nudged) continue;
                 for (auto index = std::max(previous->total(), session->first); index < session->total(); ++index) {
                     if (session->entries[index - session->first]->kind == EntryKind::Person)
                         view->chirp(view->windowApp.surface.sendChirp);
@@ -994,7 +1001,8 @@ std::optional<AccountPicker> FrameHost::previewAccounts(int direction) const {
     const auto tab = model->tab(model->active()).id;
     const auto* session = accountState_.find(mirror.session(tab));
     if (!session || accountSelections_.contains(session->id)) return std::nullopt;
-    return AccountPicker::open(tab, *session, *roster, direction, view->windowApp.centeredAccounts);
+    return AccountPicker::open(tab, *session, *roster, direction, view->windowApp.centeredAccounts,
+                               signingIn(session->id));
 }
 
 const sync::ServerAI* FrameHost::rosterOf(sync::SessionId id) const {
@@ -1520,14 +1528,18 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         }
     };
     // An empty Enter while the AI works with prompts queued: a take-queue of the session the tab shows, as the stop
-    // names it; the server stops the turn and opens the next with every queued prompt.
+    // names it; the server stops the turn and opens the next with every queued prompt. It sounds the nudge, a sound of
+    // its own that says "hey, look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), in place of the send
+    // blip the taken prompt would otherwise make when it shows (nudges_).
     view->takeQueue = [this] {
         sync::SessionId session = 0;
         if (sync::stopTarget(*model, model->active(), mirror, &session)) {
             sync::Action action;
             action.kind = sync::ActionKind::TakeQueue;
             action.session = session;
-            link->send(std::move(action));
+            nudges_[session] = link->send(std::move(action));
+            view->chirp(view->windowApp.surface.nudgeChirp);
+            view->nudgeScanner(model->tab(model->active()).id);    // and the scanner flashes, its sweep from the left
         }
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
@@ -1998,12 +2010,20 @@ bool FrameHost::event(const PrAppEvent& e) {
     // The person's next key in an AI's tab (typing, Enter, Escape, a paste, an account key) ends its session's sign-in
     // notice before the key is handled, so a notice the key's own action writes still shows (sync/sign_in_notices.h;
     // models/SignInNotice.tla Act). A modifier pressed alone is no action.
+    // The window's own line under the transcript (View::problem: a command's answer, why a prompt was not sent) ends
+    // the same way, for the same reason (Glenn, 2026-12-01: notices never stick); one the key writes still shows.
     if (e.kind == PrAppEventKind_KeyDown && !isModifierKey(e.keyboard.key) && model && model->tab_count() &&
-            model->tab(model->active()).kind == TabKind::AI)
+            model->tab(model->active()).kind == TabKind::AI) {
         signInFeedback_.personActed(selectedSession());
+        view->problem.clear();
+    }
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
+    // While the help sheet is open (view.h HelpOverlay) it is modal over the whole window: Escape and the help keys
+    // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
+    // dashboard, a terminal or the strip.
+    if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
     // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
     // that leave the tab or hide the overlay pass; the rest is taken here and goes nowhere: no key, text or paste
     // reaches the prompt, and no press, double-click or scroll the transcript or the dashboard.

@@ -161,7 +161,7 @@ process. Compile and test jobs should run at low priority (`nice -n 15`) so inte
 | `prompt_style` | Prompt dimensions, fill, selection, caret and HDR text |
 | `transcript_style` | Reply/notice/tool/goal presentation, Markdown, filtering, effects and idle animation |
 | `tab_style`, `account_menu`, `message_card` | Tab strip, account selector and message-card presentation |
-| `sounds` | Named sound frequencies, durations, gains and synthesis; `/quiet` mutes the selected conversation and account |
+| `sounds` | Named sound frequencies, durations, gains, notes and synthesis; `/quiet` mutes the selected conversation and account |
 
 `ui_palette` accepts `accent`, `accentWeak`, `textSelection`, `accentText`, `accentHover`, `accentPress`, `success`,
 `warning`, `danger`, `bg0`…`bg4`, `bgViewport`, `line1`…`line3`, `text1`…`text4`, `textInverse`, `hudFill`, `hudBorder`,
@@ -186,8 +186,9 @@ its colour is the light's own, lifted as the light is. Reduced motion holds ever
 text is at most 256 bytes.
 
 The higher-level binding maps (`tab_navigation`, `tab_reorder`, `account_picker_keys`, `account_shortcuts`,
-`transcript_scroll_keys`, `clear_draft_keys`, `hide_mode_keys`, etc.) remain Starlark-configurable. `/help` documents the shipped keys
-and uses the configured submit/queue and binding maps. Forks can extend command descriptions with `command_help`.
+`transcript_scroll_keys`, `clear_draft_keys`, `hide_mode_keys`, etc.) remain Starlark-configurable. The help sheet
+(`/help`) is made from the configured submit/queue and binding maps, so it shows the keys as bound. Forks can extend
+command descriptions with `command_help`.
 Prax's ordinary text-editing keys and OS-reserved shortcuts remain platform behavior.
 
 Native code retains rendering algorithms, protocol/resource limits, privacy filtering and state validation.
@@ -440,6 +441,37 @@ path in the AI's `incoming/` ahead of the text; a loading one is not sent and st
 next message, as does a failed one until removed. Clicking a stamp removes it; so does `ui_keys.remove_attachment` with
 the caret at the start of the prompt and nothing selected (the newest stamp). Nothing is attached while the window is
 locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
+
+## The help sheet
+
+`/help`, or Command-? on any tab (`help_keys`, default `["Command+Shift+?", "Command+Shift+/"]`: macOS reports the key
+as "?"), opens a full-window sheet over the whole page; Escape or the same key closes it, the draft untouched. It shows
+the slash commands and the keyboard, each in groups, made from the live command table and key bindings
+(`policy/rules/client/window.star`, `_help_sheet`). It lays itself out for the window: as many columns as fit, measured
+from the widest key and description, the two sections side by side from two columns and stacked below that, the type
+scaled with the window; a resize lays it out again at once. It scrolls when it does not fit.
+
+Everything it shows is config under `help`, read the next time it opens, with no rebuild:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"section": "commands" or "keys", "title": ..., "items": [row ids]}`. A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...). Rows no group names show in a last group, `more_title`. |
+| `help.sections` | Slash commands, Keyboard | Each section's `id` and `title`, in order. |
+| `help.banner` | `true` | The Nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
+| `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
+| `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
+| `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
+| `help.key_names` | | How a key is drawn (`{"Command": "⌘", "Enter": "↩", ...}`). |
+| `help_keys` | Command-? | The keys that open and close it; `[]` unbinds them. |
+
+For example, to put the find keys first:
+
+```
+Nexus ui set help.groups '[{"section":"keys","title":"Find","items":["find_open","find_next","find_previous"]}]'
+```
+
+`help.groups` replaces the whole list: the rows of groups not named fall into the last group, `More`. The shipped
+list to start from is `_HELP_GROUPS` in `policy/rules/client/window.star`; `Nexus ui undo` puts the last one back.
 
 ## Reading the transcript
 

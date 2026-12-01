@@ -428,6 +428,12 @@ add_library(nexus_ui_audio_session STATIC src/ui_audio_session.cpp)
 target_include_directories(nexus_ui_audio_session PUBLIC src)
 target_compile_options(nexus_ui_audio_session PRIVATE ${NEXUS_WARNINGS})
 
+# A UI sound cue and its synthesis (src/ui_audio_cue.h): what the voice renders for each `sounds` entry, and its level.
+# No OS, no time, no Prax, so the unit tests render and measure a cue exactly as the window plays it.
+add_library(nexus_ui_audio_cue STATIC src/ui_audio_cue.cpp)
+target_include_directories(nexus_ui_audio_cue PUBLIC src)
+target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
+
 # The sprint board's scrolling (src/scroll_glide.h): the curves and the scroller over its page. No OS, no time, no
 # Prax, so that the model job builds its trace walk alone.
 include(cmake/ui_defaults.cmake)
@@ -481,8 +487,16 @@ endif()
 
 if(NEXUS_WINDOW)
     # The window's tree over Prax's UI context and Studio Kit: built by the app, and headless by tests/window/.
-    add_library(nexus_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp
-        src/ui_layer.cpp)
+    # The help sheet's banner (docs/nexus-banner.png), carried in the program as bytes: nothing is read from docs/ or the
+    # network at run time (cmake/embed_file.cmake).
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp
+        COMMAND ${CMAKE_COMMAND} -DIN=${PROJECT_SOURCE_DIR}/docs/nexus-banner.png
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp -DNAME=kHelpBanner
+            -P ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
+        DEPENDS ${PROJECT_SOURCE_DIR}/docs/nexus-banner.png ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
+        COMMENT "Embedding the help sheet's banner" VERBATIM)
+    add_library(nexus_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp
+        src/ui_layer.cpp ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_options(nexus_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
@@ -722,7 +736,7 @@ if(NEXUS_PROGRAM_CLIENT)
         target_sources(nexus PRIVATE src/ui_audio_prax.cpp)
         target_link_libraries(nexus PRIVATE prax::audio)
     endif()
-    target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session)
+    target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue)
     target_compile_options(nexus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus PRIVATE nexus_policy nexus_frame nexus_view nexus_terminals nexus_board
         prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select)
@@ -829,6 +843,18 @@ function(nexus_tlc_limits cap cap_var timeout_var)
         set(${cap_var} ${cap} PARENT_SCOPE)
         set(${timeout_var} TIMEOUT ${timeout} PARENT_SCOPE)
     endif()
+endfunction()
+# nexus_tlc_processors(<workers> <out-var>): the cores ctest reserves for a TLC check (its PROCESSORS), which are its
+# workers, no more than the job's share of cores (NEXUS_TLC_CORES, which models.yml sets before its configure from
+# the runner's share; tests/model/tlc-workers.cmake cuts the workers to the same count). With ctest -j at that share, a
+# check that asks for more than the job has would otherwise wait for slots the job never holds.
+function(nexus_tlc_processors workers out_var)
+    set(n ${workers})
+    set(job_cores "$ENV{NEXUS_TLC_CORES}")
+    if(job_cores MATCHES "^[1-9][0-9]*$" AND n GREATER job_cores)
+        set(n ${job_cores})
+    endif()
+    set(${out_var} ${n} PARENT_SCOPE)
 endfunction()
 # The shipped app has none of the lock's stand-in authenticator (cmake/no_test_authenticator.cmake; CMake option
 # NEXUS_TEST_AUTHENTICATOR).

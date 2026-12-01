@@ -42,7 +42,7 @@ def check(bin_dir):
         assert b"NEW" not in mcp("names")
         key = root/"recipient.key"
         cmd = bin_dir/"nexus-age-keygen"
-        subprocess.run([cmd, "-o", key], capture_output=True, check=True)
+        subprocess.run([cmd, "-pq", "-o", key], capture_output=True, check=True)  # the vault is post-quantum: a classic seat key is refused as mixed
         public = subprocess.run([cmd, "-y", key], check=True, capture_output=True).stdout.decode().strip()
         mcp("seat add", seat="unused", publicKey=public)
         mcp("seat remove", seat="unused")

@@ -149,7 +149,9 @@ void checks() {
     policy::Host client("client"); policy::MessagePlan help; std::string why;
     const std::string text = "/help", ai = "test", model;
     CHECK(policy::messagePlan(client, {}, true, "Enter", {text, ai, model, 0, false}, help, why));
-    std::string all; for (const auto& line : help.notices) all += line + "\n";
+    CHECK(help.delivery == policy::Delivery::Help);
+    const std::string all = client.decide({}, "app.help", "{}", why);
+    CHECK(why.empty());
     for (const auto* word : {"/goal <text>", "/goal off", "/login", "/info", "Command+Escape", "Command+Delete",
                            "Shift+Enter", "PageUp", "Command+Shift+ArrowLeft", "Command+Enter"})
         CHECK(all.find(word) != std::string::npos);

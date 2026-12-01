@@ -399,7 +399,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DREPORTS=ON)
     endif()
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${tlc_script})
-    set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${T_WORKERS})
+    nexus_tlc_processors(${T_WORKERS} processors)
+    set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${processors})
 endfunction()
 
 tlc_test(tlc_bus_delivery_spec BusDelivery BusDelivery.cfg pass)
@@ -430,8 +431,8 @@ tlc_test(tlc_bus_delivery_peer_trace_faulty_cache_rejected BusPeerFilterTrace Bu
 # them falls nearly in proportion (MCWindow3.cfg 28 s on two workers, 8 s on eight, on the studio at full speed).
 tlc_test(tlc_spec_board_terminals MCWindow MCWindowBoard.cfg pass WORKERS 8)
 tlc_test(tlc_spec_no_ais MCWindow MCWindowEmpty.cfg pass)
-tlc_test(tlc_spec_no_board  MCWindow MCWindowNoBoard.cfg pass WORKERS 8)
-tlc_test(tlc_spec_three_behind_board MCWindow MCWindow3Board.cfg pass WORKERS 8)
+tlc_test(tlc_spec_no_board  MCWindow MCWindowNoBoard.cfg pass WORKERS 8 NIGHTLY)
+tlc_test(tlc_spec_three_behind_board MCWindow MCWindow3Board.cfg pass WORKERS 8 NIGHTLY)
 # Nightly: the three largest instances. With the selection history, every order of it a state of its own: one dashboard,
 # two AIs, two terminals and entries of one, 320,760 states (37 s on eight workers in a login session; its form
 # without entries, MCWindowBoard.cfg, 8,910, runs above); three AIs in all orders, 384,912 (27 s); entries and
@@ -831,7 +832,7 @@ tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchT
 # property, per commit (each a second or two); its four larger instances nightly (MCSecretsTwo.cfg took 7 s of the
 # model job's 2 minutes; MCSecretsBadTwo.cfg, two requests, 57 s, past the per-commit cap). Bound to the code by trace checks: tests/sync's secrets_walk, tlc_secrets_trace_*.
 tlc_test(tlc_secrets_spec      MCSecrets MCSecrets.cfg      pass WORKERS 8 SHARD)
-tlc_test(tlc_secrets_spec_one  MCSecrets MCSecretsOne.cfg   pass)
+tlc_test(tlc_secrets_spec_one  MCSecrets MCSecretsOne.cfg   pass NIGHTLY)
 tlc_test(tlc_secrets_spec_old  MCSecrets MCSecretsOld.cfg   pass)
 tlc_test(tlc_secrets_spec_two  MCSecrets MCSecretsTwo.cfg   pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_secrets_spec_wide  MCSecrets MCSecretsWide.cfg  pass WORKERS 8 NIGHTLY CAP 600)
@@ -955,8 +956,8 @@ tlc_test(tlc_signin_witness_expired_keeps WSignInExpiredKeeps WSignInExpiredKeep
 # violated), and the reversed witness WSignInPasteLocalOnly (only a window on the server's machine may claim, as with
 # the loopback page before) must not. The other witnesses each break one rule of SignInDesk::code and are rejected by
 # it. Bound to the code by trace checks: tests/sync's signin_paste_walk, tlc_signin_paste_trace_*.
-tlc_test(tlc_signin_paste_spec SignInPaste MCSignInPaste.cfg pass WORKERS 4)
-tlc_test(tlc_signin_paste_spec_restart SignInPaste MCSignInPasteRestart.cfg pass WORKERS 4)
+tlc_test(tlc_signin_paste_spec SignInPaste MCSignInPaste.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_signin_paste_spec_restart SignInPaste MCSignInPasteRestart.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_signin_paste_remote_signs_in SignInPaste MCSignInPasteRemote.cfg invariant PROPERTY NeverSignedIn)
 tlc_test(tlc_signin_paste_witness_local_only WSignInPasteLocalOnly witnesses/WSignInPasteLocalOnly.cfg pass)
 tlc_test(tlc_signin_paste_witness_any_window WSignInPasteAnyWindow witnesses/WSignInPasteAnyWindow.cfg invariant
@@ -970,6 +971,9 @@ tlc_test(tlc_signin_paste_witness_unasked WSignInPasteUnasked witnesses/WSignInP
 tlc_test(tlc_window_account_picker_spec AccountPicker AccountPicker.cfg pass)
 tlc_test(tlc_window_account_picker_preview_rejected AccountPicker witnesses/WPickerPreviewSends.cfg invariant PROPERTY OnlyConfirmationSends)
 tlc_test(tlc_window_account_picker_stale_rejected AccountPicker witnesses/WPickerStaleSession.cfg invariant PROPERTY LiveBinding)
+# The sign-in card highlights the account a sign-in runs for, never the session's old one (Glenn, 2026-12-01).
+tlc_test(tlc_window_account_picker_old_focus_rejected AccountPicker witnesses/WPickerOldFocus.cfg action PROPERTY FocusOnSignIn)
+tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pass)
 # A conversation's login switch (models/LoginSwitch.tla): it moves only once the new sign-in succeeds, and no driver
 # runs on a deleted login; its reversed witnesses, the move-first picker and a sign-out that leaves the driver.
 tlc_test(tlc_login_switch_spec LoginSwitch LoginSwitch.cfg pass)
@@ -1008,7 +1012,7 @@ endforeach()
 # Attention marks (src/sync/attention.h, models/Attention.tla): the spec, its reversed witnesses (a window's local clear,
 # an event that marks a viewed session, no report on a new link), the code's walks on several seeds checked against it,
 # and the walks of the broken code rejected.
-tlc_test(tlc_attention_spec Attention Attention.cfg pass WORKERS 4)
+tlc_test(tlc_attention_spec Attention Attention.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_attention_local Attention witnesses/WAttentionLocal.cfg liveness)
 tlc_test(tlc_attention_postviewed Attention witnesses/WAttentionPostViewed.cfg invariant PROPERTY ViewedNeverMarked)
 tlc_test(tlc_attention_nomend Attention witnesses/WAttentionNoMend.cfg invariant PROPERTY Agreed)
@@ -1053,10 +1057,10 @@ endforeach()
 # is never seen; an AI added with every default that is not ready), the code's walks on three seeds checked against it,
 # and the walk of the broken book that takes stale verdicts rejected.
 tlc_test(tlc_ai_readiness_spec MCAIReadiness MCAIReadiness.cfg pass NODEADLOCK)
-tlc_test(tlc_ai_readiness_two MCAIReadiness MCAIReadinessTwo.cfg pass NODEADLOCK WORKERS 4)
+tlc_test(tlc_ai_readiness_two MCAIReadiness MCAIReadinessTwo.cfg pass NODEADLOCK WORKERS 4 NIGHTLY)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
-tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK)
+tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK NIGHTLY)
 tlc_test(tlc_ai_readiness_witness_timed_session MCAIReadiness witnesses/WReadyTimedSession.cfg invariant
          PROPERTY ContactsOnEvents NODEADLOCK)
 tlc_test(tlc_ai_readiness_witness_stale MCAIReadiness witnesses/WReadyStale.cfg invariant PROPERTY ReadyTruthful

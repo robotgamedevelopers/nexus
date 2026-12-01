@@ -10,12 +10,13 @@
 #include "policy/host.h"
 #include "scanner_glow.h"
 #include "style.h"
+#include "ui_audio_cue.h"
 #include "ui_settings.h"
 #include "pr/app_input.h"
 
 namespace nexus {
 
-enum class WindowCommand { OutputSelection, Find, CopyMessage, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu, HideMode, ReloadDashboard };
+enum class WindowCommand { OutputSelection, Find, CopyMessage, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu, HideMode, ReloadDashboard, Help };
 struct Shortcut {
     PrAppKey key;
     PrAppModifierFlags modifiers;
@@ -74,11 +75,10 @@ inline constexpr double kLockIdleMinutesMost = 240;
 double lockIdleSeconds(policy::Host& host, std::string& why);
 // The same from the rule's answer (JSON), for the tests.
 double lockIdleSecondsFrom(const std::string& answer, std::string& why);
-
-struct Chirp {
-    float startHz = 440, endHz = 440, durationMs = 50, gain = 0;
-    bool synth = false;
-};
+// The account surface (its sounds, tab style, menu, ...) from a window answer or the config (JSON), as the window reads
+// it; false when it is not valid. For the tests.
+struct AccountSurface;
+bool readSurfaceFrom(const std::string& answer, AccountSurface& surface);
 
 struct AccountSurface {
     UiMetrics ui;
@@ -91,6 +91,7 @@ struct AccountSurface {
     std::string clockText;
     Chirp copyChirp{1600, 480, 32, 0.04f};
     Chirp tabChirp, confirmChirp, openChirp, closeChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
+    Chirp nudgeChirp;   // an empty Enter that interrupts a working AI to read its queue (frame_host.cpp takeQueue)
     std::optional<std::vector<AccountItem>> items;
     std::vector<std::string> tabTitles;
     std::vector<std::string> quietAIs;      // notification_quiet_ais: AIs that post no notification (frame_host.h)
@@ -179,6 +180,7 @@ struct TranscriptStyle {
     float scannerPause = 0.1f, scannerEase = 1.f / 30, scannerFade = 0.17f;
     float scannerGap = 0.15f * style::kU;
     float scannerSeconds = 1.5f, scannerPeak = 3, scannerPulseFloor = 0.12f;
+    float scannerNudgePeak = 1, scannerNudgeSeconds = 0.3f;     // the nudge's flash (scanner_glow.h ScannerNudge)
     float listItemGapLines = 0.5f;
     float listGap = 0.4f; // em between a list marker and its text
     bool markdown = true;

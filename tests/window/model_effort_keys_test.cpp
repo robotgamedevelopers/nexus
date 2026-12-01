@@ -121,13 +121,11 @@ int main() {
         nexus::policy::MessagePlan plan;
         std::string why;
         CHECK(nexus::policy::messagePlan(host, {}, true, "Enter", state, plan, why));
-        bool model_key = false, effort_key = false;
-        for (const auto& line : plan.notices) {
-            model_key = model_key || line.find("`Command+M`") != std::string::npos;
-            effort_key = effort_key || line.find("`Command+E`") != std::string::npos;
-        }
-        CHECK(model_key);
-        CHECK(effort_key);
+        CHECK(plan.delivery == nexus::policy::Delivery::Help);
+        const std::string sheet = host.decide({}, "app.help", "{}", why);
+        CHECK(why.empty());
+        CHECK(sheet.find("\"Command+M\"") != std::string::npos);
+        CHECK(sheet.find("\"Command+E\"") != std::string::npos);
     }
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

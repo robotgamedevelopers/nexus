@@ -116,15 +116,16 @@ function(store_tlc_test name module cfg expect)
         endif()
     endif()
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${store_tlc})
-    set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${T_WORKERS})
+    nexus_tlc_processors(${T_WORKERS} processors)
+    set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${processors})
 endfunction()
 
 # The spec, every invariant, no error: four writes (310k states), and records of two lengths. Eight TLC workers on the
 # spec (16 s on a loaded tlc runner host), four on the lengths (ctest counts each worker as one of its slots), eight on
 # the nightly instance.
 store_tlc_test(tlc_journal_spec   Journal Journal.cfg     pass WORKERS 8)
-store_tlc_test(tlc_journal_lens   Journal JournalLens.cfg pass)
-store_tlc_test(tlc_journal_rot    Journal JournalRot.cfg  pass)
+store_tlc_test(tlc_journal_lens   Journal JournalLens.cfg pass NIGHTLY)
+store_tlc_test(tlc_journal_rot    Journal JournalRot.cfg  pass NIGHTLY)
 store_tlc_test(tlc_journal_large  Journal JournalLarge.cfg pass WORKERS 8 NIGHTLY)
 
 # Reversed witnesses: each broken variant must be rejected by the invariant named.
@@ -191,12 +192,12 @@ store_tlc_test(tlc_journal_trace_refuse_covered_rejected JournalTrace JournalTra
 # The store's lock and the start (models/store/StoreLock.tla): two servers and a reader with Serves under fairness,
 # two servers and a directory moved aside, three servers, two servers with failed steps (Serves and RefusedServes), and
 # readers with no bound on reads (the gate: NoNewReaderWhileWriterWaits); every safety property.
-store_tlc_test(tlc_store_lock_spec  StoreLock StoreLock.cfg      pass)
+store_tlc_test(tlc_store_lock_spec  StoreLock StoreLock.cfg      pass NIGHTLY)
 store_tlc_test(tlc_store_lock_move  StoreLock StoreLockMove.cfg  pass)
-store_tlc_test(tlc_store_lock_three StoreLock StoreLockThree.cfg pass WORKERS 8)
+store_tlc_test(tlc_store_lock_three StoreLock StoreLockThree.cfg pass WORKERS 8 NIGHTLY)
 # Nightly: the three servers with four records, the per-commit instance before it was cut to three for CI's cap.
 store_tlc_test(tlc_store_lock_four  StoreLock StoreLockFour.cfg  pass WORKERS 8 NIGHTLY)
-store_tlc_test(tlc_store_lock_fail  StoreLock StoreLockFail.cfg  pass)
+store_tlc_test(tlc_store_lock_fail  StoreLock StoreLockFail.cfg  pass NIGHTLY)
 store_tlc_test(tlc_store_lock_gate  StoreLock StoreLockGate.cfg  pass)
 # Reversed witnesses: the order before the lock (two writers, a record written unlocked, a number written twice, the
 # queued prompt sent twice); the drivers restored before the socket; writes by the store's name after it moved; a stop

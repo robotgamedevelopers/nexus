@@ -764,8 +764,35 @@ void caseEnrollmentFailure() {
                         "; exit " + std::to_string(code)});
         CHECK(pump(r, [&] { return !r.runner->running("personal"); }));
         CHECK(!r.gotToken && r.enrollmentCount == (code == 0 ? 1 : 0) && r.exited == (code != 0));
-        if (code == 11) CHECK(r.why.find("email differs") != std::string::npos);
+        if (code == 11) CHECK(r.why.find("different email") != std::string::npos);
         if (code == 12) CHECK(r.why.find("confirm the email") != std::string::npos);
+        checkClean(r);
+    }
+    // A refused email names the one that signed in (the helper's signed-in-email line) beside the account's, so the
+    // person knows which browser login to end; a line that is not an address by the runner's rules is never shown.
+    const std::string fix = "In the browser, switch Claude to work@example.test (claude.ai \u203a your initials \u203a "
+                            "Log out, or switch account), then pick the account again.";
+    const std::string named = "You signed in to Claude as other@example.test, but this account is work@example.test. " +
+                              fix;
+    const std::string unnamed = "Claude signed in with a different email than this account (work@example.test). " + fix;
+    const std::string tooLong = std::string(250, 'a') + "@example.test";
+    for (const auto& [line, why] : std::vector<std::pair<std::string, std::string>>{
+             {"other@example.test\\n", named}, {"", unnamed}, {"other@example.test", unnamed},
+             {"other example.test\\n", unnamed}, {"other@exa\\033[2Jmple.test\\n", unnamed},
+             {"other@example.test\\nsecond@example.test\\n", unnamed}, {tooLong + "\\n", unnamed},
+             {"\\342\\200\\256other@example.test\\n", unnamed}}) {
+        Run r;
+        setUp(r, "silent");
+        const std::string write = line.empty() ? ":" : "printf '" + line + "' > \"$CLAUDE_CONFIG_DIR/signed-in-email\"";
+        r.runner->start(8, "personal", "claude", {"/bin/sh", "-c", write + "; exit 11", "sh", "--email",
+                                                  "work@example.test"});
+        CHECK(pump(r, [&] { return !r.runner->running("personal"); }));
+        CHECK(r.exited && r.enrollmentCount == 0);
+        if (r.why != why) {
+            std::fprintf(stderr, "for the line \"%s\": %s\n", line.c_str(), r.why.c_str());
+            CHECK(false);
+        }
+        CHECK(!std::filesystem::exists(r.accounts + "/personal/.signin"));
         checkClean(r);
     }
     enrollment("grok", "failure");

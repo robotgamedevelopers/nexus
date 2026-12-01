@@ -135,7 +135,7 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	var out limitedBuffer
 	handed := map[string]string{}
 	status := 0
-	t := tool{strings.NewReader(""), &diag, &diag, h.environ, h.sops, nil, h.lookPath}
+	t := tool{strings.NewReader(""), &diag, &diag, h.environ, h.sops, nil, h.lookPath, renameSynced}
 	t.become = func(argv, env []string) error {
 		for _, kv := range env {
 			if k, v, _ := strings.Cut(kv, "="); slices.Contains(q.Only, k) {

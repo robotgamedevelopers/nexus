@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -39,7 +40,8 @@ nova-secrets init --store <dir> --recovery <age-public-key> [--pins <dir>]
   whose commit failed.
   The recovery key is a public key (age-keygen -y <file>); keep its private half offline. --pins also writes
   it to <dir>/recovery.pub, the control node's pin, outside the store (grant reads it).
-  Prints: SECRETS INIT OK store=<dir>, then next: <this node's seat add, or the age-keygen -o that makes its key first>
+  Prints: SECRETS INIT OK store=<dir>, then next: <this node's seat add, or the age-keygen that makes its key first, of
+  the recovery key's kind: -pq for a post-quantum recovery key (age1pq1...), -pq=false for a classic one>
 
 nova-secrets seat add <seat> <age-public-key> --store <dir>
   Add the seat's rule to .sops.yaml: its key and the recovery key may open <seat>.yaml. Commits .sops.yaml.
@@ -86,13 +88,25 @@ nova-secrets exec --only NAME[,NAME] --store <dir> --key <file> [--as <seat>] [-
   given to git only by a credential helper that reads it from the environment (never argv, never a file):
     nova-secrets exec --only GH_GATE_TOKEN -- git -c credential.helper= -c credential.helper='!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_GATE_TOKEN"; }; f' clone https://github.com/<owner>/<repo>.git
 
+nova-secrets rekey --store <dir> --key <file> --keys <file> --verify-key <file> [--pins <dir>] [--sops <path>]
+  Re-seal every seat file (<seat>.yaml, <seat>.grants.yaml) to new keys: the move of a store to post-quantum keys.
+  --key opens every file now: the recovery key, given by hand. --keys holds the new public keys, one line
+  "<seat> <age1pq1...>" for every seat with a rule or a file and one "recovery <age1pq1...>", all post-quantum.
+  --verify-key is the new recovery key's private half. Each file is sealed to its seat's new key and the new
+  recovery key into a copy beside it, and the copy is opened with --verify-key to the same values; only when every
+  copy is, the copies replace the files and .sops.yaml and recovery.pub name the new keys, in one commit; then the
+  pins <pins>/recovery.pub and each <pins>/<seat>.pub there name them too. A rekey that stopped part way is run
+  again as it was: a file sealed to its new keys already is opened with --verify-key and kept. The store must have
+  no change git has not committed but a stopped rekey's own. Pushing is yours. Needs sops 3.12 or later.
+
 --store defaults to $NOVA_SECRETS_STORE, else ~/.config/nova-secrets/store; --key to $NOVA_SECRETS_KEY, else
 ~/.config/nova-secrets/<seat>.key; --pins to $NOVA_SECRETS_PINS, else ~/.config/nova-secrets/pins. The current
 directory is never assumed. --as defaults to $NOVA_SECRETS_SEAT, else the short hostname; --sops
 to sops on PATH. No verb prints a value. Exit codes: 0 done, 2 refused (exec: 125). A refusal is one stderr line,
 SECRETS <VERB> REFUSED reason=<r>: <why>, r one of no-store no-seat no-key not-recipient no-name no-sops
-no-command sops git other, and for set, grant and the files they read no-pin key-changed untrusted-rule
-wrong-recipients duplicate-name not-regular grants-changed recovery-key partial.
+no-command sops git other, and for set, grant, rekey and the files they read no-pin key-changed untrusted-rule
+wrong-recipients duplicate-name not-regular grants-changed recovery-key partial mixed-recipients not-verified.
+A seat file is sealed to keys of one kind: post-quantum (age1pq1..., age-keygen -pq) or classic (age1...), never both.
 `
 
 // helpFor is the paragraph for a verb, or the whole text for "".
@@ -118,8 +132,28 @@ const maxValue = 65536
 var (
 	seatName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	envName  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	agePub   = regexp.MustCompile(`^age1[0-9a-z]{58}$`)
+	// agePub is a classic X25519 recipient (age1 and 58 characters) or a post-quantum ML-KEM-768+X25519 one (age1pq1
+	// and 1952); Go's regexp repeats at most 1000 times, so the long one is two repeats.
+	agePub = regexp.MustCompile(`^age1(pq1[0-9a-z]{1000}[0-9a-z]{952}|[0-9a-z]{58})$`)
 )
+
+// isPQ is whether an age recipient is post-quantum.
+func isPQ(pub string) bool { return strings.HasPrefix(pub, "age1pq1") }
+
+// keygenFlag is the age-keygen flag that makes a key of the recovery key's kind, the same in age 1.3 (classic by
+// default) and 1.4 (post-quantum by default): a seat key that differs would make every file of the seat mixed.
+func keygenFlag(rec string) string {
+	return map[bool]string{true: "-pq", false: "-pq=false"}[isPQ(rec)]
+}
+
+// notMixed refuses recipients that mix classic and post-quantum keys. sops seals the data key to each recipient
+// apart, so one classic recipient leaves the file open to a quantum attacker whatever the others are.
+func notMixed(file string, keys ...string) error {
+	if slices.ContainsFunc(keys, isPQ) && slices.ContainsFunc(keys, func(k string) bool { return !isPQ(k) }) {
+		return deny("mixed-recipients", "%s would be sealed to classic and post-quantum age keys together, which a quantum attacker opens through the classic one; give every seat and the recovery key keys of one kind: run: nova-secrets help rekey", file)
+	}
+	return nil
+}
 
 // tool is nova-secrets with its outside world: the program runner and process
 // replacement are fields so unit tests can stand in for sops, git and exec.
@@ -133,6 +167,8 @@ type tool struct {
 	become func(argv, env []string) error
 	// lookPath finds the command exec will become.
 	lookPath func(name string) (string, error)
+	// rename puts a re-sealed copy in its file's place (rekey).
+	rename func(oldpath, newpath string) error
 }
 
 func main() {
@@ -150,7 +186,7 @@ func main() {
 		}
 		return
 	}
-	t := tool{os.Stdin, os.Stdout, os.Stderr, os.Environ(), runProgram, become, exec.LookPath}
+	t := tool{os.Stdin, os.Stdout, os.Stderr, os.Environ(), runProgram, become, exec.LookPath, renameSynced}
 	os.Exit(t.main(os.Args[1:]))
 }
 
@@ -211,7 +247,7 @@ func (t tool) main(args []string) int {
 	}
 	var err error
 	if run, ok := map[string]func(tool, []string) error{"init": tool.initStore, "names": tool.names, "exec": tool.exec, "set": tool.set,
-		"seat add": tool.seatAdd, "seat list": tool.seatList, "seat remove": tool.seatRemove, "grant": tool.grant}[verb]; ok {
+		"seat add": tool.seatAdd, "seat list": tool.seatList, "seat remove": tool.seatRemove, "grant": tool.grant, "rekey": tool.rekey}[verb]; ok {
 		err = run(t, rest)
 	} else if verb == "seat" {
 		verb, err = "seat add", bad("the seat verbs are: seat add <seat> <age-public-key> --store <dir>, seat list --store <dir>, and seat remove <seat> --store <dir>")
@@ -238,11 +274,11 @@ func (t tool) main(args []string) int {
 }
 
 func (t tool) unknownVerb(verb string) int {
-	fmt.Fprintf(t.stderr, "nova-secrets: unknown verb %q (init, seat add, seat list, seat remove, set, grant, names, exec); run: nova-secrets help\n", verb)
+	fmt.Fprintf(t.stderr, "nova-secrets: unknown verb %q (init, seat add, seat list, seat remove, set, grant, names, exec, rekey); run: nova-secrets help\n", verb)
 	return 2
 }
 
-type opts struct{ store, as, key, sops, only, recovery, to, pins, pub string }
+type opts struct{ store, as, key, sops, only, recovery, to, pins, pub, keys, verify string }
 
 // parse reads flags after the verb's positional arguments (npos of them) and
 // fills in the defaults; also names inputs the caller found missing, so one refusal names them all.
@@ -252,7 +288,7 @@ func (t tool) parse(verb string, args []string, npos int, needKey bool, also ...
 	}
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	for name, p := range map[string]*string{"store": &o.store, "as": &o.as, "key": &o.key, "sops": &o.sops, "only": &o.only, "recovery": &o.recovery, "to": &o.to, "pins": &o.pins, "pub": &o.pub} {
+	for name, p := range map[string]*string{"store": &o.store, "as": &o.as, "key": &o.key, "sops": &o.sops, "only": &o.only, "recovery": &o.recovery, "to": &o.to, "pins": &o.pins, "pub": &o.pub, "keys": &o.keys, "verify-key": &o.verify} {
 		fs.StringVar(p, name, "", "")
 	}
 	if err = fs.Parse(args); err != nil {
@@ -265,7 +301,7 @@ func (t tool) parse(verb string, args []string, npos int, needKey bool, also ...
 		return o, nil, bad("%s", msg)
 	}
 	takes := map[string]string{"init": "store recovery pins", "seat add": "store", "seat list": "store", "seat remove": "store pins", "names": "store as",
-		"set": "store key pins as recovery sops", "grant": "to pins store key as pub recovery sops", "exec": "only store key as sops"}[verb]
+		"set": "store key pins as recovery sops", "grant": "to pins store key as pub recovery sops", "exec": "only store key as sops", "rekey": "store key keys verify-key pins sops"}[verb]
 	fs.Visit(func(f *flag.Flag) {
 		if err == nil && !slices.Contains(strings.Fields(takes), f.Name) {
 			err = bad("unknown flag --%s", f.Name)
@@ -292,7 +328,10 @@ func (t tool) parse(verb string, args []string, npos int, needKey bool, also ...
 	if verb == "grant" && o.to == "" {
 		missing = append(missing, "--to <seat>")
 	}
-	if o.pins == "" && slices.Contains([]string{"grant", "set", "seat remove"}, verb) {
+	if verb == "rekey" && (o.key == "" || o.keys == "" || o.verify == "") { // no default key: it is the recovery key
+		missing = append(missing, "--key <the recovery key now>, --keys <file>, --verify-key <the new recovery key>")
+	}
+	if o.pins == "" && slices.Contains([]string{"grant", "set", "seat remove", "rekey"}, verb) {
 		if o.pins = envValue(t.environ, "NOVA_SECRETS_PINS"); o.pins == "" {
 			o.pins = filepath.Join(t.configDir(), "pins")
 		}
@@ -311,7 +350,7 @@ func (t tool) parse(verb string, args []string, npos int, needKey bool, also ...
 	if o.sops == "" {
 		o.sops = "sops"
 	}
-	noSeat := verb == "init" || strings.HasPrefix(verb, "seat ")
+	noSeat := verb == "init" || verb == "rekey" || strings.HasPrefix(verb, "seat ")
 	if o.as == "" && !noSeat {
 		o.as = t.ownSeat() // an empty name fails the seat check below
 	}
@@ -575,8 +614,8 @@ func (t tool) bootstrap(o opts, check bool) error {
 			if err := os.MkdirAll(filepath.Dir(k), 0o700); err != nil {
 				return refuse("creating %s: %v", filepath.Dir(k), err)
 			}
-			if _, err := t.run(nil, t.environ, filepath.Dir(k), "age-keygen", "-o", k); err != nil {
-				return refuse("age-keygen -o %s: %v; install age", k, err)
+			if _, err := t.run(nil, t.environ, filepath.Dir(k), "age-keygen", "-pq", "-o", k); err != nil {
+				return refuse("age-keygen -pq -o %s: %v; install age 1.3 or later", k, err)
 			}
 			made = true
 			if err := os.Chmod(k, 0o600); err != nil {
@@ -620,7 +659,10 @@ func (t tool) seatAdd(args []string) error {
 		return refuse("%s/recovery.pub is missing or not an age public key; run: age-keygen -y <recovery.key> > %s/recovery.pub, then commit it", o.store, o.store)
 	}
 	if rec == pub {
-		return refuse("that key is the recovery key, not a seat's; make the seat a key of its own: run: age-keygen -o %s", q(t.keyFile(seat)))
+		return refuse("that key is the recovery key, not a seat's; make the seat a key of its own: run: age-keygen %s -o %s", keygenFlag(rec), q(t.keyFile(seat)))
+	}
+	if err := notMixed(seat+".yaml", pub, rec); err != nil {
+		return err
 	}
 	cfgPath := filepath.Join(o.store, ".sops.yaml")
 	cfg, err := os.ReadFile(cfgPath)
@@ -1004,12 +1046,18 @@ func plainTop(o opts, name string) (*yaml.Node, bool, error) {
 
 // decryptFile opens one seat file into its flat name -> value map.
 func (t tool) decryptFile(o opts, seat, file string) (map[string]string, error) {
+	values, err := t.openFile(o, file)
+	var r refusal
+	if err != nil && errors.As(err, &r) && r.sops {
+		return nil, t.diagnose(o, seat, file, err)
+	}
+	return values, err
+}
+
+// openFile decrypts one file of the store with --key into its flat name -> value map.
+func (t tool) openFile(o opts, file string) (map[string]string, error) {
 	out, err := t.sopsRun(o, nil, "-d", "--output-type", "json", file)
 	if err != nil {
-		var r refusal
-		if errors.As(err, &r) && r.sops {
-			return nil, t.diagnose(o, seat, file, err)
-		}
 		return nil, err
 	}
 	var raw map[string]any
@@ -1123,8 +1171,12 @@ func (t tool) encrypt(o opts, seat string, values map[string]string, rec string)
 }
 
 // seal encrypts values for file with sops --config /dev/null to exactly pub and rec, the plaintext on sops's stdin
-// only, and refuses what sops returns unless it is sealed to those two keys alone (sealedTo).
+// only, and refuses what sops returns unless it is sealed to those two keys alone (sealedTo). A classic key beside a
+// post-quantum one is refused before sops runs (notMixed).
 func (t tool) seal(o opts, values map[string]string, file, pub, rec string) ([]byte, error) {
+	if err := notMixed(file, pub, rec); err != nil {
+		return nil, err
+	}
 	plain, _ := json.Marshal(values) // ignored: a map of strings always encodes
 	out, err := t.sopsRun(o, bytes.NewReader(plain), "--config", os.DevNull, "-e", "--age", pub+","+rec, "--filename-override", file, "--input-type", "json", "--output-type", "yaml", "/dev/stdin")
 	if err == nil {
@@ -1253,6 +1305,14 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
+// renameSynced renames oldpath to newpath and syncs the directory, so the rename survives a crash.
+func renameSynced(oldpath, newpath string) error {
+	if err := os.Rename(oldpath, newpath); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(newpath))
+}
+
 // syncFile makes what was written to f durable; a test counts its calls.
 var syncFile = func(f *os.File) error { return f.Sync() }
 
@@ -1295,7 +1355,7 @@ func sopsWhy(err error, o opts, file string, keyOK bool) string {
 		return fmt.Sprintf(": the file changed since it was sealed (MAC mismatch); restore it: git -C %s checkout -- %s, or seal it again", q(o.store), q(base))
 	case 128:
 		if !keyOK {
-			return fmt.Sprintf(": the key file is not an age key (age-keygen -y %s prints none); the seat's key is AGE-SECRET-KEY-1..., one line", q(o.key))
+			return fmt.Sprintf(": the key file is not an age key (age-keygen -y %s prints none); the seat's key is AGE-SECRET-KEY-PQ-1... (or a classic AGE-SECRET-KEY-1...), one line", q(o.key))
 		}
 		return ": no key given opens it (wrong --key, or the file was sealed to other keys)"
 	}
@@ -1463,7 +1523,7 @@ func (t tool) initStore(args []string) error {
 	}
 	rec := strings.TrimSpace(o.recovery)
 	if !agePub.MatchString(rec) {
-		return bad("--recovery wants an age public key (age1...), not a private key or a file; make one: age-keygen -o recovery.key, then: age-keygen -y recovery.key")
+		return bad("--recovery wants an age public key (age1...), not a private key or a file; make one: age-keygen -pq -o recovery.key, then: age-keygen -y recovery.key")
 	}
 	if o.pins != "" { // the pin directory and the pin are checked, and the pin written, before any store write
 		if err := t.pinsOutside(o); err != nil {
@@ -1516,7 +1576,7 @@ func (t tool) initStore(args []string) error {
 	}
 	seat := t.ownSeat() // next: its seat add, with its key's public half; the age-keygen -o that makes the key first
 	key := t.keyFile(seat)
-	then := next("age-keygen", "-o", key)
+	then := next("age-keygen", keygenFlag(rec), "-o", key)
 	if pub, err := t.publicOf(opts{store: o.store, key: key}); err == nil {
 		then = next("nova-secrets", "seat", "add", seat, pub, "--store", o.store)
 	}
@@ -1733,4 +1793,217 @@ func (t tool) ledgerOf(o opts, names []string, values map[string]string) (string
 		fmt.Fprintf(&b, "%s %x\n", n, m.Sum(nil))
 	}
 	return b.String(), nil
+}
+
+// rekey re-seals every seat file to the new keys in --keys, write-ahead: each file's copy is sealed beside it and
+// opened with the new recovery key (--verify-key) to the file's values before any file is replaced; the rules, the
+// store's recovery.pub and the pins follow, in that order. A run that stops is run again and keeps what is done.
+// Model: cmd/nova-secrets/tla/Rekey.tla (Stage, Verify, Replace, Rules, Pins).
+func (t tool) rekey(args []string) error {
+	o, _, err := t.parse("rekey", args, 0, false)
+	if err != nil {
+		return err
+	}
+	for _, p := range []*string{&o.key, &o.verify} {
+		if *p, err = filepath.Abs(*p); err != nil {
+			return refuse("key path cannot be made absolute: %v", err)
+		}
+	}
+	if _, err := t.toplevel(o.store); err != nil {
+		return refuse("%s is not a git repository; run: git -C %s status", o.store, o.store)
+	}
+	keys, err := readKeys(o.keys)
+	if err != nil {
+		return err
+	}
+	newRec := keys["recovery"]
+	oldRec, err := t.publicOf(o) // --key: the recovery key; a stopped rekey may have put the new one in its place already
+	if err != nil {
+		return err
+	}
+	b, _ := os.ReadFile(filepath.Join(o.store, "recovery.pub")) // ignored: absent is checked as any other key
+	rec := strings.TrimSpace(string(b))
+	if err := t.pinsOutside(o); err != nil {
+		return err
+	}
+	pin, err := pinned(o.pins, "recovery", "")
+	if err != nil {
+		return err
+	}
+	if rec != oldRec && rec != newRec || pin != oldRec && pin != newRec {
+		return deny("key-changed", "%s/recovery.pub or the pin %s/recovery.pub is neither --key's public half %s nor the new recovery key: --key is not the recovery key, or the store was edited; settle it, then run again", o.store, o.pins, oldRec)
+	}
+	cfg, err := plainConfig(o)
+	if err != nil {
+		return err
+	}
+	var seats []string
+	newCfg, err := editRules(cfg, func(rules *yaml.Node) error {
+		for _, r := range rules.Content {
+			var m []string
+			if pr := field(r, "path_regex"); pr != nil {
+				m = ruleSeat.FindStringSubmatch(pr.Value)
+			}
+			// the old recovery key, or the new one where a stopped rekey wrote .sops.yaml and not recovery.pub
+			if age := ageOf(r); r.Kind != yaml.MappingNode || len(r.Content) != 4 || m == nil || len(age) != 2 || age[1] != oldRec && age[1] != newRec {
+				return deny("untrusted-rule", "a rule in %s/.sops.yaml is not one seat add writes (path_regex ^<seat>\\.yaml$, and age: the seat's key then the store's recovery key); fix it, then run again", o.store)
+			}
+			seats = append(seats, m[1])
+			field(r, "age").Value = keys[m[1]] + "," + newRec
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var files []string
+	grants, _ := filepath.Glob(filepath.Join(o.store, "*.grants.yaml")) // ignored: the pattern is fixed, and Glob fails only on a bad pattern
+	for _, f := range append(seatsIn(o.store), grants...) {
+		seat := strings.TrimSuffix(filepath.Base(f), ".grants.yaml")
+		if !slices.Contains(seats, seat) {
+			return deny("no-seat", "%s has a file and no rule in .sops.yaml; remove it or add its rule, then run again: run: nova-secrets seat list --store %s", seat, o.store)
+		}
+		name := map[bool]string{true: seat + ".grants.yaml", false: seat + ".yaml"}[strings.HasSuffix(f, ".grants.yaml")]
+		if _, _, err := seatFile(o, name); err != nil {
+			return err
+		}
+		files = append(files, name)
+	}
+	for k := range keys {
+		if k != "recovery" && !slices.Contains(seats, k) {
+			return bad("--keys names %s, which has no rule in .sops.yaml", k)
+		}
+	}
+	for _, s := range seats {
+		if keys[s] == "" {
+			return bad("--keys has no line for the seat %s: every seat with a rule gets a new key", s)
+		}
+	}
+	dirty, err := t.rekeyClean(o, files, keys, newCfg, newRec)
+	if err != nil {
+		return err
+	}
+	if pub, err := t.publicOf(opts{store: o.store, key: o.verify}); err != nil {
+		return err
+	} else if pub != newRec {
+		return deny("key-changed", "--verify-key is the private half of %s, not of the new recovery key in --keys", pub)
+	}
+	nw := o
+	nw.key = o.verify
+	var copies []string
+	drop := func() {
+		for _, c := range copies {
+			_ = os.Remove(filepath.Join(o.store, c)) // ignored: a copy of ours; a leftover is overwritten by the next run
+		}
+	}
+	for _, f := range files { // Stage and Verify, file by file; nothing is replaced yet
+		seat := strings.TrimSuffix(strings.TrimSuffix(f, ".yaml"), ".grants")
+		data, _ := os.ReadFile(filepath.Join(o.store, f))           // ignored: an unreadable file is not sealed to its new keys, and openFile names why it fails
+		if sealedTo(data, f, []string{keys[seat], newRec}) == nil { // re-sealed by a run that stopped
+			if _, err := t.openFile(nw, f); err != nil {
+				drop()
+				return deny("not-verified", "%s is sealed to its new keys but --verify-key does not open it: %v", f, err)
+			}
+			continue
+		}
+		values, err := t.openFile(o, f)
+		if err != nil {
+			drop()
+			return err
+		}
+		out, err := t.seal(o, values, f, keys[seat], newRec)
+		copyName := "." + strings.TrimSuffix(f, ".yaml") + ".rekey.yaml"
+		if err == nil {
+			copies = append(copies, copyName)
+			err = writeFile(filepath.Join(o.store, copyName), out, 0o600)
+		}
+		if err != nil {
+			drop()
+			return err
+		}
+		if got, err := t.openFile(nw, copyName); err != nil || !maps.Equal(got, values) {
+			drop()
+			return deny("not-verified", "the new copy of %s does not open with --verify-key to the same values; no file is replaced", f)
+		}
+	}
+	for _, c := range copies { // Replace: every copy is verified
+		f := strings.TrimPrefix(strings.Replace(c, ".rekey.yaml", ".yaml", 1), ".")
+		if err := t.rename(filepath.Join(o.store, c), filepath.Join(o.store, f)); err != nil {
+			return refuse("replacing %s: %v; each file is sealed to its old keys or its new ones, whole: run the same rekey again", f, err)
+		}
+	}
+	changed := len(copies) > 0 || string(cfg) != string(newCfg) || rec != newRec || dirty // dirty: a stopped run's, uncommitted
+	if changed {                                                                          // Rules
+		if err := writeFile(filepath.Join(o.store, ".sops.yaml"), newCfg, 0o644); err != nil {
+			return err
+		}
+		if err := writeFile(filepath.Join(o.store, "recovery.pub"), []byte(newRec+"\n"), 0o644); err != nil {
+			return err
+		}
+		if err := t.commit(o, "-f", "rekey "+strconv.Itoa(len(files))+" seat file(s)", "the files are re-sealed: run the same rekey again, or:", append(files, ".sops.yaml", "recovery.pub")...); err != nil {
+			return err
+		}
+	}
+	pins := []string{"recovery"} // Pins: the recovery pin, and each seat pinned here
+	for _, s := range seats {
+		if _, err := os.Lstat(filepath.Join(o.pins, s+".pub")); err == nil {
+			pins = append(pins, s)
+		}
+	}
+	for _, p := range pins {
+		if err := writeFile(filepath.Join(o.pins, p+".pub"), []byte(cmp.Or(keys[p], newRec)+"\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(t.stdout, "SECRETS REKEY OK seats=%d files=%d resealed=%d pins=%d %s; run: git -C %s push\n", len(seats), len(files), len(copies), len(pins), map[bool]string{true: "committed", false: "unchanged"}[changed], o.store)
+	return nil
+}
+
+// readKeys reads rekey's --keys file: "<seat> <age1pq1...>" lines and one "recovery <age1pq1...>", every key
+// post-quantum and none twice.
+func readKeys(path string) (map[string]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, refuse("--keys %s: %v", path, err)
+	}
+	keys, seen := map[string]string{}, map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		if len(f) != 2 || !seatName.MatchString(f[0]) || !agePub.MatchString(f[1]) || !isPQ(f[1]) || keys[f[0]] != "" || seen[f[1]] {
+			return nil, bad("--keys %s: each line is \"<seat> <age1pq1...>\" (a post-quantum public key: age-keygen -pq), each seat and key once", path)
+		}
+		keys[f[0]], seen[f[1]] = f[1], true
+	}
+	if keys["recovery"] == "" {
+		return nil, bad("--keys %s has no \"recovery <age1pq1...>\" line", path)
+	}
+	return keys, nil
+}
+
+// rekeyClean refuses a store with a change git has not committed, but what a stopped rekey to these keys wrote: a
+// seat file sealed to its new keys, and .sops.yaml and recovery.pub as rekey writes them; dirty is whether there is
+// such a change. A person can then undo the rekey with git alone.
+func (t tool) rekeyClean(o opts, files []string, keys map[string]string, newCfg []byte, newRec string) (dirty bool, err error) {
+	out, err := t.gitRun(o.store, "status", "--porcelain", "-z", "--untracked-files=no")
+	if err != nil {
+		return false, deny("git", "git status in %s failed (%v)", o.store, exitOf(err))
+	}
+	for _, e := range strings.Split(string(out), "\x00") {
+		if len(e) < 4 {
+			continue
+		}
+		p := e[3:]
+		data, _ := os.ReadFile(filepath.Join(o.store, p)) // ignored: a path git names that cannot be read is not rekey's own change
+		seat := strings.TrimSuffix(strings.TrimSuffix(p, ".yaml"), ".grants")
+		ours := slices.Contains(files, p) && sealedTo(data, p, []string{keys[seat], newRec}) == nil ||
+			p == ".sops.yaml" && string(data) == string(newCfg) || p == "recovery.pub" && string(data) == newRec+"\n"
+		if !ours {
+			return false, deny("git", "%s has a change git has not committed (%s); rekey starts from a committed store, so git can undo it: run: git -C %s status", o.store, p, o.store)
+		}
+		dirty = true
+	}
+	return dirty, nil
 }

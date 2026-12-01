@@ -326,6 +326,15 @@ if(NEXUS_WINDOW)
     add_test(NAME frame_host_unit COMMAND nexus_frame_host_tests)
     set_tests_properties(frame_host_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+    # The UI voice's cues (test_ui_audio_cue.cpp): the shipped nudge a little louder than the send blip, one-note cues as
+    # before, notes stepping cleanly. Rendered in memory, as the voice plays them: no device, no clock.
+    add_executable(nexus_ui_audio_cue_tests test_ui_audio_cue.cpp)
+    target_compile_options(nexus_ui_audio_cue_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ui_audio_cue_tests PRIVATE nexus_view nexus_ui_audio_cue)
+    target_compile_definitions(nexus_ui_audio_cue_tests PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+    add_test(NAME ui_audio_cue_unit COMMAND nexus_ui_audio_cue_tests)
+    set_tests_properties(ui_audio_cue_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     # The first switch from the Dashboard to an AI's tab as the iOS window draws it, above an on-screen keyboard whose
     # rect comes on time, early, late, with a gap or never (test_keyboard_frames.cpp): the focus and the keyboard settle
     # once and no frame asks for another. A kit with no window, the system's fonts, made-up time.
@@ -355,6 +364,17 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_disconnected_tests PRIVATE nexus_frame)
     add_test(NAME disconnected_unit COMMAND nexus_disconnected_tests)
     set_tests_properties(disconnected_unit PROPERTIES LABELS unit TIMEOUT 30)
+
+    # The help sheet (/help; src/help_sheet.h, drawn by view.cpp, its input taken by FrameHost through helpInput):
+    # opened and closed by its keys with the draft untouched, modal, still across open, held and close, scrolled by
+    # keys and pixels, laid out again on a resize with nothing clipped; planHelp's breakpoints; every binding on the
+    # sheet and in a group; a rebound key and a regrouped sheet from the person's layer. Made-up time.
+    add_executable(nexus_help_overlay_tests test_help_overlay.cpp)
+    target_compile_options(nexus_help_overlay_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_help_overlay_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_help_overlay_tests PRIVATE nexus_frame)
+    add_test(NAME help_overlay_unit COMMAND nexus_help_overlay_tests)
+    set_tests_properties(help_overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # Where every popup stands (view.cpp popupLayer, Prax's centred dialogs): each kind's card at the window's middle,
     # across and down, at three window sizes, the transcript scrolled; over the real frame code as the desktop app
@@ -439,6 +459,20 @@ if(NEXUS_WINDOW)
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/state_screenshot
             -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_state_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # The same with the help sheet open over the page, scrolled partway, at a size of its own (--help-sheet).
+        add_test(NAME window_help_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/help_screenshot
+            "-DEXTRA=--help-sheet;--help-scroll;300;--size;1280x800" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_help_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # The help sheet with its banner at its top, at a laptop's, a MacBook's and a large display's sizes, a narrow
+        # window (cropped from the right), a very narrow one and a short one (capped at a fifth of the height).
+        foreach(size 1280x800 1728x1117 2560x1440 860x1117 480x900 1728x600)
+            add_test(NAME window_help_banner_${size} COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+                -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/help_banner_${size} "-DEXTRA=--help-sheet;--size;${size}"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+            set_tests_properties(window_help_banner_${size} PROPERTIES LABELS functional TIMEOUT 60)
+        endforeach()
     endif()
 
     # /restart's handshake with the real, built window, in a home of its own under the build directory

@@ -116,6 +116,14 @@
     "hold": {
       "gain": 0
     },
+    "nudge": {
+      "duration_ms": 220,
+      "from_hz": 660,
+      "gain": 0.053,
+      "notes": 2,
+      "synth": false,
+      "to_hz": 990
+    },
     "open": {
       "duration_ms": 145,
       "from_hz": 310,
@@ -209,6 +217,8 @@
     "person_flash_seconds": 0.15,
     "person_ink": "#ffffff",
     "radius": 25.2,
+    "scanner_nudge_peak": 1,
+    "scanner_nudge_seconds": 0.3,
     "sent_outline_width": 0,
     "show_notices": true,
     "show_tools": true,

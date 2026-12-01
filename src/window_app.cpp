@@ -146,6 +146,7 @@ bool shortcut(const PrJson* d, Index row, Shortcut& out) {
     else if (op == "copy_message") out.command = WindowCommand::CopyMessage;
     else if (op == "hide_mode") out.command = WindowCommand::HideMode;
     else if (op == "reload_dashboard") out.command = WindowCommand::ReloadDashboard;
+    else if (op == "help") out.command = WindowCommand::Help;
     else return false;
     return true;
 }
@@ -318,7 +319,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
                 key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
                 key != "scanner_curve" && key != "scanner_motion" && key != "scanner_pause" && key != "scanner_ease" && key != "scanner_fade" &&
                 key != "scanner_gap" && key != "highlight_seconds" && key != "flash_seconds" &&
-                key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "highlight_energy") {
+                key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "scanner_nudge_peak" && key != "scanner_nudge_seconds" && key != "highlight_energy") {
             why = "unknown transcript_style field: " + std::string(key);
             return false;
         }
@@ -463,6 +464,8 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"scanner_seconds", 15}, style.scannerSeconds, 0.4, 10) &&
         readPoints(d, obj, {"scanner_pulse_floor", 19}, style.scannerPulseFloor, 0, 1) &&
         readPoints(d, obj, {"scanner_peak", 12}, style.scannerPeak, 1, 8) &&
+        readPoints(d, obj, {"scanner_nudge_peak", 18}, style.scannerNudgePeak, 0, 1) &&
+        readPoints(d, obj, {"scanner_nudge_seconds", 21}, style.scannerNudgeSeconds, 0.05, 2) &&
         readColor(d, obj, {"person_ink", 10}, style.personInk) &&
         readColor(d, obj, {"bus_ink", 7}, style.busInk) &&
         readOptionalColor(d, obj, {"read_path_ink", 13}, style.readPathInk) &&
@@ -507,6 +510,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                 readPoints(doc, item, {"to_hz", 5}, chirp.endHz, 40, 8000) &&
                 readPoints(doc, item, {"duration_ms", 11}, chirp.durationMs, 5, 1500) &&
                 readFlag(doc, item, {"synth", 5}, chirp.synth) &&
+                readPoints(doc, item, {"notes", 5}, chirp.notes, 1, kChirpMostNotes) && chirp.notes == std::floor(chirp.notes) &&
                 readPoints(doc, item, {"gain", 4}, chirp.gain, 0, 1));
         };
         if (prJsonKind(doc, sounds) != PrJsonKind_Object || !cue({"copy", 4}, surface.copyChirp) || !cue({"tab", 3}, surface.tabChirp) ||
@@ -514,6 +518,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                 !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) ||
                 !cue({"dialog", 6}, surface.dialogChirp) || !cue({"cancel", 6}, surface.cancelChirp) ||
                 !cue({"startup", 7}, surface.startupChirp) || !cue({"step", 4}, surface.stepChirp) || !cue({"discard", 7}, surface.discardChirp) || !cue({"hold", 4}, surface.holdChirp) || !cue({"send", 4}, surface.sendChirp) ||
+                !cue({"nudge", 5}, surface.nudgeChirp) ||
                 !cue({"ready", 5}, surface.readyChirp)) return false;
     }
     const auto quiet = prJsonMember(doc, 0, {"notification_quiet_ais", 22});
@@ -930,6 +935,11 @@ double lockIdleSeconds(policy::Host& host, std::string& why) {
     const auto answer = host.decide({}, "app.lock", "{}", why);
     if (!why.empty()) return kLockIdleMinutesDefault * 60;
     return lockIdleSecondsFrom(answer, why);
+}
+
+bool readSurfaceFrom(const std::string& answer, AccountSurface& surface) {
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    return prJsonParse(doc.get(), {answer.data(), answer.size()}, nullptr) && readSurface(doc.get(), surface);
 }
 
 double lockIdleSecondsFrom(const std::string& answer, std::string& why) {

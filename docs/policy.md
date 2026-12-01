@@ -152,7 +152,9 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |
 
 `/account` and `/login` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
-argument is `account`, `login` or `logout`.
+argument is `account`, `login` or `logout`, with or without words after them. The window's `ui` carries
+`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/login `, `/switch ` and
+`/select `.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -217,7 +219,7 @@ The legacy `lock` event and `lock_idle_minutes` value are retained for compatibi
 component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
-Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. The stock handler returns Markdown: a short intro, then a heading per group (slash commands, window and overlay, tabs, prompt and transcript, editing the prompt), each over a two-column table with one key or command per row, which the window draws as any Markdown table (below). A fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
+Type `/help` in an AI tab, or press Command-? on any tab, to open the help sheet: a full-window overlay over the whole page, tabs included, that Escape (or Command-? again) closes with the draft untouched. It works while signed out. It shows the slash commands and the keyboard side by side (stacked when the window is narrow), each in groups by function, one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
 
 `/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
 handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
@@ -378,7 +380,8 @@ to `false` to hide those transcript entries in the client. Their history stays a
 again. `hidden_notice_fragments` hides only notices containing one of its case-sensitive strings (at most 32
 nonempty strings of at most 256 bytes). It never hides user messages, AI replies or tools. The shipped profile hides
 routine authentication and account-switch history, including expired sign-in attempts. Visible app responses use
-left-aligned dark bubbles with white text and the shared Markdown renderer, including `/help`, `/info`.
+left-aligned dark bubbles with white text and the shared Markdown renderer, including `/info`; `/help` opens its
+own full-window sheet.
 Other failures and command responses remain visible; `/help` remains available. Setting the list to `[]` restores the
 hidden history. In `transcript_style`, `"tool_prompts": {"Bash": "$ "}` displays Bash activity as a selectable monospace command. Each key matches the tool name exactly. With both `tool_previews` and `tool_prompts` empty, entries use their original tool labels. Apply the client policy to see the changes in a running window.
 
@@ -517,7 +520,7 @@ echo '{"ai":"reviewer","intent":"send","text":"hello","model":"","queued":0,"bus
 | Server `message` | Receives the same text and session fields with `intent` (`send` or `queue`) and server-side `busy` (an open turn). Returns a command list. |
 | Server `new_session` | Receives `ai`, driver `defaults`, an optional `source` session, and an optional `roster` with `linked`, `preferred`, `instances` and `can_auto_account`. Returns optional boolean `auto_account` (default false) and string fields `account`, `instance`, `model` and `effort`. The host validates these before creating the session. |
 
-Server message command lists accept up to 16 operations; client lists accept up to 128 so `/help` can document the complete command and keyboard reference. Each operation is a dictionary with an `op` field. A `notice`
+Server message command lists accept up to 16 operations; client lists accept up to 128. Each operation is a dictionary with an `op` field. A `notice`
 carries `text`. A client `draft` replaces the current draft. A final `send` or `queue` can supply replacement
 `text` or use the input. A final server `goal` with text starts or replaces a five-minute session goal and sends it immediately; empty text stops it, and omitted text reports its status (see `docs/goals.md`). A final server `native` names a registered service in `name` and can supply input
 `text`. An empty list consumes the input. The server validates the entire plan before acting and commits its
@@ -691,9 +694,25 @@ names, and the server's `server/conversation.star` `_command` answers its server
 
 A window row is never sent, in any state (Glenn, 2026-12-01: `/switch glenn.fiedler@gmail.com` went to the AI). The
 account commands (`/select`, `/switch`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
-and no picker is (the sign-in reminder's card up too); and a window row that nothing took by the time `prompt_key`
-decides (words after one that takes none, say) is answered with one line saying it was not sent and how to use it,
-the draft kept (`policy_window_commands_test`).
+and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
+is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
+command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
+the person's next key, as every line under the transcript does. `/usage` and `/info` answer with words after them
+(`policy_unit_window_commands`, `account_menu_unit`):
+
+| Typed | Does |
+|:--|:--|
+| `/help <anything>` | opens help |
+| `/account <anything>` | opens the account dialog |
+| `/switch <email>`, `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
+| `/login <email>` | starts that account's sign-in, as choosing it on the card does; none of this AI's: the same line |
+| `/logout <anything>` | one line: it takes nothing after it |
+| `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
+| `/loud <anything>` | one line: it takes nothing after it |
+| `/secrets <name>`, `/secrets set <name>` | the vault; anything else: one line with the forms |
+| `/stop <anything>` | stops |
+| `/close <anything>` | one line: type `/close` alone, it asks first |
+| `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
@@ -702,7 +721,7 @@ the draft kept (`policy_window_commands_test`).
 | `/usage` | server | no | answers what is known | answers what is known |
 | `/account` | window | no | opens its dialog | opens its dialog |
 | `/select`, `/switch` | window | no | dialog, or switches to the email given | dialog, or switches |
-| `/login` | window | no | opens its card | opens its card |
+| `/login`, `/login <email>` | window | no | opens its card, or signs in to the account given | opens its card, or signs in |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear`, `/goal off` | server | no | answers, stops | answers, stops |
@@ -812,8 +831,11 @@ Each segment uses the same dimensions as the prompt cursor. Each active agent ge
 the remaining count numerically. `scanner_gap` sets the space between cells in points before zoom. The strip starts on the AI’s left edge (“One left edge, one right edge”, below); it has no offset of its own.
 `highlight_seconds` sets the duration of a complete selection pulse (default 4 seconds). `flash_seconds` sets the selection flash’s exponential decay time (default 0.22 seconds). Idle settles to one cell in the prompt fill. Set `scanner_seconds`
 (0.4–10, default 1.5) for a full sweep, `scanner_peak` (1–8, default 3) for peak linear light,
-and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. Reduced motion
-disables the sweep and collapse. Both the overlay and opaque windows request HDR. Prax preserves transparency and falls back to SDR on displays without HDR.
+and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. The empty Enter that
+interrupts a working AI (the nudge, `sounds.nudge`) flashes the whole strip: every cell lights to `scanner_nudge_peak` (0–1,
+default 1, the head's full light) at once and fades back over `scanner_nudge_seconds` (0.05–2, default 0.3), easing out, while
+the sweep restarts from the left edge, moving right; a second nudge during the fade starts both afresh. Reduced motion
+disables the sweep, the collapse and the flash. Both the overlay and opaque windows request HDR. Prax preserves transparency and falls back to SDR on displays without HDR.
 
 #### The four states of the activity cursor
 
@@ -896,7 +918,7 @@ the credits; the account is the session's), a restart forgets it with the bubble
 
 ### Editing motion in the client profile
 
-Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript.
+Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays when an empty Enter interrupts a working AI to read its queued prompts, in place of the send blip for the prompt that opens its next turn: a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
 
 The shipped `transcript_style.tool_previews` displays file operations with an action and filename, tool lookups with the selected name, and task controls with a short label. A tail monitor shows the filename it watches. The stored tool summary keeps the original details.
 
@@ -952,7 +974,7 @@ values for the `ui_*` groups are generated from the shipped JSON at build time, 
 not require maintaining a second list in C++.
 
 The server also handles `app.notice`: input `{kind, ...named_fields}` produces a JSON string for command acknowledgements.
-The shipped `client/window.star` formats `/help`; `server/conversation.star` formats `/info`, `/usage` (last reported included usage by harness and subscription account), model/effort lists,
+The shipped `client/window.star` gives the help sheet (`app.help`); `server/conversation.star` formats `/info`, `/usage` (last reported included usage by harness and subscription account), model/effort lists,
 setting acknowledgements and goal status as Markdown. Native state changes and validation remain authoritative.
 
 The client window operation `["select_prompt", "start"|"end"]` extends the focused AI prompt selection to the corresponding document edge, retaining its anchor. It does nothing outside a focused AI prompt or during input-method composition.

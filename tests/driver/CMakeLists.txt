@@ -141,7 +141,7 @@ if(NEXUS_SERVER_PARTS)
     add_dependencies(model_checks steering_walk)
 endif()
 tlc_test(tlc_supervisor_steering Steering Steering.cfg pass WORKERS 4)
-tlc_test(tlc_supervisor_steering_three Steering SteeringThree.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_steering_three Steering SteeringThree.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_steering_wide Steering SteeringWide.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_supervisor_steering_wide_rest Steering SteeringWideRest.cfg pass WORKERS 8 NIGHTLY)
 foreach(witness Twice:invariant:AtMostOnce Drop:invariant:NeverLost EarlyFollow:action:FollowAtRunEnd
@@ -230,7 +230,7 @@ steering_trace_test(tlc_supervisor_steering_trace_faulty_write_settled_rejected 
 # wrote zero only when the parent's turn completed, and which never saw Codex 0.16x's subAgentActivity starts.
 # drivers/rpc/test_driver.py (CodexAgentCount, test_codex_reports_*) holds the driver to the same behaviours.
 tlc_test(tlc_rpc_child_agents RpcChildAgents RpcChildAgents.cfg pass)
-tlc_test(tlc_rpc_child_agents_kept RpcChildAgents RpcChildAgentsKept.cfg pass)
+tlc_test(tlc_rpc_child_agents_kept RpcChildAgents RpcChildAgentsKept.cfg pass NIGHTLY)
 tlc_test(tlc_rpc_child_agents_wide RpcChildAgents RpcChildAgentsWide.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_rpc_child_agents_kept_wide RpcChildAgents RpcChildAgentsKeptWide.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_rpc_child_agents_witness_zero_on_success WRpcZeroOnSuccess WRpcZeroOnSuccess.cfg invariant
@@ -303,7 +303,7 @@ endforeach()
 # background shell runs or Claude has a result queued), one that counts shells but never says busy and one that ends
 # without stopping its background commands; and the
 # binding, the driver's own walk (test/agents-walk.ts), with each fault shown rejected.
-tlc_test(tlc_claude_child_agents ClaudeChildAgents ClaudeChildAgents.cfg pass)
+tlc_test(tlc_claude_child_agents ClaudeChildAgents ClaudeChildAgents.cfg pass NIGHTLY)
 tlc_test(tlc_claude_child_agents_wide ClaudeChildAgents ClaudeChildAgentsWide.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_claude_child_agents_witness_all_tasks WClaudeAllTasks WClaudeAllTasks.cfg invariant PROPERTY DriverExact)
 tlc_test(tlc_claude_child_agents_witness_any_run WClaudeAnyRun WClaudeAnyRun.cfg invariant PROPERTY DriverExact)

@@ -21,11 +21,11 @@ pub const LAYER_VERSION: u64 = 1;
 pub const CLIENT_KEYS: &[&str] = &[
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
     "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
-    "copy_message_keys", "find_bar_keys", "find_keys", "hide_mode_keys", "hold_on_enter", "limit_choice_keys",
-    "lock_idle_minutes", "message_card", "model_effort_keys", "notification_quiet_ais", "output_selection_keys",
-    "overlay_hotkey", "overlay_opacity", "prompt_commands", "prompt_selection_shortcuts", "prompt_style",
-    "quote_style", "reload_dashboard_keys", "reorder_tabs", "show_tabs", "sign_in_on_select", "sounds", "tab_groups",
-    "tab_labels", "tab_navigation", "tab_navigation_wrap", "tab_reorder", "tab_style", "tab_types",
+    "copy_message_keys", "find_bar_keys", "find_keys", "help", "help_keys", "hide_mode_keys", "hold_on_enter",
+    "limit_choice_keys", "lock_idle_minutes", "message_card", "model_effort_keys", "notification_quiet_ais",
+    "output_selection_keys", "overlay_hotkey", "overlay_opacity", "prompt_commands", "prompt_selection_shortcuts",
+    "prompt_style", "quote_style", "reload_dashboard_keys", "reorder_tabs", "show_tabs", "sign_in_on_select", "sounds",
+    "tab_groups", "tab_labels", "tab_navigation", "tab_navigation_wrap", "tab_reorder", "tab_style", "tab_types",
     "transcript_scroll_keys", "transcript_style", "ui_colors", "ui_flags", "ui_fonts", "ui_keys", "ui_palette",
     "ui_scroll", "ui_style", "ui_text",
 ];

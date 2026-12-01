@@ -757,6 +757,91 @@ void switchWorksOutOfCredits() {
     CHECK(arrows.switches() == std::vector<std::string>{"set:7:a2"});
 }
 
+// /login <email> or /login <name> starts that account's sign-in at once, the one the /login card's row starts, and the
+// card is that account's; nothing goes to the AI and no notice says it was a command (Glenn, 2026-12-01, of the generic
+// line a typed "/login <email>" got: "Please do not show me noise like this"). An account that is not this AI's gets one short line naming the ones that are, and the draft
+// stays; the line goes on the next key. Tab completes the email after /login and /switch. Plants: bind /login only
+// alone (window.star), or drop "/login" from AccountMenu's argument path (view.cpp): no claim is sent; drop the
+// problem's clear in FrameHost::event: the line sticks.
+void loginWithAnAccountStartsItsSignIn() {
+    for (const std::string typed : {"spare@example.test", "SPARE@Example.test", "a3"}) {
+        Window w;
+        w.command("/login " + typed);
+        w.frame();
+        CHECK(w.switches() == std::vector<std::string>{"7:a3"});
+        for (const auto& a : w.link.sent)
+            CHECK(a.kind != sync::ActionKind::Send && a.kind != sync::ActionKind::Queue);
+        CHECK(w.model.tab(w.model.active()).draft.empty());
+        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
+        CHECK(w.host.signIn.activeAccount == "a3");
+        CHECK(w.view.problem.find("Nexus command") == std::string::npos);
+    }
+    Window unknown;
+    unknown.command("/login glenn@x.dev");
+    unknown.frame();
+    CHECK(unknown.switches().empty());
+    for (const auto& a : unknown.link.sent)
+        CHECK(a.kind != sync::ActionKind::Send && a.kind != sync::ActionKind::Queue);
+    CHECK(unknown.view.problem == "No account glenn@x.dev here. Accounts: person@home.test, " + kLong + ", spare@example.test");
+    CHECK(unknown.model.tab(unknown.model.active()).draft == "/login glenn@x.dev");
+    unknown.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Left, PrAppKeyCode_ArrowLeft));
+    unknown.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Left, PrAppKeyCode_ArrowLeft));
+    unknown.frame();
+    CHECK(unknown.view.problem.empty());
+
+    for (const char* verb : {"/login ", "/switch "}) {
+        Window tab;
+        tab.model.set_draft(tab.model.active(), std::string(verb) + "sp");
+        tab.view.prompted = ~std::size_t(0);
+        tab.frame();
+        tab.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Tab, PrAppKeyCode_Tab));
+        tab.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Tab, PrAppKeyCode_Tab));
+        tab.frame();
+        CHECK(tab.model.tab(tab.model.active()).draft == std::string(verb) + "spare@example.test");
+        tab.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Tab, PrAppKeyCode_Tab));
+        tab.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Tab, PrAppKeyCode_Tab));
+        tab.frame();
+        CHECK(tab.model.tab(tab.model.active()).draft == std::string(verb) + "person@home.test");
+    }
+}
+
+// Every window command with a word after it, typed and Enter pressed: it does the obvious thing (a dialog, help, a stop,
+// a setting) or shows one short line; nothing is ever sent to the AI and no line says it was a command. Plant: put back
+// the generic was-not-sent answer in window.star prompt_key, or bind /account only alone.
+void windowCommandsTakeAWordAfterThem() {
+    using D = AccountMenuView::Dialog;
+    for (const char* text : {"/help me", "/account x", "/select x", "/switch x", "/login x", "/logout x", "/quiet x",
+                             "/quiet on", "/loud x", "/secrets a b c", "/stop now", "/close x", "/restart x", "/quit x"}) {
+        Window w;
+        int quits = 0, restarts = 0;
+        w.view.quit = [&] { ++quits; };
+        w.view.restartClient = [&] { ++restarts; };
+        std::vector<bool> quiet;
+        w.view.setQuiet = [&](bool q) { quiet.push_back(q); };
+        const auto before = w.link.sent.size();
+        w.command(text);
+        w.frame();
+        bool sends = false;
+        for (auto i = before; i < w.link.sent.size(); ++i)
+            sends |= w.link.sent[i].kind == sync::ActionKind::Send || w.link.sent[i].kind == sync::ActionKind::Queue;
+        const std::string t = text;
+        const auto draft = w.model.tab(w.model.active()).draft;
+        bool ok = !sends && w.view.problem.find("Nexus command") == std::string::npos &&
+                  w.view.problem.find("not sent to the AI") == std::string::npos && quits == 0 && restarts == 0;
+        if (t == "/help me") ok = ok && w.view.help.open && draft.empty();
+        else if (t == "/account x") ok = ok && w.view.accounts.dialog == D::Account && draft.empty();
+        else if (t == "/quiet on") ok = ok && quiet == std::vector<bool>{true} && draft.empty();
+        else if (t == "/stop now") ok = ok && draft.empty() && w.link.sent.size() == before + 1 &&
+                                       w.link.sent.back().kind == sync::ActionKind::Stop;
+        else ok = ok && draft == t && !w.view.problem.empty() && w.view.problem.size() < 240 && quiet.empty();
+        if (!ok) {
+            std::fprintf(stderr, "%s: draft \"%s\", problem \"%s\", dialog %d\n", text, draft.c_str(),
+                w.view.problem.c_str(), int(w.view.accounts.dialog));
+            ++failures;
+        }
+    }
+}
+
 // Every Nexus slash command runs when the AI is out of credits and when its account is signed out (the sign-in card
 // put aside, as the person must to type)
 // (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and "you should think about all the slash
@@ -847,7 +932,7 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
                 if (signedOut && std::string(row.text) == "/clear")   // signed out, /clear clears the window's own copy
                     ok = !claim && !sendsText && draft.empty();
                 break;
-            case Does::Help: ok = ok && !sendsText && w.view.helpTab.has_value() && draft.empty(); break;
+            case Does::Help: ok = ok && !sendsText && w.view.help.open && draft.empty(); break;
             case Does::Picker: ok = ok && !sendsText && w.view.choiceKind == std::string(row.text).substr(1); break;
             case Does::Secrets: ok = ok && !sendsText && draft.empty() && w.view.problem.empty(); break;
             case Does::Dialog:
@@ -950,6 +1035,8 @@ int main() {
     arrowsSelectOnlySavedSlots();
     selectChoosesTheSessionSlot();
     switchWorksOutOfCredits();
+    loginWithAnAccountStartsItsSignIn();
+    windowCommandsTakeAWordAfterThem();
     everyCommandRunsOutOfCreditsAndSignedOut();
     loginEnrollsOnlyItsSlot();
     logoutKeepsSelectedSlot();

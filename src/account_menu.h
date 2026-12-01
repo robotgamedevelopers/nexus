@@ -15,6 +15,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -70,6 +71,32 @@ inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster
         if (pickable(a) && (!onlySignedOut || a.needsSignIn)) rows.push_back({a.name, accountShownAs(a), false, false});
     }
     return rows;
+}
+
+// The account a person typed after /login, /switch or /select: a row whose shown text (its email, else its label, else
+// its name) is `typed` in any case, or whose name on the server is `typed`. None unless exactly one account matches.
+inline std::optional<std::string> accountNamed(const std::vector<AccountMenuRow>& rows, std::string_view typed) {
+    const auto lower = [](std::string_view s) {
+        std::string out(s);
+        for (auto& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return out;
+    };
+    const auto want = lower(typed);
+    std::optional<std::string> found;
+    for (const auto& row : rows) {
+        if (row.account.empty() || (lower(row.text) != want && row.account != typed)) continue;
+        if (found && *found != row.account) return std::nullopt;
+        found = row.account;
+    }
+    return found;
+}
+
+// The one line when `typed` names none of `rows`: "No account x here. Accounts: a, b, c" (Glenn, 2026-12-01: no noise).
+inline std::string noSuchAccount(const std::vector<AccountMenuRow>& rows, std::string_view typed) {
+    std::string known;
+    for (const auto& row : rows)
+        if (!row.account.empty()) known += (known.empty() ? "" : ", ") + row.text;
+    return "No account " + std::string(typed) + " here. " + (known.empty() ? "This AI has no accounts." : "Accounts: " + known);
 }
 
 // A rectangle in the window's viewport, in points (layout px).

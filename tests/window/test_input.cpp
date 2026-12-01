@@ -500,10 +500,14 @@ void enterHoldsAndEmptyEnterSendsExactlyTheText() {
 // An empty Enter while the AI works with prompts queued, and nothing held, asks the server to stop the turn and read the
 // queue (View::takeQueue; Glenn, 2026-11-30: "stop what you are doing and read any queued up prompts"). Idle, with
 // nothing queued, or with something held (which the empty Enter releases), it asks nothing; text in the prompt is held.
+// The take's sound, the nudge, is the frame host's (frame_host.cpp takeQueue, test_frame_host.cpp): the view plays none
+// of its own for it, and the hold keeps its own sound.
 void emptyEnterWhileWorkingTakesTheQueue() {
     Harness h;
     int takes = 0;
     h.view.takeQueue = [&] { ++takes; };
+    std::vector<const Chirp*> played;
+    h.view.playChirp = [&](const Chirp& cue) { played.push_back(&cue); };
     CursorState cursor = CursorState::Working;
     h.view.cursor = [&](std::size_t) { return cursor; };
     h.enter();                                      // working, nothing queued: nothing
@@ -515,12 +519,14 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     CHECK(h.active().queue.size() == 2 && h.active().draft.empty());
     h.enter();                                      // working, two queued: the take
     CHECK(takes == 1 && h.stops == 0 && h.active().transcript.empty() && h.active().held.empty());
+    CHECK(played.empty());
     h.type("   ");
     h.enter();                                      // whitespace only is empty
     CHECK(takes == 2 && h.active().draft.empty() && h.active().held.empty());
     h.type("later");
     h.enter();                                      // text is held, as ever
     CHECK(takes == 2 && h.active().held == "later");
+    CHECK(played.size() == 1 && played[0] == &h.view.windowApp.surface.holdChirp);
     h.enter();                                      // something held: the empty Enter releases it
     CHECK(takes == 2 && h.active().held.empty());
     cursor = CursorState::Idle;
@@ -847,7 +853,7 @@ void quitCommandQuitsTheClientOnly() {
     h.type("/help");
     h.enter();
     h.frame();
-    CHECK(h.view.helpText.find("/quit") != std::string::npos);
+    CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/quit") != std::string::npos);
     CHECK(h.quits == 2);
 }
 
@@ -5583,6 +5589,76 @@ int scannerFrames(int argc, char** argv) {
     return 0;
 }
 
+// `nexus_input_tests --nudge-shot DIR`: the scanner at the nudge (the empty Enter that interrupts a working AI; Glenn,
+// 2026-12-01: "make the whole knight rider display flash bright then quickly fade on the nudge too" and "reset it to
+// left of sweep."), drawn at 2x through the window's offscreen frame on made-up time: one frame before the nudge (the
+// head mid-sweep), at it (every lamp at the peak), half way through the fade, and at its end (the sweep from the left
+// edge). Writes DIR/nudge-0-before.png, nudge-1-at.png, nudge-2-mid.png, nudge-3-end.png, each the strip cropped, and
+// DIR/nudge-strip.png with the four stacked top to bottom in that order.
+int nudgeShot(const char* dir) {
+    const PrVec2 extent{520, 260};
+    const float ratio = 2;
+    const uint32_t w = uint32_t(extent.x * ratio), hgt = uint32_t(extent.y * ratio);
+    Harness h;
+    h.extent = h.view.extent = extent;
+    h.model.append(0, Entry{EntryKind::AI, "Working with eight agents."});
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.view.activeAgents = [](std::size_t) { return 8u; };
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    shot.frameAt(1000, 1.0 / 60); // the sweep starts here
+    const auto& style = h.view.windowApp.transcriptStyle;
+    const double nudged = 1000 + 3 + 0.6;   // two cycles warm, then the head well along the strip
+    for (double t = 1000 + 1.0 / 60; t < nudged - 1.0 / 60; t += 1.0 / 60) shot.frameAt(t, 1.0 / 60);
+    struct Still {
+        const char* name;
+        double time;
+    };
+    const Still stills[] = {{"nudge-0-before", nudged - 1.0 / 60}, {"nudge-1-at", nudged},
+        {"nudge-2-mid", nudged + style.scannerNudgeSeconds / 2}, {"nudge-3-end", nudged + style.scannerNudgeSeconds}};
+    uint32_t x0 = 0, y0 = 0, cw = 0, ch = 0;
+    std::vector<uint8_t> strip;
+    double last = nudged - 2.0 / 60;
+    for (const Still& still : stills) {
+        if (still.time == nudged) {
+            h.view.time = nudged;
+            h.view.nudgeScanner(h.model.tab(h.model.active()).id);
+        }
+        for (double t = last + 1.0 / 60; t < still.time - 1e-9; t += 1.0 / 60) shot.frameAt(t, 1.0 / 60);
+        shot.frameAt(still.time, 1.0 / 60);
+        last = still.time;
+        PrLayoutTree* tree = prUiTree(shot.ui());
+        PrLayoutNode row = kPrLayoutNodeNone;
+        for (auto n = prLayoutNodeFirstChild(tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n))
+            row = n;
+        if (!cw) {
+            PrRect lamps{1e9f, 1e9f, -1e9f, -1e9f};
+            for (auto n = prLayoutNodeFirstChild(tree, row); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(tree, n)) {
+                const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
+                lamps = {std::min(lamps.left, r.left), std::min(lamps.top, r.top), std::max(lamps.right, r.right),
+                    std::max(lamps.bottom, r.bottom)};
+            }
+            const float padX = 28 * ratio, padY = 16 * ratio;
+            x0 = uint32_t(std::max(0.f, lamps.left * ratio - padX));
+            y0 = uint32_t(std::max(0.f, lamps.top * ratio - padY));
+            cw = std::min(w - x0, uint32_t((lamps.right - lamps.left) * ratio + 2 * padX)) & ~1u;
+            ch = std::min(hgt - y0, uint32_t((lamps.bottom - lamps.top) * ratio + 2 * padY)) & ~1u;
+        }
+        std::vector<uint8_t> bytes, crop(size_t(cw) * ch * 4);
+        if (!shot.pixels(bytes, false)) return 1;
+        for (uint32_t y = 0; y < ch; ++y)
+            std::memcpy(&crop[size_t(y) * cw * 4], &bytes[(size_t(y0 + y) * w + x0) * 4], size_t(cw) * 4);
+        strip.insert(strip.end(), crop.begin(), crop.end());
+        const std::string path = std::string(dir) + "/" + still.name + ".png";
+        if (!writePng(crop, {cw, ch}, path.c_str())) return 1;
+        std::printf("wrote %s (%.3f s after the nudge)\n", path.c_str(), still.time - nudged);
+    }
+    const std::string path = std::string(dir) + "/nudge-strip.png";
+    if (!writePng(strip, {cw, ch * 4}, path.c_str())) return 1;
+    std::printf("wrote %s: before, at, mid-fade, end, top to bottom\n", path.c_str());
+    return 0;
+}
+
 // `nexus_input_tests --cursor-states-shot DIR`: the state cursor in its four looks (cursor.h CursorLook) drawn at 2x
 // (offscreen.h) under one reply, side by side, left to right: idle (solid grey: stopped, waiting for input), working
 // (the pulse), lost (the hollow outline: nexus does not know right now) and broken (red). Writes
@@ -7292,52 +7368,38 @@ void slashRestartRestartsTheWindowOnly() {
     CHECK(h.view.problem.find("not supported here") != std::string::npos);
 }
 
-// /help is Markdown in sections: an intro, then headings each over a two-column table, one row per key or command,
-// and no line a run-on of several. /restart is among the commands, saying it restarts the window only.
-void helpReadsAsSections() {
+// /help opens the help sheet over the whole window: the slash commands and the keyboard, each in groups, one short row
+// per command or key, made from the live command table and bindings. /restart is among the commands. (Its keys, scroll
+// and frames: test_help_overlay.cpp.)
+void helpIsASheet() {
     Harness h;
     h.type("/help");
     h.enter();
     h.frame();
     h.frame();
-    const std::string& help = h.view.helpText;
-    CHECK(help.starts_with("## Nexus help\n"));
-    std::vector<std::string> headings;
-    std::size_t rows = 0, longest = 0;
-    bool inTable = false;
-    std::istringstream lines(help);
-    for (std::string line; std::getline(lines, line);) {
-        if (line.starts_with("### ")) {
-            headings.push_back(line.substr(4));
-            inTable = false;
-        } else if (line.starts_with("|")) {
-            CHECK(line.ends_with("|"));
-            if (!inTable) {
-                // Each table opens right below its heading: a header row, then the alignment row.
-                CHECK(!headings.empty());
-                inTable = true;
-            } else if (line != "|:--|:--|") {
+    CHECK(h.view.help.open && h.active().draft.empty());
+    const auto& sheet = h.view.help.sheet;
+    CHECK(sheet.sections.size() == 2 && sheet.sections[0].title == "Slash commands" &&
+          sheet.sections[1].title == "Keyboard");
+    CHECK(sheet.ungrouped.empty());
+    std::size_t rows = 0;
+    for (const auto& section : sheet.sections)
+        for (const auto& group : section.groups) {
+            CHECK(!group.title.empty() && !group.rows.empty());
+            for (const auto& row : group.rows) {
                 ++rows;
-                longest = std::max(longest, line.size());
+                // One idea a row: a short plain line.
+                CHECK(!row.text.empty() && row.text.size() <= 36 && row.text.find('\n') == std::string::npos);
             }
-        } else {
-            CHECK(!inTable || line.empty());
-            inTable = false;
         }
-    }
-    CHECK((headings == std::vector<std::string>{"Slash commands", "Window and overlay", "Tabs",
-                                                "Prompt and transcript", "Editing the prompt"}));
-    CHECK(rows >= 40 && longest < 300);
-    CHECK(help.find("| `/restart` | ") != std::string::npos);
-    CHECK(help.find("never the server or any AI's session") != std::string::npos);
-    for (const char* word : {"/goal <text>", "/login", "Command+Escape", "Shift+Enter", "PageUp",
-                             "Command+Shift+ArrowLeft", "Scroll the transcript", "⌘+ / ⌘−", "Focus protection",
-                             "| Double-click | Quote the double-clicked paragraph"})
+    CHECK(rows >= 40);
+    const std::string help = helpText(sheet);
+    for (const char* word : {"/goal <text>", "/login", "/restart", "Command+Escape", "Shift+Enter", "PageUp",
+                             "Command+Shift+ArrowLeft", "double-click", "Quote it in your prompt"})
         CHECK(help.find(word) != std::string::npos);
-    // It renders as headings over tables: the heading text, and the command in a cell of its own.
-    CHECK(h.view.helpTab == h.active().id);
-    CHECK(h.hasText(h.view.transcript, "Slash commands") && h.hasText(h.view.transcript, "Editing the prompt"));
-    CHECK(h.hasText(h.view.transcript, "/restart"));
+    CHECK(h.view.help.layer != kPrLayoutNodeNone);
+    CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "Editing the prompt"));
+    CHECK(h.hasText(h.view.help.layer, "/restart"));
 }
 
 void dragsStayInTheirZone() {
@@ -7421,7 +7483,7 @@ void commandRReloadsOnlyTheDashboard() {
     h.enter();
     h.frame();
     h.frame();
-    CHECK(h.view.helpText.find("| `Command+R` | On a dashboard tab: reload its page") != std::string::npos);
+    CHECK(helpText(h.view.help.sheet).find("Reload the dashboard  (Command+R)") != std::string::npos);
 }
 
 // Choosing the sprint tab takes its page back to the board: Command-1 from another tab and on the sprint tab itself, and
@@ -7859,7 +7921,7 @@ void cleanNoticePresentation() {
     checkTextPaint(h, "Edit example.cpp", 0x86c5ff, h.look.transcriptStyle.fill);
     checkTextPaint(h, "$ build", 0x86c5ff, h.look.transcriptStyle.fill);
     h.type("/help"); h.enter(); h.frame();
-    CHECK(h.view.helpTab == h.active().id && h.view.helpText.find("/goal <text>") != std::string::npos);
+    CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/goal <text>") != std::string::npos);
 }
 
 void activeGoalBubble() {
@@ -8249,6 +8311,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--pip-phase-shot") return pipPhaseShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
+    if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--glow") {
         scannerLampsGlowWithTheirLight();
         scannerGlowPixelsAroundTheLitLamps();
@@ -8543,7 +8606,11 @@ int main(int argc, char** argv) {
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(link.sent.size() == sent && h.active().draft == "draft kept again");
-        const std::string failure = "Could not sign in to c@example.test. The signed-in email differs.";
+        // The runner's refusal names the email that signed in beside the account's (signin_runner.cpp claudeEmailDiffers).
+        const std::string failure = "Could not sign in to c@example.test. You signed in to Claude as other@example.test, "
+                                    "but this account is c@example.test. In the browser, switch Claude to c@example.test "
+                                    "(claude.ai \u203a your initials \u203a Log out, or switch account), then pick the "
+                                    "account again.";
         h.model.append(h.model.active(), {EntryKind::Notice, failure});
         h.model.append(h.model.active(), {EntryKind::Notice, "c needs signing in: try again"});
         h.frame();
@@ -8573,10 +8640,13 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(h.active().draft.empty() && link.sent.size() == sent);
         CHECK(h.view.transcript != kPrLayoutNodeNone && h.view.accountMenu == kPrLayoutNodeNone);
-        CHECK(h.view.helpText.find("Scroll the transcript") != std::string::npos);
-        CHECK(h.view.helpText.find("⌘+ / ⌘−") != std::string::npos);
-        CHECK(h.view.helpText.find("/login") != std::string::npos);
-        CHECK(h.hasText(h.view.transcript, "Slash commands") && h.hasText(h.view.transcript, "/goal <text>"));
+        CHECK(h.view.help.open);
+        CHECK(helpText(h.view.help.sheet).find("Scroll a page") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("Larger text") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("/login") != std::string::npos);
+        CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "/goal <text>"));
+        closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
+        h.frame();
         h.model.append(h.model.active(), {EntryKind::Notice, "local history"});
         h.model.set_draft(h.model.active(), "/clear");
         h.frame();
@@ -8984,7 +9054,7 @@ int main(int argc, char** argv) {
     aTerminalWithNoShellShowsItsLine();
     dragsStayInTheirZone();
     slashRestartRestartsTheWindowOnly();
-    helpReadsAsSections();
+    helpIsASheet();
     if (failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

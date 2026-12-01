@@ -138,6 +138,44 @@ struct ScannerSweep {
     }
 };
 
+// The nudge's flash (Glenn, 2026-12-01: "can you make the whole knight rider display flash bright then quickly fade on
+// the nudge too?" and "reset it to left of sweep."): at the empty Enter that interrupts a working AI (sounds.nudge),
+// every lamp lights to `peak` at once and the flash fades back to the sweep over `seconds`, easing out (fast at first,
+// settling gently); the sweep itself restarts from the left at the nudge, moving right, whatever it was doing. Pure:
+// a frame is a function of its time, when the AI began working and the last nudge, so nothing flickers or repeats, a
+// second nudge during a fade starts the flash and the sweep afresh, and once the fade is over the frame is exactly the
+// sweep's as if the AI had begun working at the nudge.
+struct ScannerNudge {
+    double peak = 1;        // each lamp's light at the nudge, 0 to 1 (transcript_style scanner_nudge_peak)
+    double seconds = 0.3;   // the fade back to the sweep (transcript_style scanner_nudge_seconds)
+
+    // What is left of the flash `since` seconds after the nudge: 1 at the nudge, easing out to 0 at `seconds`; 0 before
+    // it and from the fade's end on.
+    double left(double since) const {
+        if (!(since >= 0) || !(since < seconds)) return 0;
+        const double rest = 1 - since / seconds;
+        return rest * rest;
+    }
+
+    // A lamp's light with the flash over it, `since` seconds after the nudge.
+    double over(double light, double since) const { return std::lerp(light, std::max(light, peak), left(since)); }
+
+    // When the sweep's clock starts: when the AI began working, or the last nudge after it, which restarts the sweep
+    // from the left. A nudge after `until` (the moment the sweep is drawn at; when it stopped, for a strip that stopped
+    // working) is not yet: it moves nothing.
+    static double origin(double started, double nudged, double until) {
+        return nudged <= until ? std::max(started, nudged) : started;
+    }
+};
+
+// Each lamp's light at `time`: the sweep from its origin (ScannerNudge::origin) with the nudge's flash over it.
+inline std::vector<double> nudgedLights(const ScannerSweep& sweep, const ScannerNudge& nudge, double time, double started,
+                                        double nudged) {
+    auto out = sweep.lights(time - ScannerNudge::origin(started, nudged, time));
+    for (auto& light : out) light = nudge.over(light, time - nudged);
+    return out;
+}
+
 // One lamp alone: the pulse in place a one-pip scanner shows (the head never leaves its lamp, so its light rises and
 // falls with the sweep's curve, from `floor` to 1), `running` seconds after the sweep started. Pure: time is an
 // argument. The scanner's single lamp and the prompt's caret both take their light from here (view.cpp).

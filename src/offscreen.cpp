@@ -17,6 +17,7 @@
 #include "pr/image_select.h"
 #include "pr/layout_scene.h"
 #include "pr/text.h"
+#include "pr/texture_cache.h"
 
 namespace nexus {
 
@@ -74,6 +75,12 @@ OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, floa
     shaper_ = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = shaper_, .targetPixelRatio = ratio};
     tree_ = prLayoutTreeCreate(&treeDesc);
+    device_ = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
+    if (device_ != nullptr) {
+        const PrTextureCacheDesc cache = prTextureCacheDescDefault(device_);
+        textures_ = prTextureCacheCreate(&cache);
+        prLayoutTreeSetTextures(tree_, textures_);
+    }
     // The window paints its fill once over the transparent canvas, as in the live overlay; at the text scale the view
     // asks for, as the live window's first frame takes it (view.h beginWindowFrame).
     // The prompt and the column take the share of the width the view asks for, and the replies the column's whole
@@ -96,6 +103,8 @@ OffscreenFrame::~OffscreenFrame() {
     prKitDestroy(kit_);
     prUiDestroy(ui_);
     prLayoutTreeDestroy(tree_);
+    prTextureCacheDestroy(textures_);
+    prGpuDeviceDestroy(device_);
     prTextShaperDestroy(shaper_);
 }
 
@@ -156,7 +165,7 @@ bool OffscreenFrame::render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFo
     prLayoutSceneRelease(scene);
 
     bool rendered = false;
-    PrGpuDevice* device = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
+    PrGpuDevice* device = device_;
     PrDrawRenderer* renderer = nullptr;
     if (!device || prDrawRendererCreate(PrDrawRendererBackend_Cpu, device, nullptr, &renderer) != PrStatus_Ok) {
         std::fprintf(stderr, "nexus: no GPU device or renderer for the screenshot\n");
@@ -171,7 +180,6 @@ bool OffscreenFrame::render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFo
             rendered = true;
     }
     prDrawRendererDestroy(renderer);
-    prGpuDeviceDestroy(device);
     prDrawListRelease(list);
     return rendered;
 }

@@ -40,6 +40,53 @@ constexpr unsigned short kRows = 50;
 // linked under them, knows it is the helper.
 using nexus::kBrowserNames;
 
+// The Claude helper's one line after a login refused for its email (nexus-claude-auth tell_signed_in): the email Claude
+// reported, in the sign-in scratch directory. Taken only as one line of 1 to 254 printable ASCII bytes with no space
+// (the helper's address() rules, narrowed to ASCII so that it reads as it is); anything else, or no file, gives "".
+constexpr std::size_t kEmailBytes = 254;
+
+std::string signedInEmail(const std::string& configDir) {
+    const int fd = ::open((configDir + "/signed-in-email").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        return {};
+    }
+    struct stat st{};
+    char buf[kEmailBytes + 2];
+    ssize_t n = -1;
+    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        do {
+            n = ::read(fd, buf, sizeof buf);
+        } while (n < 0 && errno == EINTR);
+    }
+    ::close(fd);
+    if (n < 2 || static_cast<std::size_t>(n) > kEmailBytes + 1 || buf[n - 1] != '\n') {
+        return {};
+    }
+    const std::string email(buf, static_cast<std::size_t>(n - 1));
+    for (const char c : email) {
+        const auto b = static_cast<unsigned char>(c);
+        if (b < 33 || b > 126) {
+            return {};
+        }
+    }
+    return email;
+}
+
+// Why a Claude login was refused for its email (the helper's exit 11), naming both emails when the helper said which
+// one signed in.
+std::string claudeEmailDiffers(const std::string& signedIn, const std::string& expected) {
+    const std::string fix = expected.empty() ?
+        "In the browser, switch Claude to the account you want (claude.ai › your initials › Log out, or "
+        "switch account), then pick the account again." :
+        "In the browser, switch Claude to " + expected + " (claude.ai › your initials › Log out, or switch "
+        "account), then pick the account again.";
+    if (signedIn.empty() || expected.empty()) {
+        return "Claude signed in with a different email than this account" +
+               (expected.empty() ? std::string() : " (" + expected + ")") + ". " + fix;
+    }
+    return "You signed in to Claude as " + signedIn + ", but this account is " + expected + ". " + fix;
+}
+
 std::string randomWord() {
     std::random_device rd;
     static const char kDigits[] = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -435,6 +482,10 @@ void SignInRunner::start(std::uint64_t id, const std::string& account, const std
     p.id = id;
     p.provider = provider;
     p.setupToken = setupToken;
+    if (const auto flag = std::find(command.begin(), command.end(), "--email");
+            provider == "claude" && flag != command.end() && flag + 1 != command.end()) {
+        p.email = *(flag + 1);
+    }
     p.pid = pid;
     p.master = master;
     p.nonce = nonce;
@@ -637,6 +688,8 @@ void SignInRunner::reap(const std::string& account, Proc& p, bool reported, std:
         p.lock = -1;
     }
     p.code.wipe();
+    // Read before the scratch directory goes: the helper's one line naming the email that signed in.
+    const std::string signedIn = p.setupToken ? std::string() : signedInEmail(p.configDir);
     std::error_code ec;
     std::filesystem::remove_all(p.configDir, ec);
     const std::uint64_t id = p.id;
@@ -646,6 +699,7 @@ void SignInRunner::reap(const std::string& account, Proc& p, bool reported, std:
         WIFSIGNALED(st) ? "it ended on a signal" : "it ended";
     if (!p.setupToken) {
         const std::string provider = p.provider;
+        const std::string email = p.email;
         procs_.erase(account);
         if (exitedZero && !endedByUs && !reported && events_.enrolled) {
             acted_ = true;
@@ -654,7 +708,7 @@ void SignInRunner::reap(const std::string& account, Proc& p, bool reported, std:
             std::string reason = why;
             if (provider == "claude" && status && WIFEXITED(st)) {
                 switch (WEXITSTATUS(st)) {
-                    case 11: reason = "the signed-in email differs from this account; choose the displayed email in the browser and try again"; break;
+                    case 11: reason = claudeEmailDiffers(signedIn, email); break;
                     case 12: reason = "Claude did not confirm the email for this login; sign in again"; break;
                     case 13: reason = "Claude sign-in or private credential storage failed; sign in again"; break;
                 }

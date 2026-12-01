@@ -18,6 +18,9 @@ from pathlib import Path
 
 BOUND = 65536
 STORE = "verified-claude.json"
+# The one thing a refused login hands the runner (signin_runner.cpp signedInEmail): the email Claude reported when it
+# differs from the account's, one line in the sign-in scratch directory, so the person can see which one signed in.
+SIGNED_IN = "signed-in-email"
 LOCK = "verified-claude.lock"
 # Ask the native client for a renewal while the old access token still has time left.
 REFRESH_MARGIN = 5 * 60 * 1000
@@ -208,12 +211,22 @@ def verified_login(claude, stage, email):
         raise Refusal(12)
     returned = who.get("email")
     if address(returned) != (address(email) if email else address(returned)):
+        tell_signed_in(stage.parent, returned)
         raise Refusal(11)
     grant = validate(read_json(stage / "config" / ".credentials.json").get("claudeAiOauth"))
     if grant["expiresAt"] <= time.time() * 1000:
         raise Refusal(12)
     # The email came from Claude's completed login in a new, empty HOME. The hint alone is never considered evidence.
     return returned, grant
+
+
+def tell_signed_in(scratch, returned):
+    # Only an address that passed address() crosses, and nothing else of Claude's output: no token, no grant. A
+    # failure to write leaves the refusal as it is.
+    with contextlib.suppress(OSError):
+        fd = os.open(scratch / SIGNED_IN, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(returned.encode() + b"\n")
 
 
 def renew(claude, stage):
@@ -322,6 +335,7 @@ def main():
             scratch = Path(os.environ["CLAUDE_CONFIG_DIR"])
             if scratch != account / ".signin" or scratch.is_symlink() or not scratch.is_dir():
                 raise Refusal(13)
+            (scratch / SIGNED_IN).unlink(missing_ok=True)
             with tempfile.TemporaryDirectory(dir=scratch, prefix="login-") as raw:
                 stage = Path(raw)
                 fresh_stage(stage)

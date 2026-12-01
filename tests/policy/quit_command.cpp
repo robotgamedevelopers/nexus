@@ -42,10 +42,11 @@ int main() {
     }
     CHECK(plan(host, "Enter", "/quitter").delivery != Delivery::Quit);
     CHECK(plan(host, "Enter", "hello /quit").delivery != Delivery::Quit);
-    bool listed = false;
-    // /help lays commands out as a Markdown table (a row "| `/quit` | ... |").
-    for (const auto& line : plan(host, "Enter", "/help").notices) listed = listed || line.find("| `/quit` | ") != std::string::npos;
-    CHECK(listed);
+    // /help opens the help sheet, whose slash commands list /quit.
+    CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
+    std::string why;
+    const auto sheet = host.decide({}, "app.help", "{}", why);
+    CHECK(why.empty() && sheet.find("\"/quit\"") != std::string::npos);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

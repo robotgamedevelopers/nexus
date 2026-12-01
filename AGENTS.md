@@ -322,6 +322,14 @@ Tabs
   including old sign-in timeouts and harness-account reset notices. Keep the durable history, actionable failures
   and requested command responses. Visible app responses are compact left-aligned dark conversation bubbles with
   white text and Markdown formatting, including `/model`, `/info` and `/help` (owner, 2026-11-27).
+- `/help` is a full-window sheet, not a bubble (owner, 2026-12-01, changing the rule above for this one case: "I suggest
+  a full screen popup over the whole page, with cancel on ESC to leave it. And separate out a nice display of the slash
+  commands and the keyboard commands, grouped nicely by function if possible.", "If it doesn't fit on one page, make it
+  scrollable.", "Make it dynamically laid out (different screen sizes...)" and "Make it very clear and easy to read and
+  scan"): over the whole page, tabs included, opened by `/help` or Command-? and closed by Escape or Command-? with the
+  draft untouched; modal; the slash commands and the keyboard in groups by function, one short row each, keys drawn as
+  keys; laid out for the window's size and scrolled when it does not fit. It is made from the live command table and
+  bindings, and its groups are config (`docs/ui-configuration.md`, "The help sheet"; `help_overlay_unit`).
 - An account switch is shown (Glenn, 2026-11-30, changing the rule above for this one case: "If you auto switch to another account, show it to me", "light blue, bold white text", "Switched to <account email>"): every switch of a session's account, automatic or the person's, is one light blue bubble in the transcript, left-aligned, its one line "Switched to <email>" in bold white (the account's name where no email is configured), in hide mode too; the shipped profile no longer hides "Switched to " (`switchLine` in `src/model.h`, `kSwitchFill` in `src/credits_bubble.h`; `window_input` `switchNoticeBubble`). It is an event and stays where it happened; the "Out of credits" bubble is the session's state at the transcript's foot and goes when the account changes.
 - Enter or Command–Enter on a prepared message returns the transcript immediately to its newest content, including
   when Enter holds the message. Shift–Enter inserts a newline without changing the transcript position.

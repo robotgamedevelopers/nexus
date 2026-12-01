@@ -245,11 +245,11 @@ tlc_test(tlc_hello_trace_faulty_side_rejected HelloTrace HelloTrace.cfg deadlock
 # a CI shard of its own (SHARD: capped at the shard's budget, 80 s).
 tlc_test(tlc_link_two_windows MCLink MCLink.cfg      pass WORKERS 8 SHARD)
 tlc_test(tlc_link_one_window  MCLink MCLinkOne.cfg   pass WORKERS 8 SHARD)
-tlc_test(tlc_link_grow        MCLink MCLinkGrow.cfg  pass WORKERS 4)
+tlc_test(tlc_link_grow        MCLink MCLinkGrow.cfg  pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_link_tabs        MCLink MCLinkTabs.cfg  pass WORKERS 8 SHARD)
 tlc_test(tlc_link_stops       MCLink MCLinkStops.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_link_wide        MCLink MCLinkWide.cfg  pass WORKERS 8 NIGHTLY)
-tlc_test(tlc_link_sessions    MCLink MCLinkSessions.cfg pass WORKERS 4)
+tlc_test(tlc_link_sessions    MCLink MCLinkSessions.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_link_ensure      MCLink MCLinkEnsure.cfg pass WORKERS 8 SHARD)
 tlc_test(tlc_link_sessions_wide MCLink MCLinkSessionsWide.cfg pass WORKERS 8 NIGHTLY)
 
@@ -403,8 +403,8 @@ tlc_test(tlc_out_of_credits_witness_blocked WCreditsBlocked witnesses/WCreditsBl
 # every property on two instances, its reversed witnesses (the state sent with no pacer, as main before it; a diff that
 # sends a changed queue whole under a pacer that counts runs), and the code's walks (queue_frames_walk) checked against
 # it, with the same two faults as walks rejected (no step of the spec reaches their next state: a deadlock).
-tlc_test(tlc_queue_frames_spec     QueueFrames MCQueueFrames.cfg    pass)
-tlc_test(tlc_queue_frames_spec_one QueueFrames MCQueueFramesOne.cfg pass)
+tlc_test(tlc_queue_frames_spec     QueueFrames MCQueueFrames.cfg    pass NIGHTLY)
+tlc_test(tlc_queue_frames_spec_one QueueFrames MCQueueFramesOne.cfg pass NIGHTLY)
 tlc_test(tlc_queue_frames_spec_wide QueueFrames MCQueueFramesWide.cfg pass NIGHTLY)
 tlc_test(tlc_queue_frames_witness_unpaced WQueueFramesUnpaced witnesses/WQueueFramesUnpaced.cfg invariant
          PROPERTY FrameFits)
