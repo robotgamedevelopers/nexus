@@ -38,6 +38,7 @@
 #include "account_picker.h"
 #include "chat_markdown.h"
 #include "chat_selection.h"
+#include "help_sheet.h"
 #include "credits_bubble.h"
 #include "reply_images.h"
 #include "cursor.h"
@@ -241,7 +242,29 @@ struct AccountMenuView {
 // (tests/window/test_popups.cpp) walks each one. A new popup names its kind here.
 inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-    "terminal_problem", "no_tabs"};
+    "terminal_problem", "no_tabs", "help"};
+
+// The help sheet (help_sheet.h) while it is open: a full-window overlay over the whole page, the strip included, modal.
+// Opened by /help or the policy's help_keys (Command-?), closed by Escape or the same keys; the draft stays as it was
+// (but for a typed /help, which ran). While it is open no input reaches the prompt, the transcript, the dashboard or a
+// terminal (FrameHost::event gives every input event to helpInput); it scrolls when it does not fit.
+struct HelpOverlay {
+    bool open = false;
+    HelpSheet sheet;
+    std::optional<float> scrollTo;          // a scroll asked for before the sheet had a layout (top when it opens)
+    PrLayoutNode layer = kPrLayoutNodeNone; // the overlay, as the last round built it
+    PrLayoutNode scroller = kPrLayoutNodeNone;
+    PrLayoutNode content = kPrLayoutNodeNone;
+    // The plan (help_sheet.h planHelp) for the last size, scale and sheet: made again only when one of them changes,
+    // so that a frame with the sheet open measures nothing.
+    HelpPlan plan;
+    HelpMeasure measured;
+    PrVec2 plannedExtent{};
+    float plannedK = 0;
+    std::uint64_t sheetGeneration = 0, plannedGeneration = ~std::uint64_t(0);
+    std::map<std::pair<int, int>, std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)>> fonts;   // by size, weight
+    const PrFontSet* fontSet = nullptr;     // the set the fonts were made from
+};
 
 struct View {
     WindowCalendar calendar;
@@ -471,8 +494,7 @@ struct View {
     unsigned pendingDashStep = 0;
     bool breathing = false;                     // the last round drew a busy cursor: frames go on while it shows
     std::function<std::string_view(std::size_t)> signInFeedback;
-    std::optional<std::size_t> helpTab;
-    std::string helpText;
+    HelpOverlay help;
     std::string problem;                        // why the last prompt was not sent, until one is: a dim line at the
                                                 // end of the transcript, never beside the prompt
     // The problem line belongs to the tab (Tab::id) it was written for, as its session's errors do
@@ -608,6 +630,15 @@ inline bool disconnectedHolds(const View& view) {
         return false;
     return sync::disconnectCovers(view.model->tab(view.model->active()).kind);
 }
+
+// Opens the help sheet from the client policy's help event (view.application), at its top: false, with view.problem
+// saying why, when the policy gives none. Closes it.
+bool openHelp(View& view);
+void closeHelp(View& view);
+// An input event while the help sheet is open (FrameHost::event): Escape and the help keys close it; the arrows, Page
+// Up and Down, Home and End, the space bar and a wheel or trackpad scroll it; everything else goes nowhere. True: the
+// sheet took it (always, for input).
+bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
 
 // The most a prompt holds, in bytes: the server's text limit (sync/hub.h Limits::text), past which the server refuses a
 // prompt anyway. A text area relays out the whole of its text at each edit, so a prompt of a megabyte took 100 ms a

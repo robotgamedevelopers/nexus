@@ -2002,6 +2002,10 @@ bool FrameHost::event(const PrAppEvent& e) {
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
+    // While the help sheet is open (view.h HelpOverlay) it is modal over the whole window: Escape and the help keys
+    // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
+    // dashboard, a terminal or the strip.
+    if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
     // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
     // that leave the tab or hide the overlay pass; the rest is taken here and goes nowhere: no key, text or paste
     // reaches the prompt, and no press, double-click or scroll the transcript or the dashboard.

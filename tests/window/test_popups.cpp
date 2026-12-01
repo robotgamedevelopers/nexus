@@ -288,6 +288,19 @@ void lock() {
     }
 }
 
+// The help sheet (/help): over the whole window, so centred by covering it, edge to edge. Plant: lay it out in the page's
+// column, or beneath the strip.
+void help() {
+    for (const auto size : kSizes) {
+        Window w(size);
+        CHECK(openHelp(w.view));
+        w.frames(4);
+        CHECK(w.centred("help"));
+        const PrRect b = w.bounds(w.popup("help"));
+        CHECK(b.left <= 0.5f && b.top <= 0.5f && b.right >= size.x - 0.5f && b.bottom >= size.y - 0.5f);
+    }
+}
+
 struct FailedBoard final : Board {
     bool show(PrLayoutNode, PrVec2, std::string* problem) override { *problem = "long and farty"; return false; }
     bool loadFailed() const override { return true; }
@@ -337,7 +350,7 @@ void lines() {
 void everyKindWalked() {
     const std::set<std::string> walked = {"disconnected", "refusal", "account_selector", "sign_in",
         "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-        "terminal_problem", "no_tabs"};
+        "terminal_problem", "no_tabs", "help"};
     std::set<std::string> named;
     for (const char* kind : kPopupKinds) named.insert(kind);
     CHECK(walked == named);
@@ -351,6 +364,7 @@ int main() {
     signIn();
     dialogs();
     lock();
+    help();
     lines();
     everyKindWalked();
     if (failures) {

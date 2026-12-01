@@ -1260,6 +1260,9 @@ int nexusClientMain(int argc, char** argv) {
     bool lost = false;
     bool hideShot = false;
     bool lockedShot = false;
+    bool helpShot = false;          // --help-sheet: the screenshot shows the help sheet open (help_sheet.h)
+    float helpScroll = 0;           // --help-scroll PX: scrolled that far down
+    float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
     const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again
     for (int i = 1; i < argc && !usage; ++i) {
@@ -1275,6 +1278,15 @@ int nexusClientMain(int argc, char** argv) {
             hideShot = true;
         } else if (std::strcmp(argv[i], "--locked") == 0) {
             lockedShot = true;
+        } else if (std::strcmp(argv[i], "--help-sheet") == 0) {
+            helpShot = true;
+        } else if (std::strcmp(argv[i], "--help-scroll") == 0 && i + 1 < argc) {
+            helpScroll = std::strtof(argv[++i], nullptr);
+        } else if (std::strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
+            char* end = nullptr;
+            shotWidth = std::strtof(argv[++i], &end);
+            shotHeight = end != nullptr && *end == 'x' ? std::strtof(end + 1, nullptr) : 0;
+            usage = usage || shotWidth < 200 || shotHeight < 200 || shotWidth > 8000 || shotHeight > 8000;
         } else if (std::strcmp(argv[i], "--windowed") == 0) {
             windowed = true;
         } else if (std::strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
@@ -1336,7 +1348,7 @@ int nexusClientMain(int argc, char** argv) {
     }
     if (usage) {
         std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--screenshot PATH.png "
-            "[--backdrop] [--locked] [--state FILE [--lost] [--hide-mode]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
+            "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
         return 2;
     }
@@ -1350,7 +1362,8 @@ int nexusClientMain(int argc, char** argv) {
             "only, never the live window\n");
         return 2;
     }
-    if ((state != nullptr && (shot == nullptr || server != nullptr)) || ((lost || hideShot) && state == nullptr)) {
+    if ((state != nullptr && (shot == nullptr || server != nullptr)) ||
+            ((lost || hideShot || helpShot) && state == nullptr) || ((shotWidth > 0) && shot == nullptr)) {
         std::fprintf(stderr, "nexus: --state draws a screenshot only, without --server; --lost and --hide-mode need "
             "--state\n");
         return 2;
@@ -1876,6 +1889,8 @@ int nexusClientMain(int argc, char** argv) {
         a.host.showState(held, lost);
         a.statePages = false;
         a.view.hideMode = hideShot;
+        // --help-sheet: the sheet over the whole window, as /help opens it, scrolled --help-scroll px down.
+        if (helpShot && openHelp(a.view) && helpScroll > 0) a.view.help.scrollTo = helpScroll;
     }
 #endif
     // --demo: sample entries after what the state file holds, in the active tab if it is an AI's.
@@ -1902,10 +1917,14 @@ int nexusClientMain(int argc, char** argv) {
     if (shot != nullptr) {
         // A fullscreen-sized frame of the main display (a 1000x780 window with --windowed).
         float w = 1000, h = 780, ratio = 2;
-        if (!windowed && !mainDisplay(&w, &h, &ratio)) {
+        if (shotWidth == 0 && !windowed && !mainDisplay(&w, &h, &ratio)) {
             std::fprintf(stderr, "nexus: no main display to size the screenshot by\n");
             code = 1;
         } else {
+            if (shotWidth > 0) {
+                w = shotWidth;
+                h = shotHeight;
+            }
             code = screenshot(a, shot, PrVec2{w, h}, ratio);
         }
     } else {

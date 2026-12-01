@@ -217,7 +217,7 @@ The legacy `lock` event and `lock_idle_minutes` value are retained for compatibi
 component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
-Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. The stock handler returns Markdown: a short intro, then a heading per group (slash commands, window and overlay, tabs, prompt and transcript, editing the prompt), each over a two-column table with one key or command per row, which the window draws as any Markdown table (below). A fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
+Type `/help` in an AI tab, or press Command-? on any tab, to open the help sheet: a full-window overlay over the whole page, tabs included, that Escape (or Command-? again) closes with the draft untouched. It works while signed out. It shows the slash commands and the keyboard side by side (stacked when the window is narrow), each in groups by function, one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
 
 `/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
 handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
@@ -378,7 +378,8 @@ to `false` to hide those transcript entries in the client. Their history stays a
 again. `hidden_notice_fragments` hides only notices containing one of its case-sensitive strings (at most 32
 nonempty strings of at most 256 bytes). It never hides user messages, AI replies or tools. The shipped profile hides
 routine authentication and account-switch history, including expired sign-in attempts. Visible app responses use
-left-aligned dark bubbles with white text and the shared Markdown renderer, including `/help`, `/info`.
+left-aligned dark bubbles with white text and the shared Markdown renderer, including `/info`; `/help` opens its
+own full-window sheet.
 Other failures and command responses remain visible; `/help` remains available. Setting the list to `[]` restores the
 hidden history. In `transcript_style`, `"tool_prompts": {"Bash": "$ "}` displays Bash activity as a selectable monospace command. Each key matches the tool name exactly. With both `tool_previews` and `tool_prompts` empty, entries use their original tool labels. Apply the client policy to see the changes in a running window.
 
@@ -517,7 +518,7 @@ echo '{"ai":"reviewer","intent":"send","text":"hello","model":"","queued":0,"bus
 | Server `message` | Receives the same text and session fields with `intent` (`send` or `queue`) and server-side `busy` (an open turn). Returns a command list. |
 | Server `new_session` | Receives `ai`, driver `defaults`, an optional `source` session, and an optional `roster` with `linked`, `preferred`, `instances` and `can_auto_account`. Returns optional boolean `auto_account` (default false) and string fields `account`, `instance`, `model` and `effort`. The host validates these before creating the session. |
 
-Server message command lists accept up to 16 operations; client lists accept up to 128 so `/help` can document the complete command and keyboard reference. Each operation is a dictionary with an `op` field. A `notice`
+Server message command lists accept up to 16 operations; client lists accept up to 128. Each operation is a dictionary with an `op` field. A `notice`
 carries `text`. A client `draft` replaces the current draft. A final `send` or `queue` can supply replacement
 `text` or use the input. A final server `goal` with text starts or replaces a five-minute session goal and sends it immediately; empty text stops it, and omitted text reports its status (see `docs/goals.md`). A final server `native` names a registered service in `name` and can supply input
 `text`. An empty list consumes the input. The server validates the entire plan before acting and commits its
@@ -952,7 +953,7 @@ values for the `ui_*` groups are generated from the shipped JSON at build time, 
 not require maintaining a second list in C++.
 
 The server also handles `app.notice`: input `{kind, ...named_fields}` produces a JSON string for command acknowledgements.
-The shipped `client/window.star` formats `/help`; `server/conversation.star` formats `/info`, `/usage` (last reported included usage by harness and subscription account), model/effort lists,
+The shipped `client/window.star` gives the help sheet (`app.help`); `server/conversation.star` formats `/info`, `/usage` (last reported included usage by harness and subscription account), model/effort lists,
 setting acknowledgements and goal status as Markdown. Native state changes and validation remain authoritative.
 
 The client window operation `["select_prompt", "start"|"end"]` extends the focused AI prompt selection to the corresponding document edge, retaining its anchor. It does nothing outside a focused AI prompt or during input-method composition.

@@ -847,7 +847,7 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
                 if (signedOut && std::string(row.text) == "/clear")   // signed out, /clear clears the window's own copy
                     ok = !claim && !sendsText && draft.empty();
                 break;
-            case Does::Help: ok = ok && !sendsText && w.view.helpTab.has_value() && draft.empty(); break;
+            case Does::Help: ok = ok && !sendsText && w.view.help.open && draft.empty(); break;
             case Does::Picker: ok = ok && !sendsText && w.view.choiceKind == std::string(row.text).substr(1); break;
             case Does::Secrets: ok = ok && !sendsText && draft.empty() && w.view.problem.empty(); break;
             case Does::Dialog:
