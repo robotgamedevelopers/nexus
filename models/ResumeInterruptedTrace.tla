@@ -82,4 +82,5 @@ PersonStopNotResumed == Q!PersonStopNotResumed
 ResumeLeaves == Q!ResumeLeaves
 ReloadStopsOnlyWeaker == Q!ReloadStopsOnlyWeaker
 ReloadKeepsTurn == Q!ReloadKeepsTurn
+ReloadKeepsAgents == Q!ReloadKeepsAgents
 =============================================================================

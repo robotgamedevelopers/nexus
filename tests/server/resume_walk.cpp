@@ -205,7 +205,10 @@ public:
                 const Obs o = obs(k);
                 const Supervisor* sup = drivers_->supervisor(ids_[k]);
                 const Phase p = sup ? sup->phase() : Phase::None;
-                if (!o.turn && (p == Phase::None || p == Phase::Idle || p == Phase::Starting)) {
+                // Not while the driver's ending waits for its agents (a loosened limit: Supervisor::retireWaits): a prompt
+                // then waits too, and the spec's Begin is not enabled (ResumeInterrupted.tla Held).
+                const bool held = !o.turn && o.agents && p == Phase::Idle && sup->driverLimited() && !lims_[k];
+                if (!o.turn && !held && (p == Phase::None || p == Phase::Idle || p == Phase::Starting)) {
                     ops.insert(ops.end(), 3, {"begin", k});
                 }
                 if (o.turn && !o.agents) ops.insert(ops.end(), 2, {"spawn", k});

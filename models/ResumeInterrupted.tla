@@ -96,10 +96,18 @@ Commit(s, t, a, r) ==
     /\ turn' = [turn EXCEPT ![s] = t] /\ agents' = [agents EXCEPT ![s] = a] /\ rec' = [rec EXCEPT ![s] = r]
     /\ mark' = [mark EXCEPT ![s] = MarkOfWork(t, a) \/ r]
 
+\* Background agents still running hold the ending of a driver under another limit than its AI's now, unless the
+\* change tightened the limit (Glenn, 2026-11-30: "We aim not to interrupt AIs"): it is ended once they are done
+\* (AgentsDone), and nothing is written to it meanwhile (Supervisor::retireWaits). AgentsWait is TRUE; the witness
+\* WResumeAgentsCut replaces it with FALSE, the code before 2026-11-30, which ended them at the reload.
+AgentsWait == TRUE
+Waits(s, l, d) == AgentsWait /\ agents[s] /\ d # l /\ ~(l /\ ~d)
+Held(s) == ~turn[s] /\ Waits(s, lim[s], dlim[s])
+
 \* A turn begins: the person's prompt (or a bus message), or the server's own prompt if it waits. It settles a
-\* recovery owed.
+\* recovery owed. Not while the driver's ending waits for its agents (Held): the prompt waits with it.
 Begin(s) ==
-    /\ up /\ s \in restored /\ ~turn[s]
+    /\ up /\ s \in restored /\ ~turn[s] /\ ~Held(s)
     /\ Commit(s, TRUE, agents[s], FALSE)
     /\ pending' = [pending EXCEPT ![s] = FALSE]
     /\ resume' = [resume EXCEPT ![s] = FALSE]
@@ -117,19 +125,22 @@ Spawn(s) ==
 EndTurn(s) ==
     /\ up /\ turn[s]
     /\ LET kept == dlim[s] = lim[s]
+           waits == Waits(s, lim[s], dlim[s])
            next == kept /\ pending[s]
-       IN /\ Commit(s, next, kept /\ agents[s], rec[s] /\ ~next)
+       IN /\ Commit(s, next, (kept \/ waits) /\ agents[s], rec[s] /\ ~next)
           /\ pending' = [pending EXCEPT ![s] = pending[s] /\ ~next]
           /\ resume' = [resume EXCEPT ![s] = resume[s] /\ ~next]
-    /\ dlim' = [dlim EXCEPT ![s] = lim[s]]
+          /\ dlim' = [dlim EXCEPT ![s] = IF waits THEN dlim[s] ELSE lim[s]]
     /\ stopping' = [stopping EXCEPT ![s] = "none"]
     /\ UNCHANGED <<up, restored, owed, told, stops, lim>>
 
-\* The last background agent ends.
+\* The last background agent ends. A driver whose ending waited for them is ended now, and the next starts under the
+\* AI's limit.
 AgentsDone(s) ==
     /\ up /\ agents[s]
     /\ Commit(s, turn[s], FALSE, rec[s])
-    /\ UNCHANGED <<up, restored, pending, owed, told, stops>> /\ UNCHANGED new
+    /\ dlim' = [dlim EXCEPT ![s] = IF turn[s] THEN dlim[s] ELSE lim[s]]
+    /\ UNCHANGED <<up, restored, pending, owed, told, stops, lim, stopping, resume>>
 
 \* The driver exits while the server runs: its turn is cut and its agents end with it. No prompt is written now. With
 \* a turn open, a recovery is owed for its work unless the window's recoveries are spent (the code's choice, by its
@@ -210,10 +221,16 @@ ReloadLimit(s, v) ==
                  /\ resume' = [resume EXCEPT ![s] = TRUE]
                  /\ UNCHANGED <<turn, agents, mark, rec, dlim>>
             ELSE UNCHANGED <<turn, agents, mark, rec, pending, stopping, resume, dlim>>
-       ELSE /\ IF agents[s] /\ dlim[s] # v THEN Commit(s, FALSE, FALSE, rec[s])
-               ELSE UNCHANGED <<turn, agents, mark, rec>>
-            /\ dlim' = [dlim EXCEPT ![s] = v]
-            /\ UNCHANGED <<pending, stopping, resume>>
+       ELSE IF agents[s] /\ dlim[s] # v /\ ~Waits(s, v, dlim[s])
+            \* A wall cannot wait: the driver is ended now, its agents with it, and the AI told to go on as for a
+            \* stopped turn (Supervisor::stopWeaker).
+            THEN /\ Commit(s, FALSE, FALSE, rec[s])
+                 /\ dlim' = [dlim EXCEPT ![s] = v]
+                 /\ pending' = [pending EXCEPT ![s] = @ \/ (ServerStopTells /\ AgentsWait)]
+                 /\ resume' = [resume EXCEPT ![s] = AgentsWait]
+                 /\ UNCHANGED stopping
+            ELSE /\ UNCHANGED <<turn, agents, mark, rec, pending, stopping, resume>>
+                 /\ dlim' = [dlim EXCEPT ![s] = IF Waits(s, v, dlim[s]) THEN dlim[s] ELSE v]
     /\ UNCHANGED <<up, restored, owed, told, stops>>
 
 \* The person's stop of the open turn (Esc, /stop): it is never told to go on. One that finds the server's stop under
@@ -273,6 +290,11 @@ Resumed == \A s \in S : resume[s] ~> ~resume[s]
 
 \* A turn the person stopped is never told to go on.
 PersonStopNotResumed == \A s \in S : stopping[s] = "person" => ~pending[s]
+
+\* A reload that loosens the limit (or puts it back) leaves background agents running with no turn open (Glenn,
+\* 2026-11-30: "We aim not to interrupt AIs").
+ReloadKeepsAgents ==
+    [][\A s \in S : agents[s] /\ ~turn[s] /\ lim'[s] # lim[s] /\ ~(lim'[s] /\ ~dlim[s]) => agents'[s]]_vars
 
 \* A reload never stops a turn but to keep the limit: the server stops one only where its driver runs without the
 \* limit its AI has now (Glenn, 2026-11-30: "We aim not to interrupt AIs").
