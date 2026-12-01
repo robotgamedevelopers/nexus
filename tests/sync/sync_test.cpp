@@ -1007,6 +1007,9 @@ void conversation_commands() {
     CHECK(hub.apply(act(ActionKind::SetAccount, 1, "three")));
     CHECK(hub.apply(act(ActionKind::SetAccount, 2, "one")));
     CHECK(store.find(1)->info.account == "three" && store.find(2)->info.account == "one");
+    // The person's switch is an ask for the new account's credits (Glenn, 2026-12-01): the Codex subscription is
+    // looked up; three, a Claude slot with no email, has no lookup at a switch (sync_unit_credit_checks has the rest).
+    CHECK(hub.takeUsageAsked() == std::set<std::string>{"one"});
     hub.setVerifiedQuota("one", 100, -1, 27, true);
     hub.reportQuota("two", 10080, 1);
     hub.reportQuota("three", 10080, 37);

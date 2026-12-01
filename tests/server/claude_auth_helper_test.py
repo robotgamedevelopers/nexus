@@ -95,6 +95,48 @@ class Helper(unittest.TestCase):
         self.assertEqual(windows({"seven_day": {"utilization": 100}}), (100, -1, -1))
         self.assertEqual(windows({"limits": [dict(scoped, percent=101)]}), (-1, -1, -1))
 
+    def test_usage_reading_is_five_numbers(self):
+        # What a usage lookup prints for the credits check at a switch of account (Glenn, 2026-12-01): the three
+        # percentages, whether extra usage is on, and the reset time of a used-up window as a number, and nothing else
+        # of the answer. Made-up answers; nothing reaches the network.
+        import runpy
+        helper = runpy.run_path(str(HELPER))
+        reading, instant = helper["usage_reading"], helper["reset_instant"]
+        # Nothing used up: no reset time, whatever the answer carries.
+        self.assertEqual(reading({"seven_day": {"utilization": 27, "resets_at": "2026-12-05T10:00:00+00:00"},
+                                  "five_hour": {"utilization": 3, "resets_at": 1796090400}}), (27, -1, 3, 0, 0))
+        # The five-hour window used up: its reset, from an ISO instant or a number of seconds.
+        self.assertEqual(reading({"seven_day": {"utilization": 40},
+                                  "five_hour": {"utilization": 100, "resets_at": "2026-12-01T18:00:00Z"}}),
+                         (40, -1, 100, 0, 1796148000))
+        self.assertEqual(reading({"five_hour": {"utilization": 100, "resets_at": 1796090400}}),
+                         (-1, -1, 100, 0, 1796090400))
+        # Both used up: the later reset is when the credits come back.
+        self.assertEqual(reading({"seven_day": {"utilization": 100, "resets_at": "2026-12-05T10:00:00.123456789+00:00"},
+                                  "five_hour": {"utilization": 100, "resets_at": "2026-12-01T18:00:00+00:00"}}),
+                         (100, -1, 100, 0, 1796464801))
+        # Used up with no time, or one that is no time: 0, so no "Resets at" line is drawn.
+        for at in (None, "soon", "", -5, 0, True, [1796090400], {"at": 1}, float("nan"), 2 ** 60, "9" * 80):
+            with self.subTest(at=at):
+                self.assertEqual(reading({"five_hour": {"utilization": 100, "resets_at": at}}), (-1, -1, 100, 0, 0))
+        # Extra usage on: said, so nothing is claimed of the credits. Only True is on.
+        self.assertEqual(reading({"five_hour": {"utilization": 100}, "extra_usage": {"is_enabled": True}})[3], 1)
+        for extra in (None, {}, {"is_enabled": False}, {"is_enabled": "yes"}, {"is_enabled": 1}, "on"):
+            with self.subTest(extra=extra):
+                self.assertEqual(reading({"five_hour": {"utilization": 100}, "extra_usage": extra})[3], 0)
+        # A Fable-only limit is a model limit: it gives no reset.
+        scoped = {"kind": "weekly_scoped", "scope": {"model": {"display_name": "Fable"}}, "percent": 100,
+                  "resets_at": 1796090400}
+        self.assertEqual(reading({"seven_day": {"utilization": 10}, "limits": [scoped]}), (10, 100, -1, 0, 0))
+        # The weekly limit as a `limits` row.
+        self.assertEqual(reading({"limits": [{"kind": "weekly_all", "percent": 100, "resets_at": 1796090400}]}),
+                         (100, -1, -1, 0, 1796090400))
+        self.assertEqual(instant("2026-12-01T18:00:00"), 1796148000)    # no zone reads as UTC
+        # Only whole numbers leave the helper.
+        for value in reading({"seven_day": {"utilization": 99.5, "resets_at": 1796090400.25},
+                              "five_hour": {"utilization": 100, "resets_at": 1796090400.25}}):
+            self.assertIs(type(value), int)
+
     def test_enroll(self):
         out = self.call("enroll",email="WORK@example.test")
         self.assertEqual((out.returncode,out.stdout,out.stderr),(0,b"",b""))

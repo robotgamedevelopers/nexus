@@ -3466,6 +3466,79 @@ void outOfCreditsBubbleShowsInHideMode() {
     }
 }
 
+// The check at a switch, frame by frame (Glenn, 2026-12-01: "when you switch, could you please check to see if the
+// account has credits -- and if it does, go to a blue prompt (knight rider), otherwise, update the 'Out of credits' red
+// dialog for the latest selected account."; and his standing rule, no flicker ever). The server's states of a session
+// scrubbed through its accounts, as the hub sends them (sync/credit_checks.h: the bubble only ever the current
+// account's, nothing while a lookup runs): every frame draws exactly the state it was given. The bubble of the account
+// just left is gone in the very frame the state changes (nothing fades, nothing lingers over the new account), the new
+// account's bubble is whole in the frame its state arrives, with its own email and its own reset time, and a state
+// with no bubble draws the cursor again at once.
+void switchChecksCreditsFrameByFrame() {
+    Harness h;
+    hideModeTranscript(h.model, 0);
+    std::optional<CreditsShown> credits;
+    h.view.outOfCredits = [&](std::size_t id) { return id == h.model.tab(0).id ? credits : std::nullopt; };
+    CursorState state = CursorState::Idle;
+    h.view.cursor = [&](std::size_t) { return state; };
+    const auto count = [&](const std::string& text) {
+        std::function<int(PrLayoutNode)> walk = [&](PrLayoutNode node) {
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const PrStringView t = prLayoutNodeText(h.tree, node);
+                return t.data && std::string_view(t.data, t.size) == text ? 1 : 0;
+            }
+            int n = 0;
+            for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone;
+                 c = prLayoutNodeNextSibling(h.tree, c)) n += walk(c);
+            return n;
+        };
+        return walk(h.window());
+    };
+    const std::string first(kOutOfCredits);
+    const std::string a = "work@example.com", b = "home@example.com", c = "spare@example.com";
+    const std::uint64_t atA = 1796090400, atB = 1796176800;
+    const std::string resetsA = resetsAtLine(atA), resetsB = resetsAtLine(atB);
+    CHECK(!resetsA.empty() && !resetsB.empty() && resetsA != resetsB);
+    // One state of the server's, drawn for a few frames: each frame shows that state and nothing of any other.
+    const auto shows = [&](const std::optional<CreditsShown>& now) {
+        credits = now;
+        // The server shows a session out of credits with no cursor, and one with credits idle (sync::withCredits).
+        state = now ? CursorState::None : CursorState::Idle;
+        for (int frame = 0; frame < 3; ++frame) {
+            h.frame();
+            CHECK(count(first) == (now ? 1 : 0));
+            for (const std::string& account : {a, b, c}) {
+                CHECK(count(account) == (now && now->account == account ? 1 : 0));
+            }
+            CHECK(count(resetsA) == (now && now->resetAt == atA ? 1 : 0));
+            CHECK(count(resetsB) == (now && now->resetAt == atB ? 1 : 0));
+            CHECK(!h.view.breathing);       // nothing animates in or out
+        }
+        return h.entries().size();
+    };
+    for (const bool hide : {true, false}) {
+        h.view.hideMode = hide;
+        // On a, out: its bubble. The rows under the transcript with a bubble and with the idle cursor, to compare.
+        const std::size_t withBubble = shows(CreditsShown{atA, a});
+        // The person presses Down: on b, its lookup running. No bubble at all: a's is gone this frame, the cursor back.
+        const std::size_t ready = shows(std::nullopt);
+        // b's answer: out, with b's own email and reset time.
+        CHECK(shows(CreditsShown{atB, b}) == withBubble);
+        // Down again: c has credits (or nothing is known of it): ready, the blue cursor, no bubble.
+        CHECK(shows(std::nullopt) == ready);
+        // Scrubbing back and forth with everything known: each state at once, never the other account's.
+        for (int i = 0; i < 4; ++i) {
+            CHECK(shows(CreditsShown{atA, a}) == withBubble);
+            CHECK(shows(CreditsShown{atB, b}) == withBubble);
+            CHECK(shows(std::nullopt) == ready);
+        }
+        // Out with no reset time said: no "Resets at" line is made up.
+        shows(CreditsShown{0, c});
+        CHECK(!h.findTextStarting(h.window(), "Resets at"));
+        shows(std::nullopt);
+    }
+}
+
 // Command-H (the policy's hide_mode command) toggles hide mode for every AI's tab at once, and says so for the window
 // to save. On, only the AI's prose and the person's messages show, and the AI's two texts either side of what is hidden
 // read as one reply: a paragraph's gap apart, no empty box between them. The AI's text keeps the one left edge and the
@@ -8493,6 +8566,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--pips-shot") return pipsShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--out-of-credits") {
         outOfCreditsBubbleShowsInHideMode();
+        switchChecksCreditsFrameByFrame();
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--cursor-states") {
