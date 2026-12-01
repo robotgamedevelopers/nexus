@@ -57,7 +57,7 @@ class PersonalPolicy(unittest.TestCase):
         root = self.profile.parent
         real = root / "real-bin"
         real.mkdir()
-        for name in ("nova-bus", "nova-cairn", "nova-secrets"):
+        for name in ("nova-bus", "nova-cairn", "nova-secrets", "nova-reserve"):
             (real / name).write_text("#!/bin/sh\necho real " + name + " \"$@\"\n")
             (real / name).chmod(0o755)
         probe = root / "driver.py"
@@ -72,7 +72,7 @@ class PersonalPolicy(unittest.TestCase):
                 self.assertIn("use the nexus MCP tools, not the nova-* commands", instructions)
                 for command, tool in (("nova-bus send", "nexus_bus_send"), ("nova-bus who", "nexus_bus_status"),
                                       ("nova-cairn", "nexus_cairn"), ("nova-roadmap", "nexus_roadmap"),
-                                      ("nova-reserve", "nexus_reserve"), ("nova-secrets exec", "nexus_secrets"), ("nova-config", "nexus_registry"),
+                                      ("nova-reserve set", "nexus_reserve"), ("nova-secrets exec", "nexus_secrets"), ("nova-config", "nexus_registry"),
                                       ("nova-sprint", "nexus_sprint")):
                     self.assertIn(f"`{command}` -> {tool}", instructions)
                 here = environ["NEXUS_NOVA_STAND_INS"]
@@ -84,7 +84,8 @@ class PersonalPolicy(unittest.TestCase):
             return subprocess.run(list(argv), env={"PATH": environ["PATH"]}, capture_output=True, text=True)
         for argv, tool in ((["nova-bus", "send", "--to", "x"], "nexus_bus_send"), (["nova-bus", "pending"], "nexus_bus_status"),
                            (["nova-cairn", "append", "--text", "x"], "nexus_cairn"),
-                           (["nova-sprint", "take", "c1@1", "--as", "x"], "nexus_sprint")):
+                           (["nova-sprint", "take", "c1@1", "--as", "x"], "nexus_sprint"),
+                           (["nova-reserve", "set", "--slots", "8"], "nexus_reserve")):
             steered = run(*argv)
             self.assertEqual(steered.returncode, 2)
             self.assertEqual(steered.stdout, "")
@@ -92,6 +93,11 @@ class PersonalPolicy(unittest.TestCase):
         self.assertEqual(run("nova-bus", "hook", "--x").stdout, "real nova-bus hook --x\n")
         self.assertIn("nexus_secrets", run("nova-secrets", "exec", "--only", "X", "--", "true").stderr)
         self.assertEqual(run("nova-secrets", "names").stdout, "real nova-secrets names\n")
+        # A test or a Makefile takes a slot with the real nova-reserve: run (named or not), status and help get through.
+        for argv in (["run", "--slots", "8", "--", "make", "-j"], ["--wait", "5m", "--", "cargo", "test"], ["status"], ["help", "run"]):
+            got = run("nova-reserve", *argv)
+            self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "real nova-reserve " + " ".join(argv) + "\n", ""))
+        self.assertNotIn("`nova-reserve` ->", instructions)
         # Claude's shell sources the env file before each command, after the person's profile has set its PATH.
         sourced = subprocess.run(["/bin/sh", "-c", f". '{here}/env.sh'; nova-cairn open"],
                                  env={"PATH": f"{real}:/usr/bin:/bin"}, capture_output=True, text=True)
