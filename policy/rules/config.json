@@ -349,7 +349,7 @@
     "highlight_hdr_pulse": 0.1,
     "highlight_hdr_flash": 1.25,
     "glyph_birth_spacing": 0.008,
-    "selection_pulse_amplitude": 0.25,
+    "selection_pulse_amplitude": 0.6,
     "window_width": 1000,
     "window_height": 780,
     "clock_size": 28,
