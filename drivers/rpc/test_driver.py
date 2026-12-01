@@ -1323,9 +1323,10 @@ class Protocol(unittest.TestCase):
                 self.assertTrue(any(f"incoming/{big}/huge.png is " in n for n in notices), notices)
                 self.assertIn(f"(nexus: incoming/{big}/huge.png is ", seen["text"])
                 self.assertTrue(seen["text"].startswith(prompt))
+                # Every harness takes a pasted image as an image: none is left as its path alone.
+                self.assertFalse(any("takes no images" in n for n in notices), notices)
                 if h == "muse":
-                    self.assertEqual(seen["images"], [])
-                    self.assertTrue(any("takes no images" in n for n in notices), notices)
+                    self.assertEqual(seen["images"], [f"image/png;1x1;{b64}"])
                 elif h == "codex":
                     self.assertEqual(seen["images"], [f"data:image/png;base64,{b64}"])
                 else:

@@ -1092,7 +1092,9 @@ async def muse(rpc, turn):
     # are the only ones: the empty preset and toolset leave Muse no built-in tool. Under denyUnmatched the policy
     # denied the served tools too, before the driver was asked.
     opts = {"commandId": uuid7(), "workspaceRoot": turn.cwd, "approvalMode": MUSE_APPROVAL}
-    resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True}
+    # missingInputAssets: a pasted image Muse kept with the conversation and can no longer read is replaced with a
+    # marker on resume, never a resume that fails and loses the conversation.
+    resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True, "missingInputAssets": "report"}
     if getattr(turn, "project_socket", None):
         config = {"mcpServers": {"nexus": {"transport": "stdio", "command": "/usr/bin/nc",
                   "args": ["-U", str(turn.project_socket)], "framing": "lineDelimitedJson"}}}
@@ -1153,6 +1155,12 @@ async def muse_turn(rpc, turn, tid):
             return
 
 
+def muse_image(kind, data):
+    width, height = image_extent(data, kind)
+    return {"type": "image", "mediaType": kind, "base64Data": base64.b64encode(data).decode("ascii"),
+            "width": width, "height": height}
+
+
 async def muse_prompt(rpc, turn):
     """One nexus turn on a host that is up: first the turn Muse began itself to give the AI its sub-agents' results,
     if one waits (muse_idle), then, unless this turn opened for that wake, the prompt."""
@@ -1165,11 +1173,14 @@ async def muse_prompt(rpc, turn):
         await muse_turn(rpc, turn, own)
     if turn.wake:
         return
+    prompt, images = with_images(turn, True)
+    # Muse 1.4.25's MSP TurnInputPart takes an image part: its media type, base64 bytes, and pixel width and height
+    # together (`muse schema generate-json-schema`).
     opts = {
         "sessionId": sid,
         "commandId": uuid7(),
         "input": ([text(turn.instructions + "\n\n")] if take_instructions(turn) else [])
-        + [text(with_images(turn, False)[0])],
+        + [text(prompt)] + [muse_image(kind, data) for _, kind, data in images],
         "displayText": turn.prompt,
     }
     if turn.model and turn.model != turn.session_model:
