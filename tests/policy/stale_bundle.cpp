@@ -76,6 +76,39 @@ void comparison(const char* side) {
 
 } // namespace
 
+// The window's launch note: a bundle that differs from the packaged rules (a live customization) is one plain line
+// for the client log and never a transcript line or a warning; a bundle that cannot be read is said in the log too,
+// never in the transcript; an equal bundle or none says nothing.
+void clientNote() {
+    const std::string path = "note-client.bundle.json";
+    std::remove(path.c_str());
+    auto note = nexus::policy::clientBundleNote(path);
+    check(note.log.empty() && note.transcript.empty(), "client", "no bundle says nothing", note.log + note.transcript);
+    std::string why;
+    const std::string packaged = nexus::policy::packagedBundle("client", why);
+    write(path, packaged);
+    note = nexus::policy::clientBundleNote(path);
+    check(note.log.empty() && note.transcript.empty(), "client", "the packaged bundle says nothing",
+        note.log + note.transcript);
+    // A live edit: the config differs.
+    const auto config = packaged.find("\"config\":{");
+    check(config != std::string::npos, "client", "the packaged bundle has a config", packaged.substr(0, 80));
+    if (config != std::string::npos) {
+        std::string edited = packaged;
+        edited.insert(config + 10, "\"a_live_edit\":1,");
+        write(path, edited);
+        note = nexus::policy::clientBundleNote(path);
+        check(note.transcript.empty(), "client", "a customized bundle puts nothing in the transcript", note.transcript);
+        check(contains(note.log, path) && !contains(note.log, "WARNING") && !contains(note.log, "Re-apply") &&
+                  !contains(note.log, "remove"),
+            "client", "a customized bundle is one plain log line naming the file, no warning or fix", note.log);
+    }
+    write(path, "{ not a bundle");
+    note = nexus::policy::clientBundleNote(path);
+    check(note.transcript.empty(), "client", "an unreadable bundle puts nothing in the transcript", note.transcript);
+    check(!note.log.empty(), "client", "an unreadable bundle is said in the log", note.log);
+}
+
 int main(int argc, char** argv) {
     if (argc == 2) {
         for (const char* side : {"client", "server"}) {
@@ -90,6 +123,7 @@ int main(int argc, char** argv) {
     } else {
         comparison("client");
         comparison("server");
+        clientNote();
     }
     if (failures == 0)
         std::printf("ok\n");

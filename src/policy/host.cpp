@@ -76,6 +76,13 @@ std::string staleBundle(const char* side, const std::string& path) {
         "apply " + side + " policy/rules " + dir + "`, or remove " + path + " to use the packaged rules.";
 }
 
+LaunchNote clientBundleNote(const std::string& path) {
+    const auto why = take(nexus_star_stale_v1("client", path.c_str()));
+    if (why.empty()) return {};
+    return {"client policy: using the applied bundle " + path + ", which differs from this build's packaged rules (" +
+            why + ")", {}};
+}
+
 std::string packagedBundle(const char* side, std::string& why) {
     char* error = nullptr;
     auto bundle = take(nexus_star_packaged_v1(side, &error));

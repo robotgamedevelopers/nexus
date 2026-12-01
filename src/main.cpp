@@ -1583,12 +1583,11 @@ int nexusClientMain(int argc, char** argv) {
     if (live) {
         if (!home.empty()) {
             a.view.application->watch(home + "/policy.bundle.json");
-            // An applied bundle older than this build silently ran in place of its rules twice (docs/policy.md).
-            const auto stale = policy::staleBundle("client", home + "/policy.bundle.json");
-            if (!stale.empty()) {
-                std::fprintf(stderr, "nexus: %s\n", stale.c_str());
-                a.view.problem = stale;
-            }
+            // An applied bundle that differs from this build's rules is the person's customization: the client log
+            // says so, the transcript does not (policy/stale.h clientBundleNote, docs/policy.md).
+            const auto note = policy::clientBundleNote(home + "/policy.bundle.json");
+            if (!note.log.empty()) std::fprintf(stderr, "nexus: %s\n", note.log.c_str());
+            if (!note.transcript.empty()) a.view.problem = note.transcript;
         }
         a.host.layout = std::move(layout);
         a.host.layoutStore = layoutReadable ? &layoutStore : nullptr;
