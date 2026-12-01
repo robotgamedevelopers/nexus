@@ -145,6 +145,7 @@
      ("install-from-ci" "9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host")
      ("install-client" "10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state")
      ("install-functional" "11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run")
+     ("install-supervisor-reexec" "12. The supervisor moves to the new build in place: it execs the target's supervisor in the same process and keeps its child, the server, so a supervisor of another build stops existing and no install ever has to end one")
      )
    :columns (("done" "done"))
    :cells (
@@ -153,6 +154,7 @@
      ("install-from-ci" "done" "t-install-from-ci")
      ("install-client" "done" "t-install-client")
      ("install-functional" "done" "t-install-functional")
+     ("install-supervisor-reexec" "done" "t-install-supervisor-reexec")
      ))
   (:id "t-install-agent-handover" :type :task :title "Handover through the service manager without deadlock" :state :done
    :note "Found 2026-11-29 by Rowan: src/server/handover.cpp spawnServer kickstarts the agent while holding handover/'s flock, and the agent's supervisor waits in Step::Check (src/server/supervision.cpp) for that lock; the 2026-11-28 21:39 install timed out and its rollback did too. Branch rowan/handover-agent-deadlock. Layers settled with Glenn 2026-11-29. Fixed 2026-11-29: a handover whose start the launch agent takes releases handover's lock and awaits the agent's supervisor (Handover.tla Await, StartServes); 2026-11-30 install (t-install-command) starts the target through launchd or systemd only, never forking."
@@ -163,6 +165,8 @@
   (:id "t-install-from-ci" :type :task :title "Install CI-built, tested, signed builds by hash" :state :todo)
   (:id "t-install-client" :type :task :title "Client updates offered by the server, signature-checked, side by side, relaunch when idle" :state :todo)
   (:id "t-install-functional" :type :task :title "The whole install, failure and rollback tested against real launchd in CI" :state :todo)
+  (:id "t-install-supervisor-reexec" :type :task :title "The supervisor re-execs itself as the target's build in place, keeping its child" :state :todo
+   :note "Found 2026-11-30 by Rowan, after the studio's 21:41 cold start (#468). Ending a supervisor ends its direct child, the server (stopToExit, and ~PosixChildPort's killDirectChild), so today a supervisor of another build can only be replaced at a quiet point or with --interrupt, and every install until then runs under it. The design: after a swap, or on its own verb, the supervisor execs the target's nexus-server supervise in the same process, handing over its child's pid and its state (the build it watches, crashes, shunned builds) as the server's swap record does; the image exec'd adopts the child, which is still its child, so waitpid goes on. To be modelled first, in models/supervision/Supervision.tla, with a reversed witness of an exec that drops the child.")
   (:id "layers" :type :roadmap :title "Layers"
    :rows (
      ("window" "1. Window: tabs, transcript and prompt draw and take input")

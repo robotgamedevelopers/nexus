@@ -74,7 +74,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | 9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host | ❌ |
 | 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
 | 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
-| complete | 40% |
+| 12. The supervisor moves to the new build in place: it execs the target's supervisor in the same process and keeps its child, the server, so a supervisor of another build stops existing and no install ever has to end one | ❌ |
+| complete | 33% |
 
 [Source data](roadmap.sexp)
 
