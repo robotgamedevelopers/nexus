@@ -3157,6 +3157,19 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
         std::printf("checked from this process%s\n", startNothing ? ", starting nothing" : "");
     }
     std::fputs(health::table(rows).c_str(), stdout);
+    // The primary conversation (the drivers file's `primary` line, docs/setup.md) is not one of the AIs above: say so,
+    // so an empty table after `nexus server setup` does not read as nothing configured.
+    {
+        std::ifstream in(p.drivers);
+        std::stringstream text;
+        text << in.rdbuf();
+        const DriverTable table = parseDriverTable(text.str(), p.home);
+        if (table.primary)
+            std::printf("primary conversation: %s on the account %s in %s (not listed above: its sign-in shows in %s; "
+                        "docs/accounts.md adds AIs)\n",
+                        table.primary->harness.c_str(), table.primary->account.c_str(), table.primary->cwd.c_str(),
+                        p.log.c_str());
+    }
     const bool allReady = std::all_of(rows.begin(), rows.end(), [](const health::Row& r) { return r.state == "ready"; });
     return allReady ? 0 : 1;
 }

@@ -74,10 +74,13 @@ bin/nexus -> ../Nexus.app/Contents/MacOS/Nexus     (Linux: bin/nexus is the prog
 bin/nexus-server -> nexus
 bin/nexus-signin-open -> nexus
 bin/nexus-link-relay -> nexus      Linux only
-bin/nexus-roadmap, nexus-cairn, ... the helpers and their .LICENSE files, as before; bin/sandbox/ on Linux
+bin/nexus-roadmap, nexus-cairn, ... the helpers and their .LICENSE files (from the checkout: tools/<dir>/LICENSE); bin/sandbox/ on Linux
 bin/nexus-claude-auth
 drivers/, formats                  as before
 ```
+
+`nexus server setup` (First install, below) stages, places and makes current all of this for you; by hand is for a
+build going to several machines.
 
 `builds place` requires `bin/nexus-server` to be the program or a link inside the tree that leads to an executable
 file (`build_manifest.h` `programProblem`). The supervisor and a handover start a build by `current/bin/nexus-server
@@ -347,7 +350,8 @@ the server loads) and no timestamp (signing stays off the network).
 **The one-time grant:** System Settings > Privacy & Security > Full Disk Access, the + button, then the application
 `~/.nexus/server/current/Nexus.app` (in the open panel, Command-Shift-G and paste the path; Command-Shift-. shows the
 hidden folder). The list then shows **Nexus**. Turn it on, and restart the server (`nexus-server handover` to the
-current build, or `launchctl kickstart -k gui/$(id -u)/com.robotgamedevelopers.nexus-server`) so the supervisor starts
+current build, or `launchctl kickstart -k gui/$(id -u)/com.robotgamedevelopers.nexus-server`; on Linux `systemctl --user
+restart nexus-server`) so the supervisor starts
 under it.
 
 ## The model and its tests
@@ -552,6 +556,24 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   A supervisor from before (the studio's on 2026-11-30, build 89af07c1) drained a swapped server as stale and killed
   it, and every driver, at the drain's deadline: the confirm saw `serves <target> and is draining`, the rollback asked a
   swap back that never came, and ten minutes later the kill cut three AIs' turns.
+
+## First install
+
+`nexus server setup` (`src/server/setup.h`, [the setup guide](setup.md)) is the first install on a machine, run from
+the build tree (`build/nexus-server setup`): it runs the build's unit tests and writes their evidence, stages the tree
+above (the program, its helpers, the Claude driver built with production modules only, and the formats file),
+places it tested and makes it current, makes the drivers' Python environment in `<server dir>/venv`, writes the
+drivers file for one AI (the installing harness as the primary conversation), writes and loads the login item this
+page's supervision runs under (and on macOS the window's), and confirms `SERVING`. It records what it made in
+`<server dir>/setup`; run again it changes nothing. Where a server it did not make is already set up (a build placed,
+a server serving, its login item there, or a login item of that name loaded from another file) it refuses, exit 3,
+and points here: a newer build goes in with `install`.
+
+`install` and `supervise` need the login item loaded (launchd, or a systemd user manager); without one they refuse,
+exit 3. On a machine with no service manager, `nexus server setup --no-login-item` starts the server from the current
+session instead (it does not come back after a restart). `nexus-server serve --dir <dir>` runs the server in the
+foreground with its log on stderr, for debugging; `server.log` is written only by a server started for you (`setup`,
+`supervise` or `new`).
 
 ## Install
 

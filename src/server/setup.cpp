@@ -1,0 +1,962 @@
+// Setup: the first install from a build tree (server/setup.h, docs/setup.md).
+
+#include "server/setup.h"
+
+#include "accounts/registry.h"
+#include "server/build_manifest.h"
+#include "server/builds.h"
+#include "server/home.h"
+#include "server/install.h"
+#include "server/supervision.h"
+
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <thread>
+
+namespace fs = std::filesystem;
+
+namespace nexus::server::setup {
+
+namespace {
+
+const char* const kStageName = "setup-stage";
+const char* const kRecordName = "setup";
+const char* const kVenvName = "venv";
+const char* const kClientLabel = "com.robotgamedevelopers.nexus-client";
+
+// The helpers a build has in bin/ beside the program (docs/builds.md), and the folder of the source whose LICENSE goes
+// beside each as <name>.LICENSE ("" for none).
+const std::vector<std::pair<std::string, std::string>> kHelpers = {
+    {"nexus-roadmap", "roadmap"}, {"nexus-cairn", "cairn"},     {"nexus-reserve", "reserve"},
+    {"nexus-tools", "toolkit"},   {"nexus-sandbox", "sandbox"}, {"nexus-secrets", "secrets"},
+    {"nexus-config", "config"},   {"nexus-sprint", "sprint"},   {"nexus-nova", ""},
+    {"nexus-sops", ""},           {"nexus-age-keygen", ""},     {"nexus-policy", ""},
+    {"nexus-claude-auth", ""},
+};
+
+const std::vector<std::string> kHarnesses = {"claude", "codex", "antigravity", "grok", "muse"};
+
+// The program each harness other than claude runs, as found on the PATH when --binary does not name it.
+std::string harnessProgram(const std::string& harness) {
+    if (harness == "antigravity") return "agy";
+    return harness;
+}
+
+bool readFile(const std::string& path, std::string* out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream all;
+    all << in.rdbuf();
+    *out = all.str();
+    return true;
+}
+
+// Writes `text` to `path` through a file beside it renamed over it, with `mode`. False with why.
+bool writeFile(const std::string& path, const std::string& text, mode_t mode, std::string* why) {
+    std::error_code ec;
+    fs::create_directories(fs::path(path).parent_path(), ec);
+    if (ec) {
+        *why = "cannot make " + fs::path(path).parent_path().string() + ": " + ec.message();
+        return false;
+    }
+    const std::string tmp = path + ".setup-tmp";
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    if (fd < 0) {
+        *why = "cannot write " + tmp + ": " + std::strerror(errno);
+        return false;
+    }
+    std::size_t done = 0;
+    while (done < text.size()) {
+        const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            *why = "cannot write " + tmp + ": " + std::strerror(errno);
+            ::close(fd);
+            return false;
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    if (::fchmod(fd, mode) != 0 || ::fsync(fd) != 0 || ::close(fd) != 0) {
+        *why = "cannot finish " + tmp + ": " + std::strerror(errno);
+        return false;
+    }
+    if (::rename(tmp.c_str(), path.c_str()) != 0) {
+        *why = "cannot rename " + tmp + " to " + path + ": " + std::strerror(errno);
+        return false;
+    }
+    return true;
+}
+
+bool exists(const std::string& path) {
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0;
+}
+
+bool executable(const std::string& path) { return ::access(path.c_str(), X_OK) == 0; }
+
+std::string trimSlash(std::string s) {
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+
+bool hasSpace(const std::string& s) {
+    return std::any_of(s.begin(), s.end(), [](unsigned char c) { return c == ' ' || c == '\t' || c < 0x20; });
+}
+
+std::string jsonString(const std::string& s) {
+    std::string out = "\"";
+    for (const unsigned char c : s) {
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += static_cast<char>(c);
+        } else if (c < 0x20) {
+            char buf[8];
+            std::snprintf(buf, sizeof buf, "\\u%04x", c);
+            out += buf;
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    return out + "\"";
+}
+
+std::string jsonArray(const std::vector<std::string>& words) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < words.size(); ++i) out += (i ? "," : "") + jsonString(words[i]);
+    return out + "]";
+}
+
+std::string lastLines(const std::string& text, std::size_t n) {
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) lines.push_back(line);
+    std::string out;
+    for (std::size_t i = lines.size() > n ? lines.size() - n : 0; i < lines.size(); ++i) out += "\n    " + lines[i];
+    return out;
+}
+
+// One step of the run, and what it says.
+struct Step {
+    const Context& ctx;
+    const Options& o;
+    Ports& ports;
+    Result& r;
+
+    void did(const std::string& line) { r.out.push_back((o.dryRun ? "would: " : "") + line); }
+    void note(const std::string& line) { r.out.push_back(line); }
+    int fail(int code, const std::string& line) {
+        r.err.push_back(line);
+        r.exit = code;
+        return code;
+    }
+};
+
+// What each missing program is, and how to install it with no root.
+std::string installHint(const std::string& program, bool macos) {
+    if (program == "node" || program == "npm")
+        return macos ? "Node.js 20 or newer: `brew install node`"
+                     : "Node.js 20 or newer, with no root: `curl -fsSL https://nodejs.org/dist/v22.21.1/"
+                       "node-v22.21.1-linux-x64.tar.xz | tar -xJ -C ~/.local --strip-components=1` (arm64: "
+                       "node-v22.21.1-linux-arm64)";
+    if (program == "python")
+        return "Python 3.11 or newer for the drivers' launcher, with no root: `curl -LsSf https://astral.sh/uv/install.sh"
+               " | sh` (uv; setup then makes its own Python)";
+    if (program == "claude") return "Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`";
+    if (program == "codex") return "Codex: `npm install -g @openai/codex` (or pass --binary PATH)";
+    if (program == "systemctl")
+        return "a systemd user manager (`systemctl --user`); without one, run setup with --no-login-item";
+    return program + " (or pass --binary PATH)";
+}
+
+// The Python version of `python` as major*100+minor, or 0.
+int pythonVersion(Ports& ports, const std::string& python) {
+    const Run v = ports.run({python, "-c", "import sys; print(sys.version_info[0]*100+sys.version_info[1])"}, "/", true);
+    if (v.code != 0) return 0;
+    return std::atoi(v.out.c_str());
+}
+
+} // namespace
+
+std::string recordText(const Record& r) {
+    return "nexus-setup 1\nbuild " + r.build + "\nharness " + r.harness + "\naccount " + r.account + "\nworkspace " +
+           r.workspace + "\nend\n";
+}
+
+bool readRecord(const std::string& text, Record* out) {
+    std::istringstream in(text);
+    std::string line;
+    if (!std::getline(in, line) || line != "nexus-setup 1") return false;
+    Record r;
+    bool ended = false;
+    while (std::getline(in, line)) {
+        if (line == "end") {
+            ended = true;
+            break;
+        }
+        const auto space = line.find(' ');
+        if (space == std::string::npos) return false;
+        const std::string key = line.substr(0, space), value = line.substr(space + 1);
+        if (key == "build") r.build = value;
+        else if (key == "harness") r.harness = value;
+        else if (key == "account") r.account = value;
+        else if (key == "workspace") r.workspace = value;
+    }
+    if (!ended || r.build.empty() || r.harness.empty() || r.account.empty() || r.workspace.empty()) return false;
+    *out = r;
+    return true;
+}
+
+std::string driversText(const Options& o, const std::string& workspace, const DriverPaths& p) {
+    std::string out = "# Made by `nexus server setup` (docs/setup.md): the installing harness as the primary conversation,\n"
+                      "# on the account " + o.account + ", in " + workspace + ". docs/accounts.md says how to add AIs.\n";
+    out += "primary " + o.harness + " " + o.account + " " + workspace + "\n";
+    const std::vector<std::string> launcher = {p.python, "-I", "-m", "nexus_policy", "primary-driver", o.harness};
+    std::vector<std::string> driver;
+    if (o.harness == "claude") {
+        driver = {p.node, p.claudeMain};
+    } else {
+        driver = {p.python, "-I", "-m", "nexus_rpc.driver", o.harness, "--binary", p.binary};
+    }
+    std::vector<std::string> primary = launcher;
+    primary.insert(primary.end(), driver.begin(), driver.end());
+    out += "primary-driver " + o.harness + " " + jsonArray(primary) + "\n";
+    // The harness's own driver line, for AIs added later on its accounts (docs/accounts.md "Adding an AI"): words
+    // split at spaces, so it is left out when a path holds one.
+    std::string line = "driver " + o.harness;
+    bool spaced = false;
+    for (const std::string& w : driver) {
+        spaced = spaced || hasSpace(w);
+        line += " " + w;
+    }
+    if (!spaced) out += line + " --account " + o.account + "\n";
+    if (o.harness != "claude") {
+        out += "signin " + o.harness + " " +
+               jsonArray({p.python, "-I", "-m", "nexus_rpc.enroll", o.harness, "--binary", p.binary}) + "\n";
+    }
+    return out;
+}
+
+std::size_t testsPassed(const std::string& output, std::string* why) {
+    // ctest's summary: "100% tests passed, 0 tests failed out of 276" or "100% tests passed out of 276".
+    const std::string mark = "100% tests passed";
+    const auto at = output.rfind(mark);
+    if (at == std::string::npos) {
+        *why = "ctest did not report every test passed";
+        return 0;
+    }
+    const auto of = output.find("out of ", at);
+    if (of == std::string::npos) {
+        *why = "ctest's summary names no count";
+        return 0;
+    }
+    const std::size_t n = std::strtoul(output.c_str() + of + 7, nullptr, 10);
+    if (n == 0) *why = "ctest ran no test";
+    return n;
+}
+
+bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::string* source, std::string* why) {
+    std::string dir;
+    const std::string tail = kAppProgramTail;
+    if (macos && self.size() > tail.size() && self.compare(self.size() - tail.size(), tail.size(), tail) == 0) {
+        dir = self.substr(0, self.size() - tail.size());
+    } else if (!macos && self.size() > 6 && self.compare(self.size() - 6, 6, "/nexus") == 0) {
+        dir = self.substr(0, self.size() - 6);
+    } else {
+        *why = "this program (" + self + ") is not a build tree's: run setup from the build you made, "
+               "`build/nexus-server setup` in the checkout";
+        return false;
+    }
+    std::string cache;
+    if (!readFile(dir + "/CMakeCache.txt", &cache)) {
+        *why = dir + " has no CMakeCache.txt, so it is not a build tree (an installed build cannot set itself up): run "
+               "setup from the build you made, `build/nexus-server setup` in the checkout";
+        return false;
+    }
+    std::istringstream in(cache);
+    for (std::string line; std::getline(in, line);) {
+        const std::string key = "CMAKE_HOME_DIRECTORY:INTERNAL=";
+        if (line.rfind(key, 0) == 0) *source = line.substr(key.size());
+    }
+    if (source->empty() || !exists(*source + "/CMakeLists.txt")) {
+        *why = dir + "/CMakeCache.txt names no checkout with a CMakeLists.txt";
+        return false;
+    }
+    *build = dir;
+    return true;
+}
+
+int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
+    r = Result{};
+    Options o = given;
+    Step s{ctx, o, ports, r};
+    const std::string dir = trimSlash(ctx.serverDir);
+    const std::string home = trimSlash(ctx.home);
+    const bool defaultDir = dir == home + "/.nexus/server";
+
+    // check: the options.
+    if (std::find(kHarnesses.begin(), kHarnesses.end(), o.harness) == kHarnesses.end())
+        return s.fail(kExitUsage, "unknown harness `" + o.harness + "`: claude, codex, antigravity, grok or muse");
+    if (!accounts::isName(o.account))
+        return s.fail(kExitUsage, "the account `" + o.account + "` is not a name: 1 to 64 letters, digits, '-', '_' "
+                                  "or '.'");
+    std::string workspace = o.workspace.empty() ? home + "/NexusWorkspaces/" + o.harness : o.workspace;
+    if (workspace.rfind("~/", 0) == 0) workspace = home + workspace.substr(1);
+    workspace = trimSlash(workspace);
+    if (workspace.empty() || workspace.front() != '/')
+        return s.fail(kExitUsage, "--workspace must be an absolute directory");
+    if (workspace == home)
+        return s.fail(kExitUsage, "--workspace is your home directory, where an AI kept to its directory cannot work: "
+                                  "give it a folder of its own (the default is ~/NexusWorkspaces/" + o.harness + ")");
+
+    // check: the server's socket fits a Unix socket's address, or the server cannot start there.
+    if ((dir + "/server.sock").size() > sizeof(sockaddr_un{}.sun_path) - 1)
+        return s.fail(kExitUsage, dir + "/server.sock is longer than a Unix socket's address holds (" +
+                                      std::to_string(sizeof(sockaddr_un{}.sun_path) - 1) + " bytes): give a shorter "
+                                      "--dir");
+
+    // check: a build tree.
+    std::string build, source, why;
+    if (!buildTreeOf(ctx.self, ctx.macos, &build, &source, &why)) return s.fail(kExitRefused, why);
+
+    // check: no server setup did not make.
+    Record record;
+    std::string recordFile;
+    const bool recorded = readFile(dir + "/" + kRecordName, &recordFile) && readRecord(recordFile, &record);
+    const supervision::ServiceUnitPaths unit = supervision::serviceUnitPaths(dir, home, home + "/.nexus/server");
+    const std::string unitFile = ctx.macos ? unit.launchdPlistPath : unit.systemdUnitPath;
+    const std::string unitName = ctx.macos ? unit.launchdLabel : unit.systemdUnitName + ".service";
+    const ServerSeen seen = ports.status();
+    if (!recorded) {
+        std::string there;
+        if (exists(dir + "/builds/active") || exists(dir + "/" + builds::kStable)) there = "a build is placed there";
+        else if (seen.serving) there = "a server is serving there";
+        else if (exists(unitFile)) there = "its login item " + unitFile + " is there";
+        if (!there.empty())
+            return s.fail(kExitRefused, "a server is already set up in " + dir + " (" + there + "), so setup changes "
+                "nothing: to put a newer build in place, use `nexus server install` (docs/builds.md \"Install\")");
+    }
+    if (o.loginItem) {
+        const std::string from = ports.loadedFrom(unitName);
+        if (!from.empty() && from != unitFile)
+            return s.fail(kExitRefused, "a login item named " + unitName + " is loaded from " + from + ", not " +
+                          unitFile + ": that is another server's, and setup leaves it and changes nothing (run setup "
+                          "as the user whose server it is, or with --no-login-item to start this one by hand)");
+    }
+    if (recorded) {
+        if (record.harness != o.harness || record.account != o.account || record.workspace != workspace)
+            s.note("already set up in " + dir + " for " + record.harness + " on the account " + record.account + " in " +
+                   record.workspace + "; setup keeps that (to change the AI, see docs/accounts.md)");
+        if (record.harness != o.harness) o.binary.clear();
+        o.harness = record.harness;
+        o.account = record.account;
+        workspace = record.workspace;
+    }
+
+    // check: the programs it needs. Only those of the steps left to do.
+    const bool placed = recorded && exists(dir + "/builds/" + record.build + "/manifest");
+    std::vector<std::string> missing;
+    std::string node, npm, ctest, uv, python3, binary;
+    std::string cache;
+    readFile(build + "/CMakeCache.txt", &cache);
+    {
+        std::istringstream in(cache);
+        for (std::string line; std::getline(in, line);) {
+            const std::string key = "CMAKE_CTEST_COMMAND:INTERNAL=";
+            if (line.rfind(key, 0) == 0) ctest = line.substr(key.size());
+        }
+    }
+    if (o.harness == "claude" || !placed) {
+        node = ports.which("node");
+        if (node.empty()) missing.push_back(installHint("node", ctx.macos));
+    }
+    if (!placed) {
+        npm = ports.which("npm");
+        if (npm.empty() && !node.empty()) missing.push_back(installHint("npm", ctx.macos));
+        if (ctest.empty() || !executable(ctest)) ctest = ports.which("ctest");
+        if (ctest.empty()) missing.push_back("ctest, which comes with cmake (" +
+                                             std::string(ctx.macos ? "`brew install cmake`" : "your cmake") + ")");
+    }
+    const std::string venvPython = dir + "/" + kVenvName + "/bin/python";
+    const bool venvReady = executable(venvPython) &&
+        ports.run({venvPython, "-I", "-c", "import nexus_policy, starlark, nexus_rpc"}, "/", true).code == 0;
+    if (!venvReady) {
+        uv = ports.which("uv");
+        if (uv.empty() && exists(home + "/.local/bin/uv")) uv = home + "/.local/bin/uv";
+        if (uv.empty()) {
+            for (const char* name : {"python3.13", "python3.12", "python3.11", "python3"}) {
+                const std::string p = ports.which(name);
+                if (!p.empty() && pythonVersion(ports, p) >= 311 &&
+                    ports.run({p, "-c", "import venv, ensurepip"}, "/", true).code == 0) {
+                    python3 = p;
+                    break;
+                }
+            }
+            if (python3.empty()) missing.push_back(installHint("python", ctx.macos));
+        }
+    }
+    if (o.harness == "claude") {
+        binary = o.binary.empty() ? ports.which("claude") : o.binary;
+        if (binary.empty()) missing.push_back(installHint("claude", ctx.macos));
+    } else {
+        binary = o.binary.empty() ? ports.which(harnessProgram(o.harness)) : o.binary;
+        if (binary.empty()) missing.push_back(installHint(harnessProgram(o.harness), ctx.macos));
+    }
+    if (!binary.empty() && binary.front() != '/') return s.fail(kExitUsage, "--binary must be an absolute path");
+    if (o.loginItem && !ctx.macos && ports.which("systemctl").empty())
+        missing.push_back(installHint("systemctl", ctx.macos));
+    if (!missing.empty()) {
+        for (const std::string& m : missing) r.err.push_back("missing: " + m);
+        r.err.push_back("install what is missing (none of it needs root), then run setup again");
+        r.exit = kExitMissing;
+        return r.exit;
+    }
+
+    std::string hash = recorded ? record.build : std::string();
+    if (!placed) {
+        // test: the build's own unit tests.
+        const std::vector<std::string> test = {ctest, "--test-dir", build, "-L", "unit", "-j",
+                                               std::to_string(ctx.cores), "--no-tests=error", "--output-on-failure"};
+        std::size_t passed = 0;
+        if (o.dryRun) {
+            s.did("run the build's unit tests: ctest -L unit in " + build);
+        } else {
+            s.note("testing the build: ctest -L unit in " + build);
+            const Run t = ports.run(test, build, true);
+            passed = testsPassed(t.out, &why);
+            if (t.code != 0 || passed == 0)
+                return s.fail(kExitFailed, "the build's unit tests did not pass (" + (why.empty() ? std::string("ctest "
+                    "exited ") + std::to_string(t.code) : why) + "), so it is not placed:" + lastLines(t.out, 20));
+            s.did("tested the build: " + std::to_string(passed) + " unit tests passed");
+        }
+
+        // stage: the Claude driver, built in the checkout.
+        const std::string driverSrc = source + "/drivers/claude";
+        if (o.dryRun) {
+            s.did("build the Claude driver: npm ci && npm run build in " + driverSrc);
+        } else {
+            for (const std::vector<std::string>& step :
+                 {std::vector<std::string>{npm, "ci", "--no-audit", "--no-fund"},
+                  std::vector<std::string>{npm, "run", "build"}}) {
+                const Run b = ports.run(step, driverSrc, false);
+                if (b.code != 0)
+                    return s.fail(kExitFailed, "`npm " + step[1] + "` in " + driverSrc + " exited " +
+                                               std::to_string(b.code) + " (its output is above)");
+            }
+            if (!exists(driverSrc + "/dist/src/main.js"))
+                return s.fail(kExitFailed, "the Claude driver's build made no dist/src/main.js in " + driverSrc);
+            s.did("built the Claude driver in " + driverSrc);
+        }
+
+        // stage: the tree.
+        const std::string stage = dir + "/" + kStageName;
+        if (o.dryRun) {
+            s.did("stage the build in " + stage + " and place it with its evidence (builds place, builds current)");
+        } else {
+            std::error_code ec;
+            fs::remove_all(stage, ec);
+            fs::create_directories(stage + "/bin", ec);
+            fs::create_directories(stage + "/drivers/claude", ec);
+            if (ec) return s.fail(kExitFailed, "cannot make " + stage + ": " + ec.message());
+            if (ctx.macos) {
+                const Run d = ports.run({"/usr/bin/ditto", build + "/Nexus.app", stage + "/Nexus.app"}, "/", true);
+                if (d.code != 0) return s.fail(kExitFailed, "ditto of " + build + "/Nexus.app failed:" + lastLines(d.out, 5));
+                fs::create_symlink("../Nexus.app/Contents/MacOS/Nexus", stage + "/bin/nexus", ec);
+            } else {
+                fs::copy_file(build + "/nexus", stage + "/bin/nexus", ec);
+                if (!ec) fs::create_symlink("nexus", stage + "/bin/nexus-link-relay", ec);
+                if (!ec && exists(build + "/sandbox"))
+                    fs::copy(build + "/sandbox", stage + "/bin/sandbox",
+                             fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
+            }
+            if (!ec) fs::create_symlink("nexus", stage + "/bin/nexus-server", ec);
+            if (!ec) fs::create_symlink("nexus", stage + "/bin/nexus-signin-open", ec);
+            for (const auto& [name, licence] : kHelpers) {
+                if (ec) break;
+                if (!exists(build + "/" + name)) continue;
+                fs::copy_file(build + "/" + name, stage + "/bin/" + name, ec);
+                if (!ec && !licence.empty() && exists(source + "/tools/" + licence + "/LICENSE"))
+                    fs::copy_file(source + "/tools/" + licence + "/LICENSE", stage + "/bin/" + name + ".LICENSE", ec);
+            }
+            for (const char* part : {"package.json", "package-lock.json"}) {
+                if (!ec) fs::copy_file(driverSrc + "/" + part, stage + "/drivers/claude/" + part, ec);
+            }
+            for (const char* part : {"dist", "bin"}) {
+                if (!ec)
+                    fs::copy(driverSrc + "/" + part, stage + "/drivers/claude/" + part,
+                             fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
+            }
+            if (ec) return s.fail(kExitFailed, "staging the build in " + stage + " failed: " + ec.message());
+            const Run m = ports.run({npm, "ci", "--omit=dev", "--no-audit", "--no-fund"}, stage + "/drivers/claude", false);
+            if (m.code != 0)
+                return s.fail(kExitFailed, "`npm ci --omit=dev` for the staged Claude driver exited " +
+                                           std::to_string(m.code) + " (its output is above)");
+            if (!writeFile(stage + "/formats", builds::thisBuildFormats(), 0644, &why)) return s.fail(kExitFailed, why);
+
+            // place: the evidence names the staged tree's hash.
+            const store::Status hashed = builds::hashTree(stage, &hash);
+            if (!hashed.is_ok()) return s.fail(kExitFailed, "the staged build cannot be a build: " + hashed.message());
+            const std::string evidence = stage + ".evidence";
+            if (!writeFile(evidence, builds::evidenceText({hash, "pass", "nexus server setup: ctest -L unit, " +
+                                     std::to_string(passed) + " tests, 0 failed"}), 0644, &why))
+                return s.fail(kExitFailed, why);
+            builds::Result placedResult;
+            const int pc = builds::command(dir, {"place", stage, "--evidence", evidence}, {}, placedResult);
+            if (pc != builds::kExitOk) {
+                std::string text;
+                for (const std::string& l : placedResult.err) text += "\n    " + l;
+                return s.fail(kExitFailed, "builds place refused the staged build:" + text);
+            }
+            s.did("placed the build " + hash + " (tested)");
+            fs::remove_all(stage, ec);
+            fs::remove(evidence, ec);
+            const Record made{hash, o.harness, o.account, workspace};
+            if (!writeFile(dir + "/" + kRecordName, recordText(made), 0644, &why)) return s.fail(kExitFailed, why);
+            record = made;
+        }
+    }
+
+    // place: current.
+    if (!o.dryRun) {
+        builds::Result cur;
+        std::error_code ec;
+        const std::string target = fs::read_symlink(dir + "/builds/active", ec).string();
+        if (ec || target.rfind("pair-" + hash + "-", 0) != 0) {
+            const int cc = builds::command(dir, {"current", hash}, {}, cur);
+            if (cc != builds::kExitOk) {
+                std::string text;
+                for (const std::string& l : cur.err) text += "\n    " + l;
+                return s.fail(kExitFailed, "builds current " + hash + " failed:" + text);
+            }
+            s.did("made " + hash + " the current build");
+        }
+    }
+
+    // python: the drivers' launcher, inside the server directory.
+    if (!venvReady) {
+        const std::string venv = dir + "/" + kVenvName;
+        const std::vector<std::string> packages = {source + "/policy", source + "/drivers/rpc"};
+        if (o.dryRun) {
+            s.did("make the drivers' Python environment " + venv + " with nexus_policy and nexus_rpc");
+        } else {
+            std::vector<std::vector<std::string>> steps;
+            if (!uv.empty()) {
+                if (!executable(venvPython)) steps.push_back({uv, "venv", "--python", "3.12", venv});
+                std::vector<std::string> pip = {uv, "pip", "install", "--python", venvPython};
+                pip.insert(pip.end(), packages.begin(), packages.end());
+                steps.push_back(pip);
+            } else {
+                if (!executable(venvPython)) steps.push_back({python3, "-m", "venv", venv});
+                std::vector<std::string> pip = {venvPython, "-m", "pip", "install", "--quiet"};
+                pip.insert(pip.end(), packages.begin(), packages.end());
+                steps.push_back(pip);
+            }
+            for (const auto& step : steps) {
+                const Run p = ports.run(step, source, false);
+                if (p.code != 0)
+                    return s.fail(kExitFailed, "`" + step[0] + " " + step[1] + "` for " + venv + " exited " +
+                                               std::to_string(p.code) + " (its output is above)");
+            }
+            s.did("made the drivers' Python environment " + venv);
+        }
+    }
+
+    // config: the drivers file and the server's config.
+    {
+        DriverPaths p{venvPython, node, dir + "/current/drivers/claude/dist/src/main.js", binary};
+        const std::string text = driversText(o, workspace, p);
+        std::string had;
+        if (!readFile(dir + "/drivers", &had)) {
+            if (o.dryRun) s.did("write " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " +
+                                workspace);
+            else if (!writeFile(dir + "/drivers", text, 0600, &why)) return s.fail(kExitFailed, why);
+            else s.did("wrote " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " + workspace);
+        } else if (had != text) {
+            s.note(dir + "/drivers is there and setup did not write it as it is now: left as it is");
+        }
+        if (o.harness == "claude" && !exists(dir + "/config")) {
+            if (o.dryRun) s.did("write " + dir + "/config: claude " + binary);
+            else if (!writeFile(dir + "/config", "claude " + binary + "\n", 0600, &why)) return s.fail(kExitFailed, why);
+            else s.did("wrote " + dir + "/config: sign-in runs " + binary);
+        }
+        std::error_code ec;
+        const std::string& ws = workspace;
+        if (!fs::is_directory(ws)) {
+            if (o.dryRun) s.did("make the workspace " + ws);
+            else if (fs::create_directories(ws, ec), ec) return s.fail(kExitFailed, "cannot make " + ws + ": " + ec.message());
+            else {
+                ::chmod(ws.c_str(), 0700);
+                s.did("made the workspace " + ws);
+            }
+        }
+    }
+
+    // links: the server's name, the client policy tool (docs/policy.md) and the attachment receiver on the PATH.
+    if (defaultDir) {
+        const std::string bin = home + "/.local/bin";
+        for (const char* name : {"nexus-server", "nexus-policy"}) {
+            std::error_code ec;
+            const std::string want = dir + "/current/bin/" + name;
+            const std::string link = bin + "/" + name;
+            const bool there = fs::is_symlink(link, ec) || exists(link);
+            const std::string at = fs::read_symlink(link, ec).string();
+            if (!there) {
+                if (o.dryRun) s.did("link " + link + " to " + want);
+                else {
+                    fs::create_directories(bin, ec);
+                    fs::create_symlink(want, link, ec);
+                    if (ec) return s.fail(kExitFailed, "cannot link " + link + ": " + ec.message());
+                    s.did("linked " + link + " to " + want);
+                }
+            } else if (at != want) {
+                s.note(link + " is there and is not setup's link: left as it is");
+            }
+        }
+        std::string receiver, had;
+        readFile(source + "/tools/nexus-receive", &receiver);
+        if (!receiver.empty() && (!readFile(bin + "/nexus-receive", &had) || had != receiver)) {
+            if (had.empty()) {
+                if (o.dryRun) s.did("install " + bin + "/nexus-receive");
+                else if (!writeFile(bin + "/nexus-receive", receiver, 0755, &why)) return s.fail(kExitFailed, why);
+                else s.did("installed " + bin + "/nexus-receive");
+            } else {
+                s.note(bin + "/nexus-receive is there and differs: left as it is");
+            }
+        }
+    }
+
+    // login item: written under HOME, then registered (or, with --no-login-item, the server started from here).
+    {
+        const std::string text = ctx.macos
+            ? supervision::launchdPlist(unit.launchdLabel, unit.launchdProgramPath, dir, unit.logPath, home, ctx.path)
+            : supervision::systemdUnit(unit.systemdProgramPath, dir, home, ctx.path);
+        std::string had;
+        const bool same = readFile(unitFile, &had) && had == text;
+        if (!o.loginItem) {
+            // Nothing under ~/Library/LaunchAgents or ~/.config/systemd: a file there with the default label would be
+            // taken by `supervise` for this server's agent, and a server of the person's own may be loaded under it.
+            s.note("no login item written (--no-login-item): it would be " + unitFile);
+        } else if (!same) {
+            if (o.dryRun) s.did("write the login item " + unitFile);
+            else if (!writeFile(unitFile, text, 0644, &why)) return s.fail(kExitFailed, why);
+            else s.did("wrote the login item " + unitFile);
+        }
+        if (ctx.macos && defaultDir && o.loginItem) {
+            const std::string clientFile = home + "/Library/LaunchAgents/" + kClientLabel + ".plist";
+            const std::string clientText =
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                "<plist version=\"1.0\">\n<dict>\n"
+                "    <key>Label</key>\n    <string>" + std::string(kClientLabel) + "</string>\n"
+                "    <key>LimitLoadToSessionType</key>\n    <string>Aqua</string>\n"
+                "    <key>ProcessType</key>\n    <string>Interactive</string>\n"
+                "    <key>RunAtLoad</key>\n    <true/>\n"
+                "    <key>ProgramArguments</key>\n    <array>\n"
+                "        <string>" + dir + "/" + builds::kStable + "/" + builds::kAppProgram + "</string>\n"
+                "    </array>\n</dict>\n</plist>\n";
+            std::string hadClient;
+            if (!readFile(clientFile, &hadClient)) {
+                if (o.dryRun) s.did("write the window's login item " + clientFile);
+                else if (!writeFile(clientFile, clientText, 0644, &why)) return s.fail(kExitFailed, why);
+                else s.did("wrote the window's login item " + clientFile);
+            } else if (hadClient != clientText) {
+                s.note(clientFile + " is there and differs: left as it is");
+            }
+            const std::string clientFrom = o.dryRun ? clientFile : ports.loadedFrom(kClientLabel);
+            if (clientFrom.empty()) {
+                if (!ports.registerItem(clientFile, kClientLabel, &why))
+                    return s.fail(kExitFailed, "the window's login item did not load: " + why);
+                s.did("loaded the window's login item: Nexus starts hidden at login, and now");
+            }
+        }
+        const ServerSeen now = ports.status();
+        if (o.dryRun) {
+            if (!now.serving)
+                s.did(o.loginItem ? "register " + unitName + " with the service manager and start it"
+                                  : "start the server from this session (no login item registered)");
+        } else if (!o.loginItem) {
+            if (!now.serving) {
+                if (!ports.startHere(&why)) return s.fail(kExitFailed, "the server did not start: " + why);
+                s.did("started the server from this session; no login item is registered (--no-login-item), so it "
+                      "does not come back after a restart");
+            }
+        } else if (const std::string from = ports.loadedFrom(unitName); !from.empty() && from != unitFile) {
+            return s.fail(kExitRefused, "a login item named " + unitName + " is loaded from " + from + ", not " +
+                          unitFile + ": that is another server's, and setup leaves it (run setup with --no-login-item, "
+                          "or as the user whose server it is)");
+        } else if (from.empty()) {
+            if (!ports.registerItem(unitFile, unitName, &why))
+                return s.fail(kExitFailed, "the login item " + unitName + " did not load: " + why);
+            s.did("registered the login item " + unitName + ": the server starts now and at every login");
+        } else if (!now.serving) {
+            if (!ports.startItem(unitName, &why)) return s.fail(kExitFailed, "the login item did not start: " + why);
+            s.did("started the login item " + unitName);
+        }
+    }
+
+    // confirm: SERVING.
+    if (!o.dryRun) {
+        const std::uint64_t until = ports.nowMs() + ports.confirmMs;
+        ServerSeen last = ports.status();
+        while (!(last.serving && !last.draining) && ports.nowMs() < until) {
+            ports.sleepMs(200);
+            last = ports.status();
+        }
+        if (!last.serving)
+            return s.fail(kExitFailed, "the server is not serving after " + std::to_string(ports.confirmMs / 1000) +
+                                       " s: " + dir + "/server.log says why");
+        s.note("SERVING: build " + (last.build.empty() ? std::string("none") : last.build));
+    }
+
+    // next.
+    const std::string& acct = o.account;
+    const std::string& harness = o.harness;
+    if (ctx.macos) {
+        if (o.loginItem && defaultDir) {
+            r.out.push_back("next: press Command-` (the key left of 1) to show Nexus, and sign in to your " + harness +
+                            " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
+        } else {
+            r.out.push_back("next: open " + dir + "/current/Nexus.app, press Command-` (the key left of 1), and sign in"
+                            " to your " + harness + " account (" + acct + ") in the card it shows.");
+        }
+    } else {
+        r.out.push_back("next: this machine runs the server only (Linux has no window). On your Mac, ask your AI to "
+                        "connect Nexus to `" + (ctx.hostName.empty() ? std::string("this machine") : ctx.hostName) +
+                        "` (docs/setup.md, Linux, step 4), then sign in to your " + harness +
+                        " account (" + acct + ") in the card Nexus shows.");
+        if (o.loginItem)
+            r.out.push_back("to keep it running while you are logged out: `loginctl enable-linger` (the one step that "
+                            "may ask for your password)");
+    }
+    return r.exit;
+}
+
+// The real ports.
+
+namespace {
+
+Run runReal(const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
+    Run out;
+    int fds[2] = {-1, -1};
+    if (capture && ::pipe(fds) != 0) return out;
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        if (capture) {
+            ::close(fds[0]);
+            ::close(fds[1]);
+        }
+        return out;
+    }
+    if (pid == 0) {
+        if (capture) {
+            ::dup2(fds[1], 1);
+            ::dup2(fds[1], 2);
+            ::close(fds[0]);
+            ::close(fds[1]);
+        } else {
+            ::dup2(2, 1);
+        }
+        const int devnull = ::open("/dev/null", O_RDONLY);
+        if (devnull >= 0) ::dup2(devnull, 0);
+        if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) _exit(127);
+        std::vector<char*> args;
+        for (const std::string& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+        args.push_back(nullptr);
+        ::execvp(args[0], args.data());
+        _exit(127);
+    }
+    if (capture) {
+        ::close(fds[1]);
+        char buf[65536];
+        for (;;) {
+            const ssize_t n = ::read(fds[0], buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            out.out.append(buf, static_cast<std::size_t>(n));
+        }
+        ::close(fds[0]);
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    out.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return out;
+}
+
+std::string whichOn(const std::string& path, const std::string& program) {
+    if (program.find('/') != std::string::npos) return executable(program) ? program : std::string();
+    std::istringstream in(path);
+    for (std::string d; std::getline(in, d, ':');) {
+        if (d.empty()) continue;
+        const std::string p = d + "/" + program;
+        struct stat st{};
+        if (::stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) && executable(p)) return p;
+    }
+    return std::string();
+}
+
+// The server started from this session: `supervise --start` detached into its own session, its output into
+// server.log.
+bool startDetached(const std::string& dir, std::string* why) {
+    const std::string program = dir + "/current/bin/nexus-server";
+    const std::string log = dir + "/server.log";
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        *why = std::string("fork: ") + std::strerror(errno);
+        return false;
+    }
+    if (pid == 0) {
+        ::setsid();
+        if (::fork() != 0) _exit(0);
+        const int devnull = ::open("/dev/null", O_RDONLY);
+        const int out = ::open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (devnull >= 0) ::dup2(devnull, 0);
+        if (out >= 0) {
+            ::dup2(out, 1);
+            ::dup2(out, 2);
+        }
+        ::execl(program.c_str(), program.c_str(), "supervise", "--start", "--dir", dir.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return true;
+}
+
+} // namespace
+
+Ports realPorts(const Context& ctx) {
+    Ports p;
+    p.run = runReal;
+    p.which = [path = ctx.path](const std::string& program) { return whichOn(path, program); };
+    const std::string dir = trimSlash(ctx.serverDir);
+    const std::string uid = std::to_string(::getuid());
+    if (ctx.macos) {
+        p.loadedFrom = [uid](const std::string& label) {
+            const Run print = runReal({"/bin/launchctl", "print", "gui/" + uid + "/" + label}, "/", true);
+            if (print.code != 0) return std::string();
+            // `path = <plist>` names the file it was loaded from.
+            std::istringstream in(print.out);
+            for (std::string line; std::getline(in, line);) {
+                const auto at = line.find("path = ");
+                if (at != std::string::npos && line.find_first_not_of(" \t") == at) return line.substr(at + 7);
+            }
+            return std::string("(a file launchctl does not name)");
+        };
+        p.registerItem = [uid](const std::string& file, const std::string&, std::string* why) {
+            const Run b = runReal({"/bin/launchctl", "bootstrap", "gui/" + uid, file}, "/", true);
+            if (b.code != 0) *why = "launchctl bootstrap gui/" + uid + " " + file + ": " + lastLines(b.out, 3);
+            return b.code == 0;
+        };
+        p.startItem = [uid](const std::string& label, std::string* why) {
+            const Run k = runReal({"/bin/launchctl", "kickstart", "gui/" + uid + "/" + label}, "/", true);
+            if (k.code != 0) *why = "launchctl kickstart: " + lastLines(k.out, 3);
+            return k.code == 0;
+        };
+    } else {
+        p.loadedFrom = [](const std::string& unit) {
+            const Run e = runReal({"systemctl", "--user", "show", "-p", "LoadState", "-p", "FragmentPath", unit}, "/",
+                                  true);
+            if (e.code != 0 || e.out.find("LoadState=loaded") == std::string::npos) return std::string();
+            const auto at = e.out.find("FragmentPath=");
+            if (at == std::string::npos) return std::string("(a file systemctl does not name)");
+            const auto end = e.out.find('\n', at);
+            return e.out.substr(at + 13, end == std::string::npos ? std::string::npos : end - at - 13);
+        };
+        p.registerItem = [](const std::string&, const std::string& unit, std::string* why) {
+            const Run d = runReal({"systemctl", "--user", "daemon-reload"}, "/", true);
+            if (d.code != 0) {
+                *why = "systemctl --user daemon-reload: " + lastLines(d.out, 3) + " (with no user manager, run setup "
+                       "with --no-login-item)";
+                return false;
+            }
+            const Run e = runReal({"systemctl", "--user", "enable", "--now", unit}, "/", true);
+            if (e.code != 0) *why = "systemctl --user enable --now " + unit + ": " + lastLines(e.out, 3);
+            return e.code == 0;
+        };
+        p.startItem = [](const std::string& unit, std::string* why) {
+            const Run s = runReal({"systemctl", "--user", "start", unit}, "/", true);
+            if (s.code != 0) *why = "systemctl --user start " + unit + ": " + lastLines(s.out, 3);
+            return s.code == 0;
+        };
+    }
+    p.startHere = [dir](std::string* why) { return startDetached(dir, why); };
+    p.status = [dir] {
+        ServerSeen seen;
+        (void)install::makeControl(dir)->status(&seen);
+        return seen;
+    };
+    p.nowMs = [] {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    };
+    p.sleepMs = [](std::uint64_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+    return p;
+}
+
+std::string help() {
+    return "nexus server setup [--harness claude|codex|antigravity|grok|muse] [--account NAME] [--workspace DIR]\n"
+           "                   [--binary PATH] [--no-login-item] [--dry-run] [--dir DIR]\n"
+           "  the first install of nexus on this machine, from the build tree you just built (build/nexus-server\n"
+           "  setup in the checkout), in one command; a second run changes nothing:\n"
+           "  1. check: a build tree; no server here that setup did not make (else exit 3: use `install`); every\n"
+           "     program it needs (else exit 4, each named with its install command, none needing root)\n"
+           "  2. test: the build's unit tests (ctest -L unit), at least one run and none failed: the build's evidence\n"
+           "  3. stage and place: the program, its helpers and the Claude driver, placed tested and made current\n"
+           "  4. python: the drivers' launcher environment in DIR/venv (uv, else python3 3.11 or newer)\n"
+           "  5. config: DIR/drivers for one AI, the installing harness (default claude) on the account NAME\n"
+           "     (default main) in the workspace (default ~/NexusWorkspaces/<harness>)\n"
+           "  6. login item: the launch agent (macOS; and the window's, which starts it hidden) or the systemd user\n"
+           "     unit (Linux), written under HOME and registered; --no-login-item registers nothing and starts the\n"
+           "     server from this session\n"
+           "  7. confirm SERVING, and print the person's one step: the sign-in in Nexus's window\n"
+           "  --dry-run says each step it would take and changes nothing\n"
+           "exit statuses: 0 set up, 1 failed, 2 usage, 3 refused, 4 a program it needs is missing\n";
+}
+
+int command(const Context& ctx, const std::vector<std::string>& args, Result& r) {
+    r = Result{};
+    Options o;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        const bool more = i + 1 < args.size();
+        if (a == "help" || a == "--help" || a == "-h") {
+            std::istringstream in(help());
+            for (std::string line; std::getline(in, line);) r.out.push_back(line);
+            return r.exit = kExitOk;
+        } else if (a == "--harness" && more) {
+            o.harness = args[++i];
+        } else if (a == "--account" && more) {
+            o.account = args[++i];
+        } else if (a == "--workspace" && more) {
+            o.workspace = args[++i];
+        } else if (a == "--binary" && more) {
+            o.binary = args[++i];
+        } else if (a == "--no-login-item") {
+            o.loginItem = false;
+        } else if (a == "--dry-run") {
+            o.dryRun = true;
+        } else {
+            r.err.push_back("usage: nexus server setup [--harness H] [--account NAME] [--workspace DIR] [--binary PATH]"
+                            " [--no-login-item] [--dry-run] [--dir DIR]   (`nexus server setup help`)");
+            return r.exit = kExitUsage;
+        }
+    }
+    Ports ports = realPorts(ctx);
+    return run(ctx, o, ports, r);
+}
+
+} // namespace nexus::server::setup
