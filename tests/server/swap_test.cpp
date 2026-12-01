@@ -130,6 +130,18 @@ void testDecisions() {
     CHECK(swapVerdict(true, true, false) == SwapVerdict::Abandon);
     CHECK(swapVerdict(true, true, true) == SwapVerdict::Swap);
 
+    // askSwap: the latest ask decides; a refused one gives up a swap asked before (audit SWAP-16).
+    std::string pendingTarget;
+    std::string pendingBinary;
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h1", "/b1"));
+    CHECK(pendingTarget == "h1" && pendingBinary == "/b1");
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h2", "/b2"));
+    CHECK(pendingTarget == "h2" && pendingBinary == "/b2");
+    CHECK(askSwap(&pendingTarget, &pendingBinary, "h3", ""));
+    CHECK(pendingTarget.empty() && pendingBinary.empty());
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h4", ""));
+    CHECK(pendingTarget.empty() && pendingBinary.empty());
+
     // swapArgv.
     CHECK((swapArgv("/s/builds/h/bin/nexus-server", "/s", 7, false) ==
            std::vector<std::string>{"/s/builds/h/bin/nexus-server", "serve", "--dir", "/s", "--swap", "7"}));

@@ -81,8 +81,32 @@ bool swapTarget(const std::string& serverDir, const std::string& runningBuild, c
             " at version " + std::to_string(version) + " or later)";
         return false;
     }
+    // The formats rule (docs/builds.md), as `current` keeps it: the target reads what the build running (this program)
+    // writes. A handover makes its target current first, but a swap asked of the server directly would skip it.
+    builds::Formats running;
+    std::string formatsWhy;
+    if (!builds::readFormats(builds::thisBuildFormats(), &running, &formatsWhy)) {
+        *why = "this build's own formats do not read: " + formatsWhy;
+        return false;
+    }
+    if (std::string refusal = builds::formatsRefusal(m.formats, hash, running, runningBuild); !refusal.empty()) {
+        *why = refusal;
+        return false;
+    }
     *binary = serverDir + "/builds/" + hash + "/bin/nexus-server";
     return true;
+}
+
+bool askSwap(std::string* pendingTarget, std::string* pendingBinary, const std::string& hash, const std::string& binary) {
+    if (!binary.empty()) {
+        *pendingTarget = hash;
+        *pendingBinary = binary;
+        return false;
+    }
+    const bool givenUp = !pendingTarget->empty();
+    pendingTarget->clear();
+    pendingBinary->clear();
+    return givenUp;
 }
 
 std::string swapPointRefusal(const SwapPoint& p) {

@@ -430,6 +430,23 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 <!-- nova-work:friends-asked:end -->
 
 
+## Swap, handover and supervision: low findings left
+
+What the 2026-11-30 audit left of the swap's low findings, each checked on main.
+
+<!-- nova-work:swap-lows:start -->
+
+| feature | done |
+|---|:---:|
+| SWAP-9: `swap <hash>` checks the whole build by its hashes on the server's one loop thread, twice (when asked, and again at the swap point), so a large build stalls the windows, drivers and requests it serves for as long as the hash takes; hash off the loop and take the answer at the next pass | ❌ |
+| SWAP-11 (a suspicion): a refused swap goes back with --swap-back from points after the image swapped to has opened and replayed the store (a socket answered by another server, a lock held); whether that replay can write anything the build gone back to cannot read is not settled; check it, and refuse before the replay if it can | ❌ |
+| SWAP-19: a full disk or a failed store ends the server with exit 1, which the supervisor counts as the build crashing, so a good build is rolled back and shunned for a fault of the machine; a distinct exit for a failed store, not counted as a crash, with Supervision.tla's Reap taking it | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:swap-lows:end -->
+
 ## Parked: Windows, iOS, iPad and Apple Watch
 
 Parked until nexus is feature complete on macOS (Glenn, 2026-11-30). The client is macOS only for now; the server runs on macOS and Linux. The Apple Watch talks to your AIs by voice and relays through the iPhone (docs/watch.md); the iPhone and iPad app is one universal app (docs/ios.md); the Windows window reaches nexus-server inside WSL2.

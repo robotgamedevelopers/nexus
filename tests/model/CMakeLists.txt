@@ -1134,6 +1134,8 @@ tlc_test(tlc_managed_service_spec ManagedService ManagedService.cfg pass)
 tlc_test(tlc_managed_service_overlap_rejected ManagedService witnesses/WManagedServiceOverlap.cfg invariant PROPERTY OneProcessGroup)
 tlc_test(tlc_managed_service_early_rejected ManagedService witnesses/WManagedServiceEarly.cfg action PROPERTY OnlyWhenDue)
 tlc_test(tlc_managed_service_lost_schedule_rejected ManagedService witnesses/WManagedServiceForget.cfg invariant PROPERTY OneRunPerInterval)
+# A stranger's group under the lease marker's old number never wedges the service (audit SWAP-20).
+tlc_test(tlc_managed_service_number_rejected ManagedService witnesses/WManagedServiceNumber.cfg liveness)
 tlc_test(tlc_managed_service_trace ManagedServiceTrace ManagedServiceTrace.cfg pass SERVICETRACE)
 
 # The code trace includes delayed replies, confirmation and loss. Planted host mistakes must fail Matches.
