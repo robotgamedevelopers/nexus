@@ -16,6 +16,17 @@ target_compile_options(link_unit PRIVATE ${warnings})
 add_test(NAME link_unit COMMAND link_unit)
 set_tests_properties(link_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+# mosh's Instruction message, nexus's own codec in place of protobuf (src/link/instruction): held to the bytes and
+# answers of the real protobuf runtime (fixtures/instruction/corpus.txt, made by make_corpus.cpp there), to every
+# prefix, oversized lengths and noise from fixed seeds, and through mosh's fragmenter and reassembly, old wire and new.
+add_executable(instruction_unit instruction_unit.cpp)
+target_link_libraries(instruction_unit PRIVATE mosh_transport)
+target_compile_definitions(instruction_unit PRIVATE
+    NEXUS_INSTRUCTION_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/instruction")
+target_compile_options(instruction_unit PRIVATE ${warnings})
+add_test(NAME instruction_unit COMMAND instruction_unit)
+set_tests_properties(instruction_unit PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(link_e2e link_e2e.cpp)
 target_link_libraries(link_e2e PRIVATE nexus_link nexus_builds nexus_install)
 target_include_directories(link_e2e PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync ${CMAKE_SOURCE_DIR}/tests)

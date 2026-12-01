@@ -91,6 +91,13 @@ jobs:
           config: mac-debug
           dir: ${{ env.NEXUS_BUILD }}
           targets: tier_pr_build
+      # Nexus.app and nexus-server (one program) load only the operating system's libraries: nothing from Homebrew,
+      # so a brew upgrade can never stop an installed nexus starting (.github/system-libraries.sh; its planted listings
+      # first).
+      - name: Only the system's libraries
+        run: |
+          bash .github/system-libraries.sh --selftest
+          bash .github/system-libraries.sh "$NEXUS_BUILD/Nexus.app" "$NEXUS_BUILD/nexus-server"
       # The link's happy paths reach this machine over `ssh localhost` (tests/link/CMakeLists.txt), which the fleet Mac
       # allows its runner's login; this job writes nothing to that login's ~/.ssh.
       - name: ssh localhost
@@ -313,8 +320,8 @@ jobs:
 
   # Linux: everything but the window, which Prax cannot run here yet (no lib/app backend for Linux, no system fonts in
   # lib/font; CMakeLists.txt NEXUS_WINDOW): the window's logic over Prax's lib/process (on a workaround for its link
-  # error at this pin, CMakeLists.txt "Prax's lib/process on Linux"), the link and nexus-server over mosh and the
-  # system's protobuf, and their tests. The sandbox's bubblewrap and socat are left to the nightly's
+  # error at this pin, CMakeLists.txt "Prax's lib/process on Linux"), the link and nexus-server over mosh, and their
+  # tests. The sandbox's bubblewrap and socat are left to the nightly's
   # claude-driver-wall-linux, which builds and runs them (NEXUS_SANDBOX_TOOLS=OFF here, .github/actions/nexus-build
   # linux-release), so this job's 2 minutes go to nexus's own code. With clang and lld, warnings as errors as on macOS.
   # Built in the runner's own build directory, then tested there.
@@ -329,15 +336,14 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      # What the build and the link's programs need from the machine (protobuf and protobuf-lite, which mosh links,
-      # OpenSSL, zlib, lld, and the ssh server the link's tests start), from the fleet's runner packages; this job
-      # installs nothing.
+      # What the build and the link's programs need from the machine (OpenSSL and zlib, which mosh links, lld, and the
+      # ssh server the link's tests start), from the fleet's runner packages; this job installs nothing.
       - name: The machine's packages
         shell: bash
         run: |
           set -euo pipefail
           need=()
-          for package in libprotobuf-dev protobuf-compiler zlib1g-dev libssl-dev lld clang openssh-server openssh-client; do
+          for package in zlib1g-dev libssl-dev lld clang openssh-server openssh-client; do
             dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
           done
           if [ ${#need[@]} -gt 0 ]; then
@@ -356,6 +362,12 @@ jobs:
           targets: tier_pr_build
           # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
           lto: "OFF"
+      # nexus-server (the one program, which nexus-link-relay also runs) names only the libraries decided in
+      # .github/system-libraries.sh (the C and C++ runtimes, zlib, OpenSSL's libcrypto): a new one fails here by name.
+      - name: Only the decided system libraries
+        run: |
+          bash .github/system-libraries.sh --selftest
+          bash .github/system-libraries.sh "$NEXUS_BUILD/nexus-server"
       # A configure with no options at all takes the defaults that hold here (no window; the window's logic, the link
       # and the sandbox's programs), so a plain `cmake -S . -B build` on Linux builds nexus-server; this proves it.
       - name: Configure with the defaults
