@@ -73,6 +73,20 @@ std::vector<Emitted> emitted() {
             out.push_back({file, "other", "Nexus driver policy: " + (*it)[2].str()});
         }
     }
+    // The one program's launcher (src/server/launcher.cpp, docs/launcher.md), the same refusals in C++: valueError("...")
+    // and valueError(name + "..."), the name standing as {name} as in the reference's f-strings.
+    {
+        const std::string text = read(root / "src/server/launcher.cpp");
+        const std::regex literal(R"re(valueError\(\s*"((?:[^"\\]|\\.)*)")re");
+        const std::regex named(R"re(valueError\(\s*([a-z][A-Za-z]*) \+\s*"((?:[^"\\]|\\.)*)")re");
+        std::size_t found = 0;
+        for (std::sregex_iterator it(text.begin(), text.end(), literal), end; it != end; ++it, ++found)
+            out.push_back({"launcher.cpp", "other", "Nexus driver policy: " + (*it)[1].str()});
+        for (std::sregex_iterator it(text.begin(), text.end(), named), end; it != end; ++it, ++found)
+            out.push_back({"launcher.cpp", "other", "Nexus driver policy: {" + (*it)[1].str() + "}" + (*it)[2].str()});
+        // The scan finds the launcher's refusals: if it found few, the source moved and this test must follow it.
+        CHECK(found >= 40);
+    }
     // TypeScript (the Claude driver): the methods that emit an error, and the error objects with a cause. A string is
     // in backticks or single quotes; each quote has its own pattern (libc++'s regex takes no back reference in a
     // lookahead).

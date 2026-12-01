@@ -617,10 +617,16 @@ if(NEXUS_LINK)
         add_custom_target(nexus_${dep}_bin DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep})
         add_dependencies(nexus_secrets_tool nexus_${dep}_bin)
     endforeach()
+    # The AI launcher (src/server/launcher.h, docs/launcher.md): `nexus server launch ...`, the short-lived process in
+    # front of every AI's driver, with policy.star run by the embedded engine (nexus_policy_runtime).
+    add_library(nexus_launcher STATIC src/server/launcher.cpp src/server/launcher_text.cpp)
+    target_compile_options(nexus_launcher PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_launcher PUBLIC src)
+    target_link_libraries(nexus_launcher PRIVATE nexus_builds nexus_policy nexus_policy_runtime)
     # The server mode of the one program (src/server/main.cpp nexusServerMain), linked into nexus below.
     add_library(nexus_server_main STATIC src/server/main.cpp)
     target_compile_options(nexus_server_main PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode)
+    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_launcher)
     # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h):
     # the one program under the name nexus-link-relay.
     add_library(nexus_link_relay_main STATIC src/link/relay_main.cpp)
@@ -637,7 +643,7 @@ if(NEXUS_LINK)
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode)
+    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_launcher)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL tests/link/server_leaky_main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_main_leaky)

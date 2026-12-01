@@ -83,6 +83,7 @@
 #include "server/handover.h"
 #include "server/home.h"
 #include "server/install.h"
+#include "server/launcher.h"
 #include "server/server.h"
 #include "server/service_process.h"
 #include "server/setup.h"
@@ -108,6 +109,7 @@ int usage() {
                          "       nexus-server config sign-in <account> [--dir DIR]\n"
                          "       nexus-server store check [--dir DIR]\n"
                          "       nexus-server check-ais [--here | --static] [--dir DIR]   (each AI's readiness)\n"
+                         "       nexus-server launch <command> ...   (the AI launcher a drivers file line runs: `launch -h`)\n"
                          "  accounts and ais: DIR/nexus-config/accounts.json, ais.json (docs/accounts.md)\n"
                          "ID is 1 to 64 letters, digits, '-' or '_'; N is a number from 1\n"
                          "DIR ($HOME/.nexus/server unless given) holds the file drivers, read at each prompt, with lines\n"
@@ -161,6 +163,10 @@ int nexusServerMain(int argc, char** argv) {
         ++argv;
         --argc;
     }
+    // The AI launcher (launcher.h) runs before anything else here: it execs the driver, which inherits this process's
+    // limits as the Python launcher's driver did, so the core-file setting below stays the server's own.
+    if (argc >= 2 && std::string(argv[1]) == "launch")
+        return nexus::server::launchMain(argc, argv);
     // No core file holds a secret this process wrote (no_core.h).
     if (!nexus::noCoreDumps()) {
         std::fprintf(stderr, "nexus-server: core dumps could not be turned off: %s\n", std::strerror(errno));

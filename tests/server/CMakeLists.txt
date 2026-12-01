@@ -1534,3 +1534,36 @@ if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
              ${PROJECT_SOURCE_DIR}/docs/setup.md ${CMAKE_CURRENT_BINARY_DIR}/setup-docs)
     set_tests_properties(setup_functional_docs PROPERTIES LABELS functional TIMEOUT 60)
 endif()
+
+# The AI launcher, `nexus server launch` (src/server/launcher.h, docs/launcher.md):
+#   unit        launcher_text_test: JSON, floats, strings and paths as the reference's Python gives them. No files,
+#               processes or time.
+#   functional  server_functional_launcher_corpus: the shared corpus (tests/launcher/corpus.json), every case run against
+#               this build's program, each in a directory of its own with HOME, TMPDIR and the AI registry (a fake
+#               nova-config) inside it; the start's argv, environment, descriptor text and ai-info file, its output and
+#               status must be the corpus's byte for byte. The reference (policy/nexus_policy.py) answers the same corpus
+#               in the server-policy CI job.
+if(NEXUS_LINK)
+    add_executable(launcher_text_test launcher_text_test.cpp)
+    target_link_libraries(launcher_text_test PRIVATE nexus_launcher)
+    target_compile_options(launcher_text_test PRIVATE ${warnings})
+    add_test(NAME server_unit_launcher_text COMMAND launcher_text_test)
+    set_tests_properties(server_unit_launcher_text PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
+    set(launcher_corpus_src ${PROJECT_SOURCE_DIR}/tests/launcher)
+    set(launcher_corpus ${CMAKE_CURRENT_BINARY_DIR}/launcher-corpus)
+    add_custom_command(OUTPUT ${launcher_corpus}
+        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=1 GOTOOLCHAIN=local
+                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${launcher_corpus} .
+        WORKING_DIRECTORY ${launcher_corpus_src}
+        DEPENDS ${launcher_corpus_src}/go.mod ${launcher_corpus_src}/main.go ${launcher_corpus_src}/corpus.go
+                ${launcher_corpus_src}/roles.go
+        VERBATIM)
+    add_custom_target(launcher_corpus_tool DEPENDS ${launcher_corpus})
+    add_test(NAME server_functional_launcher_corpus
+             COMMAND ${CMAKE_COMMAND} -E env ${launcher_corpus} check --corpus ${launcher_corpus_src}/corpus.json
+                     --native $<TARGET_FILE:nexus>)
+    set_tests_properties(server_functional_launcher_corpus PROPERTIES LABELS functional TIMEOUT 120
+                         NEXUS_NEEDS launcher_corpus_tool)
+endif()
