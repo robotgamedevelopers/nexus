@@ -52,7 +52,7 @@
 (* EnrollJournalTrace.tla binds the code: drivers/rpc/enroll_walk.py walks *)
 (* the real helper's functions over a real directory.                      *)
 (***************************************************************************)
-EXTENDS Naturals, FiniteSets
+EXTENDS Integers, FiniteSets
 
 CONSTANTS MaxGrant, MaxStage, Fault
 
