@@ -231,7 +231,7 @@ _HELP_GROUPS = [
 # flowing down the columns each section takes; narrow, they stack in one column.
 _HELP_LAYOUT = {
     "reference_width": 1728, "reference_height": 1117, "min_scale": 0.8, "max_scale": 1.5,
-    "title_size": 40, "intro_size": 24, "section_size": 30, "heading_size": 22, "key_size": 22, "text_size": 22,
+    "title_size": 36, "intro_size": 22, "section_size": 27, "heading_size": 20, "key_size": 20, "text_size": 20,
     "title_weight": 700, "section_weight": 700, "heading_weight": 700, "key_weight": 600, "text_weight": 400,
     "line_height": 1.4, "row_gap": 0.45, "heading_gap": 0.55, "group_gap": 1.6, "section_gap": 0.9,
     "intro_gap": 2.2, "margin": 2.0, "column_gap": 2.6, "key_gap": 1.1, "max_columns": 4,

@@ -45,7 +45,7 @@ struct HelpSection {
 // at the reference window; lengths are ems of the row text.
 struct HelpLayoutStyle {
     float referenceWidth = 1728, referenceHeight = 1117, minScale = 0.8f, maxScale = 1.5f;
-    float titleSize = 40, introSize = 24, sectionSize = 30, headingSize = 22, keySize = 22, textSize = 22;
+    float titleSize = 36, introSize = 22, sectionSize = 27, headingSize = 20, keySize = 20, textSize = 20;
     float titleWeight = 700, sectionWeight = 700, headingWeight = 700, keyWeight = 600, textWeight = 400;
     float lineHeight = 1.4f, rowGap = 0.45f, headingGap = 0.55f, groupGap = 1.6f, sectionGap = 0.9f, introGap = 2.2f;
     float margin = 2.0f, columnGap = 2.6f, keyGap = 1.1f, maxColumns = 4;
