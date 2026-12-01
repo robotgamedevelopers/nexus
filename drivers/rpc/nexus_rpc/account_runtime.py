@@ -68,6 +68,26 @@ def nova_stand_ins():
     return here if os.path.isabs(here) and ":" not in here and os.path.isdir(here) else None
 
 
+# nova-reserve's machine directory (its default, `nova-reserve help`: DIR is /var/tmp/nova-reserve): the slot locks
+# (gate, all, slotN) and capacity every reservation on this machine opens to write, a reservation inside a wall too.
+NOVA_RESERVE_DIR = "/var/tmp/nova-reserve"
+
+
+def nova_reserve_dir(path=NOVA_RESERVE_DIR):
+    """nova-reserve's machine directory as an AI's wall grants it: by its real path (macOS: /private/var/tmp/...; the
+    wall matches real paths, so /var/tmp/... alone grants nothing), and only when it is a directory itself, never a
+    link that could point the grant anywhere else. None when there is none: nova-reserve makes it with its first
+    reservation outside a wall, and a wall never writes /var/tmp to let one be made there. Nothing else in /var/tmp
+    is granted: the drivers' own sockets are there (git_grant.SOCKET_ROOT)."""
+    given = Path(path)
+    try:
+        real = given.parent.resolve(strict=True) / given.name
+        info = os.lstat(real)
+    except (OSError, RuntimeError):
+        return None
+    return real if stat.S_ISDIR(info.st_mode) else None
+
+
 def process_env(provider, home):
     if provider not in PROVIDERS:
         raise ValueError("Unknown provider.")

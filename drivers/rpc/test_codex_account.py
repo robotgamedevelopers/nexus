@@ -89,6 +89,22 @@ class Accounts(unittest.TestCase):
                         self.assertEqual('"/usr"="read"' in profile, not limited)
                         self.assertEqual(json.dumps(str(home / ".gitconfig")) + '="read"' in profile, not limited)
 
+    def test_nova_reserve_dir_is_written_and_nothing_else_of_var_tmp(self):
+        # A reservation a command takes opens nova-reserve's gate and slot locks to write (account_runtime.nova_reserve_dir).
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True):
+            home = Path(tmp).resolve()
+            cwd, reserve = home / "work", home / "var-tmp/nova-reserve"
+            for path in (cwd, reserve):
+                path.mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                for found in (reserve, None):
+                    with self.subTest(found=found), mock.patch("nexus_rpc.codex_account.nova_reserve_dir", lambda: found):
+                        for limited in (False, True):
+                            command = chat_command("/codex", home / "acct", str(cwd), limited=limited)
+                            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+                            self.assertEqual(json.dumps(str(reserve)) + '="write"' in profile, found is not None)
+                            self.assertNotIn(json.dumps(str(reserve.parent)), profile)
+
     def test_admin_has_full_access_and_no_profile(self):
         command = chat_command("/codex", Path("/h"), "/w", admin=True)
         settings = command[command.index("--stdio") + 1:]

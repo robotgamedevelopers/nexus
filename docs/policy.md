@@ -300,6 +300,11 @@ The server computes the wall each time it starts a driver and puts it in the dri
 The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
 MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another
 session's socket or reach it through a grant, and each sandbox is allowed its own sockets by name.
+The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
+(by its real path, `/private/var/tmp/nova-reserve` on macOS, and only when it is a directory, never a link): a
+reservation taken inside the wall opens its `gate`, `all` and slot locks there to write. The RPC drivers' project shell
+and Codex's profile grant it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`); a machine without one
+gets nothing more, since making it would need `/var/tmp` itself.
 
 - Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
