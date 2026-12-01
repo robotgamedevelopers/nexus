@@ -745,6 +745,10 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             const auto now = goalClock_();
             const auto* row = accounts_->account(session.info.account);
             if (row && row->provider == session.info.harness && row->billing == accounts::Billing::Subscription) {
+                state.creditsAvailable = creditsAvailable_.contains(row->name);
+                // The person looks: the server looks the account's usage up now (Server::refreshSubscriptionUsage),
+                // and the next /usage shows what it found.
+                usageAsked_.insert(row->name);
                 const auto sample = quota_.find(row->name);
                 if (sample == quota_.end() || sample->second.empty()) {
                     state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});
@@ -1522,6 +1526,10 @@ void Hub::take(accounts::Registry next) {
         if (!account || account->provider != info.harness || account->billing != accounts::Billing::Subscription)
             clearPrimary();
     }
+    std::erase_if(creditsAvailable_, [&](const auto& name) {
+        const auto* current = accounts_->account(name);
+        return !current || !was || !sameLogin(was->account(name), *current);
+    });
     std::erase_if(quota_, [&](const auto& item) {
         const auto* current = accounts_->account(item.first);
         return !current || !was || !sameLogin(was->account(item.first), *current);
@@ -1561,6 +1569,18 @@ bool Hub::needsVerifiedLogin(const accounts::Account& account) {
     return true;
 }
 
+void Hub::setVerifiedQuota(const std::string& account, int weekly, int fable, int shortWindow, bool credits) {
+    if (credits) creditsAvailable_.insert(account);
+    else creditsAvailable_.erase(account);
+    auto window = [&](unsigned minutes, const std::string& model, int value) {
+        if (value >= 0 && value <= 100) reportQuota(account, minutes, static_cast<unsigned>(value), model);
+        else if (auto it = quota_.find(account); it != quota_.end()) it->second.erase({minutes, model});
+    };
+    window(10080, "", weekly);
+    window(10080, "Fable", fable);
+    window(300, "", shortWindow);
+}
+
 void Hub::reportQuota(const std::string& account, unsigned minutes, unsigned percent, const std::string& model) {
     const auto* row = accounts_ ? accounts_->account(account) : nullptr;
     if (!row || row->billing != accounts::Billing::Subscription || percent > INT32_MAX) return;
@@ -1590,6 +1610,7 @@ void Hub::reportSignedIn(const std::string& account, bool signedIn) {
         }
         return;
     }
+    creditsAvailable_.erase(account);
     quota_.erase(account);
     if (signedIn_.erase(account) && accounts_) stateAIs();
     // An account whose provider signs in in the app: a flow, one browser sign-in, unless one is live or a login for it
@@ -1618,6 +1639,7 @@ void Hub::needsSignIn(const std::string& account, const std::string& why) {
     if (accounts_ && accounts_->account(account) == nullptr) {
         return;
     }
+    creditsAvailable_.erase(account);
     quota_.erase(account);
     if (signedIn_.erase(account) && accounts_) stateAIs();
     if (signsIn(account)) {

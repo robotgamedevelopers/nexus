@@ -2,9 +2,38 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "parked"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "parked"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "parked"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "parked"))
+  ; The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits or
+  ; try to put any additional load onto anthropic's services." What the provider-load work left (nexus-provider-use review).
+  (:id "provider-load" :type :roadmap :title "Provider load nobody asked for: what is left"
+   :rows (
+     ("pl-throttle" "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery: today a harness error is retried at 5 s, 30 s and 120 s. Built and parked on branch rowan/throttle-no-retry (driver code rate-limit, Supervisor.tla NoRecoveryForThrottle with witness WSupThrottleRecovers)")
+     ("pl-muse-check" "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and at a start, whether or not a session uses the account; making the check local conflicts with the locked rule that an AI that cannot run says so before any prompt, so it needs the owner's word, or a session probe run only on a change (a sign-in, the drivers file, check-ais)")
+     ("pl-muse-mint" "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn instead, and mint only at sign-in or after an auth failure")
+     ("pl-muse-grant" "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or one retry after at least 30 s")
+     ("pl-antigravity-sweep" "Antigravity sweeps up to 32 model switches on every turn to learn its efforts; sweep only when the saved list is missing or the offered models changed")
+     ("pl-one-login" "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login, with no limit on how many at once; one exclusive lock per account where the vendor's design allows it")
+     ("pl-claude-version" "Whether the Claude health check's claude --version contacts the network is unverified; check it, and set DISABLE_NONESSENTIAL_TRAFFIC there if it does")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("pl-throttle" "done" "t-pl-throttle")
+     ("pl-muse-check" "done" "t-pl-muse-check")
+     ("pl-muse-mint" "done" "t-pl-muse-mint")
+     ("pl-muse-grant" "done" "t-pl-muse-grant")
+     ("pl-antigravity-sweep" "done" "t-pl-antigravity-sweep")
+     ("pl-one-login" "done" "t-pl-one-login")
+     ("pl-claude-version" "done" "t-pl-claude-version")
+     ))
+  (:id "t-pl-throttle" :type :task :title "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery" :state :todo)
+  (:id "t-pl-muse-check" :type :task :title "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and" :state :todo)
+  (:id "t-pl-muse-mint" :type :task :title "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn" :state :todo)
+  (:id "t-pl-muse-grant" :type :task :title "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or" :state :todo)
+  (:id "t-pl-antigravity-sweep" :type :task :title "Antigravity sweeps up to 32 model switches on every turn to learn its efforts; sweep only when the" :state :todo)
+  (:id "t-pl-one-login" :type :task :title "Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login," :state :todo)
+  (:id "t-pl-claude-version" :type :task :title "Whether the Claude health check's claude --version contacts the network is unverified; check it," :state :todo)
   ; Glenn, 2026-11-30: Windows, iOS, iPad and watch client work is parked until Nexus is feature complete on macOS.
   ; The client is macOS only; the server runs on macOS and Linux. Every platform row lives here until then.
   (:id "parked" :type :roadmap :title "Parked until Nexus is feature complete on macOS: Windows, iOS, iPad and Apple Watch"

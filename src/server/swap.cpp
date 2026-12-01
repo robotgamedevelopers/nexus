@@ -91,6 +91,7 @@ std::string swapPointRefusal(const SwapPoint& p) {
     if (p.secretOpen) return "a secret request is open";
     if (p.secretHeld) return "a pasted value is held until its file is written";
     if (p.signInRunning) return "a sign-in is running";
+    if (p.usageRunning) return "a usage refresh is running";
     if (p.stopsQueued) return "a stop-turn is not yet applied";
     if (!p.lockHeld) return "the store's lock is held on no descriptor that can be handed on";
     if (p.pushRunning) return "a config push is running";

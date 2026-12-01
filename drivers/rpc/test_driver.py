@@ -63,6 +63,20 @@ def run_fixture():
 
 
 class Protocol(unittest.TestCase):
+    def test_quota_without_opening_a_thread(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            slot = home / ".nexus/server/harness/codex/sample"
+            slot.mkdir(parents=True, mode=0o700)
+            account_runtime.store_receipt(slot, "codex")
+            fake = home / "codex"
+            fake.write_text("#!" + sys.executable + "\n" + (HERE / "fake_harness.py").read_text())
+            fake.chmod(0o700)
+            reply = subprocess.run([sys.executable, "-m", "nexus_rpc.usage", "--binary", str(fake),
+                                    "--account", "sample"], cwd=HERE, env={**os.environ, "HOME": str(home)},
+                                   capture_output=True, text=True, timeout=15)
+            self.assertEqual((reply.returncode, reply.stdout.strip()), (0, "-1 -1 37 1"))
+
     @contextlib.contextmanager
     def driver(self, harness, *args, rejected=False, receipt=True, root=None, name="sample", primary=False):
         directory = contextlib.nullcontext(root) if root else tempfile.TemporaryDirectory()

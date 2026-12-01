@@ -60,14 +60,14 @@ int main(int argc, char** argv) {
     }
 
     // What the server holds: what the record carries but cannot carry now, and what it does not carry at all.
-    bool driverStarting = false, secretOpen = false, stopTurn = false, lockLost = false;
+    bool driverStarting = false, secretOpen = false, usage = false, stopTurn = false, lockLost = false;
     bool secretHeld = false, push = false;
     int signIn = 0;  // 0 none, 1 running, 2 being cancelled (its process still runs)
     bool asked = false, late = false, stopping = false;
     std::string srv = "serving";
     bool dropped = false, overridden = false;
 
-    const auto carried = [&] { return driverStarting || secretOpen || stopTurn || lockLost || signIn == 1; };
+    const auto carried = [&] { return driverStarting || secretOpen || usage || stopTurn || lockLost || signIn == 1; };
     const auto held = [&] { return secretHeld || push || signIn == 2; };
     const auto record = [&] {
         std::ostringstream r;
@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
     for (long k = 0; k < steps; ++k) {
         if (srv != "serving") {
             // The image swapped to serves, or the stopped server is started again: nothing asked, held or stopping.
-            driverStarting = secretOpen = stopTurn = lockLost = secretHeld = push = false;
+            driverStarting = secretOpen = usage = stopTurn = lockLost = secretHeld = push = false;
             signIn = 0;
             asked = late = stopping = false;
             srv = "serving";
@@ -104,13 +104,14 @@ int main(int argc, char** argv) {
         } else if (r < 3) {
             if (asked) late = true;
         } else if (r < 12) {
-            switch (rng.below(7)) {
+            switch (rng.below(8)) {
                 case 0: driverStarting = !driverStarting; break;
                 case 1: secretOpen = !secretOpen; break;
-                case 2: stopTurn = !stopTurn; break;
-                case 3: lockLost = !lockLost; break;
-                case 4: secretHeld = !secretHeld; break;
-                case 5: push = !push; break;
+                case 2: usage = !usage; break;
+                case 3: stopTurn = !stopTurn; break;
+                case 4: lockLost = !lockLost; break;
+                case 5: secretHeld = !secretHeld; break;
+                case 6: push = !push; break;
                 default: signIn = (signIn + 1) % 3; break;
             }
         } else if (r < 13) {
@@ -122,6 +123,7 @@ int main(int argc, char** argv) {
             p.secretOpen = secretOpen;
             p.secretHeld = faultyHeld ? false : secretHeld;
             p.signInRunning = faultyHeld ? signIn == 1 : signIn != 0;
+            p.usageRunning = usage;
             p.stopsQueued = stopTurn;
             p.lockHeld = !lockLost;
             p.pushRunning = faultyHeld ? false : push;
