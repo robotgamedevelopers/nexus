@@ -217,7 +217,7 @@ The legacy `lock` event and `lock_idle_minutes` value are retained for compatibi
 component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
-Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. The stock handler returns Markdown: a short intro, then a heading per group (slash commands, window and overlay, tabs, prompt and transcript, editing the prompt), each over a two-column table with one key or command per row, which the window draws as any Markdown table (below). A fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
+Type `/help` in an AI tab to show overlay, terminal, tab and account shortcuts alongside the slash-command reference. It works while signed out. The stock handler returns Markdown: a short intro, then a heading per group (slash commands, window and overlay, tabs, prompt and transcript, editing the prompt), each over a two-column table with one key or command per row, which the window draws as any Markdown table (below). Its slash-command rows come from the command table's `help` rows (`commands`, "The command table" below); a fork can add descriptions to the client config’s `command_help` map or replace the help handler in Starlark.
 
 `/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
 handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
@@ -682,9 +682,23 @@ A command Nexus itself answers, or one that changes the conversation's own setti
 credits, signed out (with the sign-in card put aside, as it is for typing anything), and while the AI works. It is never
 sent to the AI as a prompt. Only a command that needs the model to do work may wait, with no notice: it goes as any
 prompt does. None of Nexus's own needs the model. A line starting with `/` that is not in the table goes to the AI as
-any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/client/window.star`: the
-window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
-names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
+any prompt does, with no notice.
+
+The table is data, `commands` in the profile (`policy/rules/config.json`; roadmap t-mn-13), read on every event and
+message, so a changed table takes at once, with no restart. Each row, keyed by the command:
+
+- `answered`: `"window"` (the client policy and the window) or `"server"` (`server/conversation.star` `_command`);
+- `aliases`: words that are the command by another name, in the window and on the server alike (stock: `/switch` for
+  `/select`);
+- `help`: the `/help` rows, `[usage, line]` each (a fork's `command_help` map still adds or rewords rows);
+- `needs_model`: true for a command that needs the model to do work (stock: none);
+- `prints` (`/model` and `/effort`): whether a change that takes prints a confirmation, `<command>: <value>`. Stock
+  false (Glenn, 2026-11-30: "I don't want the model change stuff printing"); a refusal always prints one line.
+
+The window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is the
+table's names and aliases; the server answers its server rows. `model_aliases` names the model families `/model`
+takes as a word (stock: `opus`, `sonnet`, `haiku`, `fable`, each its own family): an alias means the newest model in
+the harness's list whose id holds that family, and any other word of an id still names its newest model too.
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|

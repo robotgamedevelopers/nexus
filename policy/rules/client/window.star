@@ -51,82 +51,48 @@ def _transcript_style(config):
         style["scanner_motion"] = "ease"
     return style
 
-# Forks can extend this ordered command reference in their client config.
-_COMMAND_HELP = {
-    "/help": "Show all commands and keyboard actions.",
-    "/model": "Open the model selector. Use /model <model> [effort] to switch directly.",
-    "/effort": "Open the effort selector. Use /effort <level> to switch directly.",
-    "/secrets": "View this account’s vault. Use /secrets set NAME to store a value.",
-    "/usage": "Show subscription usage for this conversation’s selected account.",
-    "/info": "Show the AI, account, model, effort, repository and working directories.",
-    "/clear": "Stop the current turn, discard queued prompts and clear the conversation and its context. When signed out, clear the local conversation.",
-    "/goal": "Show the active goal for this session.",
-    "/goal <text>": "Send the text now, then repeat every five minutes across any harness. Replaces the previous goal.",
-    "/goal clear": "Stop future goal repetitions and remove its orange bubble (same as /goal off).",
-    "/goal off": "Stop future goal repetitions and remove its orange bubble. Command–Delete does this too.",
-    "/compact": "Compact the current conversation context.",
-    "/account": "Choose this AI's account: its signed-in accounts, and signing in to another.",
-    "/select [email]": "Select an account for this conversation. Omit the email to choose from this AI’s slots.",
-    "/switch [email]": "The same as /select: switch this conversation to that account, or choose from the list.",
-    "/login": "Choose a configured account slot to sign in. Other saved logins stay available.",
-    "/logout": "Sign out of this AI's account and delete its saved login, after a confirm that names the email.",
-    "/quiet": "Mute sounds for this conversation and selected account.",
-    "/quiet off": "Restore sounds for this conversation and selected account.",
-    "/loud": "Turn sounds back on (same as /quiet off).",
-    "/restart": "Quit and relaunch this Nexus window, keeping its tabs, drafts and overlay. Restarts the client only: never the server or any AI's session.",
-    "/stop": "Stop the current AI turn (same as Command–Escape).",
-    "/close": "Close this session, after a confirm. Its place under the session limit is freed; the server keeps its transcript, never reuses its id, and starts a new session for this AI.",
-    "/quit": "Quit this nexus window only. The server, its AIs and sessions keep running.",
-}
-
-# Every Nexus slash command: where it is answered, and whether it needs the model (docs/policy.md, "The command table").
+# The command table is data: config "commands" (policy/rules/config.json; docs/policy.md "The command table"; roadmap
+# t-mn-13), read on every event, so a changed table takes at once. Each row, keyed by the command: where it is answered
+# ("window", this policy and src/view.cpp promptKey; "server", server/conversation.star's _command, applied by
+# Hub::applyMessage, which marks each answer so hide mode shows it), its aliases (a word that is the command by another
+# name: "/switch" is "/select"), its help rows ([usage, line] for /help), whether it needs the model (none of Nexus's
+# own does), and for /model and /effort whether a change that takes prints (it does not: Glenn, 2026-11-30, "I don't
+# want the model change stuff printing").
+#
 # Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and "you should think about all the slash
 # commands and which ones MUST wowrk even when out of credits."; of the ones that need the model, "I'd prefer if you just
-# queue these up or discard them. I don't need chatty responses."
-#
-# A command Nexus itself answers, or one that changes the conversation's own settings, runs in every state (out of
-# credits, signed out, mid-turn) and is never sent to the AI as a prompt: prompt_command below is these names, which
-# keeps the account reminder's Enter and the window's sign-in off them. Only a command that needs the model to do work
-# may wait, with no notice: it goes as a prompt does. None of Nexus's own does. A line starting with "/" that is not here
-# goes to the AI as any prompt does, with no notice.
-#
-# Each row: (where it is answered, whether it needs the model). "window" is this policy (prompt_key and the key bindings below) and src/view.cpp promptKey; "server" is
-# server/conversation.star's _command, applied by Hub::applyMessage, which marks each answer so hide mode shows it. The
-# window sends a server command up as the person's text, and the server answers it and never hands it to a driver
-# (sync_unit every_command_answered_out_of_credits_and_signed_out answers each server row; the list there and
-# conversation.star's _command change with this table).
-_COMMANDS = {
-    # Where the person stands.
-    "/help": ("window", False),
-    "/info": ("server", False),
-    "/usage": ("server", False),
-    # The way out: another account, a sign-in, a sign-out.
-    "/account": ("window", False),
-    "/select": ("window", False),
-    "/switch": ("window", False),
-    "/login": ("window", False),
-    "/logout": ("window", False),
-    # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
-    # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
-    # /compact only marks the next turn to start from Nexus's own transcript handoff (compact_context): it asks the
-    # model for nothing. /clear signed out clears the window's own copy (clear_local).
-    "/model": ("server", False),
-    "/effort": ("server", False),
-    "/goal": ("server", False),
-    "/compact": ("server", False),
-    "/clear": ("server", False),
-    "/quiet": ("window", False),
-    "/loud": ("window", False),
-    "/secrets": ("window", False),
-    # Control of the session and the window.
-    "/stop": ("window", False),
-    "/close": ("window", False),
-    "/restart": ("window", False),
-    "/quit": ("window", False),
-}
+# queue these up or discard them. I don't need chatty responses." A command Nexus itself answers, or one that changes the
+# conversation's own settings, runs in every state (out of credits, signed out, mid-turn) and is never sent to the AI as
+# a prompt: prompt_command below is these names, which keeps the account reminder's Enter and the window's sign-in off
+# them. Only a command that needs the model may wait, with no notice: it goes as a prompt does. A line starting with "/"
+# that is not in the table goes to the AI as any prompt does, with no notice.
+def _commands(config):
+    return config.get("commands", {})
 
-# The commands that run in every state and never go to the AI as a prompt: every one that needs no model.
-_NEXUS_COMMANDS = [name for name, (answered, needs_model) in _COMMANDS.items() if not needs_model]
+# The command `word` names, through the table's aliases; `word` itself when it is none.
+def _canonical(config, word):
+    commands = _commands(config)
+    if word in commands:
+        return word
+    for name, row in commands.items():
+        if word in row.get("aliases", []):
+            return name
+    return word
+
+# `text` with its first word, when that is a command's alias, put as the command; the rest as it was.
+def _canonical_text(config, text):
+    body = text.lstrip()
+    words = body.split()
+    if not words or not words[0].startswith("/"):
+        return text
+    return text[:len(text) - len(body)] + _canonical(config, words[0]) + body[len(words[0]):]
+
+# A Nexus command, which runs in every state and never goes to the AI as a prompt: a row that needs no model.
+def _nexus_command(config, word):
+    if "prompt_commands" in config:
+        return word in config["prompt_commands"]
+    row = _commands(config).get(_canonical(config, word))
+    return row != None and not row.get("needs_model", False)
 
 # The keys that open the model and effort pickers on an AI's prompt; a repeat of a picker's own key steps to its next
 # choice. A fork changes or empties them with model_effort_keys in its config.
@@ -176,7 +142,10 @@ def _help(config):
     ui_keys = config.get("ui_keys", {})
     submit = ui_keys.get("submit", "Enter") or "(disabled)"
     queue = ui_keys.get("queue", "Command+Enter") or "(disabled)"
-    commands = dict(_COMMAND_HELP)
+    commands = {}
+    for row in _commands(config).values():
+        for usage, line in row.get("help", []):
+            commands[usage] = line
     commands.update(config.get("command_help", {}))
     hotkey = config.get("overlay_hotkey", {})
     overlay = hotkey.get("modifiers", "Command") + "+" + hotkey.get("code", "Backquote")
@@ -487,10 +456,10 @@ def handle(event, state, config):
             "limit_account_label": account_button,
             "limit_model_label": model_button,
         }
-        words = state.get("ui", {}).get("draft", "").split()
-        # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
+        words = _canonical_text(config, state.get("ui", {}).get("draft", "")).split()
+        # A Nexus command (the table, _commands) runs in every state, out of credits and signed out too: the account reminder's
         # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
-        window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+        window["prompt_command"] = bool(words) and (words[0] == "/help" or _nexus_command(config, words[0]))
         tabs = state.get("ui", {}).get("tabs", [])
         if config.get("centered_account_menu", False) or config.get("tab_labels"):
             window["tab_titles"] = [(t["label"][:1].upper() + t["label"][1:]) if t["kind"] == "ai" else config.get("tab_labels", {}).get(t["kind"], t["label"]) for t in tabs]
@@ -569,9 +538,9 @@ def handle(event, state, config):
                         index = (saved.index(current) + step) % len(saved) if current in saved else (0 if step > 0 else -1)
                         if saved[index] != current:
                             window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "switch:" + saved[index]])
-            command = ui.get("draft", "").strip()
-            # /switch is /select by another name (Glenn, 2026-11-30: "switching did not work"): both, everywhere.
-            if command.split()[:1] in [["/select"], ["/switch"]]:
+            command = _canonical_text(config, ui.get("draft", "")).strip()
+            # /switch is /select by another name, an alias in the table (Glenn, 2026-11-30: "switching did not work").
+            if command.split()[:1] == ["/select"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
             elif command in ["/account", "/login"]:
@@ -608,6 +577,9 @@ def handle(event, state, config):
                 window["shortcuts"] = _bind(window["shortcuts"], chord, ["clear_composer"])
         return window
     if event == "prompt_key":
+        # A command by another name (the table's aliases) is the command.
+        state = dict(state)
+        state["text"] = _canonical_text(config, state["text"])
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/help":
             return _help(config)
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/restart":

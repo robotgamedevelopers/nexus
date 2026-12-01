@@ -20,7 +20,7 @@ pub const LAYER_VERSION: u64 = 1;
 /// rest) are not here: a window's layer cannot change the server.
 pub const CLIENT_KEYS: &[&str] = &[
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
-    "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
+    "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help", "commands",
     "copy_message_keys", "find_bar_keys", "find_keys", "hide_mode_keys", "hold_on_enter", "limit_choice_keys",
     "lock_idle_minutes", "message_card", "model_effort_keys", "notification_quiet_ais", "output_selection_keys",
     "overlay_hotkey", "overlay_opacity", "prompt_commands", "prompt_selection_shortcuts", "prompt_style",

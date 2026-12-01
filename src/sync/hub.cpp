@@ -182,7 +182,7 @@ EntryRef entry(EntryKind kind, std::string text) {
 }
 
 // A notice that answers the person's own command or act (/info, /usage, a setting, a goal's status, a refusal;
-// client/window.star _COMMANDS): marked, so the window's hide mode shows it as it shows the person's own messages (Glenn,
+// the command table, config "commands"): marked, so the window's hide mode shows it as it shows the person's own messages (Glenn,
 // 2026-11-30: "while i was stuck in out of credits, /info didn't work": its answer was hidden as a note).
 EntryRef answer(std::string text) {
     SessionEntry e{EntryKind::Notice, std::move(text), true};
@@ -807,7 +807,13 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 Action setting = action;
                 setting.kind = plan.delivery == policy::Delivery::SetModel ? ActionKind::SetModel : ActionKind::SetEffort;
                 setting.text = *text;
-                return set(setting, why, client, true, plan.effort);
+                if (!set(setting, why, client, true, plan.effort)) return false;
+                // A confirmation the policy gives (the command table's "prints"; stock none, Glenn, 2026-11-30: "I
+                // don't want the model change stuff printing"), after the change it confirms.
+                if (plan.notices.empty()) return true;
+                const bool ok = store_.commit(action.session, notices, std::string(), 0, &failed);
+                if (ok) refresh(action.session);
+                return ok;
             }
             if (plan.delivery == policy::Delivery::Clear || plan.delivery == policy::Delivery::Compact) {
                 const bool compact = plan.delivery == policy::Delivery::Compact;

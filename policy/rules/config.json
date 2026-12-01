@@ -18,6 +18,36 @@
   "account_picker_shortcuts": {},
   "account_switch_keys": {"ArrowUp": -1, "ArrowDown": 1},
   "model_effort_keys": {"Command+M": "model", "Command+E": "effort"},
+  "commands": {
+    "/help": {"answered": "window", "help": [["/help", "Show all commands and keyboard actions."]]},
+    "/info": {"answered": "server", "help": [["/info", "Show the AI, account, model, effort, repository and working directories."]]},
+    "/usage": {"answered": "server", "help": [["/usage", "Show subscription usage for this conversation’s selected account."]]},
+    "/account": {"answered": "window", "help": [["/account", "Choose this AI's account: its signed-in accounts, and signing in to another."]]},
+    "/select": {"answered": "window", "aliases": ["/switch"], "help": [
+      ["/select [email]", "Select an account for this conversation. Omit the email to choose from this AI’s slots."],
+      ["/switch [email]", "The same as /select: switch this conversation to that account, or choose from the list."]]},
+    "/login": {"answered": "window", "help": [["/login", "Choose a configured account slot to sign in. Other saved logins stay available."]]},
+    "/logout": {"answered": "window", "help": [["/logout", "Sign out of this AI's account and delete its saved login, after a confirm that names the email."]]},
+    "/model": {"answered": "server", "prints": false, "help": [["/model", "Open the model selector. Use /model <model> [effort] to switch directly."]]},
+    "/effort": {"answered": "server", "prints": false, "help": [["/effort", "Open the effort selector. Use /effort <level> to switch directly."]]},
+    "/goal": {"answered": "server", "help": [
+      ["/goal", "Show the active goal for this session."],
+      ["/goal <text>", "Send the text now, then repeat every five minutes across any harness. Replaces the previous goal."],
+      ["/goal clear", "Stop future goal repetitions and remove its orange bubble (same as /goal off)."],
+      ["/goal off", "Stop future goal repetitions and remove its orange bubble. Command–Delete does this too."]]},
+    "/compact": {"answered": "server", "help": [["/compact", "Compact the current conversation context."]]},
+    "/clear": {"answered": "server", "help": [["/clear", "Stop the current turn, discard queued prompts and clear the conversation and its context. When signed out, clear the local conversation."]]},
+    "/quiet": {"answered": "window", "help": [
+      ["/quiet", "Mute sounds for this conversation and selected account."],
+      ["/quiet off", "Restore sounds for this conversation and selected account."]]},
+    "/loud": {"answered": "window", "help": [["/loud", "Turn sounds back on (same as /quiet off)."]]},
+    "/secrets": {"answered": "window", "help": [["/secrets", "View this account’s vault. Use /secrets set NAME to store a value."]]},
+    "/stop": {"answered": "window", "help": [["/stop", "Stop the current AI turn (same as Command–Escape)."]]},
+    "/close": {"answered": "window", "help": [["/close", "Close this session, after a confirm. Its place under the session limit is freed; the server keeps its transcript, never reuses its id, and starts a new session for this AI."]]},
+    "/restart": {"answered": "window", "help": [["/restart", "Quit and relaunch this Nexus window, keeping its tabs, drafts and overlay. Restarts the client only: never the server or any AI's session."]]},
+    "/quit": {"answered": "window", "help": [["/quit", "Quit this nexus window only. The server, its AIs and sessions keep running."]]}
+  },
+  "model_aliases": {"opus": "opus", "sonnet": "sonnet", "haiku": "haiku", "fable": "fable"},
   "close_session": {
     "confirm": "/close confirm",
     "ask": "Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open."

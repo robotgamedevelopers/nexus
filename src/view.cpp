@@ -5256,8 +5256,9 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    // /switch is /select by another name (Glenn, 2026-11-30: "switching did not work").
-                    if (command != "/select" && command != "/switch") break;
+                    // The policy bound this draft to select: /select, or a name the command table gives it (/switch;
+                    // config "commands", Glenn, 2026-11-30: "switching did not work").
+                    if (command.empty() || command[0] != '/') break;
                     if (!address.empty()) {
                         if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
                         const auto rows = view.accountLoginRows ? view.accountLoginRows(false) : std::vector<AccountMenuRow>{};

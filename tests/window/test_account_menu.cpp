@@ -760,7 +760,7 @@ void switchWorksOutOfCredits() {
 // Every Nexus slash command runs when the AI is out of credits and when its account is signed out (the sign-in card
 // put aside, as the person must to type)
 // (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and "you should think about all the slash
-// commands and which ones MUST wowrk even when out of credits."). Each row of the command table (client/window.star _COMMANDS,
+// commands and which ones MUST wowrk even when out of credits."). Each row of the command table (the command table, config "commands",
 // docs/policy.md "The command table") is typed and Enter pressed: the window's own commands act here (a dialog, a
 // picker, a setting, a stop, a close, a quit), the server's go up as the command for the server to answer (sync_unit
 // every_command_answered_out_of_credits_and_signed_out), and nothing opens sign-in in a command's place. Plant: make

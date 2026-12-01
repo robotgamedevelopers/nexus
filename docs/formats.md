@@ -552,7 +552,7 @@ Appended within format 6 (`schema/Nexus.schema`, `src/server/credits.h`, `models
   bubble says "Out of credits" alone; an older window skips it (schema's read rule) and its bubble says the same. It
   reads through: no format number moves (`sync::kSchemaBuild`). In memory only, like the rest.
 - `EntryChange.answer` and `StoreEntry.answer` (`bool`, appended after `detail_start`): a Notice that answers the
-  person's own command or act (`/info`, `/usage`, a setting, `/goal`'s status, a refusal; `client/window.star _COMMANDS`),
+  person's own command or act (`/info`, `/usage`, a setting, `/goal`'s status, a refusal; `the command table, config "commands"`),
   which the window's hide mode shows (`Hub::applyMessage`, `Hub::set`). Absent, as an older server leaves it: an
   ordinary notice, which hide mode hides. An older window skips it (schema's read rule) and draws the notice as it
   always did. It reads through: no format number moves (`sync::kSchemaBuild`). The store writes it in a Notice's tail

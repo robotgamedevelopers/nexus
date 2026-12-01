@@ -21,9 +21,11 @@ def _model_parts(name):
         name = name.replace(sep, "-")
     return name.lower().split("-")
 
-def _family_model(name, choices, resolved):
+def _family_model(name, choices, resolved, aliases):
     if name in choices:
         return name
+    # A model alias (config "model_aliases": opus, sonnet, haiku, fable) names the family whose newest model it means.
+    name = aliases.get(name.lower(), name)
     best = None
     latest = []
     for candidate in choices:
@@ -36,11 +38,17 @@ def _family_model(name, choices, resolved):
             latest = version
     return best
 
-def _command(state):
+def _command(state, config):
     words = state["text"].split()
-    # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each
-    # is answered here in every state, out of credits, signed out and mid-turn, and never handed to the AI.
-    if not words or words[0] not in ["/clear", "/compact", "/model", "/effort", "/info", "/goal", "/usage"]:
+    # The server's rows of the command table (config "commands", docs/policy.md "The command table"): each is answered
+    # here in every state, out of credits, signed out and mid-turn, and never handed to the AI. A command's alias is the
+    # command.
+    commands = config.get("commands", {})
+    if words:
+        for name, row in commands.items():
+            if words[0] in row.get("aliases", []):
+                words = [name] + words[1:]
+    if not words or commands.get(words[0], {}).get("answered") != "server":
         return None
     cmd = words[0]
     if cmd == "/usage":
@@ -123,7 +131,7 @@ def _command(state):
             return [{"op": "notice", "text": "**Models**\n\n" + "\n".join(labels)}]
         return [{"op": "notice", "text": "**Effort levels**\n\n" + "\n".join(["- " + _code(v) + (" **(current)**" if v == current else "") for v in choices])}]
     if cmd == "/model" and len(words) in [2, 3]:
-        selected = _family_model(words[1], choices, catalog.get("resolved", {}))
+        selected = _family_model(words[1], choices, catalog.get("resolved", {}), config.get("model_aliases", {}))
         if selected:
             words = [cmd, selected] + words[2:]
     if cmd == "/model" and len(words) == 3 and words[1] in models:
@@ -132,14 +140,22 @@ def _command(state):
             return [{"op": "notice", "text": words[1] + " has no effort levels in " + harness + "; use /model " + words[1] + " on its own."}]
         if words[2] not in efforts:
             return [{"op": "notice", "text": "Available effort levels for " + words[1] + ": " + ", ".join(efforts) + "."}]
-        return [{"op": "set_model", "text": words[1], "effort": words[2]}]
+        return _confirm(commands, cmd, words[1] + ", effort " + words[2]) + [{"op": "set_model", "text": words[1], "effort": words[2]}]
     if len(words) != 2 or words[1] not in choices:
         # Never swallowed (Glenn, 2026-11-30: "/model was eaten again"): what was typed, refused, with the choices.
         typed = " ".join(words[1:])
         what = "model" if cmd == "/model" else "effort level for " + model
         return [{"op": "notice", "text": "Unknown " + what + " " + _code(typed) + ". The choices: " +
                  ", ".join([_code(v) for v in choices]) + "."}]
-    return [{"op": "set_" + cmd[1:], "text": words[1]}]
+    return _confirm(commands, cmd, words[1]) + [{"op": "set_" + cmd[1:], "text": words[1]}]
+
+# A change by /model or /effort that takes (the notice goes ahead of the change, as a plan puts its delivery last, and
+# the hub commits it after the change took) prints only where the table's row says it prints (stock: it does not; Glenn,
+# 2026-11-30: "I don't want the model change stuff printing"). Its refusals always print one line.
+def _confirm(commands, cmd, what):
+    if commands.get(cmd, {}).get("prints", False):
+        return [{"op": "notice", "text": cmd[1:] + ": " + what}]
+    return []
 
 def handle(event, state, config):
     if event == "notice":
@@ -163,7 +179,7 @@ def handle(event, state, config):
     if event == "new_session":
         return new_session(state, config)
     if event == "message":
-        command = _command(state)
+        command = _command(state, config)
         if command != None:
             return command
         service = config.get("services", {}).get(state["ai"])

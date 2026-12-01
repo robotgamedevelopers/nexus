@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -22,6 +23,7 @@
 #include "credits_bubble.h"
 #include "fake_mosh.h"
 #include "model.h"
+#include "policy/stale.h"
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/codec.h"
@@ -1042,7 +1044,7 @@ void conversation_commands() {
 
 }
 
-// The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
+// The server's rows of the command table (the command table, config "commands": /info, /usage, /model, /effort, /goal, /compact,
 // /clear) are answered by Nexus in every state: out of credits (Hub::setCredits), signed out (an account whose email
 // needs a verified login the server has not got), and mid-turn. Nothing goes to the AI as a prompt (the responder is
 // never asked to send or queue, nothing is queued), and each answer is a notice marked `answer`, which hide mode shows
@@ -1216,6 +1218,69 @@ void model_command_forms() {
         CHECK(store.find(1)->queue.empty() && store.find(1)->driver.openTurn == 5 && responder.sentTo.size() == sent);
     }
     CHECK(logged("model: claude-haiku-5, effort default"));
+}
+
+// The command table and the model aliases are policy data (config "commands" and "model_aliases"; roadmap t-mn-13),
+// read on every message, so a changed bundle takes at once with no restart: an alias the table gives a command is that
+// command, a model alias names its family, and a /model whose row says it prints confirms in one line. With the shipped
+// data, a /model that takes prints nothing (Glenn, 2026-11-30: "I don't want the model change stuff printing") and a
+// word that is no command goes to the AI. Plant: the server list hard-coded again in conversation.star's _command, or
+// _family_model ignoring its aliases, and this goes red.
+void command_table_is_live_policy() {
+    class Catalog : public RecordingResponder {
+        std::string catalog(const SessionInfo&) const override {
+            return R"({"order":["claude-opus-5-5","claude-sonnet-5"],"models":{"claude-opus-5-5":["low","high"],"claude-sonnet-5":[]}})";
+        }
+    };
+    std::string why;
+    const std::string shipped = nexus::policy::packagedBundle("server", why);
+    CHECK(!shipped.empty());
+    const std::string path = std::filesystem::absolute("command-table-bundle.json").string();
+    const auto write = [&](const std::string& bundle) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << bundle;
+    };
+    write(shipped);
+    Catalog responder;
+    MemoryStore store;
+    Hub hub(store, Limits{}, &responder, [&] { return path; });
+    withSessions(hub, {"ada"});
+    const auto added = [&](const char* command) {
+        const auto before = store.find(1)->transcript.size();
+        hub.apply(act(ActionKind::Send, 1, command));
+        std::vector<std::string> lines;
+        for (std::size_t i = before; i < store.find(1)->transcript.size(); ++i) lines.push_back(store.find(1)->transcript[i]->text);
+        return lines;
+    };
+    CHECK(added("/model opus").empty() && store.find(1)->info.model == "claude-opus-5-5");
+    CHECK(added("/model sonnet").empty() && store.find(1)->info.model == "claude-sonnet-5");
+    const auto asPrompt = added("/i");
+    CHECK(!asPrompt.empty() && asPrompt.front() == "/i");     // no such command: the AI's prompt
+    // The table changed under the running hub: /i is /info, "o" is opus, and /model prints.
+    std::string changed = shipped;
+    const auto replace = [&](const std::string& from, const std::string& to) {
+        const auto at = changed.find(from);
+        if (at == std::string::npos) {
+            std::fprintf(stderr, "command_table_is_live_policy: no %s in the packaged bundle\n", from.c_str());
+            ++failures;
+            return;
+        }
+        changed.replace(at, from.size(), to);
+    };
+    replace("\"/info\":{", "\"/info\":{\"aliases\":[\"/i\"],");
+    replace("\"model_aliases\":{", "\"model_aliases\":{\"o\":\"opus\",");
+    replace("\"prints\":false", "\"prints\":true");
+    replace("\"prints\":false", "\"prints\":true");     // /model and /effort
+    write(changed);
+    const auto info = added("/i");
+    CHECK(info.size() == 1 && info[0].starts_with("**Session info**") && store.find(1)->transcript.back()->answer);
+    const auto model = added("/model o high");
+    CHECK(store.find(1)->info.model == "claude-opus-5-5" && store.find(1)->info.effort == "high");
+    CHECK(model.size() == 1 && model[0] == "model: claude-opus-5-5, effort high");
+    // Back to the shipped table: quiet again.
+    write(shipped);
+    CHECK(added("/model sonnet").empty() && store.find(1)->info.model == "claude-sonnet-5");
+    std::filesystem::remove(path);
 }
 
 void actions_stop_kind() {
@@ -3627,6 +3692,7 @@ const Case kCases[] = {
     {"conversation_commands", conversation_commands},
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
     {"model_command_forms", model_command_forms},
+    {"command_table_is_live_policy", command_table_is_live_policy},
     {"hub_model_limit_choice", hub_model_limit_choice},
     {"hub_stop_reaches_the_responder_once", hub_stop_reaches_the_responder_once},
     {"hub_stop_without_responder_changes_nothing", hub_stop_without_responder_changes_nothing},
