@@ -469,6 +469,9 @@ public:
     // The accounts a person asked about with /usage since the last call: the server looks up their usage then, and
     // never on a timer, so an account no one uses or asks about is never contacted (the owner, 2026-11-30).
     std::set<std::string> takeUsageAsked() { return std::exchange(usageAsked_, {}); }
+    // The AIs the person prompted (sent or queued) since the last call: the server checks again one its health check
+    // shows not ready (ReadinessBook::prompted).
+    std::set<std::string> takePrompted() { return std::exchange(prompted_, {}); }
     void reportQuota(const std::string& account, unsigned minutes, unsigned percent, const std::string& model = {});
     void reportSignedIn(const std::string& account, bool signedIn);
     const std::set<std::string>& signedIn() const { return signedIn_; }
@@ -693,6 +696,7 @@ private:
     struct QuotaSample { unsigned percent; std::uint64_t observedMs; };
     std::map<std::string, std::map<std::pair<unsigned, std::string>, QuotaSample>> quota_;
     std::set<std::string> creditsAvailable_;
+    std::set<std::string> prompted_;
     std::set<std::string> usageAsked_;
     std::set<std::string> signedIn_;
     std::map<std::string, Health> health_;   // by AI name: the health check's last word (setHealth)

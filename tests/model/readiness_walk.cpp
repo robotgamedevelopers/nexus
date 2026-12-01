@@ -2,12 +2,14 @@
 // server sees and changes it cannot (a privacy grant), checks started and ended, and rechecks; each step recorded for
 // AIReadinessTrace.tla, which checks it against AIReadiness.tla. The checks are the walk's own: each finds what stopped
 // its AI when it started (the model's Found and Named), and ends at a later step of the walk's choosing, so a change
-// lands while checks run. No processes, no files; time is the walk's.
+// lands while checks run. A check that may not reach the provider (Ticket::deep false) does not see the provider's
+// problem ("session"), and the person prompts AIs shown not ready. No processes, no files; time is the walk's.
 //
-//   readiness_walk <seed> <steps> <out.tla> [--faulty-stale]
+//   readiness_walk <seed> <steps> <out.tla> [--faulty-stale | --faulty-timed]
 //
 // --faulty-stale walks the broken book that takes a verdict whatever generation its check started at
-// (ReadinessBook::Fault::TakesStale): its trace must fail Matches.
+// (ReadinessBook::Fault::TakesStale): its trace must fail Matches. --faulty-timed walks the book whose every recheck
+// may reach the provider (ReadinessBook::Fault::TimedSession): its trace must fail Matches too.
 
 #include "server/ai_readiness.h"
 
@@ -26,7 +28,8 @@ using namespace nexus::server;
 using nexus::sync::Readiness;
 
 const std::vector<std::string> kAIs = {"ada", "bo", "cy"};
-const std::vector<std::string> kOrder = {"home", "limit", "old"};    // the model's Order
+const std::vector<std::string> kOrder = {"home", "limit", "session", "old"};    // the model's Order
+const std::string kProvider = kProviderCheck;     // the model's Provider: what only a deep check sees
 
 using Facts = std::set<std::string>;
 
@@ -73,6 +76,7 @@ int main(int argc, char** argv) {
     ReadinessBook book;
     for (int i = 4; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--faulty-stale")) book.fault = ReadinessBook::Fault::TakesStale;
+        else if (!std::strcmp(argv[i], "--faulty-timed")) book.fault = ReadinessBook::Fault::TimedSession;
         else return 2;
     }
     std::set<std::string> held;
@@ -83,8 +87,9 @@ int main(int argc, char** argv) {
     int drifts = 0;
 
     out << "---- MODULE AIReadinessTraceData ----\nTraceAIs == " << setText({kAIs.begin(), kAIs.end()})
-        << "\nTraceOrder == <<\"home\", \"limit\", \"old\">>\nTraceMaxSerial == " << (steps + 8)
-        << "\nTraceMaxDrift == " << (steps + 8) << "\nTrace == <<\n";
+        << "\nTraceOrder == <<\"home\", \"limit\", \"session\", \"old\">>\nTraceMaxSerial == " << (steps + 8)
+        << "\nTraceMaxDrift == " << (steps + 8) << "\nTraceProvider == {\"" << kProvider << "\"}\nTraceMaxPrompts == "
+        << (steps + 8) << "\nTrace == <<\n";
     bool first = true;
     auto record = [&](const std::string& op, const std::string& ai, const Facts& f, const std::set<std::string>& ais) {
         out << (first ? "" : ",\n") << "[op |-> \"" << op << "\", ai |-> \"" << ai << "\", facts |-> " << setText(f)
@@ -109,6 +114,8 @@ int main(int argc, char** argv) {
             return "\"" + (e == nullptr || e->verdict.check.empty() ? std::string("none") : e->verdict.check) + "\"";
         });
         field("gen", [](const ReadinessBook::Entry* e) { return std::to_string(e ? e->generation : 0); });
+        field("deep", [](const ReadinessBook::Entry* e) { return std::string(e && e->deepWanted ? "TRUE" : "FALSE"); });
+        field("reached", [](const ReadinessBook::Entry* e) { return std::string(e && e->reached ? "TRUE" : "FALSE"); });
         out << "]";
     };
     record("init", "", {}, {});
@@ -122,7 +129,7 @@ int main(int argc, char** argv) {
     for (int step = 0; step < steps; ++step) {
         const std::string ai = kAIs[rng() % kAIs.size()];
         const ReadinessBook::Entry* e = book.find(ai);
-        switch (rng() % 9) {
+        switch (rng() % 10) {
             case 0:     // added, or taken out
                 if (!held.contains(ai)) {
                     held.insert(ai);
@@ -146,6 +153,9 @@ int main(int argc, char** argv) {
             case 2:     // a change it cannot see
                 if (e != nullptr) {
                     Facts f = randomFacts();
+                    // The provider's problem changes only by a change the server sees (the model's Drift).
+                    if (facts[ai].contains(kProvider)) f.insert(kProvider);
+                    else f.erase(kProvider);
                     if (f != facts[ai]) {
                         facts[ai] = f;
                         ++drifts;
@@ -158,7 +168,9 @@ int main(int argc, char** argv) {
                 const std::vector<Ticket> started = book.due(1);
                 if (!started.empty()) {
                     tickets[started.front().ai] = started.front();
-                    snaps[started.front().ai] = facts[started.front().ai];
+                    Facts seen = facts[started.front().ai];
+                    if (!started.front().deep) seen.erase(kProvider);    // a shallow check stops before it
+                    snaps[started.front().ai] = seen;
                     record("start", started.front().ai, {}, {});
                 }
                 break;
@@ -171,6 +183,9 @@ int main(int argc, char** argv) {
                     tickets.erase(t);
                     record("finish", ai, {}, {});
                 }
+                break;
+            case 7:     // the person prompts it
+                if (e != nullptr && e->shown == Readiness::NotReady && book.prompted(ai)) record("prompt", ai, {}, {});
                 break;
             default: {  // time passes to the next recheck
                 Millis next = 0;

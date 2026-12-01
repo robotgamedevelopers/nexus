@@ -1048,6 +1048,11 @@ endforeach()
 # and the walk of the broken book that takes stale verdicts rejected.
 tlc_test(tlc_ai_readiness_spec MCAIReadiness MCAIReadiness.cfg pass NODEADLOCK)
 tlc_test(tlc_ai_readiness_two MCAIReadiness MCAIReadinessTwo.cfg pass NODEADLOCK WORKERS 4)
+# A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
+# the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
+tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK)
+tlc_test(tlc_ai_readiness_witness_timed_session MCAIReadiness witnesses/WReadyTimedSession.cfg invariant
+         PROPERTY ContactsOnEvents NODEADLOCK)
 tlc_test(tlc_ai_readiness_witness_stale MCAIReadiness witnesses/WReadyStale.cfg invariant PROPERTY ReadyTruthful
          NODEADLOCK)
 tlc_test(tlc_ai_readiness_witness_silent MCAIReadiness witnesses/WReadySilent.cfg invariant PROPERTY ReadyTruthful
@@ -1060,6 +1065,8 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_ai_readiness_trace_faulty_stale AIReadinessTrace AIReadinessTrace.cfg invariant PROPERTY Matches
          READYWALK SEED 1 STEPS 1500 FAULTY stale)
+tlc_test(tlc_ai_readiness_trace_faulty_timed AIReadinessTrace AIReadinessTrace.cfg invariant PROPERTY Matches
+         READYWALK SEED 1 STEPS 1500 FAULTY timed)
 
 # When the window tries an installed client module (src/client_reload_attempts.h, models/ReloadRetry.tla): the spec,
 # its reversed witness (an install marked seen before it is tried, so a failure is final), the code's walks on three

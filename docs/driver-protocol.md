@@ -114,7 +114,7 @@ shared, and stops at the first step that fails (a driver takes them in the order
 
 | `commit` | the AI can commit in its own checkout, where the harness says how: when `--cwd` holds a `.git` directory, the Codex driver runs `codex sandbox` under the same permission profile as the AI's conversations to make and remove `.git/nexus-check.lock` (git takes `.git/index.lock` to commit); refused, the AI could not commit |
 
-| `session` | where the harness starts a session with no model turn (Muse: `initialize`, `account/read`, then `session/start` in the account's room, as a turn starts it), that session started and left; a refusal is named in the harness's own words. This step alone lets the harness write its own state in the account's directory, as a turn's start does; no prompt is sent |
+| `session` | only with `--check-provider`, where the harness starts a session with no model turn (Muse: `initialize`, `account/read`, then `session/start` in the account's room, as a turn starts it), that session started and left; a refusal is named in the harness's own words. The server passes `--check-provider` once per event that could change the answer, never on its recheck's clock (src/server/ai_readiness.h). This step alone lets the harness write its own state in the account's directory, as a turn's start does; no prompt is sent |
 
 Then it writes `{"kind":"ready"}` and exits 0. In check mode a driver never binds a port or a listener, never starts
 the SDK's query or a model turn, writes no file but the harness's own state for the `session` step, and never reads

@@ -28,7 +28,8 @@
      ("pl-claude-version" "done" "t-pl-claude-version")
      ))
   (:id "t-pl-throttle" :type :task :title "A rate limit or an overload (after the vendor program's own retries) owes no automatic recovery" :state :todo)
-  (:id "t-pl-muse-check" :type :task :title "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and" :state :todo)
+  (:id "t-pl-muse-check" :type :task :title "The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and" :state :done
+   :evidence ("models/AIReadiness.tla ContactsOnEvents, witness WReadyTimedSession: tlc_ai_readiness_provider, tlc_ai_readiness_witness_timed_session, tlc_ai_readiness_trace_faulty_timed" "tests/server/ai_health_test.cpp providerChecks" "drivers/rpc/test_check.py test_a_check_reaches_the_provider_only_when_asked"))
   (:id "t-pl-muse-mint" :type :task :title "Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn" :state :todo)
   (:id "t-pl-muse-grant" :type :task :title "The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or" :state :todo)
   (:id "t-pl-antigravity-sweep" :type :task :title "Antigravity sweeps up to 32 model switches on every turn to learn its efforts; sweep only when the" :state :todo)

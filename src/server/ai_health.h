@@ -129,8 +129,14 @@ FileLook& realFiles();
 std::optional<Verdict> before(const Subject& subject, FileLook& files, const std::string& home,
                               const std::string& tablePath, const std::string& serverPath);
 
-// The arguments the subject's driver is started with for its check: as a session's start, then --check.
-std::vector<std::string> probeArgv(const Subject& subject);
+// The harnesses whose check can reach their provider (Muse: a real session, docs/driver-protocol.md "session"). Their
+// driver goes that far only when started with --check-provider, which a deep check (Ticket::deep) passes: once per
+// event that could change the answer, never on the recheck's clock (server/ai_readiness.h).
+inline const std::set<std::string> kProviderCheckHarnesses = {"muse"};
+
+// The arguments the subject's driver is started with for its check: as a session's start, then --check, and
+// --check-provider for a deep check of a harness whose check can reach its provider.
+std::vector<std::string> probeArgv(const Subject& subject, bool deep = false);
 
 // What a probe's process did.
 struct ProbeResult {

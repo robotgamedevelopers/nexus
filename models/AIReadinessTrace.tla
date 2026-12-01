@@ -13,6 +13,7 @@ Apply(t) == CASE t.op = "add" -> IF ENABLED Add(t.ai, t.facts, FALSE) THEN Add(t
               [] t.op = "start" -> IF ENABLED Start(t.ai) THEN Start(t.ai) ELSE UNCHANGED vars
               [] t.op = "finish" -> IF ENABLED Finish(t.ai) THEN Finish(t.ai) ELSE UNCHANGED vars
               [] t.op = "tick" -> IF ENABLED Tick(t.ais) THEN Tick(t.ais) ELSE UNCHANGED vars
+              [] t.op = "prompt" -> IF ENABLED Prompt(t.ai) THEN Prompt(t.ai) ELSE UNCHANGED vars
 
 TraceInit == Init /\ row = 1
 TraceStep == IF row < Len(Trace) THEN /\ row' = row + 1 /\ Apply(Trace[row + 1])
@@ -27,4 +28,6 @@ Matches == LET r == Trace[row] IN
                           /\ wanted[a] = r.wanted[a]
                           /\ reason[a] = r.reason[a]
                           /\ present[a] => gen[a] = r.gen[a]
+                          /\ deepWanted[a] = r.deep[a]
+                          /\ present[a] => reached[a] = r.reached[a]
 =============================================================================
