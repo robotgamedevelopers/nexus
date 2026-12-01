@@ -2271,10 +2271,10 @@ void testOutOfCredits() {
     CHECK(!told(o));
     o = s.rotationExhausted();
     CHECK(!told(o));
-    CHECK(s.credits() == (sync::Credits{true, 1796090400}));
+    CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
     CHECK(s.shownActivity() == sync::Activity::Down);
     // The check: a prompt opens a turn while out (the window pulses the cursor red); still out, nothing more is said
-    // and there is still one state, out, now with no reset time since the harness gave none.
+    // and there is still one state, out, its reset time kept though the harness gave none this time (ResetKept).
     s.prompt("again", kStart);
     CHECK(s.state().openTurn == 2 && s.credits().out && s.shownActivity() == sync::Activity::Busy);
     o = s.message(Error{"usage limit reached", "wait", 2, ErrorCode::UsageLimit}, kStart);
@@ -2282,7 +2282,7 @@ void testOutOfCredits() {
     o = s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart);
     o = s.rotationExhausted();
     CHECK(!told(o) && o.effects.empty());
-    CHECK(s.credits() == (sync::Credits{true, 0}));
+    CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
     CHECK(s.shownActivity() == sync::Activity::Down);
     // An error that is no limit, and a stop, leave the credits out.
     s.prompt("third", kStart);
@@ -2380,7 +2380,54 @@ void testCreditsHeld() {
     CHECK(passed.credits().out && !passed.creditsHeld());
 }
 
-// A switch of account takes the red away (Glenn, 2026-11-30: "I really need the ability to switch accounts while out of credits."):
+// The reset time kept (Glenn, 2026-11-30: the bubble "initially had the resets at, but then it went away"; models/
+// OutOfCredits.tla ResetKept, witness WCreditsResetLost): once the harness gave when the credits come back, a later
+// usage limit that gives no time (the person's next prompt, the check, reaching the limit again) keeps it, and so does
+// the hold: before it, the report with no time wrote 0 over the known time, the bubble lost its "Resets at" line and
+// wakes and bus messages went to the account again. A newer report that gives a time replaces it; credits back, it
+// goes.
+void testCreditsKept() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    std::uint64_t wall = 1796090000ull * 1000;
+    c.wallMs = [&wall] { return wall; };
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    const auto limit = [&](std::uint64_t turn, std::optional<std::uint64_t> resetAt, Millis at) {
+        s.message(Error{"usage limit reached", "wait", turn, ErrorCode::UsageLimit, resetAt}, at);
+        s.message(Done{turn, Outcome::Error, std::nullopt, std::nullopt}, at);
+        s.rotationExhausted();
+    };
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    limit(1, 1796090400, kStart);
+    CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}) && s.creditsHeld());
+    // The check reaches the limit again, and this time the harness says no time: the time known stays.
+    s.prompt("check", kStart + 1);
+    CHECK(s.state().openTurn == 2);
+    limit(2, std::nullopt, kStart + 1);
+    CHECK(s.credits().out && s.credits().resetAt == 1796090400);
+    CHECK(s.creditsHeld());
+    // Still held: a wake is dropped and a prompt of the server's is not taken.
+    s.message(Wake{"Sub-agents finished."}, kStart + 2);
+    CHECK(s.state().openTurn == 0 && s.state().waiting.empty());
+    o = s.prompt("from the bus", kStart + 3, false);
+    CHECK(o.effects.empty() && o.commands.empty() && s.state().waiting.empty());
+    // A newer report that gives a time replaces it.
+    s.prompt("check again", kStart + 4);
+    limit(3, 1796093000, kStart + 4);
+    CHECK(s.credits().out && s.credits().resetAt == 1796093000 && s.creditsHeld());
+    // Credits back: the time goes with them, and a limit after that with no time shows none.
+    s.prompt("back?", kStart + 5);
+    s.message(Done{4, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5);
+    CHECK(!s.credits().out && s.credits().resetAt == 0);
+    s.prompt("again", kStart + 6);
+    limit(5, std::nullopt, kStart + 6);
+    CHECK(s.credits().out && s.credits().resetAt == 0 && !s.creditsHeld());
+}
+
+// A switch of account takes the red away (Glenn, 2026-11-30; models/OutOfCredits.tla Switch, witness WCreditsSwitch):
 // the credits that ran out were the old account's. When the session's account changes, the bubble and its hold go,
 // the cursor is no longer red for them, a hold the limit put on starting is lifted, and the prompts the person queued
 // go on the new account. Nothing new is sent that the person did not ask for.
@@ -2405,6 +2452,15 @@ void testCreditsSwitch() {
         CHECK(!s.creditsHeld());
         CHECK(s.shownActivity() != sync::Activity::Down);
         CHECK(written(o).empty() && s.state().waiting.empty());       // nothing sent that nobody asked for
+        // The new account runs out in turn: the bubble names it, with the time its harness gave.
+        s.prompt("on second", kStart + 2);
+        if (s.phase() == Phase::Ending) s.exited("exited with status 0", kStart + 2);
+        if (s.phase() == Phase::Starting) s.message(Hello{1, "h"}, kStart + 2);
+        CHECK(s.state().openTurn == 2);
+        s.message(Error{"usage limit reached", "wait", 2, ErrorCode::UsageLimit}, kStart + 3);
+        s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart + 3);
+        s.rotationExhausted();
+        CHECK(s.credits() == (sync::Credits{true, 0, "second"}));      // the first account's time is not the second's
         // The same account again changes nothing: out stays out.
         Supervisor same(c, {}, kStart, &o);
         same.prompt("go", kStart);
@@ -2441,6 +2497,7 @@ void testCreditsSwitch() {
         CHECK(sends(o, 2, "later"));
     }
 }
+
 // A reported quota is a known turn boundary. Only that boundary licenses a fresh continuation.
 void testContinuation() {
     Config c = config();
@@ -2981,6 +3038,7 @@ const Group kGroups[] = {
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},
+    {"credits_kept", testCreditsKept},
     {"credits_switch", testCreditsSwitch},
     {"settings", testSettings},
     {"account", testAccount},

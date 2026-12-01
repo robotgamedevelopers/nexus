@@ -25,6 +25,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <utility>
 
 namespace nexus::server {
 
@@ -33,47 +35,64 @@ public:
     // The latest reset time read as one (2^53 seconds, as the drivers bound it): its milliseconds fit 64 bits.
     static constexpr std::uint64_t kMaxResetAt = std::uint64_t{1} << 53;
 
-    // The harness reported the account's usage limit on the open turn: when it said the credits come back (none: it
-    // did not say). Kept for out(), which comes once the rotation has been tried.
-    void limitReported(std::optional<std::uint64_t> resetAt) { reported_ = resetAt.value_or(0); }
+    // The harness reported the usage limit of `account` (the account its driver runs on) on the open turn: when it
+    // said the credits come back (none: it did not say). Kept for out(), which comes once the rotation has been tried.
+    // The reset time, once known, stays until the credits come back or the account changes (Glenn, 2026-11-30: the
+    // bubble "initially had the resets at, but then it went away"; OutOfCredits.tla ResetKept): a later report with no
+    // time (the person's next prompt, the check, reaching the limit again) keeps it, and so keeps the hold; a newer
+    // report that gives a time replaces it. A report of another account starts afresh.
+    void limitReported(std::optional<std::uint64_t> resetAt, const std::string& account) {
+        if (account != account_) {
+            reported_ = 0;
+            account_ = account;
+        }
+        if (resetAt) reported_ = *resetAt;
+    }
 
-    // No account could take the work: the AI is out of credits, resetting when the last report said (or no time).
-    // Out already, it stays out, one bubble: only the reset time follows the newest report.
+    // No account could take the work: the AI is out of credits on the account that reported the limit, resetting
+    // when the reports said (or no time). Out already, it stays out, one bubble: only the reset time follows the
+    // newest report that gave one.
     void exhausted() {
         shown_.out = true;
         shown_.resetAt = reported_;
+        shown_.account = account_;
     }
 
     // A turn answered with no error: the credits are back, and the bubble goes.
-    void answered() {
-        shown_ = {};
-        reported_ = 0;
-    }
+    void answered() { clear(); }
 
-    // The session's account changed (Glenn, 2026-11-30: "I really need the ability to switch accounts while out of
-    // credits."): the credits that ran out were the old account's, so the bubble, its reset time and its hold go.
-    void accountChanged() {
-        shown_ = {};
-        reported_ = 0;
-    }
+    // The session's account changed (Glenn, 2026-11-30; OutOfCredits.tla Switch): the credits that ran out were the
+    // old account's, so the bubble, its reset time and its hold go with it.
+    void accountChanged() { clear(); }
 
     bool out() const { return shown_.out; }
     // Out, and the reset time the harness gave (Unix seconds) is after `wallMs` (milliseconds since 1970).
     bool holds(std::uint64_t wallMs) const {
         return shown_.out && shown_.resetAt != 0 && shown_.resetAt <= kMaxResetAt && shown_.resetAt * 1000 > wallMs;
     }
+    // What the window shows: out, the reset time, and the account that ran out by its name (the hub turns the name
+    // into the text to show: Hub::setCredits).
     const sync::Credits& shown() const { return shown_; }
     std::uint64_t reported() const { return reported_; }
+    const std::string& reportedAccount() const { return account_; }
 
     // A swap carries the credits across the exec: the new image takes them back as the old one held them.
-    void restore(const sync::Credits& shown, std::uint64_t reported) {
+    void restore(const sync::Credits& shown, std::uint64_t reported, std::string account) {
         shown_ = shown;
         reported_ = reported;
+        account_ = std::move(account);
     }
 
 private:
+    void clear() {
+        shown_ = {};
+        reported_ = 0;
+        account_.clear();
+    }
+
     sync::Credits shown_{};
     std::uint64_t reported_ = 0;
+    std::string account_;       // the account the reports were of
 };
 
 } // namespace nexus::server

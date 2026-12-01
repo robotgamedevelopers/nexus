@@ -15,25 +15,27 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, OutOfCreditsTraceData
 
-VARIABLES credits, held, open, errored, bubbles, said, sent, l
+VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, l
 
 C == INSTANCE OutOfCredits
 
-specVars == <<credits, held, open, errored, bubbles, said, sent>>
-traceVars == <<credits, held, open, errored, bubbles, said, sent, l>>
+specVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
+traceVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, l>>
 
 Sound(r) == r.look = C!LookOf(r.credits, r.open, r.errored)
 
 Is(k) ==
     LET r == Trace[k] IN
     /\ credits = r.credits /\ held = r.held /\ open = r.open /\ errored = r.errored /\ bubbles = r.bubbles
-    /\ said = r.said /\ sent = r.sent
+    /\ said = r.said /\ sent = r.sent /\ reset = r.reset /\ given = r.given /\ account = r.account
+    /\ outOn = r.outOn /\ blockedOn = r.blockedOn
     /\ Sound(r)
 
 Becomes(k) ==
     LET r == Trace[k] IN
     /\ credits' = r.credits /\ held' = r.held /\ open' = r.open /\ errored' = r.errored /\ bubbles' = r.bubbles
-    /\ said' = r.said /\ sent' = r.sent
+    /\ said' = r.said /\ sent' = r.sent /\ reset' = r.reset /\ given' = r.given /\ account' = r.account
+    /\ outOn' = r.outOn /\ blockedOn' = r.blockedOn
     /\ Sound(r)
 
 TraceMatches == Is(l)
@@ -59,5 +61,9 @@ PulseWhileChecking == C!PulseWhileChecking
 RedWhileOut == C!RedWhileOut
 HeldOnlyWhileOut == C!HeldOnlyWhileOut
 NothingSentWhileHeld == C!NothingSentWhileHeld
+ResetKept == C!ResetKept
+HeldWhileAhead == C!HeldWhileAhead
+AccountNamed == C!AccountNamed
+BlockedOnlyByItsAccount == C!BlockedOnlyByItsAccount
 
 =============================================================================

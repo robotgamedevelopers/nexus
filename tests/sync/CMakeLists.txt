@@ -365,12 +365,18 @@ tlc_test(tlc_grey_cursor_witness_lost_solid WGreyLostSolid witnesses/WGreyLostSo
 # OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing red
 # while it checks, and gone when the credits are back; every property, and its reversed witnesses: a bubble per limit
 # (OneBubble), a limit told in the transcript while out (NothingSaidWhileOut), the bubble kept once a turn is answered
-# (BubbleOnlyWhileOut), a turn the person did not type opened before the reset time (NothingSentWhileHeld).
+# (BubbleOnlyWhileOut), a turn the person did not type opened before the reset time (NothingSentWhileHeld), a limit
+# with no time writing over the known reset time (ResetKept, HeldWhileAhead), and a switch of account keeping the old
+# account's bubble (AccountNamed) and its hold on starting (BlockedOnlyByItsAccount).
 tlc_test(tlc_out_of_credits_spec OutOfCredits OutOfCredits.cfg pass)
 tlc_test(tlc_out_of_credits_witness_stack WCreditsStack witnesses/WCreditsStack.cfg invariant PROPERTY BrokenOne)
 tlc_test(tlc_out_of_credits_witness_said WCreditsSaid witnesses/WCreditsSaid.cfg invariant PROPERTY BrokenSaid)
 tlc_test(tlc_out_of_credits_witness_stays WCreditsStays witnesses/WCreditsStays.cfg invariant PROPERTY BrokenGone)
 tlc_test(tlc_out_of_credits_witness_sent WCreditsSent witnesses/WCreditsSent.cfg invariant PROPERTY BrokenSent)
+tlc_test(tlc_out_of_credits_witness_reset_lost WCreditsResetLost witnesses/WCreditsResetLost.cfg invariant PROPERTY BrokenKept)
+tlc_test(tlc_out_of_credits_witness_reset_unheld WCreditsResetUnheld witnesses/WCreditsResetUnheld.cfg invariant PROPERTY BrokenHeld)
+tlc_test(tlc_out_of_credits_witness_switch WCreditsSwitch witnesses/WCreditsSwitch.cfg invariant PROPERTY BrokenSwitch)
+tlc_test(tlc_out_of_credits_witness_blocked WCreditsBlocked witnesses/WCreditsBlocked.cfg invariant PROPERTY BrokenBlocked)
 
 # QueueFrames.tla (models/QueueFrames.tla): a queue of any length reaching a window in frames (src/sync/pacer.h), with
 # every property on two instances, its reversed witnesses (the state sent with no pacer, as main before it; a diff that

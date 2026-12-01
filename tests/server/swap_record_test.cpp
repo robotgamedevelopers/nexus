@@ -113,7 +113,7 @@ Supervisor::Snapshot fullSnapshot() {
     s.reported = Queue{6, {3}, {4, 5}};
     s.everReported = {1, 3, 4};
     s.settled = true;
-    s.creditsShown = {true, 1700000000};
+    s.creditsShown = {true, 1700000000, {}};
     s.creditsReported = 1700000500;
     s.turnErrorRecovers = true;
     s.recoveries = 2;
@@ -435,6 +435,38 @@ void testSupervisor() {
     CHECK(adopted.phase() == Phase::Working);
     CHECK(adopted.gathered() == mid.gathered());
     CHECK(adopted.activeAgents() == mid.activeAgents());
+
+    // Out of credits on its account, carried by a swap: the record holds no account for the credits (its format stays
+    // 1), and the adopted supervisor names the session's, the one that ran out (setAccount clears them on a change),
+    // with the reset time kept.
+    {
+        Config c = config();
+        c.account = "first";
+        Output o;
+        Supervisor out(c, {}, kStart, &o);
+        out.prompt("go", kStart);
+        out.message(Hello{1, "h"}, kStart);
+        out.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        out.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        out.rotationExhausted();
+        CHECK(out.credits() == (sync::Credits{true, 1796090400, "first"}));
+        SwapRecord rec;
+        rec.storeLock = 3;
+        rec.sessions.push_back(SwapSession{1, out.snapshot(), std::nullopt});
+        SwapProcess p;
+        p.pid = 100;
+        p.in = 4;
+        p.out = 5;
+        rec.sessions[0].process = p;
+        SwapRecord carried;
+        std::string why;
+        CHECK(decodeSwapRecord(encodeSwapRecord(rec), &carried, &why) && carried.sessions.size() == 1);
+        if (carried.sessions.size() == 1) {
+            const Supervisor adoptedOut = Supervisor::adopt(c, carried.sessions[0].sup);
+            CHECK(adoptedOut.credits() == out.credits());
+            CHECK(adoptedOut.snapshot() == out.snapshot());
+        }
+    }
 }
 
 void testServices() {

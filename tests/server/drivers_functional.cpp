@@ -1207,7 +1207,7 @@ void outOfCredits(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(!credits().out);
     s.send("next");
     CHECK(s.serveUntil([&] { return credits().out && idle(s); }, 10));
-    CHECK((credits() == sync::Credits{true, 1796090400}));
+    CHECK((credits() == sync::Credits{true, 1796090400, "a1"}));    // a1 has no email or label: its name
     CHECK(s.activity() == sync::Activity::Down);
     const std::vector<std::string> all = s.transcript();
     const std::vector<std::string> out(all.begin() + std::ptrdiff_t(base), all.end());
@@ -1216,7 +1216,7 @@ void outOfCredits(Server& s, const std::string& dir, const std::string& fake) {
     // The check: a prompt while out reaches the limit again; still one out, nothing more said.
     s.send("still out?");
     CHECK(s.serveUntil([&] { return idle(s) && s.transcript().size() == base + 4; }, 10));
-    CHECK((credits() == sync::Credits{true, 1796090400}));
+    CHECK((credits() == sync::Credits{true, 1796090400, "a1"}));    // a1 has no email or label: its name
     CHECK(s.activity() == sync::Activity::Down);
     CHECK(s.transcript().back() == "P still out?");
     writeState(s, "out_of_credits_checked");

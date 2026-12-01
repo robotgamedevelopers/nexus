@@ -30,7 +30,18 @@
 (* error, the rotation's notice): none may be. sent: turns the person did  *)
 (* not type opened while held: none may be.                                *)
 (*                                                                         *)
-(* Four bugs this module reproduces as reversed witnesses (witnesses/):   *)
+(* The reset kept, the account named, the switch (Glenn, 2026-11-30: the  *)
+(* bubble "initially had the resets at, but then it went away", "Out of   *)
+(* credits on <account email>", and a switch of account takes the red     *)
+(* away). reset: the reset time the bubble shows and the hold keeps,      *)
+(* "none" (the harness gave none), "ahead" (not come) or "past". given: a *)
+(* ghost, the newest reset time the harness gave since the account ran    *)
+(* out; a report with no time leaves it. account: the session's account.  *)
+(* outOn: the account the bubble names. blockedOn: the account whose limit *)
+(* holds starting (Supervisor::held_ after rotationExhausted), whose      *)
+(* queued prompts wait behind it.                                          *)
+(*                                                                         *)
+(* Bugs this module reproduces as reversed witnesses (witnesses/):        *)
 (*   WCreditsStack  each limit added a bubble: OneBubble rejects it.       *)
 (*   WCreditsSaid   a limit while out was told in the transcript (the     *)
 (*                  rotation's "no other signed-in account" notice):       *)
@@ -41,18 +52,32 @@
 (*                  time (the server before the hold, which logged the     *)
 (*                  same limit about 70 times): NothingSentWhileHeld       *)
 (*                  rejects it.                                            *)
+(*   WCreditsResetLost  a later limit that gave no time wrote "none" over *)
+(*                  the known time (Credits::limitReported before it): the *)
+(*                  bubble lost "Resets at" and the hold ended: ResetKept  *)
+(*                  and HeldWhileAhead reject it.                          *)
+(*   WCreditsSwitch a switch of account kept the old account's bubble and *)
+(*                  hold (Supervisor::setAccount before it): AccountNamed  *)
+(*                  rejects it.                                            *)
+(*   WCreditsBlocked the same switch kept the limit's hold on starting, so *)
+(*                  the person's queued prompts never went on the new      *)
+(*                  account: BlockedOnlyByItsAccount rejects it.           *)
 (***************************************************************************)
 EXTENDS Naturals
 
 Looks == {"grey", "pulse", "red", "redpulse"}
+Accounts == {"first", "second"}
+Resets == {"none", "ahead", "past"}
 
-VARIABLES credits, held, open, errored, bubbles, said, sent
+VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn
 
-vars == <<credits, held, open, errored, bubbles, said, sent>>
+vars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
 
 TypeOK ==
     /\ credits \in {"have", "out"} /\ held \in BOOLEAN /\ open \in BOOLEAN /\ errored \in BOOLEAN
     /\ bubbles \in Nat /\ said \in Nat /\ sent \in Nat
+    /\ reset \in Resets /\ given \in Resets /\ account \in Accounts /\ outOn \in Accounts \cup {"none"}
+    /\ blockedOn \in Accounts \cup {"none"}
 
 \* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): a turn running while out is the
 \* check, pulsing red; idle while out is red; otherwise as GreyCursor.tla draws it (busy pulses, an error is red, idle
@@ -64,62 +89,92 @@ LookOf(c, o, e) ==
     ELSE "grey"
 Look == LookOf(credits, open, errored)
 
-Init ==
-    credits = "have" /\ held = FALSE /\ open = FALSE /\ errored = FALSE /\ bubbles = 0 /\ said = 0 /\ sent = 0
+\* Nothing of the credits: what the credits being back, a restart or a switch leaves.
+Cleared ==
+    /\ credits' = "have" /\ held' = FALSE /\ bubbles' = 0 /\ reset' = "none" /\ given' = "none" /\ outOn' = "none"
+    /\ blockedOn' = "none"
 
-\* The person's own prompt opens a turn: while out, it is the check, held or not.
+Init ==
+    /\ credits = "have" /\ held = FALSE /\ open = FALSE /\ errored = FALSE /\ bubbles = 0 /\ said = 0 /\ sent = 0
+    /\ reset = "none" /\ given = "none" /\ account \in Accounts /\ outOn = "none" /\ blockedOn = "none"
+
+\* The person's own prompt opens a turn: while out, it is the check, held or not. It lifts the limit's hold on starting.
 Prompt ==
-    /\ ~open /\ open' = TRUE /\ errored' = FALSE
-    /\ UNCHANGED <<credits, held, bubbles, said, sent>>
+    /\ ~open /\ open' = TRUE /\ errored' = FALSE /\ blockedOn' = "none"
+    /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn>>
 
 \* A turn the person did not ask for opens (a wake, a bus message, a goal reminder, a recovery): only
 \* while not held (Supervisor::creditsHeld). "sent": the server before the hold, which opened it anyway.
 ServerTurnWith(mode) ==
     /\ ~open /\ (~held \/ mode = "sent")
-    /\ open' = TRUE /\ errored' = FALSE
+    /\ open' = TRUE /\ errored' = FALSE /\ blockedOn' = "none"
     /\ sent' = IF held THEN sent + 1 ELSE sent
-    /\ UNCHANGED <<credits, held, bubbles, said>>
+    /\ UNCHANGED <<credits, held, bubbles, said, reset, given, account, outOn>>
 
 \* The reset time the harness gave comes: nothing is held any more (the credits are still out until a turn is answered).
 ResetComes ==
-    /\ held /\ held' = FALSE
-    /\ UNCHANGED <<credits, open, errored, bubbles, said, sent>>
+    /\ held /\ held' = FALSE /\ reset' = "past"
+    /\ given' = IF given = reset THEN "past" ELSE given
+    /\ UNCHANGED <<credits, open, errored, bubbles, said, sent, account, outOn, blockedOn>>
 
 \* The turn is answered with no error: the credits are back, and the bubble goes. "stays": the window before it kept
 \* the bubble.
 AnsweredWith(mode) ==
-    /\ open /\ open' = FALSE /\ credits' = "have" /\ held' = FALSE
-    /\ bubbles' = IF mode = "stays" THEN bubbles ELSE 0
-    /\ UNCHANGED <<errored, said, sent>>
+    /\ open /\ open' = FALSE
+    /\ IF mode = "stays"
+       THEN /\ credits' = "have" /\ held' = FALSE /\ reset' = "none" /\ given' = "none" /\ outOn' = "none"
+            /\ blockedOn' = "none" /\ UNCHANGED bubbles
+       ELSE Cleared
+    /\ UNCHANGED <<errored, said, sent, account>>
 
 \* The turn ends in an error that is not a usage limit: red after it; the credits are as they were.
 Error ==
     /\ open /\ open' = FALSE /\ errored' = TRUE
-    /\ UNCHANGED <<credits, held, bubbles, said, sent>>
+    /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
 
 \* The person stops the turn: it ends with nothing answered, the credits as they were.
 Stop ==
     /\ open /\ open' = FALSE
-    /\ UNCHANGED <<credits, held, errored, bubbles, said, sent>>
+    /\ UNCHANGED <<credits, held, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
 
-\* The turn reaches the usage limit and no account can take the work: out of credits, one bubble, and nothing said in
-\* the transcript (the limit's error is a Broken message, the rotation's notice is the log's); held when the harness
-\* gave a reset time still ahead, else not. "stack": a bubble per limit; "said": the limit told in the transcript while
-\* out.
+\* The turn reaches the usage limit of the session's account and no account can take the work: out of credits on that
+\* account, one bubble, and nothing said in the transcript (the limit's error is a Broken message, the rotation's
+\* notice is the log's). The report gives a reset time ahead or already past, or none (r); with none, the time known
+\* since the account ran out stays (ResetKept), and held is whether the kept time is ahead. Work the rotation was to
+\* hand on may leave starting held on that account (rotationExhausted). "stack": a bubble per limit; "said": the
+\* limit told in the transcript while out; "lost": a report with no time writes "none" over the known time.
 LimitWith(mode) ==
-    /\ open /\ open' = FALSE /\ errored' = TRUE /\ credits' = "out"
-    /\ held' \in BOOLEAN
+    /\ open /\ open' = FALSE /\ errored' = TRUE /\ credits' = "out" /\ outOn' = account
+    /\ \E r \in Resets :
+        /\ given' = IF r = "none" THEN (IF credits = "out" THEN given ELSE "none") ELSE r
+        /\ reset' = IF r = "none" /\ mode # "lost" THEN (IF credits = "out" THEN reset ELSE "none") ELSE r
+    /\ held' = (reset' = "ahead")
+    /\ blockedOn' \in {blockedOn, account}
     /\ bubbles' = IF mode = "stack" THEN bubbles + 1 ELSE 1
     /\ said' = IF mode = "said" /\ credits = "out" THEN said + 1 ELSE said
-    /\ UNCHANGED sent
+    /\ UNCHANGED <<sent, account>>
 
-\* The server restarts: what it held in memory is gone, the credits, the hold and the error with it.
+\* The session's account changes while no turn runs (the person's /select, or the server's rotation): the credits that
+\* ran out were the old account's, so they go, with the bubble, its reset time and both holds; the red of the limit's
+\* error goes, an error that breaks the session stays (either may be the last). Nothing opens a turn. "kept": the
+\* server before it, which left all of it on the new account.
+SwitchWith(mode) ==
+    /\ ~open
+    /\ \E a \in Accounts \ {account} : account' = a
+    /\ IF mode = "kept"
+       THEN UNCHANGED <<credits, held, bubbles, reset, given, outOn, blockedOn, errored>>
+       ELSE /\ Cleared
+            /\ errored' \in IF credits = "out" THEN {errored, FALSE} ELSE {errored}
+    /\ UNCHANGED <<open, said, sent>>
+
+\* The server restarts: what it held in memory is gone, the credits, the holds and the error with it.
 Restart ==
-    /\ open' = FALSE /\ errored' = FALSE /\ credits' = "have" /\ held' = FALSE /\ bubbles' = 0
-    /\ UNCHANGED <<said, sent>>
+    /\ open' = FALSE /\ errored' = FALSE /\ Cleared
+    /\ UNCHANGED <<said, sent, account>>
 
 NextWith(mode) ==
-    Prompt \/ ServerTurnWith(mode) \/ ResetComes \/ AnsweredWith(mode) \/ Error \/ Stop \/ LimitWith(mode) \/ Restart
+    Prompt \/ ServerTurnWith(mode) \/ ResetComes \/ AnsweredWith(mode) \/ Error \/ Stop \/ LimitWith(mode) \/
+    SwitchWith(mode) \/ Restart
 
 Spec == Init /\ [][NextWith("fixed")]_vars
 
@@ -139,6 +194,19 @@ HeldOnlyWhileOut == held => credits = "out"
 
 \* Before the reset time the harness gave, no turn opens on the account that the person did not type.
 NothingSentWhileHeld == sent = 0
+
+\* The reset time, once the harness gave it, stays with the bubble until the credits are back or the account changes;
+\* a newer one replaces it.
+ResetKept == credits = "out" => reset = given
+
+\* While the newest reset time the harness gave has not come, the account is held.
+HeldWhileAhead == credits = "out" /\ given = "ahead" => held
+
+\* The bubble names the account that ran out, and that is the session's account: out on no other.
+AccountNamed == (credits = "out" => outOn = account) /\ (credits = "have" => outOn = "none")
+
+\* Starting is held only by a limit of the session's own account, while out: never on an account switched to.
+BlockedOnlyByItsAccount == blockedOn \in {"none", account} /\ (blockedOn # "none" => credits = "out")
 
 \* While out: the check pulses red, and the cursor is red when it stops.
 PulseWhileChecking == credits = "out" /\ open => Look = "redpulse"

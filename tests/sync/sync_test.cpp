@@ -2320,29 +2320,63 @@ void out_of_credits_reaches_the_window() {
     const SessionId ada = sid("ada");
     const std::size_t entries = hub.state().find(ada)->entries.size();
     CHECK(hub.state().find(ada)->credits == Credits{});
-    CHECK(hub.setCredits(ada, Credits{true, 1796090400}));
-    CHECK(!hub.setCredits(ada, Credits{true, 1796090400}));       // the same: no change, nothing more
-    CHECK(hub.state().find(ada)->credits == (Credits{true, 1796090400}));
+    CHECK(hub.setCredits(ada, Credits{true, 1796090400, {}}));
+    CHECK(!hub.setCredits(ada, Credits{true, 1796090400, {}}));       // the same: no change, nothing more
+    CHECK(hub.state().find(ada)->credits == (Credits{true, 1796090400, {}}));
     CHECK(hub.state().find(ada)->entries.size() == entries);      // never an entry
-    CHECK(!hub.setCredits(99, Credits{true, 0}));                 // a session the store does not hold has none
+    CHECK(!hub.setCredits(99, Credits{true, 0, {}}));                 // a session the store does not hold has none
     // Over the link and in a state file, whole; not out, no reset time travels.
     Sessions read;
     std::string why;
     CHECK(readStateFile(stateFile(hub.state()), &read, &why) && read == hub.state());
-    CHECK(read.find(ada)->credits == (Credits{true, 1796090400}));
+    CHECK(read.find(ada)->credits == (Credits{true, 1796090400, {}}));
+    // The account that ran out, named as the bubble shows it (Glenn, 2026-11-30: "Out of credits on <account email>"):
+    // the supervisor gives the account's name and the hub sends its email, else its label, else the name. It crosses
+    // the link and a state file with the rest; not out, none travels.
+    {
+        MemoryStore named;
+        Hub h(named);
+        withSessions(h, {"ada"});
+        const SessionId id = sid("ada");
+        CHECK(h.setCredits(id, Credits{true, 1796090400, "first"}));
+        CHECK(h.state().find(id)->credits == (Credits{true, 1796090400, "first"}));     // no registry: the name
+        accounts::Registry registry;
+        accounts::Account mailed;
+        mailed.name = "first";
+        mailed.provider = "claude";
+        mailed.label = "Work";
+        mailed.email = "ada@example.com";
+        accounts::Account labelled;
+        labelled.name = "second";
+        labelled.provider = "claude";
+        labelled.label = "Home";
+        registry.accounts = {mailed, labelled};
+        h.useAccounts(registry, nullptr);
+        CHECK(h.setCredits(id, Credits{true, 1796090400, "first"}));
+        CHECK(h.state().find(id)->credits == (Credits{true, 1796090400, "ada@example.com"}));
+        CHECK(!h.setCredits(id, Credits{true, 1796090400, "first"}));
+        Sessions back;
+        std::string whyNot;
+        CHECK(readStateFile(stateFile(h.state()), &back, &whyNot) && back == h.state());
+        CHECK(back.find(id)->credits.account == "ada@example.com");
+        CHECK(h.setCredits(id, Credits{true, 0, "second"}));
+        CHECK(h.state().find(id)->credits == (Credits{true, 0, "Home"}));
+        CHECK(h.setCredits(id, Credits{false, 0, "second"}));
+        CHECK(h.state().find(id)->credits == Credits{});
+    }
     // The window: one state, out, whatever arrives again; the transcript untouched; the cursor red, then pulsing red
     // while a turn runs.
     Model m(ais2());
     Mirror mirror;
     const std::size_t id = m.tab(0).id;
     SessionView v = tailFor("ada", {entry(EntryKind::Person, "go")}, {}, Tail{});
-    v.credits = Credits{true, 1796090400};
+    v.credits = Credits{true, 1796090400, "ada@example.com"};
     v.activity = Activity::Down;
     CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
     const std::size_t shown = m.tab(0).transcript.size();
     for (int i = 0; i < 3; ++i) mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)}));
     CHECK(m.tab(0).transcript.size() == shown);
-    CHECK(mirror.credits(id) == (Credits{true, 1796090400}));
+    CHECK(mirror.credits(id) == (Credits{true, 1796090400, "ada@example.com"}));
     CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::Down);
     CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::Red);
     for (Activity a : {Activity::Busy, Activity::Working}) {

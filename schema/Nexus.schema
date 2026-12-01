@@ -142,6 +142,10 @@ table SessionChange
     // models/QueueFrames.tla). Both 0, as a writer of 6 or before leaves them: `queue` is the whole queue.
     queue_skip       uint64
     queue_keep       uint64
+    // The account that ran out of credits, as the bubble names it ("Out of credits on <account>"): its email, else its
+    // label, else its name, resolved by the server (Hub::setCredits); sent only while `out_of_credits`. Absent, as an
+    // older server leaves it: the bubble says "Out of credits" alone.
+    credits_account  *string
 }
 
 // An open secret request as every window that can take one receives it (sync/secrets.h): its id, its account, the file

@@ -123,10 +123,14 @@ enum class Activity : std::uint8_t { Idle = 0, Busy = 1, Down = 2, Working = 3 }
 // Whether the AI of a session is out of credits (server/credits.h, models/OutOfCredits.tla): its harness reported its
 // account's usage limit and no other account could take the work. The window shows one "Out of credits" bubble under
 // the transcript while `out`, never a transcript entry, and none once it is not (Glenn, 2026-11-30). `resetAt`: when
-// the harness said the credits come back, Unix seconds; 0 when it did not say. In memory only, like the activity.
+// the harness said the credits come back, Unix seconds; 0 when it did not say. `account`: the account that ran out, as
+// the bubble names it ("Out of credits on <account>", Glenn, 2026-11-30): its email, else its label, else its name, as
+// the hub resolves it (Hub::setCredits; the supervisor holds the account's name); empty from an older server, and the
+// bubble then says "Out of credits" alone. In memory only, like the activity.
 struct Credits {
     bool out = false;
     std::uint64_t resetAt = 0;
+    std::string account;
     bool operator==(const Credits&) const = default;
 };
 

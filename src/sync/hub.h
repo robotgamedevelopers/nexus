@@ -361,8 +361,13 @@ public:
 
     // Whether the AI of session `id` is out of credits now (sync/sessions.h Credits, server/credits.h), as its
     // supervisor works it out: in memory only, not out until set. A session the store does not hold has none (false).
+    // `credits.account` comes as the account's name (the supervisor's); the hub keeps and sends the text the bubble
+    // shows for it, from the accounts registry: its email, else its label, else the name (creditsAccountText).
     // Returns true when the state changed.
     bool setCredits(SessionId id, Credits credits);
+    // The text the "Out of credits" bubble names `account` by (Glenn, 2026-11-30: "Out of credits on <account email>"):
+    // its email, else its label, else the name itself; empty for none.
+    std::string creditsAccountText(const std::string& account) const;
 
     // Attention (sync/attention.h, models/Attention.tla): which sessions want the person. An AI's closed reply marks
     // a driver's error in plain words (an entry with a detail) marks its session NeedsYou, when no window views

@@ -139,7 +139,7 @@ add_dependencies(model_checks resume_walk)
 foreach(group start turns waiting waiting_unbounded protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held
-              credits_switch)
+              credits_kept credits_switch)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1261,12 +1261,13 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # OutOfCreditsTrace.tla: the real out-of-credits path (Supervisor with server/credits.h, shownInTranscript,
 # sync::withCredits) checked against OutOfCredits.tla on four seeds, and the walks of the four ways it can break
 # rejected (a deadlock): a bubble per limit, a limit told in the transcript while out, the bubble kept once answered,
-# a turn the person did not type opened before the reset time.
+# a turn the person did not type opened before the reset time, a limit with no time writing over the known reset time
+# (lost), and a switch of account keeping the old account's credits and hold (switch).
 foreach(seed 1 2 3 4)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent)
+foreach(fault stack said stays sent lost switch)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
