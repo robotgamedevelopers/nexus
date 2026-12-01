@@ -68,6 +68,18 @@ int main() {
     CHECK(is(launchModeOf("/usr/bin/openssl", ""), LaunchMode::Client, 0));
     // The relay, under its name.
     CHECK(is(launchModeOf("/home/me/.local/bin/nexus-link-relay", "--local"), LaunchMode::LinkRelay, 0));
+    // The Go helpers, under their names (bin/nexus-reserve, a link) or by their verbs.
+    for (std::string_view verb : kGoVerbs) {
+        const std::string name = std::string(kGoNamePrefix) + std::string(verb);
+        CHECK(is(launchModeOf("/srv/current/bin/" + name, "mcp-call"), LaunchMode::GoHelper, 0));
+        CHECK(is(launchModeOf(name, ""), LaunchMode::GoHelper, 0));
+        CHECK(is(launchModeOf(app, verb), LaunchMode::GoHelper, 0));
+        CHECK(is(launchModeOf("/srv/current/bin/nexus", verb), LaunchMode::GoHelper, 0));
+        CHECK(is(launchModeOf(app, "--" + std::string(verb)), LaunchMode::Client, 0));
+    }
+    CHECK(is(launchModeOf("/b/bin/nexus-reserved", ""), LaunchMode::Client, 0));
+    CHECK(is(launchModeOf("/b/bin/nexus-", "server"), LaunchMode::Server, 1));
+    CHECK(is(launchModeOf("nexus-server", "reserve"), LaunchMode::Server, 0));   // the name first
     CHECK(programName("/a/b/c") == "c" && programName("c") == "c" && programName("/a/b/").empty());
 
     // What each mode then sees: the server word gone, argv[0] first; anything else untouched.
@@ -78,6 +90,9 @@ int main() {
     CHECK((seen({app, "--windowed"}) == std::vector<std::string>{app, "--windowed"}));
     CHECK((seen({app}) == std::vector<std::string>{app}));
     CHECK((seen({app, "ui", "show", "ui_style.body_size"}) == std::vector<std::string>{app, "show", "ui_style.body_size"}));
+    // A Go helper takes the whole argv: nexus_go_main reads the verb or the name itself.
+    CHECK((seen({app, "reserve", "mcp-call", "/s"}) == std::vector<std::string>{app, "reserve", "mcp-call", "/s"}));
+    CHECK((seen({"/b/nexus-reserve", "mcp-call"}) == std::vector<std::string>{"/b/nexus-reserve", "mcp-call"}));
 
     if (failures != 0) {
         std::fprintf(stderr, "launch_mode_test: %d failed\n", failures);

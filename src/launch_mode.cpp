@@ -35,11 +35,23 @@ Launch launchModeOf(std::string_view argv0, std::string_view argv1) {
     if (name == kLinkRelayName) {
         return {LaunchMode::LinkRelay, 0};
     }
+    if (name.size() > kGoNamePrefix.size() && name.substr(0, kGoNamePrefix.size()) == kGoNamePrefix) {
+        for (std::string_view verb : kGoVerbs) {
+            if (name.substr(kGoNamePrefix.size()) == verb) {
+                return {LaunchMode::GoHelper, 0};
+            }
+        }
+    }
     if (argv1 == kServerModeWord) {
         return {LaunchMode::Server, 1};
     }
     if (argv1 == kUiModeWord) {
         return {LaunchMode::Ui, 1};
+    }
+    for (std::string_view verb : kGoVerbs) {
+        if (argv1 == verb) {
+            return {LaunchMode::GoHelper, 0};
+        }
     }
     return {LaunchMode::Client, 0};
 }

@@ -1,4 +1,4 @@
-package main
+package reserve
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"nexus.local/capabilities"
+	"nexus.local/program"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -88,11 +89,11 @@ func runProject(dir, owner, actor, project string, r request, out io.Writer) err
 	if !allowed() {
 		return errors.New("requires explicit sandbox.run capability")
 	}
-	self, err := os.Executable()
+	bin, err := program.BinDir()
 	if err != nil {
 		return err
 	}
-	wall := filepath.Join(filepath.Dir(self), "nexus-sandbox")
+	wall := filepath.Join(bin, "nexus-sandbox")
 	if _, err = os.Stat(wall); err != nil {
 		return errors.New("packaged sandbox unavailable")
 	}

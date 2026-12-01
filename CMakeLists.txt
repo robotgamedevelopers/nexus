@@ -546,16 +546,10 @@ if(NEXUS_LINK)
                 ${cairn_src}/inspect.go ${cairn_src}/memory.go ${cairn_src}/selftalk.go ${cairn_src}/verify.go
         VERBATIM)
     add_custom_target(nexus_cairn_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-cairn)
-    set(reserve_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/reserve)
-    # Every source of the helper (run.go and proc_unix.go too, not main.go alone), so a change to any rebuilds it.
-    file(GLOB reserve_inputs CONFIGURE_DEPENDS ${reserve_src}/*.go)
-    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve
-        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve .
-        WORKING_DIRECTORY ${reserve_src}
-        DEPENDS ${reserve_src}/go.mod ${reserve_inputs} ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go
-        VERBATIM)
-    add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
+    # The Go helpers folded into the program (tools/nexusgo): one c-archive, linked into nexus below; each is a verb of
+    # nexus and a link bin/nexus-<verb> to it (launch_mode.h kGoVerbs), made with the program's other names.
+    include(cmake/nexusgo.cmake)
+    set(NEXUS_GO_VERBS reserve)
 
     foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
         if(helper STREQUAL "tools")
@@ -744,8 +738,13 @@ if(TARGET nexus)
         # (the Go tools, nexus-claude-auth, and the sandbox's bwrap and socat on Linux) are built beside it.
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=1 NEXUS_HAS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_server_main nexus_signin_open nexus_link_relay_main)
-        add_dependencies(nexus nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool nexus_tools_tool nexus_sandbox_tool
+        add_dependencies(nexus nexus_roadmap_tool nexus_cairn_tool nexus_tools_tool nexus_sandbox_tool
             nexus_secrets_tool nexus_config_tool nexus_sprint_tool nexus_nova_tool)
+        # The Go helpers (tools/nexusgo): one Go runtime in the program, whose nexus_go_main runs a helper by its verb or
+        # name (launch_mode.h kGoVerbs).
+        target_compile_definitions(nexus PRIVATE NEXUS_HAS_GO=1)
+        target_link_libraries(nexus PRIVATE nexus_go)
+        add_dependencies(nexus nexus_go_archive)
         if(NEXUS_SANDBOX_TOOLS)
             add_dependencies(nexus nexus_sandbox_tools)
         endif()
@@ -765,6 +764,19 @@ if(TARGET nexus)
                 COMMAND ${CMAKE_COMMAND} -E create_symlink "${nexus_program_in_tree}" "${CMAKE_BINARY_DIR}/${name}"
                 VERBATIM)
             add_dependencies(${name} nexus)
+        endforeach()
+        # The Go helpers' names, links to the program like the names above (bin/nexus-reserve -> nexus): the server, the
+        # drivers and the tests run them by these paths. Each is the target nexus_<verb>_tool, the name the helper's
+        # build had before it was folded in.
+        foreach(verb IN LISTS NEXUS_GO_VERBS)
+            add_custom_target(nexus_${verb}_tool ALL
+                COMMAND ${CMAKE_COMMAND} -E rm -f "${CMAKE_BINARY_DIR}/nexus-${verb}"
+                COMMAND ${CMAKE_COMMAND} -E create_symlink "${nexus_program_in_tree}" "${CMAKE_BINARY_DIR}/nexus-${verb}"
+                VERBATIM)
+            add_dependencies(nexus_${verb}_tool nexus)
+            if(NEXUS_PROGRAM_CLIENT AND APPLE)
+                add_dependencies(nexus_${verb}_tool nexus_tree_bin)
+            endif()
         endforeach()
         # The application's executable finds the helpers in bin/ beside Nexus.app (server/home.h helperDirOf), as in a
         # placed build; in the build tree they are beside it, so bin is a link to the tree itself.

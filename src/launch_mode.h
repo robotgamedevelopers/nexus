@@ -1,8 +1,8 @@
 // What one start of the one program, nexus, is (docs/builds.md "One program"): the window (client mode, the default),
-// the server (`nexus server <verb> ...`, or the compatibility name nexus-server), or one of the two small helpers the
+// the server (`nexus server <verb> ...`, or the compatibility name nexus-server), one of the two small helpers the
 // server and the window's link run as children of this same program: in-app sign-in's stand-in for a browser
 // (nexus-signin-open, and the browser names it answers to on a sign-in's PATH) and the window's link inside WSL2
-// (nexus-link-relay). One program means one code-signing identity: on macOS a privacy grant made once to Nexus.app
+// (nexus-link-relay), or a Go helper (`nexus <verb> ...`, or the name nexus-<verb>: kGoVerbs, tools/nexusgo). One program means one code-signing identity: on macOS a privacy grant made once to Nexus.app
 // covers every mode (cmake/macos_signing.cmake). Pure: the decision from the program's name and its first argument.
 
 #pragma once
@@ -28,7 +28,14 @@ inline constexpr std::string_view kLinkRelayName = "nexus-link-relay";
 inline constexpr const char* kBrowserNames[] = {"open", "xdg-open", "wslview", "sensible-browser", "www-browser",
                                                 "x-www-browser"};
 
-enum class LaunchMode { Client, Server, SigninOpen, LinkRelay, Ui };
+// The Go helpers, each a verb of the program (`nexus reserve mcp-call ...`) and a name it answers to, nexus-<verb> (the
+// link bin/nexus-reserve -> nexus the server, the drivers and the AIs' tools run). All of them are one Go c-archive
+// linked into the program (tools/nexusgo, CMakeLists.txt), whose nexus_go_main dispatches on the same list, in the same
+// order (tools/nexusgo TestVerbsAreLaunchModes). No window option and no server word is one of these.
+inline constexpr std::string_view kGoVerbs[] = {"reserve"};
+inline constexpr std::string_view kGoNamePrefix = "nexus-";
+
+enum class LaunchMode { Client, Server, SigninOpen, LinkRelay, Ui, GoHelper };
 
 struct Launch {
     LaunchMode mode = LaunchMode::Client;
@@ -41,8 +48,10 @@ std::string_view programName(std::string_view argv0);
 
 // The mode from argv[0] and argv[1] (empty when there is none). By name first: nexus-server is the server, whatever
 // follows; nexus-signin-open, or a browser's name (`open`, `xdg-open`, ...: the names in-app sign-in puts it on a PATH
-// under), is the sign-in helper; nexus-link-relay is the relay. Otherwise the server word as the first argument is the
-// server, the ui word the customization layer's verbs, and anything else (no argument, or the window's options, or what Finder adds) is the window.
+// under), is the sign-in helper; nexus-link-relay is the relay; nexus-<verb> for a verb of kGoVerbs is that Go helper.
+// Otherwise the server word as the first argument is the server, the ui word the customization layer's verbs, a verb of
+// kGoVerbs is that Go helper (which takes the whole argv: nexus_go_main reads the verb itself), and anything else (no
+// argument, or the window's options, or what Finder adds) is the window.
 Launch launchModeOf(std::string_view argv0, std::string_view argv1);
 
 // argv as the mode takes it: without the `launch.skip` arguments after argv[0] (the server word), argv[0] first.

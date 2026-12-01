@@ -1,6 +1,6 @@
 // nexus-reserve implements cooperative host reservations for Nexus MCP sessions.
 // Its sole positional context is a server-selected path ending in the session ID.
-package main
+package reserve
 
 import (
 	"bytes"
@@ -319,7 +319,10 @@ func operate(dir, owner string, r request, out io.Writer, principal ...string) e
 	return json.NewEncoder(out).Encode(ans)
 }
 
-func main() {
+// Main is nexus-reserve: the verb reserve of the one program (tools/nexusgo), run with os.Args as the helper's own
+// (os.Args[0] nexus-reserve). It exits the process.
+func Main() {
+	watchMain()
 	if (len(os.Args) < 3 || len(os.Args) > 5) || os.Args[1] != "mcp-call" {
 		fmt.Fprintln(os.Stderr, "expected mcp-call and session context")
 		os.Exit(2)

@@ -13,3 +13,6 @@ int nexusUiMain(int argc, char** argv);
 int nexusSigninOpenMain(int argc, char** argv);
 // The window's link inside WSL2, for the native window on Windows (src/link/relay_main.cpp).
 int nexusLinkRelayMain(int argc, char** argv);
+// The Go helpers (tools/nexusgo export.go, in the c-archive libnexusgo.a): the whole argv, the helper's name as
+// argv[0] or its verb as argv[1] (launch_mode.h kGoVerbs). Defined in Go, so declared here with C linkage.
+extern "C" int nexus_go_main(int argc, char** argv);
