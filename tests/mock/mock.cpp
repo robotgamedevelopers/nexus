@@ -80,6 +80,10 @@ const char* const kStoppedText =
 
 const char* const kErrorText = "Deploying to the bench now.";
 const char* const kCutText = "Last night's logs show three restarts of the server, all between two and three in the";
+// The reply to the server's own prompt after the error and after the cut: a broken session that recovers while its AI
+// was working is sent server::kInterruptedPrompt (src/server/supervisor.h, AGENTS.md "Each numbered turn"), and its
+// turn shows.
+const char* const kInterruptedReply = "Picking up where the logs cut off: the three restarts all followed a full disk.";
 
 // The replies to new prompts, in turn.
 const char* const kReplyFirst =
@@ -183,6 +187,10 @@ std::string firstReplyText() {
     return kReplyFirst;
 }
 
+std::string interruptedReplyText() {
+    return kInterruptedReply;
+}
+
 std::string scriptFor(const std::string& name, bool instant) {
     const int think = instant ? 0 : kThinkMs;
     const int word = instant ? 0 : kWordMs;
@@ -217,6 +225,9 @@ std::string scriptFor(const std::string& name, bool instant) {
             break;
         }
     }
+    // The server's prompt to an AI that was working when its session broke (the error and the cut above): a block of
+    // its own, so that it never takes the first of the cycle from the next new prompt.
+    s << "\nprompt " << kInterruptedPrompt << "\n" << stream(0, kInterruptedReply) << done("ok");
     // Any other prompt: these, in turn, round and round.
     s << "\nsend\npause " << think << "\n" << stream(word, kReplyFirst) << done("ok");
     s << "\nsend\npause " << think << "\n" << tool("Grep", "pending_ src/parser.cpp") << "pause " << toolMs << "\n"

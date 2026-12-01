@@ -13,6 +13,7 @@
 #include "mock.h"
 #include "server/driver_table.h"
 #include "server/home.h"
+#include "server/supervisor.h"
 
 namespace {
 
@@ -112,7 +113,12 @@ void scripts() {
             CHECK(script.find(mock::jsonQuote(t.reply)) != std::string::npos);
             CHECK(t.prompt.find('\n') == std::string::npos);
         }
-        CHECK(prompts.size() == mock::seedFor("Ada", 0).size());
+        // And the server's prompt after the seeded cut (the recovery of a session broken while its AI worked), the
+        // server's own words, so that it never takes the first reply of the cycle from the next new prompt.
+        CHECK(std::string(mock::kInterruptedPrompt) == server::kInterruptedPrompt);
+        CHECK(prompts.count(mock::kInterruptedPrompt) == 1);
+        CHECK(script.find(mock::jsonQuote(mock::interruptedReplyText())) != std::string::npos);
+        CHECK(prompts.size() == mock::seedFor("Ada", 0).size() + 1);
         CHECK(script.find(mock::jsonQuote(mock::firstReplyText())) != std::string::npos);
     }
     // The seed has each kind of turn the clients must draw, in both orders, the same turns in each, ending with an
