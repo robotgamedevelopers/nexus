@@ -1,5 +1,9 @@
 # Installed builds
 
+**Setting nexus up on a machine for the first time? Stop here and follow [the setup guide](setup.md):
+`build/nexus-server setup` places the build, writes the login items and starts everything. This page is for packaging
+builds for many machines and for what setup does underneath; nothing on it is a step of a first install.**
+
 Building `nexus-server` also builds the roadmap and Cairn helpers with Go. Stage
 `nexus-roadmap` and `nexus-cairn` beside the server, with each tool's `LICENSE` as
 `nexus-roadmap.LICENSE` and `nexus-cairn.LICENSE`. Both come from MIT-licensed nova-tools

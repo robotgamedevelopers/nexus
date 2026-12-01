@@ -1,8 +1,8 @@
 # Using nexus
 
-nexus is a keyboard-driven macOS client for working with several AI harnesses. Each AI gets a named tab, a conversation and a working directory. The server runs the harnesses and keeps their state. You can close the client and reconnect while a turn continues on the server.
+nexus is a keyboard-driven client, on macOS and on a Linux desktop (Wayland), for working with several AI harnesses. Each AI gets a named tab, a conversation and a working directory. The server runs the harnesses and keeps their state. You can close the client and reconnect while a turn continues on the server.
 
-For a first install, point your current AI harness at the repository and ask it to [set up nexus](setup.md). The AI handles the commands. You handle your provider sign-in.
+For a first install, point your current AI harness at the repository and ask it to [set up nexus](setup.md). The AI handles the commands (on macOS and Linux they end in one, `build/nexus-server setup`). You handle your provider sign-in.
 
 ## Picking a setup
 
