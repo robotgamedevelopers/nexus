@@ -167,7 +167,7 @@ struct Trace {
         command("open"); row("b"); // explicitly pin the current payer
         publish("ab", "b");
         command("next"); publish("ab", "b", 1, 3); row("a");    // the shown session disappeared
-        command("next", false);                                  // mirror still binds the old session
+        command("next");                 // nothing was sent (the row was clicked on a closed preview): it opens
         publish("ba", "b", 2, 3);
         command("open"); publish("ba", "b", 2, 3, true); command("open", false);
         publish("ba", "b", 2, 3); command("previous");
@@ -178,13 +178,13 @@ struct Trace {
         command("confirm"); command("next", false);
         publish("", "", 2, 3); command("open");
         // A sign-in runs for b while the session is on a: the card highlights b, and the arrows step from b
-        // (Glenn, 2026-12-01). Then it is replaced by one for a, and the card follows.
+        // (Glenn, 2026-12-01); a roster without b falls back to the session's account.
         publish("ab", "a", 1, 1, false, false, false, "ab");
         command("open"); command("cancel");
         signIn("b"); publish("ab", "a", 1, 1, false, false, false, "ab", "b");
         command("open"); command("next"); command("cancel");
         command("previous"); command("cancel");
-        signIn("a"); publish("ab", "a", 1, 1, false, false, false, "ab", "a");
+        publish("ba", "a", 1, 1, false, false, false, "ab", "b");
         command("open");
         out << "\n>>\n====\n";
     }
