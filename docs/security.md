@@ -59,5 +59,15 @@ allowlist of commands, subcommands and API endpoints and methods (the work of pu
 releases; never a credential, key, hook, collaborator, secret or setting) and reads no local file but a release's
 files from the AI's home (an `@` argument is a file to gh, so it is refused, except exactly `@me` as the value of
 `--author` or `--assignee`, gh's name for the login). Each call is one `nexus broker:` line in the server
-log. An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
+log.
+
+A `nexus_ssh` run is a job on the machine (`models/SshJob.tla`): the command runs there detached from the ssh
+connection, in a session of its own under `nohup`, and writes its output and then its exit code into
+`~/.nexus-jobs/<job>/` in the remote login's home. The call waits up to its `timeoutSeconds` (default 150, at most 3600)
+and returns the exit code and the last 128 KiB of output, or the job id if the command still runs; `wait` with that id
+waits again. Nothing that ends a call (its own seconds, the harness's deadline, a dropped connection, the driver
+stopping) ends the command. A job is removed a day after its exit code was returned, when the next run starts on that
+machine; one whose exit was never returned stays.
+
+An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
