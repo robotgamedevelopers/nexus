@@ -111,6 +111,26 @@ class Accounts(unittest.TestCase):
         self.assertIn('sandbox_mode="danger-full-access"', settings)
         self.assertFalse(any(s.startswith("default_permissions") or s.startswith("permissions.") for s in settings))
 
+    def test_every_codex_ai_has_sub_agents_with_the_served_tools(self):
+        # Codex AIs ran sub-agents while the config said features.multi_agent=false (a v2 model's tools come from its
+        # catalog entry): the config now says what runs, for every Codex AI and every model, the admin included.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
+                mock.patch.dict(os.environ, {"HOME": tmp}):
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            for name, kwargs in (("limited", {"limited": True}), ("unlimited", {}),
+                                 ("served tools", {"project_socket": Path(tmp) / "mcp"}), ("admin", {"admin": True})):
+                with self.subTest(name):
+                    command = chat_command("/codex", Path(tmp) / "acct", str(cwd), **kwargs)
+                    features = [c for c in command if c.startswith("features.multi_agent")]
+                    self.assertEqual(features, ["features.multi_agent=true"])
+        # A sub-agent has the parent's MCP servers: Codex 0.167.2's sub-agent called project_shell on the nexus server
+        # the parent was given, and it completed.
+        recorded = json.loads((Path(__file__).parent / "fixtures/codex-0.167.2-subagent-after-turn.json").read_text())
+        calls = [p["item"] for m, p in recorded["messages"] if m == "item/completed"
+                 and p["item"].get("type") == "mcpToolCall" and p["threadId"] != recorded["session"]]
+        self.assertEqual([(c["server"], c["tool"], c["status"]) for c in calls], [("nexus", "project_shell", "completed")])
+
     def test_every_listed_nexus_tool_is_approved(self):
         # approval_policy never refuses an unapproved MCP tool: Stella's nexus_sprint and nexus_registry calls were
         # refused with "MCP tool call requires approval" on Studio, 2026-11-29.
