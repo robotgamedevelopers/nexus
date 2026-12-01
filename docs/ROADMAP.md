@@ -278,6 +278,47 @@ Items from the 2026-11-30 provider-load review that were not done, each its own 
 
 <!-- nova-work:provider-load:end -->
 
+## Fleet workers, one executable, one way in
+
+Every AI set up the same by construction: fleet benches, one Nexus executable, ssh and GitHub through Nexus.
+
+<!-- nova-work:fleet-nexus:start -->
+
+| feature | done |
+|---|:---:|
+| L0, fleet plays: bench ssh tailnet-only and restricted (from= the tailnet range, restrict); rented machines wiped and their keys revoked at teardown | ❌ |
+| L1: nexus-server becomes the one service on a bench, running the sprint worker under its wall, hetzner2 first | ❌ |
+| L2: the broker holds every credential: the git grant on Linux, keys over a file descriptor, one central audit log | ❌ |
+| L3: a unix user per worker, and the bench login's sudo narrowed | ❌ |
+| L4: an egress allow-list (package registries and the model APIs; GitHub and the fleet only through the broker) | ❌ |
+| L5: ephemeral CI runners, then a microVM trial | ❌ |
+| Everything Nexus runs folds into the one executable (Go helpers, the Python drivers and their interpreter, the Node driver, stand-ins), and every function is an MCP tool served by it; nexus-ui folds in first | ❌ |
+| A CI check that refuses a new executable | ❌ |
+| ssh and GitHub only through Nexus MCP for every AI, admin included; keys and logins chosen centrally (a default for all AIs and a per-AI override, never per repo) | ❌ |
+| Every AI set up the same by construction, so nothing is guessed or made up per AI | ❌ |
+| Bus receive, wake and send consistent for every AI, with a shared conformance suite | ❌ |
+| Parity: Muse images | ❌ |
+| Parity: quota and per-turn cost for every harness | ❌ |
+| Parity: nexus_ask_secret for every harness | ❌ |
+| Parity: extra write and read directories on every harness | ❌ |
+| Parity: the push guard on every driver | ❌ |
+| Parity: AGENTS.md reaching every harness | ❌ |
+| Parity: a per-AI tmp in every wall | ❌ |
+| Parity: the Muse harness behind the kernel wall | ❌ |
+| Parity: one AI directory layout | ❌ |
+| Parity: catalog refresh for every harness | ❌ |
+| Don't interrupt AIs, and when one is interrupted, ask it to please continue | ❌ |
+| Commands never eaten: a Nexus command runs at once even while the AI is busy; /model accepts an alias plus an effort, with a confirmation | ❌ |
+| A tool-schema check against Go's RE2, so a pattern a harness refuses is caught before it ships | ❌ |
+| A harness toolbox failure is shown loudly, never a hang | ❌ |
+| Never a macOS privacy prompt, Local Network included: the local server is reached over loopback only and the embedded Tailscale never touches the LAN | ❌ |
+| A supervisor that re-execs itself in place | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:fleet-nexus:end -->
+
 ## Parked: Windows, iOS, iPad and Apple Watch
 
 Parked until Nexus is feature complete on macOS (Glenn, 2026-11-30). The client is macOS only for now; the server runs on macOS and Linux. The Apple Watch talks to your AIs by voice and relays through the iPhone (docs/watch.md); the iPhone and iPad app is one universal app (docs/ios.md); the Windows window reaches nexus-server inside WSL2.
