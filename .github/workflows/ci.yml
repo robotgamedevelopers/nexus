@@ -194,6 +194,11 @@ jobs:
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
+          # The AI launcher's shared corpus (tests/launcher, docs/launcher.md "The corpus"): the reference answers every
+          # case here; the one program's launcher answers the same corpus in ctest (server_functional_launcher_corpus).
+          (cd tests/launcher && CGO_ENABLED=1 GOTOOLCHAIN=local "$go" vet ./... &&
+            CGO_ENABLED=1 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/launcher-corpus" .)
+          "$runtime/launcher-corpus" check --corpus tests/launcher/corpus.json --python "$runtime/venv/bin/python"
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
 
   # The Python tests that need a real Mac and no vendor CLI (.github/python-mac-tests.txt: macOS Seatbelt, APFS's

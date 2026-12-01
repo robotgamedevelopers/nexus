@@ -57,7 +57,20 @@ def read_profile_file(directory, name):
         data = stream.read(MAX_SOURCE + 1)
     if len(data) > MAX_SOURCE:
         raise ValueError(f"{name} exceeds {MAX_SOURCE} bytes")
-    return data.decode("utf-8")
+    # The launcher's own words, never the codec's, so both launchers say the same (docs/launcher.md).
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{name} is not UTF-8 text") from None
+
+
+def read_json(text, name):
+    """The JSON in text, or the launcher's own words when it is not JSON: Python's decoder words its errors by its
+    version, and the native launcher (src/server/launcher.cpp) says the same as this one (docs/launcher.md)."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise ValueError(f"{name} is not valid JSON") from None
 
 
 def settings(answer):
@@ -100,7 +113,7 @@ def evaluate(profile, context):
     directory = os.open(profile, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         source = read_profile_file(directory, "policy.star")
-        config = json.loads(read_profile_file(directory, "config.json"))
+        config = read_json(read_profile_file(directory, "config.json"), "config.json")
     finally:
         os.close(directory)
     if not isinstance(config, dict):
@@ -124,9 +137,13 @@ def evaluate(profile, context):
 def decision(profile, context):
     # Bound evaluation independently of the real driver's lifetime and its process
     # limits. The worker receives only the public context on stdin.
-    run = subprocess.run([sys.executable, "-I", "-m", "nexus_policy", "_evaluate", str(profile)],
-                         input=json.dumps(context), capture_output=True, text=True, timeout=3,
-                         cwd="/", env={})
+    try:
+        run = subprocess.run([sys.executable, "-I", "-m", "nexus_policy", "_evaluate", str(profile)],
+                             input=json.dumps(context), capture_output=True, text=True, timeout=3,
+                             cwd="/", env={})
+    except subprocess.TimeoutExpired:
+        # The launcher's own words (the exception's name the interpreter's path): docs/launcher.md.
+        raise ValueError("policy.star did not answer within 3 seconds") from None
     if run.returncode:
         raise ValueError(run.stderr.strip()[:500] or f"policy evaluator exited {run.returncode}")
     # The evaluator's only other stderr is its old-name notices: passed on to the server's log.
@@ -191,13 +208,15 @@ def cli():
         if args.command in ("identity", "ai-driver", "bus-grants", "bus-roster"):
             directory = os.open(args.profile, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                config = json.loads(read_profile_file(directory, "identities.json"))
+                config = read_json(read_profile_file(directory, "identities.json"), "identities.json")
                 os.environ.pop("NEXUS_WORK_ROUTES", None)
                 if args.command == "ai-driver" and args.harness in ("claude", "antigravity"):
                     try:
-                        routes = json.loads(read_profile_file(directory, "work-routes.json"))
+                        routes = read_json(read_profile_file(directory, "work-routes.json"), "work-routes.json")
                     except FileNotFoundError:
                         routes = {}
+                    if not isinstance(routes, dict):
+                        raise ValueError("work-routes.json must contain a JSON object")
                     if args.ai in routes:
                         os.environ["NEXUS_WORK_ROUTES"] = json.dumps(routes[args.ai])
             finally:
@@ -256,11 +275,14 @@ def cli():
             # github_ssh_alias is the AI's own login when it has one (an ssh alias whose key is its own); without
             # one, the person's own GitHub login as ssh has it for github.com (Glenn, 2026-11-29: "Until I create it,
             # the github they can use is my own"; docs/security.md, "GitHub for an AI").
-            repo = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", identity.get("repository") or "")
+            repository = identity.get("repository") or ""
+            if not isinstance(repository, str):
+                raise ValueError("startup.repository must be a URL")
+            repo = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", repository)
             if not admin and repo and (args.harness != "claude" or option("--limit") == "cwd"
                                                         or "--limit" in extra):
                 alias = identity["github_ssh_alias"] or "github.com"
-                if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", alias) or ".." in alias:
+                if not isinstance(alias, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", alias) or ".." in alias:
                     raise ValueError("invalid GitHub SSH grant")
                 if args.harness == "claude":
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])

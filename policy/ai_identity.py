@@ -58,7 +58,10 @@ def committed_home_file(git, revision, filename):
     blob = f"{revision}:{filename}"
     if int(output([*git, "cat-file", "-s", blob]).decode().strip()) > MAX_CONTEXT:
         raise ValueError(f"{filename} exceeds the startup context limit")
-    return output([*git, "cat-file", "blob", blob]).decode("utf-8")
+    try:
+        return output([*git, "cat-file", "blob", blob]).decode("utf-8")
+    except UnicodeDecodeError:
+        return None  # not UTF-8: refused by the caller in the launcher's own words, as the native launcher does
 
 
 def registry_items(config, *arguments):
@@ -68,7 +71,12 @@ def registry_items(config, *arguments):
     if not isinstance(command, list) or not command or not all(isinstance(v, str) and v for v in command):
         raise ValueError("nova_config must be a program and its arguments")
     # nova-config names its registry rows "friend"; the word stays only at this boundary.
-    response = json.loads(output([command[0], "friend", *arguments, "--json", *command[1:]]))
+    answer = output([command[0], "friend", *arguments, "--json", *command[1:]])
+    try:
+        response = json.loads(answer)
+    except ValueError:
+        # The launcher's own words, never the decoder's (docs/launcher.md).
+        raise ValueError("nova-config could not read the AI registry") from None
     if (not isinstance(response, dict) or not isinstance(response.get("result"), dict)
             or response["result"].get("status") != "ok" or not isinstance(response.get("items"), list)):
         raise ValueError("nova-config could not read the AI registry")
@@ -146,9 +154,11 @@ def resolve(config, name, harness=None):
         raise ValueError("invalid AI name")
     items = registry_items(config, "show", name)
     # nova-config's row kind is "friend"; the word stays only at this boundary.
-    if len(items) != 1 or items[0].get("kind") != "friend":
+    if len(items) != 1 or not isinstance(items[0], dict) or items[0].get("kind") != "friend":
         raise ValueError(f"nova-config returned no unique definition for {name}")
-    row = items[0]["fields"]
+    row = items[0].get("fields")
+    if not isinstance(row, dict):
+        raise ValueError("nova-config returned invalid AI registry fields")
     if row.get("name") != name or row.get("enabled") is not True:
         raise ValueError(f"{name} is missing or disabled in nova-config")
     route = row.get("harness")
@@ -181,14 +191,14 @@ def resolve(config, name, harness=None):
     # Names nova-config's own record ("nova-config friend"), so the word stays at this boundary.
     pieces = [prefix, f"Home checkout: {home}", "nova-config friend: " + json.dumps(definition, ensure_ascii=False)]
     for filename in files:
-        if not isinstance(filename, str) or not all(re.fullmatch(r"[\w.-]+", p) and p not in (".", "..")
+        if not isinstance(filename, str) or not all(re.fullmatch(r"[\w.-]+", p, re.ASCII) and p not in (".", "..")
                                                     for p in filename.split("/")):
             raise ValueError("home files must be relative paths inside the checkout")
         entry = output([*git, "ls-tree", "-z", revision, "--", filename])
         if not entry.startswith((b"100644 blob ", b"100755 blob ")):
             raise ValueError(f"{name}: {filename} is not a committed regular file")
         contents = committed_home_file(git, revision, filename)
-        if not contents.strip() or "\x00" in contents:
+        if contents is None or not contents.strip() or "\x00" in contents:
             raise ValueError(f"{name}: {filename} must contain UTF-8 text")
         pieces.append(f"# {filename}\n\n{contents}")
         if sum(len(piece.encode()) + 2 for piece in pieces) > MAX_CONTEXT:
