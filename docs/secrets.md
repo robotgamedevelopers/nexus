@@ -609,8 +609,10 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
    without it to show layers 1 to 5 hold alone against the same routes.
 
 The logins' directory holds secrets only: Claude's own state is kept in `~/.nexus/server/harness/claude/<name>/`
-(its `CLAUDE_CONFIG_DIR`), so the AI keeps its memory, settings and shell snapshot, and the wall can take the logins
-whole, files the dialog stores later included. An older driver kept that state in the login's directory: the first
+(its `CLAUDE_CONFIG_DIR`), so the AI keeps its settings and shell snapshot, and the wall can take the logins
+whole, files the dialog stores later included. The AI's memory is its own, apart from every account's state
+(`docs/accounts.md`, "Where an AI's memory lives"): the wall opens that one directory to the AI's file tools and shell,
+and names everything beside it and above it in `~/.nexus` as before (`wall.ts` `carveOut`). An older driver kept that state in the login's directory: the first
 start of this one copies only `settings.json`, `settings.local.json` and `CLAUDE.md` from there (`account.ts`
 `kClaudeStateFiles`), never the transcripts, memory, shell snapshots, history or `.claude.json`, which from before the
 wall may hold the token (the unit test plants a made-up token in each and finds it in nothing copied). Each of the

@@ -452,6 +452,8 @@ ResolvedDriver Drivers::resolve(sync::SessionId id) const {
         r.command.insert(r.command.end(), {"--account-email", held->email, "--verified-helper", options_.verifiedHelper,
                                            "--auth-claude", options_.authClaude});
     }
+    // The AI's own memory, the same whatever account the session is on (docs/accounts.md, "Where an AI's memory lives").
+    addMemoryDir(&r.command, harness, aiMemoryDir(options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName));
     return r;
 }
 

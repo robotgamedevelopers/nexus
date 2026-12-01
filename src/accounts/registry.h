@@ -76,6 +76,10 @@ struct AI {
     // the next prompt starts one of the server's build (docs/builds.md, "The swap"). True unless the file says
     // "retire_at_idle": false, which keeps such a driver until it ends of itself (`nexus-server stale` lists it).
     bool retireAtIdle = true;
+    // Memory: the directory the AI's memory is in, the same on every account it runs on (docs/accounts.md, "Where an
+    // AI's memory lives"): an absolute directory that already exists, such as the memory folder an AI kept before
+    // nexus. Empty unless the file says: nexus's own place for it, ~/.nexus/server/ais/<name>/memory.
+    std::string memory{};
     bool operator==(const AI&) const = default;
 
     const Instance* instance(std::string_view instanceName) const;
