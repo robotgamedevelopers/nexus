@@ -12,6 +12,7 @@ import (
 
 	"nexus.local/reserve"
 	"nexus.local/nova"
+	"nexus.local/sprint"
 )
 
 // A helper: its verb (`nexus <verb> ...`), its name (nexus-<verb>, a link in bin/: argv[0]), and its main, which reads
@@ -25,6 +26,7 @@ type helper struct {
 var helpers = []helper{
 	{"reserve", reserve.Main},
 	{"nova", nova.Main},
+	{"sprint", sprint.Main},
 }
 
 // name is the helper's program name: nexus-<verb>.

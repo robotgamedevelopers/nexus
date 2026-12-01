@@ -19,7 +19,7 @@
 // that hook has been started again nova-sprint refuses with "hook in first"; the helper then runs the hook verb it
 // names for the caller (its role as nova-sprint named it) and the verb once more, and says so in the output. It never
 // hooks a caller in as a worker for a verb nova-sprint's help does not say a worker runs (forWorkers).
-package main
+package sprint
 
 import (
 	"bytes"
@@ -415,7 +415,9 @@ func readServices(name string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, 4<<20))
 }
 
-func main() {
+// Main is nexus-sprint: the verb sprint of the one program (tools/nexusgo), run with os.Args as the helper's own. It
+// exits the process.
+func Main() {
 	if len(os.Args) < 2 || os.Args[1] != "mcp-call" {
 		fmt.Fprintln(os.Stderr, "expected mcp-call, [--admin], the calling AI's name, the server's services.json and the AI's directory")
 		os.Exit(2)

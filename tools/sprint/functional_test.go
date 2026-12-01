@@ -8,7 +8,7 @@
 // without one.
 //
 //	go test -tags functional -count=1 -run Functional ./...
-package main
+package sprint
 
 import (
 	"bytes"
