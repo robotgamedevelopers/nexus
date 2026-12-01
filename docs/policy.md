@@ -439,6 +439,40 @@ The driver's `long_turn_seconds` (above) and the text of the interrupted prompt 
 binary is not a policy choice: the lock and handover waits of `nexus-server`'s own start, stop and swap (they bound
 each other: `models/` and `src/server/handover.h` keep their sums), the control socket's per-request timeouts, and the
 unit-test seams.
+## Credentials
+
+Glenn, 2026-11-30: one central configuration chooses every key and login an AI's work runs on, a default for all
+AIs and an optional entry per AI; no driver or harness chooses one, and nothing falls back to the person's own gh
+login or ssh keys. The file is `nexus-config/credentials.json` in the server directory, read at every call of
+nexus_github, nexus_ssh and git-connect; an entry names a nova-secrets key, never a value:
+
+```json
+{
+  "logins": {"rowan-claude": {"account": "rowan-claude", "secret": "ROWAN_GH_TOKEN"}},
+  "identities": {"fleet": {"secret": "NEXUS_FLEET_SSH_KEY", "user": "nova", "hosts": ["*.tailbd3740.ts.net", "hetzner2"]}},
+  "default": {"github": "rowan-claude", "ssh": ["fleet"], "repos": {"robotgamedevelopers/*": "read"}, "hosts": ["hetzner2"]},
+  "ais": {"stella": {"github": "stella-bot", "repos": {"robotgamedevelopers/nexus": "write"}}}
+}
+```
+
+Two levels and no third: an AI's own `github` (or `ssh`) before the default's, else the call is refused, naming what
+to add. An ssh identity is the first of the AI's own whose `hosts` match the host (exact names, or `*`, `?` and `[a-z]`
+patterns), else the first of the default's. An AI's own `repos` (owner/name, owner/* or *, each `read` or `write`) or
+`hosts` replace the default's; present and empty grants nothing. The admin AI (`ais.json` `admin`) may reach every
+repository and host, on the credential the file resolves. The grant is checked before the credential, so an AI with
+no grant learns nothing of the logins. Every refusal starts `CREDENTIALS REFUSED`, and says whether it is for want of
+a grant or of a credential.
+
+The file is read strictly: an unknown field, a login or identity an entry names that the file does not define, a
+malformed name or level, a null, or a key named twice in one object refuses every call, naming the place. The server
+reads it only as a regular file of its own login that no one else can write, never through a link
+(`src/server/credentials.cpp` `readCredentialsFile`); no file is nothing configured.
+
+The choice is the server policy's: `policy/rules/server/credentials.star`, the `credentials` event. The server
+(`src/server/credentials.h` `decideCredential`) passes the call and the file, and checks the answer before it acts:
+a call that runs names its credential by names only (the key a nova-secrets key's name); anything else is refused. It
+logs the policy's one line, names only. `models/Credentials.tla` is the model; `tests/server/credentials_walk.cpp`
+binds it to this module through the server's own call.
 
 ## Events available in the native hosts
 
@@ -446,6 +480,7 @@ unit-test seams.
 |---|---|---|
 | Client `text_zoom` | Integer `current` text scale step, signed key `delta`, inclusive `min` and `max` supported by the renderer | An integer in range. On an invalid answer the window keeps the current scale and reports the error. |
 | Server `account_after_limit` | `current` account name, `linked` names in configuration order, and `eligible` names of other signed-in linked subscriptions that have not exhausted this request | An eligible name, or `None` to stay. An invalid answer keeps the session on its current account and adds a notice. |
+| Server `credentials` | `op` (`github`, `ssh` or `show`), `file` (`credentials.json` parsed, or `None` when there is none); for a call `ai`, `admin`, `target` (owner/name, or a host) and `write`; for show `ais` (`{name: admin}`) | For a call `{outcome, line}` and, when it runs, `kind`, `name`, `account`, `secret` (a nova-secrets key's name), `from` (`ai` or `default`), else `why` starting `CREDENTIALS REFUSED`; for show `{text}`. The server refuses any other answer (see "Credentials" above). |
 | Server `long_turn_seconds` | none | A whole number of seconds from 0 to 86400: a turn that ran at least this long marks its session "needs you" when it ends (`src/sync/attention.h`); 0 turns it off. Stock policy reads `attention.long_turn_seconds`, 120 by default. Any other answer reads 120. |
 | Server `credits_reuse_seconds` | none | A whole number of seconds from 0 to 86400: how long what the server knows of an account's credits is used again without asking, so that switching back to an account shows its state at once (`src/sync/credit_checks.h`, "Credits at a switch" below); 0 uses nothing again. It never makes a usage lookup more often than once per account per five minutes: that is the rule, not a setting. Stock policy reads `credits.reuse_seconds`, 300 by default. Any other answer reads 300. |
 | Server `app.notice` kind `driver_error` | `id` (a message id, `src/server/driver_messages.h`), `ai`, `harness` (its display name), `harness_id`, `cause` (the error's cause as a sentence) | The plain sentence the transcript shows for a driver's or the server's error, ahead of its technical text (shown one click away). Stock policy words each id in `driver_messages` (`{AI}` the AI's name capitalised, `{ai}` as it is, `{harness}`, `{cause}`) and maps a harness id to a name through `harness_names` when given. A sentence over the transcript's limit, or a failing policy, leaves the technical text alone. |

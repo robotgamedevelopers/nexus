@@ -138,6 +138,12 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
+\* The instances' function-valued constants, which a .cfg cannot write (Credentials.cfg, CredentialsAdmin.cfg and the
+\* WCred* witnesses take them with <-): i1 for h1 and i2 for h1 and h2; every grant level of each repository, or write.
+CfgIdentHosts == [i \in {"i1", "i2"} |-> IF i = "i1" THEN {"h1"} ELSE {"h1", "h2"}]
+CfgRepoGrants == [Repos -> Levels]
+CfgWriteGrants == {[r \in Repos |-> "write"]}
+
 ----------------------------------------------------------------------------
 \* Invariants. Calls leave the configuration as it was, so last is judged against the configuration it was made on.
 
