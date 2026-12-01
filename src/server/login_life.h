@@ -4,7 +4,8 @@
 // dialog says which.
 //
 // Per provider: a login that can be renewed without a person is renewed by the server before its end, with no prompt
-// (none of nexus's providers stores one yet: the rows for codex and gemini are on the roadmap). One that cannot is the
+// (the verified Claude login, by the server's renewer: RenewAsked below, docs/secrets.md "Renewing a Claude login";
+// the vendor CLIs renew their own inside each account's harness home). One that cannot is the
 // one honest exception: the server knows when it ends, says so in plain words well before (30, 7 and 1 days ahead, in
 // every session on the account and in server.log), and on the day asks for a new one in the window, saying why.
 //

@@ -1,4 +1,5 @@
-// The private credential broker validates the account and email, and refreshes its grant under lock.
+// The private credential broker validates the account and email and gives the stored access token (`access`); it
+// never renews it: the server's renewer does (docs/secrets.md "Renewing a Claude login").
 // Only its one-line bearer reaches this process. A provider error or diagnostic must never enter a transcript.
 import { execFile } from 'node:child_process';
 
