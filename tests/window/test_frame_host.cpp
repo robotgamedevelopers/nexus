@@ -986,7 +986,7 @@ void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
     Window w("ada");
     auto& sounds = w.view.windowApp.surface;
     sounds.sendChirp = Chirp{520, 690, 65, 0.045f};
-    sounds.nudgeChirp = Chirp{784, 1175, 240, 0.083f, true, 2};
+    sounds.nudgeChirp = Chirp{660, 990, 220, 0.053f, false, 2};
     std::vector<std::string> played;
     w.view.playChirp = [&](const Chirp& cue) {
         played.push_back(&cue == &sounds.nudgeChirp ? "nudge" : &cue == &sounds.sendChirp ? "send" : "other");
@@ -1013,6 +1013,12 @@ void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
     persons = 1;
     publish(w.link.sent.size() + 1);
     CHECK((played == std::vector<std::string>{"send"}));
+    // The scanner (View::scanners, as the round keeps it while ada works): a send does not flash it.
+    const auto tab = w.model.tab(w.model.active()).id;
+    w.view.time = 5;
+    w.view.scanners[tab].started = 1;
+    w.view.scanners[tab].spans = {{0, 3}};
+    CHECK(w.view.scanners[tab].nudged == -100);
     // The empty Enter's take-queue: the nudge at once, and the take sent for ada's session.
     played.clear();
     w.view.takeQueue();
@@ -1020,6 +1026,8 @@ void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
           w.link.sent.back().session == 7);
     CHECK((played == std::vector<std::string>{"nudge"}));
     const std::uint64_t take = w.link.sent.size();
+    // and flashes ada's scanner now, its sweep from the left (the round draws it: scanner_glow.h ScannerNudge).
+    CHECK(w.view.scanners[tab].nudged == 5 && w.view.scanners[tab].spans.empty() && w.view.scanners[tab].started == 1);
     // A state from before the server applied the take changes nothing; the one it opened the next turn in, with the
     // queued prompts as its prompt, makes no blip after the nudge.
     publish(take);
@@ -1030,6 +1038,7 @@ void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
     persons = 3;
     publish(take + 1);
     CHECK((played == std::vector<std::string>{"nudge", "send"}));
+    CHECK(w.view.scanners[tab].nudged == 5);      // the send moved nothing of the scanner's
     // A take the server applied without a turn to open (its queue gone by then) keeps no mark for a later prompt.
     played.clear();
     w.view.takeQueue();

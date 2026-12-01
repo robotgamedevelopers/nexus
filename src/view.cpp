@@ -3504,8 +3504,13 @@ struct Builder {
             glowAround(row, {}, 0, 0, nullptr, 0);
             const auto& settings = look.transcriptStyle;
             const float gain = std::clamp(prUiDisplay(ui).headroom, 1.0f, settings.scannerPeak);
-            // The sweep's time: seconds since this AI began working (View::scanners), whichever tab showed meanwhile.
-            const double running = (busy ? view.time : scanner.changed) - scanner.started;
+            // The sweep's time: seconds since this AI began working (View::scanners), whichever tab showed meanwhile, or
+            // since the last nudge, which restarts it from the left; the nudge's flash over it fades out (ScannerNudge).
+            const double until = busy ? view.time : scanner.changed;
+            const double running = until - ScannerNudge::origin(scanner.started, scanner.nudged, until);
+            const ScannerNudge nudge{settings.scannerNudgePeak, settings.scannerNudgeSeconds};
+            const double sinceNudge = reduced ? -1 : view.time - scanner.nudged;
+            view.breathing |= nudge.left(sinceNudge) > 0;
             const double cycle = reduced ? 0.25 : running / settings.scannerSeconds;
             const double phase = cycle - std::floor(cycle);
             // Bound layout work for large fleets. The overflow label preserves the exact count.
@@ -3564,7 +3569,8 @@ struct Builder {
                     ? (reduced ? 1.0 : pipPulse().light(running)) * std::exp(-0.5 * distance * distance)
                     : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
-                const auto level = uint8_t(std::lround(light * 255)), lit = uint8_t(std::lround(activity * 255));
+                const auto level = uint8_t(std::lround(nudge.over(light, sinceNudge) * 255));
+                const auto lit = uint8_t(std::lround(activity * 255));
                 const auto peak = uint16_t(std::lround(gain * 64));
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
                     ScannerLight{level, steps, peak, lit});
@@ -3856,7 +3862,8 @@ struct Builder {
     double scannerClock() const {
         if (model.tab_count() == 0) return view.time;
         const auto found = view.scanners.find(model.tab(model.active()).id);
-        return found == view.scanners.end() ? view.time : view.time - found->second.started;
+        return found == view.scanners.end() ? view.time
+            : view.time - ScannerNudge::origin(found->second.started, found->second.nudged, view.time);
     }
 
     PrColor promptPulse(bool visible, double amplitude) {
