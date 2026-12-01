@@ -52,6 +52,18 @@ int failures = 0;
 
 bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
 
+SshRequest req(const std::string& action, const std::string& host, const std::string& command = "",
+    const std::string& path = "", const std::string& remote = "", bool sshHere = false) {
+    SshRequest q;
+    q.action = action;
+    q.host = host;
+    q.command = command;
+    q.path = path;
+    q.remote = remote;
+    q.sshHere = sshHere;
+    return q;
+}
+
 const SshTarget kHetzner{"hetzner1", "100.64.0.11", "nova", "hetzner1"};
 const SshKey kKey{"/opt/nova/bin/nova-secrets", "NEXUS_FLEET_SSH_KEY",
     {"NOVA_SECRETS_STORE=/srv/secrets/store", "NOVA_SECRETS_SEAT=studio", "SSH_AUTH_SOCK=/login/agent",
@@ -81,20 +93,20 @@ const SshStep* transfer(const SshCallPlan& p) {
 
 void request() {
     const std::vector<std::pair<std::string, SshRequest>> refused = {
-        {"Name a fleet machine by its ssh name.", {"run", "-oProxyCommand=sh", "uptime"}},
-        {"Name a fleet machine by its ssh name.", {"run", "", "uptime"}},
-        {"Give the command to run.", {"run", "hetzner1", "  \n"}},
-        {"ssh_here is for run only.", {"copy_to", "hetzner1", "", "f", "/tmp/f", true}},
-        {"Give the path on the machine.", {"copy_to", "hetzner1", "", "out.txt", "-oProxyCommand=x"}},
-        {"Give the path on the machine.", {"copy_from", "hetzner1", "", "a", ""}},
-        {"Give the path on the machine.", {"copy_from", "hetzner1", "", "a", "/x\n/y"}},
-        {"The action is run, copy_to or copy_from.", {"delete", "hetzner1", "", "out.txt", "/x"}},
+        {"Name a fleet machine by its ssh name.", req("run", "-oProxyCommand=sh", "uptime")},
+        {"Name a fleet machine by its ssh name.", req("run", "", "uptime")},
+        {"Give the command to run.", req("run", "hetzner1", "  \n")},
+        {"ssh_here is for run only.", req("copy_to", "hetzner1", "", "f", "/tmp/f", true)},
+        {"Give the path on the machine.", req("copy_to", "hetzner1", "", "out.txt", "-oProxyCommand=x")},
+        {"Give the path on the machine.", req("copy_from", "hetzner1", "", "a", "")},
+        {"Give the path on the machine.", req("copy_from", "hetzner1", "", "a", "/x\n/y")},
+        {"The action is run, copy_to or copy_from.", req("delete", "hetzner1", "", "out.txt", "/x")},
     };
     for (const auto& [why, q] : refused) CHECK_EQ(checkSshRequest(q), why);
     // Every host spelling ssh could read as an option, a user or a second argument.
     for (const char* host : {"-oProxyCommand=sh", "-F/dev/stdin", "nova@hetzner1", "hetzner1 uptime", "hetzner1:22",
              "[::1]", ".hidden", "_x", "hetzner1\n", "h;id"}) {
-        CHECK_EQ(checkSshRequest({"run", host, "uptime"}), std::string("Name a fleet machine by its ssh name."));
+        CHECK_EQ(checkSshRequest(req("run", host, "uptime")), std::string("Name a fleet machine by its ssh name."));
     }
     // copy_from's file in the home, by name (ssh.go's homeFolder; the descriptor checks are the caller's).
     for (const auto& [path, why] : std::map<std::string, std::string>{
@@ -102,13 +114,13 @@ void request() {
              {"..", "Name a file in your home, not a folder."}, {"sub/..", "Name a file in your home, not a folder."},
              {".", "Name a file in your home, not a folder."}, {".git", "Name a file in your home, not a folder."},
              {".git/hooks/pre-commit", "The file must be in your home, outside its .git."}}) {
-        CHECK_EQ(checkSshRequest({"copy_from", "hetzner1", "", path, "/x"}), why);
+        CHECK_EQ(checkSshRequest(req("copy_from", "hetzner1", "", path, "/x")), why);
     }
-    CHECK_EQ(checkSshRequest({"copy_to", "hetzner1", "", "", "/x"}), std::string("Name a file in your home."));
-    CHECK_EQ(checkSshRequest({"copy_to", "hetzner1", "", ".git/hooks", "/x"}),
+    CHECK_EQ(checkSshRequest(req("copy_to", "hetzner1", "", "", "/x")), std::string("Name a file in your home."));
+    CHECK_EQ(checkSshRequest(req("copy_to", "hetzner1", "", ".git/hooks", "/x")),
         std::string("The file must be in your home, outside its .git."));
     // A timeout of at most 10 minutes; none is 10 minutes.
-    SshRequest q{"run", "hetzner1", "uptime"};
+    auto q = req("run", "hetzner1", "uptime");
     q.timeoutSeconds = 601;
     CHECK(contains(checkSshRequest(q), "at most 10 minutes"));
     q.timeoutSeconds = -1;
@@ -118,10 +130,10 @@ void request() {
     q.command = std::string("a\0b", 3);
     CHECK_EQ(checkSshRequest(q), std::string("A value holds a NUL byte."));
     // The good shapes.
-    CHECK(checkSshRequest({"run", "hetzner1", "uptime"}).empty());
-    CHECK(checkSshRequest({"run", "HETZNER1.tail1234.ts.net", "uptime", "", "", true}).empty());
-    CHECK(checkSshRequest({"copy_to", "amd-2", "", "out.txt", "/tmp/o"}).empty());
-    CHECK(checkSshRequest({"copy_from", "amd-2", "", "sub/got.txt", "/r"}).empty());
+    CHECK(checkSshRequest(req("run", "hetzner1", "uptime")).empty());
+    CHECK(checkSshRequest(req("run", "HETZNER1.tail1234.ts.net", "uptime", "", "", true)).empty());
+    CHECK(checkSshRequest(req("copy_to", "amd-2", "", "out.txt", "/tmp/o")).empty());
+    CHECK(checkSshRequest(req("copy_from", "amd-2", "", "sub/got.txt", "/r")).empty());
 }
 
 // --- target: the floor under the policy's answer -------------------------------------------------------------------
@@ -141,7 +153,7 @@ void target() {
 
 void planned() {
     std::string why;
-    auto p = plan({"run", "hetzner1", "uptime"}, why);
+    auto p = plan(req("run", "hetzner1", "uptime"), why);
     CHECK(why.empty());
     CHECK_EQ(p.steps.size(), std::size_t(5));
     if (p.steps.size() != 5) return;
@@ -182,14 +194,14 @@ void planned() {
     CHECK(p.steps[4].kind == SshStep::Kind::StopAgent && p.steps[4].argv.empty());
 
     // A timeout given is the plan's, and the key's life follows it.
-    SshRequest q{"run", "hetzner1", "uptime"};
+    auto q = req("run", "hetzner1", "uptime");
     q.timeoutSeconds = 30;
     p = plan(q, why);
     CHECK_EQ(p.timeoutSeconds, 30);
     CHECK(contains(p.steps[1].argv.back(), "-t 90 -"));
 
     // Copies go through the call's folder with scp.
-    p = plan({"copy_to", "hetzner1", "", "sub/out.txt", "/tmp/o"}, why);
+    p = plan(req("copy_to", "hetzner1", "", "sub/out.txt", "/tmp/o"), why);
     CHECK(why.empty());
     const auto* t = transfer(p);
     CHECK(t != nullptr);
@@ -202,7 +214,7 @@ void planned() {
     CHECK_EQ(p.stageFrom, std::string("sub/out.txt"));
     CHECK_EQ(p.staged, std::string("/var/tmp/nexus-ssh-1/out/out.txt"));
     CHECK(p.deliverTo.empty() && p.incoming.empty());
-    p = plan({"copy_from", "hetzner1", "", "sub/got.txt", "/r"}, why);
+    p = plan(req("copy_from", "hetzner1", "", "sub/got.txt", "/r"), why);
     t = transfer(p);
     CHECK(t != nullptr);
     if (t)
@@ -212,23 +224,23 @@ void planned() {
     CHECK(p.stageFrom.empty());
 
     // A refused request, target, key or folder is no plan at all.
-    p = plan({"run", "-oProxyCommand=sh", "uptime"}, why);
+    p = plan(req("run", "-oProxyCommand=sh", "uptime"), why);
     CHECK(p.steps.empty() && why == "Name a fleet machine by its ssh name.");
-    p = sshCallPlan({"run", "hetzner1", "uptime"}, {"hetzner1", "-oProxyCommand=sh", "nova", ""}, kKey, kFolder, why);
+    p = sshCallPlan(req("run", "hetzner1", "uptime"), {"hetzner1", "-oProxyCommand=sh", "nova", ""}, kKey, kFolder, why);
     CHECK(p.steps.empty() && !why.empty());
     for (const char* name : {"", "lower", "A-B", "1X", "K$(id)"}) {
         auto key = kKey;
         key.name = name;
-        p = sshCallPlan({"run", "hetzner1", "uptime"}, kHetzner, key, kFolder, why);
+        p = sshCallPlan(req("run", "hetzner1", "uptime"), kHetzner, key, kFolder, why);
         CHECK(p.steps.empty() && contains(why, "environment variable name"));
     }
     for (const char* dir : {"", "relative", "/", "/a/../b", "/a b", "/a:b",
              "/var/tmp/a-very-long-folder-name-that-will-not-fit-a-unix-socket-path-on-macos-at-all-0123456789"}) {
-        p = sshCallPlan({"run", "hetzner1", "uptime"}, kHetzner, kKey, {dir, kFolder.knownHosts}, why);
+        p = sshCallPlan(req("run", "hetzner1", "uptime"), kHetzner, kKey, {dir, kFolder.knownHosts}, why);
         CHECK(p.steps.empty() && !why.empty());
     }
     for (const char* known : {"", "known_hosts", "/Users/server/.ssh/known_hosts", "/a/.ssh/x"}) {
-        p = sshCallPlan({"run", "hetzner1", "uptime"}, kHetzner, kKey, {kFolder.dir, known}, why);
+        p = sshCallPlan(req("run", "hetzner1", "uptime"), kHetzner, kKey, {kFolder.dir, known}, why);
         CHECK(p.steps.empty() && contains(why, "known_hosts"));
     }
 }
@@ -238,10 +250,10 @@ void planned() {
 void never_login_ssh() {
     std::vector<SshCallPlan> plans;
     std::string why;
-    plans.push_back(plan({"run", "hetzner1", "uptime"}, why));
-    plans.push_back(plan({"run", "hetzner1", "ssh hetzner1 true", "", "", true}, why));
-    plans.push_back(plan({"copy_to", "hetzner1", "", "a", "/b"}, why));
-    plans.push_back(plan({"copy_from", "hetzner1", "", "a", "/b"}, why));
+    plans.push_back(plan(req("run", "hetzner1", "uptime"), why));
+    plans.push_back(plan(req("run", "hetzner1", "ssh hetzner1 true", "", "", true), why));
+    plans.push_back(plan(req("copy_to", "hetzner1", "", "a", "/b"), why));
+    plans.push_back(plan(req("copy_from", "hetzner1", "", "a", "/b"), why));
     plans.push_back(gitConnectPlan("o/r", kGitUploadPack, kKey, kFolder, why));
     plans.push_back(gitConnectPlan("o/r", kGitReceivePack, kKey, kFolder, why));
     for (const auto& p : plans) {
@@ -282,7 +294,7 @@ void never_login_ssh() {
 
 void ssh_here_text() {
     std::string why;
-    const auto p = plan({"run", "hetzner1", "x", "", "", true}, why);
+    const auto p = plan(req("run", "hetzner1", "x", "", "", true), why);
     const auto* t = transfer(p);
     CHECK(t != nullptr);
     if (!t) return;
@@ -293,7 +305,7 @@ void ssh_here_text() {
     CHECK(command.rfind("/bin/sh -c '", 0) == 0);
     CHECK(contains(command, " nexus-ssh-here 'hetzner1' 'x' '#!/bin/sh\n"));
     // Without ssh_here the command goes as it is.
-    const auto plain = plan({"run", "hetzner1", "ssh hetzner1 true"}, why);
+    const auto plain = plan(req("run", "hetzner1", "ssh hetzner1 true"), why);
     CHECK_EQ(transfer(plain)->argv.back(), std::string("ssh hetzner1 true"));
     // The shim and the wrap, as ssh.go had them.
     CHECK(contains(kSshHereShim, "here=$NEXUS_SSH_HERE"));
