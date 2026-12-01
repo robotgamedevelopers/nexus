@@ -112,6 +112,16 @@ func TestFleetChangesNeedTheAdminOrACapability(t *testing.T) {
 			if code != 2 || !strings.Contains(out, "fleet.run capability") || strings.Count(out, "\n") != 1 {
 				t.Errorf("%v %s: exit %d %q", ctx, raw, code, out)
 			}
+			// The refusal names who grants it, the line that grants it and how to ask: never a dead end.
+			line := `"<your AI name> fleet.run"`
+			if ctx != nil {
+				line = `"bot fleet.run"`
+			}
+			for _, want := range []string{line, "tool-grants", "the AI marked admin", "nexus_bus_send"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("%v %s: refusal %q lacks %q", ctx, raw, out, want)
+				}
+			}
 		}
 	}
 }
