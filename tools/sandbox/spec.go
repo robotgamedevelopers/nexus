@@ -26,6 +26,7 @@ func refuse(reason, format string, a ...any) refusal {
 type spec struct {
 	reads, writes, netAllow, passEnv []string
 	denies                           []string // --deny: never reachable, even inside a grant
+	fileWrites                       []string // --write-files: written as a --write is, but never a unix socket in it
 	netDeny, gpu                     bool
 	argv                             []string
 	outer                            *outerWall // the caller's outer wall (outer.go), or nil
@@ -36,6 +37,7 @@ type wall struct {
 	reads, writes []string
 	linkSpellings []string // the caller's spelling where it differs from the resolved path
 	denies        []string // --deny, as given (cleaned) and as it resolves: never reachable, even inside a grant
+	fileOnly      []string // the --write-files as they resolve: also in writes, and no unix socket in them is reachable
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
 	netDeny, gpu  bool
 	noUnix        bool     // no unix socket even inside a --write: the caller named an outer wall (outer.go)
@@ -104,7 +106,7 @@ func build(s spec, goos string) (*wall, []refusal) {
 				continue
 			}
 			if s.outer != nil && !s.outer.holds(got, outer) {
-				bad = append(bad, refuse("bad_"+strings.TrimPrefix(flag, "--"), "%s %s resolves to %s, outside the wall the caller named (%s)", flag, r, got, map[string]string{"--read": outerReadVariable, "--write": outerWriteVariable}[flag]))
+				bad = append(bad, refuse("bad_"+strings.TrimPrefix(flag, "--"), "%s %s resolves to %s, outside the wall the caller named (%s)", flag, r, got, map[string]string{"--read": outerReadVariable, "--write": outerWriteVariable, "--write-files": outerWriteVariable}[flag]))
 				continue
 			}
 			c := filepath.Clean(r)
@@ -124,6 +126,18 @@ func build(s spec, goos string) (*wall, []refusal) {
 	}
 	resolveAll("--read", s.reads, &w.reads, outerReads)
 	resolveAll("--write", s.writes, &w.writes, outerWrites)
+	// A --write-files comes after every --write (a run starts in the first write), and is a write whose unix sockets stay
+	// out of reach: a shared directory such as /tmp holds the ssh agent's, tmux's and other sessions' sockets.
+	var files []string
+	resolveAll("--write-files", s.fileWrites, &files, outerWrites)
+	for _, f := range files {
+		if !slices.Contains(w.writes, f) {
+			w.writes = append(w.writes, f)
+		}
+		if !slices.Contains(w.fileOnly, f) {
+			w.fileOnly = append(w.fileOnly, f)
+		}
+	}
 	if goos == "darwin" {
 		w.optRoots = developerDir("/var/db/xcode_select_link")
 	} else {

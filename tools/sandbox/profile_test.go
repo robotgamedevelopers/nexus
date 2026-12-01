@@ -163,3 +163,36 @@ func TestDarwinDenyWinsOverEveryGrant(t *testing.T) {
 	assert.Contains(t, params, "WRITE0="+job)
 	assert.Len(t, w.denies, 2, "the link and what it resolves to, once each")
 }
+
+// TestDarwinWriteFilesReachesNoUnixSocket: a --write-files (project_shell's /tmp) is written as a --write is, but no
+// unix socket in it is reachable: /tmp holds the ssh agent's, tmux's and other sessions' sockets. It comes after every
+// --write, so a run still starts in the first --write, and a directory named both ways keeps no socket reach.
+func TestDarwinWriteFilesReachesNoUnixSocket(t *testing.T) {
+	t.Parallel()
+	job, shared := dirs(t)
+	w, _, bad := parseAndBuild([]string{"--write-files", shared, "--write", job, "--", "/bin/sh"}, []string{"HOME=/nowhere"})
+	require.Empty(t, bad)
+	assert.Equal(t, []string{job, shared}, w.writes)
+	assert.Equal(t, []string{shared}, w.fileOnly)
+	text, params, err := darwinProfile(w)
+	require.NoError(t, err)
+	got := lines(text)
+	assert.Equal(t, []string{"WRITE0=" + job, "WRITE1=" + shared}, params)
+	assert.Contains(t, got, `(allow file-read* file-write* (subpath (param "WRITE1")))`, "the shared directory is written")
+	assert.Contains(t, got, `(allow network-outbound (subpath (param "WRITE0")))`, "a --write keeps its socket reach")
+	assert.NotContains(t, got, `(allow network-outbound (subpath (param "WRITE1")))`, "no socket in a --write-files")
+
+	w, _, bad = parseAndBuild([]string{"--write", shared, "--write-files", shared, "--", "/bin/sh"}, []string{"HOME=/nowhere"})
+	require.Empty(t, bad)
+	assert.Equal(t, []string{shared}, w.writes)
+	text, _, err = darwinProfile(w)
+	require.NoError(t, err)
+	assert.NotContains(t, text, "network-outbound (subpath", "named both ways, it reaches no socket")
+
+	// Under an outer wall a --write-files must resolve inside its write list, as a --write must.
+	_, _, bad = parseAndBuild([]string{"--write-files", shared, "--", "/bin/sh"},
+		[]string{"HOME=/nowhere", "NEXUS_WALL_READ=" + job, "NEXUS_WALL_WRITE=" + job})
+	assert.Equal(t, []string{"bad_write-files"}, reasons(bad))
+	_, bad = parseArgs([]string{"--write-files", "--", "ls"})
+	assert.Equal(t, []string{"bad_value"}, reasons(bad))
+}

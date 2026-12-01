@@ -296,6 +296,11 @@ The server computes the wall each time it starts a driver and puts it in the dri
   Its command reaches no unix socket, even inside a `write` (on macOS as on Linux): another session's sockets, the ssh
   agent's and tmux's are in the temporary directories it may write. It never gets the login's `SSH_AUTH_SOCK` or the
   fleet's `NOVA_*` settings to pass on. The network outside stays open unless `netDeny` closes it.
+- `project_shell` (the RPC drivers' walled shell, `drivers/rpc/nexus_rpc/project_tools.py` `shell_command`, through
+  nexus-sandbox): its work directory and its own TMPDIR as `--write`, and `/tmp` as `--write-files`, so a plain
+  `> /tmp/x` works: written as a `--write` is, but no unix socket in it is reached (the ssh agent's, tmux's and other
+  sessions' are there), on macOS as on Linux. Only a `--write` reaches a socket, which is how the shell reaches its GitHub
+  grant's in `/var/tmp`.
 
 The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
 MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another

@@ -19,6 +19,9 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         environment names an outer wall (NEXUS_WALL_READ and
                         NEXUS_WALL_WRITE, which every grant must then resolve inside):
                         then no unix socket is, as on Linux.
+  --write-files <dir>   writable as a --write is, but no unix socket in it is reachable, on
+                        macOS as on Linux: for a shared directory such as /tmp, where the
+                        ssh agent's, tmux's and other sessions' sockets are. Repeatable.
   --deny <dir>          never readable, writable or executable, even inside a --read
                         or --write; a --read or --write inside it is refused. It need
                         not exist. macOS: denied in the profile. Linux cannot take a
@@ -42,7 +45,7 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
 
-  nova-sandbox [--read <dir>]... [--write <dir>]... [--deny <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
+  nova-sandbox [--read <dir>]... [--write <dir>]... [--write-files <dir>]... [--deny <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
   nova-sandbox check
   nova-sandbox probe
   nova-sandbox help [<verb>]
@@ -293,10 +296,10 @@ func parseArgs(args []string) (s spec, bad []refusal) {
 			s.gpu = true
 			continue
 		}
-		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--deny": &s.denies, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
+		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--write-files": &s.fileWrites, "--deny": &s.denies, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
 		switch {
 		case dst == nil:
-			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --net-deny --net-allow --gpu --env", a))
+			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --write-files --deny --net-deny --net-allow --gpu --env", a))
 		case i+1 >= len(args):
 			bad = append(bad, refuse("bad_flag", "%s wants a value", a))
 		case strings.HasPrefix(args[i+1], "--"):

@@ -120,6 +120,19 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["isError"], text)
         self.assert_walled(text)
 
+    async def test_project_shell_writes_the_shared_tmp_by_its_plain_name(self):
+        # Glenn, 2026-11-30: work directory plus tmp. Aurora's `> /tmp/...` receipt redirect failed with "Operation not
+        # permitted"; /tmp is granted to project_shell as --write-files (no unix socket there), TMPDIR stays its scratch.
+        from nexus_rpc.project_tools import shell
+        shared = Path(tempfile.mkdtemp(prefix="nexus-wall-tmp-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, shared, True)
+        line = f"echo receipt > /tmp/{shared.name}/r.txt && echo SHARED-TMP-WRITTEN; true"
+        result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, line), 60)
+        text = result["content"][0]["text"]
+        self.assertFalse(result["isError"], text)
+        self.assertIn("SHARED-TMP-WRITTEN", text)
+        self.assertEqual((shared / "r.txt").read_text(), "receipt\n")
+
 
 if __name__ == "__main__":
     unittest.main()

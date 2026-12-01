@@ -6,6 +6,8 @@ from pathlib import Path
 
 from unittest import mock
 
+from nexus_rpc import project_tools as project_tools_module
+
 from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
                                      shell_command, ssh_hosts, ssh_view, toolchain_reads, workspace_root)
 
@@ -123,7 +125,8 @@ class RoomEnvironment(unittest.TestCase):
                  "env": {"GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"}}
         argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
         self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
-                                "--write", "/scratch", "--env", "TMPDIR", "--env", "TMPPREFIX", "--env", "GH_CONFIG_DIR",
+                                "--write", "/scratch", "--write-files", "/tmp", "--env", "TMPDIR", "--env", "TMPPREFIX",
+                                "--env", "GH_CONFIG_DIR",
                                 "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
                                "TMPPREFIX": "/scratch/zsh", "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh",
@@ -141,6 +144,18 @@ class RoomEnvironment(unittest.TestCase):
         argv, env = shell_command("/wall", "/root", "/scratch", "git push", setup)
         self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", "/private/var/tmp/nexus-git-x"])
         self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+
+    def test_shell_command_writes_tmp_but_reaches_no_socket_there(self):
+        # Glenn, 2026-11-30: an AI is confined to its work directory plus tmp, so a plain `> /tmp/x` works (Aurora's
+        # receipt redirect failed with "Operation not permitted"). /tmp goes as --write-files, never --write: the wall
+        # reaches no unix socket there (the ssh agent's, tmux's, other sessions'). TMPDIR stays the session's scratch.
+        argv, env = shell_command("/wall", "/root", "/scratch", "echo x > /tmp/receipt")
+        self.assertEqual(argv[argv.index("--write-files"):argv.index("--write-files") + 2], ["--write-files", "/tmp"])
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"], ["/root", "/scratch"])
+        self.assertEqual(env["TMPDIR"], "/scratch")
+        with mock.patch.object(project_tools_module, "SHARED_TMP", "/nonexistent-tmp-for-this-test"):
+            argv, _ = shell_command("/wall", "/root", "/scratch", "pwd")
+        self.assertNotIn("--write-files", argv, "no grant of a directory that is not there: the wall would refuse it")
 
     def test_admin_shell_runs_with_no_wall_in_the_login_home(self):
         # ais.json's admin (--no-sandbox): the command runs as itself, with the login's HOME, never the wall.

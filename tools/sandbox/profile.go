@@ -48,8 +48,9 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 	for i, d := range w.writes {
 		writes = append(writes, fmt.Sprintf(`(allow file-read* file-write* (subpath (param "WRITE%d")))`, i))
 		// A unix socket inside a --write is reachable (project_shell reaches its GitHub grant's sockets so), unless the
-		// caller named an outer wall: an AI's own grants (nexus_sandbox) reach no unix socket, as on Linux.
-		if !w.noUnix {
+		// caller named an outer wall: an AI's own grants (nexus_sandbox) reach no unix socket, as on Linux; nor is one in
+		// a --write-files (a shared /tmp holds the ssh agent's, tmux's and other sessions' sockets).
+		if !w.noUnix && !slices.Contains(w.fileOnly, d) {
 			writes = append(writes, fmt.Sprintf(`(allow network-outbound (subpath (param "WRITE%d")))`, i))
 		}
 		params = append(params, fmt.Sprintf("WRITE%d=%s", i, d))

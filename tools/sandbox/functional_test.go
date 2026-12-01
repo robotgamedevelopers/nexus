@@ -566,3 +566,65 @@ func TestADenyIsNeverReachedThroughAGrant(t *testing.T) {
 	assert.Equal(t, "kept", string(got))
 	assert.NoFileExists(t, filepath.Join(keep, "new"))
 }
+
+// TestTmpAsWriteFilesIsWrittenButItsSocketsAreNot: /tmp granted as --write-files (project_shell's grant of the shared
+// temporary directory, Glenn's "work directory plus tmp", 2026-11-30) takes a plain redirect to /tmp (on macOS /tmp is a
+// link to /private/tmp, and both spellings work), while a unix socket in it stays out of reach on every system. Without
+// the grant the same write is refused: that is the receipt redirect Aurora saw fail with "Operation not permitted".
+func TestTmpAsWriteFilesIsWrittenButItsSocketsAreNot(t *testing.T) {
+	t.Parallel()
+	root, err := os.MkdirTemp("/tmp", "nsx")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	shared, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	job, _ := scratch(t)
+	sock := filepath.Join(shared, "s")
+	l, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	self := bin(t)
+	selfDir, err := filepath.EvalSymlinks(filepath.Dir(self))
+	require.NoError(t, err)
+	name := filepath.Base(root)
+	redirect := "echo x > /tmp/" + name + "/plain && echo y > " + shared + "/resolved && cat /tmp/" + name + "/plain"
+
+	code, out, stderr := sandbox(t, job, "--write", job, "--write-files", "/tmp", "--", "/bin/sh", "-c", redirect)
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "x\n", out)
+	assert.FileExists(t, filepath.Join(shared, "plain"))
+	assert.FileExists(t, filepath.Join(shared, "resolved"))
+
+	code, _, stderr = sandbox(t, job, "--write", job, "--", "/bin/sh", "-c", "echo x > /tmp/"+name+"/refused")
+	assert.NotEqual(t, 0, code, "without the grant /tmp is outside the wall: "+stderr)
+	assert.NoFileExists(t, filepath.Join(shared, "refused"))
+
+	dial := func(grant string) (int, string) {
+		cmd := exec.Command(self, "--read", selfDir, "--write", job, grant, "/tmp", "--", self, clientVerb, "dial", sock)
+		cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent-home", "TMPDIR=" + job}, job
+		var errb bytes.Buffer
+		cmd.Stderr = &errb
+		err := cmd.Run()
+		if ee, ok := err.(*exec.ExitError); ok {
+			return ee.ExitCode(), errb.String()
+		}
+		require.NoError(t, err)
+		return 0, errb.String()
+	}
+	code, stderr = dial("--write-files")
+	assert.NotEqual(t, 0, code, "no unix socket in a --write-files is reachable: "+stderr)
+	assert.Contains(t, stderr, "WALL ", "the wall started, so the refusal is the connect's: "+stderr)
+	if runtime.GOOS == "darwin" {
+		code, stderr = dial("--write")
+		assert.Equal(t, 0, code, "the control: the same socket inside a --write is reachable on macOS: "+stderr)
+	}
+}

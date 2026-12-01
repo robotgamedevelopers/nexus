@@ -19,6 +19,8 @@ from .git_grant import SOCKET_ROOT
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
+# The shared temporary directory every walled shell writes (shell_command).
+SHARED_TMP = "/tmp"
 TOOL = {"name": COMMAND, "description": "Run a shell command in your home, the assigned project, with write access: read and edit files, git commit, pull and push, build and test here. Your harness's own shell and file tools may be off in Nexus; this one is not.",
         "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}},
                         "required": ["command"], "additionalProperties": False}}
@@ -357,6 +359,11 @@ def shell_command(wall, root, scratch, command, setup=None):
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]
+    # /tmp too, as the process wall grants it (Glenn, 2026-11-30: work directory plus tmp), so a plain `> /tmp/x`
+    # works; TMPDIR stays the session's own scratch. --write-files keeps every unix socket in /tmp out of reach (the ssh
+    # agent's, tmux's, other sessions'): only a --write reaches one, and the GitHub grant's are in /var/tmp.
+    if os.path.isdir(SHARED_TMP):
+        argv += ["--write-files", SHARED_TMP]
     for name in ["TMPDIR", "TMPPREFIX", *setup["env"]]:
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
