@@ -150,6 +150,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(ui_audio_walk PRIVATE ${warnings})
     add_dependencies(model_checks ui_audio_walk)
 
+    # The scanner's place among an AI tab's last bubbles (src/scanner_place.h, header only), for ScannerPlaceTrace.tla.
+    add_executable(scanner_place_walk scanner_place_walk.cpp)
+    target_include_directories(scanner_place_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(scanner_place_walk PRIVATE ${warnings})
+    add_dependencies(model_checks scanner_place_walk)
+
     # /restart's handshake (src/client_restart.h), for ClientRestartTrace.tla: with the window's logic.
     if(NEXUS_WINDOW_LOGIC)
         add_executable(client_restart_walk client_restart_walk.cpp)
@@ -647,6 +653,24 @@ foreach(fault untaken busy)
     tlc_test(tlc_ui_audio_trace_faulty_${fault}_rejected UiAudioTrace UiAudioTrace.cfg deadlock
              SIMPLEWALK ui_audio_walk DATA UiAudioTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+# The scanner's place among an AI tab's last bubbles (src/scanner_place.h): ScannerPlace.tla on three queued prompts and
+# a three-round glide, every property; its reversed witnesses (the scanner left at the end under unread prompts, a held
+# message that moves it, the lamps hidden while they move, a move with no glide); and the code's walks
+# (scanner_place_walk) checked against it, with two faulty walks rejected (a deadlock).
+tlc_test(tlc_scanner_place_spec ScannerPlace MCScannerPlace.cfg pass)
+tlc_test(tlc_scanner_place_witness_at_end WScannerPlaceAtEnd witnesses/WScannerPlaceAtEnd.cfg invariant PROPERTY AboveUnread)
+tlc_test(tlc_scanner_place_witness_held   WScannerPlaceHeld  witnesses/WScannerPlaceHeld.cfg  invariant PROPERTY HeldNeverMoves)
+tlc_test(tlc_scanner_place_witness_blank  WScannerPlaceBlank witnesses/WScannerPlaceBlank.cfg invariant PROPERTY OneScanner)
+tlc_test(tlc_scanner_place_witness_jump   WScannerPlaceJump  witnesses/WScannerPlaceJump.cfg  action PROPERTY GlideStarts)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_scanner_place_trace_seed_${seed} ScannerPlaceTrace ScannerPlaceTrace.cfg pass
+             SIMPLEWALK scanner_place_walk DATA ScannerPlaceTraceData SEED ${seed} STEPS 1000)
+endforeach()
+foreach(fault held jump)
+    tlc_test(tlc_scanner_place_trace_faulty_${fault}_rejected ScannerPlaceTrace ScannerPlaceTrace.cfg deadlock
+             SIMPLEWALK scanner_place_walk DATA ScannerPlaceTraceData SEED 1 STEPS 1000 FAULTY ${fault})
+endforeach()
+
 # The board's scroller (src/scroll_glide.h): Glide.tla on its small instance, every property.
 tlc_test(tlc_glide_spec MCGlide MCGlide.cfg pass)
 # Its reversed witnesses.

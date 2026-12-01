@@ -834,8 +834,12 @@ the remaining count numerically. `scanner_gap` sets the space between cells in p
 and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. The empty Enter that
 interrupts a working AI (the nudge, `sounds.nudge`) flashes the whole strip: every cell lights to `scanner_nudge_peak` (0–1,
 default 1, the head's full light) at once and fades back over `scanner_nudge_seconds` (0.05–2, default 1.2; Glenn, 2026-12-01: "make the flash longer for the interrupt prompt. Make it 4X longer."), easing out, while
-the sweep restarts from the left edge, moving right; a second nudge during the fade starts both afresh. Reduced motion
-disables the sweep, the collapse and the flash. Both the overlay and opaque windows request HDR. Prax preserves transparency and falls back to SDR on displays without HDR.
+the sweep restarts from the left edge, moving right; a second nudge during the fade starts both afresh. With
+`scanner_marks_unread` (default true) the strip stands above the prompts queued for the AI, which it has not read, and
+glides back to the end when it takes them; held and still-sending messages never move it (docs/ui-configuration.md,
+"the working scanner marks where the AI's attention is"; `src/scanner_place.h`). `scanner_move_seconds` (0–2, default
+0.2) is that glide's length. Reduced motion disables the sweep, the collapse, the flash and the glide (the strip still
+changes its spot). Both the overlay and opaque windows request HDR. Prax preserves transparency and falls back to SDR on displays without HDR.
 
 #### The four states of the activity cursor
 

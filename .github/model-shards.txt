@@ -142,8 +142,9 @@ session-life         pr       ^tlc_session_life_                             -  
 # skipping ^tlc_install and this row asking for ^tlc_install_ (0 of the 255 model jobs of that day ran it).
 window-install       pr       ^tlc_install(_|$)                             -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
+scanner-place        pr       ^tlc_scanner_place_                            -    -
 window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_)
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|scanner_place_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,

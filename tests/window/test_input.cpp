@@ -8294,6 +8294,283 @@ void headerSeparatorIsOneUniformLine(const char* png) {
     }
 }
 
+// The scanner marks where the AI's attention is (src/scanner_place.h; Glenn, 2026-12-01: "can we try a visualization
+// where the AI cursor (knight rider) is above the text bubbles I just posted?"): a working AI's tab with one reply, and
+// the scanner's lamps, its spot's node, and the bubbles' bounds read back from the layout.
+struct UnreadTab {
+    Harness h;
+    CursorState state = CursorState::Working;
+    explicit UnreadTab(bool marks = true, bool reduced = false, int replies = 1) {
+        h.view.windowApp.transcriptStyle.scannerMarksUnread = marks;
+        h.preferences.reducedMotion = reduced;
+        for (int i = 0; i < replies; ++i)
+            h.model.append(0, Entry{EntryKind::AI, i + 1 == replies ? "Reading the build log." : "Earlier work, line " + std::to_string(i) + "."});
+        h.view.cursor = [this](std::size_t) { return state; };
+        h.view.activeAgents = [](std::size_t) { return 3u; };
+        settle();
+    }
+    void queue(const char* text) {
+        h.model.set_draft(0, text);
+        h.model.queue(0);
+    }
+    // The AI takes every queued prompt into its turn, as the server's steer does: one message, oldest first, joined by
+    // a blank line, below its text so far (take_queue.join, Supervisor::queueIntoTurn).
+    void takeAll() {
+        std::string joined;
+        while (!h.active().queue.empty()) {
+            joined += (joined.empty() ? "" : "\n\n") + h.active().queue.front();
+            h.model.take_queued(0);
+        }
+        h.model.append(0, Entry{EntryKind::Person, joined});
+    }
+    void settle() { for (int i = 0; i < 30; ++i) h.frame(); }
+    const View::Scanner& scanner() const { return h.view.scanners.at(h.active().id); }
+    PrRect lamps() const { return h.bounds(scanner().lamps); }
+    std::size_t cells() const {
+        std::size_t n = 0;
+        for (auto c = prLayoutNodeFirstChild(h.tree, scanner().lamps); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c)) {
+            const auto r = h.bounds(c);
+            n += r.bottom - r.top > 1 && r.right - r.left > 1;
+        }
+        return n;
+    }
+    PrRect text(const char* t) const { return h.bounds(h.findText(h.window(), t)); }
+    // The bubble a text stands in: its entry, the column's child.
+    PrRect bubble(const char* t) const {
+        auto n = h.findText(h.window(), t);
+        const auto column = h.view.conversation;
+        while (n != kPrLayoutNodeNone && prLayoutNodeParent(h.tree, n) != column) n = prLayoutNodeParent(h.tree, n);
+        return h.bounds(n);
+    }
+    float columnBottom() const { return h.bounds(h.view.conversation).bottom; }
+    // The lamps' bottom edge, px above the column's: the measure the glide moves in.
+    float lampsUp() const { return columnBottom() - lamps().bottom; }
+};
+
+// With prompts queued and unread the scanner stands above them, under the reply, and they keep their order; when the
+// AI takes them it goes back below them, to the end.
+void scannerStandsAboveQueuedPrompts() {
+    UnreadTab t(true, false, 40);   // a transcript taller than the view: it stays at its end
+    const auto reply = t.text("Reading the build log.");
+    CHECK(t.lamps().top >= reply.bottom && t.cells() == 3);
+    t.queue("first queued");
+    t.queue("second queued");
+    t.settle();
+    const auto lamps = t.lamps(), q1 = t.bubble("first queued"), q2 = t.bubble("second queued");
+    CHECK(t.cells() == 3);
+    CHECK(lamps.top >= t.text("Reading the build log.").bottom);
+    CHECK(lamps.bottom <= q1.top);
+    CHECK(q1.bottom <= q2.top);
+    // The newest queued bubble stays in sight: the transcript is still at its end.
+    CHECK(q2.bottom <= t.h.bounds(t.h.view.transcript).bottom + 0.5f);
+    t.takeAll();
+    t.settle();
+    const auto taken = t.bubble("second queued");
+    CHECK(t.cells() == 3);
+    CHECK(t.lamps().top >= taken.top - 0.5f);
+    CHECK(t.lamps().top > t.text("first queued").top);
+}
+
+// Off, the layout is today's: the strip at the end, beside the last bubble, taking no room above the queued ones.
+void scannerMarksUnreadOffKeepsTheEnd() {
+    UnreadTab on(true), off(false);
+    for (auto* t : {&on, &off}) {
+        t->queue("first queued");
+        t->queue("second queued");
+        t->settle();
+    }
+    const auto q2 = off.bubble("second queued");
+    CHECK(off.lamps().top >= q2.top - 0.5f && off.lamps().bottom <= q2.bottom + 0.5f);
+    CHECK(off.scanner().lamps == off.scanner().spot);
+    // No room between the reply and the first queued bubble, off; on, the strip's room stands there.
+    const float gapOff = off.bubble("first queued").top - off.text("Reading the build log.").bottom;
+    const float gapOn = on.bubble("first queued").top - on.text("Reading the build log.").bottom;
+    CHECK(gapOn > gapOff + (on.lamps().bottom - on.lamps().top) * 0.9f);
+    // Off, the take changes nothing of the strip's place: still at the end.
+    off.takeAll();
+    off.h.frame();
+    CHECK(off.scanner().lamps == off.scanner().spot);
+    CHECK(off.lamps().top >= off.bubble("second queued").top - 0.5f);
+}
+
+// Frame by frame at 60 Hz, from nothing queued through two queued and the take: every frame draws the lamps once,
+// whole; the bubbles keep their order; and the lamps move by at most a glide's largest step a frame (no jump), the
+// frames the spot changes included, settling at the spot in the move's time.
+void scannerMovesWithoutABlankOrAJump() {
+    UnreadTab t;
+    const float seconds = t.h.look.transcriptStyle.scannerMoveSeconds;
+    const int frames = int(std::ceil(seconds * 60));
+    // Where the lamps stood, frame by frame, from the frame before a change of spot on.
+    std::vector<float> path{t.lampsUp()};
+    const auto step = [&] {
+        t.h.frame();
+        CHECK(t.cells() == 3);
+        path.push_back(t.lampsUp());
+    };
+    // A smoothstep over the distance travelled, in the move's frames, goes one way and moves at most 1.5 times the
+    // distance over the frames in one; the first frame of the change draws the lamps where they were.
+    const auto smooth = [&] {
+        const float span = path.back() - path.front();
+        int moving = 0;
+        CHECK(std::abs(path[1] - path[0]) < 0.5f);
+        for (std::size_t i = 1; i < path.size(); ++i) {
+            const float d = path[i] - path[i - 1];
+            if (!(std::abs(d) <= 1.5f * std::abs(span) / frames + 1) || d * span < -0.25f)
+                std::fprintf(stderr, "a jump at frame %zu: %.2f to %.2f px (of %.2f)\n", i, path[i - 1], path[i], span);
+            CHECK(std::abs(d) <= 1.5f * std::abs(span) / frames + 1);
+            CHECK(d * span >= -0.25f);
+            moving += std::abs(d) > 0.25f;
+        }
+        CHECK(moving >= frames - 2 && moving <= frames + 1);
+        CHECK(std::abs(span) > 20);
+    };
+    t.queue("first queued");
+    t.queue("second queued");
+    for (int f = 0; f < frames + 6; ++f) {
+        step();
+        const auto q1 = t.bubble("first queued"), q2 = t.bubble("second queued");
+        CHECK(t.text("Reading the build log.").bottom <= q1.top && q1.bottom <= q2.top);
+    }
+    smooth();
+    CHECK(t.lamps().bottom <= t.bubble("first queued").top);
+    const float up = path.back();
+    path = {up};
+    t.takeAll();
+    for (int f = 0; f < frames + 6; ++f) {
+        step();
+        CHECK(t.text("Reading the build log.").bottom <= t.text("first queued").top &&
+              t.text("first queued").bottom <= t.text("second queued").top);
+    }
+    smooth();
+    CHECK(path.back() < up && t.scanner().lamps == t.scanner().spot);
+}
+
+// Held messages (a plain Enter) are not the AI's yet: alone they leave the strip at the end, beside them; with prompts
+// queued they stand after the queued ones, below the strip too.
+void heldMessagesStandBelowAndNeverMoveIt() {
+    UnreadTab t;
+    t.h.model.set_draft(0, "held for later");
+    t.h.model.hold_draft(0);
+    t.settle();
+    const auto held = t.bubble("held for later");
+    CHECK(t.lamps().top >= held.top - 0.5f && t.lamps().bottom <= held.bottom + 0.5f);
+    t.queue("first queued");
+    t.settle();
+    const auto q1 = t.bubble("first queued"), h2 = t.bubble("held for later");
+    CHECK(t.lamps().bottom <= q1.top && q1.bottom <= h2.top);
+}
+
+// Reduced motion: no glide, and the spot still changes, in the frame it does.
+void reducedMotionMovesTheScannerAtOnce() {
+    UnreadTab t(true, true);
+    t.queue("first queued");
+    t.h.frame();
+    CHECK(t.scanner().lamps == t.scanner().spot);
+    CHECK(t.lamps().bottom <= t.bubble("first queued").top);
+    t.takeAll();
+    t.h.frame();
+    CHECK(t.scanner().lamps == t.scanner().spot);
+    CHECK(t.lamps().top >= t.bubble("first queued").top - 0.5f);
+}
+
+// The nudge (the empty Enter, PR #519) and the take compose: the strip flashes as it starts down past the bubbles the
+// AI just took, every lamp lit at once on its way.
+void nudgeFlashesAsTheScannerTravelsDown() {
+    UnreadTab t;
+    t.queue("first queued");
+    t.queue("second queued");
+    t.settle();
+    const auto before = fillOf(t.h, prLayoutNodeFirstChild(t.h.tree, t.scanner().lamps));
+    t.h.view.nudgeScanner(t.h.active().id);
+    t.takeAll();
+    t.h.frame();
+    t.h.frame();
+    CHECK(t.scanner().lamps != t.scanner().spot);   // gliding
+    std::vector<float> lit;
+    for (auto c = prLayoutNodeFirstChild(t.h.tree, t.scanner().lamps); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(t.h.tree, c))
+        lit.push_back(fillOf(t.h, c).b);
+    CHECK(lit.size() == 3);
+    for (float b : lit) CHECK(b >= before.b - 0.01f && b > 0.5f);
+}
+
+// `nexus_input_tests --scanner-unread-shot DIR`: the scanner marking what the AI has not read, drawn at 2x through the
+// window's offscreen frame on made-up time, four stills: the AI working with nothing queued; two prompts queued (the
+// scanner above them); mid-way down after the nudge (the empty Enter: the flash, and the AI taking them); after, at the
+// end. Writes DIR/unread-0-working.png, unread-1-queued.png, unread-2-nudged.png, unread-3-after.png, each the
+// transcript's last part, and DIR/unread-strip.png, the four side by side, left to right, in that order.
+int scannerUnreadShot(const char* dir) {
+    const PrVec2 extent{600, 820};
+    const float ratio = 2;
+    const uint32_t w = uint32_t(extent.x * ratio), hgt = uint32_t(extent.y * ratio);
+    Harness h;
+    h.extent = h.view.extent = extent;
+    h.model.append(0, Entry{EntryKind::Person, "Read the build log."});
+    h.model.append(0, Entry{EntryKind::AI, "Reading the build log: 4,000 lines, from the top."});
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.view.activeAgents = [](std::size_t) { return 6u; };
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, extent, ratio, false);
+    double t = 1000;
+    const auto run = [&](double until) {
+        for (; t < until - 1e-9; t += 1.0 / 60) shot.frameAt(t, 1.0 / 60);
+        shot.frameAt(until, 1.0 / 60);
+        t = until + 1.0 / 60;
+    };
+    const auto& style = h.view.windowApp.transcriptStyle;
+    struct Still {
+        std::string name;
+        std::vector<uint8_t> bytes;
+    };
+    std::vector<Still> stills;
+    const auto take = [&](const char* name) {
+        std::vector<uint8_t> bytes;
+        if (!shot.pixels(bytes, false)) return false;
+        stills.push_back({name, std::move(bytes)});
+        return true;
+    };
+    run(1001.2);
+    if (!take("unread-0-working")) return 1;
+    for (const char* prompt : {"Also check the CI run.", "Then fix it."}) {
+        h.model.set_draft(0, prompt);
+        h.model.queue(0);
+    }
+    run(1002.4);
+    if (!take("unread-1-queued")) return 1;
+    // The nudge: the flash, and the server's take, the queued prompts into the turn as one message.
+    h.view.time = t;
+    h.view.nudgeScanner(h.model.tab(h.model.active()).id);
+    std::string joined;
+    while (!h.active().queue.empty()) {
+        joined += (joined.empty() ? "" : "\n\n") + h.active().queue.front();
+        h.model.take_queued(0);
+    }
+    h.model.append(0, Entry{EntryKind::Person, joined});
+    const double nudged = t;
+    run(nudged + style.scannerMoveSeconds * 0.4);
+    if (!take("unread-2-nudged")) return 1;
+    run(nudged + 1.1);
+    if (!take("unread-3-after")) return 1;
+    // The transcript's lower part, the same crop in every still.
+    const uint32_t y0 = uint32_t(hgt * 0.06f), ch = uint32_t(hgt * 0.80f) & ~1u, cw = w;
+    const uint32_t gap = 4, sw = cw * 4 + gap * 3;
+    std::vector<uint8_t> strip(size_t(sw) * ch * 4, 0);
+    for (size_t i = 0; i < strip.size(); i += 4) strip[i] = strip[i + 1] = strip[i + 2] = 90, strip[i + 3] = 255;
+    for (size_t s = 0; s < stills.size(); ++s) {
+        std::vector<uint8_t> crop(size_t(cw) * ch * 4);
+        for (uint32_t y = 0; y < ch; ++y) {
+            std::memcpy(&crop[size_t(y) * cw * 4], &stills[s].bytes[(size_t(y0 + y) * w) * 4], size_t(cw) * 4);
+            std::memcpy(&strip[(size_t(y) * sw + s * (cw + gap)) * 4], &stills[s].bytes[(size_t(y0 + y) * w) * 4], size_t(cw) * 4);
+        }
+        const std::string path = std::string(dir) + "/" + stills[s].name + ".png";
+        if (!writePng(crop, {cw, ch}, path.c_str())) return 1;
+        std::printf("wrote %s\n", path.c_str());
+    }
+    const std::string path = std::string(dir) + "/unread-strip.png";
+    if (!writePng(strip, {sw, ch}, path.c_str())) return 1;
+    std::printf("wrote %s: working, queued (scanner above), nudged (mid-glide), after, left to right\n", path.c_str());
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
@@ -8321,6 +8598,17 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--scanner-unread-shot") return scannerUnreadShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--scanner-unread") {
+        scannerStandsAboveQueuedPrompts();
+        scannerMarksUnreadOffKeepsTheEnd();
+        scannerMovesWithoutABlankOrAJump();
+        heldMessagesStandBelowAndNeverMoveIt();
+        reducedMotionMovesTheScannerAtOnce();
+        nudgeFlashesAsTheScannerTravelsDown();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--glow") {
         scannerLampsGlowWithTheirLight();
         scannerGlowPixelsAroundTheLitLamps();

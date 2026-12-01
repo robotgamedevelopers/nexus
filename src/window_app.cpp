@@ -319,7 +319,8 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
                 key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
                 key != "scanner_curve" && key != "scanner_motion" && key != "scanner_pause" && key != "scanner_ease" && key != "scanner_fade" &&
                 key != "scanner_gap" && key != "highlight_seconds" && key != "flash_seconds" &&
-                key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "scanner_nudge_peak" && key != "scanner_nudge_seconds" && key != "highlight_energy") {
+                key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "scanner_nudge_peak" && key != "scanner_nudge_seconds" &&
+                key != "scanner_marks_unread" && key != "scanner_move_seconds" && key != "highlight_energy") {
             why = "unknown transcript_style field: " + std::string(key);
             return false;
         }
@@ -466,6 +467,8 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"scanner_peak", 12}, style.scannerPeak, 1, 8) &&
         readPoints(d, obj, {"scanner_nudge_peak", 18}, style.scannerNudgePeak, 0, 1) &&
         readPoints(d, obj, {"scanner_nudge_seconds", 21}, style.scannerNudgeSeconds, 0.05, 2) &&
+        readFlag(d, obj, {"scanner_marks_unread", 20}, style.scannerMarksUnread) &&
+        readPoints(d, obj, {"scanner_move_seconds", 20}, style.scannerMoveSeconds, 0, 2) &&
         readColor(d, obj, {"person_ink", 10}, style.personInk) &&
         readColor(d, obj, {"bus_ink", 7}, style.busInk) &&
         readOptionalColor(d, obj, {"read_path_ink", 13}, style.readPathInk) &&

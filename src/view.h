@@ -46,6 +46,7 @@
 #include "model.h"
 #include "prompt_quotes.h"
 #include "scanner_glow.h"
+#include "scanner_place.h"
 #include "sync/disconnected.h"
 #include "sync/problem_lines.h"
 #include "transcript_find.h"
@@ -492,6 +493,11 @@ struct View {
         double nudged = -100;                   // the last nudge: the flash, and the sweep from the left (ScannerNudge)
         float spread = 0;
         ScannerSpans spans;                     // the lamps the head crosses, by cycle (scanner_glow.h)
+        // Where it stands among the last bubbles, and its glide between spots (scanner_place.h): the node its lamps
+        // were drawn in and the node standing at its spot, at the last round, and the text scale they were laid out at.
+        ScannerGlide glide;
+        PrLayoutNode lamps = kPrLayoutNodeNone, spot = kPrLayoutNodeNone;
+        int steps = 0;
     };
     std::unordered_map<std::size_t, Scanner> scanners;
     // The empty Enter that interrupts the AI of tab "tab" (Tab::id) at the frame's time: its scanner flashes and its sweep

@@ -104,6 +104,18 @@ lines (3; 1 to 20), each one line cut at the last whole character that fits, wit
 hides work groups altogether; this is how they show with it off. A click on a group does nothing (there is no popup), and
 a double-click on any of its lines quotes the whole group, every line of it, into the prompt.
 
+The working scanner marks where the AI's attention is (Glenn, 2026-12-01: "can we try a visualization where the AI
+cursor (knight rider) is above the text bubbles I just posted?"). While prompts are queued for a busy AI (it has not
+read them; an empty Enter, the nudge, gives them to it now), the scanner stands above them, between what the AI has
+read and what it has not, and the queued bubbles stand below it in their order. When the AI takes them (the nudge, or
+its turn ending and the queue becoming the next prompt) the scanner glides back down past them to the end. Held
+messages (a plain Enter in the keyboard profile) and prompts still on their way to the server never move it: they are
+not yet the AI's, so they stay where they were, after the queued ones. `transcript_style.scanner_marks_unread` (default
+true) turns this on and off live; off, the scanner stands at the end exactly as before. `scanner_move_seconds` (0 to 2,
+default 0.2) is the glide's length, eased at both ends; 0 moves it at once. The layout changes in one frame and the
+lamps glide from where they were, so no frame is without them and no bubble moves out of its order; reduced motion
+moves them at once (`src/scanner_place.h`, `models/ScannerPlace.tla`; docs/policy.md, the scanner).
+
 The active goal has its own pinned bubble below the held message and above the prompt. Its label, outline width,
 gap and height limits are in `transcript_style`. Its orange outline uses the cursor's pulse curve and HDR headroom.
 Both `/goal clear` and `/goal off` stop it; Command–Delete also clears the composer. See [goals](goals.md).

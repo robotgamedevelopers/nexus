@@ -220,6 +220,14 @@ target_include_directories(nexus_scanner_glow_tests PRIVATE ${PROJECT_SOURCE_DIR
 add_test(NAME scanner_glow_unit COMMAND nexus_scanner_glow_tests)
 set_tests_properties(scanner_glow_unit PROPERTIES LABELS unit)
 
+# Where the scanner stands among the last bubbles, above the prompts queued for the AI, and its glide between spots
+# (src/scanner_place.h). Pure logic: time and the measured places are arguments.
+add_executable(nexus_scanner_place_tests scanner_place_test.cpp)
+target_compile_options(nexus_scanner_place_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_scanner_place_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME scanner_place_unit COMMAND nexus_scanner_place_tests)
+set_tests_properties(scanner_place_unit PROPERTIES LABELS unit)
+
 # The tests that draw or set text: on when the window is built (NEXUS_WINDOW in CMakeLists.txt).
 if(NEXUS_WINDOW)
     # The sprint tab's page (src/board.h) headless over Prax's HTML stack: a fixture board served from memory on Prax's null
@@ -269,6 +277,10 @@ if(NEXUS_WINDOW)
     add_test(NAME window_functional_cursor_states COMMAND nexus_input_tests --cursor-states)
     # Out of credits: one dark red bubble, in hide mode too, never stacked, gone when the credits are back.
     add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
+    # The scanner above the prompts queued for the AI, which it has not read, back at the end when it takes them; held
+    # messages below; the move with no blank frame and no jump; reduced motion; off, today's layout (scanner_place.h).
+    add_test(NAME window_functional_scanner_unread COMMAND nexus_input_tests --scanner-unread)
+    set_tests_properties(window_functional_scanner_unread PROPERTIES LABELS functional TIMEOUT 60)
     set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
     # The glow round the cursors and the scanner's lamps: scaled by each lamp's light, drawn, moving nothing, every

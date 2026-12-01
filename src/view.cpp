@@ -3474,8 +3474,29 @@ struct Builder {
             const bool followsText = prLayoutNodeFirstChild(tree, column) != kPrLayoutNodeNone;
             strip.place.margin.top = above - (followsText ? look.ui.entry_gap * k() : panelPadding);
             strip.place.margin.bottom = view.conversation == column ? 0 : below;
+            const auto& settings = look.transcriptStyle;
+            // Its spot among the last bubbles (scanner_place.h): above the prompts the server holds for the AI, which it
+            // has not read, while transcript_style.scanner_marks_unread is on; else at the end, as it always stood.
+            const ScannerSpot spot = scannerSpot(settings.scannerMarksUnread, tab.queue.size());
+            // A node's bottom edge, px above the column's, at the last layout (this round's, after the first): none when
+            // it is not this tab's from the last round at this text scale.
+            const auto aboveBottom = [&](PrLayoutNode n) -> std::optional<float> {
+                if (switched || n == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, n) || scanner.steps != look.textSteps)
+                    return std::nullopt;
+                const auto c = prLayoutRectToPx(prLayoutNodeBounds(tree, column, PrLayoutCoordinates_Layout));
+                const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Layout));
+                if (!(r.bottom > r.top) || !(c.bottom > c.top)) return std::nullopt;
+                return c.bottom - r.bottom;
+            };
+            const bool laidAtSpot = scanner.glide.placed && scanner.glide.spot == spot;
+            if (switched || scannerFresh) scanner.glide.settle(spot);
+            else scanner.glide.aim(spot, view.time, aboveBottom(scanner.lamps), reduced);
+            // Where the spot was laid out at the last round, while the scanner glides to it.
+            const std::optional<float> spotAt = laidAtSpot ? aboveBottom(scanner.spot) : std::nullopt;
+            const bool gliding = scanner.glide.gliding(view.time, settings.scannerMoveSeconds, reduced);
+            view.breathing |= gliding;
             const auto row = prKitBox(kit, column, {}, strip);
-            // Pending and sent bubbles share the scanner's row. Its absolute box leaves the
+            // Pending and sent bubbles share the scanner's row at the end. Its absolute box leaves the
             // transcript height alone, and the bubble's stacking order keeps text in front.
             const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
             const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
@@ -3483,8 +3504,9 @@ struct Builder {
             // The lamps' glow reaches past their boxes (Builder::glowAround) and takes no room: the row is a stacking context
             // of its own, so a lamp's stacking level orders it among its neighbours alone and the bubbles' stays above.
             const float glowRoom = std::ceil(std::max(look.ui.scanner_glow_radius, look.ui.cursor_glow_radius) * k() * 1.5f);
-            if (pending || lastIsPerson) {
-                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
+            // The row out of the flow, its bottom edge `bottom` px above the column's.
+            const auto standAbsolute = [&](PrLayoutNode node, float bottom) {
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
                 auto& group = record.groups[PrLayoutGroup_Box];
                 auto box = prLayoutBoxStyleRecord(tree, group);
                 box.position = PrLayoutPosition_Absolute;
@@ -3494,15 +3516,28 @@ struct Builder {
                 box.padding[PrRectSide_Left] = px(glowRoom);
                 box.inset[PrRectSide_Right] = px(look.ui.bubble_padding_x * k());
                 box.margin[PrRectSide_Bottom] = px(0);
-                box.inset[PrRectSide_Bottom] = px(below);
+                box.inset[PrRectSide_Bottom] = px(bottom);
                 // Cut across only, never up or down, so the glow above and below the lamps stays.
                 box.overflowX = PrLayoutOverflow_Clip;
                 box.overflowY = PrLayoutOverflow_Visible;
                 group = prLayoutBoxStyleIntern(tree, &box);
-                prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
+                prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+            };
+            if (spot == ScannerSpot::End && (pending || lastIsPerson)) standAbsolute(row, below);
+            // Gliding, the row holds the scanner's spot with one clear cell (its room in the flow above the queued
+            // bubbles, or its place at the end), and the lamps stand in a row of their own out of the flow, on their way
+            // from where they were to it: the layout changes in one round, the lamps move smoothly, and every frame
+            // draws them once.
+            PrLayoutNode lampsRow = row;
+            if (gliding) {
+                prUiElement(ui, row, 0, pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, static_cast<int16_t>(look.textSteps)}), 0);
+                lampsRow = prKitBox(kit, column, {}, strip);
+                standAbsolute(lampsRow, scanner.glide.at(view.time, settings.scannerMoveSeconds, reduced, spotAt));
             }
-            glowAround(row, {}, 0, 0, nullptr, 0);
-            const auto& settings = look.transcriptStyle;
+            scanner.lamps = lampsRow;
+            scanner.spot = row;
+            scanner.steps = look.textSteps;
+            glowAround(lampsRow, {}, 0, 0, nullptr, 0);
             const float gain = std::clamp(prUiDisplay(ui).headroom, 1.0f, settings.scannerPeak);
             // The sweep's time: seconds since this AI began working (View::scanners), whichever tab showed meanwhile, or
             // since the last nudge, which restarts it from the left; the nudge's flash over it fades out (ScannerNudge).
@@ -3532,7 +3567,7 @@ struct Builder {
             const double activity = busy ? 1.0 : (reduced ? 0.0 : std::clamp(1.0 - elapsed / settings.scannerFade, 0.0, 1.0));
             if (outline) {
                 const auto steps = static_cast<int16_t>(look.textSteps);
-                const auto cell = prUiElement(ui, row, 0, pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps}), 0);
+                const auto cell = prUiElement(ui, lampsRow, 0, pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps}), 0);
                 {
                     // The ring below is placed over the cell: the cell is its containing block.
                     auto own = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, cell));
@@ -3574,7 +3609,7 @@ struct Builder {
                 const auto peak = uint16_t(std::lround(gain * 64));
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
                     ScannerLight{level, steps, peak, lit});
-                const auto cell = prUiElement(ui, row, 0, record, 0);
+                const auto cell = prUiElement(ui, lampsRow, 0, record, 0);
                 if (i) {
                     PrKitPlace place{};
                     place.flex = PrKitFlex_Fixed;
@@ -3586,13 +3621,15 @@ struct Builder {
                 const auto glowed = lampGlow(look, lamp, level, lit, cellWidth * k(), k());
                 glowAround(cell, lamp.body, glowed.strength, glowed.reach, glowed.hot ? &glowed.rim : nullptr, level >> 5);
             }
-            if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
+            if (busy && count > lamps) caption(lampsRow, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
         } else if (drawn == CursorLook::Red) {
             // Broken: a steady red cell, with its glow (ui_style cursor_glow_radius, cursor_glow_strength). Out of
             // credits draws no cursor at all: the bubble is the one status (Glenn, 2026-11-30: "No cursor is fine.").
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
+        // No strip drawn: whatever shows next takes its spot afresh, with no glide from where this one stood.
+        if (!(busy || drawn == CursorLook::Grey || outline)) scanner.lamps = scanner.spot = kPrLayoutNodeNone;
         const auto pendingBubble = [&](const std::string& text) {
             const auto row = element(column, Part::Entry);
             const auto bubble = personBubble(row, Part::PendingBubble);

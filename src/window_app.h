@@ -181,6 +181,8 @@ struct TranscriptStyle {
     float scannerGap = 0.15f * style::kU;
     float scannerSeconds = 1.5f, scannerPeak = 3, scannerPulseFloor = 0.12f;
     float scannerNudgePeak = 1, scannerNudgeSeconds = 1.2f;     // the nudge's flash (scanner_glow.h ScannerNudge)
+    bool scannerMarksUnread = true;     // the scanner stands above the prompts queued for the AI (scanner_place.h)
+    float scannerMoveSeconds = 0.2f;    // its glide between spots (scanner_place.h ScannerGlide)
     float listItemGapLines = 0.5f;
     float listGap = 0.4f; // em between a list marker and its text
     bool markdown = true;

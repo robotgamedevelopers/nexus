@@ -219,6 +219,8 @@
     "radius": 25.2,
     "scanner_nudge_peak": 1,
     "scanner_nudge_seconds": 1.2,
+    "scanner_marks_unread": true,
+    "scanner_move_seconds": 0.2,
     "sent_outline_width": 0,
     "show_notices": true,
     "show_tools": true,
