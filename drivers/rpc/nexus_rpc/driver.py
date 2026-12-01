@@ -706,9 +706,8 @@ class Turn:
                                           " nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
                 if self.harness == "muse":
                     # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
-                    self.instructions += ("\nYou can start sub-agents with subagent_spawn: each has your nexus tools and"
-                                          " no others. They keep running after your reply ends, and when they finish"
-                                          " nexus gives you their results in a new turn.")
+                    from .muse_account import subagent_instructions
+                    self.instructions += subagent_instructions()
                 if self.harness == "grok":
                     self.instructions += ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
                                           " search_tool and call them with use_tool by their full names, for example"
