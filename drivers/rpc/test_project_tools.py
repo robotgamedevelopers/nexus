@@ -612,3 +612,80 @@ class Reserve(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+
+class OneConnection(unittest.IsolatedAsyncioTestCase):
+    """One harness connection carries every call of the AI and of its sub-agents: a long call never holds the others
+    (Emma, 2026-12-01: a sub-agent's 2.5 minute nexus_ssh build left the main session's project_shell and
+    nexus_bus_send calls waiting until the harness gave up at 3 minutes). No socket: the connection is a stream fed
+    here, and nothing here waits on time."""
+
+    async def test_a_long_call_does_not_hold_the_next_call_on_the_same_connection(self):
+        import asyncio
+        import json
+        from nexus_rpc.project_tools import answer_each
+
+        build_done = asyncio.Event()
+        lines = []
+        answered = asyncio.Condition()
+
+        class Writer:
+            def write(self, data):
+                lines.append(json.loads(data))
+
+            async def drain(self):
+                async with answered:
+                    answered.notify_all()
+
+        async def respond(msg, send):
+            if msg["params"]["name"] == "nexus_ssh":
+                await build_done.wait()
+                return {"jsonrpc": "2.0", "id": msg["id"], "result": "built"}
+            return {"jsonrpc": "2.0", "id": msg["id"], "result": "quick"}
+
+        reader = asyncio.StreamReader()
+        for i, name in ((1, "nexus_ssh"), (2, "project_shell"), (3, "nexus_bus_send")):
+            reader.feed_data(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                                         "params": {"name": name}}).encode() + b"\n")
+        serving = asyncio.create_task(answer_each(reader, Writer(), respond))
+        try:
+            async with answered:
+                await asyncio.wait_for(answered.wait_for(lambda: len(lines) >= 2), 5)
+            # Both short calls are answered while the build is still running.
+            self.assertEqual([(m["id"], m["result"]) for m in lines], [(2, "quick"), (3, "quick")])
+            build_done.set()
+            async with answered:
+                await asyncio.wait_for(answered.wait_for(lambda: len(lines) >= 3), 5)
+            self.assertEqual(lines[2], {"jsonrpc": "2.0", "id": 1, "result": "built"})
+            reader.feed_eof()
+            await asyncio.wait_for(serving, 5)
+        finally:
+            serving.cancel()
+
+    async def test_every_answer_goes_out_whole_and_a_failure_is_still_answered(self):
+        import asyncio
+        import json
+        from nexus_rpc.project_tools import answer_each
+
+        lines = []
+        writer = type("W", (), {"write": lambda self, d: lines.append(d), "drain": lambda self: asyncio.sleep(0)})()
+
+        async def respond(msg, send):
+            if msg["id"] == 1:
+                raise RuntimeError("the tool broke")
+            await send({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}})
+            return {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
+
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call"}\n'
+                         b'{"jsonrpc": "2.0", "method": "notifications/cancelled"}\n'
+                         b'{"jsonrpc": "2.0", "id": 2, "method": "ping"}\n')
+        reader.feed_eof()
+        await asyncio.wait_for(answer_each(reader, writer, respond), 5)
+        messages = [json.loads(line) for line in lines]
+        self.assertTrue(all(line.endswith(b"\n") and line.count(b"\n") == 1 for line in lines))
+        self.assertIn({"jsonrpc": "2.0", "id": 2, "result": {}}, messages)
+        broken = next(m for m in messages if m.get("id") == 1)
+        self.assertEqual(broken["error"]["code"], -32603)
+        self.assertIn("the tool broke", broken["error"]["message"])
+        self.assertEqual(len(messages), 3)
