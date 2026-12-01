@@ -103,6 +103,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(problem_lines_walk PRIVATE nexus_sync)
     target_compile_options(problem_lines_walk PRIVATE ${warnings})
 
+    # The window's sign-in notices' walk (src/sync/sign_in_notices.h), for SignInNoticeTrace.tla.
+    add_executable(sign_in_notice_walk sign_in_notice_walk.cpp)
+    target_link_libraries(sign_in_notice_walk PRIVATE nexus_sync)
+    target_compile_options(sign_in_notice_walk PRIVATE ${warnings})
+
     # The wire version's walk (src/sync/formats.h, the decision on two Hellos), for HelloTrace.tla.
     add_executable(hello_walk hello_walk.cpp)
     target_link_libraries(hello_walk PRIVATE nexus_sync)
@@ -167,6 +172,22 @@ foreach(seed 1 2 3 4)
 endforeach()
 tlc_test(tlc_problem_lines_trace_faulty_global_rejected ProblemLinesTrace ProblemLinesTrace.cfg deadlock
          SIMPLEWALK problem_lines_walk DATA ProblemLinesTraceData SEED 1 STEPS 1000 FAULTY global)
+
+# SignInNotice.tla (models/SignInNotice.tla): the window's sign-in notice per session, each with an end (Glenn,
+# 2026-12-01: "the notice about sign-in is stuck on my screen"), with every property, its reversed witnesses (main's
+# notice that no key ended and no frame swept), and the code's walks (sign_in_notice_walk) checked against it, with the
+# faulty walk of main rejected (a deadlock).
+tlc_test(tlc_sign_in_notice_spec SignInNotice MCSignInNotice.cfg pass)
+tlc_test(tlc_sign_in_notice_witness_stuck WSignInNoticeStuck witnesses/WSignInNoticeStuck.cfg invariant
+         PROPERTY EndsOnAct)
+tlc_test(tlc_sign_in_notice_witness_orphan WSignInNoticeStuck witnesses/WSignInNoticeOrphan.cfg invariant
+         PROPERTY ProgressWhileRunning)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_sign_in_notice_trace_seed_${seed} SignInNoticeTrace SignInNoticeTrace.cfg pass
+             SIMPLEWALK sign_in_notice_walk DATA SignInNoticeTraceData SEED ${seed} STEPS 1000)
+endforeach()
+tlc_test(tlc_sign_in_notice_trace_faulty_stuck_rejected SignInNoticeTrace SignInNoticeTrace.cfg deadlock
+         SIMPLEWALK sign_in_notice_walk DATA SignInNoticeTraceData SEED 1 STEPS 1000 FAULTY stuck)
 
 # Disconnected.tla (models/Disconnected.tla): the window's "Disconnected" card, with every property on every tab kind,
 # its reversed witnesses (a card with no grace, one that blinks while the loss lasts, one that a reconnect never clears,

@@ -503,6 +503,87 @@ void signInFeedbackStaysInItsSession() {
 
 }
 
+// Every sign-in notice has an end (Glenn, 2026-12-01: "the notice about sign-in is stuck on my screen. DO NOT DO
+// THIS"; sync/sign_in_notices.h, models/SignInNotice.tla). /switch to an account with no login, and its sign-in fails:
+// "did not finish" shows in that tab alone, a key in another tab leaves it, and the person's next key in its own tab
+// ends it. A modifier pressed alone does not. Plant: drop the personActed call in FrameHost::event; the notice stays.
+void signInNoticeEndsOnTheNextKey() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    auto other = std::make_shared<sync::SessionView>();
+    other->id = 38;
+    other->info = {"other", "claude", "first", "", ""};
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat),
+                                                std::make_shared<sync::SessionView>(*other)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", true}}},
+                                      {"other", {{"first", "First", false}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    const auto key = [&](PrAppKey k) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = k;
+        w.host.event(e);
+    };
+    publish();
+    CHECK(w.model.select_tab(w.tabOf("chat")));
+    const auto owner = w.model.tab(w.tabOf("chat")).id;
+    w.view.selectAccount("second");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
+    CHECK(w.view.signInFeedback(owner).starts_with("Signing in to"));
+    publish();      // the server took the claim and opened no sign-in: it failed
+    CHECK(w.view.signInFeedback(owner).find("did not finish") != std::string_view::npos);
+    publish();      // frames go by: it is not a progress notice, so only an action ends it
+    CHECK(w.view.signInFeedback(owner).find("did not finish") != std::string_view::npos);
+    CHECK(w.model.select_tab(w.tabOf("other")));
+    key(PrAppKey('H'));
+    CHECK(w.view.signInFeedback(owner).find("did not finish") != std::string_view::npos);
+    CHECK(w.model.select_tab(w.tabOf("chat")));
+    key(PrAppKey_Shift);
+    CHECK(w.view.signInFeedback(owner).find("did not finish") != std::string_view::npos);
+    key(PrAppKey('H'));
+    CHECK(w.view.signInFeedback(owner).empty());
+    // Escape ends one too.
+    w.view.selectAccount("second");
+    publish();
+    CHECK(!w.view.signInFeedback(owner).empty());
+    key(PrAppKey_Escape);
+    CHECK(w.view.signInFeedback(owner).empty());
+}
+
+// A progress notice ends with what it describes, with no action: the account it was signing in to is unlinked from the
+// AI while its sign-in runs, the login is dropped, and "Signing in to ..." goes with it. Plant: drop the sweep in
+// FrameHost::pollBackground; the notice stays.
+void signInProgressEndsWithItsFlow() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    bool linked = true;
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        if (linked) w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", true}}}});
+        else w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    publish();
+    const auto owner = w.model.tab(w.model.active()).id;
+    w.view.selectAccount("second");
+    CHECK(w.view.signInFeedback(owner).starts_with("Signing in to"));
+    linked = false;
+    publish();
+    CHECK(w.view.signInFeedback(owner).empty());
+}
+
 void enterDuringAccountSwitchWaitsForServerState() {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
@@ -836,6 +917,8 @@ int main() {
     remoteSlotEnrollment(true);
     remoteSignInCardClaimsTheSelectedAccount();
     signInFeedbackStaysInItsSession();
+    signInNoticeEndsOnTheNextKey();
+    signInProgressEndsWithItsFlow();
     enterDuringAccountSwitchWaitsForServerState();
     logoutUsesTheConfirmedAccountAndReturnsToSignIn();
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();
