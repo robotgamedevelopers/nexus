@@ -65,6 +65,23 @@ class Accounts(unittest.TestCase):
                 self.assertIn(json.dumps(str(Path(tmp).resolve() / store)) + '="none"', profile)
             self.assertIn('"/srv/s"="none"', profile)
 
+    def test_no_profile_reads_anything_of_ssh(self):
+        # Glenn, 2026-11-30: not its keys, nor known_hosts, config or config.d; limited (Stella's) or not.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
+                mock.patch.dict(os.environ, {"HOME": tmp}):
+            ssh = Path(tmp).resolve() / ".ssh"
+            (ssh / "config.d").mkdir(parents=True)
+            for name in ("known_hosts", "config", "config.d/fleet", "id_ed25519", "rowan.pub"):
+                (ssh / name).write_text("x\n")
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            for limited in (False, True):
+                command = chat_command("/codex", Path(tmp) / "acct", str(cwd), limited=limited)
+                profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+                granted = [entry for entry in profile.split(", ") if str(ssh) in entry and not entry.endswith('="none"')]
+                self.assertEqual(granted, [], limited)
+                self.assertIn(json.dumps(str(ssh)) + '="none"', profile)
+
     def test_an_ai_not_limited_reads_the_process_wall_not_the_disk(self):
         # 2026-11-30: a command walking the home directory put up macOS's Music and Photos prompts, charged to
         # nexus-server. Codex's profile named ":root" read for every AI not limited; now the wall's reads only.
