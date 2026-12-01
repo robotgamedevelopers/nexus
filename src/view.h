@@ -272,9 +272,6 @@ struct HelpOverlay {
     PrLayoutNode bannerNode = kPrLayoutNodeNone;   // the banner as the last round drew it, in the sheet or warming
 };
 
-// The banner's texture source, opened from the bytes the program carries the first time it is asked for: null if it
-// did not open.
-const PrTextureSource* helpBannerSource(View& view);
 
 struct View {
     WindowCalendar calendar;
@@ -640,6 +637,10 @@ inline bool disconnectedHolds(const View& view) {
         return false;
     return sync::disconnectCovers(view.model->tab(view.model->active()).kind);
 }
+// The banner's texture source, opened from the bytes the program carries the first time it is asked for: null if it
+// did not open.
+const PrTextureSource* helpBannerSource(View& view);
+
 
 // Opens the help sheet from the client policy's help event (view.application), at its top: false, with view.problem
 // saying why, when the policy gives none. Closes it.
