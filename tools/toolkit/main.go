@@ -1,5 +1,5 @@
 // nexus-tools reads embedded reference material and runs two fixed host diagnostics.
-package main
+package toolkit
 
 import (
 	"bytes"
@@ -10,11 +10,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"nexus.local/program"
 )
 
 //go:embed assets
@@ -96,13 +96,13 @@ func call(raw []byte) (string, error) {
 			return fleetPreview(r.Action, r.Name)
 		}
 		if r.Tool == "sandbox" && r.Name == "" {
-			self, err := os.Executable()
+			// The sandbox is the same program's verb sandbox (tools/program).
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			cmd, err := program.CommandContext(ctx, "sandbox", r.Action)
 			if err != nil {
 				return "", err
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(self), "nexus-sandbox"), r.Action)
 			cmd.Env = []string{"PATH=/usr/bin:/bin"}
 			output, err := cmd.CombinedOutput()
 			if err != nil {
@@ -114,7 +114,9 @@ func call(raw []byte) (string, error) {
 	return "", errors.New("unsupported toolkit operation")
 }
 
-func main() {
+// Main is nexus-tools: the verb tools of the one program (tools/nexusgo), run with os.Args as the helper's own. It
+// exits the process.
+func Main() {
 	if len(os.Args) != 2 || os.Args[1] != "mcp-call" {
 		os.Exit(2)
 	}

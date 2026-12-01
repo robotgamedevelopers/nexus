@@ -15,7 +15,6 @@ set(allowed
     nexus-policy            # the policy engine (Rust, policy/engine): folding in (rowan/fold-policy-engine)
     nexus-claude-auth       # a script the Claude driver runs (drivers/claude), not a compiled program
     nexus-server-leaky      # a test's alone (tests/link), EXCLUDE_FROM_ALL and never staged
-    nexus-tools             # Go, tools/toolkit: folding into tools/nexusgo
 )
 if(NOT BIN OR NOT IS_DIRECTORY "${BIN}")
     message(FATAL_ERROR "one_program_bin: BIN (${BIN}) is not a folder")

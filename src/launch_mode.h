@@ -33,7 +33,7 @@ inline constexpr const char* kBrowserNames[] = {"open", "xdg-open", "wslview", "
 // link bin/nexus-reserve -> nexus the server, the drivers and the AIs' tools run). All of them are one Go c-archive
 // linked into the program (tools/nexusgo, CMakeLists.txt), whose nexus_go_main dispatches on the same list, in the same
 // order (tools/nexusgo TestVerbsAreLaunchModes). No window option and no server word is one of these.
-inline constexpr std::string_view kGoVerbs[] = {"reserve", "nova", "sprint", "secrets", "sandbox", "roadmap", "cairn", "config"};
+inline constexpr std::string_view kGoVerbs[] = {"reserve", "nova", "sprint", "secrets", "sandbox", "roadmap", "cairn", "config", "tools"};
 inline constexpr std::string_view kGoNamePrefix = "nexus-";
 
 enum class LaunchMode { Client, Server, SigninOpen, LinkRelay, Ui, GoHelper };

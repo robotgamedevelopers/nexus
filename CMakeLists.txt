@@ -532,23 +532,7 @@ if(NEXUS_LINK)
     # The Go helpers folded into the program (tools/nexusgo): one c-archive, linked into nexus below; each is a verb of
     # nexus and a link bin/nexus-<verb> to it (launch_mode.h kGoVerbs), made with the program's other names.
     include(cmake/nexusgo.cmake)
-    set(NEXUS_GO_VERBS reserve nova sprint secrets sandbox roadmap cairn config)
-
-    foreach(helper IN ITEMS tools)
-        if(helper STREQUAL "tools")
-            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
-        else()
-            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/${helper})
-        endif()
-        file(GLOB_RECURSE helper_inputs CONFIGURE_DEPENDS ${helper_src}/*.go ${helper_src}/go.mod ${helper_src}/go.sum ${helper_src}/*.sql ${helper_src}/*.tmpl ${helper_src}/assets/*)
-        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper}
-            COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                    ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper} .
-            WORKING_DIRECTORY ${helper_src}
-            DEPENDS ${helper_inputs} ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go
-            VERBATIM)
-        add_custom_target(nexus_${helper}_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper})
-    endforeach()
+    set(NEXUS_GO_VERBS reserve nova sprint secrets sandbox roadmap cairn config tools)
     foreach(dep IN ITEMS sops age-keygen)
         if(dep STREQUAL "sops")
             set(package github.com/getsops/sops/v3/cmd/sops)
@@ -717,11 +701,11 @@ if(TARGET nexus)
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_CLIENT=0)
     endif()
     if(NEXUS_LINK)
-        # The server, in-app sign-in's helper and the relay are modes of this program. The helpers it starts on demand
-        # (the Go tools, nexus-claude-auth, and the sandbox's bwrap and socat on Linux) are built beside it.
+        # The server, in-app sign-in's helper, the relay and the Go helpers are modes of this program. The helpers that
+        # are not (nexus-claude-auth, the vault's sops and age-keygen, and the sandbox's bwrap and socat on Linux) are
+        # built beside it.
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=1 NEXUS_HAS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_server_main nexus_signin_open nexus_link_relay_main)
-        add_dependencies(nexus nexus_tools_tool)
         # The Go helpers (tools/nexusgo): one Go runtime in the program, whose nexus_go_main runs a helper by its verb or
         # name (launch_mode.h kGoVerbs).
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_GO=1)

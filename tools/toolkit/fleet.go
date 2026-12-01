@@ -1,4 +1,4 @@
-package main
+package toolkit
 
 import (
 	"context"
@@ -9,15 +9,18 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"nexus.local/program"
 )
 
 // Resolve resources from this release tree. Preview uses only the shipped sample inventory.
 func fleetPreview(action, name string) (string, error) {
-	exe, err := os.Executable()
+	// The release tree is the folder above the build's bin/ (tools/program), never above the program the link leads to.
+	bin, err := program.BinDir()
 	if err != nil {
 		return "", err
 	}
-	root := filepath.Join(filepath.Dir(filepath.Dir(exe)), "drivers", "fleet")
+	root := filepath.Join(filepath.Dir(bin), "drivers", "fleet")
 	catalog, err := data.ReadFile("assets/plays.txt")
 	if err != nil {
 		return "", err

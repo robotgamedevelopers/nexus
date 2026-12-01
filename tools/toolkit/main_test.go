@@ -1,4 +1,4 @@
-package main
+package toolkit
 
 import (
 	"encoding/json"

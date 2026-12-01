@@ -11,6 +11,7 @@ require (
 	nexus.local/sandbox v0.0.0
 	nexus.local/secrets v0.0.0
 	nexus.local/sprint v0.0.0
+	nexus.local/toolkit v0.0.0
 )
 
 require (
@@ -31,4 +32,5 @@ replace (
 	nexus.local/sandbox => ../sandbox
 	nexus.local/secrets => ../secrets
 	nexus.local/sprint => ../sprint
+	nexus.local/toolkit => ../toolkit
 )

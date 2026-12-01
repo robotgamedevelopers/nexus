@@ -18,6 +18,7 @@ import (
 	"nexus.local/sandbox"
 	"nexus.local/secrets"
 	"nexus.local/sprint"
+	"nexus.local/toolkit"
 )
 
 // A helper: its verb (`nexus <verb> ...`), its name (nexus-<verb>, a link in bin/: argv[0]), and its main, which reads
@@ -37,6 +38,7 @@ var helpers = []helper{
 	{"roadmap", roadmap.Main},
 	{"cairn", cairn.Main},
 	{"config", config.Main},
+	{"tools", toolkit.Main},
 }
 
 // name is the helper's program name: nexus-<verb>.
