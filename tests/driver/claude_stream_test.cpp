@@ -225,9 +225,20 @@ void refusals() {
         Output o;
         Stream s = ready(o);
         Output a;
-        s.fromServer(Decoded<ServerMessage>{std::nullopt, "line 1: not JSON"}, a);
+        s.fromServer(Decoded<ServerMessage>{std::nullopt, "line 1: not JSON"}, a, "nope");
         const auto errors = all<Error>(a.toServer);
         CHECK(errors.size() == 1 && errors[0].code == ErrorCode::Protocol && !errors[0].turn);
+        CHECK(a.exit && a.status != 0);
+    }
+    {
+        // A known kind with a field missing: the error carries the turn the line names (rule 4).
+        Output o;
+        Stream s = ready(o);
+        Output a;
+        const std::string line = "{\"kind\":\"send\",\"turn\":7}";
+        s.fromServer(decodeServerMessage(line), a, line);
+        const auto errors = all<Error>(a.toServer);
+        CHECK(errors.size() == 1 && errors[0].code == ErrorCode::Protocol && errors[0].turn == 7u);
         CHECK(a.exit && a.status != 0);
     }
 }

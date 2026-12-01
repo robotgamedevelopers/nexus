@@ -118,8 +118,9 @@ std::string contextOf(const std::string& cwd, const std::string& resume, const s
     const std::string& effort) {
     std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
     prJsonWriterBeginObject(w.get());
-    for (const auto& [k, v] : {std::pair<const char*, const std::string*>{"cwd", &cwd}, {"resume", &resume},
-             {"model", &model}, {"effort", &effort}}) {
+    const std::pair<const char*, const std::string*> fields[] = {{"cwd", &cwd}, {"resume", &resume},
+        {"model", &model}, {"effort", &effort}};
+    for (const auto& [k, v] : fields) {
         prJsonWriterKey(w.get(), pr(k));
         prJsonWriterString(w.get(), pr(*v));
     }
@@ -194,7 +195,7 @@ int claudeDriverMain(int argc, char** argv) {
     };
     apply(out);
 
-    driver::ServerReader serverReader;
+    driver::LineReader serverReader;
     std::string claudeLine;
     bool serverOpen = true, claudeOpen = true, exiting = false;
     int status = 0;
@@ -207,7 +208,7 @@ int claudeDriverMain(int argc, char** argv) {
         if (n == 0) break;      // exiting, and Claude did not end its output within the grace: it is ended below
         if (serverOpen && !exiting && (fds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
             const ssize_t got = ::read(STDIN_FILENO, buf, sizeof buf);
-            std::vector<driver::ServerReader::Item> items;
+            std::vector<driver::LineReader::Line> items;
             if (got > 0) serverReader.feed(std::string_view(buf, std::size_t(got)), items);
             else if (got == 0 || errno != EINTR) {
                 serverOpen = false;
@@ -215,7 +216,10 @@ int claudeDriverMain(int argc, char** argv) {
             }
             for (const auto& item : items) {
                 Output o;
-                stream.fromServer(item, o);
+                driver::Decoded<driver::ServerMessage> decoded;
+                if (item.error.empty()) decoded = driver::decodeServerMessage(item.text);
+                else decoded.error = item.error;
+                stream.fromServer(decoded, o, item.text);
                 apply(o);
                 if (o.exit) { exiting = true; status = o.status; break; }
             }

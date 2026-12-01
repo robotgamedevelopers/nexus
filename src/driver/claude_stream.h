@@ -53,8 +53,9 @@ public:
 
     // The driver's start: hello to the server, initialize to Claude.
     void start(Output& out);
-    // One line the server wrote, decoded (or refused).
-    void fromServer(const Decoded<ServerMessage>& item, Output& out);
+    // One line the server wrote, decoded (or refused), and its text: a refusal carries the turn the line names, if
+    // it can be read (rule 4).
+    void fromServer(const Decoded<ServerMessage>& item, Output& out, std::string_view line = {});
     // The server's input ended: Claude is closed and the driver ends, owing no done.
     void serverEnded(Output& out);
     // One line Claude wrote, without its newline.

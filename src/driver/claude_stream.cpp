@@ -110,10 +110,15 @@ void Stream::refuse(const std::string& cause, std::optional<std::uint64_t> turn,
     ended_ = true;
 }
 
-void Stream::fromServer(const Decoded<ServerMessage>& item, Output& out) {
+void Stream::fromServer(const Decoded<ServerMessage>& item, Output& out, std::string_view line) {
     if (ended_) return;
     if (!item.message) {
-        refuse("nexus-server wrote a line the driver cannot read: " + item.error, std::nullopt, out);
+        std::optional<std::uint64_t> turn;
+        if (Json doc = parse(line)) {
+            turn = whole(doc.get(), member(doc.get(), 0, "turn"));
+            if (turn == 0u) turn.reset();
+        }
+        refuse("nexus-server wrote a line the driver cannot read: " + item.error, turn, out);
         return;
     }
     const ServerMessage& m = *item.message;
