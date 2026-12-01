@@ -293,6 +293,41 @@ bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t q
     return false;
 }
 
+std::string resumePrompt(Host& host, const std::string& path, std::string& why) {
+    why.clear();
+    const auto answer = host.decide(path, "resume_prompt", "{}", why);
+    if (!why.empty())
+        return {};
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (prJsonParse(d, pr(answer), nullptr) && prJsonKind(d, 0) == PrJsonKind_String) {
+        const auto value = prJsonString(d, 0);
+        if (value.data && value.size > 0 && value.size <= kMaxResumePrompt)
+            return std::string(value.data, value.size);
+    }
+    why = "resume_prompt must return text of 1 to " + std::to_string(kMaxResumePrompt) + " bytes; see docs/policy.md";
+    return {};
+}
+
+bool resumes(Host& host, const std::string& path, const std::string& cause, std::string& why) {
+    why.clear();
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterBeginObject(w.get());
+    prJsonWriterKey(w.get(), pr("cause"));
+    prJsonWriterString(w.get(), pr(cause));
+    prJsonWriterEndObject(w.get());
+    const auto ctx = prJsonWriterText(w.get());
+    const auto answer = host.decide(path, "resume", std::string(ctx.data, ctx.size), why);
+    if (!why.empty())
+        return true;
+    if (answer == "true")
+        return true;
+    if (answer == "false")
+        return false;
+    why = "resume must return True or False; see docs/policy.md";
+    return true;
+}
+
 int textZoom(Host& host, const std::string& path, int current, int delta, int low, int high) {
     const auto context = "{\"current\":" + std::to_string(current) + ",\"delta\":" + std::to_string(delta) +
         ",\"min\":" + std::to_string(low) + ",\"max\":" + std::to_string(high) + "}";

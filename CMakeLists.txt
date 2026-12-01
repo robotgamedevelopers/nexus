@@ -905,6 +905,11 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_take_queue_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_take_queue COMMAND policy_take_queue_test)
     set_tests_properties(policy_unit_take_queue PROPERTIES LABELS unit TIMEOUT 30)
+    add_executable(policy_resume_test tests/policy/resume.cpp)
+    target_link_libraries(policy_resume_test PRIVATE nexus_policy)
+    target_compile_options(policy_resume_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME policy_unit_resume COMMAND policy_resume_test)
+    set_tests_properties(policy_unit_resume PROPERTIES LABELS unit TIMEOUT 30)
     # The crate's own unit tests, compiled with the archive (cmake/policy.cmake): the window's policy reader compiles
     # an input once, a rejected one included, until the files change.
     add_test(NAME policy_unit_native COMMAND ${CMAKE_COMMAND} -E env ${policy_cargo_env} "${NEXUS_CARGO}" test --release

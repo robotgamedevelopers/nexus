@@ -40,6 +40,7 @@ policy_unit_stale_bundle_applied            pr       NEXUS_POLICY_TOOL_TESTS    
 policy_unit_quit                            pr       NEXUS_POLICY_TOOL_TESTS            # /quit quits the client only, through the shipped policy
 policy_unit_close                           pr       NEXUS_POLICY_TOOL_TESTS            # /close asks, then closes the session through the server
 policy_unit_take_queue                      pr       NEXUS_POLICY_TOOL_TESTS            # an empty Enter takes the queue only with a turn open and prompts queued
+policy_unit_resume                          pr       NEXUS_POLICY_TOOL_TESTS            # the AI whose work Nexus cut is told to go on in one wording, on every cause
 policy_unit_native                          pr       NEXUS_POLICY_TOOL_TESTS            # the policy reader compiles a rejected input once, until the files change
 client_lock_unit                            pr       ALWAYS              # the client lock's rules (no content without the owner's authentication)
 window_lock_unit                            pr       NEXUS_WINDOW        # the client lock's window gate, over the fake authenticator

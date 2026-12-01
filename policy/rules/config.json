@@ -31,6 +31,7 @@
   "process_wall": {"work_roots": ["~/NexusWorkspaces"], "reads": []},
   "attention": {"long_turn_seconds": 120},
   "take_queue": {"join": "\n\n"},
+  "resume": {"prompt": "The session was interrupted. Please continue", "causes": ["restart", "server_stop", "background_stopped", "recovery"]},
   "notification_quiet_ais": [],
   "driver_messages": {
     "conversation_not_resumed": "{AI}'s {harness} couldn't find the earlier conversation, so it carries on in a fresh one.",

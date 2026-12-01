@@ -2255,6 +2255,59 @@ void testAgentsAtIdle() {
     }
 }
 
+// The prompt to go on and when it is sent are the server policy's (policy/rules/server/sessions.star: Config::resumePrompt,
+// Config::resumes): the supervisor writes the policy's words, one wording for every cause, and only on a cause the
+// policy names (tests/policy/resume.cpp holds the shipped policy's answers).
+void testResumePolicy() {
+    const std::string words = "Nexus cut your work. Carry on.";
+    const auto configured = [&](std::vector<std::string> causes) {
+        Config c = config();
+        c.resumePrompt = words;
+        c.resumes = [causes](const std::string& cause) {
+            return std::find(causes.begin(), causes.end(), cause) != causes.end();
+        };
+        return c;
+    };
+    // The policy's words, on a cause it names: a turn stopped under a tightened limit.
+    {
+        Output o;
+        Supervisor s(configured({kResumeServerStop}), {}, kStart, &o);
+        s.prompt("build it", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        o = s.setLimited(true, kStart + 2);
+        CHECK(s.state().waiting == std::vector<std::string>{words});
+        CHECK(o.effects.size() == 1 && o.effects[0].text.find("it goes on limited") != std::string::npos);
+        // The person's stop takes the policy's words back too.
+        s.stop(kStart + 3);
+        CHECK(s.state().waiting.empty());
+    }
+    // A cause it does not name: stopped all the same (the limit is a wall), and not told to go on.
+    {
+        Output o;
+        Supervisor s(configured({kResumeRestart}), {}, kStart, &o);
+        s.prompt("build it", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        o = s.setLimited(true, kStart + 2);
+        CHECK(s.phase() == Phase::Stopping && s.state().waiting.empty());
+        CHECK(o.effects.size() == 1 && o.effects[0].text.find("the next runs limited") != std::string::npos);
+    }
+    // A restart that found the AI working: the policy's words, once.
+    {
+        Output o;
+        Supervisor s(configured({kResumeRestart}), {}, kStart, &o);
+        s.prompt("build it", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        Output first;
+        Supervisor r(configured({kResumeRestart}), committed(s), kStart + 2, &first);
+        CHECK(r.state().waiting == std::vector<std::string>{words});
+        Supervisor again(configured({kResumeRestart}), r.state(), kStart + 3, &first);
+        CHECK(again.state().waiting == std::vector<std::string>{words});
+        // Not named: nothing.
+        Supervisor quiet(configured({}), committed(s), kStart + 2, &first);
+        CHECK(quiet.state().waiting.empty());
+    }
+}
+
 // A recovery wrote the prompt to go on and ended the idle driver, and the server stopped before the driver exited,
 // with child agents still running, so the working mark was kept: the next server tells the AI to go on once, not twice
 // (Supervisor.tla OneResumeAtATime).
@@ -3241,6 +3294,7 @@ const Group kGroups[] = {
     {"system_prompts", testSystemPrompts},
     {"server_stops", testServerStops},
     {"agents_at_idle", testAgentsAtIdle},
+    {"resume_policy", testResumePolicy},
     {"recover_restart", testRecoverAcrossRestart},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},

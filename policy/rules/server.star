@@ -1,5 +1,6 @@
 load("server/conversation.star", handle_event = "handle")
 load("server/wall.star", "process_wall")
+load("server/sessions.star", "resume", "resume_prompt")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
@@ -19,6 +20,12 @@ def decide(event, context, config):
         if context["turn_open"] and context["queued"] > 0:
             return {"join": config.get("take_queue", {}).get("join", "\n\n")}
         return None
+    if event == "resume_prompt":
+        # The words that tell an AI whose work Nexus cut to go on (server/sessions.star, docs/policy.md).
+        return resume_prompt(config)
+    if event == "resume":
+        # Whether the AI is told to go on after its work was cut for context["cause"] (server/sessions.star).
+        return resume(context, config)
     if event == "model_after_limit":
         return config.get("fable_fallback_model", "opus")
     if event == "account_command":

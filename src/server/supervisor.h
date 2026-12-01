@@ -90,7 +90,16 @@ constexpr Millis kLimitRefusalGrace = 1'000;
 // It is a system prompt, as a driver's wake is (Glenn, 2026-11-30: "standardize this so it follows the other pass
 // \"Please continue\""): the AI is sent it and its turn shows, and nothing shows it as the person's message or as a
 // notice (Supervisor::putFirst; Supervisor.tla NoSystemPromptAsPerson).
+//
+// The words and when they are sent are the server policy's (Config::resumePrompt and Config::resumes, from
+// policy/rules/server/sessions.star: decide("resume_prompt"), decide("resume") with one of the causes below); this
+// text is what a session is told when no policy answers (the tests, and a policy that fails).
 inline constexpr const char* kInterruptedPrompt = "The session was interrupted. Please continue";
+// The causes on which the server cut an AI's work for its own reasons (sessions.star RESUME_CAUSES).
+inline constexpr const char* kResumeRestart = "restart";                  // the server stopped while it worked
+inline constexpr const char* kResumeServerStop = "server_stop";           // a turn stopped under a tightened limit
+inline constexpr const char* kResumeBackground = "background_stopped";    // background work a tightened limit ended
+inline constexpr const char* kResumeRecovery = "recovery";                // a broken session recovered while working
 
 // The most of a driver's error cause, and of its fix, that goes into the session: one line of the driver's may be 1
 // MiB, and an entry stays far within the hub's text limit.
@@ -154,6 +163,11 @@ struct Config {
     // The time now in milliseconds since 1970, for the reset time a harness gives with a usage limit (creditsHeld):
     // unset, no reset time is ever known to lie ahead, and nothing is held for one.
     std::function<std::uint64_t()> wallMs{};
+    // The prompt that tells an AI whose work the server cut to go on, one wording for every harness, and whether each
+    // cause (kResumeRestart and the rest) tells it: the server policy's (decide("resume_prompt"), decide("resume")).
+    // Unset, kInterruptedPrompt on every cause.
+    std::string resumePrompt = kInterruptedPrompt;
+    std::function<bool(const std::string& cause)> resumes{};
 };
 
 // The model's phases: no driver; started, waiting for its hello; idle; a turn open; a stop written for the open turn,
@@ -510,6 +524,12 @@ private:
     // A system prompt (the server's kInterruptedPrompt, or a driver's wake) first among the waiting prompts: durable,
     // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
     void putFirst(std::string prompt);
+    // The prompt to go on waits first (Config::resumePrompt).
+    bool toldFirst() const;
+    // Whether the cause tells the AI to go on (Config::resumes; unset, every cause does).
+    bool resumesOn(const char* cause) const;
+    // The prompt to go on put first for the cause, unless the policy says not to or it waits first already.
+    void tellToGoOn(const char* cause);
     // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.
     void abandon(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});

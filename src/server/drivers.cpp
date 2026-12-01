@@ -662,6 +662,22 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     c.maxRecoveries = options_.maxRecoveries;
     c.recoveryWindow = options_.recoveryWindow;
     c.recoveryBackoff = options_.recoveryBackoff;
+    // The prompt to go on and its causes: the server policy's (server/sessions.star), read when the session's
+    // supervisor is made; a policy that fails tells the AI in kInterruptedPrompt, on every cause, and is logged.
+    if (hub_ != nullptr) {
+        std::string why;
+        if (std::string prompt = hub_->resumePrompt(why); !prompt.empty()) {
+            c.resumePrompt = std::move(prompt);
+        } else {
+            log(id, "resume_prompt policy: " + why);
+        }
+        c.resumes = [this, id](const std::string& cause) {
+            std::string failed;
+            const bool tell = hub_->resumes(cause, failed);
+            if (!failed.empty()) log(id, "resume policy: " + failed);
+            return tell;
+        };
+    }
     c.maxEntryBytes = hub_->limits().text;
     return c;
 }

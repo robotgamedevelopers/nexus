@@ -52,6 +52,15 @@ int longTurnSeconds(Host& host, const std::string& path);
 bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t queued, std::string& join,
     std::string& why);
 
+// An AI whose work the server cut for its own reasons (a restart, its own stop under a tightened limit, background
+// work a tightened limit ended, a recovery) is told to go on (policy/rules/server/sessions.star, docs/policy.md
+// "Resuming cut work"). decide("resume_prompt"): the words, one wording for every harness, at most kMaxResumePrompt
+// bytes; empty with `why` set when the policy fails. decide("resume") with `cause`: whether that cause tells the AI;
+// true with `why` set when the policy fails, the direction that loses no work.
+constexpr std::size_t kMaxResumePrompt = 1024;
+std::string resumePrompt(Host& host, const std::string& path, std::string& why);
+bool resumes(Host& host, const std::string& path, const std::string& cause, std::string& why);
+
 int textZoom(Host& host, const std::string& path, int current, int delta, int low, int high);
 // Returns an empty string when the bundle disables the fallback or returns an invalid model.
 std::string modelAfterLimit(Host& host, const std::string& path, const std::string& aiName,

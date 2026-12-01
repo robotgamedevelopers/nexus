@@ -432,6 +432,12 @@ public:
     policy::ProcessWall processWall(const policy::WallContext& context, std::string& why) const {
         return policy::processWall(application_, bundlePath_(), context, why);
     }
+    // The words that tell an AI whose work the server cut to go on, and whether a cause tells it (policy/host.h
+    // resumePrompt, resumes): the server policy's answers; empty, and true, with `why` set when it fails.
+    std::string resumePrompt(std::string& why) const { return policy::resumePrompt(application_, bundlePath_(), why); }
+    bool resumes(const std::string& cause, std::string& why) const {
+        return policy::resumes(application_, bundlePath_(), cause, why);
+    }
 
     // Called by the server with its validated installer route. The workspace key in instance is the
     // 32-character lowercase hexadecimal fingerprint of that route's workspace. The conversation has no roster row.

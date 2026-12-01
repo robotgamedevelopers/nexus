@@ -151,9 +151,8 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
     // Working when the server stopped: the AI is told to go on, as a system prompt, before anything else that waits.
     // A continuation still owed goes on by itself, and is the AI's next send already; so does the prompt a recovery
     // put first just before the stop: one is enough (Supervisor.tla Resumed, OneResumeAtATime).
-    const bool told = !state_.waiting.empty() && state_.waiting.front() == kInterruptedPrompt;
-    if (interrupted && state_.continuationPrompt.empty() && !told) {
-        putFirst(kInterruptedPrompt);
+    if (interrupted && state_.continuationPrompt.empty()) {
+        tellToGoOn(kResumeRestart);
     }
     if (state_.working) {
         state_.working = false;     // in this step, with the prompt: never told twice for one stop
@@ -311,35 +310,35 @@ bool Supervisor::weaker() const {
 // A turn open on a driver weaker than the session's limit is stopped now, as the person's stop does: the one change
 // that cannot wait for the turn's end, since the turn would run on with less kept out than its AI's limit. The stop is
 // the server's, not the person's, so the AI is told to go on (Glenn, 2026-11-30: "We aim not to interrupt AIs, and
-// when we do, ask them to please continue."): kInterruptedPrompt first among the waiting prompts, in this step, so
-// that whatever ends the turn (its done, the stop's deadline, the driver's exit, a restart) the next driver, started
+// when we do, ask them to please continue."): the prompt to go on (Config::resumePrompt) first among the waiting
+// prompts, in this step, so that whatever ends the turn (its done, the stop's deadline, the driver's exit, a restart) the next driver, started
 // under the session's limit, is sent it as its first turn (ResumeInterrupted.tla ServerStopResumed; Supervisor.tla
 // LimitSet). The person's stop before that turn is done takes it back (stop).
 void Supervisor::stopWeaker(Millis now) {
     if (phase_ == Phase::Working && weaker()) {
+        const bool tell = resumesOn(kResumeServerStop);
         effect(Effect::What::Notice, driverAdmin_ && !config_.admin
             ? config_.name + " is no longer admin in ais.json, so the turn that was running with no sandbox was "
-              "stopped; it goes on sandboxed."
+              "stopped; " + (tell ? "it goes on sandboxed." : "the next runs sandboxed.")
             : driverLimited_
             ? config_.name + " is now kept out of more directories (limit_keeps_out), so the turn that was running "
-              "without them kept out was stopped; it goes on keeping them out."
+              "without them kept out was stopped; " + (tell ? "it goes on keeping them out." :
+                                                              "the next keeps them out.")
             : config_.name + " is now limited to its directory, so the turn that was running without the limit was "
-              "stopped; it goes on limited.");
+              "stopped; " + (tell ? "it goes on limited." : "the next runs limited."));
         command(Command::Kind::Write, {}, encode(Stop{state_.openTurn}).line);
         phase_ = Phase::Stopping;
         deadline_ = now + config_.timing.stop;
-        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
-            putFirst(kInterruptedPrompt);
-        }
+        tellToGoOn(kResumeServerStop);
     } else if (phase_ == Phase::Idle && weaker() && agentsRun() && config_.present &&
-               state_.continuationPrompt.empty() &&
-               (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt)) {
+               state_.continuationPrompt.empty() && !toldFirst()) {
         // No turn open, but child agents or the harness's own work run on the weaker driver: retire ends it, and them
         // with it, at once (a wall cannot wait for them), so the AI is told to go on the same way (Supervisor.tla
         // LimitSet, AgentsCutTold).
+        const bool tell = resumesOn(kResumeBackground);
         effect(Effect::What::Notice, config_.name + "'s limit was tightened in ais.json while its background work "
-            "ran without it, so that work was stopped; it goes on under the new limit.");
-        putFirst(kInterruptedPrompt);
+            "ran without it, so that work was stopped" + (tell ? "; it goes on under the new limit." : "."));
+        tellToGoOn(kResumeBackground);
     }
 }
 
@@ -570,7 +569,7 @@ Output Supervisor::stop(Millis now) {
     if (phase_ == Phase::Working) {
         stopOpen(now);
     } else if (phase_ == Phase::Stopping && state_.openTurn != 0 && !state_.waiting.empty() &&
-               state_.waiting.front() == kInterruptedPrompt) {
+               state_.waiting.front() == config_.resumePrompt) {
         state_.waiting.erase(state_.waiting.begin());
         out_.durable = true;
     } else if (state_.openTurn == 0 && !state_.continuationPrompt.empty()) {
@@ -1558,9 +1557,7 @@ void Supervisor::recover(Millis now) {
     crashed_ = false;
     turnErrored_ = false;
     if (std::exchange(owedWork_, false)) {
-        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
-            putFirst(kInterruptedPrompt);
-        }
+        tellToGoOn(kResumeRecovery);
         if (phase_ == Phase::Idle) {
             retiring_ = true;
             endQuietly(now);
@@ -1575,6 +1572,20 @@ void Supervisor::recover(Millis now) {
 void Supervisor::putFirst(std::string prompt) {
     state_.waiting.insert(state_.waiting.begin(), std::move(prompt));
     out_.durable = true;
+}
+
+bool Supervisor::toldFirst() const {
+    return !state_.waiting.empty() && state_.waiting.front() == config_.resumePrompt;
+}
+
+bool Supervisor::resumesOn(const char* cause) const {
+    return !config_.resumes || config_.resumes(cause);
+}
+
+void Supervisor::tellToGoOn(const char* cause) {
+    if (!toldFirst() && resumesOn(cause)) {
+        putFirst(config_.resumePrompt);
+    }
 }
 
 Output Supervisor::finish() {
