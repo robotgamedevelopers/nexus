@@ -76,6 +76,7 @@ class Accounts(unittest.TestCase):
             profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
             self.assertIn(json.dumps(str(docs)) + '="read"', profile)
             self.assertIn(json.dumps(str(cache)) + '="write"', profile)
+            (self.operator / ".ssh").mkdir()
             with self.assertRaises(ValueError):
                 chat_command("/codex", self.home, str(self.cwd), limited=True, read_dirs=[str(self.operator / ".ssh")])
 
