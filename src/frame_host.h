@@ -487,6 +487,9 @@ private:
     void setAccount(sync::SessionId session, const std::string& target, const std::string& previous = {});
     bool activateSignIn();
     const sync::ServerAI* activeAccountRoster() const;
+    // The primary conversation's roster: its session's own account, as the server sent it. Null without one.
+    const sync::ServerAI* primaryRoster(const sync::SessionView* session) const;
+    mutable sync::ServerAI primaryRoster_;   // what primaryRoster last returned
     void wire();
     // The AI tabs from `state` (AIStrip::take): when its AIs changed, the mirror's record of each removed
     // tab forgotten, a session ensured for each added one when there is a link, each name the server sent that is not
