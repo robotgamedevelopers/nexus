@@ -59,27 +59,29 @@ def project_agents(project, room):
         except FileNotFoundError:
             return ""
         except OSError as error:
-            note = f"{path} was not read ({os.strerror(error.errno) if error.errno else error}): it must be a regular file, not a link."
+            why = os.strerror(error.errno) if error.errno else str(error)
+            note = f"{path} was not read ({why}): it must be a regular file, not a link."
             return f"\n\n{PROJECT_AGENTS_BEGIN}\n{note}\n{PROJECT_AGENTS_END}\n"
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                note = f"{path} was not read: it must be a regular file with one link."
-            else:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            os.close(fd)
+            note = f"{path} was not read: it must be a regular file with one link."
+        else:
+            with open(fd, "rb") as stream:
                 data = stream.read(MAX_PROJECT_AGENTS + 1)
-                try:
-                    text = data.decode("utf-8")
-                except UnicodeDecodeError:
-                    text = None
-                block = (f"\n\n{PROJECT_AGENTS_BEGIN}\nThe project's rules, from {path}:\n\n{text}\n"
-                         f"{PROJECT_AGENTS_END}\n") if text is not None else ""
-                if text is None:
-                    note = f"{path} was not read: it is not UTF-8 text."
-                elif len(data) > MAX_PROJECT_AGENTS or len(block.encode()) > room:
-                    note = (f"{path} is too large to give here whole ({info.st_size} bytes): read it there, with your "
-                            "file tools, before working in the project.")
-                else:
-                    return block
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+            block = (f"\n\n{PROJECT_AGENTS_BEGIN}\nThe project's rules, from {path}:\n\n{text}\n"
+                     f"{PROJECT_AGENTS_END}\n") if text is not None else ""
+            if text is None:
+                note = f"{path} was not read: it is not UTF-8 text."
+            elif len(data) > MAX_PROJECT_AGENTS or len(block.encode()) > room:
+                note = (f"{path} is too large to give here whole ({info.st_size} bytes): read it there, with your "
+                        "file tools, before working in the project.")
+            else:
+                return block
     finally:
         os.close(directory)
     return f"\n\n{PROJECT_AGENTS_BEGIN}\n{note}\n{PROJECT_AGENTS_END}\n"
