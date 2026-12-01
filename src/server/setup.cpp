@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -321,6 +322,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     if (workspace == home)
         return s.fail(kExitUsage, "--workspace is your home directory, where an AI kept to its directory cannot work: "
                                   "give it a folder of its own (the default is ~/NexusWorkspaces/" + o.harness + ")");
+
+    // check: the server's socket fits a Unix socket's address, or the server cannot start there.
+    if ((dir + "/server.sock").size() > sizeof(sockaddr_un{}.sun_path) - 1)
+        return s.fail(kExitUsage, dir + "/server.sock is longer than a Unix socket's address holds (" +
+                                      std::to_string(sizeof(sockaddr_un{}.sun_path) - 1) + " bytes): give a shorter "
+                                      "--dir");
 
     // check: a build tree.
     std::string build, source, why;

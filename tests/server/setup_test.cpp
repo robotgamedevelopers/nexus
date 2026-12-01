@@ -25,6 +25,11 @@ int failures = 0;
     } while (0)
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+std::string joined(const std::vector<std::string>& lines) {
+    std::string all;
+    for (const std::string& line : lines) all += line + "\n";
+    return all;
+}
 
 void record() {
     const Record r{"ab12", "claude", "main", "/Users/me/NexusWorkspaces/claude"};
@@ -112,6 +117,13 @@ void usage() {
     CHECK(command(ctx, {"--frobnicate"}, r) == kExitUsage && !r.err.empty());
     CHECK(command(ctx, {"help"}, r) == kExitOk && !r.out.empty());
     CHECK(has(help(), "--dry-run") && has(help(), "--no-login-item"));
+
+    // A directory whose socket path does not fit is refused before any step runs (no port is called).
+    Context deep = ctx;
+    deep.serverDir = "/h/" + std::string(120, 'd');
+    Ports none;
+    Options o;
+    CHECK(run(deep, o, none, r) == kExitUsage && has(joined(r.err), "longer than a Unix socket"));
 }
 
 } // namespace

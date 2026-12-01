@@ -427,8 +427,15 @@ int docs(const std::string& program, const std::string& page, const std::string&
 
 int main(int argc, char** argv) {
     const std::string which = argc > 1 ? argv[1] : "";
-    if (which == "first" && argc == 4) return first(argv[2], argv[3]);
-    if (which == "docs" && argc == 5) return docs(argv[2], argv[3], argv[4]);
+    // The server's socket lives in the test's directory, and a build tree's path can be longer than a Unix socket's
+    // address holds, so the test works in a short directory of its own under /tmp, named after the one it was given.
+    std::string pattern = "/tmp/nexus-" + (argc > 1 ? which : std::string("setup")) + "-XXXXXX";
+    if (::mkdtemp(pattern.data()) == nullptr) {
+        std::fprintf(stderr, "setup_functional: cannot make a directory under /tmp: %s\n", std::strerror(errno));
+        return 1;
+    }
+    if (which == "first" && argc == 4) return first(argv[2], pattern);
+    if (which == "docs" && argc == 5) return docs(argv[2], argv[3], pattern);
     std::fprintf(stderr, "usage: setup_functional first <program> <dir> | docs <program> <setup.md> <dir>\n");
     return 2;
 }
