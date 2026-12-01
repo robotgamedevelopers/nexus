@@ -164,6 +164,31 @@ int main() {
     subscriptions.refresh(table, 80004, sprintBus);
     CHECK(!subscriptions.addresses().contains("sprinter") && subscriptions.problem().empty());
 
+    // An AI's inbox follows its chosen driver line (ai-driver), never its harness's own: moved to a line that is not the
+    // launcher, it is released; a choice that does not read holds none; moved back, it is the launcher's again.
+    revision = Initial;
+    table.drivers["codex:direct"] = {"/direct", "{ai}"};
+    table.choices["review"] = "codex:direct";
+    CHECK(until(120000, [&] {
+        return !subscriptions.addresses().contains("review") && subscriptions.addresses().contains("guard");
+    }));
+    table.choices.erase("review");
+    table.choiceProblems["review"] = "line 9: an ai-driver line is `ai-driver <ai> <harness>[:<name>]`";
+    subscriptions.refresh(table, 120001);
+    CHECK(!subscriptions.addresses().contains("review"));
+    table.choiceProblems.clear();
+    CHECK(until(160000, [&] { return subscriptions.addresses().contains("review"); }));
+    // And an AI whose harness's own line is not the launcher routes through the chosen one that is.
+    table.drivers["muse:roster"] = table.drivers["muse"];
+    table.drivers["muse"] = {"/plain", "{ai}"};
+    subscriptions.refresh(table, 160001);
+    CHECK(!subscriptions.addresses().contains("writer"));
+    table.choices["writer"] = "muse:roster";
+    CHECK(until(200000, [&] { return subscriptions.addresses().contains("writer"); }));
+    table.drivers["muse"] = table.drivers["muse:roster"];
+    table.drivers.erase("muse:roster");
+    table.choices.clear();
+
     // Changing a fork's launcher must release inboxes that the fixed launcher arguments no longer cover.
     table.drivers.at("codex")[6] = "author";
     subscriptions.refresh(table, 80005);

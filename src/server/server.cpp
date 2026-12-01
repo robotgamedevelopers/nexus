@@ -3390,7 +3390,6 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
         std::printf("checked from this process%s\n", startNothing ? ", starting nothing" : "");
     }
     std::fputs(health::table(rows).c_str(), stdout);
-    std::vector<std::string> unknown;
     // The primary conversation (the drivers file's `primary` line, docs/setup.md) is not one of the AIs above: say so,
     // so an empty table after `nexus server setup` does not read as nothing configured.
     {
@@ -3403,14 +3402,17 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
                         "docs/accounts.md adds AIs)\n",
                         table.primary->harness.c_str(), table.primary->account.c_str(), table.primary->cwd.c_str(),
                         p.log.c_str());
-        // An ai-driver line naming no AI changes nothing, but it is said, with its fix, and the check fails.
-        unknown = unknownChoiceAIs(table, p.drivers, [&rows](const std::string& name) {
-            return std::any_of(rows.begin(), rows.end(), [&name](const health::Row& r) { return r.name == name; });
-        });
-        for (const std::string& line : unknown) std::printf("%s\n", line.c_str());
+        // Lines that change no AI's driver are said, each with its fix, as warnings: an ai-driver line naming an AI not
+        // yet added (written before the AI is, it applies once it is), a named driver line or a bare ai-driver line that
+        // does not read. None makes an AI not ready, so none fails the check; a line that does is in an AI's row.
+        for (const std::string& line : unknownChoiceAIs(table, p.drivers, [&rows](const std::string& name) {
+                 return std::any_of(rows.begin(), rows.end(), [&name](const health::Row& r) { return r.name == name; });
+             }))
+            std::printf("warning: %s\n", line.c_str());
+        for (const std::string& line : table.lineProblems) std::printf("warning: %s %s\n", p.drivers.c_str(), line.c_str());
     }
     const bool allReady = std::all_of(rows.begin(), rows.end(), [](const health::Row& r) { return r.state == "ready"; });
-    return allReady && unknown.empty() ? 0 : 1;
+    return allReady ? 0 : 1;
 }
 
 int status(const Paths& p) {

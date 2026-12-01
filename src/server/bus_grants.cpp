@@ -92,7 +92,8 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs, const std:
     std::map<Program, std::map<std::string, std::string>> wanted;
     std::map<std::string, Program> routes;
     for (const auto& [name, entry] : table.ais) {
-        const auto driver = table.drivers.find(entry.harness);
+        // The AI's own driver line (ai-driver), not its harness's: its inbox is the launcher's only if that line is.
+        const auto driver = table.drivers.find(chosenLine(table, name, entry.harness));
         if (driver == table.drivers.end()) continue;
         const auto& argv = driver->second;
         const auto query = queryFor(argv);

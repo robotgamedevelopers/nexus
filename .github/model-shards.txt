@@ -183,9 +183,10 @@ window               pr       -                                              -  
 # in 4, window-install 120 in 3, models-store 83 in 3, window-specs 53 in 2: 55 jobs, the costliest slice 47.
 # 2026-12-01, the credits check at a switch: the catch-all window job gains tlc_out_of_credits_check_ends, four
 # reversed witnesses and three faulty walks of credits_walk (now over the hub too), about 30 core-seconds: 9 slices.
-# 2026-12-01, each AI's choice of driver: the catch-all window job gains six reversed witnesses of DriverChoice.tla
-# and eight trace checks of driver_choice_test (six seeds, two faulty walks), about 1 s each, about 20 core-seconds
-# with TLC's start: 10 slices.
+# 2026-12-01, each AI's choice of driver: the catch-all window job gains two instances of DriverChoice.tla (one AI,
+# the primary), ten reversed witnesses and ten trace checks of driver_choice_test (six seeds, four faulty walks), about
+# 1 s each, about 30 core-seconds with TLC's start: 11 slices. Its two-AI and liveness instances and the liveness
+# witness are model_nightly.
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale
@@ -203,4 +204,4 @@ slices models-short         8
 slices window-install       3
 slices window-trace         4
 slices window-specs         2
-slices window               10
+slices window               11

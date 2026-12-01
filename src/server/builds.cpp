@@ -35,6 +35,15 @@ using store::Status;
 
 namespace {
 
+// The server directory's drivers file, as a switch reads it to see what it needs of a build (driversFileRefusal); ""
+// when there is none.
+std::string driversFileIn(const std::string& serverDir) {
+    std::ifstream in(serverDir + "/drivers");
+    std::ostringstream text;
+    text << in.rdbuf();
+    return in ? text.str() : std::string();
+}
+
 class Fd {
 public:
     Fd() = default;
@@ -1100,6 +1109,14 @@ struct Builds::Run {
                                           "current: place the tree again with the evidence that its exact content "
                                           "passed its tests (`place <tree> --evidence <file>`)"));
         }
+        // A rollback (back, waiting for the store) returns to the build that read the drivers file before: never refused.
+        if (!(back && waitStoreRelease)) {
+            if (const std::string refused = driversFileRefusal(m.formats, target, driversFileIn(b.serverDir_),
+                                                               b.serverDir_ + "/drivers");
+                    !refused.empty()) {
+                return finish(Status::refused(refused));
+            }
+        }
         if (p.exists) {
             Manifest cur;
             std::string text;
@@ -1562,6 +1579,11 @@ struct Builds::Run {
                                        "current: place the tree again with the evidence that its exact content "
                                        "passed its tests (`place <tree> --evidence <file>`)"));
         }
+        if (const std::string refused = driversFileRefusal(m.formats, target, driversFileIn(b.serverDir_),
+                                                           b.serverDir_ + "/drivers");
+                !refused.empty()) {
+            return end(Status::refused(refused));
+        }
         if (p.exists && target != p.current) {
             Manifest cur;
             std::string text;
@@ -1732,6 +1754,9 @@ std::string thisBuildFormats() {
         {kSwapFormatName, kSwapRecordVersion, kSwapRecordVersion},
         // Its supervisor keeps a swapped server (server/swap_format.h): install swaps only under such a supervisor.
         {kSuperviseSwapFormatName, kSuperviseSwapVersion, kSuperviseSwapVersion},
+        // The drivers file it reads (ai-driver and named driver lines): a switch to a build that reads less while the
+        // file has such a line is refused (driversFileRefusal). The file is the person's: a build writes none.
+        {kDriversFileFormat, kDriversFileVersion, 1},
     };
     return formatsText(f);
 }

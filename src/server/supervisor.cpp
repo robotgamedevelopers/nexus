@@ -273,7 +273,7 @@ Output Supervisor::retireStale(Millis now) {
         return finish();
     }
     retiring_ = true;
-    out_.staleRetired = staleBuild_;
+    out_.staleRetired = true;            // retired at idle, whichever the reason
     out_.choiceRetired = !staleBuild_;
     endQuietly(now);
     advance(now);
@@ -284,6 +284,7 @@ Output Supervisor::configure(std::vector<std::string> command, std::string cwd, 
                               std::string line) {
     config_.command = std::move(command);
     config_.line = std::move(line);
+    config_.problem.clear();
     config_.cwd = std::move(cwd);
     config_.configured = std::move(configured);
     advance(now);
@@ -1122,10 +1123,12 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     staleBuild_ = false;
     deadline_.reset();
     if (counted && failed_ >= config_.maxFailedStarts) {
-        const std::string fix = lastFix_.empty()
-            ? "Check the driver configured in " + config_.configured + ", and run " + quoted(config_.command) +
-              " by hand to see what it says."
-            : sentence(lastFix_);
+        // A start refused because the AI's driver does not resolve (its choice does not read: config_.problem) has no
+        // program to run by hand: its cause says what to change in the file.
+        const std::string fix = !lastFix_.empty() ? sentence(lastFix_)
+            : !config_.problem.empty() ? "Correct " + config_.configured + " as that says; it is read at each start."
+            : "Check the driver configured in " + config_.configured + ", and run " + quoted(config_.command) +
+              " by hand to see what it says.";
         effect(Effect::What::Notice, "nexus stopped starting " + config_.name + "'s driver after " +
             std::to_string(failed_) + " failed starts in a row. The last: " +
             sentence(lastCause_.empty() ? lastFailure_ : lastCause_) + " " + fix + " Your next prompt to " +
@@ -1276,6 +1279,15 @@ void Supervisor::close(Millis now) {
 void Supervisor::startDriver(Millis now) {
     if (phase_ != Phase::None || (state_.waiting.empty() && state_.continuationPrompt.empty()) || held_ || down_ || !config_.here || !config_.present) {
         return;
+    }
+    // The choice as the drivers file says it now, read at this start, whatever brought it (a prompt, a recovery, a
+    // retry): the driver started is the line chosen at its start (models/DriverChoice.tla StartsOnRead). A file that
+    // names none now leaves no command: the start fails with why, and the other line never runs in its place.
+    if (config_.reread) {
+        Reread r = config_.reread();
+        config_.command = std::move(r.command);
+        config_.line = r.problem.empty() ? std::move(r.line) : std::string(kNoDriverLine);
+        config_.problem = std::move(r.problem);
     }
     childAgents_ = 0;
     harnessBusy_ = false;

@@ -69,8 +69,24 @@ struct DriverTable {
     std::map<std::string, std::string> choices;
     std::map<std::string, std::size_t> choiceLines;
     std::map<std::string, std::string> choiceProblems;
+    // Lines that do not read and concern no AI's start (a named driver line not of the form, which no AI can choose; a
+    // bare ai-driver line): "line <n>: <why and the fix>". Said by check-ais and once in the log, never in `errors`.
+    std::vector<std::string> lineProblems;
     std::string home;                                          // the home directory the table was read with
 };
+
+// The harness a driver line belongs to: the part before its colon (`codex` of `codex:native`, and of `codex`).
+std::string harnessOfLine(std::string_view line);
+
+// The driver line `ai` runs on, given the harness it runs: its ai-driver line's choice, else the harness's own line; ""
+// when its choice does not read (choiceProblems) or names another harness's line. The line may still be missing from
+// `drivers`. Everything that reads an AI's driver line goes through here (resolveDriver; BusGrants::refresh;
+// Drivers::accountRoutes; accountsFromDrivers), so that none reads the harness's own line for an AI that chose another.
+std::string chosenLine(const DriverTable& table, const std::string& ai, const std::string& harness);
+
+// One line for the server's log naming each line of `table` read from `path` that does not read and concerns no AI's
+// start (lineProblems), or "" when there is none.
+std::string lineProblemsNotice(const DriverTable& table, const std::string& path);
 
 // One line for the server's log naming every old name `table` read from `path`, or "" when it read none.
 std::string oldNamesNotice(const DriverTable& table, const std::string& path);
@@ -78,8 +94,8 @@ std::string oldNamesNotice(const DriverTable& table, const std::string& path);
 // The table in `text`. `home` is the home directory, for an AI with no directory or one starting ~/.
 DriverTable parseDriverTable(std::string_view text, const std::string& home);
 
-// An AI's driver: its command and directory, or (problem not empty) why it has none and how to give it one. `path`
-// is the file's path, for the fix.
+// An AI's driver: its command and directory, or (problem not empty) why it has none and how to give it one, and its
+// directory still (the one its ai line names, else the home directory). `path` is the file's path, for the fix.
 struct ResolvedDriver {
     std::vector<std::string> command;
     std::string cwd;
@@ -102,8 +118,9 @@ std::vector<std::string> unknownChoiceAIs(const DriverTable& table, const std::s
                                           const std::function<bool(const std::string&)>& isAI);
 
 // The accounts and AIs the table implies, for a server that had none (accounts/registry.h): an account for each
-// driver line that passes `--account <name>` (its provider the line's harness); each AI, linked to its harness's
-// account as its default when there is one, so that its sessions run on the account they ran on before; and each
+// driver line that passes `--account <name>` (its provider the line's harness); each AI, linked as its default to the
+// account its chosen driver line passes (chosenLine) when there is one, so that its sessions run on the account they
+// ran on before; and each
 // AI's one instance, named and placed on `machine` (this server's host), in the AI's directory; each AI
 // not limited ("limit": false), as its sessions ran before the field. Names
 // that are not names (accounts::isName) are left out.

@@ -280,6 +280,44 @@ std::string formatsRefusal(const Formats& target, const std::string& targetHash,
     return std::string();
 }
 
+std::uint32_t driversFileNeeds(std::string_view text, std::size_t* line) {
+    std::size_t number = 0;
+    while (!text.empty()) {
+        ++number;
+        const std::size_t newline = text.find('\n');
+        std::string_view rest = text.substr(0, newline);
+        text = newline == std::string_view::npos ? std::string_view() : text.substr(newline + 1);
+        const auto word = [&rest]() {
+            const std::size_t at = rest.find_first_not_of(" \t\r");
+            if (at == std::string_view::npos) return std::string_view();
+            rest.remove_prefix(at);
+            const std::size_t end = std::min(rest.find_first_of(" \t\r"), rest.size());
+            const std::string_view w = rest.substr(0, end);
+            rest.remove_prefix(end);
+            return w;
+        };
+        const std::string_view first = word();
+        if (first == "ai-driver" || (first == "driver" && word().find(':') != std::string_view::npos)) {
+            if (line != nullptr) *line = number;
+            return kDriversFileVersion;
+        }
+    }
+    return 1;
+}
+
+std::string driversFileRefusal(const Formats& target, const std::string& targetHash, std::string_view text,
+                               const std::string& path) {
+    std::size_t line = 0;
+    if (driversFileNeeds(text, &line) < kDriversFileVersion) return {};
+    const Format* t = findFormat(target, kDriversFileFormat);
+    if (t != nullptr && t->writes >= kDriversFileVersion) return {};
+    return "build " + targetHash + " does not read each AI's choice of driver (it reads " + kDriversFileFormat +
+           " up to version " + std::to_string(t == nullptr ? 1 : t->writes) + "), and " + path + " line " +
+           std::to_string(line) + " is an ai-driver or named driver line: that build would refuse the primary "
+           "conversation and start each AI that chose a driver on its harness's own line. Remove the ai-driver and "
+           "named driver lines first (each AI then runs its harness's own line), or choose a build that reads them";
+}
+
 std::string diskFormatsRefusal(const Formats& target, const std::string& targetHash, const DiskFormats& disk) {
     auto check = [&](const std::string& name, std::uint32_t need, const std::string& where) -> std::string {
         if (need == 0) {

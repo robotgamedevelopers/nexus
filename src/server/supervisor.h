@@ -113,6 +113,19 @@ constexpr std::size_t kReportBytes = 1024;
 constexpr int kMaxRecoveries = 3;
 constexpr Millis kRecoveryWindow = 10 * 60'000;
 
+// The line of Config::line when the drivers file names no driver the AI can run now (a choice or ai line that does not
+// read, a harness with no driver line): a driver still running on a line is then on one its AI no longer has, and is
+// retired at its quiet point as one on a line no longer chosen is (choiceMoved), and `stale` names it. Never a line's name:
+// those are lowercase letters, digits, - and one colon.
+inline constexpr const char* kNoDriverLine = "(none)";
+
+// What the drivers file says of the AI's driver now (Config::reread): its command and line, or why it has none.
+struct Reread {
+    std::vector<std::string> command;
+    std::string line;
+    std::string problem;   // not empty: no driver (command empty, line kNoDriverLine), and this is why, with the fix
+};
+
 // Which AI, how to start its driver, and the bounds.
 struct Config {
     std::string name;                   // the AI's name, as the notices say it
@@ -124,6 +137,12 @@ struct Config {
     // for the AI's next start; empty when none is known (the walks', a test's). A driver started on another line is
     // retired at its next quiet point (choiceMoved; models/DriverChoice.tla).
     std::string line;
+    // Read at every start (startDriver): the command and line the drivers file gives the AI then, so that a start no
+    // prompt or reload preceded (a recovery after a crash, a start after a failed one or after an exit) runs the line
+    // chosen at that start, never one read earlier (models/DriverChoice.tla StartsOnRead). Unset: the command and line
+    // as configured (the walks', a test's).
+    std::function<Reread()> reread{};
+    std::string problem;                // why the last read named no driver (Reread::problem), for the failed start
     std::string model;                  // the session's model and effort, written with each send (empty: the
     std::string effort;                 // harness's default)
     std::string account;                // the session's account: a driver runs under the one it was started with
@@ -216,8 +235,10 @@ struct Output {
     std::optional<std::string> answeredOn;
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
-    bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it
-    bool choiceRetired = false; // ... or one started on a driver line its AI no longer has chosen (choiceMoved)
+    // The step ended a driver at its quiet point on purpose (retireStale): one adopted from an older build, or one on a
+    // driver line its AI no longer has chosen. Whatever counts the drivers a server retired at idle counts both.
+    bool staleRetired = false;
+    bool choiceRetired = false; // ... and it was for a moved choice (choiceMoved), not a build: the log says which
     bool operator==(const Output&) const = default;
 };
 
@@ -360,6 +381,7 @@ public:
     // does not carry it; it is stale by build, and retired at the same quiet point). line(): the one read now.
     const std::string& driverLine() const { return driverLine_; }
     const std::string& line() const { return config_.line; }
+    const std::string& configProblem() const { return config_.problem; }   // Config::problem
     // The driver alive runs a line other than the one its AI has chosen now (models/DriverChoice.tla Moved): it is
     // retired exactly as a stale one is (retireStale), at its next quiet point, never cutting work.
     bool choiceMoved() const {

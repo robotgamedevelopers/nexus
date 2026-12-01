@@ -169,16 +169,32 @@ void choiceRefusals() {
     refused("ai-driver ada\n", "ada", "line 7: an ai-driver line is `ai-driver <ai> <harness>[:<name>]`");
     refused("ai-driver ada codex:native extra\n", "ada", "an ai-driver line is `ai-driver <ai> <harness>[:<name>]`");
     refused("ai-driver ada codex:Bad!\n", "ada", "an ai-driver line is");
-    // A named driver line not of the form, and an ai line naming a named driver: the file's own errors.
-    const DriverTable bad =
-        parseDriverTable("driver codex:Na/me /bin/x\ndriver :x /bin/x\nai ada codex:native\n", "/h");
-    CHECK(bad.errors.size() == 3 && bad.drivers.empty() && bad.ais.empty());
-    if (bad.errors.size() == 3) {
-        CHECK(has(bad.errors[0], "line 1: a named driver line is `driver <harness>:<name> <program> [<argument>...]`"));
-        CHECK(has(bad.errors[1], "line 2: a named driver line"));
-        CHECK(has(bad.errors[2], "line 3: an ai line names a harness, not a named driver; name the harness here and "
-                                 "choose its driver with `ai-driver ada codex:native`"));
+    // Lines that do not read and concern no start, or one AI's only: never the file's errors, which refuse the primary
+    // conversation (Drivers::resolve). A named driver line not of the form is said, with its fix, by check-ais and
+    // once in the log (lineProblems); no AI can choose it, since an ai-driver line naming it does not read either.
+    const std::string primary = "primary codex main /w\nprimary-driver codex /bin/rpc\n";
+    const DriverTable bad = parseDriverTable(primary + lines +
+        "driver codex:Na/me /bin/x\ndriver :x /bin/x\ndriver codex: /bin/x\ndriver claude:next_v2 /bin/x\n"
+        "driver codex:Alt /bin/x\nai-driver\nai dee codex:native\n", "/h");
+    CHECK(bad.errors.empty());
+    CHECK(bad.primary.has_value() && bad.primaryDrivers.contains("codex"));
+    CHECK(bad.drivers.size() == 3);   // codex, codex:native, claude: none of the malformed ones
+    CHECK(bad.lineProblems.size() == 6);
+    if (bad.lineProblems.size() == 6) {
+        for (std::size_t i = 0; i < 5; ++i) {
+            CHECK(has(bad.lineProblems[i], "line " + std::to_string(9 + i) + ": a named driver line is "
+                      "`driver <harness>:<name> <program> [<argument>...]`, its harness and name of lowercase letters, "
+                      "digits and -; no AI can choose this one until it reads"));
+        }
+        CHECK(bad.lineProblems[5] == "line 14: an ai-driver line is `ai-driver <ai> <harness>[:<name>]`, and this one "
+                                     "names no AI; complete it or remove it");
     }
+    // An ai line naming a named driver refuses that AI only, with the fix.
+    const ResolvedDriver dee = resolveDriver(bad, "dee", "/d/drivers");
+    CHECK(dee.command.empty() && has(dee.problem, "so the prompt was not sent") &&
+          has(dee.problem, "line 15: an ai line names a harness, not a named driver; name the harness here and "
+                           "choose its driver with `ai-driver dee codex:native`"));
+    for (const char* other : {"ada", "bo", "cy"}) CHECK(resolveDriver(bad, other, "/d/drivers").problem.empty());
     // An unknown AI: nothing changes for anyone, and check-ais says so with the fix.
     const DriverTable stray =
         parseDriverTable(lines + "ai-driver zed codex:native\nai-driver dee codex:native\n", "/h");
@@ -214,6 +230,19 @@ void seed() {
     // A host name that is not a machine's: no instances, the accounts as before.
     const nexus::accounts::Registry odd = accountsFromDrivers(t, "");
     CHECK(odd.ais.size() == 2 && odd.ais[0].instances.empty());
+    // An AI's account is its chosen line's (ai-driver), never its harness's own line's; a choice that does not read
+    // links it to none.
+    const DriverTable chosen = parseDriverTable(
+        "driver codex /bin/cx --account main\ndriver codex:alt /bin/alt --account other\n"
+        "ai ada codex\nai bo codex\nai cy codex\nai-driver ada codex:alt\nai-driver cy codex:nope\n", "/h");
+    const nexus::accounts::Registry c = accountsFromDrivers(chosen, "studio");
+    CHECK((c.accounts == std::vector<nexus::accounts::Account>{{"main", "codex"}, {"other", "codex"}}));
+    CHECK(c.ais.size() == 3);
+    if (c.ais.size() == 3) {
+        CHECK(c.ais[0].name == "ada" && c.ais[0].preferred == "other");
+        CHECK(c.ais[1].name == "bo" && c.ais[1].preferred == "main");
+        CHECK(c.ais[2].name == "cy" && c.ais[2].accounts.empty());
+    }
 }
 
 } // namespace

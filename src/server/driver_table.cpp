@@ -62,10 +62,24 @@ bool isNamedLine(std::string_view line) {
         accounts::isProvider(line.substr(colon + 1));
 }
 
-// The harness a driver line belongs to: the part before the colon.
-std::string_view harnessOfLine(std::string_view line) { return line.substr(0, line.find(':')); }
-
 } // namespace
+
+std::string harnessOfLine(std::string_view line) { return std::string(line.substr(0, line.find(':'))); }
+
+std::string chosenLine(const DriverTable& table, const std::string& ai, const std::string& harness) {
+    if (harness.empty() || table.choiceProblems.contains(ai)) return {};
+    const auto chosen = table.choices.find(ai);
+    if (chosen == table.choices.end()) return harness;
+    return harnessOfLine(chosen->second) == harness ? chosen->second : std::string();
+}
+
+std::string lineProblemsNotice(const DriverTable& table, const std::string& path) {
+    if (table.lineProblems.empty()) return {};
+    std::string said = path + " has lines that do not read; no AI runs on them:";
+    for (const std::string& p : table.lineProblems) said += " " + p + ";";
+    said.back() = '.';
+    return said;
+}
 
 std::string DriverTable::Primary::instance() const {
     return sha256Hex(harness + '\0' + account + '\0' + cwd + '\0' + resume).substr(0, 32);
@@ -99,11 +113,17 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
             else if (w[i] == kOldAIDriver) table.oldNames.push_back(where + "`" + w[i] + "` is `ai-driver` now");
         }
         if (w[0] == "driver" && w.size() >= 3 && w[1].find(':') != std::string::npos && !isNamedLine(w[1])) {
-            table.errors.push_back(where + "a named driver line is `driver <harness>:<name> <program> [<argument>...]`,"
-                " its name of lowercase letters, digits and -");
+            // No AI can choose it (an ai-driver line naming it does not read either), so it refuses no one's start, and
+            // never the primary conversation's (DriverTable::lineProblems).
+            table.lineProblems.push_back(where + "a named driver line is `driver <harness>:<name> <program> "
+                "[<argument>...]`, its harness and name of lowercase letters, digits and -; no AI can choose this one "
+                "until it reads");
         } else if (w[0] == "driver" && w.size() >= 3) {
             table.drivers[w[1]] = std::vector<std::string>(w.begin() + 2, w.end());
-        } else if (w[0] == "ai-driver" && w.size() >= 2) {
+        } else if (w[0] == "ai-driver" && w.size() == 1) {
+            table.lineProblems.push_back(where + "an ai-driver line is `ai-driver <ai> <harness>[:<name>]`, and this one "
+                "names no AI; complete it or remove it");
+        } else if (w[0] == "ai-driver") {
             const std::string& ai = w[1];
             if (const auto first = table.choiceLines.find(ai); first != table.choiceLines.end()) {
                 table.choices.erase(ai);
@@ -128,8 +148,9 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
                 (w[0] == "signin" ? table.signins : table.primaryDrivers)[w[1]] = std::move(command);
             }
         } else if (isAILine(w[0]) && (w.size() == 3 || w.size() == 4) && w[2].find(':') != std::string::npos) {
-            table.errors.push_back(where + "an ai line names a harness, not a named driver; name the harness here and "
-                "choose its driver with `ai-driver " + w[1] + " " + w[2] + "`");
+            // That AI's start is refused with the fix, and no other's (choiceProblems): it ran on no driver before either.
+            table.choiceProblems[w[1]] = where + "an ai line names a harness, not a named driver; name the harness "
+                "here and choose its driver with `ai-driver " + w[1] + " " + w[2] + "`";
         } else if (isAILine(w[0]) && (w.size() == 3 || w.size() == 4)) {
             std::string cwd = w.size() == 4 ? w[3] : home;
             if (cwd == "~" || cwd.rfind("~/", 0) == 0) {
@@ -179,7 +200,18 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
     for (const std::string& e : table.errors) {
         errors += " " + path + " " + e + ".";
     }
+    // The AI's directory is its ai line's whatever its driver, and is given with a problem too: a supervisor made while
+    // the AI has none (an adoption, a server start) keeps the directory its driver runs in, so the driver is never
+    // ended at its next idle point as moved to no directory (Supervisor::retire), hold and unreported work aside.
     auto f = table.ais.find(name);
+    r.cwd = f != table.ais.end() ? f->second.cwd : table.home;
+    // The AI's choice of driver line (ai-driver), or its ai line, that does not read refuses this AI's start with the
+    // fix, whatever else gives it a harness. It never falls back to the harness's own line.
+    if (const auto p = table.choiceProblems.find(name); p != table.choiceProblems.end()) {
+        r.problem = name + "'s choice of driver in " + path + " does not read, so the prompt was not sent: " +
+            p->second + ". The file is read at each prompt.";
+        return r;
+    }
     const std::string harness = harnessOf(table, name, accountHarness);
     if (harness.empty()) {
         r.problem = name + " has no driver, so the prompt was not sent. Link an account to " + name + " in ais.json "
@@ -188,20 +220,13 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
             "[<argument>...]` there. The file is read at each prompt." + errors;
         return r;
     }
-    // The AI's choice of driver line (ai-driver): one that does not read, or names another harness's line, refuses
-    // this AI's start with the fix. It never falls back to the harness's own line.
-    if (const auto p = table.choiceProblems.find(name); p != table.choiceProblems.end()) {
-        r.problem = name + "'s choice of driver in " + path + " does not read, so the prompt was not sent: " +
-            p->second + ". The file is read at each prompt.";
-        return r;
-    }
-    const auto chosen = table.choices.find(name);
-    const std::string line = chosen != table.choices.end() ? chosen->second : harness;
-    if (harnessOfLine(line) != harness) {
-        r.problem = name + " runs " + harness + ", but `ai-driver " + name + " " + line + "` in " + path +
-            " (line " + std::to_string(table.choiceLines.at(name)) + ") chooses a driver of " +
-            std::string(harnessOfLine(line)) + ", so the prompt was not sent. Choose `" + harness + "` or a `" +
-            harness + ":<name>` line, or remove the ai-driver line; the file is read at each prompt.";
+    const std::string line = chosenLine(table, name, harness);
+    if (line.empty()) {
+        const std::string other = table.choices.at(name);
+        r.problem = name + " runs " + harness + ", but `ai-driver " + name + " " + other + "` in " + path +
+            " (line " + std::to_string(table.choiceLines.at(name)) + ") chooses a driver of " + harnessOfLine(other) +
+            ", so the prompt was not sent. Choose `" + harness + "` or a `" + harness + ":<name>` line, or remove the "
+            "ai-driver line; the file is read at each prompt.";
         return r;
     }
     auto d = table.drivers.find(line);
@@ -216,7 +241,6 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
         if (r.command[i] == "{ai}" || r.command[i] == kOldAIPlaceholder) r.command[i] = name;
         else if (r.command[i] == "{harness}") r.command[i] = harness;
     }
-    r.cwd = f != table.ais.end() ? f->second.cwd : table.home;
     r.line = line;
     return r;
 }
@@ -238,11 +262,12 @@ namespace nexus::server {
 
 accounts::Registry accountsFromDrivers(const DriverTable& table, const std::string& machine) {
     accounts::Registry r;
-    std::map<std::string, std::string> accountOf;   // harness: the account its line passes
-    for (const auto& [harness, command] : table.drivers) {
+    std::map<std::string, std::string> accountOf;   // driver line: the account it passes
+    for (const auto& [line, command] : table.drivers) {
+        const std::string harness = harnessOfLine(line);
         for (std::size_t i = 0; i + 1 < command.size(); ++i) {
             if (command[i] == "--account" && accounts::isName(command[i + 1]) && accounts::isProvider(harness)) {
-                accountOf[harness] = command[i + 1];
+                accountOf[line] = command[i + 1];
                 if (r.account(command[i + 1]) == nullptr) {
                     r.accounts.push_back(accounts::Account{command[i + 1], harness});
                 }
@@ -257,7 +282,7 @@ accounts::Registry accountsFromDrivers(const DriverTable& table, const std::stri
         }
         accounts::AI fr{name, {}, {}};
         fr.limit = false;   // it ran unlimited before the field: nothing changes under the person (docs/accounts.md)
-        auto a = accountOf.find(f.harness);
+        auto a = accountOf.find(chosenLine(table, name, f.harness));   // its chosen line's: none when it does not read
         if (a != accountOf.end() && r.account(a->second)->provider == f.harness) {
             fr.accounts = {a->second};
             fr.preferred = a->second;

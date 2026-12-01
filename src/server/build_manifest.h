@@ -95,6 +95,21 @@ inline const std::vector<std::string> kCheckedFormats{"store-record", "store-sna
 std::string formatsRefusal(const Formats& target, const std::string& targetHash, const Formats& current,
                            const std::string& currentHash);
 
+// The drivers file's format (docs/driver-protocol.md, "Choosing an AI's driver"): version 2 reads each AI's choice of
+// driver (ai-driver lines) and named driver lines (driver <harness>:<name>). A build that states no drivers-file format
+// reads version 1, and reads a version 2 file wrongly: an ai-driver line is one it does not know, which refuses the
+// primary conversation, and the AIs that chose a driver start on their harness's own line, silently.
+inline constexpr const char* kDriversFileFormat = "drivers-file";
+inline constexpr std::uint32_t kDriversFileVersion = 2;
+// The version the drivers file `text` needs of its reader: 2 when it has an ai-driver or a named driver line (and *line
+// is that line's number), 1 otherwise. Read by its words alone, so that a line any parser refuses counts too.
+std::uint32_t driversFileNeeds(std::string_view text, std::size_t* line = nullptr);
+// Empty when `target` reads the drivers file `text` (at `path`) as it is; else the one-line refusal naming the build,
+// the line and the fix. Checked by every switch that makes a build current but a rollback, which goes back to the build
+// that read the file before the switch (and so never reads it worse than before).
+std::string driversFileRefusal(const Formats& target, const std::string& targetHash, std::string_view text,
+                               const std::string& path);
+
 // What the server directory's store and config files on disk actually require a reader to know (0: nothing written for
 // that format yet). Checked by `builds back` and write-downgrading `builds current` (layer 5, models/migration).
 struct DiskFormats {

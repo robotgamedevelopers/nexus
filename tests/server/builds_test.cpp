@@ -213,6 +213,25 @@ void formats() {
     CHECK(has(formatsRefusal(tgt, kH2, cur, kH1), "states no config"));
     // A current that states nothing has nothing to check.
     CHECK(formatsRefusal(tgt, kH2, Formats{}, kH1).empty());
+
+    // The drivers file: this build reads its version 2 (ai-driver and named driver lines); one with such a line needs
+    // it, one without needs 1, which every build reads.
+    CHECK(readFormats(thisBuildFormats(), &f, &why) && findFormat(f, "drivers-file") != nullptr &&
+          findFormat(f, "drivers-file")->writes == 2);
+    std::size_t line = 0;
+    CHECK(driversFileNeeds("driver codex /x\nai ada codex\n") == 1);
+    CHECK(driversFileNeeds("# ai-driver ada codex:n\ndriver codex /x\n  ai-driver   ada codex:n\n", &line) == 2 &&
+          line == 3);
+    CHECK(driversFileNeeds("driver codex:n /x\n", &line) == 2 && line == 1);
+    CHECK(driversFileNeeds("ai-driver\n", &line) == 2 && line == 1);   // a bare one counts: an older parser refuses it
+    CHECK(driversFileNeeds("driver\n") == 1 && driversFileNeeds("") == 1);
+    const std::string file = "driver codex /x\ndriver codex:n /y\n";
+    CHECK(driversFileRefusal(f, kH2, file, "/s/drivers").empty());
+    CHECK(driversFileRefusal(Formats{}, kH2, "driver codex /x\n", "/s/drivers").empty());
+    const std::string refused = driversFileRefusal(Formats{}, kH2, file, "/s/drivers");
+    CHECK(has(refused, "build " + kH2 + " does not read each AI's choice of driver (it reads drivers-file up to "
+                       "version 1), and /s/drivers line 2 is an ai-driver or named driver line"));
+    CHECK(readFormats("format drivers-file 1 1\n", &tgt, &why) && !driversFileRefusal(tgt, kH2, file, "/d").empty());
 }
 
 void names() {

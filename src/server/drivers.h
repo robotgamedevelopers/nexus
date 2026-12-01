@@ -166,6 +166,12 @@ public:
         // busy, so that a stale driver of one, idle with neither, runs nothing (Supervisor::adoptedFromSwap): only
         // such a driver is retired at idle. The server's config may name others (`retire-at-idle`, docs/builds.md).
         std::set<std::string> retireAtIdle{kRetireAtIdleHarnesses.begin(), kRetireAtIdleHarnesses.end()};
+        // A reversed fault of the driver-choice trace walk (tests/server/driver_choice_test), and nothing else:
+        // NoReread starts each driver on the line read last, not the one read at that start (models/DriverChoice.tla
+        // "no_reread"); FileHarness judges a moved driver by the harness the file gives its AI now, not the one it runs
+        // ("file_harness"). The server never sets it.
+        enum class ChoiceFault { None, NoReread, FileHarness };
+        ChoiceFault choiceFault = ChoiceFault::None;
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -356,6 +362,7 @@ private:
     };
     mutable std::map<std::string, CatalogCache> catalogs_;
     mutable std::string oldNamesSaid_;   // the drivers file's old-name notice last logged (readDriverTable)
+    mutable std::string lineProblemsSaid_;   // its lines that do not read and concern no AI, last logged (likewise)
     const sync::SessionStore& store_;
     Options options_;
     Host* host_ = nullptr;
@@ -386,8 +393,12 @@ private:
     // (an ask read and not yet given to the hub, or a request the hub holds open for the session): its sign-in is
     // never cut. Appended to `out`.
     void retireStale(sync::SessionId id, Supervisor& sup, Output& out, Millis now) const;
-    std::string sessionHarness(sync::SessionId id) const;   // the harness the session's driver runs
+    // What retireStale judges a stale or moved driver by: whether the harness of the line it runs reports all its work,
+    // and whether its AI holds it (ais.json's retire_at_idle). `stale` judges the same way.
+    void judge(sync::SessionId id, Supervisor& sup) const;
+    std::string sessionHarness(sync::SessionId id) const;   // the harness the file gives the session's AI now
     bool retireAtIdleOf(sync::SessionId id) const;          // its AI's retire_at_idle (ais.json; true when absent)
+    std::string adoptedHarness(sync::SessionId id, const Supervisor& sup) const;   // the harness an adopted driver runs
     bool waitsForSecret(sync::SessionId id) const;
     struct SendMail {
         sync::SessionId session;

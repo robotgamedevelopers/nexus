@@ -334,8 +334,9 @@ std::vector<Subject> subjects(const World& w) {
         s.harness = harnessOf(w.table, ai.name, s.accountProvider);
         s.harnessFromAccount = !w.table.ais.contains(ai.name) && !s.harness.empty();
         s.driverProblem = r.problem;
+        s.driverLine = r.line.empty() ? s.harness : r.line;   // the AI's chosen line, which the fixes name
         s.command = r.command;
-        s.cwd = r.cwd;
+        s.cwd = r.problem.empty() ? r.cwd : std::string();   // with no driver, no directory checked (as before)
         s.takesAccount = has(s.command, "--account");
         for (std::size_t i = 1; i + 1 < s.command.size(); ++i)
             if (s.command[i] == "--account" && !s.account.empty()) s.command[i + 1] = s.account;
@@ -439,14 +440,14 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
     if (const int e = findProgram(s.command.front(), files); e != 0) {
         return notReady("driver", s.name + "'s driver program " + s.command.front() + " cannot be run (" +
                         std::strerror(e) + ").",
-                        "Correct the `driver " + s.harness + "` line in " + tablePath + ", or install the driver "
+                        "Correct the `driver " + s.driverLine + "` line in " + tablePath + ", or install the driver "
                         "there; the file is read at each prompt.");
     }
     if (const std::string binary = after(s.command, "--binary"); !binary.empty()) {
         if (const int e = files.executable(binary); e != 0) {
             return notReady("harness", s.name + "'s harness, " + s.harness + ", is not at " + binary + " (" +
                             std::strerror(e) + ").",
-                            "Install " + s.harness + " there, or correct `--binary` in the `driver " + s.harness +
+                            "Install " + s.harness + " there, or correct `--binary` in the `driver " + s.driverLine +
                             "` line of " + tablePath + ".");
         }
     }
@@ -496,7 +497,7 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
               const std::string& serverPath) {
     if (!r.spawnError.empty()) {
         return notReady("driver", s.name + "'s driver could not be started: " + r.spawnError + ".",
-                        "Correct the `driver " + s.harness + "` line in the drivers file, or install the driver there.");
+                        "Correct the `driver " + s.driverLine + "` line in the drivers file, or install the driver there.");
     }
     std::optional<driver::Hello> hello;
     std::optional<driver::Error> error;
@@ -522,7 +523,7 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
         if (!checks && !launcher && e.code != driver::ErrorCode::NoCredential) {
             return Verdict{Readiness::Unknown, line(s.name + "'s driver is older than this nexus-server's start "
                            "check, so whether " + s.name + " can start is known only at its first prompt."),
-                           line("Point the `driver " + s.harness + "` line of the drivers file at the drivers of this "
+                           line("Point the `driver " + s.driverLine + "` line of the drivers file at the drivers of this "
                                 "nexus-server's build (~/.nexus/server/current/drivers)."), "driver"};
         }
         if (e.code == driver::ErrorCode::NoCredential || e.check == "account") {
@@ -548,7 +549,7 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
         if (e.check == "harness") {
             return notReady("harness", s.name + "'s harness, " + s.harness + ", does not start: " + e.cause,
                             e.fix.empty() ? "Reinstall " + s.harness + ", or correct `--binary` in the `driver " +
-                            s.harness + "` line of the drivers file." : e.fix);
+                            s.driverLine + "` line of the drivers file." : e.fix);
         }
         return notReady(e.check.empty() ? "driver" : e.check, s.name + "'s driver refused to start: " + e.cause,
                         e.fix.empty() ? "Correct what the reason names, and the check runs again by itself." : e.fix);
@@ -557,10 +558,10 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
         if (r.timedOut) {
             return notReady("driver", s.name + "'s driver said nothing within " + std::to_string(kProbeMs / 1000) +
                             " s of its start.", "See ~/.nexus/server/server.log for what it wrote; correct the "
-                            "`driver " + s.harness + "` line of the drivers file, or install the driver again.");
+                            "`driver " + s.driverLine + "` line of the drivers file, or install the driver again.");
         }
         return notReady("driver", s.name + "'s driver ended " + howEnded(r.status) + " before its hello.",
-                        "See ~/.nexus/server/server.log for what it wrote; correct the `driver " + s.harness +
+                        "See ~/.nexus/server/server.log for what it wrote; correct the `driver " + s.driverLine +
                         "` line of the drivers file, or install the driver again.");
     }
     if (hello->protocol != driver::kProtocolVersion) {
@@ -576,7 +577,7 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
     if (!checks) {
         return Verdict{Readiness::Unknown, line(s.name + "'s driver is older than this nexus-server's start check, "
                        "so whether " + s.name + " can start is known only at its first prompt."),
-                       line("Point the `driver " + s.harness + "` line of the drivers file at the drivers of this "
+                       line("Point the `driver " + s.driverLine + "` line of the drivers file at the drivers of this "
                             "nexus-server's build (~/.nexus/server/current/drivers)."), "driver"};
     }
     if (r.timedOut) {

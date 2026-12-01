@@ -559,6 +559,23 @@ void refusals() {
     o = run({"current", hashOf(old)});
     CHECK(o.exit == kExitRefused && has(o.err, "store-record") && has(o.err, "could not read"));
     CHECK(pointer().first == ha);
+    // The drivers file's rule: a build from before each AI's choice of driver (no drivers-file format) is never made
+    // current while the drivers file has an ai-driver line; with the line gone, it is.
+    std::string before = thisBuildFormats();
+    before.erase(before.find("format drivers-file"));
+    const fs::path pre = makeTree("pre", "program pre", "driver pre", before);
+    CHECK(run({"place", pre.string(), "--evidence", evidenceFor(pre, "pre").string()}).exit == kExitOk);
+    writeFile(fs::path(serverDir) / "drivers", "driver codex /bin/rpc\ndriver codex:native /bin/n\nai ada codex\n"
+                                               "ai-driver ada codex:native\n");
+    o = run({"current", hashOf(pre)});
+    CHECK(o.exit == kExitRefused && has(o.err, "drivers-file up to version 1") && has(o.err, "/drivers line 2") &&
+          has(o.err, "Remove the ai-driver and named driver lines first"));
+    CHECK(pointer().first == ha);
+    writeFile(fs::path(serverDir) / "drivers", "driver codex /bin/rpc\nai ada codex\n");
+    o = run({"current", hashOf(pre)});
+    CHECK(o.exit == kExitOk && pointer().first == hashOf(pre));
+    CHECK(run({"current", ha}).exit == kExitOk && pointer().first == ha);
+    fs::remove(fs::path(serverDir) / "drivers");
     // A tampered file in a placed build: verify says damaged, and it is not made current.
     const fs::path e = makeTree("e", "program E", "driver E");
     CHECK(run({"place", e.string(), "--evidence", evidenceFor(e, "e").string()}).exit == kExitOk);
