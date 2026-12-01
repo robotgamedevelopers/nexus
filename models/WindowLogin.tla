@@ -241,6 +241,9 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
+\* What TLC tells states apart by: every variable but op, the step's name for the trace, which no property reads.
+View == <<acct, need, offer, flows, queue, applied, link, sent, login, claim, owned, sel, out>>
+
 ----------------------------------------------------------------------------
 TypeOK ==
     /\ acct \in Accts /\ need \in [Accts -> BOOLEAN] /\ flows \in 0..MaxFlow

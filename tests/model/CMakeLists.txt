@@ -981,11 +981,13 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 # The window's account state for a conversation (models/WindowLogin.tla, src/frame_host.cpp startLogin, settleLogin,
 # activateSignIn, switchAccount and pollLink): a switch only to an account the server says is signed in, one in flight,
 # a pending sign-in always on a live flow, nothing held over a lost link, and no switch waited for once every action is
-# answered or cut. The spec per commit, and a reversed witness per rule: the window before 2026-12-01 twice (a
+# answered or cut. The spec per commit (three actions, two flows; four and three in the nightly's
+# window-login-full shard), and a reversed witness per rule: the window before 2026-12-01 twice (a
 # reopened sign-in that outlived its flow and switched later; a cut switch waited for), a settle that switches over
 # one in flight, a menu pick that does not check sign-in, a lost link that keeps the sign-in. Bound to FrameHost by
 # tests/window/window_login_walk.cpp (macOS: the nightly's model-window).
 tlc_test(tlc_window_login_spec WindowLogin WindowLogin.cfg pass)
+tlc_test(tlc_window_login_spec_full WindowLogin WindowLoginFull.cfg pass WORKERS 8 SHARD)
 foreach(row "reopen;Reopen;FlowLive" "stuck_cut;StuckCut;SelectionSettles" "double;Double;OneSwitchInFlight"
             "blind;Blind;SwitchOnTruth" "keep;Keep;LostHoldsNothing")
     list(GET row 0 name)
