@@ -78,8 +78,8 @@ set(PR_CHARSET_LEGACY OFF CACHE BOOL "" FORCE)
 
 include(FetchContent)
 FetchContent_Declare(prax
-    URL https://codeload.github.com/pdoane/prax/tar.gz/87bcd16a6657ab8d93573cdf1291ba14c169f0dc
-    URL_HASH SHA256=9bb8fc2473af41ae1cef8a19d61444db82125a2477ea7b95faa24adb43f25909
+    URL https://codeload.github.com/pdoane/prax/tar.gz/d02474bf97a79b55b89d45914eefab22404a0832
+    URL_HASH SHA256=25eaaf62b2e85409cec0a9ad18b5d83194cad3bbbc143da4952c91f7695416a2
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)

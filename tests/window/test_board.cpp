@@ -27,6 +27,7 @@
 #include "pr/ui.h"
 
 #include "board.h"
+#include "ui_compositor.h"
 #include "model.h"
 #include "style.h"
 #include "view.h"
@@ -268,7 +269,7 @@ struct Harness {
         prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, false);
         kit = prKitCreate(ui, &theme);
         PraxBoard::Desc b;
@@ -299,7 +300,7 @@ struct Harness {
         });
         delete board;
         prKitDestroy(kit);
-        prUiDestroy(ui);
+        destroyUi(ui);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);

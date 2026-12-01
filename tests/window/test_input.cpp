@@ -28,6 +28,7 @@
 #include "pr/ui_text_edit.h"
 
 #include "test_link_port.h"
+#include "ui_compositor.h"
 
 #include "model.h"
 #include "style.h"
@@ -230,7 +231,7 @@ struct Harness {
         prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        ui = createUi(tree);
         look.overlay = overlay;
         PrKitTheme theme = windowTheme(fonts, overlay);
         kit = prKitCreate(ui, &theme);
@@ -249,7 +250,7 @@ struct Harness {
 
     ~Harness() {
         prKitDestroy(kit);
-        prUiDestroy(ui);
+        destroyUi(ui);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);

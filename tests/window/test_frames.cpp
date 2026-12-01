@@ -56,6 +56,7 @@
 #include "pr/ui.h"
 
 #include "board.h"
+#include "ui_compositor.h"
 #include "font_prefetch.h"
 #include "frame_host.h"
 #include "hitch.h"
@@ -249,7 +250,6 @@ struct Window {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrDrawList* list = prDrawListCreate();
-    const PrLayoutScene* scene = nullptr;
     Look look;
     View view;
     BoardServer server;
@@ -291,7 +291,7 @@ struct Window {
         warmShaper(shaper, fonts, true);
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, true);
         kit = prKitCreate(ui, &theme);
         look.overlay = true;
@@ -346,10 +346,9 @@ struct Window {
         view.terminals = nullptr;
         board.reset();
         terminals.reset();
-        prLayoutSceneRelease(scene);
         prDrawListRelease(list);
         prKitDestroy(kit);
-        prUiDestroy(ui);
+        destroyUi(ui);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);
@@ -392,19 +391,10 @@ struct Window {
         }
         {
             HitchScope scope(&hitch, Phase::Draw);
-            const PrLayoutScene* taken = prLayoutTreeScene(tree);
-            prLayoutSceneRelease(scene);
-            scene = taken;
-            std::vector<PrLayoutSceneScroll> scrolls(prLayoutSceneScrolls(tree, scene, nullptr, 0));
-            prLayoutSceneScrolls(tree, scene, scrolls.data(), uint32_t(scrolls.size()));
-            PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
-            options.scrolls = scrolls.data();
-            options.scrollCount = uint32_t(scrolls.size());
-            options.canvasFilled = true;
+            // As Prax's studio window draws: the frame committed the tree's scene to the compositor, whose frame
+            // records it in the target's pixels.
             prDrawListClear(list);
-            prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{2, 2}));
-            prLayoutScenePlay(scene, list, &options);
-            prDrawListPopTransform(list);
+            prLayoutCompositorPlay(prUiCompositor(ui), 0, list);
         }
         if (hitch.frames() == 0) {
             // The window's first frame, whatever its time: its work, CPU time and phases, for the case's report.

@@ -21,22 +21,14 @@ std::string_view view(PrStringView s) {
     return s.data != nullptr ? std::string_view(s.data, s.size) : std::string_view();
 }
 
-// Prax's JSON reader has no strict mode: it reads ill-formed UTF-8 and an escaped lone surrogate as U+FFFD without an
-// error, and prUtf8Validate passes surrogates. So a line is checked here before and after it is read.
+// Prax's JSON reader refuses ill-formed UTF-8 but reads an escaped lone surrogate as U+FFFD without an error, so a line
+// is checked here before it is read (to say which byte is not UTF-8) and after (for the lone surrogate).
 
-// The offset of the first byte of `text` that is not well-formed UTF-8, or npos. A sequence decodes as U+FFFD here
-// only if it is ill-formed or is U+FFFD itself; U+0000 (which prUtf8DecodeScalar also turns into U+FFFD) is left for
-// the JSON reader to refuse.
+// The offset of the first byte of `text` that is not well-formed UTF-8 (a surrogate included), or npos. U+0000 is
+// well-formed, and is left for the JSON reader to refuse.
 std::size_t illFormedAt(std::string_view text) {
-    std::size_t at = 0;
-    while (at < text.size()) {
-        std::uint32_t codePoint = 0;
-        const std::uint32_t n = prUtf8DecodeScalar(pr(text), at, &codePoint);
-        if (codePoint == kPrUtf8Replacement && text[at] != '\0' && text.substr(at, n) != "\xEF\xBF\xBD")
-            return at;
-        at += n;
-    }
-    return std::string_view::npos;
+    const std::size_t valid = prUtf8Validate(pr(text));
+    return valid == text.size() ? std::string_view::npos : valid;
 }
 
 // The offset of an escaped lone surrogate in `text`, which is JSON that Prax read, or npos.

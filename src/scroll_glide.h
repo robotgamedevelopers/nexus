@@ -1,5 +1,7 @@
-// The sprint board's smooth scrolling, as Safari scrolls on macOS, where Prax's HTML view jumps: its mouse wheel scrolls
-// 40 px a line at once, and its keys a line, a page less a line, or to an end at once (html_view.cpp 1378, 614, 908).
+// The sprint board's smooth scrolling, as Safari scrolls on macOS. Prax's HTML view scrolls a key or a wheel's notch
+// smoothly itself (html_view.cpp scrollByKey, scrollWheel; pr/layout_scroller.h: √d / 60 s, eased), but with none of
+// the motion below (a held arrow's speed, momentum, the bounce and the rubber band, tuned by the owner), so the board
+// takes where Prax's scroll heads (GlidePage::heading) and moves the page there itself.
 //
 // The page's scroll is a motion over time in CSS px, one of:
 //   Coast   momentum toward a target: the speed is k times the distance left, so it decays by kCoastDecayPerMs each
@@ -18,7 +20,8 @@
 // curve, (1 - 1 / (x c / d + 1)) d, of how far past it is, x, over the view's height d.
 //
 // A trackpad's pixels and momentum come from macOS through the deltas and scroll at once; they take the page from
-// wherever it shows. Rubber-banding a trackpad needs the gesture's phases, which Prax does not report.
+// wherever it shows. Rubber-banding a trackpad needs the gesture's phases, which Prax now reports
+// (PrAppScrollEvent::phase) and this does not use yet.
 //
 // Pure: time is an argument, in seconds; nothing here reads a clock. GlideScroller acts on the page through GlidePage.
 
@@ -102,6 +105,9 @@ class GlidePage {
 public:
     virtual ~GlidePage() = default;
     virtual double top() = 0;
+    // Where the page is heading: the target of a smooth scroll Prax runs (its view scrolls keys and a wheel's notches
+    // smoothly itself), else its top.
+    virtual double heading() { return top(); }
     virtual void setTop(double y) = 0;
     virtual double max() = 0;
     virtual double height() = 0;

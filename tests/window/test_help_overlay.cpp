@@ -37,6 +37,7 @@
 #include "pr/ui.h"
 
 #include "frame_host.h"
+#include "ui_compositor.h"
 #include "help_sheet.h"
 #include "model.h"
 #include "policy/application.h"
@@ -130,7 +131,7 @@ struct Window {
         prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, false);
         kit = prKitCreate(ui, &theme);
         if (application) view.application = std::move(application);
@@ -152,7 +153,7 @@ struct Window {
 
     ~Window() {
         prKitDestroy(kit);
-        prUiDestroy(ui);
+        destroyUi(ui);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);

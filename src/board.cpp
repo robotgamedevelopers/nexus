@@ -12,6 +12,7 @@
 #include "pr/app_shell.h"
 #include "pr/compress.h"
 #include "pr/css.h"
+#include "pr/css_presentation.h"
 #include "pr/css_view.h"
 #include "pr/dom.h"
 #include "pr/fetch.h"
@@ -25,6 +26,7 @@
 #include "pr/net.h"
 #include "pr/net_null.h"
 #include "pr/svg_quickjs.h"
+#include "pr/time.h"
 #include "pr/tls.h"
 #include "pr/ui.h"
 #include "pr/url_quickjs.h"
@@ -133,8 +135,16 @@ std::string statusName(PrStatus status) {
 // smoothly: a box of the page that scrolls by itself moves at once, as Prax moves it.
 class PageScroll final : public GlidePage {
 public:
-    explicit PageScroll(PrDomElement* element) : element_(element) {}
+    PageScroll(PrDomElement* element, PrCssPresentation* presentation)
+        : element_(element), presentation_(presentation) {}
     double top() override { return prCssElementScrollTop(element_); }
+    // The document's scrolling element scrolls the viewport, which a presentation names kPrLayoutNodeNone.
+    double heading() override {
+        if (presentation_ == nullptr) return top();
+        PrLayoutVec target{};
+        prCssPresentationScrollTarget(presentation_, kPrLayoutNodeNone, &target);
+        return prLayoutUnitToPxDouble(target.y);
+    }
     void setTop(double y) override { prCssElementSetScrollTop(element_, y); }
     double max() override {
         return std::max(0, prCssElementScrollHeight(element_) - prCssElementClientHeight(element_));
@@ -143,6 +153,7 @@ public:
 
 private:
     PrDomElement* element_;
+    PrCssPresentation* presentation_;
 };
 
 } // namespace
@@ -652,7 +663,7 @@ void PraxBoard::step(std::vector<Message>& inbox) {
         navigate();
     }
     if (PrDomElement* s = scroller(); s != nullptr && scroller_.busy()) {
-        PageScroll page(s);
+        PageScroll page(s, prHtmlPagePresentation(page_));
         if (scroller_.frame(page, frameTime_)) {
             dirty_ = true;
         }
@@ -813,10 +824,15 @@ void PraxBoard::openPage() {
     host.wallNow = desc_.wallNow != nullptr ? clockWallNow : nullptr;
     PrHtmlHost scripted = prJsHtmlEngineHost(engine_, &host, PrJsHtmlScripting_Enabled);
     page_ = prHtmlPageCreate(&scripted);
-    // The view records the page's canvas fill (the board's own --bg), so the page is opaque over the window's
-    // see-through background (the owner 2026-11-10: a see-through page is hard to read).
-    PrHtmlViewDesc view{.page = page_, .compositor = nullptr, .jobBudget = 0, .canvasFilled = false,
-        .updated = nullptr, .updatedContext = nullptr};
+    // The compositor's frame records the page's canvas fill (the board's own --bg), so the page is opaque over the
+    // window's see-through background (the owner 2026-11-10: a see-through page is hard to read). It runs the page's
+    // composited animations on the page's clock, as the page's own times are.
+    PrLayoutCompositorDesc compositor{.context = this,
+        .now = desc_.now != nullptr ? clockNow : +[](void*) { return prTimeMonotonicMilliseconds(); },
+        .present = nullptr, .wantFrame = nullptr, .interval = 0, .canvasFilled = false};
+    compositor_ = prLayoutCompositorCreate(&compositor);
+    PrHtmlViewDesc view{.page = page_, .compositor = compositor_, .embed = 0, .jobBudget = 0, .updated = nullptr,
+        .updatedContext = nullptr};
     view_ = prHtmlViewCreate(&view);
     if (desc_.window != nullptr) {
         prHtmlViewSetWindow(view_, desc_.window);
@@ -827,6 +843,8 @@ void PraxBoard::openPage() {
 // network, as Prax's browser closes (tab.cpp TaskKind_Shutdown, main.cpp closeShared).
 void PraxBoard::closePage() {
     prHtmlViewDestroy(view_);
+    prLayoutCompositorDestroy(compositor_);
+    compositor_ = nullptr;
     prJsHtmlEngineDestroy(engine_);
     prHtmlPageDestroy(page_);
     prDomAgentDestroy(agent_);
@@ -1100,9 +1118,13 @@ void PraxBoard::paint() {
         prDrawListRect(list, PrRect{0, 0, pageExtent_.x, pageExtent_.y},
             PrDrawPaint{.color = prColor16FromColor(canvas_)});
     }
+    // The compositor's frame is in the display's pixels at the page's zoom (the view's pixel ratio, set above); the pane
+    // is in px, so it is scaled back by the display's own ratio, leaving the zoom.
+    const float ratio = pageDisplay_.pixelRatio > 0 ? pageDisplay_.pixelRatio : 1;
     prDrawListPushTransformAffine2(list, prAffine2Concat(prAffine2Translate(PrVec2{0, -over}),
-        prAffine2Scale(PrVec2{pageZoom_, pageZoom_})));
-    canvas_ = prHtmlViewPaint(view_, list);
+        prAffine2Scale(PrVec2{1 / ratio, 1 / ratio})));
+    prHtmlViewFlush(view_);
+    canvas_ = prColorFromColor16(prLayoutCompositorPlay(compositor_, 0, list));
     prDrawListPopTransform(list);
     prDrawListFreeze(list);
     prDrawListRelease(recorded_);
@@ -1166,11 +1188,11 @@ bool PraxBoard::scrollEvent(const PrAppEvent& event) {
     const PrAppEvent e = forPrax(event);
     PrDomElement* s = scroller();
     if (s == nullptr) {
-        prHtmlViewEvent(view_, &e, 0);
+        prHtmlViewEvent(view_, &e);
         return true;
     }
-    PageScroll page(s);
-    auto apply = [&] { prHtmlViewEvent(view_, &e, 0); };
+    PageScroll page(s, prHtmlPagePresentation(page_));
+    auto apply = [&] { prHtmlViewEvent(view_, &e); };
     switch (e.kind) {
         case PrAppEventKind_KeyDown:
             return scroller_.keyDown(page, frameTime_, arrowOf(e, true), keyDirection(e), e.keyboard.repeat, apply);
@@ -1179,7 +1201,14 @@ bool PraxBoard::scrollEvent(const PrAppEvent& event) {
             break;
         case PrAppEventKind_Scroll:
             if (e.scroll.unit == PrAppScrollUnit_Line) {
-                scroller_.wheel(page, frameTime_, e.scroll.delta.y > 0 ? 1 : e.scroll.delta.y < 0 ? -1 : 0, apply);
+                // The notch reaches Prax's view as the pixels of its lines: a wheel by lines scrolls smoothly in the
+                // view's compositor, out of the page's sight until it ends, and by pixels at once, so the page's scroll
+                // says where it went and the glide moves it there.
+                PrAppEvent pixels = e;
+                pixels.scroll.unit = PrAppScrollUnit_Pixel;
+                pixels.scroll.delta = prAppEventScrollPixels(&e, kPrAppScrollLineHeight);
+                scroller_.wheel(page, frameTime_, e.scroll.delta.y > 0 ? 1 : e.scroll.delta.y < 0 ? -1 : 0,
+                    [&] { prHtmlViewEvent(view_, &pixels); });
                 return true;
             }
             scroller_.interrupt(page, frameTime_);
@@ -1197,7 +1226,7 @@ bool PraxBoard::scrollEvent(const PrAppEvent& event) {
 // The page leaves the screen: its scroll goes where it was going, and a held arrow stops.
 void PraxBoard::endScroll() {
     if (PrDomElement* s = scroller(); s != nullptr && scroller_.busy()) {
-        PageScroll page(s);
+        PageScroll page(s, prHtmlPagePresentation(page_));
         scroller_.hide(page, frameTime_);
         dirty_ = true;
     }

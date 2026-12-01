@@ -3,8 +3,10 @@
 // the agent's thread, as Prax's browser runs each tab's page on its own thread: the window never waits on the page
 // (AGENTS.md, the frame budget). That thread makes the page (its network, TLS, script engine and fonts) when the tab
 // first shows, runs the page's tasks as they come due, moves its scroll, and records the page into a frozen draw list
-// in CSS pixels (prHtmlViewPaint) whenever it changed; the window's tree shows the latest list in a replaced node whose
-// painter embeds it, as the incremental example's pane does. The list fills the page's canvas with its own background,
+// whenever it changed: the view commits the page's scenes to a compositor of the board's own, and paint() records that
+// compositor's frame (prHtmlViewFlush, prLayoutCompositorPlay). The window's tree shows the latest list in a replaced
+// node whose painter embeds it, as the incremental example's pane does. The list fills the page's canvas with its own
+// background,
 // so the page is opaque edge to edge over the window's see-through fill. After each paint the Cost breakdown panel's
 // place is measured, so that nexus's style (sprint.h sprintPageStyle) stretches the panel to one gap above the bottom of
 // the first screen.
@@ -270,6 +272,9 @@ private:
     PrDomAgent* agent_ = nullptr;
     PrJsHtmlEngine* engine_ = nullptr;
     PrHtmlPage* page_ = nullptr;
+    // The view commits the page's scenes here, on the page's thread, and paint() records the compositor's frame of them
+    // into the frozen list: a compositor of the board's own, with no thread and no presenting, on the page's clock.
+    PrLayoutCompositor* compositor_ = nullptr;
     PrHtmlView* view_ = nullptr;
     std::string prelude_;
     std::string pageUrl_;               // the address, as handed over

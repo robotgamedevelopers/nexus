@@ -25,6 +25,7 @@
 #include "pr/ui.h"
 
 #include "account_menu.h"
+#include "ui_compositor.h"
 #include "frame_host.h"
 #include "model.h"
 #include "test_link_port.h"
@@ -110,7 +111,7 @@ struct Window {
         prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, false);
         kit = prKitCreate(ui, &theme);
         view.model = &model;
@@ -128,7 +129,7 @@ struct Window {
 
     ~Window() {
         prKitDestroy(kit);
-        prUiDestroy(ui);
+        destroyUi(ui);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);
@@ -166,6 +167,7 @@ struct Window {
                 .background = PrKitBackground(PrKitBackground_App)});
             w.host.buildAbove(w.kit, root, w.extent);
         }, this);
+        presentUi(ui);
         const PrAppOutput out = prUiOutput(ui);
         editing = out.hasTextInput;
         wantsFrame = out.wantsFrame;

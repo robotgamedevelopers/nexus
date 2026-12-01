@@ -1,4 +1,5 @@
 #include "terminals.h"
+#include "ui_compositor.h"
 
 #include <chrono>
 #include <cmath>
@@ -210,7 +211,7 @@ PraxTerminals::Started PraxTerminals::start(const Start& s) {
         auto* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
         PrLayoutTreeDesc treeDesc{.shaper = shaper, .targetPixelRatio = s.ratio};
         auto* tree = prLayoutTreeCreate(&treeDesc);
-        auto* ui = prUiCreate(tree);
+        auto* ui = createUi(tree);
         auto theme = prKitThemeStudio(PrKitThemeVariant_Dark, fonts_);
         theme.palette = s.palette;
         auto* kit = prKitCreate(ui, &theme);
@@ -224,7 +225,7 @@ PraxTerminals::Started PraxTerminals::start(const Start& s) {
             prTerminalFrame(f.terminal, f.kit, root, PrTerminalBackground_Parent);
         }, &frame);
         prKitDestroy(kit);
-        prUiDestroy(ui);
+        destroyUi(ui);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         if (!prTerminalLaunched(done.terminal)) {
