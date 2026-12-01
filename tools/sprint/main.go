@@ -321,7 +321,7 @@ func hookIn(output []byte, ai string) string {
 
 // call runs one request for ai. Its output is nova-sprint's; a non-zero status is nova-sprint's.
 func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (result, error) {
-	ai := c.Name
+	ai, run := c.Name, inNexusRun(run)
 	if !aiName.MatchString(ai) {
 		return result{}, errors.New("the calling AI's name is not a nova-bus name")
 	}

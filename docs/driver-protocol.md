@@ -69,7 +69,10 @@ hook (the server keeps every AI's hook), and `identity` with no flags is read fr
 nova-sprint has them either way. nova-sprint runs with `NOVA_SPRINT_BUS_OWNER=nexus-server` beside `NOVA_SPRINT_AS`. nova-secrets
 exec's own first line (`SECRETS EXEC STARTING ...`) is taken off the output and put on the helper's standard error,
 and the driver writes it to the server log, never to the AI (`nexus_secrets exec` keeps reporting its own start and exit
-lines to the AI, as that tool documents).
+lines to the AI, as that tool documents). nova-sprint's UNSEEN line (open judgements older than the policy's
+`judgement_unseen`) keeps its count, but its fix, to run the bus hook under the harness's wake tool, is replaced by one
+an AI in Nexus can act on (`tools/sprint/unseen.go`): the server keeps its bus hook and shows it each NEEDS YOU as a
+turn, so the judgements wait for its answer, listed by `nexus_sprint next` and answered by `nexus_sprint judge`.
 
 The optional `reserve` and `reserveContext` fields bind `nexus_reserve` to one Nexus
 server and session. The tool coordinates cooperating jobs on that host. Call `acquire`
