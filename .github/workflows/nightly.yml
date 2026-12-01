@@ -78,6 +78,9 @@ jobs:
   model:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' model '))
     uses: ./.github/workflows/models.yml
+    permissions:
+      contents: read
+      actions: read
     with:
       prime: true
 
