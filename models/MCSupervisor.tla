@@ -37,6 +37,9 @@ SettlesEvenAbsentEnds == SettlesEven /\ AbsentEnds
 
 \* For the witness of a stale driver never retired (`RetiresStale <- NoRetiresStale`: WSupStaleNeverRetired.cfg).
 NoRetiresStale == FALSE
+\* For the instances that adopt drivers of both kinds of harness, and with the hold both ways (MCSupervisorStale.cfg,
+\* WSupStaleHiddenCut.cfg: `HarnessKinds <- BothKinds`, `HoldChoices <- BothKinds`).
+BothKinds == BOOLEAN
 
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history

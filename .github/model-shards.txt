@@ -27,10 +27,10 @@
 supervisor-recover   nightly  ^tlc_supervisor_recover$                     -    -
 # The AI and steering witnesses and walks.
 supervisor-ai-rest   pr       ^tlc_supervisor_(ai_|steering)                 -    ^tlc_supervisor_(ai_temporal_[0-9]+|ai_rest|ai_unknown)$
-# A driver adopted from an older build: its witnesses and walks (its instance, MCSupervisorStale.cfg, 14 s at best on
-# a pull request's runner, is nightly).
-supervisor-stale     pr       ^tlc_supervisor_(witness_stale_(cuts|never)|trace_swaps_) -    -
-supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering|(switch_|place_|signin_)?rest$|stale$|witness_stale_(cuts|never)|trace_swaps_)
+# A driver adopted from an older build: its witnesses and walks (its instances, MCSupervisorStale.cfg, 14 s at best on
+# a pull request's runner, and MCSupervisorStaleHidden.cfg and MCSupervisorStaleHold.cfg beside it, are nightly).
+supervisor-stale     pr       ^tlc_supervisor_(witness_stale_(cuts|never|hidden)|trace_swaps_) -    -
+supervisor-rest      pr       ^tlc_supervisor_                               -    ^tlc_supervisor_((switch_|place_|signin_|ai_)?temporal_[0-9]+|recover|ai_|limit|steering|(switch_|place_|signin_)?rest$|stale(_hold|_hidden)?$|witness_stale_(cuts|never|hidden)|trace_swaps_)
 link-ensure          nightly  ^tlc_link_ensure$                              -    -
 link-one-window      nightly  ^tlc_link_one_window$                          -    -
 link-tabs            nightly  ^tlc_link_tabs$                                -    -

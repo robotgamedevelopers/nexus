@@ -188,6 +188,27 @@ void consistency() {
 
 // An AI's instances: the AI on a machine, in a directory. Read, written in the one layout, checked, and told
 // apart in a reload's report.
+// retire_at_idle (docs/accounts.md): true when absent, and then not written; false written, read back, and named in a
+// reload's report; anything but a boolean refused.
+void retireAtIdle() {
+    Registry r = sample();
+    CHECK(r.ais[0].retireAtIdle);
+    CHECK(accounts::aisText(r).find("retire_at_idle") == std::string::npos);
+    Registry held = r;
+    held.ais[0].retireAtIdle = false;
+    const std::string f = accounts::aisText(held);
+    CHECK(f.find(",\n      \"retire_at_idle\": false,\n      \"accounts\": [") != std::string::npos);
+    Registry back;
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && back.ais == held.ais && !back.ais[0].retireAtIdle);
+    CHECK(accounts::aisText(back) == f);
+    CHECK(accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\"}]}", "f", &back).ok &&
+          back.ais[0].retireAtIdle);
+    CHECK(has(accounts::changes(r, held), "AI " + r.ais[0].name + "'s retire_at_idle true -> false"));
+    const accounts::Read rd = accounts::readAIs(
+        "{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"retire_at_idle\": \"no\"}]}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "retire_at_idle"));
+}
+
 void instances() {
     Registry r = sample();
     r.ais[0].instances = {{"studio", "studio", "/Volumes/nova/ai/rowan"}, {"rocketnet", "studio", "/work/rocketnet"},
@@ -1068,6 +1089,7 @@ const Group kGroups[] = {
     {"hub_adopt_defaults", hubAdoptDefaults},
     {"hub_probe", hubProbe},
     {"instances", instances},
+    {"retire_at_idle", retireAtIdle},
     {"hub_instances", hubInstances},
     {"limits", limits},
     {"keeps_out", keepsOut},

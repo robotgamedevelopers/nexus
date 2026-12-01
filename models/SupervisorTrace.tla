@@ -43,6 +43,10 @@ EXTENDS Integers, Sequences, TLC, SupervisorTraceData
 
 VARIABLES s, sent, restarts, switches, l
 
+\* The walk adopts drivers of both kinds of harness and flips the hold (SupervisorTrace.cfg puts these in for
+\* Supervisor's HarnessKinds and HoldChoices, so that its Next takes the steps the trace records).
+TraceKinds == BOOLEAN
+
 L == INSTANCE Supervisor WITH Prompts <- TracePrompts, MaxWaiting <- TraceMaxWaiting,
                               MaxFailedStarts <- TraceMaxFailedStarts, MaxRestarts <- TraceMaxRestarts,
                               Sessions <- TraceSessions, Models <- TraceModels, Efforts <- TraceEfforts,
@@ -56,7 +60,7 @@ ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 Fields == {"phase", "stage", "open", "prompt", "next", "waiting", "queue", "session", "gathered", "finished",
            "failed", "blocked", "nocred", "down", "procs", "written", "stops", "fx", "resumed", "setting", "told",
            "account", "drv", "retiring", "crashed", "unconf", "dir", "here", "ddir", "sdir", "owner", "summary", "lim", "dlim",
-           "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh", "stale"}
+           "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh", "stale", "reports", "hold"}
 
 Matches(k) ==
     LET r == Trace[k] IN
@@ -93,7 +97,8 @@ Step(r) ==
       [] r.op = "learn"    -> L!Learn(r.v = "in")
       [] r.op = "recover"  -> L!Recover
       [] r.op = "later"    -> L!ForgetRecoveries
-      [] r.op = "adopt"    -> L!Adopt
+      [] r.op = "adopt"    -> L!AdoptWith({r.reports}, {r.hold})
+      [] r.op = "hold"     -> L!SetHoldWith(TRUE)
       [] r.op = "retire-stale" -> L!RetireStale
       [] OTHER             -> FALSE
 

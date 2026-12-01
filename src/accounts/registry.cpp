@@ -476,7 +476,8 @@ std::string aisText(const Registry& r) {
     for (std::size_t i = 0; i < r.ais.size(); ++i) {
         const AI& f = r.ais[i];
         s += std::string(i == 0 ? "\n" : ",\n") + "    {\n      \"name\": " + quoted(f.name) +
-             (f.admin ? ",\n      \"admin\": true" : "") + ",\n      \"limit\": " + (f.limit ? "true" : "false") + ",\n      \"accounts\": [";
+             (f.admin ? ",\n      \"admin\": true" : "") + ",\n      \"limit\": " + (f.limit ? "true" : "false") +
+             (f.retireAtIdle ? "" : ",\n      \"retire_at_idle\": false") + ",\n      \"accounts\": [";
         for (std::size_t k = 0; k < f.accounts.size(); ++k) {
             s += std::string(k == 0 ? "\n" : ",\n") + "        " + quoted(f.accounts[k]);
         }
@@ -628,12 +629,14 @@ Read readAIs(std::string_view text, const std::string& path, Registry* registry,
             continue;
         }
         AI f;
-        bool ok = onlyKeys(r, e, {"name", "admin", "limit", "accounts", "default", "instances"}, "an AI");
+        bool ok = onlyKeys(r, e, {"name", "admin", "limit", "retire_at_idle", "accounts", "default", "instances"},
+                           "an AI");
         ok = stringField(r, e, "name", "an AI", true, false, &f.name) && ok;
         const std::string named = f.name.empty() ? std::string("an AI") : "the AI \"" + f.name + "\"";
         // Absent: not admin. An admin's "limit" defaults to false: it runs with no sandbox (problems() refuses an
         // admin that says "limit": true).
         ok = boolField(r, e, "admin", named, false, &f.admin) && ok;
+        ok = boolField(r, e, "retire_at_idle", named, true, &f.retireAtIdle) && ok;
         // Absent: limited, for an AI written since the field (version 2); not limited in a version 1 file, whose
         // AIs ran unlimited, so that nothing changes under a person until the file says so. An AI the committed
         // files do not hold never ran: limited, whatever the file's version.
@@ -833,6 +836,10 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
         if (was->admin != f.admin) {
             out.push_back("AI " + f.name + "'s admin " + (was->admin ? "true" : "false") + " -> " +
                           (f.admin ? "true" : "false"));
+        }
+        if (was->retireAtIdle != f.retireAtIdle) {
+            out.push_back("AI " + f.name + "'s retire_at_idle " + (was->retireAtIdle ? "true" : "false") + " -> " +
+                          (f.retireAtIdle ? "true" : "false"));
         }
         if (was->limit != f.limit) {
             out.push_back("AI " + f.name + "'s limit " + (was->limit ? "true" : "false") + " -> " +

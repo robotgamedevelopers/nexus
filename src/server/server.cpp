@@ -595,6 +595,9 @@ bool Server::restoreAll(std::string* why) {
     if (!paths_.bin.empty()) driverOptions.nova = paths_.bin + "/nexus-nova";
     driverOptions.buildHold = paths_.buildHold;
     driverOptions.build = paths_.build;     // named when a driver of the build before is retired at idle
+    if (settings_.retireAtIdle) {   // the config names the harnesses whose drivers report all their live work
+        driverOptions.retireAtIdle = std::set<std::string>(settings_.retireAtIdle->begin(), settings_.retireAtIdle->end());
+    }
     // A usage limit's reset time is the harness's, in Unix seconds: held against the system clock (Supervisor::creditsHeld).
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
     // A native send to an AI outside Nexus goes on the message bus as its AI (server/bus_relay.h).
@@ -1235,6 +1238,16 @@ void Server::control(int fd) {
                          statusBuildLine(paths_.build, drain_.draining() && swapTarget_.empty()) + "\n" +
                          statusPidLine(getpid(), swapTarget_) + "\n" +
                          (bus_ ? bus_->listeners.namesStatus() + "\n" : std::string()));
+        return;
+    }
+    // `nexus-server stale`: each driver adopted from an older build that still runs, and why it is kept (Drivers::
+    // staleReport), on one line, tab-separated: `OK` and none, or `OK` and one entry per driver.
+    if (request == "stale") {
+        std::string reply = "OK";
+        if (drivers_) {
+            for (const std::string& line : drivers_->staleReport()) reply += "\t" + line;
+        }
+        writeAll(fd, reply + "\n");
         return;
     }
     // `nexus-server install`'s question (server/install.h): this process, its session (the login session, whose keychain
@@ -2954,6 +2967,33 @@ int stopTurn(const Paths& p, const std::vector<std::string>& args) {
         return 1;
     }
     std::printf("stop sent to %s; the server log says what it stopped\n", reply.substr(3).c_str());
+    return 0;
+}
+
+// `nexus-server stale`: the drivers adopted from an older build by a swap that still run, and why each is kept (a turn
+// open, child agents, a harness whose driver does not report all its work, the AI's retire_at_idle false).
+int stale(const Paths& p) {
+    signal(SIGPIPE, SIG_IGN);
+    std::string reply;
+    std::string why;
+    if (!ask(p, "stale", std::string(), &reply, &why)) {
+        std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
+        return 1;
+    }
+    if (reply != "OK" && !reply.starts_with("OK\t")) {
+        std::fprintf(stderr, "nexus-server: the server answered `stale` with: %s (a server built before the verb "
+                             "cannot list them)\n", reply.c_str());
+        return 1;
+    }
+    if (reply == "OK") {
+        std::printf("no driver from an older build runs\n");
+        return 0;
+    }
+    for (std::size_t at = 3; at <= reply.size();) {
+        const std::size_t tab = std::min(reply.find('\t', at), reply.size());
+        std::printf("%s\n", reply.substr(at, tab - at).c_str());
+        at = tab + 1;
+    }
     return 0;
 }
 
