@@ -136,13 +136,26 @@ func printRows(w io.Writer, k *kind, verb string, rows []Row, services []string,
 	facts := "{}"
 	if list {
 		facts = fmt.Sprintf(`{"kind":%s,"rows":%d}`, jsonString(k.name), len(rows))
+		if len(rows) == 0 {
+			facts = fmt.Sprintf(`{"kind":%s,"rows":0,"registry":%s}`, jsonString(k.name), jsonString(registryVerb(k)))
+		}
 	}
 	switch {
 	case asJSON:
 		fmt.Fprintf(w, `{"result":{"verb":%s,"status":"ok","exit":0},"facts":%s,"items":[%s]}`+"\n", jsonString(verb), facts, strings.Join(items, ","))
 	case list:
 		fmt.Fprintf(w, "CONFIG LIST kind=%s rows=%d\n", k.name, len(rows))
+		if len(rows) == 0 {
+			fmt.Fprintf(w, "none in Nexus's own records; the fleet's registry is read with %s\n", registryVerb(k))
+		}
 	}
+}
+
+// registryVerb is the call that lists the fleet's registry rows of k's kind. nexus_config lists Nexus's own records,
+// which are often empty while the registry holds the fleet's friends, machines and the rest; an empty list says where
+// the fleet's are rather than reading as "there are none".
+func registryVerb(k *kind) string {
+	return "nexus_registry " + k.name + " list"
 }
 
 // changeLines are the fields of a write, one line each, indented: `name: value`
