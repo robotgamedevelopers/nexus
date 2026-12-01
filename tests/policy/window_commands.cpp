@@ -1,17 +1,21 @@
 // The shipped client prompt policy (policy/rules/client/window.star, run with no applied bundle) never sends a command
-// the window answers (_COMMANDS, "window") to the AI as a prompt (Glenn, 2026-12-01: "/switch glenn.fiedler@gmail.com"
-// was sent to the AI). Whatever reaches prompt_key with such a command first (its key not bound in that state, or words
-// after one that takes none) is answered with one line naming the command and how to use it: no send, no queue, no
-// hold. A server command still goes up as the person's text (the server answers it), and a line that is no Nexus
-// command goes as a prompt. Pure logic: no files, no clock, no network.
+// the window answers (_COMMANDS, "window") to the AI as a prompt (2026-12-01: a typed "/switch <email>" was sent to
+// the AI), and never answers one with noise (Glenn, 2026-12-01, of a generic line saying /login was a command and was
+// not sent: "Please do not show me noise like this"). Words after a window
+// command do the obvious thing (/help anything opens help, /stop anything stops, /quiet on mutes) or get one short line
+// saying what is wrong with them; the server's /usage and /info answer with words after them. A server command still
+// goes up as the person's text, and a line that is no Nexus command goes as a prompt. Pure logic: no files, no clock,
+// no network.
 //
-// Plant: delete the window-command answer in prompt_key (the `_COMMANDS.get(words[0] ...` check); the /switch and
-// /stop cases then send.
+// Plants: put back the generic was-not-sent line in prompt_key (the sweep and the
+// trailing-word cases go red); delete the window-command answer in prompt_key (the /switch and /logout cases send);
+// put back /usage's "Use /usage on its own." (the server case goes red).
 #include "policy/application.h"
 #include "policy/host.h"
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace {
 int failures = 0;
@@ -24,12 +28,12 @@ int failures = 0;
         }                                                                                 \
     } while (0)
 
-nexus::policy::MessagePlan plan(nexus::policy::Host& host, const char* key, const std::string& text) {
+nexus::policy::MessagePlan plan(nexus::policy::Host& host, const char* key, const std::string& text, bool client = true) {
     const std::string ai = "rowan", model = "m";
     const nexus::policy::MessageState state{text, ai, model, 0, false};
     nexus::policy::MessagePlan out;
     std::string why;
-    const bool ok = nexus::policy::messagePlan(host, {}, true, key, state, out, why);
+    const bool ok = nexus::policy::messagePlan(host, {}, client, key, state, out, why);
     if (!ok) std::fprintf(stderr, "messagePlan(%s): %s\n", text.c_str(), why.c_str());
     CHECK(ok);
     return out;
@@ -40,31 +44,70 @@ bool sent(const nexus::policy::MessagePlan& p) {
     return p.delivery == Delivery::Send || p.delivery == Delivery::Queue || p.delivery == Delivery::Hold ||
            p.delivery == Delivery::Release;
 }
+
+// The noise Glenn asked to be rid of, in any wording it had.
+bool noisy(const std::string& line) {
+    return line.find("not sent to the AI") != std::string::npos || line.find("is a Nexus command") != std::string::npos;
+}
+
+bool quiet(const nexus::policy::MessagePlan& p) {
+    for (const auto& line : p.notices)
+        if (noisy(line)) return false;
+    return !p.text || !noisy(*p.text);
+}
+
+// Every command the help sheet lists (window.star _COMMANDS: each has a row, explained or not), from app.help.
+std::vector<std::string> commands(nexus::policy::Host& host) {
+    std::string why;
+    const auto sheet = host.decide({}, "app.help", "{}", why);
+    CHECK(why.empty());
+    std::vector<std::string> out;
+    for (std::size_t at = sheet.find("\"id\""); at != std::string::npos; at = sheet.find("\"id\"", at + 4)) {
+        const auto open = sheet.find('"', sheet.find(':', at) + 1);
+        const auto close = sheet.find('"', open + 1);
+        if (open == std::string::npos || close == std::string::npos) break;
+        const auto id = sheet.substr(open + 1, close - open - 1);
+        if (id.starts_with("/") && id.find(' ') == std::string::npos) {
+            bool seen = false;
+            for (const auto& c : out) seen |= c == id;
+            if (!seen) out.push_back(id);
+        }
+    }
+    return out;
+}
 } // namespace
 
 int main() {
     using nexus::policy::Delivery;
     nexus::policy::Host host("client");
+    const std::vector<std::string> window{"/help", "/account", "/select", "/switch", "/login", "/logout", "/quiet",
+                                          "/loud", "/secrets", "/stop", "/close", "/restart", "/quit"};
     for (const char* key : {"Enter", "Command+Enter"}) {
-        // The account commands, with and without an email: never a prompt, and the line names the command.
+        // The account commands reach prompt_key only when their keys are not bound (a picker is open): never a
+        // prompt, one short line, no noise.
         for (const char* text : {"/switch glenn@example.test", "/switch", "/select a@example.test", "/select", "/account",
-                                 "/login", "/account extra", "/login extra"}) {
+                                 "/login", "/account extra", "/login glenn@example.test"}) {
             const auto p = plan(host, key, text);
             CHECK(!sent(p) && p.delivery == Delivery::None && !p.text);
-            const std::string verb = std::string(text).substr(0, std::string(text).find(' '));
-            CHECK(p.notices.size() == 1 && p.notices.front().starts_with(verb + " is a Nexus command") &&
-                  p.notices.front().find("not sent to the AI") != std::string::npos);
+            CHECK(p.notices.size() == 1 && quiet(p));
         }
-        // A window command with words it does not take: not sent either.
-        for (const char* text : {"/stop now", "/quit please", "/help me", "/quiet loudly", "/logout now"}) {
-            const auto p = plan(host, key, text);
-            CHECK(!sent(p));
-            CHECK(p.notices.size() == 1 && p.notices.front().find("not sent to the AI") != std::string::npos);
+        // Every window command with a trailing word: the obvious thing, or one short line; never sent, never noise.
+        for (const auto& name : window) {
+            const auto p = plan(host, key, name + " extra");
+            CHECK(!sent(p) && quiet(p));
+            if (name == "/help") CHECK(p.delivery == Delivery::Help);
+            else if (name == "/stop") CHECK(p.delivery == Delivery::Stop);
+            else CHECK(p.delivery == Delivery::None && p.notices.size() == 1 && p.notices.front().size() < 120 &&
+                       p.notices.front().find(name) != std::string::npos);  // one short line naming the command
         }
     }
+    // /quiet on mutes, /quiet off and /loud unmute.
+    CHECK(plan(host, "Enter", "/quiet on").delivery == Delivery::Quiet);
+    CHECK(plan(host, "Enter", "/quiet off").delivery == Delivery::Loud);
     // The ones prompt_key itself runs still run.
     CHECK(plan(host, "Enter", "/stop").delivery == Delivery::Stop);
     CHECK(plan(host, "Enter", "/quit").delivery == Delivery::Quit);
+    CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
     // A server command goes up as the person's text: the server answers it and hands it to no driver.
     CHECK(sent(plan(host, "Enter", "/info")));
     CHECK(sent(plan(host, "Enter", "/model sonnet")));
@@ -72,10 +115,44 @@ int main() {
     CHECK(sent(plan(host, "Enter", "/review this")));
     CHECK(sent(plan(host, "Enter", "hello /switch")));
     CHECK(sent(plan(host, "Enter", "Hello")));
+
+    // The sweep: every command the help sheet lists, alone and with one or two words after it, on every key the
+    // prompt sends: the client policy never says the noise, and a window command is never sent.
+    const auto all = commands(host);
+    CHECK(all.size() >= window.size() + 7);
+    for (const auto& name : window) {
+        bool listed = false;
+        for (const auto& c : all) listed |= c == name;
+        CHECK(listed);
+    }
+    for (const auto& name : all) {
+        bool isWindow = false;
+        for (const auto& w : window) isWindow |= w == name;
+        for (const std::string& text : {name, name + " x", name + " x y", name + " glenn@example.test"}) {
+            for (const char* key : {"Enter", "Command+Enter"}) {
+                const auto p = plan(host, key, text);
+                if (!quiet(p)) std::fprintf(stderr, "noise for %s (%s)\n", text.c_str(), key);
+                CHECK(quiet(p));
+                if (isWindow) CHECK(!sent(p));
+            }
+        }
+    }
+    // The server answers its rows with words after them too, and never with the noise.
+    nexus::policy::Host server("server");
+    for (const auto& name : all) {
+        for (const std::string& text : {name, name + " x"}) {
+            const auto p = plan(server, "send", text, false);
+            CHECK(quiet(p));
+        }
+    }
+    const auto usage = plan(server, "send", "/usage now", false);
+    CHECK(usage.notices.size() == 1 && usage.notices.front().starts_with("**Usage**"));
+    const auto info = plan(server, "send", "/info please", false);
+    CHECK(info.notices.size() == 1 && info.notices.front().starts_with("**Session info**"));
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    std::printf("window commands: a command the window answers is never sent to the AI\n");
+    std::printf("window commands: a command the window answers is never sent to the AI, and never answered with noise\n");
     return 0;
 }

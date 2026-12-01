@@ -152,7 +152,9 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |
 
 `/account` and `/login` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
-argument is `account`, `login` or `logout`.
+argument is `account`, `login` or `logout`, with or without words after them. The window's `ui` carries
+`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/login `, `/switch ` and
+`/select `.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -692,9 +694,25 @@ names, and the server's `server/conversation.star` `_command` answers its server
 
 A window row is never sent, in any state (Glenn, 2026-12-01: `/switch glenn.fiedler@gmail.com` went to the AI). The
 account commands (`/select`, `/switch`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
-and no picker is (the sign-in reminder's card up too); and a window row that nothing took by the time `prompt_key`
-decides (words after one that takes none, say) is answered with one line saying it was not sent and how to use it,
-the draft kept (`policy_window_commands_test`).
+and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
+is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
+command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
+the person's next key, as every line under the transcript does. `/usage` and `/info` answer with words after them
+(`policy_unit_window_commands`, `account_menu_unit`):
+
+| Typed | Does |
+|:--|:--|
+| `/help <anything>` | opens help |
+| `/account <anything>` | opens the account dialog |
+| `/switch <email>`, `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
+| `/login <email>` | starts that account's sign-in, as choosing it on the card does; none of this AI's: the same line |
+| `/logout <anything>` | one line: it takes nothing after it |
+| `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
+| `/loud <anything>` | one line: it takes nothing after it |
+| `/secrets <name>`, `/secrets set <name>` | the vault; anything else: one line with the forms |
+| `/stop <anything>` | stops |
+| `/close <anything>` | one line: type `/close` alone, it asks first |
+| `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
@@ -703,7 +721,7 @@ the draft kept (`policy_window_commands_test`).
 | `/usage` | server | no | answers what is known | answers what is known |
 | `/account` | window | no | opens its dialog | opens its dialog |
 | `/select`, `/switch` | window | no | dialog, or switches to the email given | dialog, or switches |
-| `/login` | window | no | opens its card | opens its card |
+| `/login`, `/login <email>` | window | no | opens its card, or signs in to the account given | opens its card, or signs in |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear`, `/goal off` | server | no | answers, stops | answers, stops |
