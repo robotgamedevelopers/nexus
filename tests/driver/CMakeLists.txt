@@ -236,11 +236,17 @@ tlc_test(tlc_rpc_child_agents_kept_wide RpcChildAgents RpcChildAgentsKeptWide.cf
 tlc_test(tlc_rpc_child_agents_witness_zero_on_success WRpcZeroOnSuccess WRpcZeroOnSuccess.cfg invariant
          PROPERTY ZeroWhenIdle)
 tlc_test(tlc_rpc_child_agents_witness_blind WRpcBlind WRpcBlind.cfg invariant PROPERTY NeverUnder)
+# Antigravity's host parked at a turn that ends well (driver.PARKS; agy reports every load into a new process as a
+# server restart): reversed witnesses for the driver before it, which reaped it at every turn's end (and #554's, which
+# only changed how), and for a park that leaves the turn's count standing.
+tlc_test(tlc_rpc_child_agents_witness_park_reap WRpcParkReap WRpcParkReap.cfg invariant PROPERTY NoFalseRestart)
+tlc_test(tlc_rpc_child_agents_witness_park_stale WRpcParkStale WRpcParkStale.cfg invariant PROPERTY ZeroWhenIdle)
 # The binding: the rpc driver's own walk (drivers/rpc/child_agents_walk.py: serve, Turn and each harness's backend and
 # tracker over a fake harness, the server's rules for a send, a stop and the driver's exit, and the driver's crash),
 # each seed's trace checked against RpcChildAgents.tla (RpcChildAgentsTrace.tla): seed 1 walks Codex, 2 Grok, 3 Muse
 # and 4 Antigravity. And a fault each shown rejected: the driver that wrote zero only when the parent's turn completed
-# (zero-on-success) and the one that never saw an agent's start (blind).
+# (zero-on-success), the one that never saw an agent's start (blind), and the one that reaped Antigravity's host at
+# every turn's end (park-reap, walked on Antigravity's seed).
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_child_agents_trace_seed_${seed} RpcChildAgentsTrace RpcChildAgentsTrace.cfg pass PYWALK
              PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED ${seed} STEPS 600)
@@ -250,6 +256,9 @@ foreach(fault zero-on-success blind)
              PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 1 STEPS 600
              FAULTY ${fault})
 endforeach()
+tlc_test(tlc_rpc_child_agents_trace_faulty_park-reap_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
+         FAULTY park-reap)
 # A Codex AI's background programs (models/CodexPrograms.tla, backends.codex_programs, Turn.program): a command counts
 # only once its exec_command call returned with it running, never one that ends within its call (Glenn, 2026-12-01:
 # "phantom flashes of cells in the knight rider bar for a few frames"). The spec per commit, two threads and two

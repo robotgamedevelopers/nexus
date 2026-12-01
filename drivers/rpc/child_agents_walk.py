@@ -11,7 +11,8 @@ that harness in this process, speaking its protocol as recorded (fixtures/*-suba
 started (a spawn, or more work for one whose work ended) and ended, each in the forms its tracker reads (Codex's
 subAgentActivity, collabAgentToolCall and agent-thread turns; Grok's subagent_spawned and subagent_finished; Muse's
 subagent items and their controlStatus; Antigravity's completed invoke_subagent, whose end it never reports), an end
-the harness never reports, the parent's turn completing or failing, and the harness closing. It plays the server too,
+the harness never reports, the parent's turn completing or failing, the harness closing, and a parked host
+(Antigravity, driver.PARKS) doing work of its own. It plays the server too,
 by nexus-server's rules (a send with no turn open and the driver's lines read; a stop of the open turn, or of a host
 kept with none open; the driver's lines read one at a time; the driver started again after it exits), passes the idle
 grace on the event loop's clock, and crashes the driver by closing its stdin (serve's end, as when the server ends
@@ -24,8 +25,9 @@ It is a pure function of its arguments: its random numbers come from the seed, i
 only the walk moves (to pass Turn.idle's grace), and nothing leaves the process: no harness, no socket, no network.
 
 --faulty-zero-on-success walks the driver before RpcChildAgents.tla, which wrote zero only when the parent's turn
-completed (ZeroOnSuccessSpec); --faulty-blind the driver that never saw an agent's start (BlindSpec). TLC must reject
-each one's trace with TraceMatches violated: the binding can fail.
+completed (ZeroOnSuccessSpec); --faulty-blind the driver that never saw an agent's start (BlindSpec);
+--faulty-park-reap the driver before parking, which reaped Antigravity's host at every turn's end (ParkReapSpec; walk
+it with seed 4). TLC must reject each one's trace with TraceMatches violated: the binding can fail.
 """
 
 import argparse
@@ -47,7 +49,8 @@ MAX_TURN = 1000     # RpcChildAgents.tla MaxTurn and MaxWork: bounds the walk ne
 MAX_WORK = 1000
 MAX_RUNNING = 3
 SID = "provider-session"
-FAULTS = ("zero-on-success", "blind")
+FAULTS = ("zero-on-success", "blind", "park-reap")
+PARKS = frozenset(driver.PARKS)     # the harnesses that park, whatever a fault makes the driver do
 TRACKERS = (backends.CodexAgents, backends.GrokAgents, backends.MuseAgents, backends.AntigravityAgents)
 KEY_PREFIX = {"codex": "thread-", "grok": "", "muse": "item-", "antigravity": "call-"}
 
@@ -302,9 +305,12 @@ class Walk:
             if fields["outcome"] == "ok":
                 if not self.hq or self.hq[0][0] != "done":
                     self.broken.append("child_agents_walk.py: a turn ended well before its done was read")
-                keep = self.turn.host is not None
-                if keep:
+                parked = self.turn.parked
+                keep = self.turn.host is not None and not parked
+                if keep or parked:
                     self.hq.pop(0)
+                    if parked:
+                        self.on_host = set()     # agy's sub-agents end with the prompt (none has work: choices)
                 else:
                     self.reaped()
                 self.record("end", keep=keep)
@@ -337,6 +343,8 @@ class Walk:
 
     def install(self):
         walk = self
+        if self.faulty == "park-reap":
+            driver.PARKS = set()    # the driver before parking: Antigravity's host reaped at every turn's end
         real_init, real_run, real_idle = driver.Turn.__init__, driver.Turn.run, driver.Turn.idle
         real_release, real_child_agents, real_reaped = driver.Turn.release, driver.Turn.child_agents, driver.Turn.reaped
 
@@ -435,6 +443,7 @@ class Walk:
         """The steps the model allows from here, each with its weight."""
         c = []
         kept = self.host() and not self.open
+        parked = kept and self.turn.parked
         if self.up:
             if not self.s_open and not self.open and not self.lines and self.last < MAX_TURN:
                 c += [(("send", ""), 4)]
@@ -444,17 +453,24 @@ class Walk:
                         c += [(("start", self.fresh()), 3)]
                     if self.harness != "antigravity":
                         c += [(("start", a), 2) for a in sorted(self.on_host - self.running)]
-                c += [(("complete", ""), 3), (("fail", ""), 1)]
+                if self.harness not in driver.PARKS or not self.running:
+                    # agy's prompt ends only once no sub-agent of it has work (it holds the prompt open for them).
+                    c += [(("complete", ""), 3)]
+                c += [(("fail", ""), 1)]
             if self.host():
                 if self.harness != "antigravity":
                     c += [(("finish-told", a), 3) for a in sorted(self.running)]
                 c += [(("finish-untold", a), 1) for a in sorted(self.running)]
             if self.open or (kept and self.idling):
                 c += [(("close", ""), 1)]
-            if self.open or kept:
+            if self.open or (kept and not parked):
+                # The server sends a stop with no turn open only while the driver counts agents or says busy, which a
+                # parked host never is.
                 c += [(("stop", ""), 1)]
-            if kept and self.idling and self.turn.children == 0:
+            if kept and not parked and self.idling and self.turn.children == 0:
                 c += [(("timeout", ""), 2)]
+            if parked and self.idling:
+                c += [(("work", ""), 1)]
             c += [(("crash", ""), 1)] if self.rng.random() < 0.05 else []
         elif not self.lines:
             c += [(("restart", ""), 4)]
@@ -498,6 +514,10 @@ class Walk:
         elif op == "stop":
             self.failing = True
             self.feed({"kind": "stop", "turn": self.last})
+        elif op == "work":
+            # The parked host does work of its own: Turn.parked_idle ends it (a release).
+            self.app.event("session/update", sessionId=SID, update={
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "on its own"}})
         elif op == "timeout":
             asyncio.get_running_loop().time.now += driver.IDLE_GRACE + 1
         elif op == "serve":
@@ -558,7 +578,7 @@ def tla_set(values):
     return "{" + ", ".join(tla(v) for v in sorted(values)) + "}"
 
 
-def write(records, out, keeps):
+def write(records, out, keeps, parks):
     rows = []
     for r in records:
         hq = ", ".join(f"[kind |-> {tla(k)}, agent |-> {tla(a)}]" for k, a in r["hq"])
@@ -574,7 +594,7 @@ def write(records, out, keeps):
         "\\* Written by drivers/rpc/child_agents_walk.py: a trace of the real rpc driver's count of child agents, for\n"
         "\\* RpcChildAgentsTrace.tla.\n"
         f"TraceAgents == {tla_set(AGENTS)}\nTraceMaxTurn == {MAX_TURN}\nTraceMaxWork == {MAX_WORK}\n"
-        f"TraceKeeps == {tla(keeps)}\n"
+        f"TraceKeeps == {tla(keeps)}\nTraceParks == {tla(parks)}\n"
         "Trace == <<\n    " + ",\n    ".join(rows) + "\n>>\n"
         "=============================================================================\n")
 
@@ -595,7 +615,7 @@ def main():
             loop.run_until_complete(walk.main())
         finally:
             loop.close()
-    write(walk.records, out, walk.harness in driver.IDLE)
+    write(walk.records, out, walk.harness in driver.IDLE, walk.harness in PARKS)
     kinds = {}
     for r in walk.records:
         kinds[r["op"]] = kinds.get(r["op"], 0) + 1

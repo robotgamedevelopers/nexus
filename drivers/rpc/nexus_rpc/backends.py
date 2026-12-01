@@ -551,8 +551,9 @@ class AntigravityAgents:
     Antigravity reports its invoke_subagent tool on the parent's session like any tool, with session/update
     tool_call and tool_call_update; a call whose update is completed made a sub-agent, a failed one (a refused type)
     made none (fixtures/antigravity-1.5.16-subagent-*.json). agy reports no end of a sub-agent on the parent's
-    session, and keeps the prompt open while one runs, so an agent counts until the prompt ends, when the driver reaps
-    the harness and every agent with it (Turn.run then reports zero), or until a completed manage_subagents kill_all."""
+    session, and keeps the prompt open while one runs, so an agent counts until the prompt ends, when the driver parks
+    the host (driver.PARKS: the count goes to zero and the tracker starts afresh) or reaps it and every agent with it
+    (Turn.run then reports zero), or until a completed manage_subagents kill_all."""
 
     def __init__(self, root):
         self.root = root
@@ -1139,8 +1140,23 @@ def woke(results):
     return head + (":\n" + "\n".join(f"- {line}" for line in lines) if lines else ".")
 
 
+# What a parked host (driver.PARKS) sends that is work of its own: a session's text, thought, plan or tool, or a
+# message put into it. Anything else it may send between turns (its usage, commands, modes, config, session info)
+# is not.
+OWN_WORK = {"agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "tool_call", "tool_call_update",
+            "plan"}
+
+
+def own_work(method, params):
+    """Whether a notification read from a parked host (driver.Turn.parked_idle) is the harness at work with no turn
+    open: then the driver ends the host, so nothing runs while the AI shows stopped (models/RpcChildAgents.tla
+    ParkedQuiet)."""
+    update = params.get("update") if method == "session/update" else None
+    return isinstance(update, dict) and update.get("sessionUpdate") in OWN_WORK
+
+
 BACKENDS = {"codex": codex, "antigravity": acp, "grok": acp, "muse": muse}
-# The harnesses whose host outlives a turn while its sub-agents run (driver.Turn.run): the next turn on it, and
-# what it does between turns.
-PROMPTS = {"muse": muse_prompt, "grok": acp_prompt, "codex": codex_prompt}
+# The harnesses whose host outlives a turn while its sub-agents run (driver.Turn.run), or is parked (driver.PARKS):
+# the next turn on it, and what it does between turns.
+PROMPTS = {"muse": muse_prompt, "grok": acp_prompt, "codex": codex_prompt, "antigravity": acp_prompt}
 IDLE = {"muse": muse_idle, "grok": grok_idle, "codex": codex_idle}

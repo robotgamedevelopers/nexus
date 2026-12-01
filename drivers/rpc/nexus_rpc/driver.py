@@ -17,7 +17,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
-from .backends import BACKENDS, IDLE, PROMPTS, Failure, turn_quota, usage_limit
+from .backends import BACKENDS, IDLE, PROMPTS, Failure, own_work, turn_quota, usage_limit
 
 LIMIT = 1 << 20
 # The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
@@ -44,6 +44,14 @@ PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
 # How long a host kept for its sub-agents (Turn.idle) waits, once none runs, for the turn its harness begins itself to
 # give the AI their results, before it is ended. Muse begins it within a second of the last result; a judgement.
 IDLE_GRACE = 30
+# The harnesses whose host is parked when a turn ends well with nothing kept: the process stays, nothing on it, said
+# neither busy nor counting, and the next turn runs in it (Turn.parked_idle reads it meanwhile; docs/driver-protocol.md,
+# "Antigravity's parked host"). Antigravity 1.5.20 marks every conversation it loads from disk into a new process for
+# recovery (its cortex processLoadedTrajectory, for any conversation with a step), and the first prompt that starts a
+# run in that process (executeOne) puts "[Notice] All your subagents and background tasks have been stopped due to
+# server restart. ..." in front of the AI's prompt, however the last process ended. Reaped at every turn's end, every
+# turn was a restart to agy (Emma, 2026-12-01: 30 and more a day). models/RpcChildAgents.tla, Parks.
+PARKS = {"antigravity"}
 # How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
 CHECK_DEADLINE = 10
 NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
@@ -270,6 +278,7 @@ class Turn:
         # while sub-agents it runs outlive it (docs/driver-protocol.md, "Waking the AI"); the next turn runs on it.
         self.host = None
         self.resources = None
+        self.parked = False     # the host is parked (PARKS): kept with nothing on it, neither busy nor counted
         self.wake = False       # this turn opened for the driver's own wake
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
@@ -296,6 +305,8 @@ class Turn:
         returns the wake's prompt; the host is ended, and None returned, when it closes, or when nothing runs on it
         and no such work comes within IDLE_GRACE. models/RpcWake.tla: Wake, Timeout, HostCloses; docs/policy.md,
         "Nothing depends on remembering"."""
+        if self.parked:
+            return await self.parked_idle()
         proc, rpc = self.host
         reader = asyncio.ensure_future(IDLE[self.harness](rpc, self))
         try:
@@ -314,12 +325,34 @@ class Turn:
         await self.release()
         return None
 
+    async def parked_idle(self):
+        """Between turns on a parked host (PARKS): reads it until it closes or begins work of its own
+        (backends.own_work), and then ends it; returns None. So nothing runs on a parked host while the AI shows
+        stopped, and the next turn starts a new process (models/RpcChildAgents.tla Release, ParkedQuiet). A send cancels
+        the read and runs the next turn on the host."""
+        _, rpc = self.host
+        try:
+            while not own_work(*await rpc.event()):
+                pass
+        except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+        await self.release()
+        return None
+
+    def signed_in(self):
+        """Whether the account still has its receipt: a parked host outlives no sign-out (Turn.run)."""
+        try:
+            return bool(enrolled(home_for(self.harness, self.account), self.harness))
+        except (OSError, ValueError):
+            return False
+
     async def release(self, stopped=False):
         """Ends the kept host and everything it runs, its sub-agents among them (models/TurnStop.tla StopEndsTools)."""
         if self.host is None:
             return
         proc, _ = self.host
         self.host = None
+        self.parked = False
         await reap(proc, None, stopped=True)
         if self.resources is not None:
             await self.resources.aclose()
@@ -482,6 +515,9 @@ class Turn:
     async def run(self):
         home = self.account_home
         env = process_env(self.harness, home)
+        if self.parked and not self.signed_in():
+            # Signed out while parked: the host goes, and the turn starts as any does (and fails no-credential).
+            await self.release()
         kept = self.host
         resources = self.resources if kept else AsyncExitStack()
         proc, rpc = kept if kept else (None, None)
@@ -641,17 +677,27 @@ class Turn:
             keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
                     and (self.children > 0 or bool(self.results))
                     and proc is not None and proc.returncode is None)
-            if not keep:
+            # One that ends well with nothing kept, on a harness that parks, parks: the host stays, nothing on it, so
+            # the next turn runs in this process (PARKS; models/RpcChildAgents.tla EndWith). agy keeps its prompt open
+            # while a sub-agent runs, so none runs at its end: the count goes to zero, and its tracker starts afresh.
+            park = (not keep and outcome == "ok" and not self.abandoned and self.harness in PARKS
+                    and proc is not None and proc.returncode is None)
+            self.parked = park
+            if park:
+                rpc.events.clear()
+                if getattr(self, "agents", None) is not None:
+                    self.agents = type(self.agents)(self.sid)
+            elif not keep:
                 self.host = None
                 self.resources = None
                 if proc is not None:
-                    stopped = outcome != "ok" or self.abandoned
                     await reap(proc, rpc, stopped=outcome == "stopped" or self.abandoned,
-                               interrupt=outcome == "stopped", grace=exit_grace(self.harness, stopped=stopped))
+                               interrupt=outcome == "stopped")
                 await resources.aclose()
             if not self.abandoned:
-                # The harness process is reaped, and the child agents it ran with it, however the turn ended. A
-                # driver that is exiting (abandoned) needs no zero: the server resets the count when it exits.
+                # The harness process is reaped, and the child agents it ran with it, however the turn ended, or
+                # parked with none running. A driver that is exiting (abandoned) needs no zero: the server resets the
+                # count when it exits.
                 if not keep:
                     self.reaped()
                 # Before the done: the server reads the turn's end with the kept host already said, so it never shows
@@ -667,19 +713,8 @@ class Turn:
         return fatal
 
 
-# How long a harness is given to exit by itself once its input is closed, in seconds. Antigravity, after a turn that
-# ended well, gets longer: agy marks a conversation whose process was killed as cut by a "server restart", and its next
-# load puts "[Notice] All your subagents and background tasks have been stopped due to server restart" in front of the
-# AI's prompt (the format is in agy 1.5.20's binary). Its turns are reaped after every turn, so a kill one second after
-# its input closed told the AI that on nearly every turn, a restart that never happened (Emma, 2026-12-01).
+# How long a harness is given to exit by itself once its input is closed, in seconds.
 QUICK_EXIT = 1
-CLEAN_EXIT = {"antigravity": 15}
-
-
-def exit_grace(harness, *, stopped):
-    """The time reap gives the harness to exit by itself: the turn stopped, ended in an error or the driver is
-    exiting, quick; one that ended well, what its harness needs to end cleanly."""
-    return QUICK_EXIT if stopped else CLEAN_EXIT.get(harness, QUICK_EXIT)
 
 
 async def reap(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):

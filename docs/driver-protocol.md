@@ -396,6 +396,30 @@ result only through wait_agent, so the driver gathers it from the agent's thread
 waits in that turn (its wait takes what was gathered before it). models/RpcWake.tla models all of this, and
 drivers/rpc/wake_walk.py binds the driver to it by a trace check.
 
+### Antigravity's parked host
+
+What an AI on Antigravity sees: no "[Notice] All your subagents and background tasks have been stopped due to server
+restart" at the start of a turn unless its process really was ended (a stop, a failure, the driver's or the server's
+end, a sign-out, its own work between turns, below). Its sub-agents, idle once its prompt ended, stay alive between
+turns, so a message sent to one (`send_message`) reaches the same worker. It shows grey between turns, as before.
+
+Why: Antigravity 1.5.20 (`agy`) marks every conversation it loads from disk into a new process for recovery (its
+cortex `processLoadedTrajectory` sets a deferred recovery on any conversation with a step), and the first prompt that
+starts a run in that process (`executeOne`) puts that notice in front of the AI's prompt, naming "server restart",
+however the last process ended: cleanly or killed, nothing in agy looks. The driver used to end agy at every turn's
+end, so every turn was a restart to agy (Emma, 2026-12-01: thirty and more a day). #554 gave agy a clean exit instead
+of a kill, which agy does not look at, so it changed nothing.
+
+What the driver does (`driver.PARKS`, `Turn.parked_idle`): a turn on Antigravity that ends well parks the host. The
+process stays, nothing on it: the count goes to zero (agy holds its prompt open while a sub-agent has work, so at its
+end none has) and the tracker starts afresh; nothing is said busy; the next turn is a `session/prompt` on it, with no
+`initialize` or `session/load`, at the model and effort the server set. Between turns the driver reads the host, and
+ends it the moment it does work of its own (a session update with text, a thought, a plan, a tool call, or a message
+put into it) or closes, so nothing runs on a parked host while the AI shows grey, and a retirement at idle still cuts
+nothing. A turn that fails or is stopped reaps the host as before; so does a sign-out (the next turn checks the
+account's receipt first). `models/RpcChildAgents.tla` models the park (`ParkedQuiet`, `NoFalseRestart`, reversed
+witnesses `WRpcParkReap` and `WRpcParkStale`), and drivers/rpc/child_agents_walk.py binds the driver to it.
+
 `wake`, and `send`'s `wake`, came into version 1 as a kind and a field an older reader skips (rule 8): an older server
 skips a wake, and the AI then has the results with its next prompt; an older driver never writes one, so it is never
 sent a `wake` send. The Claude driver keeps its query between turns, and Claude Code begins a turn of its own with its background agents' results: the driver writes the wake at that turn's first message, holds the turn, and takes it as the wake's (`models/ClaudeDriver.tla`, `Wake` and `SendOwn`); a send that crossed the wake shows that turn first, and its own prompt goes in once that turn ends. The rpc driver (drivers/rpc) keeps the host for Muse, Grok and Codex. Codex begins no turn of its own and shows its model a sub-agent's result only through wait_agent, so the driver gathers each result from the sub-agent's own thread (its `turn/completed` items) and gives them in full as the wake turn's prompt, or ahead of the prompt of a send that crossed the wake (fixtures/codex-0.167.2-subagent-after-turn.json). Muse and Grok each begin a turn of their own with the results (Grok's is the prompt a `_x.ai/queue/changed` names, ended by its `turn_completed`, fixtures/grok-1.0.88-subagent-after-turn.json).
