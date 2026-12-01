@@ -7134,7 +7134,11 @@ void commandTAddsAndShowsATerminal() {
     PrLayoutNode window = h.window();
     const auto divider = prLayoutNodeNextSibling(h.tree, prLayoutNodeFirstChild(h.tree, window));
     CHECK(divider != kPrLayoutNodeNone);
-    CHECK(prLayoutNodeNextSibling(h.tree, divider) == kPrLayoutNodeNone);
+    // Past the divider only the help banner's one-pixel warm-up box may follow (helpBannerWarm, which makes the sheet's
+    // banner texture before the sheet first opens); it draws nothing a person can see.
+    auto below = prLayoutNodeNextSibling(h.tree, divider);
+    if (below != kPrLayoutNodeNone && below == h.view.help.bannerNode) below = prLayoutNodeNextSibling(h.tree, below);
+    CHECK(below == kPrLayoutNodeNone);
     h.terminals.titles[2] = "~/src";
     h.frame();
     l = h.labels();
@@ -7899,7 +7903,9 @@ void cleanNoticePresentation() {
     for (const auto& text : routine) h.model.append(0, {EntryKind::Notice, text});
     // An account switch is no longer routine: it shows, as its blue bubble's one line (Glenn, 2026-11-30: "If you auto
     // switch to another account, show it to me"; AGENTS.md; `window_input` switchNoticeBubble pins the bubble itself).
-    h.model.append(0, {EntryKind::Notice, "Switched to subscriber@example.test (work)"});
+    const std::string switchPrefix(kAccountSwitchPrefix);
+    h.model.append(0, Entry{EntryKind::Notice, switchPrefix + "subscriber@example.test (work)",
+                            static_cast<std::uint32_t>(switchPrefix.size() + 23)});
     h.model.append(0, {EntryKind::Person, "Hello"});
     h.model.append(0, {EntryKind::AI, "Ready."});
     const std::string failure = "The prompt was not sent. Reconnect to the server and retry.";
