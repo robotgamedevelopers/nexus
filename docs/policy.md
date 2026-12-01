@@ -626,6 +626,25 @@ The shipped Claude adapter appends the text to the Claude Code system prompt on 
 Codex, Antigravity, Grok and Muse consume the same descriptor through the [RPC adapters](../drivers/rpc/README.md).
 An identity profile alone does not install a driver or add an AI to the roster.
 
+<a id="the-projects-agents-md"></a>
+
+### The project's AGENTS.md
+
+Every AI is given its project's rules by construction, whatever its harness. The launcher (`nexus_policy ai-driver`)
+reads `AGENTS.md` in the AI's project directory (`--project-root` when the driver line gives one, else `--cwd`) and
+appends it to the startup context, between the lines `<<< nexus: the project's AGENTS.md >>>` and
+`<<< nexus: end of the project's AGENTS.md >>>`. The directory is the AI's own, so the file is opened where it is and
+never through a link: a link, a file with a second hard link or anything but a regular UTF-8 file is not read, and
+the block says so and why. A file over 128 KiB, or one that would take the startup context past its 256 KiB, is not
+cut: the block names it and asks the AI to read it there. With no `AGENTS.md` nothing is added.
+
+The AI is given the block once per conversation, never with every prompt. Claude (whose `settingSources` is empty, so
+it reads no project file itself), Codex (its developer instructions) and Antigravity (its system prompt) take the
+startup context once per session, and Grok and Muse take it with the first prompt of a conversation the driver began
+only, so the block rides along once. Codex is told to read no `AGENTS.md` itself (`project_doc_max_bytes=0`), which it
+would cut at 32 KiB, so it has the one whole copy the launcher gives. The primary conversation has no project and gets
+no block.
+
 <a id="nothing-depends-on-remembering"></a>
 
 ## Nothing depends on remembering

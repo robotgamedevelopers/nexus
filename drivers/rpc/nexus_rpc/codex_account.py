@@ -73,9 +73,14 @@ def login_command(binary, home):
     return [binary, "login", *_AUTH]
 
 
+# Codex reads no AGENTS.md itself (it would cut it at 32 KiB): the launcher gives every AI its project's AGENTS.md
+# whole, in the startup context that is Codex's developer instructions (policy/nexus_policy.py project_agents).
+PROJECT_DOC = "project_doc_max_bytes=0"
+
+
 def admin_settings():
     """ais.json's admin (--no-sandbox): Codex's own full access, no permission profile, nothing asked."""
-    return ['sandbox_mode="danger-full-access"', 'approval_policy="never"', MULTI_AGENT]
+    return ['sandbox_mode="danger-full-access"', 'approval_policy="never"', MULTI_AGENT, PROJECT_DOC]
 
 
 # Sub-agents, for every Codex AI as for every other harness's (docs/driver-protocol.md). Codex 0.167.2 takes the
@@ -267,6 +272,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         "features.apps=false",
         MULTI_AGENT,
         "features.skill_mcp_dependency_install=false",
+        PROJECT_DOC,
     ]
     if shell_env:
         settings.append("shell_environment_policy.set={" + ", ".join(

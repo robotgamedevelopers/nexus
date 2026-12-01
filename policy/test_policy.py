@@ -351,6 +351,94 @@ class PersonalPolicy(unittest.TestCase):
             subprocess.run(["git", "-C", str(checkout), *git], check=True, capture_output=True)
         return checkout
 
+    def launched_context(self, harness, project, *extra):
+        """The startup context the launcher hands a driver of `harness` whose --cwd is `project`."""
+        root = self.profile.parent
+        registry = root / "registry"
+        fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": {
+            "name": "review", "harness": harness, "enabled": True,
+            "startup": {"home": str(self.home), "prefix": "open the home", "files": ["standing.md"]}}}]}
+        registry.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(fixture)) + ")\n")
+        registry.chmod(0o700)
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
+        probe = root / "context.py"
+        probe.write_text("import os, sys\nprint(os.fdopen(int(sys.argv[-1])).read(), end='')\n")
+        server = root / "server-home"
+        server.mkdir(exist_ok=True)
+        return subprocess.check_output(
+            [*self.command, "ai-driver", str(self.profile), "review", harness, sys.executable, str(probe),
+             "--cwd", str(project), "--account", "work", *extra], env={**os.environ, "HOME": str(server)}, text=True)
+
+    def test_the_projects_agents_md_reaches_every_harness_once(self):
+        import nexus_policy
+        from nexus_rpc import driver
+        # The rpc driver finds the block by the launcher's own two lines.
+        self.assertEqual((driver.PROJECT_AGENTS_BEGIN, driver.PROJECT_AGENTS_END),
+                         (nexus_policy.PROJECT_AGENTS_BEGIN, nexus_policy.PROJECT_AGENTS_END))
+        self.home = self.committed_home()
+        project = self.profile.parent / "project"
+        project.mkdir()
+        (project / "AGENTS.md").write_text("# Rules\nNever say friend.\n")
+        for harness in ("claude", "codex", "antigravity", "grok", "muse"):
+            with self.subTest(harness=harness):
+                context = self.launched_context(harness, project)
+                self.assertIn("standing instructions", context)
+                self.assertEqual(context.count(nexus_policy.PROJECT_AGENTS_BEGIN), 1)
+                body = context.split(nexus_policy.PROJECT_AGENTS_BEGIN + "\n", 1)[1]
+                self.assertTrue(body.startswith(f"The project's rules, from {project}/AGENTS.md:\n\n# Rules\n"
+                                                "Never say friend.\n"))
+                self.assertIn(nexus_policy.PROJECT_AGENTS_END, body)
+                # The nexus tools' table still follows, after the block.
+                self.assertIn("use the nexus MCP tools", body.split(nexus_policy.PROJECT_AGENTS_END, 1)[1])
+                # And it is split back out exactly, for the harnesses given their instructions with every prompt.
+                rest, block = driver.split_project_agents(context)
+                self.assertNotIn("Never say friend", rest)
+                self.assertIn("standing instructions", rest)
+                self.assertIn("use the nexus MCP tools", rest)
+                self.assertTrue(block.startswith(nexus_policy.PROJECT_AGENTS_BEGIN))
+                self.assertTrue(block.endswith(nexus_policy.PROJECT_AGENTS_END))
+        # --project-root names the project when it is given (Antigravity's room is its --cwd).
+        room = self.profile.parent / "room"
+        room.mkdir()
+        context = self.launched_context("antigravity", room, "--project-root", str(project))
+        self.assertIn("Never say friend", context)
+
+    def test_an_agents_md_that_cannot_be_given_is_named_never_read_through(self):
+        import nexus_policy
+        self.home = self.committed_home()
+        project = self.profile.parent / "project"
+        project.mkdir()
+        # Absent: nothing is added.
+        self.assertNotIn(nexus_policy.PROJECT_AGENTS_BEGIN, self.launched_context("grok", project))
+        secret = self.profile.parent / "secret"
+        secret.write_text("TOKEN-VALUE\n")
+        cases = {
+            "a link": lambda: (project / "AGENTS.md").symlink_to(secret),
+            "a hard link": lambda: os.link(secret, project / "AGENTS.md"),
+            "a folder": lambda: (project / "AGENTS.md").mkdir(),
+        }
+        for name, make in cases.items():
+            with self.subTest(name=name):
+                make()
+                try:
+                    context = self.launched_context("muse", project)
+                finally:
+                    target = project / "AGENTS.md"
+                    target.rmdir() if target.is_dir() and not target.is_symlink() else target.unlink()
+                self.assertNotIn("TOKEN-VALUE", context)
+                self.assertIn(f"{project}/AGENTS.md was not read", context)
+                self.assertEqual(context.count(nexus_policy.PROJECT_AGENTS_BEGIN), 1)
+        # Past the cap: named, with where it is, never cut.
+        (project / "AGENTS.md").write_text("x" * (nexus_policy.MAX_PROJECT_AGENTS + 1))
+        context = self.launched_context("claude", project)
+        self.assertIn(f"{project}/AGENTS.md is too large to give here whole", context)
+        self.assertNotIn("xxxx", context)
+        # Under the cap but past the room the standing instructions leave: named too, and the context still fits.
+        self.assertEqual(nexus_policy.project_agents(str(project), 1000).count("too large"), 1)
+        (project / "AGENTS.md").write_text("y" * 2000)
+        self.assertIn("too large", nexus_policy.project_agents(str(project), 1000))
+        self.assertIn("y" * 2000, nexus_policy.project_agents(str(project), 100000))
+
     def test_check_starts_the_driver_and_publishes_nothing(self):
         server = self.profile.parent / "server-home"
         server.mkdir()
