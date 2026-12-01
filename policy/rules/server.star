@@ -1,11 +1,18 @@
 load("server/conversation.star", handle_event = "handle")
 load("server/wall.star", "process_wall")
+load("server/fleet.star", "fleet", "ssh_target")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
     if event == "process_wall":
         # What every process this server starts may read and write (server/wall.star, docs/policy.md).
         return process_wall(context, config)
+    if event == "ssh_target":
+        # Where nexus_ssh reaches for a fleet name, from the inventory and the tailnet (server/fleet.star).
+        return ssh_target(context, config)
+    if event == "fleet":
+        # nexus_fleet's read verbs: machines, host, tailnet, rented (server/fleet.star).
+        return fleet(context, config)
     if event == "long_turn_seconds":
         # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
         return config.get("attention", {}).get("long_turn_seconds", 120)
