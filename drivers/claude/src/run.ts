@@ -5,6 +5,7 @@ import { closeSync, fstatSync, readSync, realpathSync, statSync } from 'node:fs'
 
 import { isAccount, openConfigDir, readAccount, type Account, type AccountRefusal } from './account.js';
 import { Driver, newSessionId, parseArguments, type Arguments, type Harness, type HarnessStart, type Host } from './driver.js';
+import { openMemoryDir } from './memory.js';
 import { encode, kProtocolVersion, type DriverMessage } from './protocol.js';
 import { verifiedAccess } from './verified.js';
 import { kDataRoots, limitRefusal } from './wall.js';
@@ -139,6 +140,14 @@ export function prepare(argv: readonly string[], isDir: (path: string) => boolea
     if (tools !== undefined) {
         return { refusal: [hello, { kind: 'error', cause: `no sandbox for the AI: ${tools.cause}`, fix: tools.fix,
             code: 'other' }] };
+    }
+    // The AI's own memory, the same on every account: made when it is nexus's own place for it (memory.ts).
+    if (args.memoryDir !== undefined) {
+        const memory = openMemoryDir(args.memoryDir, place.home);
+        if (!('dir' in memory)) {
+            return { refusal: [hello, { kind: 'error', cause: memory.cause, fix: memory.fix, code: 'other' }] };
+        }
+        args.memoryDir = memory.dir;
     }
     const found = findAccount(args.account, args.verified !== undefined);
     if (!isAccount(found)) {

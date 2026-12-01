@@ -43,12 +43,15 @@ deadline, Muse ends the connection (`mcpServer/forfeited`) and reconnects only w
 that host and starts a new one. Each drop is logged in the server's log with its cause, and the AI's next tool
 result says the connection dropped and came back (`nexus_rpc/tool_link.py`, `models/ToolLink.tla`).
 
+The AI and all of its sub-agents share one connection to these tools. Each call is answered as soon
+as it is ready, so a long call (a build over `nexus_ssh`) never holds a short one behind it.
+
 | Harness | Program and transport | Startup instructions | Subscription evidence before sending |
 | --- | --- | --- | --- |
 | Codex | `codex app-server --stdio` | Developer instructions on thread start and resume | ChatGPT account and plan from `account/read` |
 | Antigravity | `agy acp --stdio` | Native system-prompt append on session creation and load | Antigravity tier on the session |
-| Grok | `grok agent --no-leader stdio` | Named ACP context resource alongside the person's message | Grok account billing extension returns a subscription tier |
-| Muse | `muse serve --provider meta` | Opening text part followed by the person's text, with the original prompt as the display text | MSP `account/read` and `usage/refresh` confirm an active subscription |
+| Grok | `grok agent --no-leader stdio` | Named ACP context resource with the first prompt of a conversation the driver began, never again | Grok account billing extension returns a subscription tier |
+| Muse | `muse serve --provider meta` | Opening text part before the first prompt of a conversation the driver began, never again; the original prompt as the display text | MSP `account/read` and `usage/refresh` confirm an active subscription |
 
 Antigravity's ACP session lists the effort levels (its `thought_level` option) of
 the current model only, and they differ by model. Before each prompt the adapter

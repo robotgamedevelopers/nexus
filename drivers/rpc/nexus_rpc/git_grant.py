@@ -25,7 +25,10 @@ SERVICES = ("git-upload-pack", "git-receive-pack")
 # An AI name a stable grant directory may carry (GitGrant._stable): the names ais.json gives.
 STABLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 HELPER = Path(__file__).with_name("git-connect")
-GITHUB_URLS = ("git@github.com:", "ssh://git@github.com/", "https://github.com/")
+# Every way git spells a GitHub repository's URL (git help fetch, GIT URLS), each taken over by the grant: one left out
+# sends git to ssh inside the wall, which holds no key and cannot read ~/.ssh/known_hosts (Johnny, 2026-12-01).
+GITHUB_URLS = ("git@github.com:", "ssh://git@github.com/", "https://github.com/", "github.com:", "ssh://github.com/",
+               "git://github.com/", "http://github.com/", "git+ssh://git@github.com/", "ssh+git://git@github.com/")
 
 
 def log(ai, tool, target, command, result):
