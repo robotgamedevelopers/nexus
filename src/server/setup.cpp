@@ -1027,9 +1027,16 @@ Ports realPorts(const Context& ctx) {
         };
     } else {
         p.loadedFrom = [](const std::string& unit) {
-            const Run e = runReal({"systemctl", "--user", "show", "-p", "LoadState", "-p", "FragmentPath", unit}, "/",
-                                  true);
+            const Run e = runReal({"systemctl", "--user", "show", "-p", "LoadState", "-p", "FragmentPath", "-p",
+                                   "UnitFileState", unit}, "/", true);
             if (e.code != 0 || e.out.find("LoadState=loaded") == std::string::npos) return std::string();
+            // systemd reads a unit file the moment it is asked about it, so "loaded" alone is true of the file setup
+            // has just written, and setup then only started the server and never enabled it: it did not come back at
+            // the next login. The service manager knows the login item once it is enabled; one that is not (a file
+            // just written, or a server an earlier setup started without enabling) is registered by setup now.
+            if (e.out.find("UnitFileState=enabled") == std::string::npos &&
+                e.out.find("UnitFileState=linked") == std::string::npos)
+                return std::string();
             const auto at = e.out.find("FragmentPath=");
             if (at == std::string::npos) return std::string("(a file systemctl does not name)");
             const auto end = e.out.find('\n', at);
