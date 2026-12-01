@@ -78,6 +78,13 @@ def result(text):
     return {"content": [{"type": "text", "text": text}], "isError": False}
 
 
+def served(turn):
+    """The asker whose tool a turn serves (project_tools, backends.served_methods): the driver's, once its server's
+    features line named "secrets", else None."""
+    asker = getattr(turn, "asker", None)
+    return asker if asker is not None and asker.secrets else None
+
+
 class Asker:
     """The driver's asks, one driver process's: the server's feature, whether a turn is open, the numbers minted and
     the one ask open (models/RpcAskSecret.tla)."""

@@ -16,6 +16,7 @@ from collections import deque
 from contextlib import AsyncExitStack
 from pathlib import Path
 
+from . import secret_tool
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
 from .backends import BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, turn_quota, usage_limit
 from .tool_link import RECONNECT, ToolLink
@@ -709,8 +710,9 @@ class Turn:
             broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
-            # nexus_ask_secret for every harness (secret_tool), as the Claude driver's AI has it.
-            asker = getattr(self, "asker", None)
+            # nexus_ask_secret for every harness (secret_tool), as the Claude driver's AI has it, on a server that
+            # takes asks (its features line named "secrets"); a driver with no such server runs as it did.
+            asker = secret_tool.served(self)
             if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova or asker:
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness)

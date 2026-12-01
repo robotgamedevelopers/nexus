@@ -42,6 +42,9 @@ class Listing(unittest.TestCase):
         # The approval checks of Grok, Antigravity and Muse take the served list (backends.served_methods).
         for harness in ("codex", "grok", "muse", "antigravity"):
             turn = SimpleNamespace(harness=harness, asker=secret_tool.Asker(Lines()))
+            # Only on a server that takes asks: a driver with no such server runs as it did.
+            self.assertNotIn("nexus_ask_secret", backends.served_methods(turn))
+            turn.asker.features(["secrets"])
             self.assertIn("nexus_ask_secret", backends.served_methods(turn))
         self.assertIn("nexus_ask_secret", APPROVED_TOOLS)
         allowed = project_tools.permission(
