@@ -14,6 +14,8 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 
 import {secretMcpServer} from '../../src/driver.js';
+import {sourceCall, type HouseBinding, type HouseServer} from '../../src/house.js';
+import {kSourceCorpus, makeSource} from './source-fixture.js';
 
 interface Case {name: string; tool: string; arguments: Record<string, unknown>; context: string[]; sent?: Record<string, unknown>}
 interface Corpus {binding: {ai: string; reserve: string; vault: string; services: string; fleet: string}; cases: Case[]}
@@ -59,5 +61,41 @@ void test('every shared tool case is served, taken by its schema and sent to the
         await client.close();
         await mcp.instance.close();
         await rm(dir, {recursive: true, force: true});
+    }
+});
+
+void test('nexus_source answers every shared source case word for word, as the rpc driver does', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'nx-source-'));
+    const server: HouseServer = {source: makeSource(tmp), ...kSourceCorpus.server, house: false};
+    const binding: HouseBinding = {server: () => server, watch: () => undefined,
+        call: () => Promise.reject(new Error('no house line in these cases'))};
+    const mcp = secretMcpServer(() => Promise.resolve('unused'), undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, binding);
+    const client = new Client({name: 'source-cases', version: '1'});
+    const [x, y] = InMemoryTransport.createLinkedPair();
+    try {
+        await mcp.instance.connect(y);
+        await client.connect(x);
+        assert.ok((await client.listTools()).tools.some(t => t.name === 'nexus_source'));
+        for (const c of kSourceCorpus.cases) {
+            const result = sourceCall(server, c.arguments);
+            const text = result.content[0]?.text ?? '';
+            if (c.want !== undefined) {
+                assert.equal(result.isError, false, `${c.name}: ${text}`);
+                assert.equal(text, c.want, c.name);
+                // Through the MCP server too: its schema takes the arguments and the answer is the same.
+                const served = await client.callTool({name: 'nexus_source', arguments: c.arguments});
+                assert.deepEqual(served.content, [{type: 'text', text: c.want}], c.name);
+            } else {
+                assert.equal(result.isError, true, c.name);
+                if (c.error !== undefined) assert.equal(text, c.error, c.name);
+                else assert.ok(text.startsWith(c.error_starts ?? '?'), `${c.name}: ${text}`);
+                assert.ok(!text.includes('\n'), c.name);
+            }
+        }
+    } finally {
+        await client.close();
+        await mcp.instance.close();
+        await rm(tmp, {recursive: true, force: true});
     }
 });

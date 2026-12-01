@@ -593,6 +593,18 @@ class Turn:
             return result("Invalid ledger call: see the tool's schema.", True)
         return await self.mail_request("ledger", fields, result)
 
+    async def house_request(self, name, args):
+        """nexus_rough_edge or nexus_asked: one `house` line, answered by the server's bus-result (docs/house.md).
+        Checked here first (house_tool.house_fields), so a field past its size is refused at once and nothing is sent."""
+        from .house_tool import Refused, house_fields
+        def result(message, failed=False):
+            return {"isError": failed, "content": [{"type": "text", "text": message}]}
+        try:
+            action, fields = house_fields(name, args)
+        except Refused as why:
+            return result(str(why), True)
+        return await self.mail_request("house", {"action": action, **fields}, result)
+
     async def mail_request(self, kind, args, result, wait=30):
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
@@ -815,13 +827,17 @@ class Turn:
             # nexus_ask_secret for every harness (secret_tool), as the Claude driver's AI has it, on a server that
             # takes asks (its features line named "secrets"); a driver with no such server runs as it did.
             asker = secret_tool.served(self)
-            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova or asker:
+            source = getattr(self, "source", None)
+            house = getattr(self, "house", False)
+            if (project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint
+                    or nova or asker or source or house):
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness)
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None,
-                    ledger=self.ask_ledger if getattr(self, "ledger_ask", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    ledger=self.ask_ledger if getattr(self, "ledger_ask", False) else None,
+                    source=source, house=self.house_request if house else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
@@ -1250,6 +1266,10 @@ async def serve(args, reader=None):
                 args.asker.features(msg["features"])
                 args.bus_status = "bus-status" in msg["features"]
                 args.ledger_ask = "ledger" in msg["features"]
+                # The house (docs/house.md): the build's source folder, read by this driver, and the house kind.
+                from .house_tool import server_source
+                args.source = server_source(msg)
+                args.house = "house" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)

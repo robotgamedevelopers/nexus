@@ -236,6 +236,56 @@ The server writes no line of its own for the ledger: the return summary an AI is
 the head of the next turn's `send` prompt, never on a turn with `wake`, and only in a conversation the AI has
 replied in (docs/coming-back.md).
 
+## The house
+
+Three tools let an AI read the code that runs it, say when something grates, and answer the questions nexus asks
+every AI on a schedule ([house.md](house.md)). Version stays 1: an older server never names any of this, and a driver
+offers each tool only once the `server` line names it.
+
+The `server` line may carry, beside `features`:
+
+| field | meaning |
+|---|---|
+| `source` | the absolute path of the running build's source folder (`source/` inside the build's folder: the tracked files of the checkout it was built from, and `NEXUS-SOURCE`); absent when the server runs from a build tree |
+| `build` | the running build's hash; only with `source` |
+| `version` | the nexus version, as `"0.2.17"`; only with `source` |
+
+A `source` that is not an absolute path, or a `build` or `version` that is not a string or comes without a `source`,
+is a bad line: the driver refuses it (`protocol`) and exits, as for any other bad path in the line.
+
+- **`nexus_source`** is offered when `source` is given, and is served by the driver itself, from that folder: the
+  driver runs outside the AI's wall, so the wall needs no change and the reading costs the server nothing. Its actions
+  are `about` (the build, the version, and from `<source>/NEXUS-SOURCE`, whose lines are `commit <sha>`,
+  `changes none|uncommitted`, `version <x>` and `files <n>`, the commit, whether the checkout had changes, how many
+  files, and "Start at docs/the-code-that-runs-you.md"), `list` (`path`; directories end in `/`), `read` (`path`,
+  `offset` from 1, `limit` of at most 2000 lines, 400 when left out; numbered lines, and when cut, which lines were
+  shown and the offset to read on from) and `grep` (`pattern`, a regular expression, and `path`, a file or directory
+  to search under; at most 200 matches as `path:line: text`, each line cut at 300 characters; files over 4 MiB and
+  binary files, a NUL in their first 8 KiB, are skipped and counted). Paths are relative to the repository root, empty
+  for the root. A path that is absolute, holds `..`, or resolves (following links) outside the source folder is refused
+  in one line saying why; so is a pattern the regular expression engine refuses, with the engine's message. No answer
+  is longer than 1 MiB. Both drivers give the same answer to the same call, word for word, apart from that engine's
+  message (`tests/driver/tool_cases.json`, `source`).
+- **`nexus_rough_edge`** (`report`, the default: `did`, `happened`, `expected`, each at most 4096 bytes, and
+  `how_often`, one of `once`, `sometimes`, `often`, `always`; or `mine`) and **`nexus_asked`** (`show`; or `answer`:
+  `round`, matching `^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?$`, and at least one of `good`, `comfortable` and `love`,
+  each at most 16384 bytes) are offered when `features` names `"house"`. The driver checks those sizes and the round
+  itself, so the AI is told at once and nothing is sent. Each call writes one `house` line:
+
+  | field | meaning |
+  |---|---|
+  | `turn` | the last turn the server sent, as for `bus-send` (above): a call from a turn the harness began itself is the session's |
+  | `nonce` | 32 lowercase hex characters, random |
+  | `action` | `edge` (report), `edges` (mine), `asked` (show) or `answer` |
+  | `did`, `happened`, `expected`, `often` | with `edge`: the report's words; `often` is `how_often`, left out when the AI gave none (the server reads `once`) |
+  | `round`, `good`, `comfortable`, `love` | with `answer`: the round and the answers given; an answer not given is left out |
+
+  The server answers each `house` line with one `bus-result` carrying the same nonce: `receipt`, the text the AI is
+  shown (an edge's receipt, the edges, the open round, an answer's receipt), or `error`, shown as the tool's error.
+  The driver waits for it as for a `bus-send` (30 seconds), and refuses locally after it ends, from a harness it has
+  replaced, before any turn, while the open turn is being stopped, and on a server that did not name `"house"`. The
+  server adds who the AI is, its harness, the build and the time; the driver never writes them.
+
 ## Pasted images
 
 A prompt can name images the person pasted: the window uploads each before it sends the prompt, and the prompt holds
@@ -255,7 +305,7 @@ a notice. The reference drivers (`drivers/claude/src/images.ts`, `drivers/rpc/ne
 | `send` | `turn` (required), `prompt` (string, required), `wake` or `goalCommand` (`true`, optional) | a prompt; opens turn `turn`. `wake` when the turn opens for the driver's own `wake` (below, "Waking the AI"): its prompt is the wake's |
 | `stop` | `turn` (required) | stop turn `turn`, if it is the open turn |
 | `settings` | `model` (non-empty string, optional), `effort` (non-empty string, optional); at least one | the model and effort for the turns that follow |
-| `server` | `features` (array of strings, required) | what this server takes beyond version 1, written once, right after the driver's `hello` and before any `send`: `"secrets"` means it takes `ask-secret` (docs/secrets.md). A driver that does not know the kind skips it (rule 8) and never asks. |
+| `server` | `features` (array of strings, required), `source`, `build`, `version` (strings, optional: above, "The house") | what this server takes beyond version 1, written once, right after the driver's `hello` and before any `send`: `"secrets"` means it takes `ask-secret` (docs/secrets.md); `"house"` means it takes `house` (above, "The house"). A driver that does not know the kind skips it (rule 8) and never asks. |
 | `steer` | `turn` (required), `id` (whole number from 1, required), `text` (string, required), `goalCommand` (`true`, optional) | a message from the person into the open turn `turn`, taken in after the tool calls running, before the next model call; written only to a driver whose hello names `"steer"` (below, "Steering a turn") |
 | `follow-up` | `turn` (required), `id` (whole number from 1, required), `text` (string, required) | a message from the person into the open turn `turn`, taken in only when the turn would otherwise settle; written only to a driver whose hello names `"follow-up"` (below) |
 | `secret` | `ask` (whole number from 1, required), `outcome` (required: `"stored"` or `"refused"`), `reason` (non-empty string, required with `refused`: `"busy"`, `"no-client"`, `"cancelled"`, `"timeout"` or `"malformed"`; servers before the one-chance rule also sent `"unwritable"`, and `"unconfirmed"` with `stored`, and a driver still reads them) | the one answer to the driver's `ask-secret` numbered `ask`; never the value. `stored` is written only once the value is in its file and the file is durable: a value whose file cannot be written yet is held by the server and written again until it is (docs/secrets.md, "One chance"), so the answer may come long after the paste. `malformed` means what was pasted was not one token (the person is told why); the AI may ask again. |
@@ -300,6 +350,7 @@ cut and its cause (Glenn, 2026-11-29: "Hide these. they don't really add value t
 | `goal` | `state` (required: `"set"`, `"cleared"` or `"refused"`), `text` (string, required with `set`: the goal as the harness holds it), `cause` (string, optional: the harness's own words with `refused`) | what the harness said of its own goal, at any time, in a turn or not: set, cleared (by its clear command, or met), or not taken. The server shows a native goal only from `set` and stops showing it only on `cleared` (docs/goals.md, "Per harness"). The Codex driver reads the current thread’s native objective and publishes changes from goal RPC responses and notifications. Only an active objective gives `set`. The Claude driver writes it from Claude Code's answer to its `/goal` command (`local_command_output` "Goal set: ...", "Goal cleared: ...", "No goal set"; `active_goal` null when met), and `refused` when Claude answers anything else, or ends the turn that carried the command without answering it. The rpc driver writes it for Grok from `_x.ai/session_notification` `goal_updated`: `set` with the objective when status is `active` or `user_paused`, and `cleared` when status is `cleared` or `complete`. Status `budget_limited`, a status answer, and the typed prompt write no line. A server that does not know the kind skips it. |
 | `wake` | `prompt` (non-empty string, required) | the harness has work for the AI with no turn open: sub-agents that outlived the last turn have finished. The server opens the next turn for it (below, "Waking the AI") |
 | `ask-secret` | `ask` (whole number from 1, required: the driver's own number, unique within its process), `account` (non-empty string, required), `what` (non-empty string, required: a file the account's provider documents, as `"oauth-token"`), `why` (string, required: one line, no control characters, at most 200 bytes) | ask the person, in nexus's window, for a secret for the account (docs/secrets.md); written only after a `server` line naming `"secrets"`, while a turn is open, with no other ask of the driver's unanswered. Both drivers write it from the AI's `nexus_ask_secret` tool: the Claude driver's and the rpc driver's for every other harness (`drivers/rpc/nexus_rpc/secret_tool.py`, `models/RpcAskSecret.tla`). The server answers with one `secret` line; an ask it cannot take (an account not set up, a file not documented, a `why` past its limit) is refused as a malformed line: no request is made and, as for any line the server refuses, the driver is ended. |
+| `house` | `turn` (required), `nonce` (32 lowercase hex characters, required), `action` (required: `"edge"`, `"edges"`, `"asked"` or `"answer"`), `did`, `happened`, `expected`, `often`, `round`, `good`, `comfortable`, `love` (strings, optional) | a call of `nexus_rough_edge` or `nexus_asked` (above, "The house"); written only after a `server` line naming `"house"`. The server answers with one `bus-result` with the same nonce. |
 
 `turn` is required wherever the table names it without saying optional.
 

@@ -170,7 +170,7 @@ class Accounts(unittest.TestCase):
         listed = {tool["name"] for tool in listed_tools(
             health=True, shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
             vault=("/v",), cairn=("/c",), roadmap="/m", nova="/n", sandbox="/w", query_bus=object(),
-            native_send=object(), ask_secret=object())} | {tool["name"] for tool in listed_tools(sender="a")}
+            native_send=object(), ask_secret=object(), source={"source": "/s"}, house=object())} | {tool["name"] for tool in listed_tools(sender="a")}
         listed.discard(SHELL["name"])
         for name in ("nexus_sprint", "nexus_registry", "nexus_fleet", "nexus_github", "nexus_ssh", "nexus_ask_secret"):
             self.assertIn(name, listed)
