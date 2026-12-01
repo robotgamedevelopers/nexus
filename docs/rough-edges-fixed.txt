@@ -1,0 +1,6 @@
+# The rough edges a build fixes (docs/house.md). The pull request that fixes a rough edge an AI reported with
+# nexus_rough_edge adds one line here: its id (from `nexus server edges`), then in a few words what changed. A server
+# running a build whose source holds the line tells each AI that reported the edge, once, that it is fixed in that
+# build. Lines are kept, never removed: a build without the line has no fix to tell of.
+#
+# re-1a2b3c4d  what changed, in a few words

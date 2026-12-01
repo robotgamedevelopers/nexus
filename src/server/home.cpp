@@ -128,6 +128,14 @@ bool readServerConfig(const std::string& text, const std::string& path, ServerSe
                 "message bus) nor prefixed (nexus/<name>)");
         }
     }
+    if (const auto every = c.values.find("asked-every"); every != c.values.end()) {
+        const std::string& v = every->second;
+        if (!v.empty() && v.size() <= 3 && v.find_first_not_of("0123456789") == std::string::npos) {
+            out->askedEvery = std::stoull(v);
+        } else {
+            errors.push_back(path + ": asked-every " + v + " is not a whole number of days (0 for never; docs/house.md)");
+        }
+    }
     if (const auto retire = c.values.find("retire-at-idle"); retire != c.values.end()) {
         std::vector<std::string> harnesses;
         std::istringstream words(retire->second);

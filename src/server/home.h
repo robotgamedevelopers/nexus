@@ -25,6 +25,7 @@
 #pragma once
 
 #include <functional>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -43,9 +44,10 @@ namespace nexus::server {
 // and bus-names, bare or prefixed, the names this server's AIs go by on the message bus (kPrefixedBusNamesDefault);
 // and retire-at-idle, the harnesses whose drivers, adopted from an older build by a swap, are retired at their next
 // idle point (server/drivers.h kRetireAtIdleHarnesses by default; `none` for no harness), each one whose driver
-// reports every kind of live work its harness runs between turns.
+// reports every kind of live work its harness runs between turns. And asked-every, how many days apart the three
+// questions are asked of every AI again (docs/house.md; 0, the default, for never: the owner turns it on).
 inline const std::vector<std::string> kServerConfigKeys{"machine", "claude", "bus-launcher", "bus-names",
-                                                         "retire-at-idle"};
+                                                         "retire-at-idle", "asked-every"};
 
 // The bus-names default: bare (each AI on the message bus by its own name, as before), until nova-tools after v2.0.93
 // and nova-sprint after v2.0.64 are on the fleet; then a later change makes it prefixed, nexus/<name> (owner,
@@ -64,6 +66,7 @@ struct ServerSettings {
     bool prefixedBusNames = kPrefixedBusNamesDefault;
     std::optional<std::vector<std::string>> retireAtIdle;   // not given: the default harnesses
     std::vector<sync::Dashboard> dashboards;
+    std::uint64_t askedEvery = 0;                           // asked-every, in days; 0: never (docs/house.md)
 };
 
 // The machine this server runs on, by the name an AI's instance gives it: `configured` (the config's machine) when

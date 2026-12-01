@@ -1557,6 +1557,37 @@ if(NOT WIN32)
     endforeach()
 endif()
 
+# The house (src/server/house.h, docs/house.md): the rough edges the AIs report, told back once a build holding the
+# fix serves, and the rounds of the three questions. house_test runs it over a disk in memory with every time an
+# argument (`commands` writes under its own working directory); the rough edge's life is models/RoughEdge.tla, with its
+# reversed witnesses and the walk (house_walk) checked against it.
+if(NOT WIN32)
+    add_executable(house_test house_test.cpp)
+    target_compile_options(house_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(house_test PRIVATE nexus_house)
+    foreach(group records edges fixed asked plain source commands)
+        add_test(NAME house_unit_${group} COMMAND house_test ${group})
+        set_tests_properties(house_unit_${group} PROPERTIES LABELS unit)
+    endforeach()
+    add_executable(house_walk house_walk.cpp)
+    target_compile_options(house_walk PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(house_walk PRIVATE nexus_house)
+    add_dependencies(model_checks house_walk)
+    tlc_test(tlc_rough_edge_spec RoughEdge RoughEdge.cfg pass)
+    tlc_test(tlc_rough_edge_witness_early WRoughEdgeEarly witnesses/WRoughEdgeEarly.cfg invariant PROPERTY NeverLost)
+    tlc_test(tlc_rough_edge_witness_wrong_build WRoughEdgeWrongBuild witnesses/WRoughEdgeWrongBuild.cfg invariant PROPERTY ToldOnlyIfFixed)
+    tlc_test(tlc_rough_edge_witness_twice WRoughEdgeTwice witnesses/WRoughEdgeTwice.cfg invariant PROPERTY TellOnce)
+    tlc_test(tlc_rough_edge_witness_never_told WRoughEdgeNeverTold witnesses/WRoughEdgeNeverTold.cfg liveness)
+    foreach(seed 1 2 3 4)
+        tlc_test(tlc_rough_edge_trace_seed_${seed} RoughEdgeTrace RoughEdgeTrace.cfg pass
+                 SIMPLEWALK house_walk DATA RoughEdgeTraceData SEED ${seed} STEPS 60)
+    endforeach()
+    foreach(fault early wrongbuild twice)
+        tlc_test(tlc_rough_edge_trace_faulty_${fault}_rejected RoughEdgeTrace RoughEdgeTrace.cfg deadlock
+                 SIMPLEWALK house_walk DATA RoughEdgeTraceData SEED 1 STEPS 20 FAULTY ${fault})
+    endforeach()
+endif()
+
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads, ctest's summary (a failure or no test run is
 #               never a pass), the build tree's refusals, the command line, WSL1 refused before any step, macOS

@@ -228,6 +228,11 @@ struct ServerEncoder {
             w.str("sprintServices", m.sprintServices);
         }
         if (!m.nova.empty()) w.str("nova", m.nova);
+        if (!m.source.empty()) {
+            w.str("source", m.source);
+            if (!m.build.empty()) w.str("build", m.build);
+            if (!m.version.empty()) w.str("version", m.version);
+        }
     }
     void operator()(const BusResult& m) {
         w.str("kind", "bus-result").str("nonce", m.nonce).str("receipt", m.receipt).str("error", m.error);
@@ -307,6 +312,12 @@ struct DriverEncoder {
     void operator()(const BusSend& m) {
         w.str("kind", "bus-send").turn(m.turn).str("nonce", m.nonce).str("to", m.to).str("subject", m.subject)
             .str("body", m.body).str("reply_to", m.replyTo);
+    }
+    void operator()(const House& m) {
+        w.str("kind", "house").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+        for (const auto& [key, value] : {std::pair{"did", &m.did}, {"happened", &m.happened}, {"expected", &m.expected},
+                 {"often", &m.often}, {"round", &m.round}, {"good", &m.good}, {"comfortable", &m.comfortable}, {"love", &m.love}})
+            if (!value->empty()) w.str(key, *value);
     }
     void operator()(const AskSecret& m) {
         w.str("kind", "ask-secret").num("ask", double(m.ask)).str("account", m.account).str("what", m.what)
@@ -649,7 +660,7 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
     if (p.kind == "server") {
         return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false),
             f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false), f.str("vault", false), f.str("vaultContext", false), f.str("fleetConfig", false), f.str("fleetStore", false), f.str("fleetScope", false),
-            f.str("sprint", false), f.str("sprintServices", false), f.str("nova", false)}, f);
+            f.str("sprint", false), f.str("sprintServices", false), f.str("nova", false), f.str("source", false), f.str("build", false), f.str("version", false)}, f);
     }
     if (p.kind == "bus-result") {
         BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};
@@ -780,6 +791,12 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     }
     if (kind == "bus-query") {
         return result<DriverMessage>(BusQuery{f.turn(), f.str("nonce", true, true), f.str("action", true, true)}, f);
+    }
+    if (kind == "house") {
+        House m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("did", false), f.str("happened", false),
+                f.str("expected", false), f.str("often", false), f.str("round", false), f.str("good", false),
+                f.str("comfortable", false), f.str("love", false)};
+        return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "bus-send") {
         BusSend m{f.turn(), f.str("nonce", true, true), f.str("to", true, true), f.str("subject", true, true),
