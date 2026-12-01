@@ -64,3 +64,25 @@ endforeach()
 # A fake key, in the environment from the process's start.
 set_tests_properties(tailscale_functional_refuses_inherited_key PROPERTIES
     ENVIRONMENT "TS_AUTHKEY=a-value-that-must-not-be-shown")
+
+# Two runtimes in one program: the Starlark engine (a Rust static library, nexus_policy) and the shim (a Go c-archive)
+# linked side by side, in both orders, as the one program will link them. Each program links, which no duplicate
+# symbol stops, and runs both: the shim's version (the Go runtime, started by the archive's constructor) and a preview
+# through the engine's C ABI (src/policy/cli.h). No network, no time; nexus's build of the shim, not the test hooks'.
+if(TARGET nexus_policy AND NOT WIN32)
+    foreach(order IN ITEMS rust_first go_first)
+        add_executable(policy_beside_go_${order} policy_beside_go.cpp)
+        target_compile_options(policy_beside_go_${order} PRIVATE ${NEXUS_WARNINGS})
+        if(order STREQUAL "rust_first")
+            target_link_libraries(policy_beside_go_${order} PRIVATE nexus_policy)
+            nexus_link_tailscale(policy_beside_go_${order})
+        else()
+            nexus_link_tailscale(policy_beside_go_${order})
+            target_link_libraries(policy_beside_go_${order} PRIVATE nexus_policy)
+        endif()
+        add_test(NAME tailscale_unit_policy_beside_go_${order} COMMAND policy_beside_go_${order}
+            "${PROJECT_SOURCE_DIR}/policy/rules")
+        set_tests_properties(tailscale_unit_policy_beside_go_${order} PROPERTIES LABELS "unit;tailscale" TIMEOUT 30)
+    endforeach()
+    add_dependencies(tailscale_checks policy_beside_go_rust_first policy_beside_go_go_first)
+endif()

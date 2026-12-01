@@ -2,7 +2,7 @@
 // staleBundle). Files go in the working directory only; no time, sockets or network.
 //
 //   policy_stale_bundle_test            the comparison: no bundle, equal, a differing source, a differing config
-//   policy_stale_bundle_test DIR        the bundles `nexus-policy apply <side> policy/rules DIR/<side>` wrote are equal
+//   policy_stale_bundle_test DIR        the bundles `nexus policy apply <side> policy/rules DIR/<side>` wrote are equal
 #include "policy/host.h"
 #include "policy/stale.h"
 
@@ -55,7 +55,7 @@ void comparison(const char* side) {
         edited.insert(value + 3, "# an older rule\\n");
         write(path, edited);
         said = staleBundle(side, path);
-        check(contains(said, "differs") && contains(said, path) && contains(said, "nexus-policy apply ") &&
+        check(contains(said, "differs") && contains(said, path) && contains(said, "nexus policy apply ") &&
                   contains(said, std::string("apply ") + side + " policy/rules"),
             side, "a differing source is stale, naming the file and the fix", said);
     }

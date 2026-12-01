@@ -1,16 +1,19 @@
-# Both production hosts embed the same Starlark interpreter. The CLI uses it to preview and apply a fork's rules.
+# Both production hosts embed the same Starlark interpreter, the Rust crate policy/native built as a static library.
+# Its command line, which previews and applies a fork's rules, is a mode of the one program: `nexus policy <verb>`
+# (src/policy/cli.h), and the name nexus-policy, a link to the program (CMakeLists.txt). The crate builds no program
+# of its own (cmake/one_policy_program.cmake checks).
 find_program(NEXUS_CARGO cargo HINTS "$ENV{HOME}/sdk/bin" "$ENV{USERPROFILE}/sdk/bin" "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
 set(policy_crate "${PROJECT_SOURCE_DIR}/policy/native")
 set(policy_target "${CMAKE_BINARY_DIR}/policy-rust")
 # A cross build (iOS: cmake/ios.cmake) sets NEXUS_RUST_TARGET: the archive the window links is built for that target,
-# into Cargo's directory of its own, and the CLI for the machine that builds, as everywhere else.
+# into Cargo's directory of its own.
 set(policy_triple_dir "")
 if(NEXUS_RUST_TARGET)
     set(policy_triple_dir "${NEXUS_RUST_TARGET}/")
 endif()
 set(policy_archive "${policy_target}/${policy_triple_dir}release/${CMAKE_STATIC_LIBRARY_PREFIX}nexus_policy_runtime${CMAKE_STATIC_LIBRARY_SUFFIX}")
-set(policy_tool "${CMAKE_BINARY_DIR}/nexus-policy${CMAKE_EXECUTABLE_SUFFIX}")
 file(GLOB_RECURSE policy_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/policy/rules/*.star")
+file(GLOB policy_rust_sources CONFIGURE_DEPENDS "${policy_crate}/src/*.rs")
 set(policy_cargo_env)
 set(policy_cargo_target "${policy_target}")
 set(policy_stage_archive)
@@ -64,19 +67,18 @@ if(NEXUS_RUST_TARGET)
             --locked --lib --target "${NEXUS_RUST_TARGET}" --manifest-path "${policy_crate}/Cargo.toml"
             --target-dir "${policy_cargo_target}")
 endif()
-add_custom_command(OUTPUT "${policy_archive}" "${policy_tool}"
-    COMMAND "${CMAKE_COMMAND}" -E env ${policy_cargo_env} "${NEXUS_CARGO}" build --release --locked --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}"
+add_custom_command(OUTPUT "${policy_archive}"
+    COMMAND "${CMAKE_COMMAND}" -E env ${policy_cargo_env} "${NEXUS_CARGO}" build --release --locked --lib --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}"
     ${policy_cross_build}
     ${policy_native_tests}
     ${policy_stage_archive}
-    COMMAND "${CMAKE_COMMAND}" -E copy "${policy_cargo_target}/release/nexus-policy${CMAKE_EXECUTABLE_SUFFIX}" "${policy_tool}"
     DEPENDS "${CMAKE_CURRENT_LIST_FILE}" "${policy_crate}/Cargo.toml" "${policy_crate}/Cargo.lock" "${policy_crate}/build.rs"
-        "${policy_crate}/src/lib.rs" "${policy_crate}/src/main.rs" ${policy_sources} "${PROJECT_SOURCE_DIR}/policy/rules/config.json"
+        ${policy_rust_sources} ${policy_sources} "${PROJECT_SOURCE_DIR}/policy/rules/config.json"
     VERBATIM)
-add_custom_target(nexus_policy_tools DEPENDS "${policy_archive}" "${policy_tool}")
+add_custom_target(nexus_policy_tools DEPENDS "${policy_archive}")
 add_library(nexus_policy_runtime STATIC IMPORTED GLOBAL)
 set_target_properties(nexus_policy_runtime PROPERTIES IMPORTED_LOCATION "${policy_archive}")
-add_library(nexus_policy STATIC src/policy/host.cpp src/policy/session.cpp)
+add_library(nexus_policy STATIC src/policy/host.cpp src/policy/session.cpp src/policy/cli.cpp)
 add_dependencies(nexus_policy nexus_policy_tools)
 target_include_directories(nexus_policy PUBLIC src)
 target_compile_options(nexus_policy PRIVATE ${NEXUS_WARNINGS})

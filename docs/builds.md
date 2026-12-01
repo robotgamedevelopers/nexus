@@ -32,6 +32,8 @@ runs in server mode with a command line flag."). On macOS it is `Nexus.app`, who
 | no argument (Finder, the Dock, the client's launch agent), or the window's options (`--server HOST`, `--windowed`, ...) | the window, exactly as before |
 | `Nexus server <verb> ...` (`nexus server <verb> ...` on Linux) | the server: every verb, flag, output and exit status `nexus-server` had |
 | under the name `nexus-server` (a link to the program) | the server, the same: `nexus-server <verb> ...` keeps working |
+| `Nexus policy <verb> ...` (`nexus policy <verb> ...` on Linux) | the Starlark engine's command line: `preview` and `apply`, exactly as the separate `nexus-policy` program had them ([policy.md](policy.md)) |
+| under the name `nexus-policy` (a link to the program) | the same: `nexus-policy <verb> ...` keeps working |
 | under the name `nexus-signin-open`, or a browser's name (`open`, `xdg-open`, ...) | in-app sign-in's stand-in for a browser |
 | under the name `nexus-link-relay` | the window's link inside WSL2, for the native window on Windows |
 
@@ -54,8 +56,9 @@ bundle or separately signed program:
 | `bin/nexus-server` (its own program, `com.robotgamedevelopers.nexus-server`) | `Nexus server`; `bin/nexus-server` is a link to the program |
 | `bin/nexus-signin-open` (its own program) | the program under that name; `bin/nexus-signin-open` is a link |
 | `nexus-link-relay` (its own program, Linux/WSL2 only) | the Linux program under that name; a link |
+| `bin/nexus-policy` (its own Rust program, policy/native) | `Nexus policy`: the engine is a static library linked into the program, its command line run in the same process through a small C ABI (`src/policy/cli.h`); `bin/nexus-policy` is a link (Glenn, 2026-11-30: "ONE BINARY") |
 | `Contents/PlugIns/nexus-client-<rev>.bundle` | unchanged: the renderer, loaded into the window's own process (never a process of its own) |
-| the Go helpers in `bin/` (`nexus-roadmap`, `nexus-cairn`, `nexus-reserve`, `nexus-tools`, `nexus-sandbox`, `nexus-secrets`, `nexus-config`, `nexus-sprint`, `nexus-nova`, `nexus-sops`, `nexus-age-keygen`, `nexus-policy`) and `nexus-claude-auth` (a script) | unchanged: plain programs the server and the drivers start on demand, children of the server; becoming verbs of the one program is `t-mh-tools-verbs` |
+| the Go helpers in `bin/` (`nexus-roadmap`, `nexus-cairn`, `nexus-reserve`, `nexus-tools`, `nexus-sandbox`, `nexus-secrets`, `nexus-config`, `nexus-sprint`, `nexus-nova`, `nexus-sops`, `nexus-age-keygen`) and `nexus-claude-auth` (a script) | unchanged: plain programs the server and the drivers start on demand, children of the server; becoming verbs of the one program is `t-mh-tools-verbs` |
 | the drivers (node, python and the harnesses they start) | unchanged: children of the server |
 
 ## Staging a build of the one program
@@ -68,6 +71,7 @@ bin/nexus -> ../Nexus.app/Contents/MacOS/Nexus     (Linux: bin/nexus is the prog
 bin/nexus-server -> nexus
 bin/nexus-signin-open -> nexus
 bin/nexus-link-relay -> nexus      Linux only
+bin/nexus-policy -> nexus          the engine's command line (never a program of its own: cmake/one_policy_program.cmake)
 bin/nexus-roadmap, nexus-cairn, ... the helpers and their .LICENSE files, as before; bin/sandbox/ on Linux
 bin/nexus-claude-auth
 drivers/, formats                  as before

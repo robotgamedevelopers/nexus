@@ -1,5 +1,6 @@
 // What one start of the one program, nexus, is (docs/builds.md "One program"): the window (client mode, the default),
-// the server (`nexus server <verb> ...`, or the compatibility name nexus-server), or one of the two small helpers the
+// the server (`nexus server <verb> ...`, or the compatibility name nexus-server), the policy engine's command line
+// (`nexus policy <verb> ...`, or the compatibility name nexus-policy: src/policy/cli.h), or one of the two small helpers the
 // server and the window's link run as children of this same program: in-app sign-in's stand-in for a browser
 // (nexus-signin-open, and the browser names it answers to on a sign-in's PATH) and the window's link inside WSL2
 // (nexus-link-relay). One program means one code-signing identity: on macOS a privacy grant made once to Nexus.app
@@ -17,6 +18,11 @@ inline constexpr std::string_view kServerModeWord = "server";
 // The compatibility name: a link of this name to the program runs it in server mode, so the launch agents, unit files,
 // ~/.local/bin/nexus-server and the scripts that call nexus-server keep working.
 inline constexpr std::string_view kServerName = "nexus-server";
+// The word that runs the policy engine's command line: `nexus policy apply client policy/rules`. A word, as the server's.
+inline constexpr std::string_view kPolicyModeWord = "policy";
+// Its compatibility name: a link of this name to the program, so the scripts and deploys that run nexus-policy (the
+// separate program it was until the engine was linked in) keep working.
+inline constexpr std::string_view kPolicyName = "nexus-policy";
 inline constexpr std::string_view kSigninOpenName = "nexus-signin-open";
 inline constexpr std::string_view kLinkRelayName = "nexus-link-relay";
 // The names in-app sign-in links the helper under, first on the sign-in program's PATH (server/signin_runner.cpp): a
@@ -24,11 +30,11 @@ inline constexpr std::string_view kLinkRelayName = "nexus-link-relay";
 inline constexpr const char* kBrowserNames[] = {"open", "xdg-open", "wslview", "sensible-browser", "www-browser",
                                                 "x-www-browser"};
 
-enum class LaunchMode { Client, Server, SigninOpen, LinkRelay };
+enum class LaunchMode { Client, Server, Policy, SigninOpen, LinkRelay };
 
 struct Launch {
     LaunchMode mode = LaunchMode::Client;
-    // How many arguments after argv[0] the mode does not see: 1 for the server word, else 0.
+    // How many arguments after argv[0] the mode does not see: 1 for the server or policy word, else 0.
     int skip = 0;
 };
 
@@ -36,12 +42,14 @@ struct Launch {
 std::string_view programName(std::string_view argv0);
 
 // The mode from argv[0] and argv[1] (empty when there is none). By name first: nexus-server is the server, whatever
-// follows; nexus-signin-open, or a browser's name (`open`, `xdg-open`, ...: the names in-app sign-in puts it on a PATH
-// under), is the sign-in helper; nexus-link-relay is the relay. Otherwise the server word as the first argument is the
-// server, and anything else (no argument, or the window's options, or what Finder adds) is the window.
+// follows; nexus-policy is the policy command line; nexus-signin-open, or a browser's name (`open`, `xdg-open`, ...:
+// the names in-app sign-in puts it on a PATH under), is the sign-in helper; nexus-link-relay is the relay. Otherwise
+// the server word as the first argument is the server, the policy word the policy command line, and anything else (no
+// argument, or the window's options, or what Finder adds) is the window.
 Launch launchModeOf(std::string_view argv0, std::string_view argv1);
 
-// argv as the mode takes it: without the `launch.skip` arguments after argv[0] (the server word), argv[0] first.
+// argv as the mode takes it: without the `launch.skip` arguments after argv[0] (the server or policy word), argv[0]
+// first.
 // Rewrites argv in place; `*count` gets the new argc.
 char** modeArguments(const Launch& launch, int argc, char** argv, int* count);
 

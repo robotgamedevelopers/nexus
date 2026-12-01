@@ -70,7 +70,7 @@ the layer.
 
 ## Applying a profile
 
-Build `nexus-policy`, then run `nexus-policy apply client policy/rules <client-home>` (and `apply server` to the
+Build nexus, then run `nexus policy apply client policy/rules <client-home>` (or `nexus-policy apply ...`, its link) (and `apply server` to the
 server home for command output changes). Apply to a staging directory to prepare an update without changing a live
 session. The client watches its bundle and adopts valid appearance changes at a frame boundary, rebuilding cached
 fonts and geometry. Native validation rejects invalid keys, types, colors and unsafe numeric values. A bad window

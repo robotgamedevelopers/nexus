@@ -17,7 +17,10 @@ function arguments and have no host filesystem, environment, network or process 
 
 ## Edit, preview and apply
 
-Build the window or server once with Cargo available. CMake also produces `build/nexus-policy`.
+Build the window or server once with Cargo available. The engine's command line is a mode of the one program,
+`nexus policy <verb>` (`Nexus.app/Contents/MacOS/Nexus policy <verb>` on macOS), and the build tree's
+`build/nexus-policy` is a link to the program that runs the same mode, as the commands below use it. There is no
+separate nexus-policy program (docs/builds.md "One program").
 From the fork, preview the shipped choices with sample state:
 
 ```sh

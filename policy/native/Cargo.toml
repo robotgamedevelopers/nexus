@@ -5,12 +5,10 @@ edition = "2024"
 publish = false
 license = "AGPL-3.0-only"
 
+# The engine is a library alone: linked into the one program (nexus), whose `nexus policy <verb>` is its command line
+# (src/cli.rs, src/policy/cli.cpp). No program of its own: cmake/one_policy_program.cmake fails a build that has one.
 [lib]
 crate-type = ["staticlib", "rlib"]
-
-[[bin]]
-name = "nexus-policy"
-path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"

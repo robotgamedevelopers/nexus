@@ -248,15 +248,15 @@ if(NEXUS_WINDOW)
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/window.cmake")
-    set_tests_properties(window_application PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(window_application PROPERTIES LABELS functional TIMEOUT 30 NEXUS_NEEDS ${policy_tool_target})
     add_test(NAME window_group_drag COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-group-drag" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/group_drag.cmake")
-    set_tests_properties(window_group_drag PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(window_group_drag PROPERTIES LABELS functional TIMEOUT 30 NEXUS_NEEDS ${policy_tool_target})
     add_test(NAME window_group_close COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-group-close" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/group_close.cmake")
-    set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30 NEXUS_NEEDS ${policy_tool_target})
     add_test(NAME window_input COMMAND nexus_input_tests)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
     # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
@@ -294,7 +294,7 @@ if(NEXUS_WINDOW)
     add_test(NAME window_functional_ui_config COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/ui-config-test" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/ui_config.cmake")
-    set_tests_properties(window_functional_ui_config PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(window_functional_ui_config PROPERTIES LABELS functional TIMEOUT 30 NEXUS_NEEDS ${policy_tool_target})
     add_test(NAME window_functional_goal COMMAND nexus_input_tests --goal)
     set_tests_properties(window_functional_goal PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_clean_notices COMMAND nexus_input_tests --clean-notices)

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub mod cli;
 pub mod ui_layer;
 
 pub const LIMIT: usize = 2 * 1024 * 1024;
@@ -47,14 +48,14 @@ fn defaults(side: &str) -> Result<Bundle> {
             .filter(|(name, _)| *name != other)
             .map(|(name, text)| (name.to_string(), text.to_string()))
             .collect(),
-        // The shipped config.json is the defaults' config, as `nexus-policy apply` passes it with the
+        // The shipped config.json is the defaults' config, as `nexus policy apply` passes it with the
         // shipped modules: a host with no applied bundle (a new install, iOS) runs exactly what an
         // apply of the shipped profile would.
         config: serde_json::from_str(SHIPPED_CONFIG).context("the shipped policy/rules/config.json")?,
     })
 }
 
-// What `nexus-policy apply <side> policy/rules` writes from this build's commit: the side's entry point and every
+// What `nexus policy apply <side> policy/rules` writes from this build's commit: the side's entry point and every
 // module it loads, with the shipped config.json. An applied bundle that is anything else runs in place of the rules
 // this binary packages, so the hosts say so when they start.
 const PACKAGED_CONFIG: &str = include_str!("../../rules/config.json");
@@ -343,7 +344,7 @@ impl Write for Limited<'_> {
     }
 }
 
-fn message(s: String) -> *mut c_char {
+pub(crate) fn message(s: String) -> *mut c_char {
     CString::new(s.replace('\0', " ")).unwrap().into_raw()
 }
 
@@ -800,7 +801,7 @@ pub unsafe extern "C" fn nexus_star_stale_v1(side: *const c_char, path: *const c
     }
 }
 
-// The bundle `nexus-policy apply <side> policy/rules` writes from this build's commit, as JSON.
+// The bundle `nexus policy apply <side> policy/rules` writes from this build's commit, as JSON.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nexus_star_packaged_v1(side: *const c_char, err: *mut *mut c_char) -> *mut c_char {
     let result = std::panic::catch_unwind(|| unsafe {

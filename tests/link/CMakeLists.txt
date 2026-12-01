@@ -20,7 +20,8 @@ add_executable(link_e2e link_e2e.cpp)
 target_link_libraries(link_e2e PRIVATE nexus_link nexus_builds nexus_install)
 target_include_directories(link_e2e PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync ${CMAKE_SOURCE_DIR}/tests)
 target_compile_options(link_e2e PRIVATE ${warnings})
-add_dependencies(link_e2e nexus-server nexus_fake_driver nexus_fake_claude nexus-server-leaky)
+# nexus-policy: the engine's command line under its compatibility name, beside nexus-server (link_e2e_ais applies with it).
+add_dependencies(link_e2e nexus-server nexus-policy nexus_fake_driver nexus_fake_claude nexus-server-leaky)
 
 # Each test's server lives in a directory of its own under /tmp (a Unix socket's path must be short), named by a hash
 # of this build tree, so that two builds on one machine (two CI runners) never share one. The cleanup fixture stops

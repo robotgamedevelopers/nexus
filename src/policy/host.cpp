@@ -98,7 +98,7 @@ std::string staleBundle(const char* side, const std::string& path) {
     const auto slash = path.find_last_of("/\\");
     const auto dir = slash == std::string::npos ? std::string(".") : path.substr(0, slash);
     return "WARNING: the applied " + std::string(side) + " policy " + path + " is not the one this build packages (" +
-        why + "), and it runs in place of the packaged rules. Re-apply from this build's commit with `nexus-policy "
+        why + "), and it runs in place of the packaged rules. Re-apply from this build's commit with `nexus policy "
         "apply " + side + " policy/rules " + dir + "`, or remove " + path + " to use the packaged rules.";
 }
 

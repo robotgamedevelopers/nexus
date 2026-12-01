@@ -24,6 +24,9 @@ Launch launchModeOf(std::string_view argv0, std::string_view argv1) {
     if (name == kServerName) {
         return {LaunchMode::Server, 0};
     }
+    if (name == kPolicyName) {
+        return {LaunchMode::Policy, 0};
+    }
     if (name == kSigninOpenName) {
         return {LaunchMode::SigninOpen, 0};
     }
@@ -37,6 +40,9 @@ Launch launchModeOf(std::string_view argv0, std::string_view argv1) {
     }
     if (argv1 == kServerModeWord) {
         return {LaunchMode::Server, 1};
+    }
+    if (argv1 == kPolicyModeWord) {
+        return {LaunchMode::Policy, 1};
     }
     return {LaunchMode::Client, 0};
 }

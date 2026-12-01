@@ -1,5 +1,6 @@
 // main() of the one program, nexus (docs/builds.md "One program"): the window by default, the server with the server
-// word (`nexus server <verb> ...`) or under the name nexus-server, and the helpers the server and the link start under
+// word (`nexus server <verb> ...`) or under the name nexus-server, the policy engine's command line with the policy
+// word (`nexus policy <verb> ...`) or under the name nexus-policy, and the helpers the server and the link start under
 // their names (launch_mode.h). On macOS it is the executable of Nexus.app, so every mode runs under the application's
 // one signing identity, and a privacy grant made to Nexus.app covers the server and everything it starts.
 //
@@ -11,6 +12,7 @@
 #include <string_view>
 
 #include "launch_mode.h"
+#include "policy/cli.h"
 #include "program_modes.h"
 
 int main(int argc, char** argv) {
@@ -28,6 +30,9 @@ int main(int argc, char** argv) {
                              "docs/README.md)\n");
         return 2;
 #endif
+    case nexus::LaunchMode::Policy:
+        // The engine is linked into every build of the program, so every build has the mode; it touches no AppKit.
+        return nexus::policy::cliMain(n, args);
     case nexus::LaunchMode::SigninOpen:
 #if NEXUS_HAS_SERVER
         return nexusSigninOpenMain(n, args);

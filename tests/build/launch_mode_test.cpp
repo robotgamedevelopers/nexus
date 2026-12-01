@@ -61,6 +61,13 @@ int main() {
         CHECK(is(launchModeOf(std::string("/tmp/signin/bin/") + browser, ""), LaunchMode::SigninOpen, 0));
     }
     CHECK(is(launchModeOf("/usr/bin/openssl", ""), LaunchMode::Client, 0));
+    // The policy engine's command line: the policy word, or the compatibility name whatever follows.
+    CHECK(is(launchModeOf(app, "policy"), LaunchMode::Policy, 1));
+    CHECK(is(launchModeOf("/srv/current/bin/nexus", "policy"), LaunchMode::Policy, 1));
+    CHECK(is(launchModeOf("/b/bin/nexus-policy", "apply"), LaunchMode::Policy, 0));
+    CHECK(is(launchModeOf("nexus-policy", ""), LaunchMode::Policy, 0));
+    CHECK(is(launchModeOf("nexus-server", "policy"), LaunchMode::Server, 0));   // the server's name wins
+    CHECK(is(launchModeOf(app, "apply"), LaunchMode::Client, 0));               // a verb needs the policy word
     // The relay, under its name.
     CHECK(is(launchModeOf("/home/me/.local/bin/nexus-link-relay", "--local"), LaunchMode::LinkRelay, 0));
     CHECK(programName("/a/b/c") == "c" && programName("c") == "c" && programName("/a/b/").empty());
@@ -72,6 +79,9 @@ int main() {
     CHECK((seen({"nexus-server", "status"}) == std::vector<std::string>{"nexus-server", "status"}));
     CHECK((seen({app, "--windowed"}) == std::vector<std::string>{app, "--windowed"}));
     CHECK((seen({app}) == std::vector<std::string>{app}));
+    CHECK((seen({app, "policy", "apply", "client", "r"}) == std::vector<std::string>{app, "apply", "client", "r"}));
+    CHECK((seen({"nexus-policy", "apply", "client", "r"}) ==
+        std::vector<std::string>{"nexus-policy", "apply", "client", "r"}));
 
     if (failures != 0) {
         std::fprintf(stderr, "launch_mode_test: %d failed\n", failures);

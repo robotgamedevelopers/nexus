@@ -1354,6 +1354,7 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     CHECK(writeFile(rules + "/config.json", "{}"));
     CHECK(writeFile(rules + "/server.star", "def handle(event, state, config):\n"
         "    return [{\"op\": \"notice\", \"text\": \"handled: \" + state[\"text\"]}]\n"));
+    // The engine's command line under its compatibility name, nexus-policy: the build's link to the one program.
     const auto cli = (std::filesystem::path(binary).parent_path() / "nexus-policy").string();
     const auto applied = runCommand(Command{cli, {"apply", "server", rules, dir}, "apply message application"}, 20);
     CHECK(applied.end == CommandResult::End::Exited && applied.code == 0);

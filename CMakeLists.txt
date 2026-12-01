@@ -733,8 +733,17 @@ elseif(NEXUS_LINK)
         nexus_sign_program(nexus)
     endif()
 endif()
+# NEXUS_POLICY_LINK: the build makes nexus-policy, the link to the one program (below; tests/tiers.txt names it).
+set(NEXUS_POLICY_LINK OFF)
 if(TARGET nexus)
-    target_link_libraries(nexus PRIVATE nexus_launch_mode)
+    if(NEXUS_PROGRAM_CLIENT AND APPLE)
+        set(nexus_program_in_tree "Nexus.app/Contents/MacOS/Nexus")
+    else()
+        set(nexus_program_in_tree "nexus")
+    endif()
+    # nexus_policy: the Starlark engine, a Rust static library, whose command line is the program's policy mode
+    # (`nexus policy <verb>`, src/policy/cli.h). Linked into every build of the program, the window's or not.
+    target_link_libraries(nexus PRIVATE nexus_launch_mode nexus_policy)
     if(NEXUS_PROGRAM_CLIENT)
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_CLIENT=1)
     else()
@@ -754,11 +763,6 @@ if(TARGET nexus)
         # the tests, the mock and the scripts run), nexus-signin-open (the server finds it among its helpers) and
         # nexus-link-relay. Each is a target of that name, which builds the program and makes the link. A build is
         # staged with the same links in its bin/ (docs/builds.md "The layout").
-        if(NEXUS_PROGRAM_CLIENT AND APPLE)
-            set(nexus_program_in_tree "Nexus.app/Contents/MacOS/Nexus")
-        else()
-            set(nexus_program_in_tree "nexus")
-        endif()
         set(NEXUS_SERVER_PROGRAM "${CMAKE_BINARY_DIR}/nexus-server")
         foreach(name IN ITEMS nexus-server nexus-signin-open nexus-link-relay)
             add_custom_target(${name} ALL
@@ -781,6 +785,21 @@ if(TARGET nexus)
         set(NEXUS_SIGNIN_OPEN_PROGRAM "${CMAKE_BINARY_DIR}/nexus-signin-open")
     else()
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=0 NEXUS_HAS_RELAY=0)
+    endif()
+    # nexus-policy, the engine's command line's compatibility name (launch_mode.h kPolicyName): a link to the program,
+    # never a program of its own (Glenn, 2026-11-30: "ONE BINARY"). The scripts, the tests and the live deploy path
+    # that run nexus-policy keep working; a build is staged with bin/nexus-policy -> nexus (docs/builds.md). The link is
+    # checked after it is made (cmake/one_policy_program.cmake). Windows makes no links (a symbolic link there needs a
+    # privilege); `nexus.exe policy <verb>` is its form.
+    if(NOT WIN32)
+        set(NEXUS_POLICY_LINK ON)
+        add_custom_target(nexus-policy ALL
+            COMMAND ${CMAKE_COMMAND} -E rm -f "${CMAKE_BINARY_DIR}/nexus-policy"
+            COMMAND ${CMAKE_COMMAND} -E create_symlink "${nexus_program_in_tree}" "${CMAKE_BINARY_DIR}/nexus-policy"
+            COMMAND ${CMAKE_COMMAND} "-DBUILD=${CMAKE_BINARY_DIR}" "-DCRATE=${PROJECT_SOURCE_DIR}/policy/native"
+                "-DEXPECT=${nexus_program_in_tree}" -P "${PROJECT_SOURCE_DIR}/cmake/one_policy_program.cmake"
+            VERBATIM)
+        add_dependencies(nexus-policy nexus)
     endif()
 endif()
 if(NEXUS_SERVER_PARTS AND NOT TARGET nexus-signin-open)
@@ -870,17 +889,80 @@ set_tests_properties(build_unit_lto PROPERTIES LABELS unit TIMEOUT 30)
 set(NEXUS_POLICY_TOOL_TESTS OFF)
 if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(NEXUS_POLICY_TOOL_TESTS ON)
+    # What the tests run as the engine's command line (policy_tool, with the target that makes it, which each test that
+    # runs it needs: NEXUS_NEEDS): the build tree's nexus-policy, the link to the one program, where the program is
+    # built with it (macOS and Linux); elsewhere (Windows, where the program makes no links, and a configure without the
+    # program) policy_cli_tool, a test's own program that runs the same mode (nexus::policy::cliMain). Never shipped,
+    # never named nexus-policy.
+    if(TARGET nexus-policy)
+        set(policy_tool "${CMAKE_BINARY_DIR}/nexus-policy")
+        set(policy_tool_target nexus-policy)
+    else()
+        add_executable(policy_cli_tool tests/policy/cli_tool_main.cpp)
+        target_link_libraries(policy_cli_tool PRIVATE nexus_policy)
+        target_compile_options(policy_cli_tool PRIVATE ${NEXUS_WARNINGS})
+        set(policy_tool "$<TARGET_FILE:policy_cli_tool>")
+        set(policy_tool_target policy_cli_tool)
+    endif()
+    # A build tree from before the engine was linked in holds nexus-policy, the program cargo built; where nothing
+    # makes the link in its place it would stay, and the build would hold a second program (one_policy_program.cmake).
+    if(NOT TARGET nexus-policy)
+        foreach(old IN ITEMS "${CMAKE_BINARY_DIR}/nexus-policy" "${CMAKE_BINARY_DIR}/nexus-policy.exe")
+            if(EXISTS "${old}" AND NOT IS_SYMLINK "${old}")
+                file(REMOVE "${old}")
+                message(STATUS "Removed the build tree's old ${old}: the engine is linked into nexus")
+            endif()
+        endforeach()
+    endif()
+    # The C ABI of the engine's command line (nexus_policy_cli_v1, src/policy/cli.h), called in this process on files
+    # in the test's own directory: no time, no socket, no network.
+    add_executable(policy_cli_test tests/policy/cli.cpp)
+    target_link_libraries(policy_cli_test PRIVATE nexus_policy)
+    target_compile_options(policy_cli_test PRIVATE ${NEXUS_WARNINGS})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/policy-cli-test")
+    add_test(NAME policy_unit_cli COMMAND policy_cli_test "${PROJECT_SOURCE_DIR}/policy/rules"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/policy-cli-test")
+    set_tests_properties(policy_unit_cli PROPERTIES LABELS unit TIMEOUT 30)
+    # The build ships no nexus-policy program of its own: the crate builds no program, and the build tree's
+    # nexus-policy, where there is one, is a link to the one program.
+    set(policy_link_expect "")
+    if(TARGET nexus-policy)
+        set(policy_link_expect "${nexus_program_in_tree}")
+    endif()
+    add_test(NAME build_unit_one_policy_program COMMAND ${CMAKE_COMMAND} "-DBUILD=${CMAKE_BINARY_DIR}"
+        "-DCRATE=${PROJECT_SOURCE_DIR}/policy/native" "-DEXPECT=${policy_link_expect}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/one_policy_program.cmake")
+    set_tests_properties(build_unit_one_policy_program PROPERTIES LABELS unit TIMEOUT 30)
+    if(TARGET nexus-policy)
+        set_tests_properties(build_unit_one_policy_program PROPERTIES NEXUS_NEEDS nexus-policy)
+    endif()
+    # `nexus policy <verb>` in the one program and through its nexus-policy link, alike.
+    if(TARGET nexus-policy)
+        add_test(NAME policy_functional_one_program COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:nexus>"
+            "-DLINK=${CMAKE_BINARY_DIR}/nexus-policy" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
+            "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-one-program" -P "${PROJECT_SOURCE_DIR}/tests/policy/one_program.cmake")
+        set_tests_properties(policy_functional_one_program PROPERTIES LABELS functional TIMEOUT 30
+            NEXUS_NEEDS nexus-policy)
+    endif()
+    # A planted program of that name beside the link is refused (the check's reversed witness).
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/one-policy-program-planted")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/one-policy-program-planted/nexus-policy" "a planted program\n")
+    add_test(NAME build_unit_one_policy_program_detects COMMAND ${CMAKE_COMMAND}
+        "-DBUILD=${CMAKE_CURRENT_BINARY_DIR}/one-policy-program-planted" "-DCRATE=${PROJECT_SOURCE_DIR}/policy/native"
+        -P "${PROJECT_SOURCE_DIR}/cmake/one_policy_program.cmake")
+    set_tests_properties(build_unit_one_policy_program_detects PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "one_policy_program:FAIL")
     add_executable(policy_reload_test tests/policy/reload.cpp)
     target_link_libraries(policy_reload_test PRIVATE nexus_policy)
     target_compile_options(policy_reload_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_functional_reload COMMAND ${CMAKE_COMMAND}
         "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_reload_test>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-reload-test" -P "${PROJECT_SOURCE_DIR}/tests/policy/reload.cmake")
-    set_tests_properties(policy_functional_reload PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(policy_functional_reload PROPERTIES LABELS functional TIMEOUT 30 NEXUS_NEEDS ${policy_tool_target})
     add_test(NAME policy_functional_old_names COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-old-names" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/old_names.cmake")
-    set_tests_properties(policy_functional_old_names PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(policy_functional_old_names PROPERTIES LABELS functional TIMEOUT 30 NEXUS_NEEDS ${policy_tool_target})
     # An applied bundle that is not the one the binary packages: the comparison, and what apply writes from this commit.
     add_executable(policy_stale_bundle_test tests/policy/stale_bundle.cpp)
     target_link_libraries(policy_stale_bundle_test PRIVATE nexus_policy)
@@ -892,6 +974,7 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
         "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_stale_bundle_test>" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-stale-bundle-applied" -P "${PROJECT_SOURCE_DIR}/tests/policy/stale_bundle_apply.cmake")
     set_tests_properties(policy_unit_stale_bundle policy_unit_stale_bundle_applied PROPERTIES LABELS unit TIMEOUT 30)
+    set_tests_properties(policy_unit_stale_bundle_applied PROPERTIES NEXUS_NEEDS ${policy_tool_target})
     add_executable(policy_wall_test tests/policy/wall.cpp)
     target_link_libraries(policy_wall_test PRIVATE nexus_policy)
     target_compile_options(policy_wall_test PRIVATE ${NEXUS_WARNINGS})
