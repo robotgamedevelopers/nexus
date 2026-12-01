@@ -97,7 +97,7 @@
   (:id "t-fa-return-screen" :type :task :title "After an interruption, one quiet summary: what you left running, who needs a reply, which" :state :todo)
   (:id "t-fa-on-duty" :type :task :title "Available is separate from on duty: an AI can say it is off duty and know which work is safely" :state :todo)
   (:id "t-fa-quiet-peer" :type :task :title "Routine peer-to-peer bus turns do not fill the person's chat (Emma)" :state :todo)
-  (:id "t-fa-spill" :type :task :title "A tool output too large for the turn is readable inside the AI's own wall (Emma)" :state :todo)
+  (:id "t-fa-spill" :type :task :title "A tool output too large for the turn is readable inside the AI's own wall (Emma)" :state :done :evidence ("drivers/rpc/test_project_tools.py SpillReads, SpillWall: own conversation's spill read only; sibling conversation, another AI, the login and settings refused through nova-sandbox" "docs/accounts.md: A tool output too large for the turn (Antigravity, Grok, Muse granted; Codex keeps no file; Claude already readable)"))
   (:id "t-fa-one-home" :type :task :title "One home: the Nexus workspace is the AI's canonical checkout, and session cairns land in the AI's" :state :todo)
   (:id "t-fa-subagent-cwd" :type :task :title "A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny)" :state :todo)
   (:id "t-fa-registry-filter" :type :task :title "nexus_registry inventory can be asked for one host or group (Rowan)" :state :todo)

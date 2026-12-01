@@ -920,7 +920,41 @@ real path, then the system folders. It can read each PATH folder, the toolchain 
 PATH folder points to (`sdk/bin/go` grants `sdk/go1.26.10`), and `/opt` when a PATH folder is under
 it, so that Homebrew links such as `go` resolve. It never reads `~/.nexus`, `~/.ssh`, `~/.config`,
 `~/.codex`, `~/.claude`, `~/.gemini`, `~/.grok`, `~/.local/share`, `~/Library`, a kept-out directory or
-the account's home. To add a tool, put it on your login shell's PATH. The next driver launch picks it up.
+the account's home, but for its current conversation's spilled tool output (below). To add a tool, put it on your login shell's PATH. The next driver launch picks it up.
+
+#### A tool output too large for the turn
+
+Some harnesses cut a long tool output short in the turn and keep the whole of it in a file in the
+conversation's own folder (Emma, 2026-12-01: "I can't just cat a medium file or read a log naturally").
+The project shell can read that folder for the conversation the AI is in now, read only, so `cat`,
+`grep` or `tail` on the path the harness names just works:
+
+| Harness | Where the whole output is kept (under the account's home) | The shell reads |
+|---|---|---|
+| Antigravity (agy 1.5.x, over about 6 KB) | `.gemini/antigravity-cli/brain/<conversation>/.system_generated/steps/<N>/output.txt` | that conversation's `steps` folder |
+| Grok (1.0.88, an MCP result over 20,000 bytes) | `.grok/sessions/<working directory>/<session>/mcp/` | that session's `mcp` folder |
+| Muse (a tool output too large to keep inline) | `.local/share/muse/sessions/<YYYY>/<MM>/<DD>/<session>/tool-outputs/` | that session's `tool-outputs` folder |
+| Codex | none: Codex shortens a long output in the turn and keeps no file of it | nothing |
+| Claude | `<Claude state>/projects/<directory>/<session>/tool-results/` | already readable: the project's own state folder (`drivers/claude/src/wall.ts` `projectStateOf`) |
+
+What the AI can now read: the files of those folders for its current conversation, which hold only
+outputs the harness already gave it in that conversation. What it still cannot read: another
+conversation's folder (the one before a `/clear`, a sibling on the same account), another AI's, the rest
+of the conversation's folder (its transcript and logs beside `steps`), the account's login and settings
+(`antigravity-oauth-token`, `.gemini/antigravity-cli/settings.json`, `.grok/auth.json`: docs/secrets.md,
+"The token wall"), or anything else of the account's home. It never writes there.
+
+How it holds (`drivers/rpc/nexus_rpc/project_tools.py` `spill_reads` and `with_spill`; each harness's
+folder is its module's `SPILL`): at each `project_shell` call the driver asks for the folder of the
+conversation id the harness reports now (`session()`; none while a new conversation has not reported
+one, and none after the harness could not find a saved one), and adds it to that call's wall as a
+`--read` when it exists. Nothing is stored: a new conversation has a new id, so it never reads the one
+before it, and a resumed conversation keeps its own. An id with anything but letters, digits, `-` and
+`_` names nothing; the folder and every folder from the account's home down to it must be its own real
+path, owned by this login, so a link there is never followed. The folder is under the account's home,
+which the driver owns, so no new place is opened and no macOS privacy prompt can follow. A sub-agent's
+own conversation (Antigravity's nexus-worker, Muse's sub-agents) keeps its spill in its own folder,
+which this does not grant.
 
 The shell reaches the fleet over ssh as a Claude session does, with the same config and keys, but it
 never reads `~/.ssh`. At launch the driver reads the `Host` aliases in `~/.ssh/config` and the files it

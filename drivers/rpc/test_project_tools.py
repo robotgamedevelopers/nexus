@@ -612,3 +612,156 @@ class Reserve(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+
+def _account(base, name, conversations):
+    """An Antigravity account home as the driver keeps it: the Google login and the CLI's settings beside the brain,
+    and each conversation's spilled step outputs under brain/<id>/.system_generated/steps/<N>/output.txt."""
+    from nexus_rpc.antigravity_account import SPILL
+    home = base / name
+    (home / ".gemini/antigravity-cli").mkdir(parents=True)
+    (home / "antigravity-oauth-token").write_text(f"{name} login\n")
+    (home / ".gemini/antigravity-cli/settings.json").write_text(f"{name} settings\n")
+    for conversation in conversations:
+        steps = home / SPILL[0] / conversation / ".system_generated/steps/7"
+        steps.mkdir(parents=True)
+        (steps / "output.txt").write_text(f"{name} {conversation} spilled output\n")
+        (steps.parent.parent / "logs").mkdir()
+        (steps.parent.parent / "logs/transcript.jsonl").write_text("{}\n")
+    return home
+
+
+class SpillReads(unittest.TestCase):
+    """Emma, 2026-12-01: an output over ~6 KB spills to .system_generated/steps/<N>/output.txt, outside her wall. The
+    project shell reads her own conversation's spill folder, read only, and nothing wider."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix=".spill-", dir=os.getcwd())).resolve()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.base, ignore_errors=True))
+
+    def test_only_the_current_conversations_steps_folder(self):
+        from nexus_rpc.antigravity_account import SPILL
+        from nexus_rpc.project_tools import spill_reads
+        mine = "1266a784-4848-4d35-946a-9b628bdb6364"
+        home = _account(self.base, "emma", [mine, "sibling-conversation"])
+        _account(self.base, "other-ai", [mine])
+        self.assertEqual(spill_reads(home, SPILL, mine),
+                         [home / SPILL[0] / mine / ".system_generated/steps"])
+        self.assertEqual(spill_reads(home, SPILL, "sibling-conversation"),
+                         [home / SPILL[0] / "sibling-conversation/.system_generated/steps"])
+        # No conversation yet (a new one before the harness reports it), or one that has spilled nothing: nothing.
+        self.assertEqual(spill_reads(home, SPILL, None), [])
+        self.assertEqual(spill_reads(home, SPILL, "fresh"), [])
+        # A harness that keeps no spill folder (Codex): nothing.
+        self.assertEqual(spill_reads(home, None, mine), [])
+        # An id that would reach another folder, or match more than itself, names nothing.
+        for bad in ("..", "../other-ai", "a/b", "*", "?" * 36, "[s]ibling-conversation", "-x", "", mine + "/..", 7):
+            self.assertEqual(spill_reads(home, SPILL, bad), [], bad)
+
+    def test_a_link_anywhere_on_the_way_is_never_followed(self):
+        from nexus_rpc.antigravity_account import SPILL
+        from nexus_rpc.project_tools import spill_reads
+        home = _account(self.base, "emma", ["sibling"])
+        other = _account(self.base, "other-ai", ["theirs"])
+        # The conversation's own folder a link to another conversation, or another AI's.
+        (home / SPILL[0] / "mine").symlink_to(home / SPILL[0] / "sibling")
+        (home / SPILL[0] / "linked").symlink_to(other / SPILL[0] / "theirs")
+        self.assertEqual(spill_reads(home, SPILL, "mine"), [])
+        self.assertEqual(spill_reads(home, SPILL, "linked"), [])
+        # The steps folder a link to the account home (its login beside it).
+        own = home / SPILL[0] / "own/.system_generated"
+        own.mkdir(parents=True)
+        (own / "steps").symlink_to(home)
+        self.assertEqual(spill_reads(home, SPILL, "own"), [])
+        # The brain itself a link.
+        moved = self.base / "elsewhere"
+        (home / SPILL[0]).rename(moved)
+        (home / SPILL[0]).symlink_to(moved)
+        self.assertEqual(spill_reads(home, SPILL, "sibling"), [])
+
+    def test_grok_and_muse_session_folders(self):
+        from nexus_rpc import grok_account, muse_account
+        from nexus_rpc.project_tools import spill_reads
+        home = self.base / "account"
+        grok = home / ".grok/sessions/%2Faccount%2Froom"
+        for session in ("019a-mine", "019a-sibling"):
+            (grok / session / "mcp").mkdir(parents=True)
+        (home / ".grok/auth.json").write_text("login\n")
+        self.assertEqual(spill_reads(home, grok_account.SPILL, "019a-mine"), [grok / "019a-mine/mcp"])
+        muse = home / ".local/share/muse/sessions/2026/12/01"
+        for session in ("mine", "sibling"):
+            (muse / session / "tool-outputs").mkdir(parents=True)
+        self.assertEqual(spill_reads(home, muse_account.SPILL, "mine"), [muse / "mine/tool-outputs"])
+        self.assertEqual(spill_reads(home, muse_account.SPILL, "absent"), [])
+
+    def test_each_shell_call_reads_the_spill_of_the_conversation_reported_then(self):
+        from nexus_rpc.antigravity_account import SPILL
+        from nexus_rpc.project_tools import spill_reads, with_spill
+        home = _account(self.base, "emma", ["first", "second"])
+        current = {"id": "first"}
+        spill = lambda: spill_reads(home, SPILL, current["id"])
+        setup = {"path": "/usr/bin", "reads": [Path("/sdk")], "env": {}}
+        argv, _ = shell_command("/wall", "/root", "/scratch", "cat x", with_spill(setup, spill, "/wall"))
+        reads = [argv[i + 1] for i, a in enumerate(argv) if a == "--read"]
+        self.assertEqual(reads, ["/sdk", str(home / SPILL[0] / "first/.system_generated/steps")])
+        self.assertEqual(setup["reads"], [Path("/sdk")])
+        # A new conversation reads its own, never the one before it; none reported yet, none read.
+        current["id"] = "second"
+        self.assertEqual(with_spill(setup, spill, "/wall")["reads"],
+                         [Path("/sdk"), home / SPILL[0] / "second/.system_generated/steps"])
+        current["id"] = None
+        self.assertIs(with_spill(setup, spill, "/wall"), setup)
+        # Never a write: the grant is a --read only.
+        current["id"] = "first"
+        argv, _ = shell_command("/wall", "/root", "/scratch", "cat x", with_spill(setup, spill, "/wall"))
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"], ["/root", "/scratch"])
+        # The admin's shell has no wall, and no setup of its own to widen.
+        self.assertIs(with_spill(setup, spill, None), setup)
+
+
+class SpillWall(unittest.IsolatedAsyncioTestCase):
+    """The same grant through the real wall (nova-sandbox, Seatbelt): the spilled output reads, and nothing beside it."""
+
+    async def test_own_spill_reads_and_sibling_other_ai_and_login_do_not(self):
+        import asyncio
+        import shutil
+        from nexus_rpc.antigravity_account import SPILL
+        from nexus_rpc.project_tools import shell, spill_reads, with_spill
+
+        wall = Path.home() / ".local/bin/nova-sandbox"
+        if not os.access(wall, os.X_OK):
+            self.fail(f"the real wall test needs nova-sandbox at {wall}")
+        base = Path(tempfile.mkdtemp(prefix=".spill-wall-", dir=os.getcwd())).resolve()
+        self.addCleanup(shutil.rmtree, base, True)
+        home = _account(base, "emma", ["mine", "sibling"])
+        other = _account(base, "other-ai", ["mine"])
+        root, scratch = base / "project", base / "scratch"
+        root.mkdir()
+        scratch.mkdir()
+        setup = with_spill({"path": SYSTEM_PATH, "reads": [], "env": {}},
+                           lambda: spill_reads(home, SPILL, "mine"), wall)
+        brain = home / SPILL[0]
+        read = await asyncio.wait_for(shell(wall, root, scratch, f"cat {brain}/mine/.system_generated/steps/7/output.txt",
+                                            setup), 60)
+        self.assertFalse(read["isError"], read)
+        self.assertIn("emma mine spilled output", read["content"][0]["text"])
+        # Read only.
+        written = await asyncio.wait_for(shell(wall, root, scratch, f": > {brain}/mine/.system_generated/steps/x",
+                                               setup), 60)
+        self.assertTrue(written["isError"], written)
+        self.assertFalse((brain / "mine/.system_generated/steps/x").exists())
+        for path in (brain / "sibling/.system_generated/steps/7/output.txt",       # a sibling conversation's
+                     brain / "mine/.system_generated/logs/transcript.jsonl",         # beside the steps folder
+                     other / SPILL[0] / "mine/.system_generated/steps/7/output.txt",  # another AI's
+                     home / "antigravity-oauth-token",                               # the account's login
+                     home / ".gemini/antigravity-cli/settings.json"):                # and its settings
+            with self.subTest(path=path):
+                refused = await asyncio.wait_for(shell(wall, root, scratch, f"cat {path}", setup), 60)
+                self.assertTrue(refused["isError"], refused)
+                self.assertNotIn("spilled output", refused["content"][0]["text"])
+                self.assertNotIn("login", refused["content"][0]["text"].replace("Exit", ""))
+        # Without the grant, its own spill is outside the wall too (the bug Emma met).
+        before = await asyncio.wait_for(shell(wall, root, scratch,
+                                              f"cat {brain}/mine/.system_generated/steps/7/output.txt",
+                                              {"path": SYSTEM_PATH, "reads": [], "env": {}}), 60)
+        self.assertTrue(before["isError"], before)

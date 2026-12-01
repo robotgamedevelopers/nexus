@@ -545,13 +545,17 @@ class Turn:
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
             if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova:
-                from .project_tools import project_tools
+                from .project_tools import project_tools, spill_reads
+                # The shell reads this conversation's own spilled tool output: the conversation the harness reports
+                # now (session(), missing()), so a new conversation never reads the one before it.
+                layout = getattr(self.provider, "SPILL", None)
+                spill = (lambda: spill_reads(home, layout, self.args.resume)) if layout and project else None
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
-                    git_grant=grant if project else None, broker=broker, resume=self.args.resume))
+                    git_grant=grant if project else None, broker=broker, resume=self.args.resume, spill=spill))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)

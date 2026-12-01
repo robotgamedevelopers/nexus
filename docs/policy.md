@@ -272,7 +272,7 @@ Nothing nexus starts may read or write the home directory beyond this list:
 |---|---|
 | read and write | the AIs' work root (`process_wall.work_roots` in `config.json`, `~/NexusWorkspaces` by default), each AI's own directory on this machine (the drivers file's `ai` rows and `ais.json` instances), the temporary directories (TMPDIR as given and resolved, its parent `/private/var/folders/<a>/<b>`, `/tmp`, `/private/tmp`) |
 | read only | the system's roots (`/usr`, `/bin`, `/sbin`, `/System`, `/Library`, `/Applications`, `/opt/homebrew`, `/opt/local`, `/private/etc`), this build's own directory (`~/.nexus/server/builds/<hash>`), and `process_wall.reads` |
-| the harness only | each harness's own state, where its sign-in lives (`~/.nexus/server/harness/<harness>/<account>`, the HOME every RPC harness and Claude run with); never given to a command an AI runs |
+| the harness only | each harness's own state, where its sign-in lives (`~/.nexus/server/harness/<harness>/<account>`, the HOME every RPC harness and Claude run with); never given to a command an AI runs, but for one folder read only: the current conversation's spilled tool output (docs/accounts.md, "A tool output too large for the turn") |
 
 Not Music, Pictures, Movies, Documents, Desktop, Downloads, `~/Library` (Mail, Messages), `~/.ssh`, the rest of
 `~/.nexus`, another user's folder or the rest of a volume. `policy/rules/server/wall.star` computes the lists from

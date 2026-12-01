@@ -17,6 +17,10 @@ from .account_runtime import DIRECTORY, process_env
 SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
 # A conversation starts only inside the macOS sandbox, limited or not (_command).
 NEEDS_SANDBOX = True
+# Where Grok keeps an MCP result over its inline cap (20,000 bytes, GROK_MAX_MCP_OUTPUT_BYTES): the session's mcp/
+# folder, $GROK_HOME/sessions/<encoded working directory>/<session id>/mcp (Grok 1.0.88's own documentation). The
+# project shell reads the current session's (project_tools.spill_reads).
+SPILL = (".grok/sessions", "*/{id}/mcp")
 # The Grok release whose native model-facing schema has been checked, as its --version prints it.
 AUDITED_VERSION = b"grok 1.0.88 (2fe3608f7398)"
 

@@ -17,6 +17,10 @@ _TOKEN = "antigravity-oauth-token"
 SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
 # A conversation starts only inside the macOS sandbox, limited or not (_command).
 NEEDS_SANDBOX = True
+# Where agy keeps a tool output too large for the turn (over about 6 KB): <appDataDir>/brain/<conversation id>/
+# .system_generated/steps/<N>/output.txt, its appDataDir the --gemini-dir's antigravity-cli (agy 1.5.x; the folder of
+# _VENDOR_DIR's settings). The project shell reads the current conversation's steps folder (project_tools.spill_reads).
+SPILL = (".gemini/antigravity-cli/brain", "{id}/.system_generated/steps")
 
 
 # The harness needs its own state; its dialogue agent gets no filesystem, shell, or MCP tools.

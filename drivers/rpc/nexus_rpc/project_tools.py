@@ -178,6 +178,47 @@ def toolchain_reads(path, protected, home=None):
     return [r for r in reads if not any(o != r and _under(r, o) for o in reads)]
 
 
+# A conversation id the spill grant names a directory by: letters, digits, '-' and '_' only, so no id reaches another
+# directory ('/', '..') or matches more than itself in a glob ('*', '?', '[').
+_CONVERSATION = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{0,127}")
+
+
+def spill_reads(home, layout, conversation):
+    """The directories where the harness keeps the tool outputs of the one conversation `conversation` that were too
+    large for the turn (its provider module's SPILL: a folder under the account home `home`, and a glob under it with
+    {id}), for the project shell to read: none for a harness that keeps none, an id that is not one, or a conversation
+    that has spilled nothing yet. Never another conversation's, never anything a link leads to: each directory, and
+    every folder from the account home down to it, is its own real path, owned by this login."""
+    if not layout or not isinstance(conversation, str) or not _CONVERSATION.fullmatch(conversation):
+        return []
+    folder, pattern = layout
+    try:
+        account = Path(home).resolve(strict=True)
+        base = account / folder
+        if base.resolve(strict=True) != base:
+            return []
+    except (OSError, RuntimeError):
+        return []
+    reads = []
+    for found in sorted(base.glob(pattern.format(id=conversation))):
+        try:
+            info = found.lstat()
+            if found.resolve(strict=True) != found or not found.is_dir() or info.st_uid != os.getuid():
+                continue
+        except (OSError, RuntimeError):
+            continue
+        reads.append(found)
+    return reads
+
+
+def with_spill(setup, spill, wall):
+    """The shell's setup for one project_shell call: its reads and this conversation's spilled tool output, read only,
+    looked up at the call (`spill`, a spill_reads for the conversation the harness reports now; its folder appears
+    with the first output too large for the turn). An admin's shell (no wall) reads it already."""
+    found = spill() if spill and wall is not None else []
+    return {**setup, "reads": [*setup["reads"], *(f for f in found if f not in setup["reads"])]} if found else setup
+
+
 def github_route(routes):
     """The server profile's GitHub route for this AI (work-routes.json), as the shell's GitHub CLI and Git use it:
     the AI's own gh login directory, and its repository's GitHub SSH origin taken over HTTPS through that login."""
@@ -477,7 +518,8 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, spill=None):
+    # spill: the directories of this conversation's spilled tool output, asked at each project_shell call (spill_reads).
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -557,7 +599,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                             result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
                                                           progress_to(writer, params), fleet=nova_fleet)
                         elif method == "tools/call" and root and params.get("name") == COMMAND:
-                            result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
+                            run = await asyncio.to_thread(with_spill, setup, spill, wall)
+                            result = await shell(wall, root, scratch, params["arguments"]["command"], run)
                         elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                             result = await query_bus(params.get("arguments"))
                         elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:

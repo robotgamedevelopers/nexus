@@ -12,6 +12,10 @@ from .account_runtime import DIRECTORY, process_env
 from .backends import Failure
 
 SUPPORTS_LIMIT = True
+# Where Muse keeps a full tool output too large to keep inline: its session folder's tool-outputs,
+# $XDG_DATA_HOME/muse/sessions/YYYY/MM/DD/<session id>/tool-outputs (Muse's own read-session skill). The project
+# shell reads the current session's (project_tools.spill_reads).
+SPILL = (".local/share/muse/sessions", "*/*/*/{id}/tool-outputs")
 
 
 def login_command(binary, home):
