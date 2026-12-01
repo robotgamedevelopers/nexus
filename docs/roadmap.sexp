@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "friends-asked" "parked"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "parked"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "friends-asked" "parked"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "parked"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -195,6 +195,38 @@
      ("fn-no-interrupt" "done" "t-fn-no-interrupt") ("fn-cmd-never-eaten" "done" "t-fn-cmd-never-eaten")
      ("fn-schema-re2" "done" "t-fn-schema-re2") ("fn-toolbox-loud" "done" "t-fn-toolbox-loud")
      ("fn-no-privacy-prompt" "done" "t-fn-no-privacy-prompt") ("fn-supervisor-reexec" "done" "t-fn-supervisor-reexec")))
+  (:id "minimal-nexus" :type :roadmap :title "Nexus.app as small as possible: one binary, everything in Starlark and data"
+   :note "Glenn, live 2026-11-30: \"Ideally we make Nexus.app as small as possible, with everything in starlark and data\", \"Nexus.app by default runs a client\", \"And with args, runs the server\", \"ONE BINARY\", \"(MacOS you get it... but same idea everywhere)\", \"The data driven win.\" Earlier: \"if we can do work in starlark vs. C++, it's better, faster, easier to change.\" The rule: one executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols. File:line references are on origin/main fd007082, 2026-11-30. Items 14 to 18 refine and do not replace t-fn-one-exe, t-mh-tools-verbs and t-mh-claude-no-node; item 20 continues t-look-settings-sweep; item 6 coordinates with t-fn-ssh-gh-mcp and t-fn-l2."
+   :rows (
+     ("mn-1" "1. Tool schemas defined once, served to every harness")
+     ("mn-2" "2. Failure classification table in server Starlark")
+     ("mn-3" "3. Quota and plan rules per harness as data")
+     ("mn-4" "4. Wake prompt text from one source")
+     ("mn-5" "5. Resume and recovery text and limits as policy")
+     ("mn-6" "6. The gh allowlist as data")
+     ("mn-7" "7. Per-harness branches become a per-AI table")
+     ("mn-8" "8. Sign-in per provider as data")
+     ("mn-9" "9. Check fixes and deadlines as data")
+     ("mn-10" "10. Server timers moved to policy")
+     ("mn-11" "11. Tool timeouts from one source")
+     ("mn-12" "12. Hide-mode classification in policy: hides only AI-to-AI talk, chatter and AI command-line activity, never answers to the person's commands")
+     ("mn-13" "13. Slash-command table and model aliases in policy")
+     ("mn-14" "14. nexus-policy (the Rust Starlark engine) folded into the binary as a library")
+     ("mn-15" "15. The Go helpers folded into verbs of the one binary")
+     ("mn-16" "16. nexus-ui folded into a verb")
+     ("mn-17" "17. The RPC driver ported to a native verb, removing the Python runtime")
+     ("mn-18" "18. The Claude driver shrunk to a thin adapter around the SDK")
+     ("mn-19" "19. nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark")
+     ("mn-20" "20. The client UI behaviour still in C++ sized and moved")
+     ("mn-21" "21. Linux and Windows ship the same single binary, and server hosts get only it"))
+   :columns (("done" "done"))
+   :cells (
+     ("mn-1" "done" "t-mn-1") ("mn-2" "done" "t-mn-2") ("mn-3" "done" "t-mn-3") ("mn-4" "done" "t-mn-4")
+     ("mn-5" "done" "t-mn-5") ("mn-6" "done" "t-mn-6") ("mn-7" "done" "t-mn-7") ("mn-8" "done" "t-mn-8")
+     ("mn-9" "done" "t-mn-9") ("mn-10" "done" "t-mn-10") ("mn-11" "done" "t-mn-11") ("mn-12" "done" "t-mn-12")
+     ("mn-13" "done" "t-mn-13") ("mn-14" "done" "t-mn-14") ("mn-15" "done" "t-mn-15") ("mn-16" "done" "t-mn-16")
+     ("mn-17" "done" "t-mn-17") ("mn-18" "done" "t-mn-18") ("mn-19" "done" "t-mn-19") ("mn-20" "done" "t-mn-20")
+     ("mn-21" "done" "t-mn-21")))
   (:id "t-fn-l0" :type :task :title "L0, fleet plays: bench ssh tailnet-only and restricted; rented machines wiped and keys revoked at teardown" :state :todo
    :note "Glenn, 2026-11-30: \"The time to fix all this stuff is now with nexus\" and \"(in the sense that we can fix it easily now that we have a UI and meta-harness)\"; \"Please add all these to roadmap\". Plays only, independent of nexus (nova-tools): the controlkey role writes from=\"100.64.0.0/10\",restrict,pty on the control key and ssh-names adds a refused agent-forward probe; a `leave` play (not a new binary) removes the seat, the tailnet node, the runners and the box's deploy keys, then terminates the box and its volumes and reads each back. Plan: fleet-worker-security-plan.md. Security roadmap: fleet-workers f-ssh-limits and f-rented-wipe.")
   (:id "t-fn-l1" :type :task :title "L1: nexus-server the one service on a bench, running the sprint worker under its wall, hetzner2 first" :state :todo
@@ -1029,5 +1061,47 @@
   (:id "t-mh-one-binary" :type :task :title "One application, nexus, in client or server mode" :state :done
    :note "Glenn, 2026-11-29: \"In the end I want only one application, 'nexus' that runs in either client or server mode.\" and \"I want a single Nexus.app executable. It runs in client mode by default. It runs in server mode with a command line flag.\" Client mode is the window, server mode today's nexus-server; one binary, one install, one release. Goes beyond one-app in Layers (the sole resident process) to one program. Measure: a clean host installs one thing and runs `nexus` and `nexus server`. Done: Nexus.app/Contents/MacOS/Nexus (bin/nexus on Linux) is the window with no argument and the server with `server <verb>`; nexus-server, nexus-signin-open and nexus-link-relay are links to it; one signing identity, com.robotgamedevelopers.nexus, so one privacy grant to Nexus.app covers both (docs/builds.md \"One program\"). The Go helpers stay plain child programs until t-mh-tools-verbs."
    :evidence ("src/launch_mode.h, tests/build/launch_mode_test.cpp: ctest build_unit_launch_mode" "src/server/build_manifest.h programProblem, folderOfProgram: ctest builds_unit_program builds_unit_names builds_functional_one_program" "src/server/supervision.cpp launchdPlist, systemdUnit: ctest supervision_unit_units supervision_functional" "src/server/launch_agent.cpp runsServerFor: ctest launch_agent_unit"))
+  (:id "t-mn-1" :type :task :title "Tool schemas defined once, served to every harness" :state :todo
+   :note "2026-11-30, origin/main fd007082: the schema is written more than once: nova_tool.py:20-49, sprint_tool.py:11, driver.ts:455-472. Emma's hang on 2026-11-30 came from a duplicated schema. One definition (data), served to every harness; the schema check against RE2 (t-fn-schema-re2) runs on that one source.")
+  (:id "t-mn-2" :type :task :title "Failure classification table in server Starlark" :state :todo
+   :note "2026-11-30, origin/main fd007082: src/server/driver_messages.cpp:22-58 holds the table that classifies a harness failure in C++. Move it to server Starlark.")
+  (:id "t-mn-3" :type :task :title "Quota and plan rules per harness as data" :state :todo
+   :note "2026-11-30, origin/main fd007082: backends.py:36-70 and codex_account.py:14. One per-harness table of quota and plan rules in data.")
+  (:id "t-mn-4" :type :task :title "Wake prompt text from one source" :state :todo
+   :note "2026-11-30, origin/main fd007082: the wake text is in driver.ts:1155-1171 and in backends.py:1039-1045. One source, as data.")
+  (:id "t-mn-5" :type :task :title "Resume and recovery text and limits as policy" :state :todo
+   :note "2026-11-30, origin/main fd007082: supervisor.h:93 and 113-114, and the back-off in supervisor.cpp. The text and the limits move to policy; the supervisor keeps the mechanism.")
+  (:id "t-mn-6" :type :task :title "The gh allowlist as data" :state :todo
+   :note "2026-11-30, origin/main fd007082: broker_tools.py:62-130. Coordinate with the broker work that moves ssh and GitHub into the server (t-fn-ssh-gh-mcp, t-fn-l2); one allowlist, as data, owned by the server.")
+  (:id "t-mn-7" :type :task :title "Per-harness branches become a per-AI table" :state :todo
+   :note "2026-11-30, origin/main fd007082: driver.py:33, 43, 49 and 504-596; backends.py:694-860. Each branch on the harness name becomes a row in a per-AI table.")
+  (:id "t-mn-8" :type :task :title "Sign-in per provider as data" :state :todo
+   :note "2026-11-30, origin/main fd007082: enroll.py:43-56 and refresh_catalog.py:67-69. How each provider signs in is a row of data.")
+  (:id "t-mn-9" :type :task :title "Check fixes and deadlines as data" :state :todo
+   :note "2026-11-30, origin/main fd007082: driver.py:46-60. The fixes a check offers and its deadlines are data.")
+  (:id "t-mn-10" :type :task :title "Server timers moved to policy" :state :todo
+   :note "2026-11-30, origin/main fd007082: server.cpp:68 and 71; ai_health.h:53; signin_runner.cpp:33; sync/signin.h:42; bus_listener.cpp:39-42. Every timer value is policy; the C++ keeps the timer primitive.")
+  (:id "t-mn-11" :type :task :title "Tool timeouts from one source" :state :todo
+   :note "2026-11-30, origin/main fd007082: nova.ts:13, nova_tool.py:16, driver.ts:446. One value, one place, read by all three.")
+  (:id "t-mn-12" :type :task :title "Hide-mode classification in policy" :state :todo
+   :note "2026-11-30: what hide mode hides is decided in policy. It hides only AI-to-AI talk, chatter and AI command-line activity; it never hides an answer to the person's commands.")
+  (:id "t-mn-13" :type :task :title "Slash-command table and model aliases in policy" :state :todo
+   :note "2026-11-30: the slash-command table and the model aliases live in policy, not in C++ or a driver. Related: t-fn-cmd-never-eaten.")
+  (:id "t-mn-14" :type :task :title "nexus-policy (the Rust Starlark engine) folded into the binary as a library" :state :todo
+   :note "2026-11-30: the Starlark engine with hot reload is a primitive of the one binary, linked as a library, no separate nexus-policy executable. Refines t-fn-one-exe.")
+  (:id "t-mn-15" :type :task :title "The Go helpers folded into verbs of the one binary" :state :todo
+   :note "2026-11-30: nexus-nova, nexus-sprint, nexus-reserve, nexus-secrets, nexus-sandbox (its profile contents become data), nexus-roadmap, nexus-cairn, nexus-config and toolkit become verbs. Refines t-mh-tools-verbs and t-fn-one-exe.")
+  (:id "t-mn-16" :type :task :title "nexus-ui folded into a verb" :state :todo
+   :note "2026-11-30, origin/main fd007082: CMakeLists.txt:488 and src/ui_tool.cpp. First of the folds, as t-fn-one-exe says. Related: t-nexus-ui-tool.")
+  (:id "t-mn-17" :type :task :title "The RPC driver ported to a native verb, removing the Python runtime" :state :todo
+   :note "2026-11-30, origin/main fd007082: drivers/rpc, Python, 6.6k lines. Port to a native verb, with the per-AI tables in Starlark; no Python interpreter ships. Refines t-fn-one-exe.")
+  (:id "t-mn-18" :type :task :title "The Claude driver shrunk to a thin adapter around the SDK" :state :todo
+   :note "2026-11-30: the Node driver keeps only the SDK adapter; its tables and text are in Starlark. Refines t-mh-claude-no-node (which asks for no Node at all); this item is the step before it.")
+  (:id "t-mn-19" :type :task :title "nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark" :state :todo
+   :note "2026-11-30: three Python policy files become Starlark.")
+  (:id "t-mn-20" :type :task :title "The client UI behaviour still in C++ sized and moved" :state :todo
+   :note "2026-11-30: not yet surveyed. First a size of the behaviour that is still C++ in the client, then the move to Starlark and data. Continues t-look-settings-sweep and t-personal-policy.")
+  (:id "t-mn-21" :type :task :title "Linux and Windows ship the same single binary, and server hosts get only it" :state :todo
+   :note "2026-11-30: nexus on Linux and nexus.exe on Windows, the same one-binary rule as Nexus.app. A server host installs that binary and nothing else (no Python, no Node, no helper executables). Windows is parked (see the parked area); the Linux half is not. Follows t-mh-one-binary.")
   (:id "t-mh-freeze-nova" :type :task :title "nova-sprint and nova-tools frozen and archived once parity is proven inside nexus" :state :todo
    :note "Glenn, 2026-11-29: \"I don't want to maintain nova-sprint or nova-tools after we complete the merge into nexus. I think nexus is the only way I want to work now.\" Parity is proven by the schema benchmark running entirely inside nexus (nova-sprint's width benchmark) at no worse a score than standalone. Then: no further maintenance, each README points to nexus, the repositories set read-only. Archiving is Glenn's org-level action, his step. Before nova-tools is archived, the public Nova seed docs that reference it get an honest pointer to nexus (nova-tools' roadmap, t-nexus-seed-pointer). Matching entries: nova-sprint's and nova-tools' roadmaps.")))
