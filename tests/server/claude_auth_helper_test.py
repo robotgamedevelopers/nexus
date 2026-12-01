@@ -78,12 +78,69 @@ class Helper(unittest.TestCase):
                     "ANTHROPIC_API_KEY":"synthetic-no", "HTTP_PROXY":"synthetic-no"}
         self.env["TMPDIR"] = str(self.root)
 
-    def call(self, op, mode="match", email=EMAIL, account=None, timeout=30):
+    def call(self, op, mode="match", email=EMAIL, account=None, timeout=30, file=()):
         cli = self.root / mode
         cli.write_text(CLI.replace("/usr/bin/python3", sys.executable, 1))
         cli.chmod(0o700)
+        filed = [x for pair in file for x in ("--file", pair)]
         return subprocess.run([str(HELPER),op,"--claude",str(cli),"--account-dir",str(account or self.account),
-                               "--email",email], capture_output=True, env=self.env, timeout=timeout)
+                               "--email",email,*filed], capture_output=True, env=self.env, timeout=timeout)
+
+    def other_account(self, name="other"):
+        other = self.account.parent / name
+        other.mkdir(mode=0o700)
+        other.chmod(0o700)
+        return other
+
+    def test_a_login_for_another_account_is_kept_under_that_account(self):
+        # Glenn, 2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account.
+        # the end." and "Stop with the silly cross-account shit.": the person signed in as another account nexus
+        # knows. Nothing is refused: the login is that account's, saved there, and the runner is told which.
+        other = self.other_account()
+        out = self.call("enroll","wrong",file=["OTHER@example.test=" + str(other)])
+        self.assertEqual((out.returncode,out.stdout,out.stderr),(0,b"",b""))
+        store = json.loads((other / "verified-claude.json").read_bytes())
+        self.assertEqual(store["email"], "other@example.test")
+        self.assertEqual(stat.S_IMODE((other / "verified-claude.json").stat().st_mode),0o600)
+        # The account the sign-in was started for holds nothing of it.
+        self.assertFalse(self.path.exists())
+        self.assertEqual((self.scratch / "signed-in-account").read_bytes(), b"other\n")
+        self.assertEqual((self.scratch / "signed-in-email").read_bytes(), b"other@example.test\n")
+        self.assertEqual(stat.S_IMODE((self.scratch / "signed-in-account").stat().st_mode), 0o600)
+        # The login is read as the account it is, and only as that one.
+        self.assertEqual(self.call("access",email="other@example.test",account=other).stdout,b"fake-access\n")
+        self.assertEqual(self.call("access").returncode,12)
+
+    def test_a_login_for_another_account_keeps_what_the_asked_account_had(self):
+        self.assertEqual(self.call("enroll").returncode,0)
+        prior = self.path.read_bytes()
+        other = self.other_account()
+        self.assertEqual(self.call("enroll","wrong",file=["other@example.test=" + str(other)]).returncode,0)
+        self.assertEqual(self.path.read_bytes(), prior)
+        self.assertEqual(json.loads((other / "verified-claude.json").read_bytes())["email"], "other@example.test")
+
+    def test_a_login_for_no_account_here_is_refused_by_name(self):
+        # Another account's directory is never written for an email that is not its own, and one outside this
+        # accounts directory is never written at all.
+        other = self.other_account()
+        outside = self.root / "elsewhere"
+        outside.mkdir(mode=0o700)
+        for file in (["third@example.test=" + str(other)], ["other@example.test=" + str(outside)], []):
+            with self.subTest(file=file):
+                out = self.call("enroll","wrong",file=file)
+                self.assertEqual((out.returncode,out.stdout,out.stderr),(11,b"",b""))
+                self.assertEqual(list(other.iterdir()), [])
+                self.assertEqual(list(outside.iterdir()), [])
+                self.assertFalse(self.path.exists())
+                self.assertEqual((self.scratch / "signed-in-email").read_bytes(), b"other@example.test\n")
+                self.assertFalse((self.scratch / "signed-in-account").exists())
+
+    def test_the_filed_line_is_fresh_each_login(self):
+        other = self.other_account()
+        self.assertEqual(self.call("enroll","wrong",file=["other@example.test=" + str(other)]).returncode,0)
+        self.assertTrue((self.scratch / "signed-in-account").exists())
+        self.assertEqual(self.call("enroll").returncode,0)
+        self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_subscription_windows(self):
         import runpy

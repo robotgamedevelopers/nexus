@@ -579,6 +579,10 @@ public:
     void signInCodeWanted(const std::string& account, std::uint64_t id);
     void signInPrinted(const std::string& account, const SecretValue& token);
     void signInEnrolled(const std::string& account, const std::string& provider, std::uint64_t id);
+    // The flow (id), started for asked, ended with a login that is actual's and is kept under actual: actual is
+    // signed in, and every session that was waiting on asked's sign-in, or sat on asked signed out, moves to it.
+    void signInEnrolledAs(const std::string& asked, const std::string& actual, const std::string& provider,
+                          std::uint64_t id);
     void signInExited(const std::string& account, std::uint64_t id, const std::string& why);
     // A window's link ended: the flows it held (by its claim token) are let go of.
     void signInWindowGone(const std::string& opener);

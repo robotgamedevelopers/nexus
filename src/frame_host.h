@@ -126,6 +126,15 @@ public:
     bool loopback = false;              // established by the transport, independent of names in server offers
     std::optional<std::string> activeAccount; // roster-aware windows claim only on explicit input
     std::function<void(const std::string& url)> openUrl;    // empty: nothing is opened (the frame test)
+    // The email to ask Claude's page for before it authorizes, for a sign-in of this account that should choose its
+    // account first (FrameHost::chooseAccountFirst); empty or unset: the address is opened as the server gave it.
+    std::function<std::string(const std::string& account)> chooseAccount;
+    // The address the browser is sent to for a sign-in of `account`: the offered one, or its choose-the-account form.
+    std::string browserUrl(const std::string& provider, const std::string& account, const std::string& url) const {
+        if (provider != "claude" || !chooseAccount) return url;
+        const std::string email = chooseAccount(account);
+        return email.empty() ? url : sync::claudeChooseAccountUrl(url, email);
+    }
     std::function<void()> wake;         // post an app wake when the browser callback arrives, even while hidden
     // Where the gate comes from: a test seam; empty: a SignInGate.
     std::function<std::unique_ptr<SignInGate>(const sync::SignInTarget&)> openGate;
@@ -450,6 +459,11 @@ private:
     void startLogin(const std::string& account, bool select = false);
     void settleLogin();
     void settleLogin(sync::SessionId id);
+    // The email a sign-in of this account asks Claude's page for before it authorizes, or empty for the address as it
+    // is (LinkSignIn::chooseAccount; frame_host.cpp).
+    std::string chooseAccountFirst(const std::string& account);
+    std::set<std::string> askedForAccount_;     // the accounts whose running sign-in asked Claude's page for the account
+    std::set<std::string> plainNext_;           // the accounts whose next sign-in opens the address as it is
     void wireAccountMenu();
     const sync::AccountChoice* activeChoice() const;
     const sync::SignInOffer* offerFor(const std::string& account) const;
