@@ -70,11 +70,17 @@ func TestFreeFormExecRunsOnlyForTheAdminAIOrAnAIGrantedIt(t *testing.T) {
 		{"rowan", "nobody", "an account accounts.json does not hold"},
 		{"ghost", "work", "an AI ais.json does not hold"},
 	} {
+		said := map[string]bool{}
 		for _, only := range []string{"API_KEY", "NO_SUCH_NAME"} {
 			_, err := s.call(t, c.ai, c.account, map[string]any{"action": "exec", "only": []string{only}, "command": []string{"deploy"}})
 			require.Error(t, err, c.why)
-			assert.Equal(t, "requires an explicit secrets.exec capability", err.Error(), c.why)
+			said[err.Error()] = true
+			// The refusal names who grants it, the exact line and how to ask (capabilities.Refusal).
+			assert.Contains(t, err.Error(), "requires the secrets.exec capability, which "+c.ai+" does not hold", c.why)
+			assert.Contains(t, err.Error(), `"`+c.ai+` secrets.exec"`, c.why)
+			assert.Contains(t, err.Error(), "nexus_bus_send", c.why)
 		}
+		assert.Len(t, said, 1, "a name in the store and one not in it are refused alike: %s", c.why)
 		_, err := s.call(t, c.ai, c.account, map[string]any{"action": "exec", "only": []string{"API_KEY"}})
 		assert.Error(t, err, "only alone is the same branch: %s", c.why)
 	}
@@ -130,5 +136,7 @@ func TestTheOtherVaultActionsAreUnchangedByTheExecGate(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, strings.Contains(text, "/secrets set NEW"))
 	_, err = s.call(t, "rowan", "work", map[string]any{"action": "exec", "name": "deploy"})
-	assert.EqualError(t, err, "requires an explicit secrets.exec.deploy capability", "a named job still needs its own grant, admin or not")
+	require.Error(t, err, "a named job still needs its own grant, admin or not")
+	assert.Contains(t, err.Error(), `requires the secrets.exec.deploy capability, which rowan does not hold`)
+	assert.Contains(t, err.Error(), `"rowan secrets.exec.deploy"`)
 }

@@ -18,7 +18,8 @@ ais_functional_steer_into_turn              pr       NEXUS_SERVER_PARTS  # a pro
 ais_functional_steer_place                  pr       NEXUS_SERVER_PARTS  # a steered message stands below the reply so far, stored and drawn
 ais_functional_isolation                    pr       NEXUS_SERVER_PARTS  # two AIs, three sessions on one account: each item in its own session, once
 ais_functional_out_of_credits               pr       NEXUS_SERVER_PARTS  # a usage limit with no account to take the work: out, once, nothing said; back when answered
-claude_auth_verified                        pr       NEXUS_SERVER_PARTS  # the verified Claude login: enroll, access, renewal, and usage never renewing it
+claude_auth_verified                        pr       NEXUS_SERVER_PARTS  # the verified Claude login: enroll, access, and usage never renewing it
+claude_auth_renewal                         pr       NEXUS_SERVER_PARTS  # the server's renewer: journal, save before use, a lost reply never resent, a cut at every step, no token leaked
 sprint_board                                pr       NEXUS_WINDOW        # the dashboard tab
 window_state_screenshot                     pr       NEXUS_WINDOW+NEXUS_LINK  # the window drawn from a state
 window_ios_state_shot_iphone                pr       NEXUS_IOS           # iOS: the window drawn from a state, on a simulator
@@ -44,6 +45,7 @@ policy_unit_close                           pr       NEXUS_POLICY_TOOL_TESTS    
 policy_unit_take_queue                      pr       NEXUS_POLICY_TOOL_TESTS            # an empty Enter takes the queue only with a turn open and prompts queued
 policy_unit_native                          pr       NEXUS_POLICY_TOOL_TESTS            # the policy reader compiles a rejected input once, until the files change
 client_lock_unit                            pr       ALWAYS              # the client lock's rules (no content without the owner's authentication)
+sync_unit_credit_checks                     pr       ALWAYS              # the credits check at a switch: ready, out with its account and reset, unknown, scrubbing, reuse, reset
 window_lock_unit                            pr       NEXUS_WINDOW        # the client lock's window gate, over the fake authenticator
 
 # Live profile, local clock and pinned goal presentation.

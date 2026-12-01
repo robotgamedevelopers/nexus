@@ -104,6 +104,56 @@ bool hasSignIn(const std::string& provider) {
     return provider == "claude" || enrollsByHelper(provider);
 }
 
+namespace {
+
+// A query component, percent-encoded: every byte but letters, digits, '-', '_', '.' and '~'.
+std::string percentEncode(std::string_view text) {
+    static const char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(text.size() * 3);
+    for (const char c : text) {
+        const auto b = static_cast<unsigned char>(c);
+        if ((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' ||
+                b == '.' || b == '~') {
+            out.push_back(c);
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[b >> 4]);
+            out.push_back(kHex[b & 15]);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+std::string claudeChooseAccountUrl(std::string_view url, std::string_view email) {
+    constexpr std::string_view kPages[] = {"https://claude.com/cai/oauth/authorize?",
+                                           "https://claude.ai/oauth/authorize?"};
+    std::string_view query;
+    for (const std::string_view page : kPages) {
+        if (url.starts_with(page)) query = url.substr(page.size());
+    }
+    if (query.empty() || email.empty() || query.find('#') != std::string_view::npos) {
+        return std::string(url);
+    }
+    // The query as it is, without the hint: the login page carries the email itself.
+    std::string kept;
+    std::size_t at = 0;
+    while (at <= query.size()) {
+        std::size_t end = query.find('&', at);
+        if (end == std::string_view::npos) end = query.size();
+        const std::string_view pair = query.substr(at, end - at);
+        if (!pair.empty() && pair.substr(0, pair.find('=')) != "login_hint") {
+            if (!kept.empty()) kept.push_back('&');
+            kept.append(pair);
+        }
+        at = end + 1;
+    }
+    return "https://claude.ai/login?email=" + percentEncode(email) + "&selectAccount=true&returnTo=" +
+           percentEncode("/oauth/authorize?" + kept);
+}
+
 std::string queryValue(std::string_view query, std::string_view name) {
     std::size_t at = 0;
     while (at <= query.size()) {

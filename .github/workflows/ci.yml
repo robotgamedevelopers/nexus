@@ -230,6 +230,9 @@ jobs:
         run: bash .github/go-tests.sh --selftest
       - name: The toolkit's unit tests
         run: bash .github/go-tests.sh tools/toolkit ./...
+      - name: The capability grants' unit tests
+        if: ${{ !cancelled() }}
+        run: bash .github/go-tests.sh tools/capabilities ./...
       - name: The nova-tools runner's functional tests
         if: ${{ !cancelled() }}
         run: bash .github/go-tests.sh tools/nova -tags functional ./...
@@ -463,8 +466,12 @@ jobs:
   # The model checks: every reversed witness and trace check labelled model (the trace checks bind the code to its
   # models), with the smaller specs, one 2-minute job per pr shard of .github/model-shards.txt on the fleet's Linux runners
   # (.github/workflows/models.yml). The nightly runs every shard with no time limit.
+  # actions: read for the model jobs' fetch of the build job's programs (.github/model-programs-fetch.sh).
   models:
     uses: ./.github/workflows/models.yml
+    permissions:
+      contents: read
+      actions: read
     with:
       prime: false
 

@@ -1,4 +1,7 @@
-"""Read Codex subscription windows for an enrolled slot without opening a thread or starting a turn."""
+"""Read Codex subscription windows for an enrolled slot without opening a thread or starting a turn.
+
+Prints five whole numbers: the weekly percentage used, -1 (Codex has no Fable window), the five-hour percentage used,
+1 when the account has credits past its included usage, and when a used-up window resets (Unix seconds, 0: none)."""
 import argparse
 import asyncio
 from pathlib import Path
@@ -34,15 +37,21 @@ async def windows(binary, account):
         snapshot = await rpc.call("account/rateLimits/read", {})
         limits = (snapshot.get("rateLimitsByLimitId") or {}).get("codex") or snapshot.get("rateLimits") or {}
         values = {}
+        resets = 0
         if limits.get("limitId") in (None, "codex"):
             for key in ("primary", "secondary"):
                 row = limits.get(key) or {}
                 used = row.get("usedPercent")
                 if type(used) is int and 0 <= used <= 100:
                     values[row.get("windowDurationMins")] = used
+                    # A window used up says when it resets (RateLimitWindow resetsAt, Unix seconds): the latest of
+                    # them is when the credits come back, as the driver reads it (backends.codex_quota).
+                    at = row.get("resetsAt")
+                    if used >= 100 and type(at) is int and 0 < at <= 2**53 and at > resets:
+                        resets = at
         credits = limits.get("credits") or {}
         available = credits.get("hasCredits") is True or credits.get("unlimited") is True
-        return values.get(10080, -1), -1, values.get(300, -1), int(available)
+        return values.get(10080, -1), -1, values.get(300, -1), int(available), resets
     finally:
         if proc.returncode is None:
             proc.kill()

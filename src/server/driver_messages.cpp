@@ -42,7 +42,7 @@ const std::vector<Rule>& rules() {
     {"image_not_seen", {}, {"pasted image"}},
     {"version_unsupported", {}, {"this antigravity version", "this grok version", "cannot accept ai context",
                                  "cannot append ai instructions"}},
-    {"working_folder", {}, {"cannot work in "}},
+    {"working_folder", {}, {"cannot work in ", "memory directory"}},
     {"workspace_limit", {}, {"workspace limit", "limit to its directory", "limited to its directory",
                              "workspace file tools", "sandbox", "bwrap", "apparmor", "permission profile"}},
     {"account_setup", {}, {"the account ", "home is not set", "account directory", "private chat directory",

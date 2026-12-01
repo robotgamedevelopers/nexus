@@ -94,6 +94,15 @@ inline std::string busInboxPrompt(std::string_view from, std::string_view id, st
     return prompt + "\n\n" + std::string(body);
 }
 
+// Whether a prompt is another AI's message as the server gives it to the AI: a Nexus AI's native send ("Nexus message
+// from <name> (id nx-...)") or a message from the message bus ("Message from <name> on the message bus (id ...)").
+inline bool busPrompt(std::string_view prompt) {
+    const auto line = prompt.substr(0, prompt.find('\n'));
+    return (line.starts_with("Nexus message from ") || line.starts_with("Message from ")) &&
+           line.find(" (id ") != line.npos && line.ends_with(")") &&
+           (line.starts_with("Nexus ") || line.find(" on the message bus (id ") != line.npos);
+}
+
 // Whether a line nova-bus printed says it does not know kNexusServerFlag: a nova-bus older than the prefixed names.
 inline bool novaBusTooOld(std::string_view line) {
     return line.starts_with("nova-bus ") && line.find(": unknown flag --nexus-server") != line.npos;

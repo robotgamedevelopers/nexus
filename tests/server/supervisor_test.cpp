@@ -16,6 +16,7 @@
 #include "accounts/registry.h"
 #include "driver/protocol.h"
 #include "server/supervisor.h"
+#include "sync/bus_peer.h"
 #include "sync/hub.h"
 
 namespace {
@@ -2411,6 +2412,8 @@ void testOutOfCredits() {
     s.message(Hello{1, "h"}, kStart);
     o = s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
     CHECK(o.usageLimit && !told(o));
+    // For what the hub knows of the account (Hub::reportLimit, sync/credit_checks.h): the account and the reset time.
+    CHECK(o.account == "first" && o.limitResetAt == 1796090400 && !o.answeredOn);
     CHECK(!s.credits().out);                // not yet: another account may take the work (Drivers rotates first)
     o = s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
     CHECK(!told(o));
@@ -2423,8 +2426,9 @@ void testOutOfCredits() {
     s.prompt("again", kStart);
     CHECK(s.state().openTurn == 2 && s.credits().out && s.shownActivity() == sync::Activity::Busy);
     o = s.message(Error{"usage limit reached", "wait", 2, ErrorCode::UsageLimit}, kStart);
-    CHECK(!told(o));
+    CHECK(!told(o) && o.usageLimit && o.limitResetAt == 0);     // no time given: none passed on
     o = s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    CHECK(!o.answeredOn);                                       // ended in the limit's error: not answered
     o = s.rotationExhausted();
     CHECK(!told(o) && o.effects.empty());
     CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
@@ -2441,7 +2445,8 @@ void testOutOfCredits() {
     // Credits back: a turn answered with no error, and the bubble goes.
     s.prompt("fifth", kStart);
     s.message(Text{5, "Back."}, kStart);
-    s.message(Done{5, Outcome::Ok, std::nullopt, std::nullopt}, kStart);
+    o = s.message(Done{5, Outcome::Ok, std::nullopt, std::nullopt}, kStart);
+    CHECK(o.answeredOn && *o.answeredOn == "first");            // the account has credits (Hub::reportAnswered)
     CHECK(!s.credits().out && s.credits() == sync::Credits{});
     CHECK(s.shownActivity() == sync::Activity::Idle);
     // Out again, then the server restarts: in memory only, it is gone.
@@ -2826,6 +2831,103 @@ Supervisor steered(const std::vector<std::string>& features = kSteering) {
 
 Done doneOf(std::uint64_t turn, Outcome outcome = Outcome::Ok) {
     return Done{turn, outcome, std::nullopt, std::nullopt};
+}
+
+// ---- other AIs' messages: a backlog in one turn, oldest first, and never one ahead of an older one (Emma, 2026-12-01:
+// "Waiting 27" took 27 turns, and reply_to messages jumped ahead of older broadcasts; models/BusMail.tla) ----
+
+std::string busMessage(const std::string& id, const std::string& body) {
+    return "Nexus message from bo (id " + id + ")\nSent: 2026-12-01T10:00:00Z\nSubject: s\n\n" + body;
+}
+
+Supervisor wide(const std::vector<std::string>& features = {}) {
+    Config c = config();
+    c.maxEntryBytes = 32 * 1024;
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("hi", kStart);
+    s.message(Hello{1, "h", features}, kStart + 1);
+    CHECK(s.phase() == Phase::Working && s.state().openTurn == 1);
+    return s;
+}
+
+void testBusBacklog() {
+    const auto a = busMessage("nx-1-a", "one"), b = busMessage("nx-1-b", "two"), c = busMessage("nx-1-c", "three");
+    {
+        // Three wait while a turn runs: the next turn gives all three, oldest first, saying so.
+        Supervisor s = wide();
+        for (const auto* m : {&a, &b, &c}) s.prompt(*m, kStart + 2, false);
+        CHECK(s.state().waiting.size() == 3);
+        Output o = s.message(doneOf(1), kStart + 3);
+        const auto w = written(o);
+        CHECK(w.size() == 1 && std::holds_alternative<Send>(w[0]));
+        if (w.size() == 1 && std::holds_alternative<Send>(w[0])) {
+            const std::string& p = std::get<Send>(w[0]).prompt;
+            CHECK(std::get<Send>(w[0]).turn == 2);
+            CHECK(contains(p, "3 messages from other AIs waited for you") && contains(p, "oldest first"));
+            CHECK(contains(p, "Nexus does not decide whether a later one replaces an earlier one"));
+            const auto ia = p.find("[1 of 3]\n" + a), ib = p.find("[2 of 3]\n" + b), ic = p.find("[3 of 3]\n" + c);
+            CHECK(ia != p.npos && ib != p.npos && ic != p.npos && ia < ib && ib < ic);
+        }
+        CHECK(s.state().waiting.empty());
+    }
+    {
+        // The person's prompt between them ends the batch: nothing is taken out of order.
+        Supervisor s = wide();
+        s.prompt(a, kStart + 2, false);
+        s.prompt(b, kStart + 2, false);
+        s.prompt("person", kStart + 2);
+        s.prompt(c, kStart + 2, false);
+        Output o = s.message(doneOf(1), kStart + 3);
+        auto w = written(o);
+        CHECK(w.size() == 1 && std::holds_alternative<Send>(w[0]) &&
+              contains(std::get<Send>(w[0]).prompt, "[2 of 2]\n" + b));
+        o = s.message(doneOf(2), kStart + 4);
+        CHECK(sends(o, 3, "person"));
+        o = s.message(doneOf(3), kStart + 5);
+        CHECK(sends(o, 4, c));      // one alone goes as it came
+    }
+    {
+        // What does not fit within four of the hub's text limit goes in the next turn, still in order: five of
+        // 30,000 bytes are four, then one.
+        Supervisor s = wide();
+        std::vector<std::string> big;
+        for (char x : std::string("vwxyz")) big.push_back(busMessage(std::string("nx-1-") + x, std::string(30000, x)));
+        for (const auto& m : big) s.prompt(m, kStart + 2, false);
+        Output o = s.message(doneOf(1), kStart + 3);
+        auto w = written(o);
+        CHECK(w.size() == 1 && std::holds_alternative<Send>(w[0]) &&
+              contains(std::get<Send>(w[0]).prompt, "[4 of 4]\n" + big[3]));
+        o = s.message(doneOf(2), kStart + 4);
+        CHECK(sends(o, 3, big[4]));
+    }
+    {
+        // A steering driver: a message into the running turn when nothing waits; behind an older one when one does.
+        Supervisor s = wide(kSteering);
+        Output o = s.bus(a, kStart + 2);
+        CHECK(written(o).size() == 1 && std::holds_alternative<Steer>(written(o)[0]) && s.state().waiting.empty());
+
+        Output first;
+        Config cfg = config();
+        cfg.maxEntryBytes = 32 * 1024;
+        Supervisor t(cfg, {}, kStart, &first);
+        t.prompt("hi", kStart);
+        t.bus(a, kStart);                   // while the driver starts: it waits
+        t.message(Hello{1, "h", kSteering}, kStart + 1);
+        CHECK(t.phase() == Phase::Working && t.state().waiting == std::vector<std::string>{a});
+        o = t.bus(b, kStart + 2);           // a is older and waits: b waits behind it, never into the turn ahead of it
+        CHECK(written(o).empty() && (t.state().waiting == std::vector<std::string>{a, b}));
+        t.message(Settled{1, false}, kStart + 3);
+        o = t.message(doneOf(1), kStart + 3);
+        const auto w = written(o);
+        CHECK(w.size() == 1 && std::holds_alternative<Send>(w[0]) &&
+              std::get<Send>(w[0]).prompt.find("[1 of 2]\n" + a) < std::get<Send>(w[0]).prompt.find("[2 of 2]\n" + b));
+    }
+    {
+        // What is another AI's message: the two headers the server writes, and nothing else.
+        CHECK(sync::busPrompt(a) && sync::busPrompt("Message from cy on the message bus (id 1-0)\nSent: x\n\nhi") &&
+              !sync::busPrompt("Message from cy\n\nhi") && !sync::busPrompt("Nexus message from bo"));
+    }
 }
 
 // ---- a message steered into the running turn stands where it was taken in (Glenn, 2026-11-30: "Ignore the CLA should
@@ -3226,6 +3328,7 @@ const Group kGroups[] = {
     {"stale_kept", testStaleKept},
     {"signin", testSignIn},
     {"steering", testSteering},
+    {"bus_backlog", testBusBacklog},
 };
 
 } // namespace

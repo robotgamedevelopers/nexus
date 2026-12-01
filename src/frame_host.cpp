@@ -419,7 +419,7 @@ std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
     }
     if (!browserCanReachPage(offer, this) && opener.gate() != offer.id)
         return "The sign-in callback is no longer waiting. Retry when this attempt ends.";
-    if (openUrl) openUrl(offer.url.bytes());
+    if (openUrl) openUrl(browserUrl(offer.provider, offer.account, offer.url.bytes()));
     return {};
 }
 
@@ -444,7 +444,7 @@ void LinkSignIn::pollForward() {
                 : "Nexus could not connect to the private sign-in page over SSH. Click the account to retry.";
         } else if (state == SignInForward::State::Ready && !page.pendingUrl.empty() &&
                    ownsActiveSession(offer.account) && (!activeAccount || *activeAccount == offer.account)) {
-            if (openUrl) openUrl(page.pendingUrl.bytes());
+            if (openUrl) openUrl(browserUrl(offer.provider, offer.account, page.pendingUrl.bytes()));
             page.pendingUrl.clear();
             if (page.acknowledged) continue;
             page.acknowledged = true;
@@ -498,7 +498,11 @@ void LinkSignIn::step() {
         }
         // Handed to the window's UrlOpener (main.cpp), which opens it off the frame thread: this returns at once.
         if (openUrl) {
-            openUrl(next.url.bytes());
+            // The page is Claude's when the offer is (the roster's accounts of one AI share its harness).
+            const auto offered = std::find_if(opener.view().begin(), opener.view().end(),
+                                              [&](const auto& o) { return o.id == next.id; });
+            openUrl(browserUrl(offered == opener.view().end() ? std::string() : offered->provider, next.account,
+                               next.url.bytes()));
         }
         next.url.clear();
         sync::Action action;
@@ -564,7 +568,15 @@ void FrameHost::pollLink() {
     LinkState s;
     if (link == nullptr || !link->poll(&s))
         return;
-    if (!s.cut.empty()) showCut(s.cut);
+    if (!s.cut.empty()) {
+        showCut(s.cut);
+        // A switch the link cut never reaches the server: its tab stops waiting for it, or the account menu, the
+        // picker and the sign-in card would stay hidden until some later action was applied (models/WindowLogin.tla
+        // SelectionSettles).
+        std::erase_if(accountSelections_, [&](const auto& pending) {
+            return std::find(s.cut.begin(), s.cut.end(), pending.second) != s.cut.end();
+        });
+    }
     // The first dashboard's address a tab would take (sync::boardAddress: checked as a tab's is; empty, none), for the
     // sprint tab's page, until the strip holds a tab for each dashboard.
     if (board != nullptr && s.phase == sync::LinkPhase::Connected)
@@ -1076,11 +1088,35 @@ void FrameHost::startLogin(const std::string& account, bool select) {
     signIn.choose(account);
     signInFeedback_.progress(selectedSession(), "Signing in to " + accountShownAs(*it) + "…");
     if (offer && offer->opener == signIn.opener.token()) {
+        // It rides that flow: when the flow ends unsigned, so does it (settleLogin), never left pending to switch the
+        // conversation whenever the account is signed in later (models/WindowLogin.tla FlowLive).
+        login.flow = offer->id;
         signInFeedback_.progress(selectedSession(), signIn.reopen(*offer));
         return;
     }
     login.action = claimAccount(session, account, current->info.aiName);
     pendingClaims_[account] = {0, login.action};
+}
+
+// A Claude sign-in asks Claude's page for the account first when another of the AI's accounts is signed in already:
+// the browser very likely holds that one's Claude session, and Claude's authorize page would hand that login over
+// without a word (Glenn, 2026-12-01, of "Logged in as glenn@mas-bandwidth.com" in small print under an Authorize meant
+// for glenn.fiedler@gmail.com: "it's a footgun"). A first account's sign-in, with none signed in beside it, opens the
+// address as it is; so does the try after one that asked and did not finish (settleLogin), so nothing is ever stuck on
+// a form of the address that does not work.
+std::string FrameHost::chooseAccountFirst(const std::string& account) {
+    const auto claimed = signIn.claimSessions.find(account);
+    const auto* roster = rosterOf(claimed != signIn.claimSessions.end() ? claimed->second : selectedSession());
+    if (!roster || plainNext_.contains(account)) return {};
+    std::string email;
+    bool another = false;
+    for (const auto& a : roster->accounts) {
+        if (a.name == account) email = a.email;
+        else if (!a.needsSignIn) another = true;
+    }
+    if (email.empty() || !another) return {};
+    askedForAccount_.insert(account);
+    return email;
 }
 
 // The roster confirms enrollment for the chosen slot, independently of session selection.
@@ -1108,19 +1144,35 @@ void FrameHost::settleLogin(sync::SessionId id) {
         return;
     }
     const auto* offer = offerFor(account);
-    const auto outcome = slotEnrollment(choice->needsSignIn,
-        login->second.action && accountState_.nextAction() > login->second.action,
-        offer && offer->opener == signIn.opener.token());
+    const bool owns = offer && offer->opener == signIn.opener.token();
+    // Its claim answered; or, for one that reopened a flow this window held, that flow gone or no longer this window's.
+    const bool ended = login->second.action ? accountState_.nextAction() > login->second.action
+        : login->second.flow && (!offer || offer->id != login->second.flow || !owns);
+    const auto outcome = slotEnrollment(choice->needsSignIn, ended, owns);
     if (outcome == SlotEnrollment::Verified) {
         if (login->second.switchFrom == session->info.account && account != session->info.account &&
             !accountSelections_.contains(id))
             setAccount(id, account, session->info.account);
+        askedForAccount_.erase(account);
+        plainNext_.erase(account);
         pendingLogins_.erase(login);
         signInFeedback_.end(id);
     } else if (outcome == SlotEnrollment::Failed) {
+        // The server moved the conversation to another account while this sign-in ran: the person signed in as that
+        // account, its login is kept there, and the conversation is on it (Hub::signInEnrolledAs). Nothing failed, so
+        // nothing is said (Glenn, 2026-12-01: "just do the fucking login!").
+        const bool landedElsewhere = session->info.account != account &&
+            session->info.account != login->second.switchFrom;
+        // The next try of this account takes the other form of the address: the plain one after a try that asked
+        // Claude's page for the account, so that a sign-in can never be stuck on a form that does not work.
+        if (askedForAccount_.erase(account)) plainNext_.insert(account); else plainNext_.erase(account);
         pendingClaims_.erase(account);
         pendingLogins_.erase(login);
-        signInFeedback_.outcome(id, "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /login for this account.");
+        if (landedElsewhere) {
+            signInFeedback_.end(id);
+        } else {
+            signInFeedback_.outcome(id, "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /login for this account.");
+        }
     }
 }
 
@@ -1344,6 +1396,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     view->sessionOf = [this](const Tab& tab) -> std::uint64_t {
         return tab.kind == TabKind::AI ? mirror.session(tab.id) : 0;
     };
+    signIn.chooseAccount = [this](const std::string& account) { return chooseAccountFirst(account); };
     signIn.activeTab = [this]() -> std::pair<sync::SessionId, std::string> {
         if (!model->tab_count()) return {0, std::string()};
         const auto session = mirror.session(model->tab(model->active()).id);
@@ -1610,6 +1663,21 @@ void FrameHost::pollBackground() {
     // A progress notice whose sign-in or switch is no longer running ends, action or not (models/SignInNotice.tla
     // FlowEnds): a claim the server refused, a login dropped with its session, a switch the server settled.
     signInFeedback_.sweep([this](std::uint64_t session) { return signInRunning(session); });
+}
+
+FrameHost::LoginTrace FrameHost::loginTrace(sync::SessionId session) const {
+    LoginTrace t;
+    if (const auto it = pendingLogins_.find(session); it != pendingLogins_.end()) {
+        t.account = it->second.account;
+        t.from = it->second.switchFrom.value_or("-");
+        t.action = it->second.action;
+        t.flow = it->second.flow;
+    }
+    if (const auto it = accountSelections_.find(session); it != accountSelections_.end()) t.selection = it->second;
+    for (const auto& [account, claim] : pendingClaims_) t.claims[account] = {claim.flow, claim.action};
+    for (const auto& [account, owner] : signIn.claimSessions)
+        if (owner == session) t.owned.push_back(account);
+    return t;
 }
 
 // Whether a sign-in or an account switch of `session` is still running in this window: a switch waiting for the

@@ -283,14 +283,74 @@ same isolated directory and checks the completed first-party Claude login. It re
 leaves the existing stored grant intact. The person can select the correct browser account and try again.
 
 On a match, the helper writes the confirmed email and the grant together in the account's private
-`verified-claude.json`. The trusted driver obtains an access token through the helper before submitting a
-prompt. The helper checks the stored email against the configured email and uses the Claude CLI to renew
-an expiring access token from that grant. Only a driver asking for access renews, and it then starts Claude again on the new token: a renewal
-ends the access token it replaces, which a running Claude holds alone. A usage reading never renews. A slot with a configured email cannot be authorized by pasting
-a token or using a legacy `oauth-token` file. Use a window with browser sign-in support to enroll it.
+`verified-claude.json`, with the time the grant was obtained. The trusted driver obtains an access token through the
+helper (`access`) before it starts Claude and before each prompt. `access` checks the stored email against the
+configured email and never renews: a token with less than a minute left is "ended" (exit 14), and the driver waits
+and asks again while the server renews it. A usage reading never renews either. A slot with a configured email cannot
+be authorized by pasting a token or using a legacy `oauth-token` file. Use a window with browser sign-in support to
+enroll it.
+
+#### Renewing a Claude login
+
+The server is the one renewer of each verified Claude login (`renew`, `models/Renewal.tla`); no driver and no Claude
+CLI renews it. Claude's refresh tokens rotate: each refresh token can be presented once, and presenting a spent one
+ends the whole login (`invalid_grant`). So the renewer keeps these rules:
+
+- **One renewal per account at a time.** The server runs one helper at a time, and the helper holds the account's
+  lock (`verified-claude.lock`) from reading the stored grant through the journal, the request and the save. Every
+  operation waits for that lock a bounded time (about 20 seconds) and then gives up with exit 15, "busy, ask again";
+  a browser sign-in takes it only for its save, never while a person is at the browser.
+- **Renewed early, from the account in use only.** Every minute, for each account a driver runs on, the helper is
+  asked whether the login is due: at half the access token's life. While a driver holds work on the account (a turn,
+  a start, a background agent or command; a driver held for a refused token holds none) the renewal waits until the
+  token has ended, because a renewal ends the
+  access token it replaces, which the running Claude holds alone. An account nobody uses is renewed when it is next
+  used. One race stays: a turn sent in the moment between the server reading the account idle and the helper's
+  request ends with the old token refused; the driver says to send it again, and the renewed token serves it.
+- **A refused token is checked before a sign-in is asked.** When a driver's token is refused on an account whose
+  store holds a login, the server renews it at once (`--now`), and only the renewal's answer (`invalid_grant`, or an
+  interrupted renewal) asks the person to sign in; an ended access token is no lost login. Every driver refused waits
+  for an answer: the renewal asked for it, or the one already running when it came. A renewal that renews, or answers
+  that the stored token is live, starts the held drivers again on the stored token (and an account taken for signed
+  out is signed in again); one that ends with no answer (the endpoint unreachable, the account busy) leaves the
+  refusal owed, asked again each minute. Two answers within ten minutes of each other, and a third refusal, are taken
+  as the login's end. An interrupted or revoked answer about a login a sign-in replaced while the helper ran is
+  dropped.
+- **The same request the CLI makes.** The helper reads the token endpoint and client id from the installed Claude CLI
+  (its production OAuth settings: exactly one of each, on a Claude or Anthropic host, or it refuses with exit 17)
+  and sends the CLI's refresh: `grant_type=refresh_token`, the refresh token, the client id and the grant's scopes.
+- **A write-ahead journal.** The journal `.verified-claude-renew` names the stored grant by its digest, never the
+  token, and a phase: `guard` at rest, `sending` before a first request, `resending` before the one resend, `revoked`
+  after `invalid_grant`. Each phase is written and synced before the act it names. The reply is saved durably (a
+  private temporary file, synced with its directory entry, renamed over the store, the directory synced; on macOS
+  with `F_FULLFSYNC`, which reaches the disk where `fsync` stops at its cache) before anything uses it, and only then does the journal return
+  to `guard`, of the new grant. A run cut after the reply reached the temporary file keeps that grant. A reply that
+  carries a new refresh token is always saved: one with no usable access token or life is saved with ten minutes of
+  life (the next run renews it), and scopes without inference keep the old ones.
+- **A refresh token is presented at most twice, and never after its successor was saved.** A request whose outcome
+  is unknown (a run cut after its journal, a timeout, a reset, a 5xx, a reply that could not be used) may or may not
+  have spent the token, and giving up loses the login for certain, so it is sent exactly once more, a minute later,
+  journalled `resending` first. Whatever answers that resend but a grant (refused as spent, refused for now, or no
+  answer at all), the account is interrupted: it says once "renewal could not be confirmed; sign in to continue", needs a sign-in, and
+  the token is never sent a third time. A request that provably never left (the connection was refused or the name
+  did not resolve), or that the endpoint refused without spending it (429, 503, another 4xx), is retried a minute
+  later and counts as no send. Five deferrals in a row are told in the account's sessions; a refusal nexus cannot get
+  past alone (the CLI's settings unreadable, exit 17) is told at once.
+- **A refused grant is ended.** `invalid_grant` on a first request marks the login revoked; the account asks for a
+  sign-in.
+
+The journal is the directory older helpers used as their renewal stage, holding an empty grant, and it is never
+removed while a login is stored: a driver adopted across a swap that still runs an older helper reads it as an
+unusable login and refuses, so the older helper never renews a login the server renews. An older helper's stage
+left half done is adopted as the saved grant when its CLI wrote one back, and otherwise is made this helper's journal
+of a first request, whose one resend is this helper's. The
+helper prints no token, sets its core-dump limit to zero, and passes no token in an argument or in the environment.
+`tests/server/claude_auth_renewal_test.py` checks every rule above over a fake endpoint that rotates refresh tokens
+and ends the login on a reuse, with a run cut at every step; `tests/server/renewal_walk.py` emits the traces that
+`RenewalTrace.tla` checks against the model.
 
 For Codex, Grok, Muse and Antigravity, `/logout` removes the named harness login and enrollment receipt.
-A local `/logout` on a Claude account removes its verified grant, legacy token and renewal files
+A local `/logout` on a Claude account removes its verified grant and legacy token, then its renewal journal
 and retires idle drivers using that login. The command requires the account's active work and sign-in to
 finish or be cancelled. It leaves other slots and the browser's Claude session independent.
 See [account selection and sign-in](accounts.md#signing-in-to-the-right-claude-account).
@@ -609,8 +669,10 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
    without it to show layers 1 to 5 hold alone against the same routes.
 
 The logins' directory holds secrets only: Claude's own state is kept in `~/.nexus/server/harness/claude/<name>/`
-(its `CLAUDE_CONFIG_DIR`), so the AI keeps its memory, settings and shell snapshot, and the wall can take the logins
-whole, files the dialog stores later included. An older driver kept that state in the login's directory: the first
+(its `CLAUDE_CONFIG_DIR`), so the AI keeps its settings and shell snapshot, and the wall can take the logins
+whole, files the dialog stores later included. The AI's memory is its own, apart from every account's state
+(`docs/accounts.md`, "Where an AI's memory lives"): the wall opens that one directory to the AI's file tools and shell,
+and names everything beside it and above it in `~/.nexus` as before (`wall.ts` `carveOut`). An older driver kept that state in the login's directory: the first
 start of this one copies only `settings.json`, `settings.local.json` and `CLAUDE.md` from there (`account.ts`
 `kClaudeStateFiles`), never the transcripts, memory, shell snapshots, history or `.claude.json`, which from before the
 wall may hold the token (the unit test plants a made-up token in each and finds it in nothing copied). Each of the
@@ -897,7 +959,9 @@ one marked admin in ais.json (docs/accounts.md, "admin"), which runs with no san
    an unknown tool; `muse_account.py`, tested in `test_harness_tools.py`). What it reads, writes or runs in a project
    goes through the project shell, whose wall is the OS's and grants none of them. So a limited Muse is held to its
    directory by the OS for its commands and by its harness's own flags for its process. `~/.ssh` (its keys were already unreadable; its `config` and `known_hosts` not yet) and the project
-   shell's ssh view and GitHub route follow once ssh and git go through the server's tools.
+   shell's GitHub route follow once ssh and git go through the server's tools. The project shell's ssh view went on
+   2026-12-01: its `ssh`, `scp` and `sftp` are stand-ins that name `nexus_ssh` (`project_tools.ssh_stand_ins`), and it
+   links nothing of `~/.ssh`.
 2. **Network** (next): only the harness's own model API and the package registries and build needs measured for it;
    github.com and the fleet's hosts only through the server's tools.
 3. **Files** (next): writes only in the AI's own home and its temporary directory.

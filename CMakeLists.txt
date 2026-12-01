@@ -19,7 +19,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 0.2.13 LANGUAGES C CXX)
+project(nexus VERSION 0.2.16 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -43,6 +43,10 @@ endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# nexus has no C++ modules, so its sources are not scanned for them. CMake 3.28 scans C++20 sources by default with
+# Ninja, which needs clang-scan-deps: on Ubuntu that is in clang-tools, not in clang, and a build with the packages of
+# docs/setup.md stopped at its first file ("CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS-NOTFOUND: not found").
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_LINK_LIBRARIES_STRATEGY REORDER_FREELY)
 
 # Prax builds with clang (and MSVC on Windows), not gcc: its headers use clang's builtins (pr/type_traits.h,
@@ -76,10 +80,28 @@ endif()
 set(PR_JS ON CACHE BOOL "" FORCE)
 set(PR_CHARSET_LEGACY OFF CACHE BOOL "" FORCE)
 
+# Prax's Linux desktop backends (lib/app's X11 and Wayland, lib/font's fontconfig; on by default in Prax on Linux) link
+# the system's xcb, xkbcommon, Wayland, libdecor and fontconfig, which its configure requires through pkg-config. Only
+# the window uses them, so Wayland and fontconfig follow NEXUS_WINDOW (off by default on Linux, below): a configure
+# without the window (a server, CI's Linux jobs, WSL2) leaves them out and needs none of those packages. The X11 backend
+# is never built: nexus on Linux is Wayland only (AGENTS.md, "Platform targets"). NEXUS_WINDOW is read here before its
+# option is declared: not yet set means its Linux default, off. Set on every configure, so that turning the window on
+# or off in a build tree that exists turns them with it.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(NEXUS_WINDOW)
+        set(nexus_linux_desktop ON)
+    else()
+        set(nexus_linux_desktop OFF)
+    endif()
+    set(PR_APP_X11 OFF CACHE BOOL "lib/app's X11 backend (never: nexus on Linux is Wayland only)" FORCE)
+    set(PR_APP_WAYLAND ${nexus_linux_desktop} CACHE BOOL "lib/app's Wayland backend (follows NEXUS_WINDOW)" FORCE)
+    set(PR_FONT_FONTCONFIG ${nexus_linux_desktop} CACHE BOOL "lib/font's fontconfig backend (follows NEXUS_WINDOW)" FORCE)
+endif()
+
 include(FetchContent)
 FetchContent_Declare(prax
-    URL https://codeload.github.com/pdoane/prax/tar.gz/d02474bf97a79b55b89d45914eefab22404a0832
-    URL_HASH SHA256=25eaaf62b2e85409cec0a9ad18b5d83194cad3bbbc143da4952c91f7695416a2
+    URL https://codeload.github.com/pdoane/prax/tar.gz/ccc5fbb73d671ef5a249e26fc311a457329ee64b
+    URL_HASH SHA256=df7d34b70fc98d1c8da901d23fcaf8963b4ec44392b30ea13ceceb4d18511d8d
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
@@ -117,25 +139,6 @@ foreach(target IN LISTS nexus_prax_all_targets)
     string(APPEND nexus_prax_ipo_record "${target} ${ipo}\n")
 endforeach()
 file(WRITE "${CMAKE_BINARY_DIR}/prax-ipo.txt" "${nexus_prax_ipo_record}")
-
-# Prax's lib/process on Linux. At this pin its POSIX backend does not link there: process_posix.cpp (lines 165-173)
-# declares `extern char** environ;` at block scope inside its own unnamed namespace, which names an `environ` nothing
-# defines. Prax is pinned and never patched, so nexus works around it without touching the file: cmake/prax_environ.h,
-# force-included into that one source, points the declaration at the C library's `environ` (the header says how).
-# This goes away when Prax fixes the file and the pin moves past the fix: the check below refuses to configure once the
-# line is gone, so the workaround is dropped then rather than left over a fixed file. macOS reads _NSGetEnviron().
-if(UNIX AND NOT APPLE AND TARGET pr_process)
-    set(nexus_prax_process_posix "${prax_SOURCE_DIR}/lib/process/backends/posix/src/process_posix.cpp")
-    file(READ "${nexus_prax_process_posix}" nexus_prax_process_posix_text)
-    string(FIND "${nexus_prax_process_posix_text}" "    extern char** environ;" nexus_prax_environ_bug)
-    if(nexus_prax_environ_bug EQUAL -1)
-        message(FATAL_ERROR "nexus: Prax's process_posix.cpp no longer declares `extern char** environ;` in its "
-            "unnamed namespace, so the bug cmake/prax_environ.h works around is fixed at this pin: remove that header "
-            "and this block from CMakeLists.txt")
-    endif()
-    set_source_files_properties("${nexus_prax_process_posix}" TARGET_DIRECTORY pr_process
-        PROPERTIES COMPILE_OPTIONS "-include;${PROJECT_SOURCE_DIR}/cmake/prax_environ.h")
-endif()
 
 # iOS and iPadOS build the client alone (cmake/ios.cmake), and set the options' defaults below for it.
 set(NEXUS_IOS OFF)
@@ -346,6 +349,9 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_signin_runner PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_signin_runner PUBLIC nexus_sync PRIVATE nexus_durable)
     configure_file(src/server/nexus-claude-auth ${CMAKE_CURRENT_BINARY_DIR}/nexus-claude-auth COPYONLY)
+    # The server runs only this build's helper: a placed build whose bin/nexus-claude-auth differs (one copied from
+    # another build) is refused, never run (Server::helperOfThisBuild).
+    file(SHA256 ${CMAKE_CURRENT_SOURCE_DIR}/src/server/nexus-claude-auth NEXUS_CLAUDE_AUTH_SHA256)
     add_custom_target(nexus-claude-auth)
     add_library(nexus_signin_open STATIC src/server/signin_open.cpp)
     target_include_directories(nexus_signin_open PUBLIC src)
@@ -549,6 +555,7 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers)
     add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
+    target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
@@ -624,7 +631,8 @@ if(NEXUS_LINK)
     # only as link_e2e's dependency.
     add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/flush_gate.cpp)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
-    target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1)
+    target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1
+        NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)

@@ -747,6 +747,7 @@
      ("mh-sandbox-loopback" "20. nexus_sandbox and local services: a command run without netDeny still reaches every TCP service listening on loopback (a database, a dev server, another session's listener). Reach only the loopback ports the command names, as netAllow does under netDeny, on macOS and Linux")
      ("mh-file-tool-race" "21. Claude's file tools judged at the open, not before it: one OS wall around Claude's whole process, so a link swapped in between the hook's check and the open is refused by the kernel (docs/secrets.md, the file tools' race)")
      ("mh-own-dir-only" "22. Lockdown step 3 for every AI: an AI that is not the admin writes only its own directories and the temporary ones, never another AI's under the work root; the default only once nexus-server check-ais proves it on every AI")
+     ("mh-memory-other-harnesses" "23. An AI's one memory directory for every harness, as Claude's is (docs/accounts.md, \"Where an AI's memory lives\"): Codex, Grok, Antigravity and Muse keep theirs in each account's harness home today")
      )
    :columns (("done" "done"))
    :cells (
@@ -772,7 +773,10 @@
      ("mh-sandbox-loopback" "done" "t-mh-sandbox-loopback")
      ("mh-file-tool-race" "done" "t-mh-file-tool-race")
      ("mh-own-dir-only" "done" "t-mh-own-dir-only")
+     ("mh-memory-other-harnesses" "done" "ai-memory-other-harnesses")
      ))
+  (:id "ai-memory-other-harnesses" :type :task :title "An AI's one memory directory for Codex, Grok, Antigravity and Muse" :state :todo
+   :note "Rowan living inside Nexus, 2026-12-01: an AI woke with an empty memory after an account switch. Claude now takes the AI's own directory (--memory-dir, autoMemoryDirectory). The RPC harnesses run with HOME set to the account's harness home (drivers/rpc/nexus_rpc/account_runtime.py home_for, process_env), so whatever memory each keeps (Codex under CODEX_HOME, Antigravity's saved memory under ~/.gemini, Grok under GROK_HOME) is per account. Each needs its own way in: a setting or variable naming where its memory is, where the harness has one, else a link in each account's home to the AI's directory, made at the driver's start and never a copy; and its sandbox profile opened to that one directory. Measure: memory written on one account is read on the next, for each harness, in drivers/rpc's tests.")
   (:id "t-mh-wake" :type :task :title "The wake: its TLA+ model and the rule in docs/policy.md" :state :done
    :evidence ("models/RpcWake.tla: ctest -L model tlc_rpc_wake tlc_rpc_wake_wide tlc_rpc_wake_witness_*" "drivers/rpc/wake_walk.py, models/RpcWakeTrace.tla: ctest -L model tlc_rpc_wake_trace_*" "drivers/rpc/test_driver.py: test_codex_result_of_an_agent_ended_in_the_turn_wakes_the_ai, test_codex_result_the_ai_waited_for_in_the_turn_is_not_given_again" "docs/policy.md: Nothing depends on remembering")
    :note "Glenn, 2026-11-29: \"yes this is very good because nobody has to remember\", \"Everybody should have this.\" The drivers keep a harness up while sub-agents it runs outlive the turn and write a wake when their results are ready (docs/driver-protocol.md, Waking the AI); landed first without its model (Glenn's call for speed). Then, done: models/RpcWake.tla beside models/RpcChildAgents.tla with running-after-turn and the wake (invariants: no sub-agent ended by a turn's end; exactly one wake per batch of finished results; no wake while a turn is open), TLC on a small instance on a bench, bound to the driver by a trace check; and the rule written into docs/policy.md: nothing depends on an AI or a person remembering to wait or check back; the system wakes them.")

@@ -355,6 +355,8 @@ std::vector<Subject> subjects(const World& w) {
             s.command.insert(s.command.end(), {"--account-email", account->email, "--verified-helper",
                                                w.verifiedHelper, "--auth-claude", w.authClaude});
         }
+        // Checked as a start takes it: a memory directory ais.json names must be there (docs/accounts.md).
+        if (s.driverProblem.empty()) addMemoryDir(&s.command, s.harness, aiMemoryDir(w.home, w.registry, ai.name));
         out.push_back(std::move(s));
     }
     return out;

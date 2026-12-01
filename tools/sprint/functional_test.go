@@ -3,7 +3,7 @@
 // The functional test: a scratch sprint (its own PostgreSQL, Redis, origin and `nova-sprint run`, never the fleet's)
 // in which a card is dealt to an AI whose bus presence is a nova-bus hook kept for it as the Nexus server keeps one,
 // and the AI hooks in, takes the card and finishes it only through this helper. Its bus hook is started again between
-// the deal and the take, as a server restart or handover does, and the take still works. It needs nova-sprint,
+// the deal and the take, as a server restart or handover does, and the take is refused with the hook it needs, which the AI then runs itself. It needs nova-sprint,
 // nova-bus, initdb, pg_ctl, psql, redis-server and git on the PATH (a fleet bench has them), and fails, never skips,
 // without one.
 //
@@ -300,13 +300,22 @@ func TestFunctionalAnAITakesAndFinishesThroughTheTool(t *testing.T) {
 		}
 	}
 
-	// Her bus hook starts again (a server restart or handover): the take still works, the tool hooking her in first.
+	// Her bus hook starts again (a server restart or handover): the take is refused with the call that fixes it, and
+	// the tool hooks no one in (models/SprintHook.tla); she hooks in herself, and the take works.
 	stop()
 	s.busHook("stella")
 	r := s.mcp("stella", map[string]any{"action": "take", "args": []string{ref, "--json"}})
 	out := string(r.Output)
-	if r.Code != 0 || !strings.Contains(out, "bus hook had started again") || !strings.Contains(out, "HOOKED stella role=worker") {
+	if r.Code != 1 || !strings.Contains(out, "hook in first") || !strings.Contains(out, `nexus_sprint {"action":"hook","args":["--role","worker"]}`) {
 		t.Fatalf("take after the bus hook started again: exit %d\n%s", r.Code, out)
+	}
+	if r := s.mcp("stella", map[string]any{"action": "hook", "args": []string{"--role", "worker"}}); r.Code != 0 || !strings.Contains(string(r.Output), "HOOKED stella role=worker") {
+		t.Fatalf("hook again through the tool: exit %d\n%s", r.Code, r.Output)
+	}
+	r = s.mcp("stella", map[string]any{"action": "take", "args": []string{ref, "--json"}})
+	out = string(r.Output)
+	if r.Code != 0 {
+		t.Fatalf("take after hooking in again: exit %d\n%s", r.Code, out)
 	}
 	var receipt struct {
 		Branch  string `json:"branch"`
