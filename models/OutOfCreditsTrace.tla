@@ -57,8 +57,8 @@ TypeOK == C!TypeOK
 OneBubble == C!OneBubble
 BubbleOnlyWhileOut == C!BubbleOnlyWhileOut
 NothingSaidWhileOut == C!NothingSaidWhileOut
-PulseWhileChecking == C!PulseWhileChecking
-RedWhileOut == C!RedWhileOut
+NoCursorWhileOut == C!NoCursorWhileOut
+RedWhenBroken == C!RedWhenBroken
 HeldOnlyWhileOut == C!HeldOnlyWhileOut
 NothingSentWhileHeld == C!NothingSentWhileHeld
 ResetKept == C!ResetKept

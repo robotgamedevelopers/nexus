@@ -2540,8 +2540,9 @@ void out_of_credits_reaches_the_window() {
         CHECK(h.setCredits(id, Credits{false, 0, "second"}));
         CHECK(h.state().find(id)->credits == Credits{});
     }
-    // The window: one state, out, whatever arrives again; the transcript untouched; the cursor red, then pulsing red
-    // while a turn runs.
+    // The window: one state, out, whatever arrives again; the transcript untouched; no cursor while out, the check
+    // included (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine."); a
+    // driver that is broken while out (the server says Down only then, Supervisor::shownActivity) stays red.
     Model m(ais2());
     Mirror mirror;
     const std::size_t id = m.tab(0).id;
@@ -2554,17 +2555,17 @@ void out_of_credits_reaches_the_window() {
     CHECK(m.tab(0).transcript.size() == shown);
     CHECK(mirror.credits(id) == (Credits{true, 1796090400, "ada@example.com"}));
     CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::Down);
-    CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::Red);
+    CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::Red);     // broken while out
     for (Activity a : {Activity::Busy, Activity::Working}) {
         v.activity = a;
         CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
         CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::CreditsCheck);
-        CHECK(cursorLook(CursorState::CreditsCheck) == CursorLook::RedPulse);
+        CHECK(cursorLook(CursorState::CreditsCheck) == CursorLook::None);
         CHECK(cursorOf(LinkPhase::Failed, 0, mirror, id) == CursorState::Lost);    // lost stays lost
     }
-    v.activity = Activity::Idle;      // an older server's idle while out: still red
+    v.activity = Activity::Idle;      // idle while out: no cursor, the bubble alone
     CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
-    CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::Down);
+    CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::None);
     // The credits back: the bubble goes, and the cursor is as before.
     v.credits = Credits{};
     v.activity = Activity::Busy;

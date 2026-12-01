@@ -203,6 +203,7 @@ enum class Part : unsigned char {
     Paragraphs,
     ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it (hide mode)
     CreditsBubble,      // "Out of credits": a CaptionBubble's place and shape, dark red with a thin red outline
+    SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
 };
 
 // The height of the kit text area with one line at text scale `k`, which the plus beside it centres on: the line, the
@@ -397,6 +398,7 @@ struct BoxRecipe {
                 break;
             case Part::CaptionBubble:
             case Part::CreditsBubble:
+            case Part::SwitchBubble:
                 box.display = PrLayoutDisplay_Block;
                 box.maxWidth = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
                 padding(box, look.transcriptStyle.captionPaddingY * k, look.transcriptStyle.captionPaddingX * k,
@@ -544,6 +546,16 @@ struct DecorationRecipe {
                 radius(d, look.transcriptStyle.radius * k);
                 d.outlineStyle = PrDrawBorderStyle_Solid;
                 d.outlineColor = prColor16FromColor(oklchColor(kCreditsOutline));
+                d.outlineWidth = prLayoutUnitFromPx(kCreditsOutlinePoints * k);
+                d.outlineOffset = -d.outlineWidth;
+                break;
+            }
+            case Part::SwitchBubble: {
+                // The account-switch bubble: the same shape in light blue, outlined in a lighter blue (credits_bubble.h).
+                d.background = prColor16FromColor(oklchColor(kSwitchFill));
+                radius(d, look.transcriptStyle.radius * k);
+                d.outlineStyle = PrDrawBorderStyle_Solid;
+                d.outlineColor = prColor16FromColor(oklchColor(kSwitchOutline));
                 d.outlineWidth = prLayoutUnitFromPx(kCreditsOutlinePoints * k);
                 d.outlineOffset = -d.outlineWidth;
                 break;
@@ -2555,6 +2567,9 @@ struct Builder {
     bool hiddenEntry(const Entry& e) const { return hiddenEntry(e, view.hideMode); }
     // In hide mode (`hide`), every entry but the AI's prose and the person's messages too (hideModeKeeps).
     bool hiddenEntry(const Entry& e, bool hide) const {
+        // An account switch shows in its blue bubble in hide mode too, whatever the profile hides (Glenn, 2026-11-30:
+        // "If you auto switch to another account, show it to me").
+        if (!switchLine(e).empty()) return false;
         return !hideModeKeeps(e.kind, e.answer, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
                     e.text.starts_with("Agent:") || e.text.starts_with("SendMessage:") ||
                     e.text.starts_with("mcp__nexus__nexus_bus_send:") ||
@@ -3036,9 +3051,15 @@ struct Builder {
             case EntryKind::Notice: {
                 PrLayoutNode entry = element(column, e.kind == EntryKind::Person ? Part::Entry :
                     continues(items, i) ? Part::ContinuedReply : Part::ReplyRow, 0, key);
+                const std::string_view switched = switchLine(e);
                 PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
-                    e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) : element(entry, Part::CaptionBubble);
-                if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
+                    e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) :
+                    element(entry, switched.empty() ? Part::CaptionBubble : Part::SwitchBubble);
+                if (!switched.empty()) {
+                    // The account switch: one line, "Switched to <email>", bold white in the blue bubble (Glenn,
+                    // 2026-11-30: "light blue, bold white text", "Switched to <account email>").
+                    ink(label(bubble, switched, textStyle(PrKitTextRole_Strong, kChatTone)), 0xffffffu);
+                } else if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
                     switchLabel(bubble, e);
                 } else if (e.kind == EntryKind::Notice && e.detailStart) {
                     detailNotice(bubble, tab, items.first[i], e);
@@ -3367,14 +3388,15 @@ struct Builder {
         }
         // Out of credits: one bubble under everything the transcript shows, in hide mode too, on the AI's left edge as a
         // notice's bubble stands; never an entry, so it never stacks, and it goes when the credits come back
-        // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits on <account>" bold white, and the reset,
-        // when the harness gave one, regular white under it.
+        // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits" bold white, the account that ran out regular
+        // white under it, and the reset, when the harness gave one, regular white under that.
         if (const auto credits = view.outOfCredits ? view.outOfCredits(tab.id) : std::nullopt) {
             const auto bubble = element(element(column, Part::ReplyRow), Part::CreditsBubble);
             auto line = [&](std::string_view text, PrKitTextRole role) {
                 ink(label(bubble, text, textStyle(role, kChatTone)), 0xffffffu);
             };
-            line(outOfCreditsLine(credits->account), PrKitTextRole_Strong);
+            line(kOutOfCredits, PrKitTextRole_Strong);
+            if (!credits->account.empty()) line(credits->account, PrKitTextRole_Body);
             const std::string resets = resetsAtLine(credits->resetAt);
             if (!resets.empty()) line(resets, PrKitTextRole_Body);
         }
@@ -3571,17 +3593,11 @@ struct Builder {
                 glowAround(cell, lamp.body, glowed.strength, glowed.reach, glowed.hot ? &glowed.rim : nullptr, level >> 5);
             }
             if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
-        } else if (drawn == CursorLook::Red || drawn == CursorLook::RedPulse) {
-            // Broken: a steady red cell. Out of credits and checking whether they are back: the red cell breathes while
-            // the turn runs (reduced motion: steady at its full red), then stops, red (credits_bubble.h). Its glow
-            // (ui_style cursor_glow_radius, cursor_glow_strength) breathes with it, from half at its dimmest.
-            const bool animate = drawn == CursorLook::RedPulse && idleAnimation(view.lastInput);
-            if (drawn == CursorLook::RedPulse) view.breathing = animate;
-            const int level = drawn == CursorLook::Red ? 0 : animate ? breathLevel(view.time) : kBreathLevels - 1;
-            const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, level), 0);
-            const double bright = drawn == CursorLook::Red ? 1.0 : 0.5 + 0.5 * level / (kBreathLevels - 1);
-            glowAround(cell, cursorFill(look, state, level), look.ui.cursor_glow_strength * bright,
-                look.ui.cursor_glow_radius * k());
+        } else if (drawn == CursorLook::Red) {
+            // Broken: a steady red cell, with its glow (ui_style cursor_glow_radius, cursor_glow_strength). Out of
+            // credits draws no cursor at all: the bubble is the one status (Glenn, 2026-11-30: "No cursor is fine.").
+            const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
+            glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
         const auto pendingBubble = [&](const std::string& text) {
             const auto row = element(column, Part::Entry);

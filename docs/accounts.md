@@ -246,8 +246,13 @@ or with fewer than two subscriptions, the shipped `"account_default": "first"` s
 Set it to `"preferred"` to use the AI's explicit `default` in `ais.json`. When a roster edit leaves
 an Auto session with only one subscription, that account becomes its named selection.
 
-A change of payer adds a dark transcript bubble, for example **Switched to work@example.org (work)**.
-Only the email uses the accent color, configurable with `transcript_style.switch_email_ink`.
+A change of payer, automatic (the rotation at a usage limit, a roster edit) or the person's, adds one light blue
+bubble to the transcript, in bold white: **Switched to work@example.org**, the account's email, or its name where no
+email is configured (Glenn, 2026-11-30: "If you auto switch to another account, show it to me", "light blue, bold
+white text", "Switched to <account email>"). It shows in hide mode too; it is an event, one per switch, while the red
+"Out of credits" bubble is a status display at the transcript's foot that goes when the account changes. The stored
+notice keeps its full text, `Switched to <email> (<label>)`, and a fork that sets `hidden_notice_fragments` or draws
+notices its own way still can; its colours are `kSwitchFill` and `kSwitchOutline` in `src/credits_bubble.h`.
 When the account has no configured email, the bubble shows its short name.
 
 ### Continuing after a usage limit

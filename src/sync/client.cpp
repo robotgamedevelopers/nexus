@@ -41,7 +41,7 @@ CursorState withCredits(CursorState state, const Credits& credits) {
     switch (state) {
         case CursorState::Busy:
         case CursorState::Working: return CursorState::CreditsCheck;
-        case CursorState::Idle: return CursorState::Down;
+        case CursorState::Idle: return CursorState::None;
         default: return state;
     }
 }

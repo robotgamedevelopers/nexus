@@ -4,15 +4,6 @@
 
 namespace nexus {
 
-std::string outOfCreditsLine(std::string_view account) {
-    std::string line(kOutOfCredits);
-    if (!account.empty()) {
-        line += " on ";
-        line += account;
-    }
-    return line;
-}
-
 std::string resetsAtLine(const std::tm& local) {
     static constexpr std::array<const char*, 7> kDays{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     static constexpr std::array<const char*, 12> kMonths{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",

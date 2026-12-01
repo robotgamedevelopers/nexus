@@ -25,7 +25,8 @@
 (*                                                                         *)
 (* credits: "have" or "out". held: out with a reset time ahead. open: a   *)
 (* turn runs (while out, it is the check). errored: the last turn ended in *)
-(* an error. bubbles: the "Out of credits" bubbles the window shows. said: *)
+(* an error besides the usage limit (the limit's own is no break).         *)
+(* bubbles: the "Out of credits" bubbles the window shows. said:           *)
 (* transcript entries about credits added while out (the usage limit's     *)
 (* error, the rotation's notice): none may be. sent: turns the person did  *)
 (* not type opened while held: none may be.                                *)
@@ -65,7 +66,7 @@
 (***************************************************************************)
 EXTENDS Naturals
 
-Looks == {"grey", "pulse", "red", "redpulse"}
+Looks == {"grey", "pulse", "red", "none"}
 Accounts == {"first", "second"}
 Resets == {"none", "ahead", "past"}
 
@@ -79,11 +80,13 @@ TypeOK ==
     /\ reset \in Resets /\ given \in Resets /\ account \in Accounts /\ outOn \in Accounts \cup {"none"}
     /\ blockedOn \in Accounts \cup {"none"}
 
-\* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): a turn running while out is the
-\* check, pulsing red; idle while out is red; otherwise as GreyCursor.tla draws it (busy pulses, an error is red, idle
-\* is grey).
+\* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): while out, none at all, the check
+\* included; the bubble is the one status display (Glenn, 2026-11-30: "I don't need to see a red cursor when out of
+\* credits. No cursor is fine." and "red prompt is just a convenient way to signal ai is broken somehow"); otherwise
+\* as GreyCursor.tla draws it (busy pulses, an error is red, idle is grey). This model has no crash: a driver that is
+\* broken while out stays red (Supervisor::shownActivity), which supervisor_unit_credits_cursor checks.
 LookOf(c, o, e) ==
-    IF c = "out" THEN (IF o THEN "redpulse" ELSE "red")
+    IF c = "out" THEN (IF ~o /\ e THEN "red" ELSE "none")
     ELSE IF o THEN "pulse"
     ELSE IF e THEN "red"
     ELSE "grey"
@@ -144,7 +147,7 @@ Stop ==
 \* hand on may leave starting held on that account (rotationExhausted). "stack": a bubble per limit; "said": the
 \* limit told in the transcript while out; "lost": a report with no time writes "none" over the known time.
 LimitWith(mode) ==
-    /\ open /\ open' = FALSE /\ errored' = TRUE /\ credits' = "out" /\ outOn' = account
+    /\ open /\ open' = FALSE /\ errored' = FALSE /\ credits' = "out" /\ outOn' = account
     /\ \E r \in Resets :
         /\ given' = IF r = "none" THEN (IF credits = "out" THEN given ELSE "none") ELSE r
         /\ reset' = IF r = "none" /\ mode # "lost" THEN (IF credits = "out" THEN reset ELSE "none") ELSE r
@@ -208,9 +211,12 @@ AccountNamed == (credits = "out" => outOn = account) /\ (credits = "have" => out
 \* Starting is held only by a limit of the session's own account, while out: never on an account switched to.
 BlockedOnlyByItsAccount == blockedOn \in {"none", account} /\ (blockedOn # "none" => credits = "out")
 
-\* While out: the check pulses red, and the cursor is red when it stops.
-PulseWhileChecking == credits = "out" /\ open => Look = "redpulse"
-RedWhileOut == credits = "out" /\ ~open => Look = "red"
+\* While out, no cursor: the check and the wait after it alike; the bubble alone says it.
+NoCursorWhileOut == credits = "out" /\ ~errored => Look = "none"
+
+\* Red is for a break (Glenn, 2026-11-30: "red prompt is just a convenient way to signal ai is broken somehow"): a
+\* turn that ended in an error besides the limit is red, out of credits or not.
+RedWhenBroken == errored /\ ~open => Look = "red"
 
 LookTyped == Look \in Looks
 

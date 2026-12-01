@@ -9,14 +9,15 @@
 // both clocks are made up.
 //
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
-//                                          --faulty-lost | --faulty-switch]
+//                                          --faulty-lost | --faulty-switch | --faulty-red]
 //
 // Writes OutOfCreditsTraceData.tla: one record per step, the state after it. Each --faulty mode plants one of the bugs
 // OutOfCredits.tla's witnesses reproduce (a bubble per limit; the limit told in the transcript while out; the bubble
 // kept once a turn is answered; a prompt of the server's taken as the person's while held, as the server before the
 // hold took a bus message; a limit with no time writing 0 over the known reset time, as Credits::limitReported did,
 // planted by adopting the supervisor's snapshot with the time cleared; a switch keeping the old account's credits and
-// hold, as Supervisor::setAccount did, planted the same way). TLC rejects each.
+// hold, as Supervisor::setAccount did, planted the same way); the cursor red while out, pulsing while a turn checks, as the window drew it before
+// Glenn's "No cursor is fine"). TLC rejects each.
 
 #include "cursor.h"
 #include "driver/protocol.h"
@@ -77,7 +78,6 @@ const char* lookName(CursorLook l) {
         case CursorLook::Grey: return "grey";
         case CursorLook::Pulse: return "pulse";
         case CursorLook::Red: return "red";
-        case CursorLook::RedPulse: return "redpulse";
         case CursorLook::Outline: return "outline";
         case CursorLook::None: return "none";
     }
@@ -89,7 +89,7 @@ std::string flag(bool b) { return b ? "TRUE" : "FALSE"; }
 } // namespace
 
 int main(int argc, char** argv) {
-    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false;
+    bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -98,11 +98,12 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-sent") == 0) sentFault = true;
         else if (std::strcmp(argv[i], "--faulty-lost") == 0) lost = true;
         else if (std::strcmp(argv[i], "--faulty-switch") == 0) switchFault = true;
+        else if (std::strcmp(argv[i], "--faulty-red") == 0) red = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
-            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch]\n");
+            "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-red]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -144,8 +145,13 @@ int main(int argc, char** argv) {
         return a == sync::Activity::Busy || a == sync::Activity::Working;
     };
     const auto look = [&] {
+        // --faulty-red: the window before Glenn's "No cursor is fine", red while out and pulsing red while it checks.
+        if (red && sup->credits().out)
+            return sup->shownActivity() == sync::Activity::Busy || sup->shownActivity() == sync::Activity::Working
+                ? std::string("redpulse") : std::string("red");
         const sync::Activity a = sup->shownActivity();
-        return cursorLook(sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &a), sup->credits()));
+        return std::string(lookName(cursorLook(sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &a),
+            sup->credits()))));
     };
     const auto resetName = [&](std::uint64_t at) { return at == 0 ? "none" : at * 1000 > gWall ? "ahead" : "past"; };
     // The account the bubble names, and the one whose limit holds starting: "none", or a name the spec does not know
@@ -161,11 +167,12 @@ int main(int argc, char** argv) {
     const auto record = [&] {
         std::ostringstream r;
         r << "[credits |-> \"" << (sup->credits().out ? "out" : "have") << "\", held |-> " << flag(sup->creditsHeld())
-          << ", open |-> " << flag(running()) << ", errored |-> " << flag(sup->turnErrored()) << ", bubbles |-> "
+          << ", open |-> " << flag(running()) << ", errored |-> " << flag(sup->turnErrored() && !sup->limitErrored())
+          << ", bubbles |-> "
           << bubbles << ", said |-> " << told << ", sent |-> " << sent << ", reset |-> \""
           << resetName(sup->credits().resetAt) << "\", given |-> \"" << resetName(givenAt) << "\", account |-> \""
           << account << "\", outOn |-> \"" << outOn() << "\", blockedOn |-> \"" << blockedOn() << "\", look |-> \""
-          << lookName(look()) << "\"]";
+          << look() << "\"]";
         return r.str();
     };
     // A driver ended quietly (an account changed, a limit stopped the work for the rotation) exits, and one starting

@@ -2272,7 +2272,7 @@ void testOutOfCredits() {
     o = s.rotationExhausted();
     CHECK(!told(o));
     CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
-    CHECK(s.shownActivity() == sync::Activity::Down);
+    CHECK(s.shownActivity() == sync::Activity::Idle);
     // The check: a prompt opens a turn while out (the window pulses the cursor red); still out, nothing more is said
     // and there is still one state, out, its reset time kept though the harness gave none this time (ResetKept).
     s.prompt("again", kStart);
@@ -2283,16 +2283,16 @@ void testOutOfCredits() {
     o = s.rotationExhausted();
     CHECK(!told(o) && o.effects.empty());
     CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
-    CHECK(s.shownActivity() == sync::Activity::Down);
+    CHECK(s.shownActivity() == sync::Activity::Idle);
     // An error that is no limit, and a stop, leave the credits out.
     s.prompt("third", kStart);
     s.message(Error{"it broke", "again", 3, ErrorCode::Harness}, kStart);
     s.message(Done{3, Outcome::Error, std::nullopt, std::nullopt}, kStart);
-    CHECK(s.credits().out && s.shownActivity() == sync::Activity::Down);
+    CHECK(s.credits().out && s.shownActivity() == sync::Activity::Down);     // a break besides the limit: red
     s.prompt("fourth", kStart);
     s.stop(kStart);
     s.message(Done{4, Outcome::Stopped, std::nullopt, std::nullopt}, kStart);
-    CHECK(s.credits().out && s.shownActivity() == sync::Activity::Down);
+    CHECK(s.credits().out && s.shownActivity() == sync::Activity::Idle);
     // Credits back: a turn answered with no error, and the bubble goes.
     s.prompt("fifth", kStart);
     s.message(Text{5, "Back."}, kStart);
@@ -2431,6 +2431,34 @@ void testCreditsKept() {
 // the credits that ran out were the old account's. When the session's account changes, the bubble and its hold go,
 // the cursor is no longer red for them, a hold the limit put on starting is lifted, and the prompts the person queued
 // go on the new account. Nothing new is sent that the person did not ask for.
+// Out of credits is no break (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
+// fine." and "red prompt is just a convenient way to signal ai is broken somehow"): while out, the supervisor shows
+// the AI idle or busy, never Down for the credits, and the window draws no cursor (sync::withCredits); the bubble is
+// the one status. A break while out is still Down, so still red: here, the AI's place gone. Plant: shownActivity
+// turning Down while out, as it did.
+void testCreditsCursor() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+    s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    s.rotationExhausted();
+    CHECK(s.credits().out && s.shownActivity() == sync::Activity::Idle);
+    s.setPresent(false, kStart + 1);
+    CHECK(s.credits().out && s.shownActivity() == sync::Activity::Down);
+    s.setPresent(true, kStart + 2);
+    CHECK(s.credits().out && s.shownActivity() != sync::Activity::Down);
+    // /clear while out (Glenn, 2026-11-30: "If I go "/clear" it should clear everything, but then put the "Out of
+    // credits" bubble there"): the conversation starts over, the state, and so the bubble, stays.
+    const sync::Credits before = s.credits();
+    s.resetContext(false, kStart + 3);
+    CHECK(s.credits() == before && s.credits().out && s.shownActivity() != sync::Activity::Down);
+}
+
 void testCreditsSwitch() {
     std::uint64_t wall = 1796090000ull * 1000;
     // Pinned: out with a reset time ahead, then the person selects another account.
@@ -2446,7 +2474,7 @@ void testCreditsSwitch() {
         s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
         s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
         s.rotationExhausted();
-        CHECK(s.credits().out && s.creditsHeld() && s.shownActivity() == sync::Activity::Down);
+        CHECK(s.credits().out && s.creditsHeld() && s.shownActivity() == sync::Activity::Idle);
         o = s.setAccount("second", kStart + 1, false);
         CHECK(!s.credits().out && s.credits() == sync::Credits{});
         CHECK(!s.creditsHeld());
@@ -2488,7 +2516,7 @@ void testCreditsSwitch() {
         s.exited("exited with status 0", kStart + 1);
         s.rotationExhausted();
         CHECK(s.credits().out && s.held() && s.queue() == std::vector<std::string>{"later"});
-        CHECK(s.shownActivity() == sync::Activity::Down);
+        CHECK(s.shownActivity() == sync::Activity::Idle);
         o = s.setAccount("second", kStart + 2, false);
         CHECK(!s.credits().out && !s.creditsHeld());
         CHECK(!s.held());
@@ -3040,6 +3068,7 @@ const Group kGroups[] = {
     {"credits_held", testCreditsHeld},
     {"credits_kept", testCreditsKept},
     {"credits_switch", testCreditsSwitch},
+    {"credits_cursor", testCreditsCursor},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

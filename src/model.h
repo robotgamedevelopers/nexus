@@ -36,6 +36,16 @@ struct Entry {
     bool answer = false;
 };
 
+// An account-switch notice (the server's Hub::switchNotice: "Switched to <email> (<label>)", or "Switched to <label>"
+// with no email), and the line its blue bubble shows: "Switched to <email>", or "Switched to <label>" (Glenn,
+// 2026-11-30: "Switched to <account email>"). Empty for any other entry.
+inline std::string_view switchLine(const Entry& e) {
+    const std::string_view text = e.text;
+    if (e.kind != EntryKind::Notice || e.accountEmailEnd < kAccountSwitchPrefix.size() || e.accountEmailEnd > text.size() ||
+            !text.starts_with(kAccountSwitchPrefix)) return {};
+    return e.accountEmailEnd > kAccountSwitchPrefix.size() ? text.substr(0, e.accountEmailEnd) : text;
+}
+
 // A change at an index in the original transcript: insert before it, erase it, or replace it.
 struct TranscriptEdit {
     std::size_t at;
