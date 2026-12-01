@@ -173,14 +173,8 @@ func call(args []string, in io.Reader, out io.Writer) error {
 		if !allowed() {
 			return errors.New("capability revoked")
 		}
-		st := localStore{dir: dir, Rows: map[string]map[string]Row{}}
-		raw, err := capabilities.ReadOwned(filepath.Join(dir, "state.json"), 256<<20)
-		if err == nil {
-			err = json.NewDecoder(bytes.NewReader(raw)).Decode(&st)
-			if err != nil || st.Rows == nil {
-				return errors.New("invalid config store")
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+		st, err := openLocal(dir)
+		if err != nil {
 			return err
 		}
 		if q.Action == "fleet targets" {
@@ -203,13 +197,9 @@ func call(args []string, in io.Reader, out io.Writer) error {
 			return rentReport(&st, time.Now(), out)
 		}
 		if q.Action == "friend watch" {
-			var cursor int64
-			for i := len(st.Entries) - 1; i >= 0; i-- {
-				h := st.Entries[i]
-				if h.Kind == "friend" || h.Kind == "harness" {
-					cursor = h.ID
-					break
-				}
+			cursor, err := st.friendCursor()
+			if err != nil {
+				return err
 			}
 			if q.After == nil || *q.After != cursor {
 				return st.WatchFriends(context.Background(), func(snapshot any) error {

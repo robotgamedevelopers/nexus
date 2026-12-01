@@ -78,11 +78,15 @@
 #               (./walk) runs under GO, offline, with the local toolchain (the module needs no other); it is run
 #               first and writes TailscaleTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of ready, url,
 #               close, table, down, stale, sticky
-#   GO          with TSWALK or SPRINTWALK: a go command, 1.21 or newer (SPRINTWALK: 1.23)
+#   GO          with TSWALK or SPRINTWALK: a go command, 1.21 or newer (SPRINTWALK: 1.23); with CONFIGWALK, the one
+#               tools/config builds with
 #   SPRINTWALK  optional, in place of WALK: tools/sprint, whose walk (walk_test.go TestTraceWalk) runs under GO, offline;
 #               it is run first and writes SprintHookTraceData.tla into WORK, with SEED and STEPS, and FAULTY autohook
 #               for the helper before 2026-12-01, which hooked the AI in on its own, or norehook for the server
 #               before 2026-12-01, which lost the AI's own hook with every new bus hook
+#   CONFIGWALK  optional, in place of WALK: the config helper's module (tools/config), whose store walk (journalWalk,
+#               local_walk_test.go: TestJournalWalk) runs under GO as a test, offline, with the local toolchain; it is
+#               run first and writes ConfigJournalTraceData.tla into WORK, with SEED and STEPS
 #   READYWALK   optional, in place of WALK: tests/model's readiness_walk; it is run first and writes
 #               AIReadinessTraceData.tla into WORK, with SEED and STEPS, and FAULTY stale for the book that takes a
 #               verdict whatever generation its check started at, or timed for the book whose every recheck reaches
@@ -337,6 +341,26 @@ elseif(DEFINED TSWALK AND NOT "${TSWALK}" STREQUAL "")
     message("${walk_out}")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "the Tailscale lifecycle's walk failed (${walk_rc}): ${walk_out}")
+    endif()
+elseif(DEFINED CONFIGWALK AND NOT "${CONFIGWALK}" STREQUAL "")
+    if(NOT DEFINED GO OR "${GO}" STREQUAL "" OR GO MATCHES "NOTFOUND$")
+        message(FATAL_ERROR "No go on PATH or in ~/sdk/bin when this build was configured. The config store's trace "
+            "checks run its walk with the Go tools/config builds with (the fleet's sdk/bin has one): install it, "
+            "configure again.")
+    endif()
+    # The module's one dependency is the repository's own (tools/capabilities, a replace): nothing is fetched.
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E env GOTOOLCHAIN=local GOPROXY=off GOWORK=off GOENV=off GOFLAGS=-mod=mod
+            "NEXUS_CONFIG_TRACE=${WORK}/ConfigJournalTraceData.tla" "NEXUS_CONFIG_TRACE_SEED=${SEED}"
+            "NEXUS_CONFIG_TRACE_STEPS=${STEPS}" "${GO}" test -count=1 -run "^TestJournalWalk$" .
+        WORKING_DIRECTORY "${CONFIGWALK}"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "the config store's walk failed (${walk_rc}): ${walk_out}")
+    endif()
+    if(NOT EXISTS "${WORK}/ConfigJournalTraceData.tla")
+        message(FATAL_ERROR "the config store's walk wrote no ConfigJournalTraceData.tla into ${WORK}")
     endif()
 elseif(DEFINED CREDITWALK)
     execute_process(COMMAND "${CREDITWALK}" --credit-handoff "${CREDITMODE}" "${WORK}/CreditHandoffData.tla"
