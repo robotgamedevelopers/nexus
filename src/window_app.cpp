@@ -14,6 +14,18 @@
 #include "pr/json.h"
 #include "style.h"
 
+namespace {
+// The platform the window's policy is told (state.platform), which names keys on the limit card as the help sheet does
+// (help_sheet.h kHelpPlatform): "macos" (also iPad) by the Mac's symbols, "windows" and "linux" in a PC keyboard's words.
+#if defined(__APPLE__)
+constexpr const char* kKeyPlatform = "macos";
+#elif defined(_WIN32)
+constexpr const char* kKeyPlatform = "windows";
+#else
+constexpr const char* kKeyPlatform = "linux";
+#endif
+} // namespace
+
 namespace nexus {
 namespace {
 using Index = PrJsonValueIndex;
@@ -1018,7 +1030,7 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
     auto context = std::string("{\"tab\":\"") + tab + "\",\"type\":\"" + type + "\",\"prompt_open\":" + (promptOpen ? "true" : "false") +
         ",\"has_status\":" + (hasStatus ? "true" : "false") + ",\"active_tab\":" + std::to_string(activeTab) +
         ",\"account_picker_open\":" + (pickerOpen ? "true" : "false") +
-        ",\"needs_sign_in\":" + (account.name.empty() ? "false" : "true") + ",\"tab_count\":" + std::to_string(tabCount) + ",\"group\":\"" + escapedGroup + "\"}";
+        ",\"needs_sign_in\":" + (account.name.empty() ? "false" : "true") + ",\"tab_count\":" + std::to_string(tabCount) + ",\"group\":\"" + escapedGroup + "\",\"platform\":\"" + kKeyPlatform + "\"}";
     context.pop_back();
     context += ",\"ui\":" + ui + "}";
     prepareStockClient();   // the fallback below, made off the frame from the first update on

@@ -249,6 +249,29 @@ _HELP_KEY_NAMES = {
     "Backquote": "`", "-": "−",
 }
 
+# The same on Linux and Windows, where Command is the Alt key and Option the Windows (Super) key (src/style.h, by key
+# position): words, joined by "+" ("Alt+Shift+C"), as a PC keyboard's keys are printed. The window names its platform
+# in the help event's state; macOS and iPad read the symbols above.
+_HELP_KEY_NAMES_PC = {
+    "Command": "Alt", "Shift": "Shift", "Control": "Ctrl", "Alt": "Alt", "Option": "Super", "Super": "Super",
+    "Enter": "Enter", "Escape": "Esc", "Tab": "Tab", "Backspace": "Backspace", "Delete": "Del", "Space": "Space",
+    "ArrowUp": "↑", "ArrowDown": "↓", "ArrowLeft": "←", "ArrowRight": "→",
+    "PageUp": "PgUp", "PageDown": "PgDn", "Home": "Home", "End": "End",
+    "Backquote": "`", "-": "−",
+}
+
+# Windows names the Super key for the logo printed on it, Win (Linux keeps Super). Glenn, 2026-12-02: "Make sure the
+# windows help and linux help are translated to the actual typical PC keyboards, not mac."
+_HELP_KEY_NAMES_WINDOWS = {"Option": "Win", "Super": "Win"}
+
+def _key_names(platform):
+    if platform in ["macos", "ios"]:
+        return _HELP_KEY_NAMES
+    names = dict(_HELP_KEY_NAMES_PC)
+    if platform == "windows":
+        names.update(_HELP_KEY_NAMES_WINDOWS)
+    return names
+
 # One section with no heading: the groups flow down the columns in this order, balanced (Glenn, 2026-12-02: "Yeah the
 # balance is challenging"; a command's row reads as one from its key, so no "Slash commands" or "Keyboard" heading).
 _HELP_SECTIONS = [
@@ -315,7 +338,7 @@ _HELP_COLORS = {
     "rule": "oklch(0.32 0.008 255)",
 }
 
-def _help_config(config):
+def _help_config(config, platform = "macos"):
     help = config.get("help", {})
     out = {
         "title": help.get("title", "nexus help"),
@@ -332,7 +355,7 @@ def _help_config(config):
         "sections": help.get("sections", _HELP_SECTIONS),
         "groups": help.get("groups", _HELP_GROUPS),
     }
-    for name, defaults in [("layout", _HELP_LAYOUT), ("colors", _HELP_COLORS), ("key_names", _HELP_KEY_NAMES)]:
+    for name, defaults in [("layout", _HELP_LAYOUT), ("colors", _HELP_COLORS), ("key_names", _key_names(platform))]:
         merged = dict(defaults)
         merged.update(help.get(name, {}))
         out[name] = merged
@@ -347,8 +370,12 @@ def _chord_label(chord, names):
         mods, key = chord[:at], chord[at + 1:]
     else:
         mods, key = "", chord
-    symbols = "".join([names.get(m, m) for m in mods.split("+") if m])
+    labels = [names.get(m, m) for m in mods.split("+") if m]
     name = names.get(key, key.upper() if len(key) == 1 else key)
+    # Modifiers named in words (Linux and Windows: "Alt", "Shift") join with "+": "Alt+Shift+C", "Alt+Esc".
+    if [m for m in labels if len(m) > 1]:
+        return "+".join(labels + [name])
+    symbols = "".join(labels)
     if symbols and len(name) > 1 and name[0].isalpha():
         return symbols + " " + name
     return symbols + name
@@ -405,7 +432,11 @@ def _help_key_rows(config, names):
     row("escape", [dismiss], "Close menu or hide nexus")
     row("overlay", [hotkey.get("modifiers", "Command") + "+" + _code_key(hotkey.get("code", "Backquote"))], "Show or hide nexus")
     help_keys = config.get("help_keys", _HELP_KEYS)
-    row("help", help_keys, "Show help", [_chord_label(help_keys[0], names)] if help_keys else None)
+    # A Mac shows ⌘⇧? (the first spelling); a PC keyboard prints / on the key, so it reads Alt+Shift+/ there.
+    shown = help_keys[0] if help_keys else None
+    if help_keys and len(names.get("Shift", "⇧")) > 1:
+        shown = ([k for k in help_keys if not k.endswith("?")] + help_keys)[0]
+    row("help", help_keys, "Show help", [_chord_label(shown, names)] if help_keys else None)
     # Model and account.
     for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
         if kind in ["model", "effort"]:
@@ -499,8 +530,8 @@ _HELP_UNLISTED = [
     "quote_selected", "copy_message", "/help", "/restart", "/close", "/quit",
 ]
 
-def _help_sheet(config):
-    help = _help_config(config)
+def _help_sheet(config, platform):
+    help = _help_config(config, platform)
     names = help["key_names"]
     hidden = config.get("help", {}).get("unlisted", _HELP_UNLISTED)
     rows = _command_rows(config) + _help_key_rows(config, names)
@@ -668,7 +699,7 @@ def handle(event, state, config):
     if event == "quote_marks":
         return config.get("quote_style", {}).get("show_marks", False)
     if event == "help":
-        return _help_sheet(config)
+        return _help_sheet(config, state.get("platform", "macos"))
     if event == "overlay":
         return config.get("overlay_hotkey", {"modifiers": "Command", "code": "Backquote"})
     if event == "lock":
@@ -763,12 +794,12 @@ def handle(event, state, config):
                 keys = config.get("limit_choice_keys", {})
                 if account:
                     chord = keys.get("account", "Command+Shift+A")
-                    account_button = "Switch to " + account + "  " + _chord_label(chord, _help_config(config)["key_names"])
+                    account_button = "Switch to " + account + "  " + _chord_label(chord, _help_config(config, state.get("platform", "macos"))["key_names"])
                     if not state.get("account_picker_open"):
                         shortcuts = _bind(shortcuts, chord, ["resolve_limit", "account"])
                 if model:
                     chord = keys.get("model", "Command+Shift+O")
-                    model_button = "Use " + model_name + "  " + _chord_label(chord, _help_config(config)["key_names"])
+                    model_button = "Use " + model_name + "  " + _chord_label(chord, _help_config(config, state.get("platform", "macos"))["key_names"])
                     if not state.get("account_picker_open"):
                         shortcuts = _bind(shortcuts, chord, ["resolve_limit", "model"])
         if config.get("centered_account_menu", False) and state.get("needs_sign_in") and "account" in panels:
