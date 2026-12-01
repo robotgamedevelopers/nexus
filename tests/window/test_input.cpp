@@ -7894,19 +7894,22 @@ void cleanNoticePresentation() {
         "work's sign-in was not finished in 10 minutes: show nexus's window to sign in again",
         "work was signed in in the browser",
         "Signed in to work as subscriber@example.test.",
-        "Switched to subscriber@example.test (work)",
         "The previous harness session belongs to a different account. Starting fresh."
     };
     for (const auto& text : routine) h.model.append(0, {EntryKind::Notice, text});
+    // An account switch is no longer routine: it shows, as its blue bubble's one line (Glenn, 2026-11-30: "If you auto
+    // switch to another account, show it to me"; AGENTS.md; `window_input` switchNoticeBubble pins the bubble itself).
+    h.model.append(0, {EntryKind::Notice, "Switched to subscriber@example.test (work)"});
     h.model.append(0, {EntryKind::Person, "Hello"});
     h.model.append(0, {EntryKind::AI, "Ready."});
     const std::string failure = "The prompt was not sent. Reconnect to the server and retry.";
     h.model.append(0, {EntryKind::Notice, failure});
     h.frame(); h.frame();
     for (const auto& text : routine) CHECK(!h.hasText(h.window(), text));
+    CHECK(h.hasText(h.window(), "Switched to subscriber@example.test"));
     CHECK(h.hasText(h.window(), "Hello") && h.hasText(h.window(), "Ready."));
     CHECK(h.hasText(h.window(), failure));
-    CHECK(h.active().transcript.size() == routine.size() + 3);
+    CHECK(h.active().transcript.size() == routine.size() + 4);
     checkTextPaint(h, failure, 0xffffff, h.look.transcriptStyle.fill);
     h.model.append(0, {EntryKind::Notice, "**Model:** `model-a`"});
     h.model.append(0, {EntryKind::Person, "Next request"});

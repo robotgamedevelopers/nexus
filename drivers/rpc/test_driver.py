@@ -259,7 +259,8 @@ class Protocol(unittest.TestCase):
                         self.assertEqual(events[-1]["outcome"], "ok", events)
             rooms = [json.loads(line) for line in (account / "rooms.jsonl").read_text().splitlines()]
             self.assertEqual([r["method"] for r in rooms], ["session/new", "session/load", "session/load"])
-            self.assertEqual(len({r["cwd"] for r in rooms}), 1, rooms)
+            # One room, whichever way the path is spelled (macOS reaches /var/folders as /private/var/folders).
+            self.assertEqual(len({os.path.realpath(r["cwd"]) for r in rooms}), 1, rooms)
             self.assertTrue(all(r["worker"] for r in rooms), rooms)
 
     def test_reject_credentials(self):
