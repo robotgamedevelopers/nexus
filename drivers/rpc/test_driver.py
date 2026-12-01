@@ -508,6 +508,38 @@ class Protocol(unittest.TestCase):
             methods = (home / "methods.log").read_text().split()
             self.assertEqual((methods.count("initialize"), methods.count("turn/start")), (1, 1))
 
+    def test_muse_tools_forfeited_are_reconnected_and_a_host_left_without_them_is_replaced(self):
+        # models/ToolLink.tla, 2026-12-01: Muse forfeits its connection to the Nexus tools when a call passes its
+        # deadline, and reconnects it only when told. A sub-agent keeps the host past the turn, as one did that day.
+        def item(key, status):
+            return {"method": "item/started", "params": {"sessionId": "provider-session", "viewCursor": "c", "item": {
+                "itemId": key, "turnId": "t", "kind": "subagent", "status": status, "controlStatus": "running"}}}
+        forfeit = {"method": "mcpServer/forfeited", "params": {
+            "sessionId": "provider-session", "server": "nexus", "reason": "operationTimeout",
+            "consecutiveFailedReconnects": 0}}
+        for refuse in (False, True):
+            with self.subTest(refuse=refuse), self.driver("muse") as (p, home):
+                self.send(p, "server", features=["native-bus"])
+                (home / "muse-events.json").write_text(json.dumps([item("a", "inProgress"), forfeit]))
+                if refuse:
+                    (home / "reconnect-refuse").touch()
+                events = self.reply(p, 1)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                asked = home / "reconnects.jsonl"
+                for _ in range(100):    # the fake reads the request after the turn's own lines (a process: real time)
+                    if asked.exists() and len(asked.read_text().splitlines()) == (3 if refuse else 1):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual([json.loads(line) for line in asked.read_text().splitlines()],
+                                 [{"sessionId": "provider-session", "server": "nexus"}] * (3 if refuse else 1))
+                (home / "muse-events.json").unlink()
+                time.sleep(0.5)     # the refusals' answers read on the kept host before the next turn
+                events = self.reply(p, 2)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                methods = (home / "methods.log").read_text().split()
+                # Tools that could not be reconnected: the next turn runs on a new host. Reconnected: on the same one.
+                self.assertEqual(methods.count("initialize"), 2 if refuse else 1)
+
     def test_grok_reports_its_sub_agents(self):
         # Grok 1.0.88's own notifications during the prompt (fixtures/grok-1.0.88-task-*.json), on the fake's
         # session: one worker waited for, its end before the turn's done; one left running when the prompt ends,
