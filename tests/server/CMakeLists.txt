@@ -1734,3 +1734,12 @@ if(NOT WIN32)
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ssh_here_shell)
     set_tests_properties(ssh_call_functional_ssh_here_shell PROPERTIES LABELS functional TIMEOUT 30)
 endif()
+# nexus_github in the server (src/server/github_call.h over policy/rules/server/github.star): every allow and refuse
+# case of the rpc broker's tests, the repository and write flag each call reaches, the release tool, git operations,
+# the floor, and the command (the token from nova-secrets by name, an empty GH_CONFIG_DIR, no inherited GH_* or
+# GITHUB_*). Pure logic: no processes, files, sockets, network or clock.
+add_executable(github_call_test github_call_test.cpp)
+target_link_libraries(github_call_test PRIVATE nexus_github_call)
+target_compile_options(github_call_test PRIVATE ${warnings})
+add_test(NAME server_unit_github_call COMMAND github_call_test)
+set_tests_properties(server_unit_github_call PROPERTIES LABELS unit TIMEOUT 30)

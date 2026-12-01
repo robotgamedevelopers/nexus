@@ -269,6 +269,18 @@ In the client's `window` event, `limit_offer` is present for an interrupted turn
 {"limit_choice_keys": {"account": "Command+Shift+A", "model": "Command+Shift+O"}}
 ```
 
+## GitHub for an AI
+
+nexus_github moves from the rpc driver's broker, which ran bare `gh` on the server's login, into nexus-server.
+`policy/rules/server/github.star` decides each call (the `github_call`, `github_release` and `github_git` events
+above): the commands, subcommands, API endpoints and GraphQL mutations an AI may use, every argument check the broker
+made, the repository each call reaches and whether it writes. The server checks that against the credential's grant,
+then runs gh through `nova-secrets exec --only <name>` with GH_TOKEN taken from that name, an empty GH_CONFIG_DIR of the
+call's own (and XDG_DATA_HOME and XDG_STATE_HOME with it, so no extension of the login's runs), GH_PROMPT_DISABLED=1 and
+none of the login's GH_* or GITHUB_* variables (`src/server/github_call.h`). Whatever the policy says, gh's auth, config,
+extension and alias commands never run, and no `--jq` naming the environment does. A release goes through the
+repository's own release tool (`tools/release.py` today), never a bare tag.
+
 ## The process wall
 
 Glenn, 2026-11-30: "by default it accesses the one work directory where the AIs are under, and tmp dirs and that's
@@ -442,6 +454,9 @@ unit-test seams.
 | Server `switch_model_after_limit` | the same | `True`: the server switches the session to `model_after_limit`'s model by itself, at the same effort, and the interrupted work goes on there, with a transcript notice and a notification (Glenn, 2026-12-02). `False`: the person is offered the choice, and the server resumes only when they select an available option or `/model` another model. Stock policy reads `fable_fallback_auto`, default `True`. Anything but a bool reads `False`. |
 | Server `take_queue` | `turn_open` (a turn of the session is open) and `queued` (how many prompts its queue holds), as the server holds them when it applies an empty Enter | `{"join": text}` (at most 64 bytes) to give the AI every queued prompt, in order, joined by that text, as one message: into the open turn when its driver takes one there, else as the next turn's one prompt (the turn stopped first only when no child agent runs), or `None` to leave the AI as it is. Stock policy answers `None` unless a turn is open and something is queued, and joins with `take_queue.join`, a blank line by default. A failing or invalid answer takes nothing and is logged. |
 | Server `server_limits` | none | An object of the keys of `config.json` `server_limits` (see "Server timers and limits" below), each a whole number in its range. A value outside its range, an unknown key or a value that is not a whole number refuses the whole answer: the limits in use stay, the refusal is logged once, and `nexus-server config reload` reports it as `refused:`. |
+| Server `github_call` | `args` (an AI's nexus_github arguments, without `gh`), `home` (the conversation has a home) | `{"refused": why}`, or `{args, operation, access, files}`: gh's arguments, the log's name for the call, each repository it reaches with whether it writes (`""` for an account-wide call), and a release's files for the server to copy out of the home. See "GitHub for an AI" above. |
+| Server `github_release` | `repository`, `version`, `commit` (its full hash), `files` (the release checkout's files) | `{"refused": why}`, or `{argv, operation, access}`: the repository's own release tool, run in that checkout; never a bare tag. |
+| Server `github_git` | `operation` (`clone`, `fetch` or `push`), `repository` | `{"refused": why}`, or `{operation, access}`: what git-connect checks the credential's grant against; a push writes. |
 
 The shipped client advances a tab by the key's delta. A server-side relative account command uses the linked accounts in order.
 The server reads a bundle at the decision and reuses the compiled module while its contents are the same. The window reads and compiles updates off its frame thread. The

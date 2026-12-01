@@ -1,6 +1,7 @@
 load("server/conversation.star", handle_event = "handle")
 load("server/wall.star", "process_wall")
 load("server/fleet.star", "fleet", "ssh_target")
+load("server/github.star", "github_call", "github_git", "github_release")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
@@ -13,6 +14,15 @@ def decide(event, context, config):
     if event == "fleet":
         # nexus_fleet's read verbs: machines, host, tailnet, rented (server/fleet.star).
         return fleet(context, config)
+    if event == "github_call":
+        # nexus_github: which gh calls an AI may make, on which repository, and whether each writes (server/github.star).
+        return github_call(context)
+    if event == "github_release":
+        # A release through the repository's own release tool (server/github.star).
+        return github_release(context)
+    if event == "github_git":
+        # What git-connect's clone, fetch or push reaches (server/github.star).
+        return github_git(context)
     if event == "long_turn_seconds":
         # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
         return config.get("attention", {}).get("long_turn_seconds", 120)

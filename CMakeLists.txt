@@ -365,6 +365,13 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_ai_health PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable)
 
+    # nexus_github in the server (src/server/github_call.h): the server policy's decision of a gh call
+    # (policy/rules/server/github.star) and the command that runs it with GH_TOKEN from nova-secrets. No OS, no time.
+    add_library(nexus_github_call STATIC src/server/github_call.cpp)
+    target_include_directories(nexus_github_call PUBLIC src)
+    target_compile_options(nexus_github_call PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_github_call PUBLIC nexus_policy PRIVATE prax::json)
+
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
     target_compile_options(nexus_services PRIVATE ${NEXUS_WARNINGS})
