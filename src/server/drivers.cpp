@@ -141,11 +141,15 @@ pid_t spawnDriver(const std::vector<std::string>& argv, const std::vector<std::s
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_adddup2(&files, toChild[0], 0);
     posix_spawn_file_actions_adddup2(&files, fromChild[1], 1);
-    // The build's hold, as descriptor 3 (a dup shares the lock): held by the driver for as long as it lives.
-    if (hold >= 0) posix_spawn_file_actions_adddup2(&files, hold, kDriverBuildHoldFd);
+    // The build's hold, as descriptor 3 (a dup shares the lock): held by the driver for as long as it lives. A hold
+    // that is descriptor 3 already is inherited as it is: on macOS a dup2 of a descriptor onto itself is no file action
+    // POSIX_SPAWN_CLOEXEC_DEFAULT counts, so its close-on-exec would close it (glibc's clears the flag instead).
 #if defined(__APPLE__)
+    if (hold == kDriverBuildHoldFd) posix_spawn_file_actions_addinherit_np(&files, hold);
+    else if (hold >= 0) posix_spawn_file_actions_adddup2(&files, hold, kDriverBuildHoldFd);
     posix_spawn_file_actions_addinherit_np(&files, 2);
 #else
+    if (hold >= 0) posix_spawn_file_actions_adddup2(&files, hold, kDriverBuildHoldFd);
     posix_spawn_file_actions_addclosefrom_np(&files, hold >= 0 ? kDriverBuildHoldFd + 1 : 3);
 #endif
     posix_spawnattr_t attr;
