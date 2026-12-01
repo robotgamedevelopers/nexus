@@ -976,6 +976,36 @@ struct Builder {
         return capture ? prUiKeyCaptured(ui, node, key, modifiers) : prUiKeyPressed(ui, node, key, modifiers);
     }
 
+    // Off macOS Command is Alt (style.h), and Prax's text area takes select-all, copy, cut, undo and redo on Super or
+    // Control only, reading Alt as a word step (pr/text_edit_command.h, prTextEditCommandFromKey). So in the prompt
+    // Command-A, the copy and cut keys (ui_keys), Command-Z and Command-Shift-Z are captured and handed to the area as
+    // the same keys with Control in place of Command, which it reads, in their place in the order of events (the next
+    // frame takes them). Paste is nexus's own (view.paste), and so are the copy and cut of a selection that holds a
+    // quote (`quoteSelected`, above).
+    void commandEditsAsControl(PrLayoutNode box, bool quoteSelected) {
+        if (pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
+                prUiTextEditIsComposing(ui, view.prompt)) return;
+        const auto& keys = view.windowApp.surface.keys;
+        const std::string_view chords[] = {"Command+A", quoteSelected ? std::string_view{} : std::string_view{keys.copy},
+            quoteSelected ? std::string_view{} : std::string_view{keys.cut}, "Command+Z", "Command+Shift+Z"};
+        for (const std::string_view chord : chords) {
+            PrAppKey key{};
+            PrAppModifierFlags modifiers{};
+            if (chord.empty() || !uiChord(chord, key, modifiers) || (modifiers & style::kCommand) == 0) continue;
+            if (!prUiKeyCaptured(ui, box, key, modifiers)) continue;
+            const auto control = PrAppModifierFlags((modifiers & ~style::kCommand) | PrAppModifierFlag_Control);
+            for (const PrAppEventKind kind : {PrAppEventKind_KeyDown, PrAppEventKind_KeyUp}) {
+                PrAppEvent e{};
+                e.kind = kind;
+                e.time = view.time;
+                e.modifiers = control;
+                e.keyboard.key = key;
+                prUiPushEvent(ui, kPrUiViewportMain, &e);
+            }
+            prUiRequestFrame(ui);
+        }
+    }
+
     bool idleAnimation(double since) const {
         const auto& settings = look.transcriptStyle;
         return settings.idleAnimations && !prUiUserPreferences(ui).reducedMotion &&
@@ -4263,11 +4293,13 @@ struct Builder {
         // A copy or a cut of a selection that holds a quote is the draft's Markdown, the quote's `> ` lines whole; the
         // cut takes the quote whole. Any other selection the area copies and cuts itself.
         const auto& shown = promptShownOf(view, model.tab(active).draft);
+        bool quoteSelected = false;
         if (!pickerInput && view.copy && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt &&
                 !prUiTextEditIsComposing(ui, view.prompt)) {
             const auto at = prUiTextEditSelection(ui, view.prompt);
             const std::size_t from = std::min(at.anchor, at.caret), to = std::max(at.anchor, at.caret);
-            if (shown.holdsQuote(from, to)) {
+            quoteSelected = shown.holdsQuote(from, to);
+            if (quoteSelected) {
                 const auto& keys = view.windowApp.surface.keys;
                 const bool copy = uiKey(box, keys.copy);
                 const bool cut = !copy && uiKey(box, keys.cut);
@@ -4280,6 +4312,7 @@ struct Builder {
                 }
             }
         }
+        if constexpr (style::kCommand != PrAppModifierFlag_Super) commandEditsAsControl(box, quoteSelected);
         view.promptRows = promptRows();
 
         PrKitTextArea area{};
