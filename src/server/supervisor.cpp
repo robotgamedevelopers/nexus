@@ -410,6 +410,21 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
     // A named selection can finish a pending handoff. advance() checks the new payer against
     // the checkpoint, just as recovery does when the selection was committed before a restart.
     config_.autoAccount = automatic;
+    // A switch of account takes the red away (Glenn, 2026-11-30: "I really need the ability to switch accounts while
+    // out of credits."): the credits that ran out were the old account's. The bubble, its reset time and its hold go;
+    // the red of the limit's error goes (an error that breaks the session stays: turnErrorRecovers_); and a hold the
+    // limit put on starting (rotationExhausted) lifts, so the prompts the person queued go on the new account. Nothing
+    // is sent that the person did not ask for: the switch is theirs, or the server's rotation.
+    if (account != config_.account) {
+        if (credits_.out()) {
+            if (held_ && !noCredential_) {
+                held_ = false;
+                failed_ = 0;
+            }
+            if (turnErrored_ && !turnErrorRecovers_) turnErrored_ = false;
+        }
+        credits_.accountChanged();
+    }
     config_.account = std::move(account);
     advance(now);
     return finish();
