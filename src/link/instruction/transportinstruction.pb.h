@@ -31,6 +31,9 @@
 
 #include <cstddef>
 #include <cstdint>
+// Not used here: mosh's transportfragment.cc calls memcpy with no include of its own, and had it through protobuf's
+// generated header. Without it libstdc++ (Linux) does not compile mosh unmodified; libc++ (macOS) brought it anyway.
+#include <cstring>
 #include <string>
 #include <utility>
 
