@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,5 +167,104 @@ func TestCapacityAuthorizationAndRevocation(t *testing.T) {
 	got, err := invoke(ctx, "{\"action\":\"status\"}")
 	if err != nil || got.Capacity != 3 {
 		t.Fatal(got, err)
+	}
+}
+
+func intp(n int) *int    { return &n }
+func boolp(b bool) *bool { return &b }
+
+// slots is the number of slots to take (default 1), never the host's capacity: a run asking for one slot on a host
+// of eight takes one, and a request for more than are free is busy, never admitted.
+func TestSlotsAreTheNumberToTake(t *testing.T) {
+	now := time.Unix(100, 0)
+	leases := map[string]lease{}
+	got, _, err := transition(request{Action: "acquire", Slots: intp(1), job: true}, "1", leases, 8, now)
+	if err != nil || got.State != "held" || got.Available != 7 {
+		t.Fatal(got, err)
+	}
+	got, _, err = transition(request{Action: "acquire", Slots: intp(6)}, "2", leases, 8, now)
+	if err != nil || got.State != "held" || got.Available != 1 || got.Held.Slots != 6 {
+		t.Fatal(got, err)
+	}
+	// Two asked, one free: busy, and the ledger is unchanged (models/Reserve.tla Busy).
+	got, changed, err := transition(request{Action: "acquire", Slots: intp(2)}, "3", leases, 8, now)
+	if err != nil || got.State != "busy" || changed || got.Available != 1 || len(leases) != 2 {
+		t.Fatal(got, changed, err)
+	}
+	got, _, err = transition(request{Action: "acquire"}, "3", leases, 8, now)
+	if err != nil || got.State != "held" || got.Available != 0 {
+		t.Fatal(got, err)
+	}
+	// A release says what is free on the ledger it leaves: the six of session 2 (models/Reserve.tla SaidTrue).
+	got, _, err = transition(request{Action: "release", Lease: leases["2"].Token}, "2", leases, 8, now)
+	if err != nil || got.State != "released" || got.Available != 6 {
+		t.Fatal(got, err)
+	}
+	for _, bad := range []request{
+		{Action: "acquire", Slots: intp(9)},
+		{Action: "acquire", Slots: intp(0)},
+		{Action: "acquire", Slots: intp(2), Exclusive: boolp(true)},
+		{Action: "status", Slots: intp(1)},
+	} {
+		if _, changed, err := transition(bad, "4", leases, 8, now); err == nil || changed {
+			t.Fatal("accepted", bad)
+		}
+	}
+	// A ledger written before slots were the number to take: a lease without slots takes one.
+	old := map[string]lease{"5": {Token: leases["1"].Token, Until: 1000}}
+	got, _, err = transition(request{Action: "status"}, "6", old, 3, now)
+	if err != nil || got.Available != 2 {
+		t.Fatal(got, err)
+	}
+}
+
+// The ledger keeps models/Reserve.tla's invariants on a seeded walk of the real transition: the leases never take
+// more than the host has, an exclusive lease is alone, and every answer's free count is the ledger's truth.
+func TestLedgerKeepsTheModel(t *testing.T) {
+	const capacity = 3
+	owners := []string{"1", "2", "3"}
+	for seed := int64(1); seed <= 200; seed++ {
+		rng := rand.New(rand.NewSource(seed))
+		leases := map[string]lease{}
+		now := time.Unix(1000, 0)
+		for step := 0; step < 60; step++ {
+			owner := owners[rng.Intn(len(owners))]
+			var r request
+			switch rng.Intn(5) {
+			case 0, 1:
+				r = request{Action: "acquire", Slots: intp(1 + rng.Intn(capacity))}
+			case 2:
+				r = request{Action: "acquire", Exclusive: boolp(true)}
+			case 3:
+				r = request{Action: "release", Lease: leases[owner].Token}
+				if r.Lease == "" {
+					r.Lease = "00"
+				}
+			case 4:
+				// Expiry: time passes beyond some leases.
+				now = now.Add(time.Duration(rng.Intn(20)) * time.Minute)
+				r = request{Action: "status"}
+			}
+			got, _, err := transition(r, owner, leases, capacity, now)
+			if err != nil && r.Action != "release" && r.Action != "acquire" {
+				t.Fatalf("seed %d step %d: %v", seed, step, err)
+			}
+			used, exclusive := 0, 0
+			for _, l := range leases {
+				used += l.taken(capacity)
+				if l.Exclusive {
+					exclusive++
+				}
+			}
+			if used > capacity {
+				t.Fatalf("seed %d step %d: %d slots taken of %d", seed, step, used, capacity)
+			}
+			if exclusive > 0 && len(leases) != 1 {
+				t.Fatalf("seed %d step %d: an exclusive lease is not alone: %v", seed, step, leases)
+			}
+			if err == nil && got.Available != capacity-used {
+				t.Fatalf("seed %d step %d: said %d free, %d are", seed, step, got.Available, capacity-used)
+			}
+		}
 	}
 }

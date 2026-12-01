@@ -136,7 +136,14 @@ func runProject(dir, owner, actor, project string, r request, out io.Writer) err
 				break
 			}
 			if !time.Now().Before(until) {
-				return json.NewEncoder(out).Encode(map[string]string{"state": "busy"})
+				// No slot is not the command's failure: a distinct exit and a plain line (main noSlotExit).
+				want := 1
+				if r.Exclusive != nil && *r.Exclusive {
+					want = result.Capacity
+				} else if r.Slots != nil {
+					want = *r.Slots
+				}
+				return noSlot{want: want, free: result.Available, capacity: result.Capacity, waited: wait}
 			}
 			time.Sleep(100 * time.Millisecond)
 		}

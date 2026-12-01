@@ -691,9 +691,9 @@
     "tool": "reserve",
     "verb": "run",
     "status": "adapted",
-    "nexus": "nexus_reserve run",
+    "nexus": "nexus_reserve run; `slots` is the number to take (nova-reserve run takes one, or every slot with --exclusive; its --slots only checks the capacity); no slot is exit 75",
     "scope": "Granted AI, bound project, network denied; bounded wait and expiring job-owned slot",
-    "evidence": "tests/driver/reserve_run_package.py"
+    "evidence": "tools/reserve/functional_test.go"
   },
   {
     "tool": "reserve",

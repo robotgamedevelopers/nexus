@@ -870,6 +870,12 @@ tlc_test(tlc_secrets_witness_retire_silent WSecRetireSilent WSecRetireSilent.cfg
 # The Tailscale shim's node lifecycle (src/tailscale/lifecycle, models/Tailscale.tla): the spec on its small instance,
 # every property (its environment comes to rest once every node is closed, hence NODEADLOCK); each reversed witness
 # rejected; the code's walks checked against the spec over several seeds; and each of the walk's faults rejected.
+# nexus_reserve's ledger (tools/reserve/main.go transition): slots are the number to take, and each answer's free count is
+# the truth; the two reversed witnesses are the admission that ignored the count and the free count by holders.
+tlc_test(tlc_reserve_spec Reserve Reserve.cfg pass)
+tlc_test(tlc_reserve_witness_one_slot Reserve witnesses/WReserveOneSlot.cfg invariant PROPERTY WithinCapacity)
+tlc_test(tlc_reserve_witness_count_holders Reserve witnesses/WReserveCountHolders.cfg invariant PROPERTY SaidTrue)
+
 tlc_test(tlc_tailscale_spec Tailscale MCTailscale.cfg pass WORKERS 8 SHARD NODEADLOCK)
 tlc_test(tlc_tailscale_spec_keys Tailscale MCTailscaleKeys.cfg pass WORKERS 8 SHARD NODEADLOCK)
 tlc_test(tlc_tailscale_spec_certs Tailscale MCTailscaleCerts.cfg pass WORKERS 8 SHARD NODEADLOCK)
