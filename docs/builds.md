@@ -527,6 +527,12 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   kept while the entry says so, and a reload that lifts it retires the driver at its next idle point
   (`docs/accounts.md`; `Supervisor.tla` `hold`). `nexus-server stale` lists each adopted driver still running and why
   it is kept, one line each: `session <id> <ai> (<harness>): driver <pid> runs build <old>, kept: <why>`.
+
+  The server names each driver it retired so in its `processes` answer, `retired <session> <pid>` (the first per
+  session; a driver started after it is of this build and never retired at idle), so an install's confirm takes it as
+  gone through the swap and not lost in it (Install, step 5; `StaleRetire.tla`, the one rule `Supervisor.tla`
+  `RetireStale` and `Install.tla` `RetireAtIdle` both take). Until 2026-12-01 the confirm took it as lost: on the
+  studio the new build retired four idle drivers as it adopted them, and the install rolled itself back.
 - **A swap refused.** A request it cannot carry out (the target not placed or not tested, no swap point before the
   deadline) is answered `ERROR` with the reason, and the server drains instead, exactly as it would have been asked to.
   An exec that fails returns to the old image, which says why in its log, listens again and drains. A new image that
@@ -617,8 +623,15 @@ The steps:
    session login
    driver 1 4301
    service sprint-board 4310
+   retired 2 4302
    OK
    ```
+
+   A `retired` line names a driver the server adopted at its swap and then retired at idle ("An adopted driver retires
+   at idle" above); a server writes none until it has retired one. A service is listed while its helper runs: a
+   service between the runs of its schedule, or waiting to start again after an exit, has none, so the swap's log line
+   (`6 services adopted`, every service the record carries) can count more than this answer and install's own line
+   (`5 services went on`).
 
    The server runs under the job when its process is the job's or the job's child (`launchctl print` names the job's
    process, `systemctl --user show -p MainPID` the unit's). Otherwise it runs outside the job (a `serve` forked from
@@ -648,11 +661,19 @@ The steps:
    and `processes` says `session login`. On macOS that is a security session with graphic access, the person's
    login session, where the login keychain is readable. A Background session (ssh, a room) has none. On Linux it means
    the process runs under the person's systemd user manager (`user@<uid>.service`). After a swap (the same process
-   before and after), every driver and every service that was up before is still up under the same process.
+   before and after), every driver and every service that was up before is still up under the same process, but a
+   driver the target names as retired at idle, that very process (its `retired` line): the target ended it on purpose,
+   as it ends every adopted driver of a harness that reports its work at its next idle point, so it went through the
+   swap (`StaleRetire.tla` `WentThrough`). A driver gone for any other reason, or one whose `retired` line names
+   another process, fails the confirm. The install says `swapped in place: <n> drivers and <m> services went on`, and
+   one line for each driver retired. A stale driver the build before retires between install's inspect and its swap
+   request (one adopted at an earlier swap that was busy then and goes idle in that moment) is not named by the target,
+   and the install rolls back with nothing cut; install again.
 6. **canary.** Each AI's driver of the target is started fresh, with `--check` and never `--check-provider`, so no
    provider is asked: it lists its tools and passes its health check, all AIs at once ("The canary" below). An AI ready
    on the build before and not on the target is named with why in one line (`not kept: the target stops <ai>: <why>`),
-   and install rolls back. `--force` keeps the target anyway, saying which AIs it stops.
+   and install rolls back. `--force` keeps the target anyway, saying which AIs it stops. A driver retired at idle only
+   hastens what the canary checks: the next prompt starts the target's own driver.
 7. **rollback.** When the confirm or the canary fails, install swaps back to the build that served before: the same process, its
    drivers and turns going on. It exits 5 and says why (`not confirmed: ...`). A rollback is only ever a swap: a server
    that serves and cannot be swapped back (it runs outside the job, the job's supervisor is from before the swap, or
@@ -689,7 +710,7 @@ The model's `Canary` step (`models/Install.tla`) holds `BrokenNeverKept`: a targ
 ready is never installed, unless `--force`. Its reversed witnesses are the canary left out (`no-canary`, the code
 before 2026-12-01) and the canary asking the drivers the server adopted through a swap (`canary-adopted`): both keep
 the broken build. The walk's seeds 225 to 448 have a target whose drivers stop an AI, 449 to 672 the same with
-`--force`; the walks of both faulty engines are rejected (seed 225, swapped in place).
+`--force`; the walks of both faulty engines are rejected (seed 227, swapped in place).
 
 **With an AI mid-turn.** Under the job, the server swaps at its swap point. The AI's driver keeps its process and pipes,
 and its turn reads on from where the old image stopped. Its background agents never notice. No prompt is written
@@ -705,32 +726,44 @@ the same. A drain stops every service as the server exits at its quiet point, an
 serves: the board is down for the moment between, and comes back on the same address.
 
 Install does not place the client (`nexus.app`), the PATH link or the policy bundle. Those stay with the deploy
-(`docs/roadmap.sexp`, `install-client`). It does not write, load or change a service unit.
+(`docs/roadmap.sexp`, `install-client`). It does not write, load or change a service unit. A deploy runs install
+first and places the client, the PATH link and the policy bundles of the new commit only when install exits 0: on 1,
+5 or 6 the build before serves, so they stay the build before's (a server's applied bundle is the one its build
+packages, [docs/policy.md](policy.md#after-deploying-a-build)).
 
 The model (`models/Install.tla`) states install's own decisions above the handover, whose steps are
 `models/handover/Handover.tla`. Its properties: `NeverForks`, `NeverCutsWork` (a rollback too), `OkIsConfirmed`
-(installed means the target serves under the job, confirmed), `HealthyInstalls` (a target that passes the confirm is
-installed or deferred: a server outside the job is repaired, and one that serves the target under the job is confirmed),
+(installed means the target serves under the job, confirmed, every driver up before gone through the swap),
+`HealthyInstalls` (a target that passes the confirm is
+installed or deferred: a server outside the job is repaired, one that serves the target under the job is confirmed,
+and a driver the target retired at idle is no failed swap),
 `NeverHalts` (a supervisor that cannot read the target never starts it), `BrokenNeverKept` (a target whose drivers
 stop an AI that was ready is never kept, unless `--force`), `InterruptNeverSwaps`,
 and `Ends`. Its reversed witnesses are a forked start, an outside supervisor ended before its server drained, a swap of
 a server outside the job, an install taken as done without the confirm, a swap under a supervisor from before the swap
 (`swap-stale`: the confirm refuses a server that serves the target), and a rollback that cannot swap handed over anyway
 (`rollback-stop`: the rollback cuts work), `--interrupt` asking a swap (`interrupt-swaps`), and the job's supervisor
-of another build kept to start the target (`keep-unreader`: it halts). `install_walk` drives the real engine (`Engine::run`) over a world of its own
+of another build kept to start the target (`keep-unreader`: it halts), a driver the target retired at idle taken as
+lost (`retired-lost`, the code before 2026-12-01: it rolls back), and a driver lost for another reason taken as gone
+through the swap (`lost-accepted`). Its driver steps, `RetireAtIdle` and `DriverLost`, take the rule `Supervisor.tla`
+takes (`StaleRetire.tla`). `install_walk` drives the real engine (`Engine::run`) over a world of its own
 from every start (seeds 1 to 56: with the job's supervisor current or from before the swap, and the build before taking
 a swap or not; every third seed of 57 to 224 again with the job's supervisor of another build, with `--interrupt`,
-and both; 225 to 280 with a target whose drivers stop an AI, every fourth of 449 to 504 that with `--force`). TLC
-checks each trace against `InstallTrace.tla`, and rejects the walks of nine faulty engines. The tests:
-`install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`,
-`link_e2e_install_stale_supervisor` and `link_e2e_install_interrupt` (functional, every pull request). The first serves a placed build as the test's child, with a fake driver streaming a
+and both; 225 to 280 with a target whose drivers stop an AI, every fourth of 449 to 504 that with `--force`), the
+target retiring the driver at idle or the driver ending for another reason between its steps. TLC checks each trace
+against `InstallTrace.tla`, and rejects the walks of eleven faulty engines. The tests: `install_unit_*` (unit),
+`tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`,
+`link_e2e_install_stale_supervisor`, `link_e2e_install_interrupt` and `link_e2e_install_retired` (functional, every pull request). The first serves a placed build as the test's child, with a fake driver streaming a
 turn and a service under it, and installs a second build mid-turn with the test's process as the job. It checks the
 same server, driver and service processes, the turn's done arriving after the swap, the prompt written to the driver
 once and nothing after the swap, and the person's entries only the one prompt. The confirm's session is the test's own
 there (`Options::session`), as ssh and CI jobs have no login session. The second plays a supervisor from before the swap
 as well, on a thread (it drains a child serving another build than the one it spawned, and kills it at the drain's
 deadline), and installs mid-turn: no swap, the drain outlasted by the turn, exit 6, the same server and driver, the turn
-done with every word, and that supervisor never drains or kills anything.
+done with every word, and that supervisor never drains or kills anything. The last installs with the AI idle, its fake
+harness retired at idle by the server's config: the target retires the adopted driver as it adopts it, `processes`
+names it, and the install is confirmed (exit 0) and says so, the server not swapped back; the next prompt starts a
+fresh driver.
 
 ## Supervision
 

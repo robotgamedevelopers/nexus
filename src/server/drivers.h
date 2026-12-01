@@ -279,6 +279,11 @@ public:
     // `nexus-server stale`: one line for each driver adopted from an older build that still runs, with why it is kept
     // (Supervisor::staleKept), or none.
     std::vector<std::string> staleReport() const;
+    // Each driver this image adopted from the build swapped from and then retired at idle (Output::staleRetired), with
+    // the process it ended: `processes`'s `retired` lines, so an install's confirm tells a driver ended on purpose from
+    // one the swap lost (server/install.h; models/Install.tla RetireAtIdle, DriversThrough). The first one per session
+    // is kept: a driver started after it is of this build, and never retired at idle.
+    const std::map<sync::SessionId, pid_t>& retiredAtIdle() const { return retiredAtIdle_; }
 
     const Supervisor* supervisor(sync::SessionId id) const;   // for the tests
     pid_t pid(sync::SessionId id) const;                      // -1 when no driver runs
@@ -373,6 +378,7 @@ private:
     };
     std::vector<Ask> asks_;
     std::string swappedFrom_;   // the build the swap adopted the drivers from (adopt), for the stale drivers' log
+    std::map<sync::SessionId, pid_t> retiredAtIdle_;   // retiredAtIdle()
     // A stale driver retired, if it is at an idle point and does not wait for the answer to a secret it asked for
     // (an ask read and not yet given to the hub, or a request the hub holds open for the session): its sign-in is
     // never cut. Appended to `out`.

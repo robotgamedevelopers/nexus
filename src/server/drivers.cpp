@@ -1401,6 +1401,9 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
             log(id, "driver " + (r.proc ? std::to_string(r.proc->pid) : std::string("(none)")) +
                 " retired at idle: it runs build " + (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_) +
                 ", the server " + (options_.build.empty() ? std::string("(none)") : options_.build));
+            if (r.proc && r.proc->pid > 0) {
+                retiredAtIdle_.emplace(id, r.proc->pid);
+            }
         }
         if (o.sessionCostUsd) {
             char cost[64];

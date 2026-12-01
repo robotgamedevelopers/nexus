@@ -2860,6 +2860,152 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     return failures == 0 ? 0 : 1;   // the link shuts down, then the Server stops the swapped server
 }
 
+// ---- install_retired: an install with an idle adopted driver the new build retires at idle is confirmed ----
+
+// The studio, 2026-12-01: the server swapped in place, the new build adopted the drivers and at once retired the idle
+// ones of the rpc harnesses (they ran the build before), and the install's confirm took each as lost in the swap and
+// rolled back (exit 5). Here ada's driver (the fake harness, retired at idle by the server's config) has answered a
+// prompt and is idle, and a service runs, when `install` swaps the server to the second build. The new image retires
+// the driver as it adopts it; `processes` names it (`retired`), and the confirm takes it as gone through the swap:
+// exit 0, said, the same server process of the second build, the service the same process. A prompt after it starts a
+// fresh driver of the second build. A driver lost for any other reason still fails the confirm (install_unit_engine,
+// models/Install.tla witness lost-accepted).
+int installRetired(const std::string& binary, const std::string& dir, const std::string& fake) {
+    Server stopper(binary, dir);
+    CHECK(::mkdir(dir.c_str(), 0700) == 0);
+    CHECK(::mkdir((dir + "/home").c_str(), 0700) == 0);
+    CHECK(::mkdir((dir + "/logs").c_str(), 0700) == 0);
+    const std::string hashA = stageBuild(binary, dir + "/stage-a", "a");
+    const std::string hashB = stageBuild(binary, dir + "/stage-b", "b");
+    CHECK(!hashA.empty() && !hashB.empty() && hashA != hashB);
+    if (failures != 0) return 1;
+    for (const auto& [stage, hash] : {std::pair{dir + "/stage-a", hashA}, std::pair{dir + "/stage-b", hashB}}) {
+        const CommandResult placed = runCommand(Command{binary, {"builds", "place", stage, "--evidence", stage + ".evidence",
+                                                                 "--dir", dir}, "builds place"}, 60);
+        CHECK(placed.code == 0 && placed.out.find("tested") != std::string::npos);
+    }
+    CHECK(runCommand(Command{binary, {"builds", "current", hashA, "--dir", dir}, "builds current"}, 60).code == 0);
+
+    // ada answers its first prompt at once, then is idle. Each driver process runs the script from its top, so the
+    // fresh driver after the retirement answers its first prompt the same.
+    CHECK(writeFile(dir + "/ada.script",
+        "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
+        "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
+        "send\nstream 10 \"done \"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
+    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) + "\n"));
+    const std::string services = dir + "/services.json";
+    CHECK(writeFile(services,
+        "{\"version\": 1, \"services\": [{\"name\": \"board\", \"owner\": \"nexus-server\", \"enabled\": true, "
+        "\"every\": 0, \"argv\": [\"/bin/sleep\", \"600\"], \"cwd\": \"" + dir + "\", \"env\": {\"HOME\": \"" + dir +
+        "/home\", \"PATH\": \"/usr/bin:/bin\"}, \"log\": \"" + dir + "/logs/board.log\"}]}\n"));
+    CHECK(::chmod(services.c_str(), 0600) == 0);
+    CHECK(writeFile(dir + "/config", "retire-at-idle fake\n"));
+
+    const pid_t pid = startServe(dir + "/current/bin/nexus-server", dir);
+    CHECK(pid > 0);
+    CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
+    if (failures != 0) return 1;
+    std::unique_ptr<server::install::Control> control = server::install::makeControl(dir);
+
+    Model model(kAIs, {"sprint"});
+    sync::Mirror mirror;
+    link::ClientLink::Options linkOptions;
+    linkOptions.bootstrap = stopper.bootstrap("localhost");
+    linkOptions.bootstrap.local = true;
+    link::ClientLink link(linkOptions);
+    link::ClientLink::Snapshot s;
+    auto pump = [&] {
+        if (link.poll(&s)) {
+            mirror.apply(model, s.sessions);
+        }
+    };
+    auto until = [&](const std::function<bool()>& done) {
+        return whileProgressing([&] { pump(); return done(); },
+            [&] { return s.stateNum * 2 + (s.acknowledged ? 1 : 0); },
+            [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); });
+    };
+    auto adaText = [&] {
+        std::string out;
+        if (const sync::SessionView* v = s.sessions.find(sid("ada"))) {
+            for (const sync::EntryRef& e : v->entries)
+                if (e->kind == EntryKind::AI) out += e->text;
+        }
+        return out;
+    };
+    auto adaIdle = [&] {
+        const sync::SessionView* v = s.sessions.find(sid("ada"));
+        return v != nullptr && v->activity == sync::Activity::Idle;
+    };
+    CHECK(waitFor([&] { pump(); return s.phase == sync::LinkPhase::Connected; }, 10 + kStallSeconds * 2));
+    if (s.phase != sync::LinkPhase::Connected) {
+        std::fprintf(stderr, "link_e2e: the link did not connect: %s\n", s.problem.c_str());
+        return 1;
+    }
+    for (const sync::Action& a : ensures()) link.send(a);
+    link.send(act(sync::ActionKind::Send, sid("ada"), "go"));
+    CHECK(until([&] { return adaText() == "done " && adaIdle(); }));
+
+    server::install::Processes before;
+    bool known = false;
+    std::string why;
+    CHECK(control->processes(&before, &known, &why));
+    CHECK(before.pid == pid && before.drivers.count(sid("ada")) == 1 && before.services.count("board") == 1 &&
+          before.retired.empty());
+    if (failures != 0) return 1;
+    const pid_t driver = before.drivers.at(sid("ada"));
+    const pid_t board = before.services.at("board");
+
+    ::setenv("HOME", (dir + "/home").c_str(), 1);
+    ThisProcessJob job;
+    server::install::Result result;
+    std::atomic<bool> installed{false};
+    int rc = -1;
+    std::thread installer([&] {
+        server::install::Options options;
+        options.session = server::install::thisSession();
+        rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
+        installed = true;
+    });
+    while (!installed) {
+        pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    installer.join();
+    for (const std::string& line : result.out) std::printf("install: %s\n", line.c_str());
+    for (const std::string& line : result.err) std::fprintf(stderr, "install: %s\n", line.c_str());
+
+    // Confirmed, not rolled back: the same process serves the second build, and the install says the driver was
+    // retired at idle by it.
+    CHECK(rc == server::install::kExitOk);
+    CHECK(job.starts == 0);
+    bool saidRetired = false;
+    for (const std::string& line : result.out)
+        saidRetired = saidRetired || line.find("'s driver (process " + std::to_string(driver) +
+                                               ") ran the build before: the new build retired it at idle") != std::string::npos;
+    CHECK(saidRetired);
+    server::ServerSeen seen;
+    CHECK(control->status(&seen).is_ok() && seen.serving && seen.build == hashB && seen.pid == pid);
+    server::install::Processes after;
+    CHECK(control->processes(&after, &known, &why));
+    CHECK(after.retired.count(sid("ada")) == 1 && after.retired.at(sid("ada")) == driver);
+    CHECK(after.services.count("board") == 1 && after.services.at("board") == board && ::kill(board, 0) == 0);
+    const std::string log = readFile(dir + "/server.log");
+    CHECK(log.find("driver " + std::to_string(driver) + " retired at idle: it runs build " + hashA + ", the server " +
+                   hashB) != std::string::npos);
+    CHECK(log.find("swapped from " + hashB) == std::string::npos);   // never swapped back
+
+    // The next prompt starts a fresh driver of the second build; the one retired is still the one named.
+    link.send(act(sync::ActionKind::Send, sid("ada"), "again"));
+    CHECK(until([&] { return adaText() == "done done " && adaIdle(); }));
+    server::install::Processes fresh;
+    CHECK(control->processes(&fresh, &known, &why));
+    CHECK(fresh.drivers.count(sid("ada")) == 1 && fresh.drivers.at(sid("ada")) != driver);
+    CHECK(fresh.retired.count(sid("ada")) == 1 && fresh.retired.at(sid("ada")) == driver);
+
+    std::printf("install_retired: %s\n", failures == 0 ? "ok" : "FAILED");
+    return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 4 && std::strcmp(argv[2], "stop") == 0) {
         int status = 0;
@@ -2911,12 +3057,15 @@ int main(int argc, char** argv) {
     if (argc == 5 && std::strcmp(argv[3], "install_interrupt") == 0) {
         return installSwap(argv[1], argv[2], argv[4], false, true);
     }
+    if (argc == 5 && std::strcmp(argv[3], "install_retired") == 0) {
+        return installRetired(argv[1], argv[2], argv[4]);
+    }
     std::fprintf(stderr, "usage: link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver> | outage | "
                          "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> |\n"
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
                          "signin <fake claude> [leaky] | private-signin <python> <fixture> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
                          "       install_swap <nexus-fake-driver> | install_stale_supervisor <nexus-fake-driver> |\n"
-                         "       install_interrupt <nexus-fake-driver>\n"
+                         "       install_interrupt <nexus-fake-driver> | install_retired <nexus-fake-driver>\n"
                          "       link_e2e <nexus-server> stop <dir>...\n");
     return 2;
 }

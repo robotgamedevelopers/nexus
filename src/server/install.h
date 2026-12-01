@@ -23,7 +23,8 @@
 //             has that work stopped (handover --interrupt), and the job starts the target under a fresh supervisor
 //   confirm   SERVING on the target, not draining; its process under the job; its session the login session
 //             (`processes` says `session login`); after a swap, the same process and every driver and service that
-//             was up before under the same process
+//             was up before under the same process, but a driver the target says it retired at idle (`retired`, that
+//             very process: models/Install.tla RetireAtIdle, DriversThrough), which is no failed swap
 //   canary    each AI's driver of the target build, started fresh from <dir>/builds/<target>/ (never the drivers the
 //             server adopted through a swap, which still run the build before's code until each retires), lists its
 //             tools and passes its health check with no provider call (`--check`, docs/driver-protocol.md). An AI
@@ -70,12 +71,17 @@ constexpr std::uint64_t kPollMs = 50;
 //   session login|background
 //   driver <session> <pid>
 //   service <name> <pid>
+//   retired <session> <pid>
 //   OK
+// A `retired` line names a driver this image adopted from the build it was swapped from and then retired at idle
+// (docs/builds.md, "An adopted driver retires at idle"; Supervisor.tla RetireStale): the process it ended on purpose.
+// A server writes one only once it has retired one, so every other answer reads as it did before.
 struct Processes {
     pid_t pid = 0;
     std::string session;                     // "login": the login session (its keychain readable); else "background"
     std::map<std::uint64_t, pid_t> drivers;  // session id -> driver process
     std::map<std::string, pid_t> services;   // service name -> its helper's process
+    std::map<std::uint64_t, pid_t> retired;  // session id -> the adopted driver this image retired at idle
     bool operator==(const Processes&) const = default;
 };
 std::string formatProcesses(const Processes& p);
@@ -178,6 +184,8 @@ enum class Fault {
     KeepUnreader,    // the job's supervisor of another build is kept to start the target (the code before 2026-11-30)
     NoCanary,        // the confirm's word taken: no canary (the code before 2026-12-01)
     CanaryAdopted,   // the canary asks the drivers the server runs, which after a swap are the adopted, old ones
+    RetiredLost,     // a driver the target retired at idle taken as lost in the swap (the code before 2026-12-01)
+    LostAccepted,    // a driver gone through the swap accepted whatever ended it, not only a retirement the target names
 };
 
 struct Options {
@@ -276,6 +284,7 @@ private:
     HandoverRun handover_;
     Options options_;
     Before before_;
+    std::map<std::uint64_t, pid_t> retired_;   // the confirm's: drivers the target says it retired at idle
 };
 
 // The real ones for a server directory under `home`.

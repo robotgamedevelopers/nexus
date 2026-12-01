@@ -800,12 +800,16 @@ Adopt == AdoptWith(HarnessKinds, HoldChoices)
 \* is the environment's here, so RetireStale is enabled with StaleQuiet and taken when the server takes it, fairly
 \* (SpecStale). RetiresStale is TRUE; the witness WSupStaleNeverRetired replaces it with FALSE, the code before, which
 \* left every adopted driver on its old build for as long as it lived. sr is the ghost of a step that retired one.
+\* The rule is StaleRetire.tla's Retires, which Install.tla's RetireAtIdle takes too, so the install's confirm and this
+\* retirement are one spec: a driver retired here is named in `processes` (Drivers::retiredAtIdle) and the confirm takes
+\* it as gone through the swap (StaleRetire WentThrough).
 RetiresStale == TRUE
+SR == INSTANCE StaleRetire
 StaleQuiet(x) ==
     /\ RetiresStale
-    /\ x.stale /\ x.phase = "idle" /\ x.open = 0 /\ x.waiting = <<>> /\ x.cont = 0
-    /\ ~x.agents /\ ~x.busy /\ ~x.down
-    /\ x.reports /\ ~x.hold
+    /\ SR!Retires(x.stale,
+                  (x.phase = "idle" /\ x.open = 0 /\ x.waiting = <<>> /\ x.cont = 0 /\ ~x.agents /\ ~x.busy /\ ~x.down),
+                  x.reports, x.hold)
 StaleEnd(x) == [QuietEnd(x) EXCEPT !.retiring = TRUE, !.sr = TRUE]
 RetireStaleWith(Q(_), En(_)) ==
     /\ Q(s)

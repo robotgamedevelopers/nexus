@@ -96,6 +96,9 @@ std::string formatProcesses(const Processes& p) {
     for (const auto& [name, pid] : p.services) {
         out += "service " + name + " " + std::to_string(pid) + "\n";
     }
+    for (const auto& [id, pid] : p.retired) {
+        out += "retired " + std::to_string(id) + " " + std::to_string(pid) + "\n";
+    }
     return out + "OK\n";
 }
 
@@ -138,6 +141,13 @@ bool readProcesses(const std::string& text, Processes* out, std::string* why) {
             pid_t pid = 0;
             if (!readId(a, &id) || !readPid(b, &pid) || !out->drivers.emplace(id, pid).second) {
                 *why = "a driver line that does not read: `" + line + "`";
+                return false;
+            }
+        } else if (key == "retired") {
+            std::uint64_t id = 0;
+            pid_t pid = 0;
+            if (!readId(a, &id) || !readPid(b, &pid) || !out->retired.emplace(id, pid).second) {
+                *why = "a retired line that does not read: `" + line + "`";
                 return false;
             }
         } else if (key == "service") {
@@ -429,14 +439,29 @@ bool Engine::confirm(const std::string& target, const Job& job, std::vector<std:
                                                           : ", not the " + options_.session + " session"));
         ok = false;
     }
+    retired_.clear();
     if (before_.serving && before_.pid == seen.pid && before_.known) {
+        // Each driver goes on through the swap as the same process, or the target retired it at idle once it had
+        // adopted it (its `retired` line names that very process): an adopted driver of a harness that reports all its
+        // work is ended on purpose at its next idle point (docs/builds.md, "An adopted driver retires at idle"), which
+        // is no failed swap. A driver gone for any other reason (a crash, an exit, one the swap never carried) fails
+        // the confirm (models/Install.tla DriversThrough; witnesses retired-lost and lost-accepted).
         for (const auto& [id, pid] : before_.processes.drivers) {
             const auto it = after.drivers.find(id);
-            if (it == after.drivers.end() || it->second != pid || !os_.alive(pid)) {
-                problems->push_back("session " + std::to_string(id) + "'s driver (process " + std::to_string(pid) +
-                                    ") did not go on through the swap");
-                ok = false;
+            if (it != after.drivers.end() && it->second == pid && os_.alive(pid)) {
+                continue;
             }
+            const auto r = after.retired.find(id);
+            if (r != after.retired.end() && r->second == pid && options_.fault != Fault::RetiredLost) {
+                retired_[id] = pid;
+                continue;
+            }
+            if (options_.fault == Fault::LostAccepted) {
+                continue;
+            }
+            problems->push_back("session " + std::to_string(id) + "'s driver (process " + std::to_string(pid) +
+                                ") did not go on through the swap, and the server does not say it retired it at idle");
+            ok = false;
         }
         for (const auto& [name, pid] : before_.processes.services) {
             const auto it = after.services.find(name);
@@ -553,9 +578,14 @@ int Engine::run(const std::string& hash, Result& r) {
         r.out.push_back("installed " + hash + ": serving under " + now->name + " (process " + std::to_string(seen.pid) +
                         "), in the " + options_.session + " session");
         if (swapped) {
-            r.out.push_back("swapped in place: " + std::to_string(before_.processes.drivers.size()) + " drivers and " +
-                            std::to_string(before_.processes.services.size()) +
+            r.out.push_back("swapped in place: " + std::to_string(before_.processes.drivers.size() - retired_.size()) +
+                            " drivers and " + std::to_string(before_.processes.services.size()) +
                             " services went on, the same processes");
+            for (const auto& [id, pid] : retired_) {
+                r.out.push_back("session " + std::to_string(id) + "'s driver (process " + std::to_string(pid) +
+                                ") ran the build before: the new build retired it at idle, and its next prompt starts "
+                                "one of the new build");
+            }
         } else if (before_.serving) {
             r.out.push_back("handed over at a quiet point: no turn or background agent was open; drivers start again at "
                             "the next prompt, and services were started again by the new server");
@@ -1144,7 +1174,8 @@ std::string help() {
            "     --interrupt: no swap; a drain whose work outlasts the grace has that work stopped, and the job starts\n"
            "     the target under a supervisor of its own build\n"
            "  5. confirm: SERVING on the target under the job, in the login session (keychain readable), and after a\n"
-           "     swap the same process with every driver and service it had\n"
+           "     swap the same process with every driver and service it had, or a driver the target names as retired at\n"
+           "     idle (it ran the build before; the next prompt starts one of the target)\n"
            "  6. canary: each AI's driver of the target, started fresh from its build (never a driver the server\n"
            "     adopted), lists its tools and passes its health check with no provider asked; an AI ready on the build\n"
            "     before and not on the target is named with why, and the target is not kept\n"

@@ -662,6 +662,8 @@ void testStaleIdle() {
     CHECK(sup->phase() == Phase::Ending && sup->retiring());
     CHECK(!r.proc().inOpen);
     CHECK(loggedRetired(r.image, r.pid));
+    // Named for an install's confirm (`processes`'s retired lines): ended on purpose, not lost in the swap.
+    CHECK((r.image.drivers->retiredAtIdle() == std::map<sync::SessionId, pid_t>{{r.id, r.pid}}));
     CHECK(r.image.store->find(r.id)->transcript.size() == entries);   // nothing in the transcript
     const sync::SessionView* shown = r.image.hub->state().find(r.id);
     CHECK(shown != nullptr && shown->activity == sync::Activity::Idle);
@@ -688,6 +690,8 @@ void testStaleIdle() {
     CHECK(sends == 1);
     sup = r.image.drivers->supervisor(r.id);
     CHECK(sup->phase() == Phase::Working && !sup->staleBuild());
+    // The retired one is still the one named: the fresh driver is of this build, and never retired at idle.
+    CHECK((r.image.drivers->retiredAtIdle() == std::map<sync::SessionId, pid_t>{{r.id, old}}));
 }
 
 // A driver adopted mid-turn from the build before runs its turn to the done, every word, nothing written to it; then,
@@ -750,6 +754,7 @@ void testStaleKeptClaude() {
     CHECK(sup->phase() == Phase::Idle && sup->staleBuild() && !sup->retiring());
     CHECK(r.proc().inOpen && !loggedRetired(r.image, r.pid));
     CHECK(r.image.drivers->pid(r.id) == r.pid);
+    CHECK(r.image.drivers->retiredAtIdle().empty());   // kept: named as a driver, never as retired
     const std::vector<std::string> report = r.image.drivers->staleReport();
     CHECK(report.size() == 1);
     CHECK(!report.empty() && report[0] == "session " + std::to_string(r.id) + " ada (claude): driver " +
@@ -773,6 +778,7 @@ void testStaleHeld() {
     CHECK(r.image.open(r.fs, r.host, &sessions, &why));
     CHECK(r.image.serve());
     CHECK(r.proc().inOpen && !loggedRetired(r.image, r.pid));
+    CHECK(r.image.drivers->retiredAtIdle().empty());
     const std::vector<std::string> report = r.image.drivers->staleReport();
     CHECK(report.size() == 1 && report[0].find("kept: its AI says retire_at_idle false in ais.json") != std::string::npos);
     accounts::Registry lifted = r.image.registry;
@@ -781,6 +787,7 @@ void testStaleHeld() {
     CHECK(r.image.hub->applyAccounts(lifted, "lift the hold", &lines));
     CHECK(r.image.serve());
     CHECK(!r.proc().inOpen && loggedRetired(r.image, r.pid));
+    CHECK((r.image.drivers->retiredAtIdle() == std::map<sync::SessionId, pid_t>{{r.id, r.pid}}));
     CHECK(r.image.drivers->supervisor(r.id)->phase() == Phase::Ending);
 }
 

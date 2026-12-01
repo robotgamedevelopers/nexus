@@ -57,6 +57,18 @@ void testProcesses() {
     CHECK(!readProcesses("pid 1\nsession login\ndriver 1 2 3\nOK\n", &back, &why));
     CHECK(!readProcesses("pid 0\nsession login\nOK\n", &back, &why));
     CHECK(!readProcesses("pid 1\nsession login\nOK\nmore\n", &back, &why));
+    // A driver the server retired at idle after the swap adopted it: its own line, after the services.
+    Processes r;
+    r.pid = 4242;
+    r.session = "login";
+    r.drivers = {{2, 503}};
+    r.retired = {{2, 502}, {5, 504}};
+    const std::string retiredText = formatProcesses(r);
+    CHECK(retiredText == "pid 4242\nsession login\ndriver 2 503\nretired 2 502\nretired 5 504\nOK\n");
+    CHECK(readProcesses(retiredText, &back, &why) && back == r);
+    CHECK(!readProcesses("pid 1\nsession login\nretired 1 2\nretired 1 3\nOK\n", &back, &why));
+    CHECK(!readProcesses("pid 1\nsession login\nretired 1\nOK\n", &back, &why) && why.find("retired") != std::string::npos);
+    CHECK(!readProcesses("pid 1\nsession login\nretired 1 0\nOK\n", &back, &why));
 }
 
 void testTools() {
@@ -121,6 +133,7 @@ struct World {
     std::string session = "login";
     std::map<std::uint64_t, pid_t> drivers = {{1, 300}};
     std::map<std::string, pid_t> services = {{"sprint-board", 400}};
+    std::map<std::uint64_t, pid_t> retired;   // the drivers the server says it retired at idle (its `retired` lines)
     bool knowsProcesses = true;
     // An outside supervisor.
     bool sup = false;
@@ -130,6 +143,12 @@ struct World {
     // The target's character, and what the handover does.
     std::string newSession = "login";
     bool newKeepsDrivers = true;
+    // The target retires each adopted driver at idle as it adopts it (docs/builds.md, "An adopted driver retires at
+    // idle"), and says so in `processes`; with a fresh pid, a prompt has since started one of its own build.
+    bool newRetiresDrivers = false;
+    pid_t freshDriver = 0;
+    pid_t retiredNamesPid = 0;   // nonzero: the `retired` line names this process, not the one retired
+    std::uint64_t loseInSwap = 0;   // nonzero: that session's driver ends in the swap, for no reason the target names
     bool work = false;
     int handoverExit = -1;   // -1: as the world goes
     int rollbackExit = 0;
@@ -226,6 +245,7 @@ struct FakeControl final : Control {
         out->session = w.session;
         out->drivers = w.drivers;
         out->services = w.services;
+        out->retired = w.retired;
         return true;
     }
 };
@@ -273,6 +293,12 @@ struct Rig {
                     w.build = hash;
                     w.session = hash == kNew ? w.newSession : "login";
                     if (!w.newKeepsDrivers) w.drivers.clear();
+                    if (w.loseInSwap != 0 && hash == kNew) w.drivers.erase(w.loseInSwap);
+                    if (w.newRetiresDrivers && hash == kNew) {
+                        for (const auto& [id, p] : w.drivers) w.retired[id] = w.retiredNamesPid ? w.retiredNamesPid : p;
+                        w.drivers.clear();
+                        if (w.freshDriver > 0) w.drivers[1] = w.freshDriver;
+                    }
                     out->push_back("serving " + hash);
                     return 0;
                 }
@@ -394,6 +420,50 @@ void testEngine() {
         Result r;
         CHECK(g.run(r) == kExitRolledBack);
         CHECK(has(r.err, "session 1's driver (process 300) did not go on through the swap"));
+    }
+    // The studio, 2026-12-01: the target retired the adopted drivers at idle as it adopted them (they ran the build
+    // before), and the confirm took each as lost in the swap and rolled the install back. A driver the target names as
+    // retired, that very process, went through the swap: confirmed, and said.
+    {
+        Rig g;
+        g.w.drivers = {{1, 300}, {2, 301}};
+        g.w.newRetiresDrivers = true;
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.handovers.size() == 1 && g.w.build == kNew);
+        CHECK(has(r.out, "swapped in place: 0 drivers and 1 services went on"));
+        CHECK(has(r.out, "session 1's driver (process 300) ran the build before: the new build retired it at idle"));
+        CHECK(has(r.out, "session 2's driver (process 301) ran the build before: the new build retired it at idle"));
+        CHECK(r.err.empty());
+    }
+    // Retired, and a prompt since started a fresh driver of the target's build: confirmed.
+    {
+        Rig g;
+        g.w.newRetiresDrivers = true;
+        g.w.freshDriver = 350;
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(has(r.out, "session 1's driver (process 300) ran the build before"));
+    }
+    // A `retired` line that names another process: the driver before is lost, not retired. Rolled back.
+    {
+        Rig g;
+        g.w.newRetiresDrivers = true;
+        g.w.retiredNamesPid = 999;
+        Result r;
+        CHECK(g.run(r) == kExitRolledBack);
+        CHECK(has(r.err, "session 1's driver (process 300) did not go on through the swap"));
+    }
+    // One driver retired, the other lost in the swap: the lost one still fails the confirm.
+    {
+        Rig g;
+        g.w.drivers = {{1, 300}, {2, 301}};
+        g.w.newRetiresDrivers = true;
+        g.w.loseInSwap = 2;
+        Result r;
+        CHECK(g.run(r) == kExitRolledBack);
+        CHECK(has(r.err, "session 2's driver (process 301) did not go on through the swap"));
+        CHECK(!has(r.err, "session 1's driver"));
     }
     // A target that does not answer `processes`: not confirmed.
     {

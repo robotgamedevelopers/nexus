@@ -70,13 +70,18 @@ add_test(NAME link_e2e_install_stale_supervisor COMMAND link_e2e ${server} ${e2e
 # outlasts the drain and is stopped as the operator asked; the job starts the target, and the confirm passes.
 add_test(NAME link_e2e_install_interrupt COMMAND link_e2e ${server} ${e2e_dir}-install-interrupt
          install_interrupt $<TARGET_FILE:nexus_fake_driver>)
+# An install with an idle driver the new build retires at idle as it adopts it (link_e2e.cpp installRetired; the studio,
+# 2026-12-01, where the confirm took such drivers as lost and rolled back): confirmed, the retirement said and named in
+# `processes`, the server not swapped back, and the next prompt answered by a fresh driver.
+add_test(NAME link_e2e_install_retired COMMAND link_e2e ${server} ${e2e_dir}-install-retired
+         install_retired $<TARGET_FILE:nexus_fake_driver>)
 set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush
     link_e2e_secret link_e2e_ais link_e2e_signin link_e2e_signin_leaky link_e2e_verified_claude link_e2e_account_switch
     link_e2e_takeover link_e2e_install_swap link_e2e_install_stale_supervisor link_e2e_install_interrupt
-    link_e2e_silent_window)
+    link_e2e_install_retired link_e2e_silent_window)
 set(e2e_dirs -loopback -outage -soak -restart -older
     -flush -secret -ais -signin -leaky -verified-claude -account-switch -takeover
-    -install -install-stale -install-interrupt -silent)
+    -install -install-stale -install-interrupt -install-retired -silent)
 find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME link_e2e_private_signin COMMAND link_e2e ${server} ${e2e_dir}-private-signin private-signin

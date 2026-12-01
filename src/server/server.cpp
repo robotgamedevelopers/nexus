@@ -1278,7 +1278,7 @@ void Server::control(int fd) {
     }
     // `nexus-server install`'s question (server/install.h): this process, its session (the login session, whose keychain
     // is readable, or a background one), and the process of each driver and service it runs. Before and after a swap,
-    // the same processes say that nothing it ran ended.
+    // the same processes say that nothing it ran ended, but the adopted drivers it names as retired at idle.
     if (request == "processes") {
         install::Processes p;
         p.pid = getpid();
@@ -1288,6 +1288,10 @@ void Server::control(int fd) {
                 if (s.process && s.process->pid > 0) {
                     p.drivers[static_cast<std::uint64_t>(s.id)] = s.process->pid;
                 }
+            }
+            // The drivers adopted at this image's swap and since retired at idle: ended on purpose, not lost.
+            for (const auto& [id, pid] : drivers_->retiredAtIdle()) {
+                p.retired[static_cast<std::uint64_t>(id)] = pid;
             }
         }
         if (services_) {

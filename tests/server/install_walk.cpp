@@ -4,7 +4,8 @@
 //   install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop | --faulty-no-confirm |
 //                                          --faulty-swap-stale | --faulty-rollback-stop |
 //                                          --faulty-interrupt-swaps | --faulty-keep-unreader |
-//                                          --faulty-no-canary | --faulty-canary-adopted]
+//                                          --faulty-no-canary | --faulty-canary-adopted |
+//                                          --faulty-retired-lost | --faulty-lost-accepted]
 //
 // The seed picks the world's start (seeds 57 to 112 are 1 to 56 with the job's supervisor of another build than the
 // target, which halts if it starts it; 113 to 168 with --interrupt; 169 to 224 with both; 1 to 56 go through every one: the server under the job, outside it under a
@@ -22,6 +23,10 @@
 // (breaks: the canary's port answers so for the target's build, and every AI ready for the build before), wherever a
 // server served before; 449 to 672 the same with --force. A swap keeps the server's drivers (adopted: they run the
 // build before's code), and a server that goes takes its drivers with it.
+// The server's driver (one, session 1) is up at the start or not, and its harness retirable at idle or not (a second
+// random stream, so the worlds and choices drawn from the seed are as they were before it): once the target serves it,
+// the same process, with no work running, the target may retire it at idle and name it in `processes` (`retired`);
+// while install hands over or confirms it may end for another reason (lost), named nowhere.
 // <steps> bounds the records. Writes InstallTraceData.tla: one record per step, the state after it. Each --faulty-*
 // runs the engine with that reversed fault (install.h Fault), and TLC must reject its trace.
 
@@ -67,6 +72,8 @@ struct World {
     bool force = false;      // install --force
     bool adopted = false;    // the server's drivers were adopted through a swap: the build before's code
     bool jobSup = true;      // the job's supervisor runs
+    std::string drv = "none";   // the server's driver: none, up, retired (by the target, at idle), lost
+    bool retirable = false;     // its harness reports all its work and its AI does not hold it
     pid_t serverPid = 100;
     std::string pending;   // the build a start brings up
 };
@@ -80,7 +87,8 @@ std::string record(const World& w) {
            boolean(w.healthy) + ", forked |-> " + boolean(w.forked) + ", cut |-> " + boolean(w.cut) +
            ", result |-> \"" + w.result + "\", intr |-> " + boolean(w.intr) + ", reads |-> " + boolean(w.reads) +
            ", halted |-> " + boolean(w.halted) + ", breaks |-> " + boolean(w.breaks) + ", force |-> " +
-           boolean(w.force) + ", adopted |-> " + boolean(w.adopted) + "]";
+           boolean(w.force) + ", adopted |-> " + boolean(w.adopted) + ", drv |-> \"" + w.drv + "\", retirable |-> " +
+           boolean(w.retirable) + "]";
 }
 
 class Walk;
@@ -125,7 +133,7 @@ public:
         return pid == kSup && w_.sup ? 1 : 0;
     }
     bool alive(pid_t pid) override {
-        return (pid == kJob && w_.jobSup) || (pid == kSup && w_.sup) || (pid == kDriver && w_.where != "none") || (pid == w_.serverPid && w_.where != "none");
+        return (pid == kJob && w_.jobSup) || (pid == kSup && w_.sup) || (pid == kDriver && w_.drv == "up" && w_.where != "none") || (pid == w_.serverPid && w_.where != "none");
     }
     std::vector<std::string> args(pid_t pid) override {
         if (pid == kSup && w_.sup) {
@@ -162,6 +170,7 @@ public:
             w_.where = "none";
             w_.adopted = false;
             w_.build = "none";
+            w_.drv = "none";
         }
         return true;
     }
@@ -188,8 +197,11 @@ public:
         *out = install::Processes{};
         out->pid = w_.serverPid;
         out->session = (w_.build == "new" && !w_.healthy) ? "background" : "login";
-        if (w_.serverPid == 100) {
+        if (w_.serverPid == 100 && w_.drv == "up") {
             out->drivers[1] = kDriver;   // the first process's driver, which a swap keeps
+        }
+        if (w_.serverPid == 100 && w_.drv == "retired") {
+            out->retired[1] = kDriver;   // retired at idle by the target, which adopted it
         }
         return true;
     }
@@ -213,12 +225,15 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-keep-unreader") == 0) fault = install::Fault::KeepUnreader;
         else if (std::strcmp(argv[i], "--faulty-no-canary") == 0) fault = install::Fault::NoCanary;
         else if (std::strcmp(argv[i], "--faulty-canary-adopted") == 0) fault = install::Fault::CanaryAdopted;
+        else if (std::strcmp(argv[i], "--faulty-retired-lost") == 0) fault = install::Fault::RetiredLost;
+        else if (std::strcmp(argv[i], "--faulty-lost-accepted") == 0) fault = install::Fault::LostAccepted;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop "
                              "| --faulty-no-confirm | --faulty-swap-stale | --faulty-rollback-stop | --faulty-interrupt-swaps "
-                             "| --faulty-keep-unreader | --faulty-no-canary | --faulty-canary-adopted]\n");
+                             "| --faulty-keep-unreader | --faulty-no-canary | --faulty-canary-adopted "
+                             "| --faulty-retired-lost | --faulty-lost-accepted]\n");
         return 2;
     }
     const unsigned seed = static_cast<unsigned>(std::stoul(args[0]));
@@ -257,6 +272,10 @@ int main(int argc, char** argv) {
         w.breaks = block >= 1 && w.where != "none";
         w.force = block >= 2;
     }
+    std::mt19937 drng(seed * 7919u + 5u);
+    auto dcoin = [&](unsigned in) { return drng() % in == 0; };
+    w.drv = w.where != "none" && !dcoin(8) ? "up" : "none";
+    w.retirable = !dcoin(4);
 
     std::vector<std::string> trace{record(w)};
     bool quiet = false;   // inside the rollback's handover: the model's Rollback is one step
@@ -264,8 +283,21 @@ int main(int argc, char** argv) {
         if (!quiet && trace.size() < steps && record(w) != trace.back()) trace.push_back(record(w));
     };
     // The person's work, between the engine's steps.
+    // The driver: the target retires it at idle (Install.tla RetireAtIdle), or it ends for another reason while install
+    // hands over or confirms (DriverLost).
+    auto driverStep = [&] {
+        if (w.drv != "up" || w.where == "none") return;
+        if (w.build == "new" && w.retirable && !w.work && !dcoin(3)) {
+            w.drv = "retired";
+            snap();
+        } else if ((w.pc == "handover" || w.pc == "confirm") && dcoin(6)) {
+            w.drv = "lost";
+            snap();
+        }
+    };
     auto toggle = [&] {
         for (int i = 0; i < 2; ++i) {
+            driverStep();
             if (!coin(3)) continue;
             if (w.work) w.work = false;
             else if (w.where != "none") w.work = true;
@@ -298,6 +330,7 @@ int main(int argc, char** argv) {
                 w.adopted = false;
                 w.build = "none";
                 w.draining = false;
+                w.drv = "none";
                 std::string why;
                 return engine->startThroughManager(&why) ? handover::kExitOk : handover::kExitFailed;
             }
@@ -317,6 +350,7 @@ int main(int argc, char** argv) {
             w.where = "none";
             w.adopted = false;
             w.build = "none";
+            w.drv = "none";
         }
         std::string why;
         return engine->startThroughManager(&why) ? handover::kExitOk : handover::kExitFailed;
@@ -403,6 +437,8 @@ int main(int argc, char** argv) {
             : fault == install::Fault::KeepUnreader ? ", faulty-keep-unreader"
             : fault == install::Fault::NoCanary ? ", faulty-no-canary"
             : fault == install::Fault::CanaryAdopted ? ", faulty-canary-adopted"
+            : fault == install::Fault::RetiredLost ? ", faulty-retired-lost"
+            : fault == install::Fault::LostAccepted ? ", faulty-lost-accepted"
                                                   : "")
         << ".\n";
     out << "Trace == <<\n";

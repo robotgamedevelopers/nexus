@@ -47,6 +47,24 @@
 (*             that cannot be swapped back is left serving the target:     *)
 (*             install fails loudly and nothing is stopped                 *)
 (*                                                                         *)
+(* The drivers (drv, one stands for each): the server's driver up at       *)
+(* Inspect ("up") or none. A swap carries it, the same process. The image  *)
+(* swapped to adopted it from the build before, so it retires it at its   *)
+(* next idle point when its harness reports all its work and its AI does  *)
+(* not hold it (retirable): RetireAtIdle, by StaleRetire.tla's Retires,    *)
+(* the rule Supervisor.tla's RetireStale takes; and it names that process  *)
+(* as retired in its processes answer ("retired"). A driver may also end   *)
+(* for another reason while install runs (a crash, its harness's exit:     *)
+(* DriverLost, "lost"). The confirm takes a driver as gone through the     *)
+(* swap by StaleRetire.tla's WentThrough: the same process, or the one the *)
+(* server names as retired (DriversThrough); a lost one fails it. The     *)
+(* canary is apart: it starts the new build's drivers for itself, and a    *)
+(* retirement only hastens what it checks. A retirement by the image      *)
+(* before the swap is not modelled: a build of the server swapped from    *)
+(* before 2026-12-01 retires nothing, and a later one that retires a stale *)
+(* driver between install's inspect and its swap request rolls the        *)
+(* install back with nothing cut (docs/builds.md).                         *)
+(*                                                                         *)
 (* Fault names a planted bug for a reversed witness ("none" for the spec): *)
 (*   fork           the start forks the server from install's own session  *)
 (*   early-stop     the outside supervisor is ended before its server      *)
@@ -67,13 +85,20 @@
 (*   canary-adopted the canary looks at the drivers the server runs, which *)
 (*                  after a swap are the adopted old ones: a build that    *)
 (*                  stops an AI stays installed (BrokenNeverKept)          *)
+(*   retired-lost   the confirm takes a driver the target retired at idle  *)
+(*                  as lost in the swap, and rolls back (HealthyInstalls;  *)
+(*                  the studio, 2026-12-01)                                *)
+(*   lost-accepted  the confirm takes a driver gone for any reason as gone *)
+(*                  through the swap (OkIsConfirmed)                       *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Fault
 
 ASSUME Fault \in {"none", "fork", "early-stop", "swap-outside", "no-confirm", "swap-stale", "rollback-stop",
-                  "interrupt-swaps", "keep-unreader", "no-canary", "canary-adopted"}
+                  "interrupt-swaps", "keep-unreader", "no-canary", "canary-adopted", "retired-lost", "lost-accepted"}
+
+SR == INSTANCE StaleRetire
 
 VARIABLES pc,       \* install's step: idle, handover, stopsup, start, confirm, rollback, done
           where,    \* the server: "manager" (the job's), "outside", "none" (no server)
@@ -93,10 +118,13 @@ VARIABLES pc,       \* install's step: idle, handover, stopsup, start, confirm, 
           halted,   \* a supervisor started the target, could not read it, and halted: nothing serves
           breaks,   \* the new build's drivers leave an AI that was ready before not ready (one served before)
           force,    \* install --force: kept even so
-          adopted   \* the server's drivers were adopted through a swap: they run the build before's code
+          adopted,  \* the server's drivers were adopted through a swap: they run the build before's code
+          drv,      \* the server's driver: "none", "up" (the process up at Inspect), "retired" (at idle by the target,
+                    \* named in its processes answer), "lost" (ended for another reason)
+          retirable \* its harness reports all its work and its AI does not hold it (retire-at-idle, retire_at_idle)
 
 vars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted, breaks, force, adopted>>
+          halted, breaks, force, adopted, drv, retirable>>
 
 Pcs == {"idle", "handover", "stopsup", "start", "confirm", "canary", "rollback", "done"}
 
@@ -110,6 +138,7 @@ TypeOK ==
     /\ result \in {"none", "ok", "rolledback", "deferred", "failed"}
     /\ intr \in BOOLEAN /\ reads \in BOOLEAN /\ halted \in BOOLEAN
     /\ breaks \in BOOLEAN /\ force \in BOOLEAN /\ adopted \in BOOLEAN
+    /\ drv \in {"none", "up", "retired", "lost"} /\ retirable \in BOOLEAN
 
 Init ==
     /\ pc = "idle"
@@ -124,23 +153,25 @@ Init ==
     /\ result = "none"
     /\ intr \in BOOLEAN /\ reads \in BOOLEAN /\ halted = FALSE
     /\ breaks \in BOOLEAN /\ (breaks => where # "none") /\ force \in BOOLEAN /\ adopted = FALSE
+    /\ drv \in {"none", "up"} /\ (drv = "up" => where # "none") /\ retirable \in BOOLEAN
 
-\* What no step changes: the world's verdict on the new build's drivers, and --force.
-fixed == <<breaks, force>>
+\* What no step changes: the world's verdict on the new build's drivers, --force, and whether the server's driver is
+\* retired at idle.
+fixed == <<breaks, force, retirable>>
 
 \* The person's work, whenever a server runs.
 WorkStart == /\ where # "none" /\ ~work /\ work' = TRUE
              /\ UNCHANGED <<pc, where, build, sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result,
-                            intr, reads, halted, adopted>> /\ UNCHANGED fixed
+                            intr, reads, halted, adopted, drv>> /\ UNCHANGED fixed
 WorkEnd == /\ work /\ work' = FALSE
            /\ UNCHANGED <<pc, where, build, sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result,
-                          intr, reads, halted, adopted>> /\ UNCHANGED fixed
+                          intr, reads, halted, adopted, drv>> /\ UNCHANGED fixed
 
 Inspect == /\ pc = "idle"
            /\ repair' = (where = "outside")
            /\ pc' = "handover"
            /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, healthy, forked, cut, result, intr,
-                          reads, halted, adopted>> /\ UNCHANGED fixed
+                          reads, halted, adopted, drv>> /\ UNCHANGED fixed
 
 \* In place: the same process, its work goes on, and its drivers are adopted: they still run the build before's code
 \* until each retires at idle. A stale supervisor (swap-stale only) sees its child serve a build it did not spawn and
@@ -152,7 +183,8 @@ Swap == /\ pc = "handover" /\ where # "none" /\ build = "old" /\ oldSwaps
         /\ build' = "new" /\ pc' = "confirm"
         /\ draining' = stale
         /\ adopted' = TRUE
-        /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, result, intr, reads, halted>>
+        /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, result, intr, reads, halted,
+                       drv>>
         /\ UNCHANGED fixed
 
 \* Whether the server's going leaves a supervisor to end before the job starts the target: one outside the job, the
@@ -161,7 +193,7 @@ Swap == /\ pc = "handover" /\ where # "none" /\ build = "old" /\ oldSwaps
 EndsSup == sup \/ stale \/ intr \/ (~reads /\ Fault # "keep-unreader")
 
 Drain == /\ pc = "handover" /\ where # "none" /\ ~work
-         /\ where' = "none" /\ build' = "none" /\ adopted' = FALSE
+         /\ where' = "none" /\ build' = "none" /\ adopted' = FALSE /\ drv' = "none"
          /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
          /\ UNCHANGED <<sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
                         halted>> /\ UNCHANGED fixed
@@ -169,16 +201,16 @@ Drain == /\ pc = "handover" /\ where # "none" /\ ~work
 Defer == /\ pc = "handover" /\ where # "none" /\ work /\ ~intr
          /\ pc' = "done" /\ result' = "deferred"
          /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, intr,
-                        reads, halted, adopted>> /\ UNCHANGED fixed
+                        reads, halted, adopted, drv>> /\ UNCHANGED fixed
 
 NoServer == /\ pc = "handover" /\ where = "none"
             /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
             /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result,
-                           intr, reads, halted, adopted>> /\ UNCHANGED fixed
+                           intr, reads, halted, adopted, drv>> /\ UNCHANGED fixed
 
 \* --interrupt: work that outlasts the drain's grace is stopped, as the operator asked; not install's doing (cut).
 Interrupt == /\ pc = "handover" /\ where # "none" /\ work /\ intr
-             /\ where' = "none" /\ build' = "none" /\ work' = FALSE /\ adopted' = FALSE
+             /\ where' = "none" /\ build' = "none" /\ work' = FALSE /\ adopted' = FALSE /\ drv' = "none"
              /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
              /\ UNCHANGED <<sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result, intr, reads, halted>>
              /\ UNCHANGED fixed
@@ -186,7 +218,7 @@ Interrupt == /\ pc = "handover" /\ where # "none" /\ work /\ intr
 \* The planted bug: the outside supervisor ended while its server serves; its SIGTERM stops the server and its work.
 EarlyStop == /\ Fault = "early-stop" /\ pc = "handover" /\ sup /\ where # "none"
              /\ sup' = FALSE /\ where' = "none" /\ build' = "none" /\ work' = FALSE /\ adopted' = FALSE
-             /\ cut' = (cut \/ work)
+             /\ drv' = "none" /\ cut' = (cut \/ work)
              /\ pc' = "start"
              /\ UNCHANGED <<stale, oldSwaps, draining, repair, healthy, forked, result, intr, reads, halted>>
              /\ UNCHANGED fixed
@@ -196,7 +228,7 @@ EarlyStop == /\ Fault = "early-stop" /\ pc = "handover" /\ sup /\ where # "none"
 StopSup == /\ pc = "stopsup" /\ where = "none"
            /\ sup' = FALSE /\ stale' = FALSE /\ reads' = TRUE /\ pc' = "start"
            /\ UNCHANGED <<where, build, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, halted,
-                          adopted>> /\ UNCHANGED fixed
+                          adopted, drv>> /\ UNCHANGED fixed
 
 \* The job's supervisor starts the target, whose drivers start fresh from it. One of another build that cannot read it
 \* finds it damaged, stops it and halts (the studio, 2026-11-30): nothing serves.
@@ -208,19 +240,31 @@ Start == /\ pc = "start"
          /\ forked' = (forked \/ Fault = "fork")
          /\ pc' = "confirm"
          /\ stale' = FALSE /\ draining' = FALSE /\ adopted' = FALSE
-         /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, cut, result, intr, reads>> /\ UNCHANGED fixed
+         /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, cut, result, intr, reads,
+                        drv>> /\ UNCHANGED fixed
 
-Passes == where = "manager" /\ build = "new" /\ healthy /\ ~draining
+\* The server's driver at Inspect went through the swap: none was up, or it is the same process, or the server swapped to
+\* names it as the one it retired at idle (StaleRetire WentThrough). A lost one did not.
+DriversThrough == drv = "none" \/ SR!WentThrough(drv = "up", drv = "retired")
+
+Serves == where = "manager" /\ build = "new" /\ healthy /\ ~draining
+Passes == Serves /\ DriversThrough
+
+\* What the confirm takes as the drivers gone through: DriversThrough; retired-lost, the code before 2026-12-01, takes
+\* only the same process; lost-accepted takes any.
+ConfirmDrivers == CASE Fault = "retired-lost"  -> drv \in {"none", "up"}
+                    [] Fault = "lost-accepted" -> TRUE
+                    [] OTHER                   -> DriversThrough
 
 \* A build that passes goes on to the canary; the planted no-confirm takes the handover's word for both.
 Confirm == /\ pc = "confirm"
            /\ IF Fault = "no-confirm"
                  THEN pc' = "done" /\ result' = "ok"
-                 ELSE IF Passes
+                 ELSE IF Serves /\ ConfirmDrivers
                     THEN pc' = "canary" /\ result' = result
                     ELSE pc' = "rollback" /\ result' = result
            /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, intr,
-                          reads, halted, adopted>> /\ UNCHANGED fixed
+                          reads, halted, adopted, drv>> /\ UNCHANGED fixed
 
 \* What the canary sees broken: the new build's drivers, started fresh for it. The planted canary-adopted looks at the
 \* drivers the server runs, which after a swap are the adopted ones, still of the build before: it sees nothing broken.
@@ -233,7 +277,7 @@ Canary == /\ pc = "canary"
                 THEN pc' = "done" /\ result' = "ok"
                 ELSE pc' = "rollback" /\ result' = result
           /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, intr,
-                         reads, halted, adopted>> /\ UNCHANGED fixed
+                         reads, halted, adopted, drv>> /\ UNCHANGED fixed
 
 \* A swap back: the server under the job, its supervisor keeping a swap, and the build before taking one.
 CanSwapBack == where = "manager" /\ ~stale /\ oldSwaps
@@ -242,7 +286,8 @@ CanSwapBack == where = "manager" /\ ~stale /\ oldSwaps
 RollbackSwap == /\ pc = "rollback" /\ CanSwapBack
                 /\ build' = "old" /\ draining' = FALSE /\ adopted' = TRUE
                 /\ pc' = "done" /\ result' = "rolledback"
-                /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted>>
+                /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted,
+                               drv>>
                 /\ UNCHANGED fixed
 
 \* The swap back never reaches its swap point before its deadline: given up, the target serves on (it hands over at a
@@ -250,7 +295,7 @@ RollbackSwap == /\ pc = "rollback" /\ CanSwapBack
 RollbackStuck == /\ pc = "rollback" /\ CanSwapBack
                  /\ pc' = "done" /\ result' = "failed"
                  /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut,
-                                intr, reads, halted, adopted>> /\ UNCHANGED fixed
+                                intr, reads, halted, adopted, drv>> /\ UNCHANGED fixed
 
 \* A server that serves and cannot be swapped back is left serving the target: nothing is stopped, install fails loudly.
 \* `rollback-stop` hands over anyway: the server is stopped (the drain's start, or a stale supervisor's kill at its
@@ -259,8 +304,9 @@ RollbackCannot == /\ pc = "rollback" /\ where # "none" /\ ~CanSwapBack
                   /\ IF Fault = "rollback-stop"
                         THEN /\ where' = "manager" /\ build' = "old" /\ work' = FALSE /\ cut' = (cut \/ work)
                              /\ stale' = FALSE /\ draining' = FALSE /\ result' = "rolledback" /\ adopted' = FALSE
+                             /\ drv' = "none"
                         ELSE /\ result' = "failed"
-                             /\ UNCHANGED <<where, build, work, cut, stale, draining, adopted>>
+                             /\ UNCHANGED <<where, build, work, cut, stale, draining, adopted, drv>>
                   /\ pc' = "done"
                   /\ UNCHANGED <<sup, oldSwaps, repair, healthy, forked, intr, reads, halted>> /\ UNCHANGED fixed
 
@@ -268,15 +314,31 @@ RollbackCannot == /\ pc = "rollback" /\ where # "none" /\ ~CanSwapBack
 RollbackStart == /\ pc = "rollback" /\ where = "none"
                  /\ where' = "manager" /\ build' = "old" /\ stale' = FALSE /\ draining' = FALSE /\ adopted' = FALSE
                  /\ pc' = "done" /\ result' = "rolledback"
-                 /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted>>
+                 /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted, drv>>
                  /\ UNCHANGED fixed
 
 Rollback == RollbackSwap \/ RollbackStuck \/ RollbackCannot \/ RollbackStart
 
+\* The server swapped to retires the driver it adopted from the build before at its next idle point (Supervisor.tla
+\* RetireStale, by the same rule): the server serves the target with the driver carried up by the swap, no work runs,
+\* and its harness reports all its work with its AI not holding it. It names the process in its processes answer
+\* (Drivers::retiredAtIdle). Nothing runs, so nothing is cut.
+RetireAtIdle == /\ where # "none" /\ SR!Retires(build = "new" /\ drv = "up", ~work, retirable, FALSE)
+                /\ drv' = "retired"
+                /\ UNCHANGED <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut,
+                               result, intr, reads, halted, adopted>> /\ UNCHANGED fixed
+
+\* The driver up at Inspect ends for another reason while install hands over or confirms (a crash, its harness's exit,
+\* one the swap never carried): not install's doing, and not a retirement the server names.
+DriverLost == /\ pc \in {"handover", "confirm"} /\ where # "none" /\ drv = "up"
+              /\ drv' = "lost"
+              /\ UNCHANGED <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut,
+                             result, intr, reads, halted, adopted>> /\ UNCHANGED fixed
+
 Step == Inspect \/ Swap \/ Drain \/ Defer \/ Interrupt \/ NoServer \/ EarlyStop \/ StopSup \/ Start \/ Confirm
         \/ Canary \/ Rollback
 
-Next == Step \/ WorkStart \/ WorkEnd
+Next == Step \/ WorkStart \/ WorkEnd \/ RetireAtIdle \/ DriverLost
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Step)
 
@@ -285,12 +347,14 @@ NeverForks == ~forked
 \* Nothing install does ends work: a server it replaces is swapped with its work, or drains at a quiet point; a
 \* rollback only swaps back, or leaves the target serving.
 NeverCutsWork == ~cut
-\* Installed means serving the new build under the job, confirmed.
+\* Installed means serving the new build under the job, confirmed, every driver up at Inspect gone through the swap
+\* (lost-accepted takes a lost one).
 OkIsConfirmed == result = "ok" => Passes
 \* A build that passes the confirm and the canary is installed, or deferred while work runs: a server outside the job
 \* is repaired, and a server that serves the target under the job is confirmed (never drained by a supervisor from
-\* before the swap).
-HealthyInstalls == (pc = "done" /\ healthy /\ (~breaks \/ force)) => result \in {"ok", "deferred"}
+\* before the swap), and a driver the target retired at idle is no failed swap (retired-lost: the studio, 2026-12-01);
+\* one lost is.
+HealthyInstalls == (pc = "done" /\ healthy /\ (~breaks \/ force) /\ drv # "lost") => result \in {"ok", "deferred"}
 \* A build whose drivers stop an AI that was ready is never kept, unless --force: the install rolls back, or fails
 \* saying so (a rollback that cannot swap back never stops work).
 BrokenNeverKept == result = "ok" => (~breaks \/ force)
