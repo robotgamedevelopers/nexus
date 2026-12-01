@@ -9,12 +9,15 @@
 // takes the light of the segment's nearest point (so a fast head leaves no gaps between samples), at that point's age.
 // The walk stops where the glow falls below what a lamp's 8-bit level can show, or at the sweep's start.
 //
-// A pip comes and goes whole (Glenn, 2026-11-30: "Please just add/remove pips as a whole, don't do anything else."): a
-// lamp's light depends on its own place and the head's path, never on how many lamps there are, and the head crosses a
-// span of lamps that changes only at a cycle's start, where the shipped curve rests on the first lamp (`spans`). A lamp
-// added or removed mid-cycle leaves the head, its timing and every other lamp's light exactly as they were; the cycle
-// under way finishes over the lamps it started with (past a removed last lamp, the head goes on unseen and the lamp
-// before it shows only the head's edge, as it always does), and the next cycle crosses the lamps there are.
+// A pip comes and goes whole (Glenn, 2026-11-30: "Please just add/remove pips as a whole, don't do anything else."):
+// a lamp's light depends on its own place and the head's path, never on how many lamps there are, so a lamp added or
+// removed leaves every other lamp, the head's place and its timing exactly as they were at that moment. The sweep
+// expands as the pips do (Glenn, 2026-11-30: "It must expand as the blips expand!!! smoothly ideally."): the head
+// crosses `extent` lamps, read every frame, and when the count changes the extent eases from where it stands to the
+// new count over kScannerExtentSeconds (ScannerExtent), so the far end the head turns at glides out to a new last lamp
+// (or in from a removed one) in the cycle under way, with no jump in the head's place or phase. Once the extent has
+// caught up, the head turns only at the last lamp there is (models/ScannerExtent.tla, TurnsAtLastLamp; its reversed
+// witness is the old range fixed for a whole cycle, which turned one lamp short).
 
 #pragma once
 
@@ -39,22 +42,50 @@ inline double sampleMotion(const MotionCurve& curve, double time) {
     return std::lerp(start->second, end->second, (1 - std::cos(3.141592653589793 * t)) / 2);
 }
 
-// The lamps the head sweeps across from a cycle on: (first cycle, lamps), oldest first.
-using ScannerSpans = std::vector<std::pair<std::int64_t, unsigned>>;
+// How long the end of the head's range takes to glide to a new count of lamps.
+inline constexpr double kScannerExtentSeconds = 0.25;
 
-// Enter `lamps` as the span from the cycle after `cycle` (the one under way finishes over the lamps it started with),
-// keeping what the afterglow can still reach: `keep` cycles back.
-inline void spanFromNextCycle(ScannerSpans& spans, std::int64_t cycle, unsigned lamps, std::int64_t keep) {
-    if (spans.empty()) {
-        spans.push_back({INT64_MIN, lamps});
-        return;
+// The lamps the head crosses, as a function of the sweep's time: the count of lamps, eased. Each change of the count is
+// kept with the time it was seen and where the extent stood then (`from`); from that moment the extent eases to the
+// new count along half a cosine over `seconds`, so it never jumps and moves at most pi/2 * |to - from| / seconds lamps a
+// second. The first entry is where it started, settled. Pure: `at` reads only what was entered, so the afterglow can
+// ask where the head was a moment ago and get what was drawn then.
+struct ScannerExtent {
+    struct Change {
+        double at;      // the sweep's time the count changed
+        double from;    // the extent then
+        unsigned to;    // the count it eases to
+    };
+    std::vector<Change> changes;   // oldest first
+    double seconds = kScannerExtentSeconds;
+
+    // The extent `running` seconds after the sweep started.
+    double at(double running) const {
+        if (changes.empty()) return 1;
+        auto c = changes.rbegin();
+        while (c + 1 != changes.rend() && c->at > running) ++c;
+        const double u = seconds > 0 ? std::clamp((running - c->at) / seconds, 0.0, 1.0) : 1.0;
+        if (u >= 1) return c->to;
+        return std::lerp(c->from, double(c->to), (1 - std::cos(3.141592653589793 * u)) / 2);
     }
-    if (spans.back().second == lamps) return;
-    if (spans.back().first > cycle) spans.back().second = lamps;
-    else spans.push_back({cycle + 1, lamps});
-    if (spans.size() > 1 && spans[spans.size() - 2].second == lamps) spans.pop_back();
-    while (spans.size() > 1 && spans[1].first <= cycle - keep) spans.erase(spans.begin());
-}
+
+    // The count of lamps, `lamps`, seen at `running`: a change eases from where the extent stands. What is older than
+    // `keep` seconds before `running`, and so out of the afterglow's reach, is dropped.
+    void set(double running, unsigned lamps, double keep) {
+        if (changes.empty()) {
+            changes.push_back({running, double(lamps), lamps});
+            return;
+        }
+        if (changes.back().to != lamps) changes.push_back({running, at(running), lamps});
+        // The last change at or before the oldest time still asked for answers every question from then on.
+        std::size_t first = 0;
+        while (first + 1 < changes.size() && changes[first + 1].at <= running - keep) ++first;
+        changes.erase(changes.begin(), changes.begin() + std::ptrdiff_t(first));
+    }
+
+    // Start again at `lamps`, settled (the sweep starts, or reduced motion holds it).
+    void reset(unsigned lamps) { changes.assign(1, {0, double(lamps), lamps}); }
+};
 
 struct ScannerSweep {
     const MotionCurve* curve = nullptr; // the head's position over one cycle, 0 (first lamp) to 1 (last)
@@ -62,24 +93,15 @@ struct ScannerSweep {
     double spread = 0.55;               // the head's Gaussian width, in lamp spacings
     double decay = 0.7;                 // the afterglow's time to fall to 1/e, in seconds; 0 leaves none
     unsigned lamps = 1;                 // the lamps drawn
-    const ScannerSpans* spans = nullptr; // the lamps the head crosses, by cycle; none: `lamps` throughout
+    const ScannerExtent* extent = nullptr; // the lamps the head crosses, over time; none: `lamps` throughout
 
-    // The lamps the head crosses in the cycle under way `running` seconds after the sweep started.
-    unsigned span(double running) const {
-        if (!spans || spans->empty()) return lamps;
-        const auto cycle = std::int64_t(std::floor(running / seconds));
-        unsigned out = spans->front().second;
-        for (const auto& [from, count] : *spans) {
-            if (from > cycle) break;
-            out = count;
-        }
-        return out;
-    }
+    // The lamps the head crosses `running` seconds after the sweep started: the extent, at least one.
+    double reach(double running) const { return std::max(1.0, extent ? extent->at(running) : double(lamps)); }
 
     // The head's position in lamps, `running` seconds after the sweep started.
     double head(double running) const {
         const double cycle = running / seconds;
-        return (std::max(1u, span(running)) - 1) * sampleMotion(*curve, cycle - std::floor(cycle));
+        return (reach(running) - 1) * sampleMotion(*curve, cycle - std::floor(cycle));
     }
 
     // Each lamp's light, 0 to 1, `running` seconds after the sweep started.

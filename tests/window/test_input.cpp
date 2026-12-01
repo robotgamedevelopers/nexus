@@ -4811,12 +4811,11 @@ int differingOutside(const ScannerFrame& a, const ScannerFrame& b, PrRect cell, 
 }
 
 // A pip comes and goes whole (Glenn, 2026-11-30: "Please just add/remove pips as a whole, don't do anything else."):
-// drawn at the same moment with one agent more, or one fewer, every pixel outside that agent's lamp is the same, so the
-// head keeps its lamp and its timing, the afterglow and the lamps' places and sizes stay, and nothing tweens; the
-// lamps already there are where they were. Changes come at several moments of a cycle, the head at the far end among
-// them (on the lamp removed), and are read at once and later in the same cycle. The next cycle crosses the lamps
-// there are. Plants: the head's span rescaled at once (the old (lamps - 1) * sweep), the spacing eased in from
-// squeezed (the old scannerSpread tween).
+// drawn at the moment of the change with one agent more, or one fewer, every pixel outside that agent's lamp is the
+// same, so the head keeps its place and its timing, the afterglow and the lamps' places and sizes stay, and nothing
+// jumps; the lamps already there stay where they were, read then and later. Changes come at several moments of a
+// cycle, the head at the far end among them (on the lamp removed). Plants: the head's span rescaled at once (the old
+// (lamps - 1) * sweep), the spacing eased in from squeezed (the old scannerSpread tween).
 void scannerPipsComeAndGoWhole() {
     const int cycle = 90;   // frames in a cycle, scanner_seconds 1.5 at 60 Hz
     for (const unsigned n : {1u, 3u}) {
@@ -4835,30 +4834,46 @@ void scannerPipsComeAndGoWhole() {
                     CHECK(near(steady.lamps[i].left, added.lamps[i].left) && near(steady.lamps[i].right, added.lamps[i].right));
                     CHECK(near(full.lamps[i].left, removed.lamps[i].left) && near(full.lamps[i].right, removed.lamps[i].right));
                 }
+                // After the change the sweep's far end glides to the lamps there are (scannerSweepExpandsWithThePips), so
+                // only the frame of the change is compared pixel for pixel.
+                if (later) continue;
                 // A lamp comes and goes with its own glow (view.cpp glowShadows): a bloom of blur 1.1 x scanner_glow_radius
                 // points, which reaches three of its standard deviations (1.5 blurs) out, at 2x.
                 const float glow = std::ceil(UiMetrics{}.scanner_glow_radius * 1.1f * 1.5f * 2);
                 const int addedDiff = differingOutside(steady, added, added.lamps[n], glow);
                 const int removedDiff = differingOutside(full, removed, full.lamps[n], glow);
                 if (addedDiff || removedDiff)
-                    std::fprintf(stderr, "%u -> %u lamps at frame %d, read at %d: %d pixels changed outside the new lamp; "
-                        "%u -> %u: %d outside the removed one\n", n, n + 1, change, at, addedDiff, n + 1, n, removedDiff);
+                    std::fprintf(stderr, "%u -> %u lamps at frame %d: %d pixels changed outside the new lamp; "
+                        "%u -> %u: %d outside the removed one\n", n, n + 1, change, addedDiff, n + 1, n, removedDiff);
                 CHECK(addedDiff == 0 && removedDiff == 0);
             }
         }
     }
-    // The next cycle's head reaches the added lamp: at the far end it is the brightest.
-    const auto next = scannerFrame([](int f) { return f < 90 + 20 ? 3u : 4u; }, 2 * 90 + 50);
-    CHECK(next.lamps.size() == 4);
-    if (next.lamps.size() == 4 && !next.bytes.empty()) {
-        const auto blue = [&](const PrRect& r) {
-            const uint32_t x = uint32_t((r.left + r.right) / 2), y = uint32_t((r.top + r.bottom) / 2);
-            const uint8_t* p = &next.bytes[(size_t(y) * next.width + x) * 4];
-            return int(p[0]) + p[1] + p[2];
-        };
-        std::printf("next cycle, head at the far end: lamp 0 %d, added lamp %d\n", blue(next.lamps[0]), blue(next.lamps[3]));
-        CHECK(blue(next.lamps[3]) > blue(next.lamps[0]) + 60);
-    }
+}
+
+// The sweep expands as the pips do (Glenn, 2026-11-30: "the knight rider blip is moving to the right, and a new blip
+// comes in. the knight rider then stops at the second last blip before returning left. No. It must expand as the
+// blips expand!!! smoothly ideally."): drawn frame by frame, a fourth agent coming while the head sweeps right, at the
+// far end of that same cycle the new lamp is the brightest, the head on it; a lamp going, the head turns at the new
+// last one. Plant: the range held for the cycle under way (the old ScannerSpans), whose head turned at lamp 2 with the
+// new lamp dark.
+void scannerSweepExpandsWithThePips() {
+    const int cycle = 90, far = cycle + cycle / 2;
+    const auto added = scannerFrame([](int f) { return f < cycle + 20 ? 3u : 4u; }, far);
+    const auto removed = scannerFrame([](int f) { return f < cycle + 20 ? 4u : 3u; }, far);
+    CHECK(added.lamps.size() == 4 && removed.lamps.size() == 3);
+    if (added.lamps.size() != 4 || removed.lamps.size() != 3 || added.bytes.empty() || removed.bytes.empty()) return;
+    const auto light = [](const ScannerFrame& frame, const PrRect& r) {
+        const uint32_t x = uint32_t((r.left + r.right) / 2), y = uint32_t((r.top + r.bottom) / 2);
+        const uint8_t* p = &frame.bytes[(size_t(y) * frame.width + x) * 4];
+        return int(p[0]) + p[1] + p[2];
+    };
+    std::printf("far end of the cycle a fourth agent came in: lamps %d %d %d %d; one went: %d %d %d\n",
+        light(added, added.lamps[0]), light(added, added.lamps[1]), light(added, added.lamps[2]),
+        light(added, added.lamps[3]), light(removed, removed.lamps[0]), light(removed, removed.lamps[1]),
+        light(removed, removed.lamps[2]));
+    for (unsigned i = 0; i < 3; ++i) CHECK(light(added, added.lamps[3]) > light(added, added.lamps[i]));
+    for (unsigned i = 0; i < 2; ++i) CHECK(light(removed, removed.lamps[2]) > light(removed, removed.lamps[i]));
 }
 
 // The sweep is a function of the time since the AI began working, not of when its tab was last shown (Glenn,
@@ -8143,6 +8158,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--scanner") {
         scannerDecaySettingIsDrawn();
         scannerPipsComeAndGoWhole();
+        scannerSweepExpandsWithThePips();
         scannerKeepsItsTimeAcrossTabs();
         return failures ? 1 : 0;
     }
@@ -8833,6 +8849,7 @@ int main(int argc, char** argv) {
     stateCursorChangesNeverFlicker();
     scannerDecaySettingIsDrawn();
     scannerPipsComeAndGoWhole();
+    scannerSweepExpandsWithThePips();
     scannerKeepsItsTimeAcrossTabs();
     scannerLampsGlowWithTheirLight();
     scannerGlowPixelsAroundTheLitLamps();

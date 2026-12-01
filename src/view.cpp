@@ -3401,7 +3401,7 @@ struct Builder {
             if (fresh || away == CursorLook::Outline || working != other.busy) {
                 if (working && (fresh || !other.busy)) {
                     other.started = view.time;
-                    other.spans.clear();
+                    other.extent.changes.clear();
                 }
                 other.changed = working ? view.time : -100;
                 other.busy = working;
@@ -3419,7 +3419,7 @@ struct Builder {
             scanner.busy = false;
             scanner.changed = -100;
             scanner.time = view.time;
-            scanner.spans.clear();
+            scanner.extent.changes.clear();
         }
         if (busy || drawn == CursorLook::Grey || outline) {
             const bool reduced = !idleAnimation(view.lastInput);
@@ -3434,12 +3434,13 @@ struct Builder {
             }
             if (busy != scanner.busy || (busy && count != scanner.count)) {
                 // A pip comes and goes whole: a count that changes while working moves no lamp, so the spread, the
-                // sweep's time and the lamps already there stay as they are (scanner_glow.h). Only starting to work
-                // spreads the strip out from the cursor.
+                // sweep's time and the lamps already there stay as they are; only the far end the head turns at glides
+                // to the new count (ScannerExtent, scanner_glow.h). Only starting to work spreads the strip out from
+                // the cursor.
                 if (busy && !scanner.busy) {
                     scanner.started = view.time;
                     scanner.spread = count > scanner.count ? float(scanner.count - 1) / (count - 1) : 1;
-                    scanner.spans.clear();
+                    scanner.extent.changes.clear();
                 }
                 scanner.changed = view.time;
                 scanner.busy = busy;
@@ -3503,17 +3504,23 @@ struct Builder {
             const unsigned lamps = std::min(scanner.count, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - panelInset -
                 (view.conversation == column ? look.ui.bubble_padding_x * k() : 0)) /
                 ((cellWidth + settings.scannerGap) * k() + 1))) / 2 + 1);
-            // A lamp added or removed mid-cycle changes what the head crosses from the next cycle on (scanner_glow.h).
-            // The afterglow reaches back at most decay * ln 510 seconds: keep the spans of those cycles.
-            const double reach = look.ui.scanner_decay_seconds * std::log(2.0 * 255) / settings.scannerSeconds;
-            if (reduced) scanner.spans.clear();
-            spanFromNextCycle(scanner.spans, std::int64_t(std::floor(cycle)), lamps, std::int64_t(std::ceil(reach)) + 1);
+            // The lamps the head crosses, read every frame: a lamp added or removed moves the far end the head turns at
+            // to the new last lamp, gliding, in the cycle under way (ScannerExtent, scanner_glow.h; models/ScannerExtent.tla
+            // TurnsAtLastLamp). The afterglow reaches back at most decay * ln 510 seconds: keep what it can ask for.
+            // Stopped, the sweep's time stands still and a glide would never end, so the extent is set at once (the
+            // strip is settling to one cell by then); reduced motion holds it settled too.
+            const double keep = look.ui.scanner_decay_seconds * std::log(2.0 * 255) + 1.0 / 60;
+            if (reduced || (!busy && !scanner.extent.changes.empty() && scanner.extent.changes.back().to != lamps))
+                scanner.extent.reset(lamps);
+            else scanner.extent.set(running, lamps, keep);
             const ScannerSweep glow{&settings.scannerCurve, settings.scannerSeconds, look.ui.scanner_spread,
-                reduced ? 0.0 : look.ui.scanner_decay_seconds, lamps, &scanner.spans};
-            // One lamp crossed is the pulse in place; on the strip's other lamps, the head's edge.
-            const unsigned span = reduced ? lamps : glow.span(running);
+                reduced ? 0.0 : look.ui.scanner_decay_seconds, lamps, &scanner.extent};
             const double sweep = sampleMotion(settings.scannerCurve, phase);
             const double head = reduced ? (lamps - 1) * sweep : glow.head(running);
+            // One lamp crossed is the pulse in place: the head's light breathes with the sweep. As the range widens
+            // toward a second lamp the breathe gives way to the sweep's steady head, so nothing jumps.
+            const double widened = reduced ? 1.0 : std::clamp(glow.reach(running) - 1, 0.0, 1.0);
+            const double pulse = reduced ? 1.0 : std::lerp(pipPulse().light(running), 1.0, widened);
             const double activity = busy ? 1.0 : (reduced ? 0.0 : std::clamp(1.0 - elapsed / settings.scannerFade, 0.0, 1.0));
             if (outline) {
                 const auto steps = static_cast<int16_t>(look.textSteps);
@@ -3547,12 +3554,10 @@ struct Builder {
             }
             // The head and the afterglow it leaves (scanner_glow.h, ui_style scanner_decay_seconds); reduced motion holds
             // the head still and leaves no glow.
-            const auto lights = outline || span == 1 || reduced ? std::vector<double>{} : glow.lights(running);
+            const auto lights = outline || reduced ? std::vector<double>{} : glow.lights(running);
             for (unsigned i = 0; i < (outline ? 0u : lamps); ++i) {
                 const double distance = (i - head) / look.ui.scanner_spread; // Gaussian width in lamp spacings
-                const double light = span == 1
-                    ? (reduced ? 1.0 : pipPulse().light(running)) * std::exp(-0.5 * distance * distance)
-                    : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
+                const double light = pulse * (lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i]);
                 const auto steps = static_cast<int16_t>(look.textSteps);
                 const auto level = uint8_t(std::lround(light * 255)), lit = uint8_t(std::lround(activity * 255));
                 const auto peak = uint16_t(std::lround(gain * 64));

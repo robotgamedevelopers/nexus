@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <vector>
 
 #include "scanner_glow.h"
@@ -99,33 +100,141 @@ void sweepNeverFlickers() {
     }
 }
 
-// A lamp added or removed mid-cycle (spanFromNextCycle) leaves the cycle under way as it was: every lamp already there
-// has the light it had, and the head crosses the new count from the next cycle on. The spans are kept only as far back
-// as the afterglow reaches. Plant: the span entered from the cycle under way.
-void aPipComesAndGoesWhole() {
-    for (const double at : {0.2, 0.55, 0.9}) {
-        const double running = 1.5 * (2 + at);   // in cycle 2
-        for (const auto [before, after] : {std::pair{3u, 4u}, std::pair{4u, 3u}, std::pair{1u, 2u}, std::pair{2u, 1u}}) {
-            nexus::ScannerSpans spans;
-            nexus::spanFromNextCycle(spans, 0, before, 3);
-            nexus::spanFromNextCycle(spans, 2, after, 3);
-            auto changed = sweep(after, 0.35);
-            changed.spans = &spans;
-            const auto was = sweep(before, 0.35).lights(running), is = changed.lights(running);
-            CHECK(changed.span(running) == before && changed.span(running + 1.5) == after);
-            for (unsigned i = 0; i < std::min(before, after); ++i) CHECK(was[i] == is[i]);
-            // The next cycle, at its far end, the head is on the last lamp there is.
-            const auto next = changed.lights(1.5 * 3.5);
-            CHECK(level(next[after - 1]) == 255);
+// What the afterglow can ask for, as view.cpp keeps it: decay * ln 510 seconds and a frame.
+constexpr double kKeep = 0.7 * 6.2344 + 1.0 / 60;
+
+// A sweep drawn frame by frame at 60 Hz as view.cpp draws it: each frame the count of lamps is read and entered in the
+// extent, then the head and the lights are taken. `lamps(f)` is the count at frame f.
+// Frames, indexed by frame number.
+template <class T> struct Frames : std::vector<T> {
+    const T& operator[](int f) const { return std::vector<T>::operator[](std::size_t(f)); }
+};
+struct Drawn {
+    Frames<double> head, extent;
+    Frames<std::vector<double>> lights;
+    Frames<unsigned> lamps;
+};
+Drawn draw(const std::function<unsigned(int)>& lamps, int frames, double decay = 0.7) {
+    Drawn out;
+    nexus::ScannerExtent extent;
+    for (int f = 0; f < frames; ++f) {
+        const double running = f / 60.0;
+        const unsigned n = lamps(f);
+        extent.set(running, n, kKeep);
+        auto s = sweep(n, decay);
+        s.extent = &extent;
+        out.head.push_back(s.head(running));
+        out.extent.push_back(extent.at(running));
+        out.lights.push_back(s.lights(running));
+        out.lamps.push_back(n);
+    }
+    return out;
+}
+
+// The bug (Glenn, 2026-11-30: "the knight rider then stops at the second last blip before returning left. No. It must
+// expand as the blips expand!!! smoothly ideally."): a lamp added while the head sweeps right is reached in the same
+// cycle, the head turning on it and not one short; a lamp removed, the head turns on the new last one. The change
+// comes at several moments of the rightward half, each early enough for the glide (kScannerExtentSeconds) to end
+// before the turn. Plant: the range held for the whole cycle (the old ScannerSpans), which turned at the old last lamp.
+void anAddedLampIsReachedInTheCycleUnderWay() {
+    const int cycle = 90;   // frames, 1.5 s at 60 Hz
+    const int turn = cycle + cycle / 2;   // the far end of cycle 1
+    for (const unsigned n : {1u, 3u, 6u}) {
+        for (const double at : {0.05, 0.15, 0.25, 0.3}) {
+            const int change = cycle + int(at * cycle);
+            const auto added = draw([&](int f) { return f < change ? n : n + 1; }, 2 * cycle);
+            const auto removed = draw([&](int f) { return f < change ? n + 1 : n; }, 2 * cycle);
+            double furthest = 0;
+            for (int f = change; f < 2 * cycle; ++f) furthest = std::max(furthest, added.head[f]);
+            if (std::abs(added.head[turn] - n) > 1e-9 || std::abs(removed.head[turn] - (n - 1)) > 1e-9)
+                std::fprintf(stderr, "%u -> %u lamps at %.2f of the cycle: turned at %.3f (removed: %.3f)\n", n, n + 1, at,
+                    added.head[turn], removed.head[turn]);
+            CHECK(std::abs(added.head[turn] - n) < 1e-9);
+            CHECK(std::abs(furthest - n) < 1e-9);
+            CHECK(std::abs(removed.head[turn] - (n - 1)) < 1e-9);
+            // At the far end the new last lamp is the brightest.
+            CHECK(level(added.lights[turn][n]) == 255);
         }
     }
-    nexus::ScannerSpans spans;
-    nexus::spanFromNextCycle(spans, 0, 3, 3);
-    nexus::spanFromNextCycle(spans, 4, 5, 3);
-    nexus::spanFromNextCycle(spans, 4, 3, 3);   // back before the next cycle: nothing changes
-    CHECK(spans.size() == 1 && spans[0].second == 3);
-    for (std::int64_t c = 5; c < 40; ++c) nexus::spanFromNextCycle(spans, c, unsigned(3 + c % 2), 3);
-    CHECK(spans.size() <= 5);
+    // A lamp added just before the turn: the far end glides on outward as the head turns, so it gets past the old last
+    // lamp, toward the new one, in the cycle under way; the next cycle reaches it.
+    const auto late = draw([&](int f) { return f < turn - 3 ? 3u : 4u; }, 3 * cycle);
+    double furthest = 0;
+    for (int f = turn - 3; f < 2 * cycle; ++f) furthest = std::max(furthest, late.head[f]);
+    CHECK(furthest > 2.0 && furthest < 3.0);
+    CHECK(std::abs(late.head[2 * cycle + cycle / 2] - 3) < 1e-9);
+}
+
+// Smooth: the extent never steps by more than its glide allows in a frame (pi/2 lamps per glide time, for a change of
+// one lamp: 0.105 of a lamp at 60 Hz), and the head never by more than the sweep itself moves it plus that; at the
+// frame a lamp comes or goes, the head and the extent are exactly where they were. Changes at every moment of a cycle,
+// one and two lamps at once, coming and going. Plant: the extent set to the new count at once (the head jumped a lamp).
+void theRangeGlidesAndTheHeadNeverJumps() {
+    const int cycle = 90;
+    const double glideStep = 0.11;   // pi/2 / (0.25 s * 60 Hz), and a little: the small epsilon a frame may move it
+    // The most the sweep moves the head in a frame with the range steady at `lamps`.
+    const auto sweepStep = [&](unsigned lamps) {
+        const auto steady = draw([&](int) { return lamps; }, cycle + 1);
+        double most = 0;
+        for (int f = 1; f <= cycle; ++f) most = std::max(most, std::abs(steady.head[f] - steady.head[f - 1]));
+        return most;
+    };
+    for (int change = cycle; change < 2 * cycle; change += 7) {
+        for (const auto [before, after] : {std::pair{3u, 4u}, std::pair{4u, 3u}, std::pair{2u, 4u}, std::pair{4u, 2u},
+                 std::pair{1u, 2u}, std::pair{2u, 1u}}) {
+            const auto d = draw([&](int f) { return f < change ? before : after; }, 3 * cycle);
+            const double delta = std::abs(double(after) - double(before));
+            const double headStep = sweepStep(std::max(before, after)) + glideStep * delta + 1e-9;
+            int bad = 0;
+            for (int f = 1; f < 3 * cycle; ++f) {
+                bad += std::abs(d.extent[f] - d.extent[f - 1]) > glideStep * delta + 1e-9;
+                bad += std::abs(d.head[f] - d.head[f - 1]) > headStep;
+            }
+            if (bad) std::fprintf(stderr, "%u -> %u lamps at frame %d: %d frames stepped too far\n", before, after, change, bad);
+            CHECK(bad == 0);
+            // The frame of the change draws the head where the frame before left it, moved only by the sweep.
+            const auto steady = draw([&](int) { return before; }, change + 1);
+            CHECK(d.head[change] == steady.head[change] && d.extent[change] == double(before));
+            // And the glide ends: the extent is the count from kScannerExtentSeconds on.
+            CHECK(d.extent[change + int(nexus::kScannerExtentSeconds * 60) + 1] == double(after));
+        }
+    }
+}
+
+// No flicker across a change: drawn at 60 Hz while lamps come and go, every lamp that stands in two frames in a row
+// falls no faster than the decay lets it. Plant: the extent set to the new count at once.
+void aChangeNeverFlickers() {
+    for (const double decay : {0.2, 0.7}) {
+        const auto d = draw([](int f) { return f < 100 ? 3u : f < 160 ? 5u : f < 200 ? 4u : 2u; }, 300, decay);
+        const int fall = int(std::ceil(255 * (1 - std::exp(-1 / 60.0 / decay)))) + 1;
+        int jumps = 0;
+        for (int f = 1; f < int(d.lights.size()); ++f)
+            for (unsigned i = 0; i < std::min(d.lamps[f], d.lamps[f - 1]); ++i)
+                jumps += level(d.lights[f - 1][i]) - level(d.lights[f][i]) > fall;
+        if (jumps) std::fprintf(stderr, "decay %.1f: %d drops faster than the decay\n", decay, jumps);
+        CHECK(jumps == 0);
+    }
+}
+
+// The extent is a function of the time it is asked about: the afterglow asks where the head was a moment ago and gets
+// what was drawn then, and what is dropped as too old changes no answer within reach.
+void theExtentIsAFunctionOfTime() {
+    nexus::ScannerExtent kept, pruned;
+    std::vector<double> asked;
+    for (int f = 0; f < 3000; ++f) {
+        const double running = f / 60.0;
+        const unsigned n = 1 + unsigned((f / 23) % 5);
+        kept.set(running, n, 1e9);
+        pruned.set(running, n, kKeep);
+        for (const double back : {0.0, 0.1, 1.0, kKeep - 1.0 / 60})
+            CHECK(pruned.at(running - back) == kept.at(running - back));
+        asked.push_back(kept.at(running));
+    }
+    for (int f = 0; f < 3000; ++f) CHECK(kept.at(f / 60.0) == asked[std::size_t(f)]);
+    CHECK(pruned.changes.size() < 20);
+    // Reset: settled at once.
+    pruned.reset(4);
+    CHECK(pruned.at(1000) == 4 && pruned.at(-5) == 4);
 }
 
 
@@ -161,12 +270,15 @@ int main() {
     noGlowBeforeTheSweep();
     sameTimeSameFrame();
     sweepNeverFlickers();
-    aPipComesAndGoesWhole();
+    anAddedLampIsReachedInTheCycleUnderWay();
+    theRangeGlidesAndTheHeadNeverJumps();
+    aChangeNeverFlickers();
+    theExtentIsAFunctionOfTime();
     caretIsTheOppositePip();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    std::printf("scanner glow: the decay setting drives the afterglow, and a sweep never flickers\n");
+    std::printf("scanner glow: the decay setting drives the afterglow, a sweep never flickers, and its range glides to the lamps there are\n");
     return 0;
 }

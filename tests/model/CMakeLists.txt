@@ -132,6 +132,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(reload_walk PRIVATE ${warnings})
     add_dependencies(model_checks reload_walk)
 
+    # The working scanner's range (src/scanner_glow.h), for ScannerExtentTrace.tla: the header alone.
+    add_executable(scanner_walk scanner_walk.cpp)
+    target_include_directories(scanner_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(scanner_walk PRIVATE ${warnings})
+    add_dependencies(model_checks scanner_walk)
+
     add_executable(attachments_walk attachments_walk.cpp)
     target_link_libraries(attachments_walk PRIVATE nexus_model)
     target_compile_options(attachments_walk PRIVATE ${warnings})
@@ -1080,6 +1086,19 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_reload_retry_trace_faulty_seen ReloadRetryTrace ReloadRetryTrace.cfg invariant PROPERTY TraceMatches
          SIMPLEWALK reload_walk DATA ReloadRetryTraceData SEED 1 STEPS 400 FAULTY seen)
+
+# The working scanner's range (src/scanner_glow.h, models/ScannerExtent.tla): the spec, its reversed witness (the range
+# held for the whole cycle, which turned one lamp short of the lamps there are), the code's walks on three seeds (odd
+# seeds with a rest at each end of the sweep, even with none), and the walk of the range held for the cycle rejected.
+tlc_test(tlc_scanner_extent_spec ScannerExtent ScannerExtent.cfg pass)
+tlc_test(tlc_scanner_extent_span_per_cycle WScannerSpanPerCycle witnesses/WScannerSpanPerCycle.cfg invariant
+         PROPERTY TurnsAtLastLamp)
+foreach(seed 1 2 3)
+    tlc_test(tlc_scanner_extent_trace_${seed} ScannerExtentTrace ScannerExtentTrace.cfg pass SIMPLEWALK scanner_walk
+             DATA ScannerExtentTraceData SEED ${seed} STEPS 1500)
+endforeach()
+tlc_test(tlc_scanner_extent_trace_faulty_span_rejected ScannerExtentTrace ScannerExtentTrace.cfg deadlock
+         SIMPLEWALK scanner_walk DATA ScannerExtentTraceData SEED 1 STEPS 1500 FAULTY span)
 
 # The find bar's cursor over a growing transcript (src/transcript_find.h, models/FindCursor.tla): the spec, its reversed
 # witness (a cursor kept as its place in the list, which history arriving moves), the code's walks on three seeds, and

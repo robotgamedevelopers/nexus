@@ -458,7 +458,7 @@ struct View {
         bool busy = false;
         double changed = -100, started = 0, time = 0;
         float spread = 0;
-        ScannerSpans spans;                     // the lamps the head crosses, by cycle (scanner_glow.h)
+        ScannerExtent extent;                   // the lamps the head crosses, eased over time (scanner_glow.h)
     };
     std::unordered_map<std::size_t, Scanner> scanners;
     double time = 0;                            // the frame's time in seconds, for the busy cursor's breathe
