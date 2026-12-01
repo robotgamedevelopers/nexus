@@ -5519,20 +5519,23 @@ struct Builder {
         const float em = type.em;
         HelpMeasure measured;
         for (const auto& section : help.sheet.sections) {
-            float texts = 0, headings = 0;
+            float texts = 0, headings = 0, pills = 0;
             std::vector<float> cells;
             for (const auto& group : section.groups) {
                 headings = std::max(headings, helpWidth(group.title, type.heading, s.headingWeight));
                 for (const auto& row : group.rows) {
                     float cell = 0;
-                    for (std::size_t i = 0; i < row.keys.size(); ++i)
-                        cell += helpWidth(row.keys[i], type.key, s.keyWeight) + 2 * s.pillPaddingX * em +
-                                (i > 0 ? s.pillGap * em : 0);
+                    for (std::size_t i = 0; i < row.keys.size(); ++i) {
+                        const float pill = helpWidth(row.keys[i], type.key, s.keyWeight) + 2 * s.pillPaddingX * em;
+                        pills = std::max(pills, pill);
+                        cell += pill + (i > 0 ? s.pillGap * em : 0);
+                    }
                     cells.push_back(cell);
                     texts = std::max(texts, helpWidth(row.text, type.text, s.textWeight));
                 }
             }
-            const float keys = helpKeyColumn(std::move(cells));
+            // A row's keys may wrap, but one key never breaks: the column holds the widest.
+            const float keys = std::max(helpKeyColumn(std::move(cells)), pills);
             // A heading spans its column: the description's room makes up what the key cell leaves of it.
             measured.keyWidth.push_back(keys);
             measured.textWidth.push_back(std::max(texts, headings - keys - s.keyGap * em));
