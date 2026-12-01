@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <type_traits>
 
 #include "pr/json.h"
 
@@ -16,7 +17,7 @@ namespace {
 
 using Doc = std::unique_ptr<PrJson, decltype(&prJsonDestroy)>;
 using Writer = std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)>;
-using Index = decltype(kPrJsonMissing);
+using Index = std::remove_const_t<decltype(kPrJsonMissing)>;
 
 PrStringView pr(std::string_view s) { return {s.data(), s.size()}; }
 
