@@ -37,6 +37,9 @@ The `project_shell` tool can read and edit project files, run Git, build, and
 test. Each command runs with the project and private scratch space as its
 writable directories. The Google login stays in the separate harness process.
 
+The AI and all of its sub-agents share one connection to these tools. Each call is answered as soon
+as it is ready, so a long call (a build over `nexus_ssh`) never holds a short one behind it.
+
 | Harness | Program and transport | Startup instructions | Subscription evidence before sending |
 | --- | --- | --- | --- |
 | Codex | `codex app-server --stdio` | Developer instructions on thread start and resume | ChatGPT account and plan from `account/read` |

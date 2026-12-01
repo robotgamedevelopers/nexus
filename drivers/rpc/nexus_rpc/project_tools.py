@@ -447,19 +447,48 @@ def progress_to(send, params):
 
 async def answer_each(reader, writer, respond):
     """Serve one harness connection: read its JSON-RPC lines and answer each request (respond(msg, send) -> the
-    reply) on `writer`, one line each. `send` writes one message whole; a notification (no id) is not answered."""
+    reply) on `writer`, one line each, whole. `send` writes one message; a notification (no id) is not answered.
+
+    Each request is answered in a task of its own, as soon as it is ready, in whatever order: a harness and all of its
+    sub-agents share this one connection, so a call that runs for minutes (a build over nexus_ssh) never holds the
+    others behind it (Emma, 2026-12-01: the main session's project_shell and nexus_bus_send timed out at the harness's
+    3 minutes behind a sub-agent's build). JSON-RPC matches answers to requests by id. A tool that fails in a way
+    respond does not answer is still answered, with the error and its cause. At the end of the stream the calls still
+    running finish and are answered before the connection closes; a cancelled connection cancels them."""
     lock = asyncio.Lock()
+    running = set()
 
     async def send(message):
         async with lock:
             writer.write(json.dumps(message).encode() + b"\n")
             await writer.drain()
 
-    while line := await reader.readline():
-        msg = json.loads(line)
-        if "id" not in msg:
-            continue
-        await send(await respond(msg, send))
+    async def answer(msg):
+        try:
+            reply = await respond(msg, send)
+        except Exception as error:  # never a call left unanswered: the harness would wait out its deadline
+            print(f"nexus_project: {msg.get('method')} failed: {type(error).__name__}: {error}", file=sys.stderr,
+                  flush=True)
+            reply = {"jsonrpc": "2.0", "id": msg["id"],
+                     "error": {"code": -32603, "message": f"Project tool failed: {type(error).__name__}: {error}"}}
+        try:
+            await send(reply)
+        except ConnectionError:
+            pass
+
+    try:
+        while line := await reader.readline():
+            msg = json.loads(line)
+            if "id" not in msg:
+                continue
+            task = asyncio.create_task(answer(msg))
+            running.add(task)
+            task.add_done_callback(running.discard)
+        await asyncio.gather(*running)
+    finally:
+        for task in list(running):
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
 
 
 def _room_link(base, sid):
