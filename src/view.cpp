@@ -3487,7 +3487,7 @@ struct Builder {
                 reduced ? 0.0 : look.ui.scanner_decay_seconds, lamps, &scanner.spans};
             // One lamp crossed is the pulse in place; on the strip's other lamps, the head's edge.
             const unsigned span = reduced ? lamps : glow.span(running);
-            const double sweep = sampleMotion(settings.scannerCurve, phase);
+            const double sweep = sampleLinear(settings.scannerCurve, phase);
             const double head = reduced ? (lamps - 1) * sweep : glow.head(running);
             const double activity = busy ? 1.0 : (reduced ? 0.0 : std::clamp(1.0 - elapsed / settings.scannerFade, 0.0, 1.0));
             if (outline) {
