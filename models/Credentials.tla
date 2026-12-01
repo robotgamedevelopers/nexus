@@ -66,8 +66,8 @@ HostGrant(a) == IF ownHosts[a] # Unset THEN ownHosts[a] ELSE dfltHosts
 
 RepoAllows(a, r, w) ==
     \/ a \in Admins
-    \/ RepoGrant(a) # Unset /\ (RepoGrant(a)[r] = "write" \/ ~w /\ RepoGrant(a)[r] = "read")
-HostAllows(a, h) == a \in Admins \/ HostGrant(a) # Unset /\ h \in HostGrant(a)
+    \/ RepoGrant(a) # Unset /\ (RepoGrant(a)[r] = "write" \/ (~w /\ RepoGrant(a)[r] = "read"))
+HostAllows(a, h) == a \in Admins \/ (HostGrant(a) # Unset /\ h \in HostGrant(a))
 
 ----------------------------------------------------------------------------
 \* The broker as Faulty makes it.
