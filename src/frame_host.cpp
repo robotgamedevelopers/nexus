@@ -457,7 +457,19 @@ void LinkSignIn::pollForward() {
     }
 }
 
+// The card's words when the system opened no browser (LinkSignIn::browserMissing).
+const char* const kNoBrowser = "No web browser opened on this machine. Install one, or make one the default "
+                               "(xdg-settings set default-web-browser firefox.desktop), then press Enter to sign in "
+                               "again. The sign-in page must open on this machine.";
+
 void LinkSignIn::step() {
+    if (browserMissing) {
+        browserMissing = false;
+        if (activeTab) {
+            problemAccount = activeTab().second;
+            problem = kNoBrowser;
+        }
+    }
     if (port == nullptr || locked) return;
     pollGate();
     pollForward();

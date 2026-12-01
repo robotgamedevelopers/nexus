@@ -503,6 +503,32 @@ void signInFeedbackStaysInItsSession() {
 
 }
 
+// A desktop with no browser (Linux: xdg-open fails): Enter on the sign-in card no longer waits in silence for the
+// flow's deadline. The card says no browser opened and what to do, in the tab of the sign-in, and never shows the URL
+// (its page returns to this machine). Plant: drop the browserMissing branch in LinkSignIn::step; the card says nothing.
+void noBrowserIsSaidOnTheCard() {
+    Window w("emma");
+    auto emma = std::make_shared<sync::SessionView>();
+    emma->id = 10;
+    emma->info = {"emma", "claude", "personal", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.loopback = true;
+    w.link.state.sessions = sync::Sessions({emma});
+    w.link.state.sessions.setAIs({{"emma", {{"personal", "", true}}}});
+    w.link.changed = true;
+    w.host.pollLink();
+    w.view.accountAction("sign_in:personal");
+    w.view.accountAction("sign_in:personal");
+    const auto owner = w.model.tab(w.tabOf("emma")).id;
+    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    w.host.signIn.browserMissing = true;
+    w.host.pollBackground();
+    const std::string said(w.view.signInFeedback(owner));
+    CHECK(said.find("No web browser opened") != std::string::npos);
+    CHECK(said.find("http") == std::string::npos);
+    CHECK(!w.host.signIn.browserMissing);
+}
+
 // Every sign-in notice has an end (Glenn, 2026-12-01: "the notice about sign-in is stuck on my screen. DO NOT DO
 // THIS"; sync/sign_in_notices.h, models/SignInNotice.tla). /switch to an account with no login, and its sign-in fails:
 // "did not finish" shows in that tab alone, a key in another tab leaves it, and the person's next key in its own tab
@@ -1269,6 +1295,7 @@ int main() {
     remoteSlotEnrollment(true);
     remoteSignInCardClaimsTheSelectedAccount();
     signInFeedbackStaysInItsSession();
+    noBrowserIsSaidOnTheCard();
     signInNoticeEndsOnTheNextKey();
     signInAsAnotherAccountSaysNothing();
     claudeSignInAsksForTheAccount();

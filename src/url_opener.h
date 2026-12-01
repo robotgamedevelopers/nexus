@@ -63,7 +63,9 @@ private:
 // The system's browser for `app`, safe to call on any thread: on macOS Prax's prAppOpenUrl (NSWorkspace, which holds
 // none of the app's state); on Windows ShellExecuteW over a UTF-16 copy of the URL of its own and COM started on the
 // calling thread (Prax's Win32 prAppOpenUrl converts through a buffer the app shares, so it is the frame thread's
-// alone); elsewhere prAppOpenUrl. A URL the system cannot open is said on stderr by its length alone, never its bytes.
-UrlOpener::Open systemBrowser(PrApp* app);
+// alone); elsewhere prAppOpenUrl. A URL the system cannot open is said on stderr by its length alone, never its bytes,
+// and `unopened` (when given) is called on the opener's thread, with nothing of the URL: on Linux that is a desktop with
+// no browser, or none set as the default (xdg-open failed).
+UrlOpener::Open systemBrowser(PrApp* app, std::function<void()> unopened = {});
 
 } // namespace nexus
