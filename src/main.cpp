@@ -999,7 +999,10 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
     if (e->kind == PrAppEventKind_Wake && a.browserMissing.exchange(false)) {
         a.host.signIn.browserMissing = true;
-        if (a.overlay && !(overlayVisible(a) && overlayActive(a))) carryOut(a, OverlayAct::Show);
+        // Through the rules, as the hotkey: a Show they did not answer would keep the keyboard noted from before the
+        // hand-off, and the next frame (Wayland gives the keyboard after the map) would hide it as a blur.
+        if (a.overlay && !(overlayVisible(a) && overlayActive(a)))
+            carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
         requestFrame(a);
     }
 #if defined(__linux__)
