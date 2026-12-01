@@ -26,6 +26,7 @@ void check(bool ok, const char* what, int line) {
 // A fake output, driven the way UiAudio::run drives Core Audio's: it starts or refuses, and while it renders it takes
 // the cue in hand and plays it for `toneChecks` of the worker's looks.
 struct Output {
+    static constexpr std::uint64_t kPrimed = 3;   // src/ui_audio_queue.cpp kBuffers, each rendered once by start
     enum Mode { Renders, Refuses, Stops } mode = Renders;
     std::uint64_t renders = 0, inHand = 0, playing = 0;
     int left = 0, toneChecks = 1, played = 0;
@@ -54,7 +55,9 @@ struct Rig {
         ++opens;
         out.renders = out.inHand = out.playing = 0;
         out.left = 0;
-        s.opened(out.mode != Output::Refuses, ms);
+        // A started output has rendered its buffers once (silence: no cue is handed to it before it starts).
+        if (out.mode != Output::Refuses) out.renders = Output::kPrimed;
+        s.opened(out.mode != Output::Refuses, out.renders, ms);
         return s.open();
     }
     // One wait and look; returns what the session decided, Keep if closed.
@@ -95,7 +98,7 @@ void theNewestCueWins() {
     UiAudioSession s;
     s.request(1);
     s.request(2);
-    s.opened(true, 0);
+    s.opened(true, 0, 0);
     CHECK(s.take() == 2);
     CHECK(s.take() == 0);
     s.request(0);   // none
@@ -170,7 +173,7 @@ void aDeadOutputDoesNotSpin() {
 void silenceWithNothingInHandDrains() {
     UiAudioSession s;
     s.request(1);
-    s.opened(true, 0);
+    s.opened(true, 0, 0);
     s.take();
     CHECK(s.check(10, true, true, 150) == Check::Keep);
     CHECK(s.check(10, false, true, 1000) == Check::Drained);
@@ -237,7 +240,39 @@ void notesAreOnePerChange() {
 
 }
 
+// A hidden launch (open -g): the startup chirp is asked for once (main.cpp start), and no hotkey comes for a minute of
+// fake time (400 of the worker's 150 ms looks). On a device that starts and never renders, the chirp gets its
+// kUiAudioReplays more outputs and is dropped: the worker rests, and the chirp is never heard twice. Before 2026-11-30
+// the priming renders of each fresh output reset the replays, and the worker opened an output for it every ~450 ms for
+// as long as the device did not run. On a device that works, it plays once, and nothing after it.
+void startupChirpOnAHiddenLaunchIsHeardAtMostOnce() {
+    const std::uint64_t startup = 185 | (555ull << 16) | (850ull << 32);
+    {
+        Rig r;
+        r.out.mode = Output::Stops;
+        r.s.request(startup);
+        r.run(400);
+        CHECK(r.opens == 1 + kUiAudioReplays);
+        CHECK(r.out.played == 0);
+        CHECK(!r.s.open() && !r.s.wantsOpen());
+        r.out.mode = Output::Renders;   // the device comes back: the dropped chirp is not played late
+        r.run(400);
+        CHECK(r.out.played == 0);
+        CHECK(r.opens == 1 + kUiAudioReplays);
+    }
+    {
+        Rig r;
+        r.out.toneChecks = 6;           // 850 ms
+        r.s.request(startup);
+        r.run(400);
+        CHECK(r.opens == 1);
+        CHECK(r.out.played == 1);
+        CHECK(!r.s.open() && !r.s.wantsOpen());
+    }
+}
+
 int main() {
+    startupChirpOnAHiddenLaunchIsHeardAtMostOnce();
     aCueOpensPlaysAndDrains();
     theNewestCueWins();
     aRefusalDropsOnlyItsCue();

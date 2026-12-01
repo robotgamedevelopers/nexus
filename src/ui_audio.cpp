@@ -77,7 +77,7 @@ void UiAudio::run() {
             started = output->start(render, this);
         }
         lock.lock();
-        session_.opened(started, now());
+        session_.opened(started, renders_.load(), now());
         if (const auto note = session_.note(); note != UiAudioSession::Note::None) {
             lock.unlock();
             report(note);

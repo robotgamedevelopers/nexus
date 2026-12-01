@@ -631,14 +631,16 @@ endif()
 # which holds an output that died with a tone in hand for ever, rejected (NoLatch).
 tlc_test(tlc_ui_audio_spec UiAudio UiAudio.cfg pass)
 tlc_test(tlc_ui_audio_witness_no_watchdog UiAudio witnesses/WUiAudioNoWatchdog.cfg liveness)
+tlc_test(tlc_ui_audio_witness_primed_heard WUiAudioPrimedHeard witnesses/WUiAudioPrimedHeard.cfg liveness)
 # Its code traces (ui_audio_walk: the session, the walk playing the worker, the output and the device), each a
-# behaviour of UiAudio.tla; and a worker that forgets the cue a lost output never took, and one that lets a burst go
-# with its tone playing, rejected (no step of the spec reaches the code's next state: a deadlock).
+# behaviour of UiAudio.tla; and a worker that forgets the cue a lost output never took, one that lets a burst go
+# with its tone playing, and a session that hears an output's priming renders as life (its replays never ended),
+# rejected (no step of the spec reaches the code's next state: a deadlock).
 foreach(seed 1 2 3)
     tlc_test(tlc_ui_audio_trace_seed_${seed} UiAudioTrace UiAudioTrace.cfg pass SIMPLEWALK ui_audio_walk
              DATA UiAudioTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault untaken busy)
+foreach(fault untaken busy primed)
     tlc_test(tlc_ui_audio_trace_faulty_${fault}_rejected UiAudioTrace UiAudioTrace.cfg deadlock
              SIMPLEWALK ui_audio_walk DATA UiAudioTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()

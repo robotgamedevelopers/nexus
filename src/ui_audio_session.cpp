@@ -11,7 +11,7 @@ void UiAudioSession::setQuiet(bool quiet) {
     if (quiet) queued_ = 0;
 }
 
-void UiAudioSession::opened(bool started, double nowMs) {
+void UiAudioSession::opened(bool started, std::uint64_t renders, double nowMs) {
     if (!started) {
         queued_ = 0;
         replays_ = 0;
@@ -21,7 +21,7 @@ void UiAudioSession::opened(bool started, double nowMs) {
     if (refusals_) note_ = Note::Recovered;
     refusals_ = 0;
     open_ = true;
-    heard_ = 0;
+    heard_ = renders;
     heardAt_ = nowMs;
 }
 

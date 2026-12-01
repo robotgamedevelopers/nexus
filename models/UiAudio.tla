@@ -109,15 +109,20 @@ Want ==
     /\ UNCHANGED <<why, queued, inHand, untaken, playing, alive, unheard, quiet, device, replays, last, requests, faults,
                    toggles>>
 
-\* It says how the opening went (opened): a refusal drops what waits; an output that started renders or not.
-Opened ==
+\* It says how the opening went (opened): a refusal drops what waits; an output that started renders or not. A
+\* started output has rendered each of its buffers once already (src/ui_audio_queue.cpp start), whether or not its
+\* device ever runs: the session is told that count (opened's renders), so those renders are not unheard. Heard, they
+\* would start the replays afresh at each output (OpenedWith(TRUE), witnesses/WUiAudioPrimedHeard).
+OpenedWith(primedHeard) ==
     /\ phase = "opening"
     /\ IF device = "refuses"
        THEN /\ phase' = "closed" /\ queued' = FALSE /\ replays' = 0 /\ last' = IF queued THEN "dropped" ELSE last
             /\ UNCHANGED <<alive, unheard>>
-       ELSE /\ phase' = "open" /\ alive' = (device = "ok") /\ unheard' = FALSE
+       ELSE /\ phase' = "open" /\ alive' = (device = "ok") /\ unheard' = primedHeard
             /\ UNCHANGED <<queued, replays, last>>
     /\ UNCHANGED <<why, inHand, untaken, playing, quiet, device, requests, faults, toggles>>
+
+Opened == OpenedWith(FALSE)
 
 \* The worker hands the waiting cue to the open output (take): the newest replaces one not yet taken.
 Take ==
@@ -224,6 +229,10 @@ PlaysAlive == playing => alive \/ phase = "open"
 NoLatch == phase = "open" ~> phase = "closed"
 \* Every waiting cue is handed to an output or dropped, never left waiting.
 CueServed == queued ~> ~queued
+\* The newest cue asked for is played or dropped, never handed from output to output for ever: on a device that starts
+\* and never runs it is dropped after its replays (the startup chirp of a hidden launch, 2026-11-30, reopened every
+\* ~450 ms and played late, whenever the device ran).
+CueSettles == last = "waiting" ~> last \in {"played", "dropped"}
 \* Once the device works and nothing more goes wrong, the newest cue asked for plays: no fault or quiet before it
 \* leaves the voice silent.
 PlaysWhenHealthy ==

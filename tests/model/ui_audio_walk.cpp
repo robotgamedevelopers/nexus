@@ -4,7 +4,7 @@
 // output and its render (UiAudio::render's taking of the cue in hand and ending of a tone), the default device, and
 // the time.
 //
-//   ui_audio_walk <seed> <steps> <out.tla> [--faulty-untaken | --faulty-busy]
+//   ui_audio_walk <seed> <steps> <out.tla> [--faulty-untaken | --faulty-busy | --faulty-primed]
 //
 // The steps it records, each with the session's state and the walk's output after it:
 //   request  the person asks for a cue (UiAudio::play: none while quiet)
@@ -30,6 +30,8 @@
 //   --faulty-untaken  the worker forgets the cue the lost output never took (closed gets 0): the cue is not replayed
 //   --faulty-busy     the worker tells the look the output is busy only with a cue in hand, not with a tone playing:
 //                     a burst is let go with its tone cut
+//   --faulty-primed   the session is told no renders at open, so the output's priming renders are heard at the first
+//                     look and reset the replays: the code before 2026-11-30, whose replays never ended
 
 #include <cstdint>
 #include <cstdio>
@@ -52,7 +54,7 @@ constexpr int kRequests = 60;
 constexpr int kFaults = 16;
 constexpr int kToggles = 8;
 
-enum class Fault { None, Untaken, Busy };
+enum class Fault { None, Untaken, Busy, Primed };
 enum class Device { Ok, Refuses, Stops };
 enum class Pc { Wait, Opening, Take, Look, Closing };
 
@@ -89,7 +91,8 @@ public:
         std::ofstream out(path);
         out << "---- MODULE UiAudioTraceData ----\n"
             << "\\* Written by tests/model/ui_audio_walk.cpp, seed " << seed
-            << (fault_ == Fault::Untaken ? ", --faulty-untaken" : fault_ == Fault::Busy ? ", --faulty-busy" : "")
+            << (fault_ == Fault::Untaken ? ", --faulty-untaken" : fault_ == Fault::Busy ? ", --faulty-busy"
+                : fault_ == Fault::Primed ? ", --faulty-primed" : "")
             << ".\nEXTENDS Naturals, Sequences\nTraceRequests == " << kRequests << "\nTraceFaults == " << kFaults
             << "\nTraceToggles == " << kToggles << "\nTraceReplays == " << kUiAudioReplays << "\nTraceDevice == \""
             << name(device0_) << "\"\nTrace == <<\n";
@@ -142,14 +145,17 @@ private:
             pc_ = Pc::Opening;
             record("want");
         } else if (op == "opened") {
-            // A fresh output on the default device: renders_, the tone and the cue in hand start from nothing.
-            renders_ = pending_ = 0;
+            // A fresh output on the default device: the tone and the cue in hand start from nothing, and a started one
+            // has rendered its buffers once, before its device ran (src/ui_audio_queue.cpp start): not a render heard.
+            const bool started = device_ != Device::Refuses;
+            renders_ = started ? 3 : 0;
+            pending_ = 0;
             playing_ = false;
             left_ = 0;
-            const bool started = device_ != Device::Refuses;
             alive_ = device_ == Device::Ok;
             if (!started) refused_ = true;
-            s_.opened(started, now_);
+            s_.opened(started, fault_ == Fault::Primed ? 0 : renders_, now_);
+            if (fault_ == Fault::Primed && started) fired_ = true;
             pc_ = started ? Pc::Take : Pc::Wait;
             if (s_.open() != started) fail("the session's open does not follow the output's start");
             record("opened");
@@ -274,15 +280,19 @@ private:
 
 int main(int argc, char** argv) {
     const bool faultArg = argc == 5 && (std::strcmp(argv[4], "--faulty-untaken") == 0 ||
-                                        std::strcmp(argv[4], "--faulty-busy") == 0);
+                                        std::strcmp(argv[4], "--faulty-busy") == 0 ||
+                                        std::strcmp(argv[4], "--faulty-primed") == 0);
     if (argc < 4 || argc > 5 || (argc == 5 && !faultArg)) {
-        std::fprintf(stderr, "usage: ui_audio_walk <seed> <steps> <out.tla> [--faulty-untaken | --faulty-busy]\n");
+        std::fprintf(stderr, "usage: ui_audio_walk <seed> <steps> <out.tla> [--faulty-untaken | --faulty-busy | "
+            "--faulty-primed]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     const Fault fault = argc < 5 ? Fault::None
-        : std::strcmp(argv[4], "--faulty-untaken") == 0 ? Fault::Untaken : Fault::Busy;
+        : std::strcmp(argv[4], "--faulty-untaken") == 0 ? Fault::Untaken
+        : std::strcmp(argv[4], "--faulty-busy") == 0     ? Fault::Busy
+                                                         : Fault::Primed;
     // A walk that never did what its check is about would pass for the wrong reason: try the seed's next attempts until
     // one does.
     for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {

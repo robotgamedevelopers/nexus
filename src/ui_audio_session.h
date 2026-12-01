@@ -42,8 +42,12 @@ public:
     // The worker's side.
     bool open() const { return open_; }
     bool wantsOpen() const { return !open_ && queued_ && !quiet_; }
-    // The output was created and started (started), or not. Not started drops the cue.
-    void opened(bool started, double nowMs);
+    // The output was created and started (started), or not. Not started drops the cue. `renders`: its count of render calls
+    // already, which are not heard as a sign of life: the macOS output renders each of its buffers once as it starts
+    // (src/ui_audio_queue.cpp start), before its device has asked for any. Heard, they reset the replays at the first
+    // look, so a cue on an output whose device never ran was replayed for ever, every ~450 ms (2026-11-30, a launch
+    // with the default output a USB interface).
+    void opened(bool started, std::uint64_t renders, double nowMs);
     // The cue to hand the open output now, or 0.
     std::uint64_t take();
     // One look at the open output: `renders` is its count of render calls so far, `busy` whether it has a cue in hand
