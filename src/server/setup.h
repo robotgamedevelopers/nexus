@@ -1,0 +1,135 @@
+// Setup (docs/setup.md; docs/builds.md "First install"): the first install of nexus on this machine, from the build
+// tree just built, in one command. A person's own AI runs it; the person does only the sign-in, in Nexus's own window.
+//
+//   nexus server setup [--harness claude|codex|antigravity|grok|muse] [--account NAME] [--workspace DIR]
+//                      [--binary PATH] [--no-login-item] [--dry-run] [--dir DIR]
+//
+// The steps, each one done only when it is not done already, so that a second run changes nothing:
+//   check      run from a build tree (its CMakeCache.txt names the checkout); the server directory holds no server
+//              that setup did not make (a build placed, a server serving, or a login item for it: refused, exit 3,
+//              pointing to `install`); every program it needs is there (else exit 4, each with its install command)
+//   test       the build's own unit tests (`ctest -L unit`), which must run at least one test and fail none; their
+//              count is the build's test evidence (docs/builds.md "What binds tested to the content")
+//   stage      the one program, its helpers, the Claude driver (`npm ci`, `npm run build`, production modules only)
+//              and the formats file, in <dir>/setup-stage, as docs/builds.md "Staging a build of the one program"
+//   place      `builds place` with the evidence, the record <dir>/setup written, `builds current`
+//   python     the driver launcher's Python environment, <dir>/venv (uv, else python3 3.11 or newer): nexus_policy
+//              and nexus_rpc, never outside the server directory
+//   config     the drivers file for one AI, the installing harness on the account NAME (default main) in the
+//              workspace (default ~/NexusWorkspaces/<harness>), and the server config's `claude` program; a file
+//              already there is left as it is and said
+//   links      ~/.local/bin/nexus-server and ~/.local/bin/nexus-receive (default directory only)
+//   login item the launch agent (macOS, and the window's own at login) or the systemd user unit (Linux), written
+//              under HOME and registered with the service manager; --no-login-item writes it and registers nothing,
+//              and starts the server from this session instead (it does not come back after a restart)
+//   confirm    the server answers SERVING on the placed build
+//   next       what the person does next: the sign-in in Nexus's window, and nothing else
+// --dry-run says each step it would take and changes nothing. No step needs root; none touches another server
+// directory than DIR.
+
+#pragma once
+
+#include "server/drain.h"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace nexus::server::setup {
+
+constexpr int kExitOk = 0;        // set up (or already set up: nothing changed), and serving
+constexpr int kExitFailed = 1;    // a step failed: the line says which, and why
+constexpr int kExitUsage = 2;     // the command line does not read
+constexpr int kExitRefused = 3;   // not a build tree, or a server setup did not make is already here
+constexpr int kExitMissing = 4;   // a program setup needs is missing: each is named with its install command
+
+// What setup is run in.
+struct Context {
+    std::string serverDir;   // --dir, else $HOME/.nexus/server
+    std::string home;        // $HOME
+    std::string self;        // this program's resolved path (a build tree's Nexus.app/Contents/MacOS/Nexus or nexus)
+    std::string path;        // $PATH: what the login item's server runs with, so it finds node and the harness
+    bool macos = false;      // the launch agent and Nexus.app; else the systemd user unit and bin/nexus
+    std::string hostName;    // for the next step on Linux (the Mac's window names this machine)
+    unsigned cores = 4;      // ctest's -j
+};
+
+struct Options {
+    std::string harness = "claude";
+    std::string account = "main";
+    std::string workspace;   // empty: ~/NexusWorkspaces/<harness>
+    std::string binary;      // the harness program for codex, antigravity, grok, muse (empty: found on the PATH)
+    bool loginItem = true;   // false: --no-login-item
+    bool dryRun = false;
+};
+
+struct Run {
+    int code = -1;           // the exit status, or -1 when it did not run or ended on a signal
+    std::string out;         // standard output and error together, when captured
+};
+
+// What setup does to the world outside its own files, a seam the functional test fills: the programs it runs and
+// finds, the service manager, and the server's control socket.
+struct Ports {
+    // Runs argv (argv[0] a program name or path) in `cwd`. `capture`: its output comes back in Run::out; else it goes
+    // to this process's standard error as it runs.
+    std::function<Run(const std::vector<std::string>& argv, const std::string& cwd, bool capture)> run;
+    // The absolute path of `program` on Context::path, or "".
+    std::function<std::string(const std::string& program)> which;
+    // The file the login item `name` (a launchd label or a systemd unit) is loaded from, or "" when the service manager
+    // does not know it. One loaded from another file is another server's: setup never registers or starts it.
+    std::function<std::string(const std::string& name)> loadedFrom;
+    // Registers the login item in `file` as `name` with the service manager and starts it. False with why.
+    std::function<bool(const std::string& file, const std::string& name, std::string* why)> registerItem;
+    // Starts the registered login item `name` (it is loaded and not running). False with why.
+    std::function<bool(const std::string& name, std::string* why)> startItem;
+    // --no-login-item: starts `<dir>/current/bin/nexus-server supervise --start --dir <dir>` from this session,
+    // detached. False with why.
+    std::function<bool(std::string* why)> startHere;
+    // The server's `status` on DIR's control socket.
+    std::function<ServerSeen()> status;
+    std::function<std::uint64_t()> nowMs;
+    std::function<void(std::uint64_t)> sleepMs;
+    std::uint64_t confirmMs = 60'000;   // how long the confirm waits for SERVING
+};
+
+struct Result {
+    int exit = kExitOk;
+    std::vector<std::string> out;   // what was done (or would be, with --dry-run), then the next step
+    std::vector<std::string> err;   // why it stopped
+};
+
+// The record setup writes once a build is placed: <dir>/setup.
+struct Record {
+    std::string build, harness, account, workspace;
+};
+std::string recordText(const Record& r);
+bool readRecord(const std::string& text, Record* out);
+
+// The drivers file for one AI: the installing harness as the primary conversation (server/driver_table.h).
+struct DriverPaths {
+    std::string python;      // <dir>/venv/bin/python
+    std::string node;        // claude: the node program
+    std::string claudeMain;  // claude: <dir>/current/drivers/claude/dist/src/main.js
+    std::string binary;      // other harnesses: their program
+};
+std::string driversText(const Options& o, const std::string& workspace, const DriverPaths& p);
+
+// `ctest` output: the number of tests that ran when all passed, else 0 with why.
+std::size_t testsPassed(const std::string& ctestOutput, std::string* why);
+
+// The build tree and the checkout of a build tree's program (`self`): false with why when it is not one.
+bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::string* source, std::string* why);
+
+// Setup with these ports.
+int run(const Context& ctx, const Options& options, Ports& ports, Result& r);
+
+// The real ports for `ctx`.
+Ports realPorts(const Context& ctx);
+
+// `nexus server setup ...` (the words after `setup`), and its help.
+int command(const Context& ctx, const std::vector<std::string>& args, Result& r);
+std::string help();
+
+} // namespace nexus::server::setup

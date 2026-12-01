@@ -140,7 +140,7 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(steering_walk PRIVATE ${warnings})
     add_dependencies(model_checks steering_walk)
 endif()
-tlc_test(tlc_supervisor_steering Steering Steering.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_steering Steering Steering.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_steering_three Steering SteeringThree.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_steering_wide Steering SteeringWide.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_supervisor_steering_wide_rest Steering SteeringWideRest.cfg pass WORKERS 8 NIGHTLY)
@@ -250,6 +250,23 @@ foreach(fault zero-on-success blind)
              PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 1 STEPS 600
              FAULTY ${fault})
 endforeach()
+# A Codex AI's background programs (models/CodexPrograms.tla, backends.codex_programs, Turn.program): a command counts
+# only once its exec_command call returned with it running, never one that ends within its call (Glenn, 2026-12-01:
+# "phantom flashes of cells in the knight rider bar for a few frames"). The spec per commit, two threads and two
+# commands on one; a reversed witness for the driver before it, which counted every command from its item/started;
+# and the binding, the driver's own walk (drivers/rpc/codex_programs_walk.py), its fault shown rejected.
+# drivers/rpc/test_driver.py (test_codex_counts_no_command_that_ends_within_its_call) holds the driver to the same.
+tlc_test(tlc_rpc_codex_programs CodexPrograms CodexPrograms.cfg pass)
+tlc_test(tlc_rpc_codex_programs_two CodexPrograms CodexProgramsTwo.cfg pass)
+tlc_test(tlc_rpc_codex_programs_witness_at_start WCodexProgramsAtStart WCodexProgramsAtStart.cfg invariant
+         PROPERTY ForegroundNeverCounted)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_rpc_codex_programs_trace_seed_${seed} CodexProgramsTrace CodexProgramsTrace.cfg pass PYWALK
+             PYSCRIPT codex_programs_walk.py DATA CodexProgramsTraceData SEED ${seed} STEPS 150)
+endforeach()
+tlc_test(tlc_rpc_codex_programs_trace_faulty_at_start_rejected CodexProgramsTrace CodexProgramsTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT codex_programs_walk.py DATA CodexProgramsTraceData SEED 1 STEPS 150
+         FAULTY at-start)
 # A Muse AI's sub-agent roster across host restarts (models/MuseRoster.tla, backends.muse_sweep, muse_recovered): the
 # spec per commit, a reversed witness each for the driver before it, which closed nothing at a host's start (the root
 # slots Aurora's spawns were refused for on 2026-11-30), and for one that closes only the rows already
@@ -275,7 +292,7 @@ endforeach()
 # (intoturn), one that skips them (nevertaken), and the driver before the busy line, which showed a kept host grey
 # (grey); and the binding, the driver's own walk (drivers/rpc/wake_walk.py)
 # over Codex's app server, with each fault shown rejected.
-tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass)
+tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass NIGHTLY)
 tlc_test(tlc_rpc_wake_wide RpcWake RpcWakeWide.cfg pass WORKERS 4 NIGHTLY)
 foreach(witness ReapAtEnd:invariant:ResultsKept RunningOnly:invariant:ResultsKept IntoTurn:invariant:OneTurn
                 NeverTaken:liveness: Grey:invariant:GreyMeansStopped)

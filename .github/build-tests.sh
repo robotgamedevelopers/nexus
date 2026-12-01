@@ -73,14 +73,18 @@ if [ "$mode" = pack ]; then
   case "$tar" in
     *.tar.zst)
       # What an artifact carries: a copy of each program with its symbol table stripped (an ELF program; the tests never
-      # read symbols), packed with zstd, so it is small to send and quick to fetch.
+      # read symbols), packed with zstd, so it is small to send and quick to fetch. The programs share most of their code
+      # (the same libraries linked into each), so a long window (--long=28) finds it again across them: 33 MB at level
+      # 12 where level 6 without it made 71 MB (the model programs, 2026-12-01; 2 s on two threads), and the model jobs'
+      # download of it, 11 to 17 s on average and up to 64 s with every slice fetching at once, carries half as much. A
+      # reader decompresses with the same --long=28.
       stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pack.XXXXXX")
       for path in $rel; do
         mkdir -p "$stage/$(dirname "$path")"
         cp -p "$abs/$path" "$stage/$path"
         if [ "$(head -c 4 "$stage/$path" | od -An -c | tr -d ' ')" = '177ELF' ]; then strip --strip-all "$stage/$path"; fi
       done
-      tar -C "$stage" -cf - $rel | zstd -q -T0 -6 -f -o "$tar"
+      tar -C "$stage" -cf - $rel | zstd -q -T0 -12 --long=28 -f -o "$tar"
       rm -rf "$stage" ;;
     *) tar -C "$abs" -cf "$tar" $rel ;;
   esac

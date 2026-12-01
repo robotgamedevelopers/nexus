@@ -390,6 +390,11 @@ if(NEXUS_SERVER_PARTS)
     if(APPLE)
         target_link_libraries(nexus_install PUBLIC "-framework Security")
     endif()
+    # The first install from a build tree (server/setup.h, docs/setup.md).
+    add_library(nexus_setup STATIC src/server/setup.cpp)
+    target_include_directories(nexus_setup PUBLIC src)
+    target_compile_options(nexus_setup PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_setup PUBLIC nexus_install nexus_supervision nexus_builds nexus_accounts)
 endif()
 
 # Which mode a start of the one program, nexus, is (src/launch_mode.h): the window, the server, or a helper, from its
@@ -545,7 +550,7 @@ if(NEXUS_LINK)
     add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
-        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_ai_health)
+        nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
@@ -621,7 +626,7 @@ if(NEXUS_LINK)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1)
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
-        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_ai_health)
+        nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode)

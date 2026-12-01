@@ -38,7 +38,7 @@ tlc_test(tlc_accounts       MCAccounts MCAccounts.cfg      pass WORKERS 8 SHARD)
 tlc_test(tlc_accounts_policy MCAccounts MCAccountsPolicy.cfg pass WORKERS 2)
 tlc_test(tlc_accounts_three MCAccounts MCAccountsThree.cfg pass WORKERS 8 NIGHTLY CAP 900)
 # MCAccountsInstances.cfg: one account, two AIs, two instance names, two sessions: the instances' rules.
-tlc_test(tlc_accounts_instances MCAccounts MCAccountsInstances.cfg pass WORKERS 4)
+tlc_test(tlc_accounts_instances MCAccounts MCAccountsInstances.cfg pass WORKERS 4 NIGHTLY)
 # MCAccountsLimit.cfg: one AI, two accounts of one provider, two sessions, every limit and billing, and drivers that
 # start and end: the limit's rules (docs/accounts.md, "limit") beside every other operation (29,175 distinct states,
 # 6 s on four workers on a loaded Mac, 2026-11-15).

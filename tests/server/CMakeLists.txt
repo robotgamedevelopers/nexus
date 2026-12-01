@@ -310,12 +310,15 @@ endif()
 # Every guard, successor on the remaining fields, fair action and Settles observation is independent of those logs.
 # The _rest shard checks safety with full histories, including NoSendOnOldAccount and ResumesItsAccount. Other
 # instances retain full output in both halves (for example AI checks AbsentRunsNothing, which reads stops).
-tlc_test(tlc_supervisor MCSupervisor MCSupervisor.cfg pass WORKERS 8 SHARD SPLIT Settles=SettlesOdd+SettlesEven)
-tlc_test(tlc_supervisor_switch MCSupervisor MCSupervisorSwitch.cfg pass WORKERS 4 SHARD
+# Since 2026-12-01 every part of these five runs nightly (NIGHTLY: model-large, no time limit): the _rest parts
+# took 5 to 11 s at their quickest on a pull request's runners and up to 33 s on a busy one, and the per-commit model
+# jobs are sized for the busiest runner (.github/model-shards.txt). The walks against Supervisor.tla stay per commit.
+tlc_test(tlc_supervisor MCSupervisor MCSupervisor.cfg pass WORKERS 8 NIGHTLY SPLIT Settles=SettlesOdd+SettlesEven)
+tlc_test(tlc_supervisor_switch MCSupervisor MCSupervisorSwitch.cfg pass WORKERS 4 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)
-tlc_test(tlc_supervisor_place MCSupervisor MCSupervisorPlace.cfg pass WORKERS 8 SHARD
+tlc_test(tlc_supervisor_place MCSupervisor MCSupervisorPlace.cfg pass WORKERS 8 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)
-tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 8 SHARD
+tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 8 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
@@ -335,9 +338,9 @@ tlc_test(tlc_supervisor_limit_ai MCSupervisor MCSupervisorLimitAI.cfg pass WORKE
 # edge, and #427 widened them: with no state more, the liveness took MCSupervisorAIUnknown from 72 s to 117 s on one
 # worker of a bench (AbsentEnds alone 49 s to 122 s, Settles 40 s to 83 s; its invariants 5 s either way) and
 # MCSupervisorAI from 3 min 31 s to 5 min 54 s, past the per-commit caps. MCSupervisor.tla defines AILive.
-tlc_test(tlc_supervisor_ai MCSupervisor MCSupervisorAI.cfg pass WORKERS 8 SHARD
+tlc_test(tlc_supervisor_ai MCSupervisor MCSupervisorAI.cfg pass WORKERS 8 NIGHTLY
     SPLIT AILive=SettlesOdd+SettlesEvenAbsentEnds)
-tlc_test(tlc_supervisor_ai_unknown MCSupervisor MCSupervisorAIUnknown.cfg pass WORKERS 8 SPLITMODE rest:AILive)
+tlc_test(tlc_supervisor_ai_unknown MCSupervisor MCSupervisorAIUnknown.cfg pass WORKERS 8 SPLITMODE rest:AILive NIGHTLY)
 tlc_test(tlc_supervisor_ai_unknown_live MCSupervisor MCSupervisorAIUnknown.cfg pass WORKERS 8 NIGHTLY
     SPLITMODE as:AILive=AILive)
 # Nightly with a restart while the AI is out as well (MCSupervisorAIRestart.cfg, 65,189 states, 62 s on eight workers
@@ -433,7 +436,7 @@ tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAs
 # StaleRetireNeverCutsWork, StaleEventuallyFresh; MCSupervisorStale.cfg: 5,275 distinct states, 21 s on four workers
 # of the macbook, most of it the liveness check, in a shard of its own), and its reversed witnesses: a retirement that
 # cuts the turn or the agents it finds, and the code before, which never retired one.
-tlc_test(tlc_supervisor_stale MCSupervisor MCSupervisorStale.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_stale MCSupervisor MCSupervisorStale.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_witness_stale_cuts_turn WSupStaleCutsTurn WSupStaleCutsTurn.cfg invariant
          PROPERTY StaleRetireNeverCutsWork)
 tlc_test(tlc_supervisor_witness_stale_never_retired WSupStaleNeverRetired WSupStaleNeverRetired.cfg liveness
@@ -444,7 +447,7 @@ tlc_test(tlc_supervisor_witness_stale_never_retired WSupStaleNeverRetired WSupSt
 # and then a crash while they keep the mark: OneResumeAtATime); usage and model limits that hand the work on as a
 # continuation (LimitReports); and their reversed witnesses: a stop with nothing running, a mark that forgets the
 # agents, a continuation written twice.
-tlc_test(tlc_supervisor_agents MCSupervisor MCSupervisorAgents.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_agents MCSupervisor MCSupervisorAgents.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_agents_recover MCSupervisor MCSupervisorAgentsRecover.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_limits MCSupervisor MCSupervisorLimits.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_limits_wide MCSupervisor MCSupervisorLimitsWide.cfg pass WORKERS 8 NIGHTLY CAP 0)
@@ -577,7 +580,7 @@ tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQue
 # have been below all that."): the spec on five pieces of text, three messages taken in and two turns, every invariant;
 # the reversed witness of the code before it (the message's entry stored while the AI's block stays open: Placed); the
 # supervisor's walks (steer_place_walk) checked against the spec, and a walk that keeps the old order rejected.
-tlc_test(tlc_steer_place SteerPlace SteerPlace.cfg pass)
+tlc_test(tlc_steer_place SteerPlace SteerPlace.cfg pass NIGHTLY)
 tlc_test(tlc_steer_place_witness_noflush SteerPlace witnesses/WSteerPlaceNoFlush.cfg invariant PROPERTY Placed)
 foreach(seed 1 2 3)
     tlc_test(tlc_steer_place_trace_seed_${seed} SteerPlaceTrace SteerPlaceTrace.cfg pass SIMPLEWALK steer_place_walk
@@ -712,7 +715,7 @@ endif()
 # and five faulty walks run in loop-pass-rest. Nightly, MCLoopPassWide.cfg (113,337 distinct states) and
 # MCLoopPassThree.cfg (681,678 distinct states).
 tlc_test(tlc_loop_pass_spec MCLoopPass MCLoopPass.cfg pass WORKERS 4 SHARD)
-tlc_test(tlc_loop_pass_two  MCLoopPass MCLoopPassTwo.cfg pass WORKERS 4)
+tlc_test(tlc_loop_pass_two  MCLoopPass MCLoopPassTwo.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_loop_pass_wide  MCLoopPass MCLoopPassWide.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_loop_pass_three MCLoopPass MCLoopPassThree.cfg pass WORKERS 8 NIGHTLY)
 
@@ -839,7 +842,7 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_large HandoverLarge.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
     # Where a launchd agent's supervisor runs the server: starts handed to it, the lock with them (Sup, Await).
     handover_tlc_test(tlc_handover_agent HandoverAgent.cfg Handover pass WORKERS 4 CAP 120 NIGHTLY)
-    handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80)
+    handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80 NIGHTLY)
     # The person's `nexus-server stop` around a handover: the supervisor honours it only with no handover unfinished.
     handover_tlc_test(tlc_handover_agent_stop HandoverAgentStop.cfg Handover pass WORKERS 4 CAP 80 NIGHTLY)
     # A launch agent's supervisor that cannot read build 2: a handover to 2 is refused before anything changes.
@@ -1480,4 +1483,36 @@ if(NOT WIN32)
         add_test(NAME bus_relay_unit_${group} COMMAND bus_relay_test ${group})
         set_tests_properties(bus_relay_unit_${group} PROPERTIES LABELS unit)
     endforeach()
+endif()
+
+# Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
+#   unit        setup_test: the record, the drivers file the server reads, ctest's summary (a failure or no test run is
+#               never a pass), the build tree's refusals, the command line. No time, files, processes or sockets.
+#   functional  setup_functional_first: in a directory of its own with HOME inside it, a build tree made around a copy of
+#               the real program, with ctest, npm and uv faked and the login item's registration faked (the fake starts
+#               the supervisor, as the service manager would): tested, placed, configured, SERVING; a second run
+#               changes no file and runs nothing; a dry run says nothing to do; a directory holding a server setup did
+#               not make is refused, pointing to install, and left as it was; a login item of that name loaded from
+#               another file is refused before anything is done; not a build tree is refused.
+#               setup_functional_docs: every command in docs/setup.md's shell blocks exists: nexus's verbs run (setup
+#               as a dry run, the rest against an empty directory: never a usage error) and every other command is a
+#               prerequisite the page names.
+add_executable(setup_test setup_test.cpp)
+target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
+target_compile_options(setup_test PRIVATE ${warnings})
+foreach(group record drivers ctest tree usage)
+    add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
+    set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
+    add_executable(setup_functional setup_functional.cpp)
+    target_link_libraries(setup_functional PRIVATE nexus_setup)
+    target_compile_options(setup_functional PRIVATE ${warnings})
+    add_dependencies(setup_functional nexus)
+    add_test(NAME setup_functional_first COMMAND setup_functional first $<TARGET_FILE:nexus>
+             ${CMAKE_CURRENT_BINARY_DIR}/setup-first)
+    set_tests_properties(setup_functional_first PROPERTIES LABELS functional TIMEOUT 120)
+    add_test(NAME setup_functional_docs COMMAND setup_functional docs $<TARGET_FILE:nexus>
+             ${PROJECT_SOURCE_DIR}/docs/setup.md ${CMAKE_CURRENT_BINARY_DIR}/setup-docs)
+    set_tests_properties(setup_functional_docs PROPERTIES LABELS functional TIMEOUT 60)
 endif()

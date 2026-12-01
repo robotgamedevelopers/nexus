@@ -433,7 +433,7 @@ tlc_test(tlc_bus_delivery_peer_trace_faulty_cache_rejected BusPeerFilterTrace Bu
 
 # The spec, every property, no error. The instances with tens of thousands of states get eight workers: TLC's time on
 # them falls nearly in proportion (MCWindow3.cfg 28 s on two workers, 8 s on eight, on the studio at full speed).
-tlc_test(tlc_spec_board_terminals MCWindow MCWindowBoard.cfg pass WORKERS 8)
+tlc_test(tlc_spec_board_terminals MCWindow MCWindowBoard.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_spec_no_ais MCWindow MCWindowEmpty.cfg pass)
 tlc_test(tlc_spec_no_board  MCWindow MCWindowNoBoard.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_spec_three_behind_board MCWindow MCWindow3Board.cfg pass WORKERS 8 NIGHTLY)
@@ -524,7 +524,7 @@ tlc_test(tlc_witness_close_leaves_history_empty WCloseLeavesHistoryEmpty WCloseL
 # The dashboards from the server's list (Model::sync_dashboards): Window.tla with add_board and remove_board, from one
 # dashboard and one AI, from two dashboards and no AI, and from an empty strip with the AIs coming and going too; and
 # their reversed witnesses.
-tlc_test(tlc_spec_boards       MCWindow MCWindowBoards.cfg    pass WORKERS 8)
+tlc_test(tlc_spec_boards       MCWindow MCWindowBoards.cfg    pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_spec_boards_two   MCWindow MCWindowBoardsTwo.cfg pass WORKERS 8)
 tlc_test(tlc_spec_all_empty    MCWindow MCWindowAllEmpty.cfg  pass)
 tlc_test(tlc_witness_add_board_twice WAddBoardTwice WAddBoardTwice.cfg invariant PROPERTY BoardNamesOnce)
@@ -593,7 +593,7 @@ tlc_test(tlc_trace_faulty_remove_board_rejected WindowTrace WindowTrace.cfg inva
 # The AI tabs from the server's state (src/sync/ai_strip.h): AIStrip.tla on two AIs (three nightly), its
 # reversed witnesses (one a window writing its kept drafts over the file other windows share), and the code's random
 # walks checked against it, with two faulty walks that must be rejected.
-tlc_test(tlc_spec_strip MCAIStrip MCAIStrip.cfg pass WORKERS 4)
+tlc_test(tlc_spec_strip MCAIStrip MCAIStrip.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_spec_strip_three MCAIStrip MCAIStrip3.cfg pass WORKERS 8 NIGHTLY)
 # And with another window of the server sharing the kept drafts' file (150,016 states, about 22 s on 4 workers).
 tlc_test(tlc_spec_strip_shared MCAIStrip MCAIStripShared.cfg pass WORKERS 8 SHARD)
@@ -648,7 +648,7 @@ foreach(fault untaken busy)
              SIMPLEWALK ui_audio_walk DATA UiAudioTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
 # The board's scroller (src/scroll_glide.h): Glide.tla on its small instance, every property.
-tlc_test(tlc_glide_spec MCGlide MCGlide.cfg pass)
+tlc_test(tlc_glide_spec MCGlide MCGlide.cfg pass NIGHTLY)
 # Its reversed witnesses.
 tlc_test(tlc_glide_witness_jump_back     WGlideJumpBack      WGlideJumpBack.cfg      action    PROPERTY NeverBack)
 tlc_test(tlc_glide_witness_clamp_top     WGlideClampTop      WGlideClampTop.cfg      invariant PROPERTY InRange)
@@ -930,7 +930,7 @@ endforeach()
 tlc_test(tlc_signin_spec_one MCSignIn MCSignInOne.cfg pass)
 tlc_test(tlc_signin_spec_two MCSignIn MCSignInTwo.cfg pass WORKERS 8 SHARD)
 tlc_test(tlc_signin_spec_two_live MCSignIn MCSignInTwoLive.cfg pass WORKERS 8 NIGHTLY)
-tlc_test(tlc_signin_spec_restart_loss MCSignIn MCSignInRestartLoss.cfg pass WORKERS 4)
+tlc_test(tlc_signin_spec_restart_loss MCSignIn MCSignInRestartLoss.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_signin_spec_restart_loss_live MCSignIn MCSignInRestartLossLive.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_signin_spec_gate MCSignIn MCSignInGate.cfg pass WORKERS 8 SHARD)
 tlc_test(tlc_signin_witness_gate_taken WSignInGateTaken WSignInGateTaken.cfg invariant PROPERTY GateForEveryPage)
@@ -939,7 +939,7 @@ tlc_test(tlc_signin_witness_claim_starts WSignInClaimStarts WSignInClaimStarts.c
          PROPERTY OneProcessPerAccount)
 tlc_test(tlc_signin_witness_stray_forwards WSignInStrayForwards WSignInStrayForwards.cfg invariant
          PROPERTY GateForwardsOnlyMatching)
-tlc_test(tlc_signin_witness_stray_hostile WSignInStrayForwards WSignInStrayHostile.cfg pass WORKERS 8)
+tlc_test(tlc_signin_witness_stray_hostile WSignInStrayForwards WSignInStrayHostile.cfg pass WORKERS 8 NIGHTLY)
 tlc_test(tlc_signin_witness_replay_any WSignInStrayForwards WSignInReplayAny.cfg invariant
          PROPERTY CallbackOnlyMatching)
 tlc_test(tlc_signin_witness_no_match_check WSignInStrayForwards WSignInNoMatchCheck.cfg invariant
@@ -972,7 +972,7 @@ tlc_test(tlc_signin_paste_witness_unasked WSignInPasteUnasked witnesses/WSignInP
          PROPERTY CodeOnlyWhenAsked)
 
 # The local account selection preview. FrameHost's real callbacks and emitted link actions are checked on macOS.
-tlc_test(tlc_window_account_picker_spec AccountPicker AccountPicker.cfg pass)
+tlc_test(tlc_window_account_picker_spec AccountPicker AccountPicker.cfg pass NIGHTLY)
 tlc_test(tlc_window_account_picker_preview_rejected AccountPicker witnesses/WPickerPreviewSends.cfg invariant PROPERTY OnlyConfirmationSends)
 tlc_test(tlc_window_account_picker_stale_rejected AccountPicker witnesses/WPickerStaleSession.cfg invariant PROPERTY LiveBinding)
 # The sign-in card highlights the account a sign-in runs for, never the session's old one (Glenn, 2026-12-01).
@@ -1062,7 +1062,7 @@ endforeach()
 # change that leaves ready showing: both the ready shown while the home is unreadable; no rechecks, so a privacy grant
 # is never seen; an AI added with every default that is not ready), the code's walks on three seeds checked against it,
 # and the walk of the broken book that takes stale verdicts rejected.
-tlc_test(tlc_ai_readiness_spec MCAIReadiness MCAIReadiness.cfg pass NODEADLOCK)
+tlc_test(tlc_ai_readiness_spec MCAIReadiness MCAIReadiness.cfg pass NODEADLOCK NIGHTLY)
 tlc_test(tlc_ai_readiness_two MCAIReadiness MCAIReadinessTwo.cfg pass NODEADLOCK WORKERS 4 NIGHTLY)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
