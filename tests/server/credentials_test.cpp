@@ -229,6 +229,35 @@ void show() {
     check(why.empty() && has(bad, "CREDENTIALS REFUSED: credentials.json is not JSON"), "show of a broken file", bad);
 }
 
+// A fleet's file decides within the policy host's budget (50,000 ticks a call, policy/native/src/lib.rs bounded): 40
+// AIs, 20 logins, 20 identities of 5 patterns each, every AI with its own repos and hosts.
+void largeFile() {
+    std::string logins, idents, ais;
+    for (int i = 0; i < 20; ++i) {
+        const auto n = std::to_string(i);
+        logins += (i ? "," : "") + std::string("\"l") + n + "\":{\"account\":\"acct-" + n + "\",\"secret\":\"GH_" + n + "\"}";
+        idents += (i ? "," : "") + std::string("\"i") + n + "\":{\"secret\":\"KEY_" + n + "\",\"user\":\"nova\",\"hosts\":[" +
+            "\"bench" + n + "\",\"*.zone" + n + ".ts.net\",\"w[0-9]" + n + "\",\"?ost" + n + "\",\"a*b" + n + "*c\"]}";
+    }
+    for (int i = 0; i < 40; ++i) {
+        const auto n = std::to_string(i);
+        ais += (i ? "," : "") + std::string("\"ai") + n + "\":{\"github\":\"l" + std::to_string(i % 20) +
+            "\",\"ssh\":[\"i" + std::to_string(i % 20) + "\",\"i" + std::to_string((i + 1) % 20) +
+            "\"],\"repos\":{\"robotgamedevelopers/nexus\":\"write\",\"robotgamedevelopers/*\":\"read\"},\"hosts\":[\"*\"]}";
+    }
+    const std::string text = "{\"logins\":{" + logins + "},\"identities\":{" + idents +
+        "},\"default\":{\"github\":\"l0\",\"ssh\":[\"i0\",\"i1\",\"i2\",\"i3\"]},\"ais\":{" + ais + "}}";
+    auto a = call(text, "ssh", "ai39", false, "host.zone2.ts.net");
+    check(a.ran() && a.name == "i2" && a.from == "default", "a large file decides", said(a));
+    a = call(text, "github", "ai7", false, "robotgamedevelopers/nexus", true);
+    check(a.ran() && a.name == "l7" && a.from == "ai", "a large file decides a GitHub call", said(a));
+    std::string why;
+    std::map<std::string, bool> known;
+    for (int i = 0; i < 40; ++i) known["ai" + std::to_string(i)] = i == 0;
+    const auto out = nexus::server::showCredentials(*host, kBundle, text, true, known, why);
+    check(why.empty() && has(out, "ai39\n  github=l19"), "a large file shows", why);
+}
+
 void secretNames() {
     using nexus::server::isSecretName;
     check(isSecretName("ROWAN_GH_TOKEN") && isSecretName("_k") && isSecretName(std::string(128, 'K')),
@@ -294,6 +323,7 @@ int main(int argc, char** argv) {
         parseRefusesATypo();
         logLineIsNamesOnly();
         show();
+        largeFile();
         secretNames();
     }
     if (failures) {
