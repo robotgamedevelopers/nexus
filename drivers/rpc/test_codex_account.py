@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nexus_rpc.account_runtime import process_env
+from nexus_rpc.account_runtime import process_env, without_browser
 from nexus_rpc.codex_account import PROFILE, chat_command, grant_stamp, login_command, staged_login, user_temp_dir
 from nexus_rpc.driver import Rpc
 
@@ -364,7 +364,7 @@ class Accounts(unittest.TestCase):
             (stage / "open").symlink_to("/usr/bin/false")
             env["PATH"] = str(stage) + ":" + os.defpath
             with tempfile.TemporaryFile() as transcript, subprocess.Popen(
-                login_command(BINARY, stage), env=env, cwd=stage, stdout=transcript, stderr=transcript
+                without_browser(login_command(BINARY, stage)), env=env, cwd=stage, stdout=transcript, stderr=transcript
             ) as proc:
                 try:
                     deadline = time.monotonic() + 6

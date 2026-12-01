@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 from pathlib import Path
 
 PROVIDERS = frozenset(("codex", "antigravity", "grok", "muse"))
@@ -13,6 +14,27 @@ ACCOUNT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 RECEIPT = ".nexus-enrolled"
 PENDING = ".nexus-enrollment-pending"
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+# A vendor's login prints the sign-in page, and Nexus's window opens it, on the person's Enter on the sign-in card
+# (docs/policy.md). The vendor CLI must never open a browser itself: on macOS Codex opens it through LaunchServices
+# directly (the webbrowser crate), whatever PATH and BROWSER say, so a login would put a sign-in page in front of the
+# person on the server's own screen, unasked. There every login runs in a sandbox that refuses LaunchServices opens
+# (lsopen) and allows everything else; elsewhere the PATH stand-ins and BROWSER of enroll.py are what keep it shut.
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+NO_BROWSER_PROFILE = "(version 1)(allow default)(deny lsopen)"
+
+
+def without_browser(command, platform=None):
+    """`command` run so that it cannot open a browser or any other application (macOS: lsopen denied)."""
+    command = [str(part) for part in command]
+    if (platform or sys.platform) != "darwin":
+        return command
+    if command[:1] == [SANDBOX_EXEC]:
+        return command
+    if not os.access(SANDBOX_EXEC, os.X_OK):
+        raise ValueError("A vendor login needs /usr/bin/sandbox-exec on macOS, so that it cannot open a browser.")
+    return [SANDBOX_EXEC, "-p", NO_BROWSER_PROFILE, *command]
 
 
 class EnrollmentRefused(ValueError):

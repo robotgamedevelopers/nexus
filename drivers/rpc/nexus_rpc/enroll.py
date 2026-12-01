@@ -36,6 +36,7 @@ from .account_runtime import (
     process_env,
     read_pending,
     store_receipt,
+    without_browser,
 )
 
 # Only these HTTPS destinations become clickable, regardless of terminal output.
@@ -341,7 +342,7 @@ class Login:
         self.published = False
         self.retry_at = 0
         self.retries = 0
-        self.command = command
+        self.command = without_browser(command)
         self.env = env
         self.process = None
         self.master = None

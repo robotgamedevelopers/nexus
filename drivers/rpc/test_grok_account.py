@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from nexus_rpc import grok_account
-from nexus_rpc.account_runtime import process_env
+from nexus_rpc.account_runtime import process_env, without_browser
 from nexus_rpc.backends import acp
 from nexus_rpc.driver import Rpc
 
@@ -241,7 +241,7 @@ class NativeGrok(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(grok_account.grant_stamp(home))
 
     async def login(self, home):
-        command = grok_account.login_command(self.binary, home)
+        command = without_browser(grok_account.login_command(self.binary, home))
         env = {**process_env("grok", home), "GROK_OAUTH2_ISSUER": self.url, "GROK_OAUTH2_CLIENT_ID": CLIENT_ID}
         proc = await asyncio.create_subprocess_exec(*command, cwd=home, env=env, stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=-1, stderr=asyncio.subprocess.STDOUT)

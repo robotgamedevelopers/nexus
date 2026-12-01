@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nexus_rpc import antigravity_account as agy
-from nexus_rpc.account_runtime import process_env
+from nexus_rpc.account_runtime import process_env, without_browser
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Antigravity account isolation uses macOS Seatbelt")
@@ -180,7 +180,7 @@ int main(int argc, char **argv) {
     @unittest.skipUnless(shutil.which("agy"), "requires the installed Antigravity binary")
     def test_real_vendor_login_in_clean_home(self):
         home = self.home("fresh")
-        result = subprocess.run(agy.login_command(shutil.which("agy"), home), cwd=home,
+        result = subprocess.run(without_browser(agy.login_command(shutil.which("agy"), home)), cwd=home,
                                 env=process_env("antigravity", home), input=b"", capture_output=True,
                                 timeout=12)
         text = result.stdout + result.stderr
