@@ -113,7 +113,7 @@ func TestShowAndQueueAreSummariesUnlessFull(t *testing.T) {
 func TestIdentityNeedsNoManualHook(t *testing.T) {
 	refused := result{Output: []byte("SPRINT REFUSED identity: hook in first: nova-sprint hook --as stella --role worker\n"), Code: 1}
 	help := result{Output: []byte("nova-sprint identity [--name <n> --email <e> --reason <why>]\nwho: coordinator\n")}
-	f := &fake{answers: []result{refused, help, {Output: []byte(bigSnapshot(3))}}}
+	f := &fake{answers: []result{refused, {Output: []byte(bigSnapshot(3))}}}
 	r, err := callWith(t, f, "stella", `{"action":"identity"}`)
 	if err != nil || r.Code != 0 || !strings.HasPrefix(string(r.Output), "IDENTITY sprint-bot <bot@example.invalid>\n") {
 		t.Fatalf("%v %d %q", err, r.Code, r.Output)
@@ -123,13 +123,13 @@ func TestIdentityNeedsNoManualHook(t *testing.T) {
 			t.Fatalf("a hook was run: %q", c.argv)
 		}
 	}
-	if show := f.calls[2].argv; !slices.Contains(show, "show") || !slices.Contains(show, "stella") {
+	if show := f.calls[1].argv; len(f.calls) != 2 || !slices.Contains(show, "show") || !slices.Contains(show, "stella") {
 		t.Fatalf("not read from show as stella: %q", show)
 	}
 	// No identity set: nova-sprint identity's own refusal, never a hook.
 	empty := strings.Replace(bigSnapshot(1), `"name": "sprint-bot"`, `"name": ""`, 1)
 	empty = strings.Replace(empty, `"email": "bot@example.invalid"`, `"email": ""`, 1)
-	f = &fake{answers: []result{refused, help, {Output: []byte(empty)}}}
+	f = &fake{answers: []result{refused, {Output: []byte(empty)}}}
 	if r, _ := callWith(t, f, "stella", `{"action":"identity"}`); r.Code != 1 || !strings.Contains(string(r.Output), "no commit identity") || strings.Contains(string(r.Output), "hook") {
 		t.Fatalf("unset: %d %q", r.Code, r.Output)
 	}
@@ -138,5 +138,21 @@ func TestIdentityNeedsNoManualHook(t *testing.T) {
 	r, _ = callWith(t, f, "stella", `{"action":"identity","args":["--name","x","--email","x@y.z","--reason","r"]}`)
 	if r.Code != 1 || !strings.Contains(string(r.Output), "coordinator's verb") || strings.Contains(string(r.Output), "hook in first") {
 		t.Fatalf("set: %d %q", r.Code, r.Output)
+	}
+}
+
+// identity with no flags on a coordinator's row is a read too: nova-sprint asks for a coordinator's hook, which the bus
+// hook Nexus keeps would have refused, and the identity is read from show's snapshot with no hook run (the 2026-12-01
+// dogfood: a coordinator's identity call answered by a refused hook).
+func TestIdentityOnCoordinatorRowNeedsNoHook(t *testing.T) {
+	coordRefused := result{Output: []byte("SPRINT REFUSED identity: hook in first: nova-sprint hook --as coord --role coordinator\n"), Code: 1}
+	hookRefused := result{Output: []byte("SPRINT REFUSED hook: the bus hook for coord is held by nexus-server\n"), Code: 1}
+	f := &fake{answers: []result{coordRefused, {Output: []byte(bigSnapshot(3))}, hookRefused}}
+	r, err := callWith(t, f, "coord", `{"action":"identity"}`)
+	if err != nil || r.Code != 0 || !strings.HasPrefix(string(r.Output), "IDENTITY sprint-bot <bot@example.invalid>\n") {
+		t.Fatalf("%v %d %q", err, r.Code, r.Output)
+	}
+	if len(f.calls) != 2 || !slices.Contains(f.calls[1].argv, "show") || !slices.Contains(f.calls[1].argv, "coord") {
+		t.Fatalf("not read from show alone: %+v", f.calls)
 	}
 }

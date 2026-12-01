@@ -615,6 +615,50 @@ void pickingAnotherAccountReplacesThePendingSignIn() {
     CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
 }
 
+// While a tab signs in to an account, the sign-in card highlights that account, never the one the session was on
+// (Glenn, 2026-12-01: "Signing in to glenn.fiedler@gmail.com…" under a highlighted rowan@mas-bandwidth.com). Both
+// ways in: Enter on the card (sign_in:) and /select. Plant: drop signingIn from FrameHost::previewAccounts; the
+// highlight stays on "first".
+void signInCardHighlightsTheAccountBeingSignedIn() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 37;
+    chat->info = {"chat", "claude", "first", "", ""};
+    std::string offered;    // the account whose flow the server opened for this window, once claimed
+    auto publish = [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({std::make_shared<sync::SessionView>(*chat)});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", true}, {"second", "Second", true},
+                                                {"third", "Third", true}}}});
+        if (!offered.empty())
+            w.link.state.sessions.setOffers({sync::SignInOffer{.id = 41, .account = offered, .provider = "claude",
+                                                                .opener = w.host.signIn.opener.token()}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    const auto highlighted = [&] {
+        const auto picker = w.view.previewAccounts(0);
+        return picker ? picker->options.at(picker->highlighted).name : std::string("(none)");
+    };
+    publish();
+    CHECK(highlighted() == "first");                    // nothing pending: the session's account
+    w.view.accountAction("sign_in:second");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SignInClaim && w.link.sent.back().account == "second");
+    CHECK(w.host.signingIn(37) == "second");
+    CHECK(highlighted() == "second");
+    offered = "second";
+    publish();                                          // frames go by while the browser is open
+    CHECK(w.host.signingIn(37) == "second");
+    CHECK(highlighted() == "second");
+    // The arrows step from the account being signed in.
+    w.view.pickerCommand("next");
+    CHECK(w.view.accountPicker && w.view.accountPicker->options.at(w.view.accountPicker->highlighted).name == "third");
+    w.view.pickerCommand("cancel");
+    w.view.selectAccount("third");                      // a newer pick replaces it, and the card follows
+    CHECK(highlighted() == "third");
+}
+
 void enterDuringAccountSwitchWaitsForServerState() {
     Window w("chat");
     auto session = std::make_shared<sync::SessionView>();
@@ -942,7 +986,7 @@ void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
     Window w("ada");
     auto& sounds = w.view.windowApp.surface;
     sounds.sendChirp = Chirp{520, 690, 65, 0.045f};
-    sounds.nudgeChirp = Chirp{784, 1175, 240, 0.083f, true, 2};
+    sounds.nudgeChirp = Chirp{660, 990, 220, 0.053f, false, 2};
     std::vector<std::string> played;
     w.view.playChirp = [&](const Chirp& cue) {
         played.push_back(&cue == &sounds.nudgeChirp ? "nudge" : &cue == &sounds.sendChirp ? "send" : "other");
@@ -969,6 +1013,12 @@ void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
     persons = 1;
     publish(w.link.sent.size() + 1);
     CHECK((played == std::vector<std::string>{"send"}));
+    // The scanner (View::scanners, as the round keeps it while ada works): a send does not flash it.
+    const auto tab = w.model.tab(w.model.active()).id;
+    w.view.time = 5;
+    w.view.scanners[tab].started = 1;
+    w.view.scanners[tab].spans = {{0, 3}};
+    CHECK(w.view.scanners[tab].nudged == -100);
     // The empty Enter's take-queue: the nudge at once, and the take sent for ada's session.
     played.clear();
     w.view.takeQueue();
@@ -976,6 +1026,8 @@ void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
           w.link.sent.back().session == 7);
     CHECK((played == std::vector<std::string>{"nudge"}));
     const std::uint64_t take = w.link.sent.size();
+    // and flashes ada's scanner now, its sweep from the left (the round draws it: scanner_glow.h ScannerNudge).
+    CHECK(w.view.scanners[tab].nudged == 5 && w.view.scanners[tab].spans.empty() && w.view.scanners[tab].started == 1);
     // A state from before the server applied the take changes nothing; the one it opened the next turn in, with the
     // queued prompts as its prompt, makes no blip after the nudge.
     publish(take);
@@ -986,6 +1038,7 @@ void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
     persons = 3;
     publish(take + 1);
     CHECK((played == std::vector<std::string>{"nudge", "send"}));
+    CHECK(w.view.scanners[tab].nudged == 5);      // the send moved nothing of the scanner's
     // A take the server applied without a turn to open (its queue gone by then) keeps no mark for a later prompt.
     played.clear();
     w.view.takeQueue();
@@ -1014,6 +1067,7 @@ int main() {
     signInNoticeEndsOnTheNextKey();
     signInProgressEndsWithItsFlow();
     pickingAnotherAccountReplacesThePendingSignIn();
+    signInCardHighlightsTheAccountBeingSignedIn();
     enterDuringAccountSwitchWaitsForServerState();
     logoutUsesTheConfirmedAccountAndReturnsToSignIn();
     savedStateShowsTheSelectedEmailWithoutStartingSignIn();

@@ -364,16 +364,18 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	if role == "" || workBoard(r.Verb) {
 		return first, nil
 	}
+	if r.Verb == "identity" && len(args) == 0 {
+		// Reading the identity is a read, on any row: it is in the snapshot show prints, which needs no hook. A hook run
+		// for it would enrol a worker on a coordinator's verb, or be refused on a coordinator's row, whose bus hook
+		// Nexus keeps.
+		return identityFromShow(ctx, l, ai, env, run, first)
+	}
 	if role == "worker" {
 		switch who := whoRuns(ctx, l, r.Verb, run); {
 		case slices.Contains(who, "worker"):
 		case slices.Equal(who, []string{"coordinator"}):
 			// A coordinator's verb from a worker's row: hooking it in would enrol it as a worker and nova-sprint would
 			// refuse the verb anyway. Nexus keeps the AI's bus hook, so the refusal never asks it to hook in by hand.
-			if r.Verb == "identity" && len(args) == 0 {
-				// Reading the identity is no coordinator's act: it is in the snapshot show prints, which needs no hook.
-				return identityFromShow(ctx, l, ai, env, run, first)
-			}
 			return result{Output: []byte(fmt.Sprintf("SPRINT REFUSED %s: %s is the coordinator's verb (nova-sprint help %s: "+
 				"who: coordinator) and your sprint row is a worker's; Nexus keeps your bus hook, so there is nothing for you "+
 				"to hook in. Ask the coordinator, or read the record with nexus_sprint show.\n", r.Verb, r.Verb, r.Verb)), Code: 1}, nil

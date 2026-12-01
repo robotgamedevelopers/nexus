@@ -320,7 +320,7 @@ tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
 # instance (69 s on two workers) and the wide one run nightly.
-tlc_test(tlc_supervisor_limit MCSupervisor MCSupervisorLimit.cfg pass)
+tlc_test(tlc_supervisor_limit MCSupervisor MCSupervisorLimit.cfg pass NIGHTLY)
 tlc_test(tlc_supervisor_limit_two MCSupervisor MCSupervisorLimitTwo.cfg pass WORKERS 8 NIGHTLY CAP 900)
 tlc_test(tlc_supervisor_limit_wide MCSupervisor MCSupervisorLimitWide.cfg pass WORKERS 8 NIGHTLY CAP 900)
 # The limit with the AI taken out of ais.json and put back (MCSupervisorLimitAI.cfg: 15,450 states, 40 s on
@@ -446,7 +446,7 @@ tlc_test(tlc_supervisor_witness_stale_never_retired WSupStaleNeverRetired WSupSt
 # agents, a continuation written twice.
 tlc_test(tlc_supervisor_agents MCSupervisor MCSupervisorAgents.cfg pass WORKERS 4)
 tlc_test(tlc_supervisor_agents_recover MCSupervisor MCSupervisorAgentsRecover.cfg pass WORKERS 8 NIGHTLY CAP 0)
-tlc_test(tlc_supervisor_limits MCSupervisor MCSupervisorLimits.cfg pass WORKERS 4)
+tlc_test(tlc_supervisor_limits MCSupervisor MCSupervisorLimits.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_supervisor_limits_wide MCSupervisor MCSupervisorLimitsWide.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_witness_stop_idle_anyway WSupStopIdleAnyway WSupStopIdleAnyway.cfg action
          PROPERTY AgentStopForLast)
@@ -554,7 +554,7 @@ tlc_test(tlc_supervisor_trace_faulty_recover_rejected SupervisorTrace Supervisor
 # ended Rowan's child agents: KeepsAgents); the code's walks (take_queue_walk: the supervisor and the shipped server
 # policy) checked against the spec, and a walk that reads the Enter as a plain stop rejected (a step the spec cannot
 # take), and one that also stops the turn it leaves running rejected by KeepsAgents itself.
-tlc_test(tlc_take_queue TakeQueue TakeQueue.cfg pass)
+tlc_test(tlc_take_queue TakeQueue TakeQueue.cfg pass NIGHTLY)
 foreach(witness Drop:invariant:QueuedOnceInOrder NoStop:invariant:OneTurn Single:action:JoinTakesAll
                 StopAgents:invariant:KeepsAgents)
     string(REPLACE ":" ";" parts "${witness}")
@@ -657,14 +657,15 @@ if(NOT WIN32)
                  -DWALK_OUT=PlacementTraceData.tla)
         endif()
         add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${placement_tlc})
-        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${T_WORKERS})
+        nexus_tlc_processors(${T_WORKERS} processors)
+        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${processors})
     endfunction()
 
     # The spec on its small instances, every invariant, and VerbsEnd under fairness.
     # spec: 306,768 states, 50 s on 4 workers, a shard of its own (ci.yml, placement-spec), capped at the shards' 80 s;
     # seq: 73,043 states, 9 s on 4 workers.
     placement_tlc_test(tlc_placement_spec Placement.cfg Placement pass WORKERS 4 CAP 80)
-    placement_tlc_test(tlc_placement_seq PlacementSeq.cfg Placement pass WORKERS 4)
+    placement_tlc_test(tlc_placement_seq PlacementSeq.cfg Placement pass WORKERS 4 NIGHTLY)
     placement_tlc_test(tlc_placement_large PlacementLarge.cfg Placement pass WORKERS 8 NIGHTLY CAP 600)
     placement_tlc_test(tlc_placement_seq_three PlacementSeqThree.cfg Placement pass WORKERS 8 NIGHTLY CAP 600)
 
@@ -828,7 +829,8 @@ if(NOT WIN32)
                  -DWALK_OUT=HandoverTraceData.tla)
         endif()
         add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${placement_tlc})
-        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${T_WORKERS})
+        nexus_tlc_processors(${T_WORKERS} processors)
+        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${processors})
     endfunction()
 
     handover_tlc_test(tlc_handover_spec Handover.cfg Handover pass WORKERS 4 CAP 80)
@@ -836,20 +838,20 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_legacy HandoverLegacy.cfg Handover pass WORKERS 4 CAP 80)
     handover_tlc_test(tlc_handover_large HandoverLarge.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
     # Where a launchd agent's supervisor runs the server: starts handed to it, the lock with them (Sup, Await).
-    handover_tlc_test(tlc_handover_agent HandoverAgent.cfg Handover pass WORKERS 4 CAP 120)
+    handover_tlc_test(tlc_handover_agent HandoverAgent.cfg Handover pass WORKERS 4 CAP 120 NIGHTLY)
     handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80)
     # The person's `nexus-server stop` around a handover: the supervisor honours it only with no handover unfinished.
-    handover_tlc_test(tlc_handover_agent_stop HandoverAgentStop.cfg Handover pass WORKERS 4 CAP 80)
+    handover_tlc_test(tlc_handover_agent_stop HandoverAgentStop.cfg Handover pass WORKERS 4 CAP 80 NIGHTLY)
     # A launch agent's supervisor that cannot read build 2: a handover to 2 is refused before anything changes.
-    handover_tlc_test(tlc_handover_agent_unread HandoverAgentUnread.cfg Handover pass WORKERS 4 CAP 120)
+    handover_tlc_test(tlc_handover_agent_unread HandoverAgentUnread.cfg Handover pass WORKERS 4 CAP 120 NIGHTLY)
     # The swap (docs/builds.md "The swap"): the running server execs the target in place with its drivers.
-    handover_tlc_test(tlc_handover_swap HandoverSwap.cfg Handover pass WORKERS 4 CAP 80)
+    handover_tlc_test(tlc_handover_swap HandoverSwap.cfg Handover pass WORKERS 4 CAP 80 NIGHTLY)
     handover_tlc_test(tlc_handover_swap_cut_resume HandoverSwapCutResume.cfg Handover pass WORKERS 4 CAP 80)
     # Both swap builds work: the adopt is reached (witness swap_adopts_work) and every property holds over it.
-    handover_tlc_test(tlc_handover_swap_works HandoverSwapWorks.cfg Handover pass WORKERS 4 CAP 80)
+    handover_tlc_test(tlc_handover_swap_works HandoverSwapWorks.cfg Handover pass WORKERS 4 CAP 80 NIGHTLY)
     handover_tlc_test(tlc_handover_witness_swap_adopts_work witnesses/HSwapAdoptsWork.cfg Handover action
                       PROPERTY SwapNeverAdoptsWork)
-    handover_tlc_test(tlc_handover_agent_swap HandoverAgentSwap.cfg Handover pass WORKERS 4 CAP 180)
+    handover_tlc_test(tlc_handover_agent_swap HandoverAgentSwap.cfg Handover pass WORKERS 4 CAP 180 NIGHTLY)
     handover_tlc_test(tlc_handover_agent_swap_wide HandoverAgentSwapWide.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
     handover_tlc_test(tlc_handover_witness_await_superseded_fails witnesses/HAwaitSupersededFails.cfg Handover temporal
                       PROPERTY StartServes WORKERS 8 NIGHTLY CAP 600)
@@ -1014,7 +1016,8 @@ if(NOT WIN32)
                  -DWALK_OUT=SupervisionTraceData.tla)
         endif()
         add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${placement_tlc})
-        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${T_WORKERS})
+        nexus_tlc_processors(${T_WORKERS} processors)
+        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${processors})
     endfunction()
 
     supervision_tlc_test(tlc_supervision_spec Supervision.cfg Supervision pass WORKERS 4 CAP 80)
@@ -1119,7 +1122,8 @@ if(NOT WIN32)
                  -DWALK_OUT=MigrationTraceData.tla)
         endif()
         add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${migration_tlc})
-        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${T_WORKERS})
+        nexus_tlc_processors(${T_WORKERS} processors)
+        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${processors})
     endfunction()
 
     # The spec on its small instances and liveness (CutAnywhereResumes):
@@ -1224,7 +1228,8 @@ if(NOT WIN32)
                  -DWALK_OUT=TakeoverTraceData.tla)
         endif()
         add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${placement_tlc})
-        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${T_WORKERS})
+        nexus_tlc_processors(${T_WORKERS} processors)
+        set_tests_properties(${name} PROPERTIES LABELS ${label} ${ctest_timeout} PROCESSORS ${processors})
     endfunction()
 
     takeover_tlc_test(tlc_takeover_spec Takeover.cfg Takeover pass WORKERS 4 CAP 80)

@@ -1001,7 +1001,8 @@ std::optional<AccountPicker> FrameHost::previewAccounts(int direction) const {
     const auto tab = model->tab(model->active()).id;
     const auto* session = accountState_.find(mirror.session(tab));
     if (!session || accountSelections_.contains(session->id)) return std::nullopt;
-    return AccountPicker::open(tab, *session, *roster, direction, view->windowApp.centeredAccounts);
+    return AccountPicker::open(tab, *session, *roster, direction, view->windowApp.centeredAccounts,
+                               signingIn(session->id));
 }
 
 const sync::ServerAI* FrameHost::rosterOf(sync::SessionId id) const {
@@ -1536,6 +1537,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             action.session = session;
             nudges_[session] = link->send(std::move(action));
             view->chirp(view->windowApp.surface.nudgeChirp);
+            view->nudgeScanner(model->tab(model->active()).id);    // and the scanner flashes, its sweep from the left
         }
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.

@@ -264,7 +264,14 @@ struct HelpOverlay {
     std::uint64_t sheetGeneration = 0, plannedGeneration = ~std::uint64_t(0);
     std::map<std::pair<int, int>, std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)>> fonts;   // by size, weight
     const PrFontSet* fontSet = nullptr;     // the set the fonts were made from
+    // The banner (docs/nexus-banner.png, carried in the program: helpBannerSource), opened once. It is drawn from the
+    // window's first frame, too small to see, while the sheet is closed, so that its texture is on the device before
+    // the sheet first opens and the sheet never shows without it (Builder::helpBannerWarm).
+    std::unique_ptr<const PrTextureSource, void (*)(const PrTextureSource*)> banner{nullptr, prTextureSourceRelease};
+    bool bannerTried = false;
+    PrLayoutNode bannerNode = kPrLayoutNodeNone;   // the banner as the last round drew it, in the sheet or warming
 };
+
 
 struct View {
     WindowCalendar calendar;
@@ -482,10 +489,19 @@ struct View {
         unsigned count = 1;
         bool busy = false;
         double changed = -100, started = 0, time = 0;
+        double nudged = -100;                   // the last nudge: the flash, and the sweep from the left (ScannerNudge)
         float spread = 0;
         ScannerSpans spans;                     // the lamps the head crosses, by cycle (scanner_glow.h)
     };
     std::unordered_map<std::size_t, Scanner> scanners;
+    // The empty Enter that interrupts the AI of tab "tab" (Tab::id) at the frame's time: its scanner flashes and its sweep
+    // starts again from the left (scanner_glow.h ScannerNudge). A tab with no scanner drawn yet has nothing to flash.
+    void nudgeScanner(std::size_t tab) {
+        const auto found = scanners.find(tab);
+        if (found == scanners.end()) return;
+        found->second.nudged = time;
+        found->second.spans.clear();     // the sweep's cycles count again from the nudge
+    }
     double time = 0;                            // the frame's time in seconds, for the busy cursor's breathe
     size_t energyTab = SIZE_MAX;
     std::string energyAccount;
@@ -630,6 +646,10 @@ inline bool disconnectedHolds(const View& view) {
         return false;
     return sync::disconnectCovers(view.model->tab(view.model->active()).kind);
 }
+// The banner's texture source, opened from the bytes the program carries the first time it is asked for: null if it
+// did not open.
+const PrTextureSource* helpBannerSource(View& view);
+
 
 // Opens the help sheet from the client policy's help event (view.application), at its top: false, with view.problem
 // saying why, when the policy gives none. Closes it.
