@@ -3947,7 +3947,7 @@ struct Builder {
         cursor.seconds /= look.transcriptStyle.cursorSpeed;
         const double light = animate ? cursor.opposite(scannerClock()) : 1.0;
         const auto level = uint8_t(std::lround(light * 255));
-        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
+        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.prompt.caretPeak) * 64));
         const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
         const auto glowed = lampGlow(look, lamp, level, 255, drawnWidth, k());
         auto decoration = prLayoutDecorationStyleDefault();
