@@ -233,6 +233,22 @@ if(NOT WIN32)
 endif()
 
 if(NEXUS_LINK)
+    # The server's test seams (src/server/test_seams.h): ignored by the shipped program's build of them, read by the
+    # test build's (test_seams_test.cpp).
+    add_executable(server_seams_shipped_test test_seams_test.cpp)
+    target_link_libraries(server_seams_shipped_test PRIVATE nexus_test_seams_off)
+    target_compile_options(server_seams_shipped_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME server_unit_seams_shipped COMMAND server_seams_shipped_test)
+    set_tests_properties(server_unit_seams_shipped PROPERTIES LABELS unit TIMEOUT 30)
+    add_executable(server_seams_test_build_test test_seams_test.cpp ${CMAKE_SOURCE_DIR}/src/server/test_seams_on.cpp
+        ${CMAKE_SOURCE_DIR}/src/server/flush_gate.cpp)
+    target_compile_definitions(server_seams_test_build_test PRIVATE NEXUS_SEAMS_ON=1)
+    target_include_directories(server_seams_test_build_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(server_seams_test_build_test PRIVATE nexus_store)
+    target_compile_options(server_seams_test_build_test PRIVATE ${NEXUS_WARNINGS})
+    add_test(NAME server_unit_seams_test_build COMMAND server_seams_test_build_test)
+    set_tests_properties(server_unit_seams_test_build PROPERTIES LABELS unit TIMEOUT 30)
+
     foreach(test bus_attachment_functional bus_listener_functional bus_grants_functional)
         add_executable(${test} ${test}.cpp)
         target_compile_options(${test} PRIVATE ${NEXUS_WARNINGS})
@@ -280,7 +296,7 @@ if(NEXUS_LINK)
         target_compile_options(bus_chat_probe PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(bus_chat_probe PRIVATE nexus_link)
         add_test(NAME bus_chat_functional COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py ${NEXUS_SERVER_PROGRAM}
+            ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py $<TARGET_FILE:nexus-server-seams>
             $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:bus_chat_probe>)
         set_tests_properties(bus_chat_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
     endif()
