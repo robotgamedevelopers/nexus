@@ -695,8 +695,9 @@ bool open(void* context, PrStudioWindow* window) {
         }
     }
     a.reopen.clear();
-    // A link the system could not open (no browser): the window says so on the sign-in card and shows again, as
-    // openExternal hid it to give the browser the screen.
+    // A link the system could not open (no browser): the window shows again, as openExternal hid it to give the
+    // browser the screen. The card carries no status text (view.cpp accountPanel, the owner's rule); setup says when a
+    // desktop has no default browser (server/setup.h browser).
     a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window), [&a] {
         a.browserMissing = true;
         if (PrApp* app = a.wakeApp.load()) prAppWake(app);
@@ -998,7 +999,6 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
     if (e->kind == PrAppEventKind_Wake && a.browserMissing.exchange(false)) {
-        a.host.signIn.browserMissing = true;
         // Through the rules, as the hotkey: a Show they did not answer would keep the keyboard noted from before the
         // hand-off, and the next frame (Wayland gives the keyboard after the map) would hide it as a blur.
         if (a.overlay && !(overlayVisible(a) && overlayActive(a)))

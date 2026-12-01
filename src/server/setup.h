@@ -24,6 +24,8 @@
 //              and starts the server from this session instead (it does not come back after a restart). A Linux
 //              build with the window gets the window's unit too, nexus-window.service, which starts it hidden in
 //              each graphical session, and now when one is up
+//   browser    Linux with the window: a desktop with no default web browser (xdg-mime) is said, as the sign-in
+//              page opens in one on this machine
 //   hotkey     Linux with the window: the desktop's own shortcut for Alt-backtick, which runs `nexus --toggle`
 //              (GNOME: bound here through gsettings; any other desktop: the line to bind is printed)
 //   confirm    the server answers SERVING on the placed build
