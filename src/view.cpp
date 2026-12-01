@@ -2565,12 +2565,12 @@ struct Builder {
     // An entry the transcript leaves out (a hidden tool or notice): the items skip it and the find bar finds nothing in
     // it.
     bool hiddenEntry(const Entry& e) const { return hiddenEntry(e, view.hideMode); }
-    // In hide mode (`hide`), every entry but the AI's prose and the person's messages too (hideModeKeeps).
+    // In hide mode (`hide`), also AI-to-AI talk, chatter and the AI's command-line activity (hideModeKeeps).
     bool hiddenEntry(const Entry& e, bool hide) const {
         // An account switch shows in its blue bubble in hide mode too, whatever the profile hides (Glenn, 2026-11-30:
         // "If you auto switch to another account, show it to me").
         if (!switchLine(e).empty()) return false;
-        return !hideModeKeeps(e.kind, e.answer, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
+        return !hideModeKeeps(look.transcriptStyle, e, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
                     e.text.starts_with("Agent:") || e.text.starts_with("SendMessage:") ||
                     e.text.starts_with("mcp__nexus__nexus_bus_send:") ||
                     e.text.starts_with("nexus_bus_send:"))) ||
@@ -5692,6 +5692,8 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         look.flags = surface.flags;
         if (look.transcriptStyle.showNotices != askedTranscript.showNotices ||
             look.transcriptStyle.hiddenNoticeFragments != askedTranscript.hiddenNoticeFragments ||
+            look.transcriptStyle.hideModeKinds != askedTranscript.hideModeKinds ||
+            look.transcriptStyle.hideModeNoticeFragments != askedTranscript.hideModeNoticeFragments ||
             look.transcriptStyle.showTools != askedTranscript.showTools ||
             look.transcriptStyle.codeSizeOffset != askedTranscript.codeSizeOffset ||
             look.transcriptStyle.listItemGapLines != askedTranscript.listItemGapLines ||

@@ -311,7 +311,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     for (auto i = prJsonFirst(d, obj); i != kPrJsonMissing; i = prJsonAfter(d, obj, i)) {
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
-                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "show_tools" && key != "reply_width" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
+                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
                 key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
@@ -346,6 +346,42 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             const auto text = stringAt(d, prJsonElement(d, hidden, i));
             if (text.empty() || text.size() > 256) return invalid();
             style.hiddenNoticeFragments.emplace_back(text);
+        }
+    }
+    // hide_mode: {"kinds": ["tool", "bus", "notice"], "notice_fragments": [...]} (docs/policy.md "Hide mode"). The AI's
+    // prose and the person's messages are never hidden, so "ai" and "person" are no kinds it takes.
+    const auto hideMode = prJsonMember(d, obj, {"hide_mode", 9});
+    if (hideMode != kPrJsonMissing) {
+        const auto invalid = [&] {
+            why = "transcript_style.hide_mode must be an object with \"kinds\" (an array of \"tool\", \"bus\" and "
+                  "\"notice\") and \"notice_fragments\" (an array of at most 32 nonempty strings, each at most 256 bytes)";
+            return false;
+        };
+        if (prJsonKind(d, hideMode) != PrJsonKind_Object) return invalid();
+        for (auto i = prJsonFirst(d, hideMode); i != kPrJsonMissing; i = prJsonAfter(d, hideMode, i)) {
+            const auto key = stringAt(d, i);
+            if (key != "kinds" && key != "notice_fragments") return invalid();
+        }
+        const auto kinds = prJsonMember(d, hideMode, {"kinds", 5});
+        if (kinds != kPrJsonMissing) {
+            if (prJsonKind(d, kinds) != PrJsonKind_Array) return invalid();
+            style.hideModeKinds.clear();
+            for (unsigned i = 0; i < prJsonCount(d, kinds); ++i) {
+                const auto name = stringAt(d, prJsonElement(d, kinds, i));
+                if (name == "tool") style.hideModeKinds.push_back(EntryKind::Tool);
+                else if (name == "bus") style.hideModeKinds.push_back(EntryKind::Bus);
+                else if (name == "notice") style.hideModeKinds.push_back(EntryKind::Notice);
+                else return invalid();
+            }
+        }
+        const auto fragments = prJsonMember(d, hideMode, {"notice_fragments", 16});
+        if (fragments != kPrJsonMissing) {
+            if (prJsonKind(d, fragments) != PrJsonKind_Array || prJsonCount(d, fragments) > 32) return invalid();
+            for (unsigned i = 0; i < prJsonCount(d, fragments); ++i) {
+                const auto text = stringAt(d, prJsonElement(d, fragments, i));
+                if (text.empty() || text.size() > 256) return invalid();
+                style.hideModeNoticeFragments.emplace_back(text);
+            }
         }
     }
     const auto messageInks = prJsonMember(d, obj, {"message_inks", 12});
@@ -860,6 +896,15 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
     return true;
 }
 } // namespace
+
+bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why) {
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    if (!prJsonParse(doc.get(), {json.data(), json.size()}, nullptr)) {
+        why = "transcript_style is not JSON";
+        return false;
+    }
+    return readTranscriptStyle(doc.get(), 0, style, why);
+}
 
 PrAppHotkey overlayBinding(policy::Host& host, std::string& why) {
     const auto answer = host.decide({}, "app.overlay", "{}", why);
