@@ -1037,6 +1037,20 @@ std::string Drivers::retireForSignOut(const std::string& account) {
     return {};
 }
 
+Drivers::AccountUse Drivers::accountUse(const std::string& account) const {
+    AccountUse use;
+    for (const auto& [id, slot] : slots_) {
+        (void)id;
+        const auto& sup = slot.sup;
+        if (!sup.alive() || sup.driverAccount() != account) continue;
+        use.inUse = true;
+        // Any work the driver holds runs on the access token: a turn, a driver starting, a background agent or
+        // command (Supervisor::holdsWork). A driver held (its token refused) holds none.
+        use.busy = use.busy || (!sup.held() && sup.holdsWork());
+    }
+    return use;
+}
+
 void Drivers::signedIn(const std::string& account) {
     const Millis now = options_.clock();
     for (auto& [id, t] : slots_) {

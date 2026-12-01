@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -98,5 +99,46 @@ private:
     };
     std::map<std::string, Told> told_;
 };
+
+// The renewals asked now, for verified Claude accounts whose driver's token was refused (docs/secrets.md "A refused
+// token is checked before a sign-in is asked"; models/Renewal.tla Lock with forced). A refused token is no lost login:
+// the server renews it (--now), and the drivers held for it start again on the stored token. Every refusal is answered:
+// by a run asked for it, or by the run already running when it came; a run that ends with no answer (deferred: the
+// endpoint unreachable, the account busy; or a refusal nexus cannot get past alone) leaves it owed, asked again at the
+// renewer's pace. Only when kMax answers came within kWindowMs of each other is a further refusal the login's end.
+// Time is an argument.
+class RenewAsked {
+public:
+    static constexpr std::uint64_t kWindowMs = 10ULL * 60 * 1000;
+    static constexpr int kMax = 2;
+
+    // A driver's token on `account` was refused; `running`: a run for it is running now. True: a renewal answers it.
+    // False: the login's end, and the person signs in.
+    bool refused(const std::string& account, bool running, std::uint64_t now);
+    // Whether a run with --now is wanted for `account`; urgent: at once, else at the renewer's pace (owed).
+    bool asked(const std::string& account) const { return asked_.contains(account) || owed_.contains(account); }
+    bool urgent(const std::string& account) const { return asked_.contains(account); }
+    // The run for `account` starts (or none can: no login stored): the ask is taken. True: it was asked.
+    bool take(const std::string& account);
+    // A run for `account` ended with `outcome` (renewed, not-due, deferred, interrupted, revoked, or a refusal);
+    // `forced`: it was asked (--now). True: start the drivers held on the account again, on the stored token (it was
+    // renewed, or a refusal waited for this run and the stored token is live).
+    bool ended(const std::string& account, bool forced, const std::string& outcome, std::uint64_t now);
+
+private:
+    struct Streak {
+        std::uint64_t last = 0;
+        int count = 0;
+    };
+    std::set<std::string> asked_;      // a run now
+    std::set<std::string> owed_;       // a run with --now at the renewer's pace: the last asked ended with no answer
+    std::set<std::string> waiting_;    // a refusal waits for the run running now
+    std::map<std::string, Streak> answered_;
+};
+
+// The outcome a renewal run's answer stands for. An interrupted or revoked answer is about the login the run read:
+// when the stored login changed while it ran (a sign-in saved over it, waiting for the account's lock), it is of no
+// login now, and stands for not-due. `before` and `after`: the stored login's digest at the run's start and end.
+std::string renewOutcome(const std::string& outcome, const std::string& before, const std::string& after);
 
 } // namespace nexus::server

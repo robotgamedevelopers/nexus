@@ -330,7 +330,13 @@ function(tlc_test name module cfg expect)
         if(NOT T_PYSCRIPT)
             set(T_PYSCRIPT wake_walk.py)
         endif()
-        list(APPEND defs -DPYTHON=${NEXUS_PYTHON3} -DPYWALK=${PROJECT_SOURCE_DIR}/drivers/rpc/${T_PYSCRIPT}
+        # PYSCRIPT: a walk of drivers/rpc, by name, or any walk by its path from the repository's root.
+        if(T_PYSCRIPT MATCHES "/")
+            set(pywalk ${PROJECT_SOURCE_DIR}/${T_PYSCRIPT})
+        else()
+            set(pywalk ${PROJECT_SOURCE_DIR}/drivers/rpc/${T_PYSCRIPT})
+        endif()
+        list(APPEND defs -DPYTHON=${NEXUS_PYTHON3} -DPYWALK=${pywalk}
              -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
         if(T_DATA)
             list(APPEND defs -DDATA=${T_DATA})
@@ -997,6 +1003,34 @@ foreach(row "reopen;Reopen;FlowLive" "stuck_cut;StuckCut;SelectionSettles" "doub
 endforeach()
 # A conversation's login switch (models/LoginSwitch.tla): it moves only once the new sign-in succeeds, and no driver
 # runs on a deleted login; its reversed witnesses, the move-first picker and a sign-out that leaves the driver.
+# Renewal.tla (models/Renewal.tla): a verified Claude login's renewal, at the level of its files (the store, its
+# temporary file, the write-ahead journal), with two renewer runs cut at every step and an endpoint that rotates and
+# ends the login on a reuse. Each reversed witness is a bug we had or nearly had (the model's header names them).
+tlc_test(tlc_renewal_spec Renewal Renewal.cfg pass WORKERS 4)
+tlc_test(tlc_renewal_double_use_rejected Renewal witnesses/WRenewalDoubleUse.cfg invariant PROPERTY PresentedAtMostTwice)
+tlc_test(tlc_renewal_retry_lost_rejected Renewal witnesses/WRenewalRetryLost.cfg invariant PROPERTY PresentedAtMostTwice)
+tlc_test(tlc_renewal_under_turn_rejected Renewal witnesses/WRenewalUnderTurn.cfg invariant PROPERTY NoTurnBroken)
+tlc_test(tlc_renewal_use_before_save_rejected Renewal witnesses/WRenewalUseBeforeSave.cfg invariant
+         PROPERTY SavedNotOlder)
+tlc_test(tlc_renewal_send_first_rejected Renewal witnesses/WRenewalSendFirst.cfg invariant PROPERTY PresentedAtMostTwice)
+tlc_test(tlc_renewal_third_send_rejected Renewal witnesses/WRenewalThirdSend.cfg invariant PROPERTY PresentedAtMostTwice)
+tlc_test(tlc_renewal_after_save_rejected Renewal witnesses/WRenewalAfterSave.cfg invariant PROPERTY NeverAfterSuccessor)
+tlc_test(tlc_renewal_no_guard_rejected Renewal witnesses/WRenewalNoGuard.cfg invariant PROPERTY PresentedAtMostTwice)
+tlc_test(tlc_renewal_refused_again_rejected Renewal witnesses/WRenewalRefusedAgain.cfg invariant
+         PROPERTY OneSendAfterUnknown)
+# The code bound to it: tests/server/renewal_walk.py runs the real helper's renew and access (cut in forked children),
+# and TLC checks each trace; the faulty walk (the helper as it was: its own unfinished renewal no bar to sending again)
+# must be rejected.
+# Each trace takes 5 s or more on a CI runner (walk and TLC): seed 4 (an upgrade with an older helper's spent stage,
+# then resends, cuts and sign-ins) runs per commit, the other starts nightly.
+tlc_test(tlc_renewal_trace_seed_4 RenewalTrace RenewalTrace.cfg pass PYWALK
+         PYSCRIPT tests/server/renewal_walk.py DATA RenewalTraceData SEED 4 STEPS 400)
+foreach(seed 1 2 3)
+    tlc_test(tlc_renewal_trace_seed_${seed} RenewalTrace RenewalTrace.cfg pass PYWALK NIGHTLY
+             PYSCRIPT tests/server/renewal_walk.py DATA RenewalTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_renewal_trace_faulty_resend_rejected RenewalTrace RenewalTrace.cfg deadlock PYWALK
+         PYSCRIPT tests/server/renewal_walk.py DATA RenewalTraceData SEED 1 STEPS 400 FAULTY resend)
 tlc_test(tlc_login_switch_spec LoginSwitch LoginSwitch.cfg pass)
 tlc_test(tlc_login_switch_before_sign_in_rejected LoginSwitch witnesses/WSwitchBeforeSignIn.cfg invariant
          PROPERTY SwitchLandsSignedIn)
