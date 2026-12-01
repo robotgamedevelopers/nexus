@@ -1318,7 +1318,8 @@ int nexusClientMain(int argc, char** argv) {
     RestartParent restartFrom;
     const bool restarted = restartFrom.take() && state == nullptr && !usage && !shot && !printConfig;
 #else
-    const bool restarted = false;
+    // No /restart on Windows. Not const: a const false makes each test of it below a constant condition (MSVC C4127).
+    bool restarted = false;
 #endif
     if (state == nullptr) {
         std::string homeWhy;
