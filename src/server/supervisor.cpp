@@ -149,8 +149,10 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
         out_.durable = true;
     }
     // Working when the server stopped: the AI is told to go on, as a system prompt, before anything else that waits.
-    // A continuation still owed goes on by itself, and is the AI's next send already.
-    if (interrupted && state_.continuationPrompt.empty()) {
+    // A continuation still owed goes on by itself, and is the AI's next send already; so does the prompt a recovery
+    // put first just before the stop: one is enough (Supervisor.tla Resumed, OneResumeAtATime).
+    const bool told = !state_.waiting.empty() && state_.waiting.front() == kInterruptedPrompt;
+    if (interrupted && state_.continuationPrompt.empty() && !told) {
         putFirst(kInterruptedPrompt);
     }
     if (state_.working) {

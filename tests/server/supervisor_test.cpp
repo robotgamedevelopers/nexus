@@ -2050,6 +2050,20 @@ bool argvHas(const Command& c, const std::string& a, const std::string& b) {
     return false;
 }
 
+// A recovery wrote the prompt to go on and ended the idle driver, and the server stopped before the driver exited,
+// with child agents still running, so the working mark was kept: the next server tells the AI to go on once, not twice
+// (Supervisor.tla OneResumeAtATime).
+void testRecoverThenRestart() {
+    Supervisor s = recovering();
+    s.message(ChildAgents{1}, kStart + 2);
+    harnessFails(s, kStart + 3);
+    s.tick(kStart + 13);
+    CHECK(s.phase() == Phase::Ending && s.state().working);
+    CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    Supervisor r = make(committed(s));
+    CHECK(r.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !r.state().working);
+}
+
 void testRecover() {
     const std::string resume = kInterruptedPrompt;
 
@@ -2900,6 +2914,7 @@ const Group kGroups[] = {
     {"restart", testRestart},
     {"interrupted", testInterrupted},
     {"recover", testRecover},
+    {"recover_ending_restart", testRecoverThenRestart},
     {"system_prompts", testSystemPrompts},
     {"recover_restart", testRecoverAcrossRestart},
     {"continuation", testContinuation},

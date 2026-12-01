@@ -20,6 +20,13 @@ NoKeepsOwedWork == FALSE
 \* WSupResumeAsPerson.cfg).
 YesShowsSystemPrompt == TRUE
 
+\* For an instance that takes no reports of child agents, the harness's own work or limits (`AgentReports <- NoReports`,
+\* `LimitReports <- NoReports`): every instance but MCSupervisorReports.cfg, whose state spaces stay as they were.
+NoReports == FALSE
+
+\* For an instance that takes one limit report in a behaviour (`MaxLimitReports <- OneLimit`).
+OneLimit == 1
+
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.
 OmitOutput(history, event) == history
 =============================================================================
