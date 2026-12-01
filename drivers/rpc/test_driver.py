@@ -359,6 +359,24 @@ class Protocol(unittest.TestCase):
             self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 2, 1])
             self.assertEqual(events[-1]["outcome"], "ok", events)
 
+    def test_muse_host_start_closes_the_children_its_last_host_left(self):
+        # models/MuseRoster.tla: the roster a new host reads back holds children of the host that stopped; the driver
+        # closes each one not ended before the turn, and leaves the ended ones. A functional test (the fake harness
+        # runs as a process); test_muse_roster.py holds the same rules as unit tests.
+        def row(child, status):
+            return {"subagentId": child, "agentPath": f"main/{child}", "depth": 1, "controlStatus": status,
+                    "resultReady": status == "resultReady"}
+        roster = [row("subagent-1", "running"), row("subagent-2", "accepted"), row("subagent-3", "resultReady"),
+                  row("subagent-4", "recoveryPending"), row("subagent-5", "closed")]
+        with self.driver("muse") as (p, home):
+            (home / "muse-roster.json").write_text(json.dumps(roster))
+            events = self.reply(p, 1)
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            closed = [json.loads(line) for line in (home / "closed.jsonl").read_text().splitlines()]
+            self.assertEqual(closed, ["subagent-1", "subagent-2", "subagent-4"])
+            methods = (home / "methods.log").read_text().splitlines()
+            self.assertLess(methods.index("subagent/close"), methods.index("turn/start"))
+
     def test_muse_subagents_outlive_the_turn_and_wake_the_ai(self):
         # Muse 1.4.25 kept alive after the AI's turn ended with a worker running (fixtures/muse-1.4.25-subagent-
         # after-turn.json): the worker's end comes after the turn's done, then Muse begins a turn of its own with the
@@ -1185,10 +1203,12 @@ class MuseAgentCount(unittest.TestCase):
             control("item/updated", "a", "running"),
         ]), [1, 1, 2, 1, 1, 0, 1])
 
-    def test_a_sub_agent_awaiting_recovery_still_counts(self):
+    def test_a_sub_agent_awaiting_recovery_does_not_count(self):
         # Muse 1.4.25's SubagentControlStatus (muse schema generate-json-schema --experimental): recoveryPending is a
-        # child Muse will resume, with no result yet, so it runs on; manualReconciliation needs a person and runs
-        # nothing. Uncounted, a recovering child left a kept host at zero, released after IDLE_GRACE with it.
+        # child whose host stopped under it. Its runtime is gone, Muse resumes it only when told to (its
+        # recovery_available record carries wake_policy do_not_wake), and the driver closes it
+        # (backends.muse_recovered, models/MuseRoster.tla), so nothing runs: Aurora's roster of 2026-11-30 held such
+        # children all evening. manualReconciliation needs a person and runs nothing.
         def control(method, key, state):
             method, params = self.item(method, key)
             params["item"]["controlStatus"] = state
@@ -1196,7 +1216,7 @@ class MuseAgentCount(unittest.TestCase):
         self.assertEqual(self.counts([
             control("item/started", "a", "running"), control("item/updated", "a", "recoveryPending"),
             control("item/updated", "a", "running"), control("item/updated", "a", "manualReconciliation"),
-        ]), [1, 1, 1, 0])
+        ]), [1, 0, 1, 0])
 
 
 class RecordedMuseAgents(unittest.TestCase):

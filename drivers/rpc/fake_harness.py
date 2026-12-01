@@ -203,6 +203,16 @@ for line in sys.stdin:
             assert p["configId"] == "thought_level" and p["value"] in LEVELS[model]
             effort = p["value"]
         result = {"configOptions": config_options()}
+    elif m == "subagent/list" and mode == "muse":
+        # The driver reads the roster at each host's start (backends.muse_sweep): a test's roster, else none.
+        assert p["sessionId"] == session
+        roster = home / "muse-roster.json"
+        result = {"subagents": json.loads(roster.read_text()) if roster.exists() else []}
+    elif m == "subagent/close" and mode == "muse":
+        assert p["sessionId"] == session and isinstance(p["commandId"], str) and isinstance(p["reason"], str)
+        with open(home / "closed.jsonl", "a") as f:
+            f.write(json.dumps(p["subagentId"]) + "\n")
+        result = {"commandId": p["commandId"], "status": "accepted"}
     elif m == "session/set_model" or m == "session/setModel":
         chose(p.get("modelId", p.get("model")))
     elif acp_held is not None and (m == "_x.ai/interject" or (m == "session/prompt" and mode == "antigravity")):

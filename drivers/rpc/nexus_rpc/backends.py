@@ -347,15 +347,17 @@ class MuseAgents:
     and item/completed each carrying the whole item (its MSP schema, muse schema generate-json-schema). An item
     counts while its status is "inProgress"; any other status, or its item/completed, ends it. A sub-agent's item
     also ends at its controlStatus: Muse 1.4.25 keeps the item inProgress once the child's result is ready
-    (fixtures/muse-1.4.25-subagent-wait.json), so it counts only while accepted, starting, running, closing or
-    recoveryPending (Muse 1.4.25's SubagentControlStatus: a child it will resume has no result yet). An end
+    (fixtures/muse-1.4.25-subagent-wait.json), so it counts only while accepted, starting, running or closing
+    (Muse 1.4.25's SubagentControlStatus). A child Muse marks recoveryPending runs nothing: its runtime ended with the
+    host it ran on (recovery_available, runtime_restarted_without_live_child_handle, wake_policy do_not_wake), Muse
+    resumes it only when told to, and the driver closes it (muse_recovered, models/MuseRoster.tla). An end
     Muse never reports leaves it counted until the turn ends, when the driver reaps the host and every agent with it
     (Turn.run then reports zero). A Muse AI with the served tools starts sub-agents with Muse's subagent_spawn
     (muse_account.chat_command); the reminder roster is empty, so it starts no reminder agent."""
 
     KINDS = {"subagent", "reminderChild"}
     METHODS = {"item/started", "item/updated", "item/completed"}
-    RUNNING = {"accepted", "starting", "running", "closing", "recoveryPending"}
+    RUNNING = {"accepted", "starting", "running", "closing"}
 
     def __init__(self):
         self.running = set()
@@ -371,6 +373,66 @@ class MuseAgents:
                     live = item["controlStatus"] in self.RUNNING
                 (self.running.add if live else self.running.discard)(key)
         return len(self.running)
+
+# Muse's control statuses that end a child: its result is ready, or it is closed. Every other status, a status this
+# driver does not know among them (the enum is open), is a child that holds one of the root's execution slots
+# (agents.execution_capacity, 8 with the root's own unless configured): Muse 1.4.25 refuses a spawn with
+# root_capacity_exhausted while they are full.
+MUSE_ENDED = {"resultReady", "closed"}
+MUSE_CLOSE_REASON = ("Nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (a restart). "
+                     "Spawn it again to run its work.")
+
+
+async def muse_close(rpc, sid, child):
+    """Owner-closes the child (subagent/close): its slot in the root's pool is freed and its item ends. A refusal is
+    logged with its cause and the next host start tries again (muse_sweep); it never fails the AI's turn."""
+    try:
+        await rpc.call("subagent/close", {"commandId": uuid7(), "sessionId": sid, "subagentId": child,
+                                          "reason": MUSE_CLOSE_REASON})
+    except Failure as error:
+        logging.warning("muse: could not close the sub-agent %s, whose runtime ended with its host: %s", child, error)
+        return False
+    return True
+
+
+async def muse_sweep(rpc, sid):
+    """Run at every start of a Muse host, before any turn: closes each child the session's roster holds that has not
+    ended (models/MuseRoster.tla Sweep). Muse runs its sub-agents in the host's own process, so at a host's start none
+    is running, whatever the roster says. Muse 1.4.25 keeps holding a root slot for each of them: one still
+    accepted, starting or running until its recovery scan, which runs after session/resume answers (and passes over a
+    child that was never bound to a session), and then one recoveryPending until something waits on it. Aurora's
+    spawns were refused root_capacity_exhausted all evening of 2026-11-30 by children of hosts that had stopped at
+    15:25 and 15:54. Returns the children closed."""
+    try:
+        listed = await rpc.call("subagent/list", {"sessionId": sid})
+    except Failure as error:
+        logging.warning("muse: could not read the sub-agent roster at the host's start: %s", error)
+        return []
+    rows = listed.get("subagents") if isinstance(listed, dict) else None
+    if not isinstance(rows, list):
+        logging.warning("muse: the sub-agent roster at the host's start was not a list of sub-agents: %r", listed)
+        return []
+    closed = []
+    for row in rows:
+        child = row.get("subagentId") if isinstance(row, dict) else None
+        if isinstance(child, str) and row.get("controlStatus") not in MUSE_ENDED and await muse_close(rpc, sid, child):
+            closed.append(child)
+    if closed:
+        logging.warning("muse: closed %d sub-agent%s left from the host's last run, whose runtime ended with it: %s",
+                        len(closed), "" if len(closed) == 1 else "s", ", ".join(closed))
+    return closed
+
+
+async def muse_recovered(rpc, sid, method, params):
+    """A child Muse reports recoveryPending is one whose host stopped under it (its recovery scan, which may come after
+    muse_sweep read the roster): the driver closes it at once, so its slot is free for the next spawn
+    (models/MuseRoster.tla NoticeClose). Returns whether it closed one."""
+    item = params.get("item") if method in MuseAgents.METHODS else None
+    if (isinstance(item, dict) and item.get("kind") == "subagent" and item.get("controlStatus") == "recoveryPending"
+            and isinstance(item.get("subagentId"), str)):
+        return await muse_close(rpc, sid, item["subagentId"])
+    return False
+
 
 class GrokAgents:
     """The sub-agents a Grok turn started that are running (models/RpcChildAgents.tla).
@@ -853,6 +915,7 @@ async def muse(rpc, turn):
         await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
     turn.session_model = turn.model
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
+    await muse_sweep(rpc, sid)
     turn.sid = sid
     turn.agents = MuseAgents()
     await muse_prompt(rpc, turn)
@@ -872,6 +935,7 @@ async def muse_turn(rpc, turn, tid):
         if params.get("sessionId") != sid:
             continue
         turn.child_agents(agents.update(method, params))
+        await muse_recovered(rpc, sid, method, params)
         if method == "item/completed":
             item = params["item"]
             if item.get("turnId") == tid and item.get("kind") == "agentMessage":
@@ -936,6 +1000,7 @@ async def muse_idle(rpc, turn):
         if params.get("sessionId") != sid:
             continue
         turn.child_agents(agents.update(method, params))
+        await muse_recovered(rpc, sid, method, params)
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         if item.get("kind") == "subagent" and item.get("controlStatus") == "resultReady":
             result = item.get("result") if isinstance(item.get("result"), dict) else {}
