@@ -551,6 +551,8 @@ void everyBindingOnTheSheet() {
             CHECK(group.title != "More");
             for (const auto& row : group.rows) {
                 CHECK(!row.text.empty() && !row.keys.empty());
+                // The overlay's hotkey is the system's (a key code, registered with the OS), not a window binding.
+                if (row.id == "overlay") continue;
                 for (const auto& chord : row.chords) {
                     PrAppKey key{};
                     PrAppModifierFlags modifiers{};
