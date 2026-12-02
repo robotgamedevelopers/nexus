@@ -1920,6 +1920,7 @@ bool Drivers::serve(Millis now, bool* changed) {
         bool usageLimit;
     };
     std::vector<Report> reports;
+    std::vector<sync::SessionId> modelLimits;   // a model limit just committed: the server may switch the model
     // The drivers' trees, looked at every kJobRefreshMs while they run; the ended drivers' processes past their grace.
     if (now >= nextLook_ && alive()) {
         nextLook_ = now + kJobRefreshMs;
@@ -1970,6 +1971,8 @@ bool Drivers::serve(Millis now, bool* changed) {
             if (!run(id, std::move(out), now, true, changed)) {
                 return false;
             }
+            if (const sync::StoredSession* s = store_.find(id); hub_ && s && s->driver.modelLimitPending)
+                modelLimits.push_back(id);
         } else if (showOpen(id, t) && changed != nullptr) {
             *changed = true;    // text that only grew changes nothing durable: it shows as the open entry
         }
@@ -2010,6 +2013,15 @@ bool Drivers::serve(Millis now, bool* changed) {
                 *changed = true;
             }
         }
+    }
+    // A model limit is the model's, never the account's (OutOfCredits.tla ModelLimit): the policy may move the session
+    // to another model by itself (Hub::switchModelAfterLimit), and the work goes on there through configured().
+    for (const sync::SessionId id : modelLimits) {
+        const std::string words = hub_->switchModelAfterLimit(id);
+        if (hub_->failed()) return false;
+        if (words.empty()) continue;
+        log(id, "a model limit: " + words);
+        if (changed != nullptr) *changed = true;
     }
     // Receiving can start another driver. Finish traversing slots before admitting peer turns.
     for (const auto& send : mail_) {

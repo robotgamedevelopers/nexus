@@ -188,6 +188,8 @@ struct Server {
     std::string home;
     std::set<pid_t> pids;               // every driver seen running
     std::uint64_t num = 1;
+    // The server policy bundle the hub applies (empty: the packaged rules), as `nexus-server policy` applies one.
+    std::string serverBundle;
 
     // `recoveries`: how many recoveries of a broken session the drivers run in a window (0, off, unless a case
     // tests them: turn_error_recovers).
@@ -206,7 +208,7 @@ struct Server {
         options.recoveryBackoff = {50, 100, 200};
         options.buildHold = buildHold;
         drivers = std::make_unique<Drivers>(store, std::move(options));
-        hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
+        hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get(), [this] { return serverBundle; });
         drivers->attach(*hub);
         if (secrets) {
             files = std::make_unique<AccountFiles>(*fs, dir + "/accounts");
@@ -1313,9 +1315,43 @@ void busContinuation(Server& s, const std::string& dir, const std::string& fake)
     CHECK(!has(compacted, "review final draft") && !has(compacted, "notify the editor"));
 }
 
-// Exercise the same decision a window sees across the wire. The first process has already done work;
-// either choice continues it under the explicitly selected account and model in a second process.
+// The packaged server rules as an applied bundle, with `fable_fallback_auto` set false in their config: a Fable limit
+// offers the person the choice again, as before Glenn's "please automatically switch to opus" (2026-12-02).
+std::string noAutoSwitchBundle(const std::string& dir) {
+    const std::string rules = std::string(NEXUS_SOURCE_DIR) + "/policy/rules/";
+    const auto json = [](const std::string& text) {
+        std::string out = "\"";
+        for (const char c : text) {
+            if (c == '"' || c == '\\') out += std::string("\\") + c;
+            else if (c == '\n') out += "\\n";
+            else if (c == '\t') out += "\\t";
+            else if (static_cast<unsigned char>(c) < 0x20) {
+                char escaped[8];
+                std::snprintf(escaped, sizeof escaped, "\\u%04x", static_cast<unsigned>(c));
+                out += escaped;
+            } else out += c;
+        }
+        return out + "\"";
+    };
+    std::string sources;
+    for (const std::string name : {"server.star", "server/conversation.star", "server/sessions.star",
+                                   "server/wall.star"})
+        sources += std::string(sources.empty() ? "" : ",") + json(name) + ":" + json(readFile(rules + name));
+    std::string config = readFile(rules + "config.json");
+    const auto brace = config.find('{');
+    if (brace == std::string::npos) return {};
+    config.insert(brace + 1, "\"fable_fallback_auto\":false,");
+    const std::string path = dir + "/no-auto-switch.json";
+    writeFile(path, "{\"version\":1,\"side\":\"server\",\"sources\":{" + sources + "},\"config\":" + config + "}");
+    return path;
+}
+
+// Exercise the same decision a window sees across the wire, with a policy that offers it (fable_fallback_auto false).
+// The first process has already done work; either choice continues it under the explicitly selected account and model
+// in a second process.
 void fableChoice(Server& s, const std::string& dir, const std::string& fake, bool switchAccount) {
+    s.serverBundle = noAutoSwitchBundle(dir);
+    CHECK(!s.serverBundle.empty());
     setUpAccounts(s, dir, fake, "count-starts " + dir + "/starts\nrecord " + dir + "/launches\n"
         "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"claude\",\"features\":[\"limit\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
@@ -1385,6 +1421,64 @@ void fableChoice(Server& s, const std::string& dir, const std::string& fake, boo
     const auto transcript = s.transcript();
     CHECK(std::count(transcript.begin(), transcript.end(), "P finish both sections") == 1);
     CHECK(std::count(transcript.begin(), transcript.end(), "F Second section done.") == 1);
+}
+
+// Out of Fable on Claude (Glenn, 2026-12-02: "seeing as in this session YOU ARE THE SAME ACCOUNT", "If you are out of
+// fable on Claude, please automatically switch to opus." and "(and put up a notification)"): the driver reports the
+// text Claude gave, as a model limit, or (`reading`) as a usage limit with its own reading showing Fable alone used up.
+// The account is not out and not moved; the server switches the session to Opus at the same effort, says so, and the
+// interrupted work is answered on Opus. Then the person's /model to another model, and the next prompt is answered on
+// it.
+void fableAuto(Server& s, const std::string& dir, const std::string& fake, bool reading) {
+    const std::string said = "Claude reported a rate limit (rate_limit: You're out of usage credits. Switch to another "
+        "model to continue.)";
+    const std::string limit = reading
+        ? "on-start 1 emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":40}\n"
+          "on-start 1 emit {\"kind\":\"quota\",\"minutes\":300,\"used_percent\":12}\n"
+          "on-start 1 emit {\"kind\":\"quota\",\"minutes\":10080,\"model\":\"Fable\",\"used_percent\":100}\n"
+          "on-start 1 emit {\"kind\":\"error\",\"cause\":\"" + said + "\",\"fix\":\"check the reported limit and reset "
+          "time\",\"code\":\"usage-limit\"}\n"
+        : "on-start 1 emit {\"kind\":\"error\",\"cause\":\"" + said + "\",\"fix\":\"check the reported limit and reset "
+          "time\",\"code\":\"model-limit\"}\n";
+    setUpAccounts(s, dir, fake, "count-starts " + dir + "/starts\nrecord " + dir + "/launches\n"
+        "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"claude\",\"features\":[\"limit\"]}\n"
+        "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
+        "send\nrecord-send " + dir + "/sends\n"
+        "on-start 1 emit {\"kind\":\"session\",\"id\":\"fable-session\"}\n"
+        "on-start 1 emit {\"kind\":\"text\",\"delta\":\"First section done.\"}\n" + limit +
+        "on-start 2 emit {\"kind\":\"text\",\"delta\":\"Second section done.\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
+        "send\nrecord-send " + dir + "/sends\nemit {\"kind\":\"text\",\"delta\":\"Third.\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\nhang\n", "claude");
+    for (const char* name : {"a1", "a2"}) s.hub->reportSignedIn(name, true);
+    CHECK(s.hub->apply(s.action(sync::ActionKind::SetAccount, "a1")));
+    CHECK(s.hub->apply(s.action(sync::ActionKind::SetModel, "fable")));
+    CHECK(s.hub->apply(s.action(sync::ActionKind::SetEffort, "medium")));
+    s.send("finish both sections");
+
+    // The server switched by itself, and the work went on on Opus, answered.
+    CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
+    const auto& info = s.store.find(kAda)->info;
+    CHECK(info.model == "opus" && info.effort == "medium" && info.account == "a1" && !info.autoAccount);
+    CHECK(!s.driver().modelLimitPending && s.driver().continuationPrompt.empty());
+    CHECK(has(readFile(dir + "/sends"), "send 2:"));
+    CHECK(s.sup().model() == "opus");     // the continuation went to a driver told Opus
+    const auto transcript = s.transcript();
+    CHECK(std::count_if(transcript.begin(), transcript.end(), [](const std::string& line) {
+        return has(line, "Switched to Opus (medium): out of Fable credits"); }) == 1);
+    CHECK(std::count(transcript.begin(), transcript.end(), "F Second section done.") == 1);
+    // Nothing of the account: not out, no "Out of credits", not known out.
+    CHECK(!s.hub->state().find(kAda)->credits.out);
+    CHECK(s.hub->creditChecks().known("a1").verdict != sync::CreditVerdict::Out);
+    for (const std::string& line : s.logged) CHECK(!has(line, "reached its usage limit"));
+
+    // The person's /model to another model, and the next prompt is answered on it.
+    CHECK(s.hub->apply(s.action(sync::ActionKind::SetModel, "sonnet")));
+    s.send("and the third");
+    CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 4; }, 10));
+    CHECK(s.store.find(kAda)->info.model == "sonnet" && s.sup().model() == "sonnet");
+    const auto after = s.transcript();
+    CHECK(std::count(after.begin(), after.end(), "F Third.") == 1);
 }
 
 // A session on no account, whose AI's driver takes one: no driver starts, and the session is told how to link an
@@ -2548,6 +2642,8 @@ int main(int argc, char** argv) {
                 {"usage_limit", usageLimit}, {"out_of_credits", outOfCredits}, {"continuation", continuation}, {"bus_continuation", busContinuation},
                 {"fable_switch_account", [](Server& s, const std::string& d, const std::string& f) { fableChoice(s, d, f, true); }},
                 {"fable_switch_model", [](Server& s, const std::string& d, const std::string& f) { fableChoice(s, d, f, false); }},
+                {"fable_auto_opus", [](Server& s, const std::string& d, const std::string& f) { fableAuto(s, d, f, false); }},
+                {"fable_reading_opus", [](Server& s, const std::string& d, const std::string& f) { fableAuto(s, d, f, true); }},
                 {"limit_unsupported", limitUnsupported}, {"no_account", noAccount},
                 {"ai_removed", aiRemoved}, {"ai_back_limited", aiBackLimited},
                 {"ai_removed_starting", aiRemovedStarting}, {"ai_back_before_stop", aiBackBeforeStop},

@@ -2536,6 +2536,66 @@ void testCreditsHeld() {
 // the hold: before it, the report with no time wrote 0 over the known time, the bubble lost its "Resets at" line and
 // wakes and bus messages went to the account again. A newer report that gives a time replaces it; credits back, it
 // goes.
+// Fable's own limit is the model's, never the account's (Glenn, 2026-12-02: "seeing as in this session YOU ARE THE SAME
+// ACCOUNT"; OutOfCredits.tla NoAccountOutForModel): a usage-limit error while the driver's own reading shows Fable alone
+// used up holds the work for a choice of model and marks nothing of the account (no usage limit to the hub, no bubble,
+// no rotation). The account's own windows used up, or a driver told another model, keep the account's limit.
+void testFableOnlyLimit() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    struct Case {
+        const char* name;
+        std::vector<Quota> readings;
+        std::string model;
+        bool modelLimit;
+    };
+    const std::vector<Case> cases = {
+        {"fable alone", {{10080, 40, ""}, {300, 10, ""}, {10080, 100, "Fable"}}, "", true},
+        {"fable alone, on fable", {{10080, 40, ""}, {10080, 100, "Fable"}}, "fable", true},
+        {"the week used up", {{10080, 100, ""}, {10080, 100, "Fable"}}, "", false},
+        {"the short window used up", {{10080, 40, ""}, {300, 100, ""}, {10080, 100, "Fable"}}, "", false},
+        {"no reading of the week", {{10080, 100, "Fable"}}, "", false},
+        {"fable not used up", {{10080, 40, ""}, {10080, 80, "Fable"}}, "", false},
+        {"on opus", {{10080, 40, ""}, {10080, 100, "Fable"}}, "opus", false},
+    };
+    for (const Case& k : cases) {
+        Output o;
+        Config here = c;
+        here.model = k.model;
+        Supervisor s(here, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        for (const Quota& q : k.readings) s.message(q, kStart);
+        const Output limit = s.message(Error{"out of usage credits", "switch", 1, ErrorCode::UsageLimit}, kStart);
+        if (k.modelLimit) {
+            CHECK(!limit.usageLimit && s.state().modelLimitPending && !s.awaitingRotation());
+            CHECK(!s.limitErrored() && s.state().continuationPrompt == "go");
+        } else {
+            CHECK(limit.usageLimit && !s.state().modelLimitPending);
+        }
+        if (limit.usageLimit) s.rotationExhausted();     // as Drivers does, on the account's limit alone
+        if (k.modelLimit != !s.credits().out) std::fprintf(stderr, "fable_only_limit: case %s\n", k.name);
+        CHECK(k.modelLimit == !s.credits().out);
+    }
+    // A reading from an earlier driver is not this one's: a new driver starts with none.
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    s.message(Quota{10080, 40, ""}, kStart);
+    s.message(Quota{10080, 100, "Fable"}, kStart);
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart);
+    s.setAccount("second", kStart);       // the idle driver is ended: the next starts afresh
+    s.exited("exited with status 0", kStart);
+    s.setAccount("first", kStart);
+    s.prompt("again", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    const std::uint64_t open = s.state().openTurn;
+    CHECK(open != 0);
+    CHECK(s.message(Error{"out of usage credits", "wait", open, ErrorCode::UsageLimit}, kStart).usageLimit);
+}
+
 void testCreditsKept() {
     Config c = config();
     c.account = "first";
@@ -3318,6 +3378,7 @@ const Group kGroups[] = {
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},
+    {"fable_only_limit", testFableOnlyLimit},
     {"credits_kept", testCreditsKept},
     {"credits_switch", testCreditsSwitch},
     {"credits_cursor", testCreditsCursor},

@@ -599,6 +599,31 @@ void test('a reported Fable cap is a model choice; a transient throttle stays an
     }
 });
 
+void test('"switch to another model" is a model limit, whatever window the rejection names (Glenn, 2026-12-02)', async () => {
+    // The text Claude gave when Fable's credits ran out on an account with credits on its other models.
+    const said = 'You\'re out of usage credits. Switch to another model to continue.';
+    for (const window of [undefined, 'seven_day_fable', 'seven_day_opus', 'overage'] as const) {
+        const { host, driver } = await started();
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+        await settle();
+        host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: said }], 'rate_limit'),
+            ...(window ? [rateLimit(S, { status: 'rejected', rateLimitType: window })] : []),
+            result(S, { isError: true, result: said, cost: 0 }));
+        await settle();
+        const e = errorOf(host.take());
+        assert.equal(e.code, 'model-limit', `window ${window ?? 'none'}`);
+        assert.equal(e.resets_at, undefined);
+    }
+    // Out of usage credits with no word of another model stays the account's limit.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'You\'re out of usage credits.' }], 'rate_limit'),
+        result(S, { isError: true, result: 'You\'re out of usage credits.', cost: 0 }));
+    await settle();
+    assert.equal(errorOf(host.take()).code, 'usage-limit');
+});
+
 void test('the rejected subscription window scopes a failed turn, even when it follows the assistant error', async () => {
     for (const [window, code] of [['five_hour', 'usage-limit'], ['seven_day_fable', 'model-limit'],
         ['seven_day_opus', 'harness']] as const) {

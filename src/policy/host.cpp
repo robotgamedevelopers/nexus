@@ -356,6 +356,32 @@ int textZoom(Host& host, const std::string& path, int current, int delta, int lo
     return current;
 }
 
+namespace {
+
+std::string limitContext(const std::string& aiName, const std::string& account, const std::string& model) {
+    std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterBeginObject(w.get());
+    auto field = [&](const char* key, const std::string& value) {
+        prJsonWriterKey(w.get(), pr(key));
+        prJsonWriterString(w.get(), pr(value));
+    };
+    field("ai", aiName);
+    field("account", account);
+    field("model", model);
+    prJsonWriterEndObject(w.get());
+    const auto context = prJsonWriterText(w.get());
+    return std::string(context.data, context.size);
+}
+
+} // namespace
+
+bool switchModelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
+    const std::string& account, const std::string& model) {
+    std::string why;
+    const auto answer = host.decide(path, "switch_model_after_limit", limitContext(aiName, account, model), why);
+    return why.empty() && answer == "true";
+}
+
 std::string modelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
     const std::string& account, const std::string& model) {
     std::unique_ptr<PrJsonWriter, decltype(&prJsonWriterDestroy)> w(prJsonWriterCreate(), prJsonWriterDestroy);

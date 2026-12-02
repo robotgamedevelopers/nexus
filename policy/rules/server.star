@@ -26,6 +26,11 @@ def decide(event, context, config):
         return None
     if event == "model_after_limit":
         return config.get("fable_fallback_model", "opus")
+    if event == "switch_model_after_limit":
+        # Out of Fable on Claude, the session goes on on model_after_limit's model by itself, with a notice and a
+        # notification (Glenn, 2026-12-02: "If you are out of fable on Claude, please automatically switch to opus."
+        # and "(and put up a notification)"). False offers the person the choice instead.
+        return config.get("fable_fallback_auto", True)
     if event == "account_command":
         linked = context["linked"]
         current = context["current"]

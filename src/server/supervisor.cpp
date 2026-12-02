@@ -123,6 +123,21 @@ std::string quoted(const std::vector<std::string>& command) {
     return command.empty() ? std::string("(no program)") : "`" + command.front() + "`";
 }
 
+// Whether a usage limit reported on a driver told `model` (empty: the harness's default) is Fable's alone, by the
+// windows that driver read out: Fable's weekly window used up, the account's weekly window read and not, and its short
+// window not used up. A driver told another model by name hit no Fable limit.
+bool fableOnlyLimit(const std::map<std::pair<unsigned, std::string>, unsigned>& quota, const std::string& model) {
+    std::string lower = model;
+    for (char& c : lower) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if (!lower.empty() && lower.find("fable") == std::string::npos) return false;
+    const auto used = [&](unsigned minutes, const char* name) -> std::optional<unsigned> {
+        const auto it = quota.find({minutes, name});
+        return it == quota.end() ? std::nullopt : std::optional<unsigned>(it->second);
+    };
+    const auto fable = used(10080, "Fable"), weekly = used(10080, ""), shortWindow = used(300, "");
+    return fable && *fable >= 100 && weekly && *weekly < 100 && (!shortWindow || *shortWindow < 100);
+}
+
 } // namespace
 
 EntryKind entryKind(Effect::What what) {
@@ -753,6 +768,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         const auto window = std::pair{q->minutes, q->model};
         if (out_.quota.size() < 16 || out_.quota.contains(window))
             out_.quota[window] = q->usedPercent;
+        if (driverQuota_.size() < 16 || driverQuota_.contains(window))
+            driverQuota_[window] = q->usedPercent;
     } else if (const Credential* c = std::get_if<Credential>(&message)) {
         out_.account = driverAccount_;
         out_.signedIn = c->billing == Billing::Subscription;
@@ -780,8 +797,12 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
               sentence(lastCause_)
             : config_.name + "'s driver reports: " + sentence(lastCause_) + " " + sentence(lastFix_);
         const bool current = !e->turn || (*e->turn == open && open != 0);
-        const bool accountLimit = e->code == ErrorCode::UsageLimit;
-        const bool modelLimit = e->code == ErrorCode::ModelLimit;
+        // A usage limit while the driver's own reading shows Fable alone used up is Fable's limit: a model limit,
+        // which holds that model and never the account (OutOfCredits.tla ModelLimit; Glenn, 2026-12-02).
+        const bool fableOnly = e->code == ErrorCode::UsageLimit && fableOnlyLimit(driverQuota_, driverModel_);
+        const ErrorCode code = fableOnly ? ErrorCode::ModelLimit : e->code;
+        const bool accountLimit = code == ErrorCode::UsageLimit;
+        const bool modelLimit = code == ErrorCode::ModelLimit;
         // An in-flight turn finishes on its original payer after a selection changes. A cap
         // reported by that turn hands the unfinished work to the payer already selected.
         const bool replacementSelected = !config_.account.empty() && config_.account != driverAccount_;
@@ -792,15 +813,15 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
         if (!e->turn) {
             effect(Effect::What::Notice, std::move(text));
-            problem(std::string(errorCodeName(e->code)), lastCause_);
+            problem(std::string(errorCodeName(code)), lastCause_);
         } else if (*e->turn == open && open != 0) {
             effect(Effect::What::Error, std::move(text), open);
             turnErrored_ = true;
             limitErrored_ = accountLimit;
             // A usage or model limit is no broken session: the account's own paths (rotation, the person's choice)
             // go on from it. A missing login is: owed, it recovers once the account signs in.
-            turnErrorRecovers_ = e->code != ErrorCode::UsageLimit && e->code != ErrorCode::ModelLimit;
-            problem(std::string(errorCodeName(e->code)), lastCause_);
+            turnErrorRecovers_ = code != ErrorCode::UsageLimit && code != ErrorCode::ModelLimit;
+            problem(std::string(errorCodeName(code)), lastCause_);
         }
         // an error of a turn not open (the one a driver writes as it refuses a line) is dropped: it exits next
         if (checkpoint) {
@@ -1374,6 +1395,7 @@ void Supervisor::startDriver(Millis now) {
     lastCause_.clear();
     lastFix_.clear();
     driverAccount_ = config_.account;
+    driverQuota_.clear();
     driverEmail_ = expectedEmail(config_.command);
     driverCwd_ = config_.cwd;
     driverAdmin_ = config_.admin && !config_.limited;
