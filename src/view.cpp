@@ -2983,6 +2983,7 @@ struct Builder {
         const auto& query = bar.matches.query();
         field.text = sv(query);
         const auto edit = prKitTextField(kit, row, field, PrKitFieldStyle{});
+        view.textFields.push_back(edit);
         prKitPlace(kit, edit, {.width = prKitPercent(40), .flex = PrKitFlex_Fixed});
         bar.field = edit;
         if (bar.focus) {
@@ -5205,6 +5206,7 @@ struct Builder {
         highlight = faded(promptPulse(selected.anchor != selected.caret, look.ui.selection_pulse_amplitude), look.ui.selection_opacity);
         const auto selectionFill = highlight;
         PrLayoutNode edit = prKitTextArea(kit, box, area, PrKitFieldStyle{});
+        view.textFields.push_back(edit);
         highlight = savedHighlight;
         if (formChanged && focused && !prUiTextEditIsComposing(ui, edit)) {
             const auto end = uint32_t(area.text.size);
@@ -5477,6 +5479,7 @@ struct Builder {
         field.inputKind = PrAppTextInputKind_Password;
         const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{});
         view.secretField = edit;
+        view.textFields.push_back(edit);
         if (prUiFocus(ui) != edit) {
             prUiSetFocus(ui, edit);
         }
@@ -5926,6 +5929,7 @@ struct Builder {
         field.text = sv(typed);
         field.inputKind = PrAppTextInputKind_Email;   // a keyboard with @, and no capitals put in
         const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{});
+        view.textFields.push_back(edit);
         if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
         PrStringView changed{};
         if (prKitTextChanged(kit, edit, &changed)) choice->type(std::string_view(changed.data, changed.size));
@@ -6968,7 +6972,7 @@ struct Builder {
                     break;
                 }
                 case Panel::TextArea:
-                    drawTabTextArea(kit, window, model, asking == nullptr);
+                    view.textFields.push_back(drawTabTextArea(kit, window, model, asking == nullptr));
                     break;
                 case Panel::Label:
                     caption(element(window, Part::ReplyRow), view.windowApp.label, textStyle(PrKitTextRole_Body, kChatTone));
@@ -7603,6 +7607,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
 }
 
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
+    view.textFields.clear();
     Builder b{view, kit, kit->ui, kit->tree, *view.look, *view.model, {}};
     b.build(parent);
 }

@@ -9,5 +9,5 @@
 namespace nexus {
 using NativeTabDraw = void (*)(PrKit*, PrLayoutNode, Model&, bool canFocus);
 using NativeTabs = std::map<std::string, NativeTabDraw>;
-void drawTabTextArea(PrKit* kit, PrLayoutNode parent, Model& model, bool canFocus);
+PrLayoutNode drawTabTextArea(PrKit* kit, PrLayoutNode parent, Model& model, bool canFocus);
 }

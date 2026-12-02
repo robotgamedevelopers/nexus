@@ -2104,7 +2104,11 @@ bool FrameHost::event(const PrAppEvent& e) {
 bool editKeyTaken(const View& view, PrUi* ui, const PrAppEvent& e) {
     if (ui == nullptr || (e.kind != PrAppEventKind_KeyDown && e.kind != PrAppEventKind_KeyUp)) return false;
     const PrLayoutNode focus = prUiFocus(ui);
-    if (focus == kPrLayoutNodeNone || prUiTextEditView(ui, focus) == nullptr) return false;
+    // A text field the last round built (View::textFields): one that edits a value, as the prompt does with no style
+    // runs, has no PrTextEditView to tell it by.
+    if (focus == kPrLayoutNodeNone ||
+        std::find(view.textFields.begin(), view.textFields.end(), focus) == view.textFields.end())
+        return false;
     const auto held = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
     const auto is = [&](std::string_view chord) {
         PrAppKey key{};
