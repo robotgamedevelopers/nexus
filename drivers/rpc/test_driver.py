@@ -1367,6 +1367,16 @@ class ChildLabels(unittest.TestCase):
         out = self.emitted([self.spawn("a", "x" * 300)])
         self.assertEqual(len(out[0]["labels"][0]), 120)
 
+    def test_a_label_has_no_control_character(self):
+        # Every C0 and C1 control, DEL, and the separators: a label the server would refuse once ended the driver.
+        out = self.emitted([self.spawn("a", "a\x00b\x07c\x7fd\x85e\x9ff\u2028g")])
+        self.assertEqual(out[0]["labels"], ["a b c d e f g"])
+
+    def test_at_most_64_labels_go_and_the_count_stays(self):
+        out = self.emitted([self.spawn("c%02d" % i, "w%d" % i) for i in range(70)])
+        self.assertEqual(out[-1]["count"], 70)
+        self.assertEqual(len(out[-1]["labels"]), 64)
+
 
 class DeliveryQuery(unittest.TestCase):
     """nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave."""

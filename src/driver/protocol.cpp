@@ -396,6 +396,18 @@ public:
         return out;
     }
 
+    // An optional array of strings read for display only: anything else under `key` reads as none, never a failure.
+    std::vector<std::string> lenientStrings(std::string_view key) {
+        std::vector<std::string> out;
+        const PrJsonValueIndex v = member(key);
+        if (v == kPrJsonMissing || prJsonKind(doc_, v) != PrJsonKind_Array) return out;
+        for (PrJsonValueIndex e = prJsonFirst(doc_, v); e != kPrJsonMissing; e = prJsonAfter(doc_, v, e)) {
+            if (prJsonKind(doc_, e) != PrJsonKind_String) return {};
+            out.emplace_back(view(prJsonString(doc_, e)));
+        }
+        return out;
+    }
+
     // An array of ids: whole numbers from 1 to kMaxInteger, strictly increasing (a queue is oldest first, and the server
     // numbers what it writes in order), at most kMaxQueued of them.
     std::vector<std::uint64_t> ids(std::string_view key) {
@@ -720,12 +732,13 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
             unsigned(f.integer("used_percent", true, 0, INT32_MAX).value_or(0)), f.str("model", false, true)}, f);
     if (kind == "child-agents") {
         ChildAgents m{static_cast<std::uint32_t>(f.integer("count", true, 0, UINT32_MAX - 1).value_or(0))};
-        m.labels = f.strings("labels", false);
-        if (m.labels.size() > m.count || m.labels.size() > kMaxChildLabels)
-            f.fail("has more \"labels\" than its \"count\", or more than 64");
-        for (const auto& label : m.labels)
-            if (breaksTheLine(label) || label.size() > kMaxChildLabel)
-                f.fail("has a label with a control character or a line break, or longer than 480 bytes; a label is one line");
+        // Labels are for display only, so a bad one never refuses the line (and never ends the driver): labels that are
+        // not an array of strings are dropped, those past the count or kMaxChildLabels are let go, and a label with a
+        // control character, a line break or more than kMaxChildLabel bytes reads as none ("unlabelled").
+        m.labels = f.lenientStrings("labels");
+        m.labels.resize(std::min<std::size_t>(m.labels.size(), std::min<std::size_t>(m.count, kMaxChildLabels)));
+        for (auto& label : m.labels)
+            if (breaksTheLine(label) || label.size() > kMaxChildLabel) label.clear();
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "tool") {

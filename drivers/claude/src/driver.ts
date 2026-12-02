@@ -511,6 +511,9 @@ export class Driver {
     private readonly foreground = new Map<string, string | undefined>();   // shells and the like, until backgrounded
     private readonly described = new Map<string, string>();   // each counted task's description, for the wake
     private readonly labels = new Map<string, string>();      // each task's own description, for who (writeChildren)
+    // The tool calls whose input named its own description (a Bash call's `description`): a shell task's label only
+    // then, since Claude Code otherwise labels it with the command itself, which friends never read (who).
+    private readonly explicit = new Set<string>();
     private finished: string[] = [];             // the agents that ended since the last turn or wake, with results
     private commands = 0;                        // and how many of those are background commands, not agents
     // Claude has results it will give the AI: a background task ended (not stopped) and no request has begun since.
@@ -775,7 +778,8 @@ export class Driver {
      * task_started (cut to one line of 120 characters; "" for none, or a shell backgrounded with none), only when one
      * has a label (docs/driver-protocol.md, child-agents labels). */
     private writeChildren(): void {
-        const labels = [...this.children.keys()].map((id) => cut(this.labels.get(id) ?? '', 120));
+        // At most 64 labels (the server lets go of more); the count stays the real number.
+        const labels = [...this.children.keys()].slice(0, 64).map((id) => cut(this.labels.get(id) ?? '', 120));
         this.write(labels.some((label) => label !== '')
             ? {kind: 'child-agents', count: this.children.size, labels}
             : {kind: 'child-agents', count: this.children.size});
@@ -1545,19 +1549,23 @@ export class Driver {
                 // (housekeeping) task, which the SDK says is no activity (models/ClaudeChildAgents.tla).
                 if (m.subtype === 'task_started' && m.ambient !== true) {
                     const agent = m.task_type === 'local_agent' || Boolean(m.subagent_type) || Boolean(m.spawn_depth);
+                    // An agent's description is its own (the Agent tool requires one); a shell's only where its call named one.
+                    const label = agent || (m.tool_use_id !== undefined && this.explicit.has(m.tool_use_id))
+                        ? oneLine(m.description) : '';
+                    if (m.tool_use_id !== undefined) this.explicit.delete(m.tool_use_id);
                     this.foreground.delete(m.task_id);
                     this.background.delete(m.task_id);
                     if (m.parent_task_id) this.nested.add(m.task_id); else this.nested.delete(m.task_id);
                     if (agent || m.is_backgrounded === true) {
                         this.children.set(m.task_id, m.run_id);
                         this.described.set(m.task_id, (agent ? 'a' : 'c') + oneLine(m.description));
-                        this.labels.set(m.task_id, oneLine(m.description));
+                        this.labels.set(m.task_id, label);
                         if (m.is_backgrounded === true && !this.nested.has(m.task_id)) this.background.add(m.task_id);
                     } else {
                         this.children.delete(m.task_id);
                         this.foreground.set(m.task_id, m.run_id);
                         // Kept for the moment it moves to the background: its label then (writeChildren).
-                        this.labels.set(m.task_id, oneLine(m.description));
+                        this.labels.set(m.task_id, label);
                     }
                 } else if (m.subtype === 'task_updated' && m.patch.is_backgrounded === true) {
                     // A foreground task moved to the background: it now outlives the turn.
@@ -1689,6 +1697,12 @@ export class Driver {
                 const name = cut(oneLine(b.name), 200) || 'tool';
                 this.write({ kind: 'tool', turn: t.turn, name, summary: toolSummary(b.name, b.input) });
                 this.record('tool');
+                const input: unknown = b.input;
+                if (typeof input === 'object' && input !== null && 'description' in input
+                    && typeof input.description === 'string' && input.description.trim() !== '') {
+                    this.explicit.add(b.id);
+                    if (this.explicit.size > 256) this.explicit.delete(this.explicit.values().next().value ?? '');
+                }
             }
         }
     }

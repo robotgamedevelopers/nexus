@@ -354,7 +354,7 @@ public:
         bool outOfCredits = false;
         std::uint64_t resetAt = 0;             // with outOfCredits: when they come back (Unix seconds; 0: not said)
         std::vector<std::string> credits;      // what is left of each usage window read, "5h 63% left"
-        std::string tool;                      // while working, the tool line the AI's turn shows last
+        std::string tool;                      // while working, the name of the tool its turn shows last (never its arguments)
         std::optional<std::uint64_t> toolMs;   // and how long since it came
         std::size_t waiting = 0;               // Nexus messages from other AIs waiting for its next turn
         unsigned restartsToday = 0;            // recoveries of its sessions since 00:00 UTC (Supervisor, kMaxRecoveries)

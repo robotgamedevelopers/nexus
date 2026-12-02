@@ -106,6 +106,24 @@ void test('each child agent carries its task\'s own description, for nexus_bus_s
     assert.ok(!said.flat().some((label) => label.includes('\n')));
 });
 
+void test('a shell is labelled only by a description its call named, and at most 64 labels go', async () => {
+    // Claude Code labels a shell whose Bash call named no description with its command: friends never read that.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_bash', is_backgrounded: true, task_id: 'sh',
+        tool_use_id: 'toolu_none', description: 'cat ~/.ssh/config | grep Host' } as const);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 1}]);
+    // Seventy agents: the count is seventy, the labels the first sixty-four.
+    const { host: many } = await started();
+    for (let i = 0; i < 70; i++)
+        many.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: `a${i}`, description: `w${i}` } as const);
+    await settle();
+    const last = many.take().filter((m) => m.kind === 'child-agents').at(-1);
+    assert.equal(last?.kind === 'child-agents' ? last.count : -1, 70);
+    assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 64);
+});
+
 void test('child agents: an ambient task, a late notification of an older run, and a new harness', async () => {
     const host = new TestHost();
     const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'gone-3', settingSources: [] });
