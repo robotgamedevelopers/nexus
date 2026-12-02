@@ -47,6 +47,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -417,6 +418,9 @@ public:
         bool operator==(const Written&) const = default;
     };
     const std::vector<Written>& written() const { return written_; }
+    // The messages written into the open turn that the harness has not taken in, oldest first, each with how long ago
+    // it was written (none when not known): held in the driver, which nexus_bus_status pending counts (Hub::busStatus).
+    std::vector<std::pair<std::string, std::optional<Millis>>> held(Millis now) const;
     const driver::Queue& reported() const { return reported_; }
     bool taken(std::uint64_t id) const;
     std::size_t untaken() const;      // written into the open turn and not yet taken in by the harness
@@ -551,7 +555,7 @@ private:
     // The queue's head, joined by `join` within the hub's text limit, written into the open turn as one steer, when the
     // driver takes it there now and nothing waits ahead of it (a prompt given back waits first, and the queue after it:
     // models/TakeQueue.tla QueuedOnceInOrder). Whether it was.
-    bool queueIntoTurn(const std::string& join);
+    bool queueIntoTurn(const std::string& join, Millis now);
     bool steering(const driver::DriverMessage& message, std::uint64_t open, Millis now);
     void giveBack();
     void cutWritten();
@@ -636,6 +640,9 @@ private:
     bool driverSettles_ = false;
     std::uint64_t nextWritten_ = 1;     // the next steer or follow-up's id: from 1, never reused in this server
     std::vector<Written> written_;      // written into the open turn, oldest first
+    // When each of written_ was written, by id: not in the snapshot (a swap's record does not carry it), so one adopted
+    // across a swap has no known age (held).
+    std::map<std::uint64_t, Millis> writtenAt_;
     driver::Queue reported_;            // the driver's last whole queue report for the open turn
     std::set<std::uint64_t> everReported_;  // every id it reported for the open turn
     bool settled_ = false;              // the open turn's settled has arrived

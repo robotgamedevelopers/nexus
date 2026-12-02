@@ -622,7 +622,7 @@ Output Supervisor::stop(Millis now) {
 // nothing queued.
 Output Supervisor::takeQueue(const std::string& join, Millis now) {
     if ((phase_ == Phase::Working || phase_ == Phase::Stopping) && state_.openTurn != 0 && !queue_.empty()) {
-        if (phase_ == Phase::Working && queueIntoTurn(join)) {
+        if (phase_ == Phase::Working && queueIntoTurn(join, now)) {
             if (!queue_.empty()) {
                 joinNext_ = join;
             }
@@ -636,7 +636,7 @@ Output Supervisor::takeQueue(const std::string& join, Millis now) {
     return finish();
 }
 
-bool Supervisor::queueIntoTurn(const std::string& join) {
+bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
     if (!driverSteers_ || settled_ || !state_.waiting.empty() || untaken() >= kMaxQueued) {
         return false;
     }
@@ -664,6 +664,7 @@ bool Supervisor::queueIntoTurn(const std::string& join) {
     flush();    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
     effect(Effect::What::Prompt, joined, state_.openTurn);
     written_.push_back(Written{id, false, joined});
+    writtenAt_[id] = now;
     command(Command::Kind::Write, {}, line.line);
     return true;
 }
@@ -980,6 +981,23 @@ std::size_t Supervisor::untaken() const {
     }));
 }
 
+// What the harness has not taken in of what was written into the open turn, with each one's age: the driver holds it
+// (Emma, 2026-12-02: mail held behind running sub-agents while pending said "Waiting 0").
+std::vector<std::pair<std::string, std::optional<Millis>>> Supervisor::held(Millis now) const {
+    std::vector<std::pair<std::string, std::optional<Millis>>> out;
+    for (const Written& w : written_) {
+        if (taken(w.id)) {
+            continue;
+        }
+        std::optional<Millis> age;
+        if (const auto at = writtenAt_.find(w.id); at != writtenAt_.end()) {
+            age = now > at->second ? now - at->second : 0;
+        }
+        out.emplace_back(w.text, age);
+    }
+    return out;
+}
+
 // At the turn's done: each written into it that the harness never took in waits again, first, in the order written
 // (models/Steering.tla Close, NeverLost).
 void Supervisor::giveBack() {
@@ -1013,6 +1031,7 @@ void Supervisor::cutWritten() {
 
 void Supervisor::clearSteering() {
     written_.clear();
+    writtenAt_.clear();
     reported_ = Queue{};
     everReported_.clear();
     settled_ = false;
@@ -1053,6 +1072,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         flush();
         effect(Effect::What::Prompt, text, state_.openTurn);
         written_.push_back(Written{id, followUp, text});
+        writtenAt_[id] = now;
         command(Command::Kind::Write, {}, line.line);
         if (!person) {
             out_.busWritten.push_back(text);

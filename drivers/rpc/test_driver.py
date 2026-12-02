@@ -1214,6 +1214,51 @@ class Protocol(unittest.TestCase):
                 self.assertNotIn("turn/interrupt", methods)
                 self.assertNotIn("session/cancel", methods)
 
+    def read_or_fail(self, p, why, guard=30):
+        """The driver's next line; the test fails, rather than hangs, when none comes. The guard is never a step of
+        the scenario: every line awaited follows from what the test wrote."""
+        import select
+        ready, _, _ = select.select([p.stdout], [], [], guard)
+        if not ready:
+            self.fail(why)
+        return self.read(p)
+
+    def test_antigravity_mail_not_held_behind_sub_agents(self):
+        # Emma, 2026-12-02: twice in a day (59 and 22 minutes) messages from Glenn, Rowan and Stella sat in the driver
+        # while her nexus-worker sub-agents ran. agy keeps a prompt open for as long as a sub-agent runs; the first
+        # message written into the turn answers the turn's own prompt and runs at once
+        # (fixtures/antigravity-1.5.16-subagent-prompt-during.json), but the driver then wrote nothing more into the
+        # turn, so the next message waited for the sub-agents to end. Every one goes to agy as it comes, and each
+        # leaves the queue once agy runs it, not at its answer, which comes only when the sub-agents end.
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-prompt-during.json").read_text())
+        spawn = [{"method": method, "params": params} for method, params in recorded["messages"]
+                 if (params.get("update") or {}).get("name") == "invoke_subagent"]
+        spawn = json.loads(json.dumps(spawn).replace(recorded["session"], "provider-session"))
+        with self.driver("antigravity") as (p, account):
+            (account / "acp-events.json").write_text(json.dumps(spawn))
+            (account / "steers").write_text("2")
+            self.send(p, "send", turn=1, prompt="steer-wait")
+            self.send(p, "steer", turn=1, id=1, text="Nexus message from glenn: look at this")
+            seen = []
+            while [e["steer"] for e in seen if e["kind"] == "queue"] != [[1], []]:
+                seen.append(self.read_or_fail(
+                    p, f"the first message was not taken in while the sub-agent ran: {seen}"))
+            self.assertIn({"kind": "child-agents", "count": 1}, seen)
+            # The sub-agent runs, and agy runs the first message: the second goes to agy too, at once.
+            self.send(p, "steer", turn=1, id=2, text="Nexus message from stella: and this")
+            events = []
+            while not events or events[-1]["kind"] != "done":
+                events.append(self.read_or_fail(
+                    p, f"the second message was held behind the running sub-agent: {seen + events}"))
+            steered = [json.loads(line) for line in (account / "steered.jsonl").read_text().splitlines()]
+            self.assertEqual(steered, [["Nexus message from glenn: look at this"],
+                                       ["Nexus message from stella: and this"]])
+            self.assertEqual([e["steer"] for e in events if e["kind"] == "queue"], [[2], []])
+            self.assertEqual(events[-2:], [{"kind": "settled", "turn": 1, "aborted": False},
+                                           {"kind": "done", "turn": 1, "outcome": "ok"}])
+            methods = (account / "methods.log").read_text().split()
+            self.assertNotIn("session/cancel", methods)
+
     def test_native_steer_refused_stays_queued(self):
         # The harness refuses a steer for a turn that ended first (fixtures/codex-0.167.2-steer-late.json: "no active
         # turn to steer"; fixtures/muse-1.4.25-steer-late.json: already_terminal): it stays in the queue the driver

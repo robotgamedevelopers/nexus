@@ -337,7 +337,11 @@ public:
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
     bool receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
-    std::string busStatus(SessionId from, const std::string& action) const;
+    // nexus_bus_status: "pending" counts the messages waiting for the conversation's next turn and those written into
+    // its open turn that the driver still holds (`held`, the supervisor's: each prompt and how many milliseconds ago it
+    // was written, when known), so it never says "Waiting 0" while mail is held (Emma, 2026-12-02).
+    std::string busStatus(SessionId from, const std::string& action,
+                          const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held = {}) const;
     // A Nexus AI's nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"): to another Nexus AI, by its
     // name or as nexus/<name>, delivered here and its receipt returned; to a name outside Nexus in the sending AI's
     // bus roster (setBusSenders), nothing is delivered here, and *relay (when given) is filled for the server to send
