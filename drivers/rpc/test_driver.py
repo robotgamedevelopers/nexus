@@ -1217,11 +1217,22 @@ class Protocol(unittest.TestCase):
     def read_or_fail(self, p, why, guard=30):
         """The driver's next line; the test fails, rather than hangs, when none comes. The guard is never a step of
         the scenario: every line awaited follows from what the test wrote."""
-        import select
-        ready, _, _ = select.select([p.stdout], [], [], guard)
-        if not ready:
+        # A thread reads the lines: select on the pipe would miss lines already in the text stream's buffer.
+        import queue
+        if not hasattr(p, "lines"):
+            p.lines = queue.Queue()
+
+            def pump():
+                try:
+                    for line in iter(p.stdout.readline, ""):
+                        p.lines.put(line)
+                except (OSError, ValueError):
+                    pass    # the pipe closed at the test's end
+            threading.Thread(target=pump, daemon=True).start()
+        try:
+            return json.loads(p.lines.get(timeout=guard))
+        except queue.Empty:
             self.fail(why)
-        return self.read(p)
 
     def test_antigravity_mail_not_held_behind_sub_agents(self):
         # Emma, 2026-12-02: twice in a day (59 and 22 minutes) messages from Glenn, Rowan and Stella sat in the driver
