@@ -1452,6 +1452,11 @@ int main(int argc, char** argv) {
     if (hitched != 0 || failures != 0) {
         std::fprintf(stderr, "%d of %d cases had a frame over the %.2f ms budget or a first frame over %.0f ms in every "
             "run; %d other failures\n", hitched, ran, 1000.0 / 120, kFirstFrameMs, failures);
+#ifndef NDEBUG
+        // The budget is kept by a Release build, as the app ships and as the nightly measures it (docs/frame-budget.md);
+        // unoptimised, every frame's work takes four to six times as long, so a Debug run's times say nothing of it.
+        std::fprintf(stderr, "this is a Debug build: the budget is measured on a Release build (docs/frame-budget.md)\n");
+#endif
         return 1;
     }
     std::printf("every frame of %d cases within the %.2f ms budget, but for %d known cases; every first frame within "

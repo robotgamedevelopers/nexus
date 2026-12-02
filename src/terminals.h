@@ -94,6 +94,9 @@ public:
     void observe(double time);
     // The text of the terminal's scrollback and screen, a line feed after each line; empty for no such terminal.
     std::string text(std::size_t id);
+    // The text of the prepared shell's screen (keepShellReady), as text gives it, once the frame thread holds that shell;
+    // empty until then. For tests, which wait on it before Command-T rather than on time.
+    std::string spareText();
     // The directory the terminal's shell works in, as Prax tells it (prTerminalWorkingDirectory: the shell's own report,
     // else its foreground process's directory, else where it started), as last read (observe); for a shell not started
     // yet, the directory it was asked to start in. Empty if it names none, or for no such terminal.
@@ -143,6 +146,7 @@ private:
     };
 
     PrTerminal* find(std::size_t id);
+    static std::string screenText(PrTerminal* terminal);    // empty for null
     bool applyBackground(PrTerminal* terminal) const;
     PrTextFontDesc font(float scale, const PrFontFamily& family) const;
     void attach(const Started& s);

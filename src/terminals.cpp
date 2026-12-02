@@ -622,7 +622,14 @@ void PraxTerminals::setTextScale(float k) {
 }
 
 std::string PraxTerminals::text(std::size_t id) {
-    PrTerminal* terminal = find(id);
+    return screenText(find(id));
+}
+
+std::string PraxTerminals::spareText() {
+    return spare_ ? screenText(spare_->terminal) : std::string();
+}
+
+std::string PraxTerminals::screenText(PrTerminal* terminal) {
     if (terminal == nullptr) {
         return {};
     }
