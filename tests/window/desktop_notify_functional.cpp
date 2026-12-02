@@ -48,7 +48,7 @@ int failures = 0;
     } while (0)
 
 using Clock = std::chrono::steady_clock;
-constexpr auto kWait = std::chrono::seconds(10);
+constexpr auto kWait = std::chrono::seconds(3);  // every wait, so that a failing run ends inside its 30 s
 
 // The stand-in notification server: a raw connection to the bus, read and written with nexus's own codec.
 class Server {
@@ -222,7 +222,7 @@ pid_t startDaemon(const std::string& dir, const std::string& socket) {
         "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" "
         "\"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
         "<busconfig><type>session</type><listen>unix:path=%s</listen><auth>EXTERNAL</auth>"
-        "<policy context=\"default\"><allow send_destination=\"*\"/><allow own=\"*\"/></policy></busconfig>\n",
+        "<policy context=\"default\"><allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>\n",
         socket.c_str());
     std::fclose(f);
     const std::string arg = "--config-file=" + config;
