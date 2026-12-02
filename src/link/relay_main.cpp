@@ -9,7 +9,8 @@
 // distribution); --server HOST runs it over ssh from here, as a window on Linux would. COMMAND replaces `nexus-server
 // new` (a test's server with a home of its own). Its log lines go to standard error, which the window writes to its log.
 // It ends when its standard input ends (the window quit or closed the pipe), after mosh's shutdown, with 0; when the
-// window's bytes are not the relay protocol, with 1 and why; and on bad arguments with 2.
+// window's bytes are not the relay protocol, with 1 and why; on bad arguments with 2; and with --local under WSL1, which
+// nexus does not run on (wsl_version.h), with 3 and the fix, before its Hello.
 
 #include <signal.h>
 #include <unistd.h>
@@ -17,7 +18,9 @@
 #include <cerrno>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -27,6 +30,7 @@
 #include "link/client_port.h"
 #include "program_modes.h"
 #include "relay/relay_ends.h"
+#include "wsl_version.h"
 
 namespace {
 
@@ -72,6 +76,19 @@ int nexusLinkRelayMain(int argc, char** argv) {
         }
     }
     if (!chosen) return usage();
+    // The server beside it needs WSL2 (wsl_version.h): under WSL1 the relay says so, plainly, before its Hello, and
+    // ends with 3; the window shows that line as the reason its link ended.
+    if (options.bootstrap.local) {
+        std::ifstream release("/proc/sys/kernel/osrelease");
+        std::string text;
+        std::getline(release, text);
+        if (isWsl1(text)) {
+            const char* distro = std::getenv("WSL_DISTRO_NAME");
+            std::fprintf(stderr, "nexus-link-relay: %s\n",
+                         wsl1Refusal(distro ? distro : "", "quit Nexus and start it again").c_str());
+            return 3;
+        }
+    }
     // A write to a window that has gone is an error to read, never a signal that ends the relay mid-shutdown.
     ::signal(SIGPIPE, SIG_IGN);
 

@@ -8,9 +8,11 @@
 
 #include "server/driver_table.h"
 #include "server/setup.h"
+#include "wsl_version.h"
 
 using namespace nexus::server;
 using namespace nexus::server::setup;
+using nexus::isWsl1;
 
 namespace {
 
@@ -168,6 +170,35 @@ void usage() {
     CHECK(run(deep, o, none, r) == kExitUsage && has(joined(r.err), "longer than a Unix socket"));
 }
 
+// Windows needs WSL2 (src/wsl_version.h): WSL1's kernel release is told from WSL2's and a Linux machine's, and setup
+// inside WSL1 is refused before any step, with the fix named (no port is called: they are all empty).
+void wsl1() {
+    CHECK(isWsl1("4.4.0-26100-Microsoft"));
+    CHECK(isWsl1("4.4.0-19041-Microsoft\n"));
+    CHECK(!isWsl1("6.6.87.2-microsoft-standard-WSL2"));
+    CHECK(!isWsl1("5.15.153.1-microsoft-standard-WSL2\n"));
+    CHECK(!isWsl1("6.8.0-49-generic"));
+    CHECK(!isWsl1(""));
+
+    Context ctx;
+    ctx.home = "/home/kim";
+    ctx.serverDir = "/home/kim/.nexus/server";
+    ctx.wsl = true;
+    ctx.wsl1 = true;
+    ctx.distro = "Ubuntu";
+    Ports none;
+    Options o;
+    o.window = "C:\\src\\nexus\\build\\Release\\nexus.exe";
+    Result r;
+    CHECK(run(ctx, o, none, r) == kExitRefused);
+    CHECK(r.err.size() == 1 && has(joined(r.err), "WSL2") && has(joined(r.err), "wsl --set-version Ubuntu 2"));
+    CHECK(r.out.empty());
+    // A dry run is refused the same way, and an unknown distribution is named as a placeholder.
+    o.dryRun = true;
+    ctx.distro.clear();
+    CHECK(run(ctx, o, none, r) == kExitRefused && has(joined(r.err), "wsl --set-version <distro> 2"));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -178,8 +209,9 @@ int main(int argc, char** argv) {
     else if (group == "tree") tree();
     else if (group == "usage") usage();
     else if (group == "name") name();
+    else if (group == "wsl1") wsl1();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|ctest|tree|usage|name\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|ctest|tree|usage|name|wsl1\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

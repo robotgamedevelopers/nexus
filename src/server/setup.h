@@ -2,10 +2,12 @@
 // tree just built, in one command. A person's own AI runs it; the person does only the sign-in, in Nexus's own window.
 //
 //   nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]
-//                      [--workspace DIR] [--binary PATH] [--no-login-item] [--dry-run] [--dir DIR]
+//                      [--workspace DIR] [--binary PATH] [--window PATH] [--no-login-item] [--dry-run]
+//                      [--dir DIR]
 //
 // The steps, each one done only when it is not done already, so that a second run changes nothing:
-//   check      run from a build tree (its CMakeCache.txt names the checkout); the server directory holds no server
+//   check      not WSL1 (Windows needs WSL2: refused, exit 3, before anything else, naming `wsl --set-version`); run
+//              from a build tree (its CMakeCache.txt names the checkout); the server directory holds no server
 //              that setup did not make (a build placed, a server serving, or a login item for it: refused, exit 3,
 //              pointing to `install`); every program it needs is there (else exit 4, each with its install command)
 //   test       the build's own unit tests (`ctest -L unit`), which must run at least one test and fail none; their
@@ -19,10 +21,15 @@
 //              workspace (default ~/NexusWorkspaces/<harness>), and the server config's `claude` program; a file
 //              already there is left as it is and said. --name: the name the installing AI goes by, which its tab
 //              shows (primary-name); none, the tab shows its harness's product (Claude, ChatGPT, Gemini, Grok, Muse)
-//   links      ~/.local/bin/nexus-server and ~/.local/bin/nexus-receive (default directory only)
+//   links      ~/.local/bin/nexus-server and ~/.local/bin/nexus-receive (default directory only); inside WSL also
+//              ~/.local/bin/nexus-link-relay, which the Windows window runs through wsl.exe
 //   login item the launch agent (macOS, and the window's own at login) or the systemd user unit (Linux), written
 //              under HOME and registered with the service manager; --no-login-item writes it and registers nothing,
-//              and starts the server from this session instead (it does not come back after a restart)
+//              and starts the server from this session instead (it does not come back after a restart). Inside
+//              WSL with no systemd the server has no login item: it is started from this session, and the
+//              window's relay starts it after a restart
+//   window     inside WSL only: the Windows window (--window, the build's nexus.exe) in the person's Run key
+//              (HKCU), so that it starts hidden at login, and started now once the server serves
 //   confirm    the server answers SERVING on the placed build
 //   next       what the person does next: the sign-in in Nexus's window, and nothing else
 // --dry-run says each step it would take and changes nothing. No step needs root; none touches another server
@@ -42,7 +49,7 @@ namespace nexus::server::setup {
 constexpr int kExitOk = 0;        // set up (or already set up: nothing changed), and serving
 constexpr int kExitFailed = 1;    // a step failed: the line says which, and why
 constexpr int kExitUsage = 2;     // the command line does not read
-constexpr int kExitRefused = 3;   // not a build tree, or a server setup did not make is already here
+constexpr int kExitRefused = 3;   // not a build tree, a server setup did not make is already here, or WSL1
 constexpr int kExitMissing = 4;   // a program setup needs is missing: each is named with its install command
 
 // What setup is run in.
@@ -53,6 +60,10 @@ struct Context {
     std::string path;        // $PATH: what the login item's server runs with, so it finds node and the harness
     bool macos = false;      // the launch agent and Nexus.app; else the systemd user unit and bin/nexus
     std::string hostName;    // for the next step on Linux (the Mac's window names this machine)
+    bool wsl = false;        // Linux inside WSL on Windows: the window is the Windows build's nexus.exe (--window)
+    bool wsl1 = false;       // inside WSL1 (wsl_version.h): refused before any step, with the fix named
+    std::string distro;      // WSL_DISTRO_NAME, for that refusal's fix
+    bool systemd = true;     // a systemd user manager runs (WSL2 without systemd has none)
     unsigned cores = 4;      // ctest's -j
 };
 
@@ -62,6 +73,7 @@ struct Options {
     std::string account = "main";
     std::string workspace;   // empty: ~/NexusWorkspaces/<harness>
     std::string binary;      // the harness program for codex, antigravity, grok, muse (empty: found on the PATH)
+    std::string window;      // WSL: the Windows build's nexus.exe, a Windows path (C:\...) or one under /mnt
     bool loginItem = true;   // false: --no-login-item
     bool dryRun = false;
 };
