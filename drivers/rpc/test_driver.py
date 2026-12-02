@@ -1393,6 +1393,8 @@ class DeliveryQuery(unittest.TestCase):
     def test_who_takes_a_name_and_status_sets_what_friends_read(self):
         from nexus_rpc.bus_tool import status_action
         self.assertEqual(status_action({"action": "who", "name": "ada"}), "who ada")
+        self.assertEqual(status_action({"action": "who", "name": "live"}), "who live")
+        self.assertEqual(status_action({"action": "who", "name": "offline"}), "who offline")
         self.assertEqual(status_action({"action": "status", "text": "Fixing the CI"}), "status text Fixing the CI")
         for taking in ("open", "busy", "clear"):
             self.assertEqual(status_action({"action": "status", "taking": taking}), "status " + taking)
