@@ -1061,7 +1061,7 @@ if(NOT WIN32)
     endforeach()
 endif()
 
-# Layer 5 migration and rollback-format checks (src/server/migration.h, models/migration):
+# Layer 5 migration and older builds reading newer formats (src/server/migration.h, models/migration):
 add_executable(migration_test migration_test.cpp)
 target_link_libraries(migration_test PRIVATE nexus_builds)
 target_compile_options(migration_test PRIVATE ${warnings})
@@ -1074,7 +1074,7 @@ if(NOT WIN32)
     add_executable(migration_functional migration_functional.cpp)
     target_link_libraries(migration_functional PRIVATE nexus_builds nexus_durable nexus_config_repo nexus_supervisor)
     target_compile_options(migration_functional PRIVATE ${warnings})
-    foreach(case old_to_new live_old_refused crash_resume_and_conflict rollback_formats)
+    foreach(case old_to_new live_old_refused crash_resume_and_conflict older_build_reads)
         add_test(NAME migration_functional_${case} COMMAND migration_functional ${case}
                  ${CMAKE_CURRENT_BINARY_DIR}/mig-${case})
         set_tests_properties(migration_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
@@ -1116,11 +1116,11 @@ if(NOT WIN32)
     endfunction()
 
     # The spec on its small instances and liveness (CutAnywhereResumes):
-    # spec: 15,350 states, ~1 s on 4 workers; conflict: 268 states, <1 s; rollback: 2,278 states, <1 s;
+    # spec: SPECN states, ~1 s on 4 workers; conflict: CONFN states, <1 s; formats: FMTN states, <1 s;
     # wide (nightly): 72,813 states, ~8 s on 8 workers.
     migration_tlc_test(tlc_migration_spec Migration.cfg Migration pass WORKERS 4)
     migration_tlc_test(tlc_migration_conflict MigrationConflict.cfg Migration pass WORKERS 4)
-    migration_tlc_test(tlc_migration_rollback MigrationRollback.cfg Migration pass WORKERS 4)
+    migration_tlc_test(tlc_migration_formats MigrationFormats.cfg Migration pass WORKERS 4)
     migration_tlc_test(tlc_migration_wide MigrationWide.cfg Migration pass WORKERS 8 NIGHTLY CAP 600)
 
     # Reversed witnesses: each broken variant must be rejected by the invariant or temporal property named.
@@ -1134,17 +1134,13 @@ if(NOT WIN32)
     migration_tlc_test(tlc_migration_witness_no_plan witnesses/MNoPlan.cfg Migration invariant
                        PROPERTY OldDataNeverLost)
     migration_tlc_test(tlc_migration_witness_leave_old witnesses/MLeaveOld.cfg Migration invariant PROPERTY MovesOnce)
-    migration_tlc_test(tlc_migration_witness_blind_back witnesses/MBlindBack.cfg Migration invariant
-                       PROPERTY CurAlwaysReadsStore)
-    migration_tlc_test(tlc_migration_witness_multihop witnesses/MMultiHop.cfg Migration invariant
-                       PROPERTY CurAlwaysReadsStore)
     migration_tlc_test(tlc_migration_witness_refuse_unknown_change witnesses/MRefuseUnknownChange.cfg Migration
-                       invariant PROPERTY RollbackReadable)
+                       invariant PROPERTY OlderBuildReads)
     migration_tlc_test(tlc_migration_witness_stuck_lock_file witnesses/MStuckLockFile.cfg Migration temporal
                        PROPERTY CutAnywhereResumes)
 
     # Trace binding: walks on real POSIX files and locks checked against Migration.tla (seed 1: live old server on
-    # server.sock; seed 2: live old process holding store flock; seed 3: cold migration + switches/rollbacks; seed 4:
+    # server.sock; seed 2: live old process holding store flock; seed 3: cold migration + switches; seed 4:
     # conflict refusal).
     foreach(seed 1 2 3 4)
         migration_tlc_test(tlc_migration_trace_seed_${seed} MigrationTrace.cfg MigrationTrace invariant
@@ -1154,7 +1150,7 @@ if(NOT WIN32)
     # Reversed fault walks: each diverges from Migration.tla (Bug = "none"), so no behaviour reaches the end of the
     # trace (`pass` is rejection).
     foreach(fault_seed no-lock:1 ignore-live-old:1 clobber-new:1 no-sync:3 no-plan:3 leave-old:3
-                       blind-back:1 multihop:1 refuse-unknown-change:1)
+                       refuse-unknown-change:1)
         string(REPLACE ":" ";" fs "${fault_seed}")
         list(GET fs 0 fault)
         list(GET fs 1 seed)

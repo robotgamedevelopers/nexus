@@ -759,7 +759,7 @@ int main(int argc, char** argv) {
         //   seed 3: 1 (3/3) -> handover to 3 (5/5, late-broken) -> post-start crashes, 3 started again -> handover to
         //           2 (5/3) -> format-5 compat write -> downgrade handover back to 1
         //   seed 4: 1 (3/3) -> handover to 3 (5/5, late-broken) -> writes breaking reader = 5 -> post-start crashes,
-        //           3 started again each time; nothing puts 1 back, and a handover to 1 is refused by the disk check
+        //           3 started again each time; nothing puts 1 back, and a handover to 1 fails to start (1 reads 3)
         const std::uint64_t kind = (seed - 1) % 4;
         if (kind == 0) {
             initOldLayout = "live";
@@ -1463,16 +1463,6 @@ int main(int argc, char** argv) {
                 cur.srvState != "exited") {
                 for (int t : cur.tested) {
                     if (t == cur.cur) {
-                        continue;
-                    }
-                    const int wt = (t == 1) ? 3 : 5;
-                    const int rc = (cur.cur == 3) ? 5 : 3;
-                    const int wc = (cur.cur == 1) ? 3 : 5;
-                    if (wt < rc) {
-                        continue;
-                    }
-                    if (wt < wc && (cur.srvState == "serving" || cur.srvState == "draining" ||
-                                    cur.maxReader > static_cast<std::uint32_t>(wt))) {
                         continue;
                     }
                     enabled.push_back([&, t]() { startHandoverTo(t); });

@@ -1,7 +1,7 @@
 --------------------------- MODULE MigrationTrace ---------------------------
 (***************************************************************************)
 (* Trace validation: TLC checks that one trace of the real migration,      *)
-(* store-reader and rollback code (src/server/migration.cpp,               *)
+(* store-reader and build-switch code (src/server/migration.cpp,          *)
 (* src/store/store.cpp, src/server/builds.cpp) is a behaviour of           *)
 (* Migration.tla with Bug = "none".                                        *)
 (*                                                                         *)
@@ -11,7 +11,7 @@
 (*   op:  the step taken ("init", "start", "lock", "probe", "plan",        *)
 (*        "plan_sync", "stage", "sync_stg", "rename", "sync_placed",       *)
 (*        "clean_top", "sync_top", "finish", "unlock", "old_stop", "die",  *)
-(*        "crash", "switch", "rollback", "srv_open", "srv_write",          *)
+(*        "crash", "switch", "srv_open", "srv_write",                      *)
 (*        "srv_compact", "srv_stop")                                       *)
 (*   p:   actor ("a1", "a2", or "")                                        *)
 (*   part: part name ("snap", "log", "drivers", "config", or "none")       *)
@@ -90,7 +90,6 @@ Step(r) ==
       [] r.op = "die" -> S!Die(r.p)
       [] r.op = "crash" -> S!Crash
       [] r.op = "switch" -> S!SwitchBuild(r.b)
-      [] r.op = "rollback" -> S!RollbackBuild
       [] r.op = "srv_open" -> S!SrvOpen
       [] r.op = "srv_write" -> S!SrvWrite
       [] r.op = "srv_compact" -> S!SrvCompact
@@ -121,6 +120,6 @@ LiveOldRefused == S!LiveOldRefused
 NeverClobbersNewStore == S!NeverClobbersNewStore
 OldDataNeverLost == S!OldDataNeverLost
 MovesOnce == S!MovesOnce
-CurAlwaysReadsStore == S!CurAlwaysReadsStore
-RollbackReadable == S!RollbackReadable
+ServerReadsStore == S!ServerReadsStore
+OlderBuildReads == S!OlderBuildReads
 =============================================================================

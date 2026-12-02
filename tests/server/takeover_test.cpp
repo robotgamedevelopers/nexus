@@ -39,22 +39,19 @@ const std::string kB2(64, '2'); // 5/3 build (build 1 still reads its store)
 const std::string kB3(64, '3'); // 5/5 breaking-reader build
 
 struct BuildSpec {
-    std::uint32_t writes = 3;
-    std::uint32_t reader = 3;
     bool tested = true;
 };
 
-// Models Layer 2 (`Builds`) in memory: `checkSwitch` / `makeCurrent` enforce `Writes(target) >= Reader(cur)` (so
-// 5/5 -> 3/3 is refused).
+// Models Layer 2 (`Builds`) in memory: placed builds, tested or not; a switch checks no formats.
 class FormatAwarePlacement final : public handover::PlacementPort {
 public:
     std::string cur = kB1;
     std::string prev;
     int switches = 0;
     std::map<std::string, BuildSpec> specs{
-        {kB1, {3, 3, true}},
-        {kB2, {5, 3, true}},
-        {kB3, {5, 5, true}},
+        {kB1, {true}},
+        {kB2, {true}},
+        {kB3, {true}},
     };
 
     int active(std::string* current, std::string* previous, builds::Result& r) override {
@@ -74,13 +71,6 @@ public:
         if (!allowUntested && !it->second.tested) {
             r.err.push_back("build " + hash + " is untested");
             return r.exit = builds::kExitRefused;
-        }
-        if (!cur.empty()) {
-            const auto cit = specs.find(cur);
-            if (cit != specs.end() && it->second.writes < cit->second.reader) {
-                r.err.push_back("forward switch refuses downgrading below current build's reader version");
-                return r.exit = builds::kExitRefused;
-            }
         }
         return r.exit = builds::kExitOk;
     }

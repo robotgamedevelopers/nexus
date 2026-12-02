@@ -97,7 +97,7 @@ TypeOK == S!TypeOK
 LiveOldUntouched == S!LiveOldUntouched
 OldMigratedBeforeServe == S!OldMigratedBeforeServe
 CurrentAlwaysTested == S!CurrentAlwaysTested
-NeverIncompatibleCurrent == S!NeverIncompatibleCurrent
+ServerReadsStore == S!ServerReadsStore
 SessionsNeverLost == S!SessionsNeverLost
 OpenTurnPreserved == S!OpenTurnPreserved
 StopHonored == S!StopHonored

@@ -190,29 +190,13 @@ void formats() {
     CHECK(!readFormats("format store-record 3 4\n", &f, &why));      // a reader past what it writes
     CHECK(!readFormats("format a 1 1\nformat a 2 1\n", &f, &why));   // twice
     CHECK(!readFormats("version 3\n", &f, &why));
-    // This build's own file reads, and names the checked formats.
+    // This build's own file reads, and names its formats.
     CHECK(readFormats(thisBuildFormats(), &f, &why));
-    for (const std::string& n : kCheckedFormats) {
+    for (const char* n : {"store-record", "store-snapshot", "config"}) {
         CHECK(findFormat(f, n) != nullptr);
     }
     CHECK(findFormat(f, "link") != nullptr && findFormat(f, "driver-protocol") != nullptr);
 
-    // The rule: the target must read what the current build writes, per checked format.
-    Formats cur;
-    Formats tgt;
-    CHECK(readFormats("format store-record 4 4\nformat config 2 2\nformat link 9 9\n", &cur, &why));
-    CHECK(readFormats("format store-record 4 3\nformat config 2 2\nformat link 1 1\n", &tgt, &why));
-    CHECK(formatsRefusal(tgt, kH2, cur, kH1).empty());              // the link is negotiated, not checked
-    CHECK(readFormats("format store-record 3 3\nformat config 2 2\n", &tgt, &why));
-    std::string r = formatsRefusal(tgt, kH2, cur, kH1);
-    CHECK(has(r, "store-record") && has(r, "at least 4") && has(r, kH2));
-    // A newer target, reading the current's older writes, is fine.
-    CHECK(formatsRefusal(cur, kH1, tgt, kH2).empty());
-    // A target that states none of a format the current writes is refused.
-    CHECK(readFormats("format store-record 4 4\n", &tgt, &why));
-    CHECK(has(formatsRefusal(tgt, kH2, cur, kH1), "states no config"));
-    // A current that states nothing has nothing to check.
-    CHECK(formatsRefusal(tgt, kH2, Formats{}, kH1).empty());
 }
 
 void names() {
@@ -291,7 +275,7 @@ void program() {
     CHECK(buildOfProgram("/home/me/.nexus/server/other/" + kH1 + "/bin/nexus-server").empty());
     CHECK(buildOfProgram("nexus-server").empty());
     // Help: every verb has its own, each stating its exit statuses.
-    for (const char* v : {"place", "hash", "formats", "list", "verify", "current", "back", "prune", "remove"}) {
+    for (const char* v : {"place", "hash", "formats", "list", "verify", "current", "prune", "remove"}) {
         CHECK(!help(v).empty() && has(help(v), "Exit"));
     }
     CHECK(help("nonsense").empty());

@@ -34,7 +34,7 @@ Actions, one per step of the code (its `Options::hook` phase names are the `pc` 
   `Settle` (fsync the directory), `CleanOne` (one leftover removed), `Unlock`;
 - place: `MkTmp`, `Write` (one part), `Manifest` (the evidence checked against the tree's hash), `Sync`, `Verify`,
   `Rename`, `DirSync` (syncdir), `Drop`;
-- current and back: `Check`, `PMk`, `PSync`, `PRename`, `DirSync` (pdsync), `ANew`, `ARename` (the one switch),
+- current: `Check`, `PMk`, `PSync`, `PRename`, `DirSync` (pdsync), `ANew`, `ARename` (the one switch),
   `ASync`;
 - prune: `PList`, `PTry` (the folder's lock tried without waiting), `PGone`, `PGSync`, `PRemove`;
 - a server: `SResolve` (its path resolved to a build's name), `SHold` (its shared lock taken and the folder checked to

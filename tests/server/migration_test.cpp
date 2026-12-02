@@ -273,34 +273,6 @@ void testCrash() {
 }
 
 void testFormats() {
-    const std::string h1(64, 'a');
-    Formats b1;
-    std::string why;
-    CHECK(readFormats("format store-record 3 3\nformat store-snapshot 4 4\nformat config 2 2\n", &b1, &why));
-
-    // Empty disk: readable by b1.
-    DiskFormats d;
-    CHECK(diskFormatsRefusal(b1, h1, d).empty());
-
-    // Compatible later store (record reader 3, snapshot reader 4, config 2): readable by b1.
-    d = DiskFormats{3, 9, 4, 2, "accounts.json"};
-    CHECK(diskFormatsRefusal(b1, h1, d).empty());
-
-    // Breaking store record (reader 5 > b1.writes 3): refused, naming the record and versions.
-    d = DiskFormats{5, 4, 4, 2, "accounts.json"};
-    std::string ref = diskFormatsRefusal(b1, h1, d);
-    CHECK(has(ref, "store-record") && has(ref, "record 4") && has(ref, "5") && has(ref, h1));
-
-    // Breaking snapshot (reader 6 > b1.writes 4): refused.
-    d = DiskFormats{3, 1, 6, 2, "accounts.json"};
-    ref = diskFormatsRefusal(b1, h1, d);
-    CHECK(has(ref, "store-snapshot") && has(ref, "6"));
-
-    // Breaking config (version 3 > b1.writes 2): refused.
-    d = DiskFormats{3, 1, 4, 3, "ais.json"};
-    ref = diskFormatsRefusal(b1, h1, d);
-    CHECK(has(ref, "config") && has(ref, "ais.json") && has(ref, "3"));
-
     // readDiskFormats over MemFs: reads store readers and nexus-config JSON versions without mutating disk.
     MemFs fs;
     {
@@ -319,7 +291,6 @@ void testFormats() {
     CHECK(fs.calls() == callsBefore);
     CHECK(got.storeRecordReader == 3 && got.storeRecordSeq == 1 && got.configVersion == 3 &&
           got.configFile == "ais.json");
-    CHECK(has(diskFormatsRefusal(b1, h1, got), "ais.json"));
 }
 
 } // namespace

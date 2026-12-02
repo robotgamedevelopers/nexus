@@ -33,7 +33,7 @@
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
 CONSTANTS
-    Actors,       \* the processes running verbs (place, current, back, prune)
+    Actors,       \* the processes running verbs (place, current, prune)
     Servers,      \* nexus-server processes started from a build
     Trees,        \* the trees that may be placed (a subset of 1..3)
     Tested,       \* the trees whose tests passed: an evidence file names each
@@ -190,12 +190,12 @@ Disk == <<fl, fd, sealed, dir, dirD, act, actD, pend>>
 Locals == <<verb, tgt, ev, wf, np, frm, ph, cands>>
 Counts == <<nextF, ops, crashes, deaths, serves>>
 
-\* An actor starts a verb: place tree t with the evidence of tree e (0: none), make t current, switch back, or prune.
+\* An actor starts a verb: place tree t with the evidence of tree e (0: none), make t current, or prune.
 Start(a, v, t, e) ==
     /\ pc[a] = "idle" /\ ops[a] < MaxOps
     /\ v \in {"place", "switch"} => t # 0
     /\ v # "place" => e = 0
-    /\ v \in {"back", "prune"} => t = 0
+    /\ v = "prune" => t = 0
     /\ pc' = [pc EXCEPT ![a] = "lock"]
     /\ verb' = [verb EXCEPT ![a] = v]
     /\ tgt' = [tgt EXCEPT ![a] = t]
@@ -358,11 +358,11 @@ Unlock(a) ==
     /\ ResetLocals(a)
     /\ UNCHANGED <<pex, Disk, srv, Counts>>
 
-\* current / back: the pointer read and the target checked (there, whole, tested; not already current). Refused:
+\* current: the pointer read and the target checked (there, whole, tested; not already current). Refused:
 \* the lock released, nothing changed. two_renames makes the switch two pointer changes (previous, then current).
 Check(a) ==
     /\ pc[a] = "check"
-    /\ LET h == IF verb[a] = "back" THEN Prev ELSE tgt[a]
+    /\ LET h == tgt[a]
            ok == h # 0 /\ h # Cur /\ BuildOK(h) /\ fl[dir[B(h)]].mark
        IN IF ok
           THEN /\ tgt' = [tgt EXCEPT ![a] = h]
@@ -557,7 +557,6 @@ StartAny(a) ==
     /\ pc[a] = "idle" /\ ops[a] < MaxOps
     /\ \/ \E t \in Trees, e \in Tested \cup {0} : Start(a, "place", t, e)
        \/ \E t \in Trees : Start(a, "switch", t, 0)
-       \/ Start(a, "back", 0, 0)
        \/ Start(a, "prune", 0, 0)
 
 Next ==

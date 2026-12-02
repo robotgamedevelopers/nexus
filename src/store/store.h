@@ -168,9 +168,8 @@ struct OpenReport {
     std::uint64_t skipped = 0;   // unknown changes and frames with trailing fields from a later format skipped on replay
 };
 
-// The oldest format versions a reader must know to open the store in `dir` as it lies on disk (layer 5's check for
-// `builds back`, write-downgrade `builds current`, and `nexus-server store check --for <build>`). 0 when the store has
-// no records or no snapshot.
+// The oldest format versions a reader must know to open the store in `dir` as it lies on disk (read by
+// migration::readDiskFormats). 0 when the store has no records or no snapshot.
 struct StoreReaders {
     bool exists = false;                    // a store with a snapshot or at least one record is in `dir`
     std::uint32_t record_reader = 0;        // highest reader required by any record after the snapshot (0: none)

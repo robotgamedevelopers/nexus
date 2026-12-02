@@ -276,9 +276,8 @@ server's state is.
   tails, logged once on `serve` and shown by `nexus-server store check`); an entry kind it does not know is kept as it
   is, and the server shows it as a notice (`server/durable.cpp`).
 - It is refused only when its reader byte names a format later than this build reads. The message names the store,
-  the record and both formats, and says to run the newer nexus-server. `Store::inspect_readers` (`nexus-server store
-  check --for <hash>`, `builds back`, and write-downgrading `builds current`) scans the snapshot's and journal records'
-  reader bytes under the store's shared lock without mutating anything on disk (`models/migration/Migration.tla`).
+  the record and both formats, and says to run the newer nexus-server (`models/migration/Migration.tla`
+  ServerReadsStore).
 - A server layout from before `~/.nexus/server` existed (`~/.nexus/{store,drivers,config,server.log}` and a stale
   `~/.nexus/server.sock`) moves once into `~/.nexus/server` at startup (`src/server/migration.cpp`), under
   `~/.nexus/server`'s exclusive `flock`: refusing while an old server answers on `~/.nexus/server.sock` or holds

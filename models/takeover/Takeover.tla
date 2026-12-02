@@ -177,11 +177,6 @@ HoBegin(t) ==
     /\ t \in placed \ {cur}
     /\ (t \in tested \/ Bug = "serve_untested")
     /\ oldLayout = "none"
-    \* Forward version rule + Layer 5 multi-hop disk check when downgrading writes:
-    /\ Writes(t) >= Reader(cur)
-    /\ IF Writes(t) < Writes(cur)
-       THEN srv.state \notin {"serving", "draining"} /\ maxReader <= Writes(t)
-       ELSE TRUE
     /\ hlock' = "ho"
     /\ hstate' = [stage |-> "draining", target |-> t, previous |-> cur]
     /\ prev' = cur
@@ -539,10 +534,10 @@ CurrentAlwaysTested ==
     /\ (cur # 0) => (cur \in tested)
     /\ (srv.state \in {"serving", "draining"}) => (srv.b \in tested /\ srv.b \notin StartupBroken)
 
-\* 4. Neither `cur` nor a running server is ever older than the store's actual reader floor on disk.
-NeverIncompatibleCurrent ==
-    /\ (cur # 0) => (maxReader <= Writes(cur))
-    /\ (srv.state \in {"serving", "draining"}) => (maxReader <= Writes(srv.b))
+\* 4. A running server always reads the store on disk (a switch checks no formats; a build that cannot read the store
+\* fails to start).
+ServerReadsStore ==
+    (srv.state \in {"serving", "draining"}) => (maxReader <= Writes(srv.b))
 
 \* 5. Migrated and committed store sessions never vanish across upgrades, drains or crashes.
 SessionsNeverLost ==
@@ -569,15 +564,17 @@ DrainNeverStops ==
        ~marked']_vars
 
 \* 9. Liveness: from any cut, crash, old-layout state or broken upgrade, the system settles without spinning: serving a
-\* healthy `current`, stopped by the user, refused, idle before a first `current`; or `current` is broken, and it is
-\* started again after each exit until a handover puts another build in its place (Supervision.tla SupervisorSettles).
+\* healthy `current`, stopped by the user, refused, idle before a first `current`; or `current` is broken or cannot
+\* read the store, and it is started again after each exit until a handover puts another build in its place
+\* (Supervision.tla SupervisorSettles).
 Settles ==
     <>[](\/ Settled
-         \/ (oldLayout = "none" /\ hstate.stage = "none" /\ hlock = "none" /\ cur \in Broken))
+         \/ (oldLayout = "none" /\ hstate.stage = "none" /\ hlock = "none" /\
+             (cur \in Broken \/ maxReader > Writes(cur))))
 
 \* 10. Liveness: once `current` stays a healthy tested build and nobody stops the service, it is served (never kept
 \* down because an old server was live when supervision first looked).
-HealthyBuild(b) == b # 0 /\ b \in tested /\ b \notin Broken
+HealthyBuild(b) == b # 0 /\ b \in tested /\ b \notin Broken /\ maxReader <= Writes(b)
 
 HealthyCurrentServes ==
     ([](stops = 0) /\ <>[]HealthyBuild(cur)) => <>[](srv.state = "serving" /\ srv.b = cur)

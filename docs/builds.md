@@ -95,7 +95,7 @@ resolved `Nexus.app/Contents/MacOS/Nexus` or `bin/nexus`) carries the server wor
 launchd` writes `<dir>/current/Nexus.app/Contents/MacOS/Nexus server supervise --launchd --dir <dir>` (with
 `AssociatedBundleIdentifiers` `com.robotgamedevelopers.nexus`, so System Settings shows the agent as Nexus's), and
 `--kind systemd` writes `<dir>/current/bin/nexus server supervise --dir <dir>`. A build from before the one program
-has neither path: after `back` to one, write that build's unit again (`current/bin/nexus-server supervise unit`)
+has neither path: after installing one, write that build's unit again (`current/bin/nexus-server supervise unit`)
 before the next login or boot. The label stays `com.robotgamedevelopers.nexus-server`, and `~/.local/bin/nexus-server`
 stays a link to `<dir>/current/bin/nexus-server`.
 
@@ -186,26 +186,13 @@ whole folder back against the manifest before it switches. So the mark cannot co
 cannot be stale (it lives in the folder whose bytes it names), and cannot be added later to a build placed untested:
 that build is removed and placed again.
 
-## The formats rule
+## The formats file
 
 The formats file lists `format <name> <writes> <reader>`: the version the build writes, and the oldest reader that
-can read it (`nexus-server builds formats` prints this program's). `current` refuses, in one line, a build that cannot
-read what the current one writes: for each of `store-record`, `store-snapshot` (store/store.h) and `config`
-(accounts.json and ais.json), the current build's `reader` must be at most the target's `writes`. The link's state
-format and the driver protocol are agreed between their two ends at each connection, and are listed but not checked.
-
-When `current` downgrades `writes` on any checked format (including a multi-hop step such as `5/5 -> 5/3 -> 3/3` where
-the adjacent versions pass `formatsRefusal`), and whenever `back` switches to an older writer or past a format bump,
-`builds` also inspects what `<serverDir>/store` and `<serverDir>/nexus-config/{accounts,ais}.json` hold on disk
-under the store's shared lock (`src/server/migration.h` `readDiskFormats`, `diskFormatsRefusal`; refused while a running
-server holds the store open for writing):
-
-- If a newer build (`5/5`) failed or stopped before writing a format-5 record or snapshot, the store on disk still
-  needs only reader `3`/`4`, so `nexus-server builds back` to `3/3` succeeds.
-- Once a record, snapshot or config file on disk requires a reader higher than the target build's `writes`, both `back`
-  and `current` refuse (exit 3), naming the build, the format, the record or file and both versions.
-- `nexus-server store check --for <build-hash>` runs the same non-mutating check on demand (exit 0 when `<build-hash>`
-  can read the store and config on disk, exit 3 when refused).
+can read it (`nexus-server builds formats` prints this program's). A switch checks no formats. A build reads a newer
+build's compatible writes (docs/formats.md), and refuses at start a store or config written for a reader past what it
+writes: the install or handover that made it current fails, loudly, and `nexus-server install <hash>` of the newer
+build puts it back. The swap reads `supervise-swap` and `server-swap` from this file ("The swap").
 
 ## The lock
 
@@ -238,12 +225,12 @@ write, sync, close, rename or link (a full disk among them) is said in one line,
 
 ## Switching
 
-`nexus-server builds current <hash>` (and `back`, which makes previous current):
+`nexus-server builds current <hash>`:
 
 | step | what it does | a crash after it leaves |
 |---|---|---|
 | lock, settle, clean | as placing | the old pair in force |
-| check | the target placed, read back whole, tested, and the formats rule kept; the stable link made if it is not there | the old pair |
+| check | the target placed, read back whole, and tested; the stable link made if it is not there | the old pair |
 | pmk, psync | `.pair-<pid>-<n>/` with the links `current -> ../<target>` and `previous -> ../<current>`, synced | the old pair; a leftover |
 | prename, pdsync | renamed to `pair-<target>-<current>`; fsync the directory | the old pair; a pair not in force (a leftover) |
 | anew | `symlinkat(pair-<target>-<current>, .active-<pid>-<n>)` | the old pair; a leftover |
@@ -265,9 +252,9 @@ removed does not start (its shared lock is refused, or its folder is no longer u
 ## The verbs
 
 `nexus-server builds help [<verb>]` prints each verb's steps, outputs and exit statuses: `place`, `hash`, `formats`,
-`list`, `verify`, `current`, `back`, `prune`, `remove`. Exit statuses: 0 done (or nothing to do, said so); 1 a
+`list`, `verify`, `current`, `prune`, `remove`. Exit statuses: 0 done (or nothing to do, said so); 1 a
 filesystem call failed, a build is damaged, or locks cannot be trusted where the directory is; 2 usage; 3 refused by a
-rule (untested, the formats rule, not placed, in use, a tree a build cannot be, evidence for other bytes); 4 the lock
+rule (untested, not placed, in use, a tree a build cannot be, evidence for other bytes); 4 the lock
 was held for the whole wait. Every failure is one plain line on standard error.
 
 ```

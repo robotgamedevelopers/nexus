@@ -393,13 +393,9 @@ void testE2eMigrationHandoverDrain(const std::string& fakeBin, const fs::path& b
     CHECK(waitServingHash(sock, b2));
     CHECK(askSocket(sock, "entries", &reply) && reply == "2");
 
-    // 5. Write a format-5 record build 1 still reads on b2 (5/3). Write-downgrading `handover <b1>` while b2 holds
-    //    `<dir>/store` is refused cleanly; after `stop` releases `<dir>/store`, `handover <b1>` inspects disk formats,
-    //    switches to b1 (3/3), clears `stopped`, and b1 reads all 3 entries!
+    // 5. Write a format-5 record build 1 still reads on b2 (5/3), then stop; `handover <b1>` later switches to b1 (3/3),
+    //    clears `stopped`, and b1 reads all 3 entries.
     CHECK(askSocket(sock, "write-format5-compat", &reply) && reply == "OK");
-    const pid_t hoBusyPid = spawnProc((sdir / "current/bin/nexus-server").string(),
-                                      {"handover", b1, "--dir", sdir.string()}, home.string());
-    CHECK(waitProc(hoBusyPid) == handover::kExitRefused);
 
     CHECK(askSocket(sock, "stop", &reply) && reply == "OK");
     CHECK(waitProc(supPid) == supervision::kExitOk);
@@ -410,7 +406,7 @@ void testE2eMigrationHandoverDrain(const std::string& fakeBin, const fs::path& b
                                         {"supervise", "--dir", sdir.string()}, home.string());
     CHECK(waitProc(stayStopped) == supervision::kExitOk);
 
-    // 7. Explicit `handover <b1>` inspects disk formats (`maxReader == 3 <= 3`), clears `stopped`, and starts `b1`!
+    // 7. Explicit `handover <b1>` clears `stopped` and starts `b1`, which reads the store (reader 3).
     const pid_t hoBackPid = spawnProc((sdir / "current/bin/nexus-server").string(),
                                       {"handover", b1, "--dir", sdir.string()}, home.string());
     CHECK(waitProc(hoBackPid) == handover::kExitOk);

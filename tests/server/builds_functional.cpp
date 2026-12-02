@@ -329,13 +329,11 @@ void placeAndSwitch() {
     CHECK(fs::read_symlink(serverDir + "/current") == "builds/active/current");
     o = run({"current", ha});
     CHECK(o.exit == kExitOk && has(o.out, "already current"));
-    o = run({"back"});
-    CHECK(o.exit == kExitRefused && has(o.err, "no previous"));
     // A second: current and previous in one rename.
     placeCurrent(b, "b");
     CHECK(pointer() == std::make_pair(hb, ha));
     CHECK(runCurrent() == "program B\n");
-    o = run({"back"});
+    o = run({"current", ha});
     CHECK(o.exit == kExitOk && o.out == "current " + ha + "\nprevious " + hb + "\n");
     CHECK(pointer() == std::make_pair(ha, hb));
     CHECK(runCurrent() == "program A\n");
@@ -436,8 +434,8 @@ void crashSwitch() {
         CHECK(o.exit == kExitOk);
         CHECK(pointer().first == hc && pointer().second == hb);
         CHECK(leftovers().empty());
-        // Back: previous is the last good build, and runs.
-        CHECK(run({"back"}).exit == kExitOk && runCurrent() == "program B\n");
+        // Previous is the last good build, and runs once made current.
+        CHECK(run({"current", hb}).exit == kExitOk && runCurrent() == "program B\n");
         std::printf("killed at step %zu (%s): %s\n", k, seen[k].c_str(), after == before ? "old pair" : "new pair");
     }
     (void)ha;
@@ -501,9 +499,6 @@ void twoSwitches() {
         const auto p = pointer();
         // Whichever went second is current, and the other previous: the last good build is never lost.
         CHECK((p == std::make_pair(ha, hb)) || (p == std::make_pair(hb, ha)));
-        auto [u, v] = together({"back"}, {"back"});
-        CHECK(u == kExitOk && v == kExitOk);
-        CHECK(pointer() == p);    // two backs: there and back again
         allWhole();
         CHECK(leftovers().empty());
     }
@@ -760,7 +755,7 @@ void oneProgram() {
 
 void helpCase() {
     fresh();
-    for (const char* v : {"place", "hash", "formats", "list", "verify", "current", "back", "prune", "remove"}) {
+    for (const char* v : {"place", "hash", "formats", "list", "verify", "current", "prune", "remove"}) {
         const Out o = run({"help", v});
         CHECK(o.exit == kExitOk && has(o.out, "Exit"));
         const Out h = run({v, "--help"});

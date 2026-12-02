@@ -5,7 +5,6 @@
 
 #include "accounts/registry.h"
 #include "driver/protocol.h"
-#include "server/migration.h"
 #include "server/sha256.h"
 #include "store/fs.h"
 #include "store/store.h"
@@ -688,7 +687,7 @@ struct Builds::Run {
                 return osError("flock", path);
             }
             if (now() - start >= b.options_.lock_wait_ms) {
-                return Status::busy("another run holds the builds lock on " + path + " (a place, current, back, "
+                return Status::busy("another run holds the builds lock on " + path + " (a place, current, "
                                     "prune or remove) and did not end within " +
                                     std::to_string(b.options_.lock_wait_ms / 1000) + " s; run this again when it "
                                     "has ended");
@@ -1057,8 +1056,8 @@ struct Builds::Run {
         return fullSync(top.get(), b.serverDir_);
     }
 
-    // current <hash> (back: an empty hash): the pointer moved to the pair (target, current) by one rename.
-    int sw(const std::string& want, bool back, bool allowUntested = false, bool waitStoreRelease = false) {
+    // current <hash>: the pointer moved to the pair (target, current) by one rename.
+    int sw(const std::string& target, bool allowUntested = false) {
         Status s = begin();
         if (!s.is_ok()) {
             return finish(s);
@@ -1068,19 +1067,6 @@ struct Builds::Run {
         s = pointer(&p);
         if (!s.is_ok()) {
             return finish(s);
-        }
-        std::string target = want;
-        if (back) {
-            if (!p.exists) {
-                return finish(Status::refused("no build is current, so there is none to switch back to"));
-            }
-            if (want.empty()) {
-                if (p.previous.empty()) {
-                    return finish(Status::refused("build " + p.current + " is current and there is no previous build "
-                                                  "to switch back to"));
-                }
-                target = p.previous;
-            }
         }
         if (p.exists && target == p.current) {
             r.out.push_back("already current " + target);
@@ -1099,87 +1085,6 @@ struct Builds::Run {
             return finish(Status::refused("build " + target + " is untested, and an untested build is never made "
                                           "current: place the tree again with the evidence that its exact content "
                                           "passed its tests (`place <tree> --evidence <file>`)"));
-        }
-        if (p.exists) {
-            Manifest cur;
-            std::string text;
-            s = readFileAt(dir.get(), p.current + "/" + kManifest, path + "/" + p.current + "/" + kManifest, &text);
-            std::string why;
-            if (!s.is_ok() || !readManifest(text, &cur, &why, leaveOutDrivers())) {
-                return finish(Status::failed("the current build " + p.current + " is damaged: " +
-                                             (s.is_ok() ? why : s.message()) + "; `nexus-server builds verify`"));
-            }
-            bool downgradeWrites = false;
-            for (const std::string& name : kCheckedFormats) {
-                const Format* c = findFormat(cur.formats, name);
-                const Format* t = findFormat(m.formats, name);
-                if (c != nullptr && (t == nullptr || t->writes < c->writes)) {
-                    downgradeWrites = true;
-                    break;
-                }
-            }
-            const std::string refusal = formatsRefusal(m.formats, target, cur.formats, p.current);
-            if (!back) {
-                if (!refusal.empty()) {
-                    return finish(Status::refused(refusal));
-                }
-                if (downgradeWrites && !fault(Fault::MultiHopNoStoreCheck)) {
-                    store::PosixOptions po;
-                    po.now_ms = b.options_.now_ms;
-                    po.sleep_ms = b.options_.sleep_ms;
-                    po.test_fs_type = b.options_.test_fs_type;
-                    po.test_locks_ignored = b.options_.test_locks_ignored;
-                    std::unique_ptr<store::Fs> fs = store::make_posix_fs(std::move(po));
-                    DiskFormats disk;
-                    s = migration::readDiskFormats(*fs, b.serverDir_, &disk, b.options_.now_ms);
-                    if (s.code() == Status::Code::Busy) {
-                        return finish(Status::refused("cannot switch to build " + target +
-                                                      " while a running server holds " + b.serverDir_ +
-                                                      "/store open, because it reads older formats than " + p.current +
-                                                      " writes; stop the server first (`nexus-server stop`)"));
-                    }
-                    if (!s.is_ok()) {
-                        return finish(s);
-                    }
-                    const std::string diskRef = diskFormatsRefusal(m.formats, target, disk);
-                    if (!diskRef.empty()) {
-                        return finish(Status::refused(diskRef));
-                    }
-                }
-            } else if (downgradeWrites || !refusal.empty()) {
-                // Rolling back (`back`): inspect what the store and nexus-config on disk actually hold under the
-                // store's shared lock, so a build that crashed before writing a newer format rolls back cleanly, while
-                // a store that holds a record or snapshot the previous build cannot read is refused.
-                store::PosixOptions po;
-                po.now_ms = b.options_.now_ms;
-                po.sleep_ms = b.options_.sleep_ms;
-                po.test_fs_type = b.options_.test_fs_type;
-                po.test_locks_ignored = b.options_.test_locks_ignored;
-                std::unique_ptr<store::Fs> fs = store::make_posix_fs(std::move(po));
-                DiskFormats disk;
-                const std::uint64_t storeWaitBegan = now();
-                for (;;) {
-                    s = migration::readDiskFormats(*fs, b.serverDir_, &disk, b.options_.now_ms);
-                    if (s.code() != Status::Code::Busy || !waitStoreRelease || now() - storeWaitBegan >= 250) {
-                        break;
-                    }
-                    pause(kLockRetryMs);
-                }
-                if (s.code() == Status::Code::Busy) {
-                    return finish(Status::refused("cannot switch back to build " + target +
-                                                  " while a running server holds " + b.serverDir_ +
-                                                  "/store open; stop it first (`nexus-server stop`)"));
-                }
-                if (!s.is_ok()) {
-                    return finish(s);
-                }
-                if (!fault(Fault::BlindBack)) {
-                    const std::string diskRef = diskFormatsRefusal(m.formats, target, disk);
-                    if (!diskRef.empty()) {
-                        return finish(Status::refused(diskRef));
-                    }
-                }
-            }
         }
         s = stableLink();
         if (!s.is_ok()) {
@@ -1562,51 +1467,6 @@ struct Builds::Run {
                                        "current: place the tree again with the evidence that its exact content "
                                        "passed its tests (`place <tree> --evidence <file>`)"));
         }
-        if (p.exists && target != p.current) {
-            Manifest cur;
-            std::string text;
-            s = readFileAt(dir.get(), p.current + "/" + kManifest, path + "/" + p.current + "/" + kManifest, &text);
-            std::string why;
-            if (!s.is_ok() || !readManifest(text, &cur, &why, leaveOutDrivers())) {
-                return end(Status::failed("the current build " + p.current + " is damaged: " +
-                                          (s.is_ok() ? why : s.message()) + "; `nexus-server builds verify`"));
-            }
-            const std::string refusal = formatsRefusal(m.formats, target, cur.formats, p.current);
-            if (!refusal.empty()) {
-                return end(Status::refused(refusal));
-            }
-            bool downgradeWrites = false;
-            for (const std::string& name : kCheckedFormats) {
-                const Format* c = findFormat(cur.formats, name);
-                const Format* t = findFormat(m.formats, name);
-                if (c != nullptr && (t == nullptr || t->writes < c->writes)) {
-                    downgradeWrites = true;
-                    break;
-                }
-            }
-            if (downgradeWrites && !fault(Fault::MultiHopNoStoreCheck)) {
-                store::PosixOptions po;
-                po.now_ms = b.options_.now_ms;
-                po.sleep_ms = b.options_.sleep_ms;
-                po.test_fs_type = b.options_.test_fs_type;
-                po.test_locks_ignored = b.options_.test_locks_ignored;
-                std::unique_ptr<store::Fs> fs = store::make_posix_fs(std::move(po));
-                DiskFormats disk;
-                s = migration::readDiskFormats(*fs, b.serverDir_, &disk, b.options_.now_ms);
-                if (s.code() == Status::Code::Busy) {
-                    return end(Status::refused("cannot switch to build " + target +
-                                               " while a running server holds " + b.serverDir_ +
-                                               "/store open, because it reads older formats than " + p.current +
-                                               " writes; stop the server first (`nexus-server stop`)"));
-                }
-                if (!s.is_ok()) {
-                    return end(s);
-                }
-                const std::string diskRef = diskFormatsRefusal(m.formats, target, disk);
-                if (!diskRef.empty()) {
-                    return end(Status::refused(diskRef));
-                }
-            }
         }
         const std::string link = b.serverDir_ + "/" + kStable;
         struct stat st;
@@ -1631,7 +1491,7 @@ int Builds::makeCurrent(const std::string& hash, Result& r, bool allowUntested) 
     if (!isHash(hash)) {
         return run.end(Status::refused("`" + hash + "` is not a build's hash (64 hex digits; `builds list`)"));
     }
-    return run.sw(hash, false, allowUntested);
+    return run.sw(hash, allowUntested);
 }
 
 int Builds::active(std::string* current, std::string* previous, Result& r) {
@@ -1645,19 +1505,6 @@ int Builds::checkSwitch(const std::string& hash, Result& r, bool allowUntested) 
         return run.end(Status::refused("`" + hash + "` is not a build's hash (64 hex digits; `builds list`)"));
     }
     return run.checkSwitch(hash, allowUntested);
-}
-
-int Builds::back(Result& r) {
-    Run run(*this, r);
-    return run.sw(std::string(), true);
-}
-
-int Builds::rollbackTo(const std::string& hash, Result& r) {
-    Run run(*this, r);
-    if (!hash.empty() && !isHash(hash)) {
-        return run.end(Status::refused("`" + hash + "` is not a build's hash (64 hex digits; `builds list`)"));
-    }
-    return run.sw(hash, true, false, true);
 }
 
 int Builds::prune(std::size_t keep, Result& r) {
@@ -1781,22 +1628,13 @@ const std::map<std::string, std::string>& helps() {
          "nexus-server builds current <hash> [--dir DIR]\n"
          "  Makes the build current and the current build previous, in one rename of the pointer.\n"
          "  Refused (nothing changes) unless the build is placed, reads back whole against its manifest, is\n"
-         "  tested, reads what the current build writes (for store-record, store-snapshot and config, the current\n"
-         "  build's reader is at most this build's writes), and, when this build writes an older format than the\n"
-         "  current one, DIR/store and DIR/nexus-config hold nothing above what this build reads.\n"
+         "  tested.\n"
          "  Steps: lock, settle, clean as place; the checks; DIR/current made a link to builds/active/current if it\n"
          "  is not; a pair folder made (links current and previous), synced, renamed to pair-<new>-<old>, the\n"
          "  directory synced; a new pointer link made and renamed over builds/active; the directory synced; the\n"
          "  lock released. A crash leaves the old pair or the new one in force, never a mix.\n"
          "  Prints: current <hash>, previous <hash|none>; or already current <hash>.\n"
          "  Exit: 0; 1 a filesystem call failed or the build is damaged; 2 usage; 3 refused; 4 lock busy.\n"},
-        {"back",
-         "nexus-server builds back [--dir DIR]\n"
-         "  Makes previous current and current previous, by the steps of `current`, checking DIR/store and\n"
-         "  DIR/nexus-config on disk under the store's shared lock when previous writes an older format than current\n"
-         "  (so a build that failed before writing a newer format rolls back cleanly, while an unreadable store is\n"
-         "  refused).\n"
-         "  Exit: as current; 3 also when there is no previous build or the store holds a newer format.\n"},
         {"prune",
          "nexus-server builds prune [--keep <n>] [--dir DIR]\n"
          "  Removes every build but current, previous and the n (default 2) most recently placed of the rest.\n"
@@ -1813,7 +1651,7 @@ const std::map<std::string, std::string>& helps() {
     return h;
 }
 
-const char* const kVerbs[] = {"place", "hash", "formats", "list", "verify", "current", "back", "prune", "remove"};
+const char* const kVerbs[] = {"place", "hash", "formats", "list", "verify", "current", "prune", "remove"};
 
 } // namespace
 
@@ -1909,9 +1747,6 @@ int command(const std::string& serverDir, const std::vector<std::string>& args, 
     }
     if (verb == "current" && args.size() == 2) {
         return b.makeCurrent(args[1], r);
-    }
-    if (verb == "back" && args.size() == 1) {
-        return b.back(r);
     }
     if (verb == "prune" && (args.size() == 1 || (args.size() == 3 && args[1] == "--keep"))) {
         std::size_t keep = kDefaultKeep;

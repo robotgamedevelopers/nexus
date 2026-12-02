@@ -11,15 +11,13 @@
 (*      and resuming from any crash or kill without losing, tearing or     *)
 (*      duplicating any file or falsely refusing on resume.                *)
 (*                                                                         *)
-(*   2. Store format against rollback (docs/formats.md, docs/builds.md):   *)
+(*   2. An older build reads what a newer one wrote (docs/formats.md):     *)
 (*      when build N+1 writes appended fields, unknown change kinds (even  *)
 (*      a record whose only change is an unknown kind) and unknown entry   *)
-(*      kinds with reader <= Writes(N), rolling back to build N opens and  *)
-(*      replays the store with no session lost; and when a build raises    *)
-(*      reader past Writes(N), switching back (or multi-hop downgrading)   *)
-(*      checks the store's actual reader floor on disk: allowed when the   *)
-(*      store holds nothing above Writes(N) (e.g. N+1 failed before        *)
-(*      writing), refused when it does.                                    *)
+(*      kinds with reader <= Writes(N), switching to build N opens and     *)
+(*      replays the store with no session lost. A switch checks no         *)
+(*      formats: when the store holds a reader past what the current build *)
+(*      writes, its server refuses to open it, and nothing is changed.     *)
 (*                                                                         *)
 (* Each action is one step of src/server/migration.cpp, src/store/store.cpp*)
 (* and src/server/builds.cpp; its phase names are Options::hook's.         *)
@@ -37,7 +35,7 @@ CONSTANTS
     MaxRuns,        \* migration attempts across actors
     MaxCrashes,     \* machine crashes (unsynced changes may revert or tear)
     MaxDeaths,      \* process kills (locks lost, volatile writes stay in OS cache)
-    MaxBuildOps,    \* switches, rollbacks, opens, writes and compactions
+    MaxBuildOps,    \* switches, opens, writes and compactions
     Bug             \* "none", or one reversed witness's break
 
 AllParts == {"snap", "log", "drivers", "config"}
@@ -423,7 +421,7 @@ Crash ==
                    runs, deaths, buildOps>>
 
 -----------------------------------------------------------------------------
-(* Build switches, rollbacks and store format checks                       *)
+(* Build switches and the server's store                                   *)
 -----------------------------------------------------------------------------
 
 ReadyForBuilds == TopClean /\ planNow = {} /\ migLock = None /\ ~InitConflict
@@ -432,34 +430,9 @@ SwitchBuild(b) ==
     /\ ReadyForBuilds
     /\ buildOps < MaxBuildOps
     /\ b \in AllowedBuilds \ {curBuild}
-    \* Version rule (Placement): target reads what current declares its reader is.
-    /\ Writes(b) >= Reader(curBuild)
-    \* Layer 5 store rule: when downgrading writes (e.g. 5/3 -> 3/3), check what the store on disk actually needs.
-    /\ IF Writes(b) < Writes(curBuild) /\ Bug # "multihop_no_store_check"
-       THEN ~srvUp /\ maxReader <= Writes(b)
-       ELSE TRUE
+    /\ ~srvUp
     /\ prevBuild' = curBuild
     /\ curBuild' = b
-    /\ buildOps' = buildOps + 1
-    /\ UNCHANGED <<pc, curPart, migLock, topNow, topDur, topSockNow, topSockDur, oldSrv,
-                   dirNow, dirDur, fileSynced, stgNow, stgDur, planNow, planDur, refusedConflict,
-                   migratedOnce, srvUp, maxReader, baseEntries, unknownChgRec, appendedTail,
-                   openFailed, runs, crashes, deaths>>
-
-RollbackBuild ==
-    /\ ReadyForBuilds
-    /\ buildOps < MaxBuildOps
-    /\ prevBuild # 0
-    \* Layer 5 rollback rule: if previous writes >= current writes and >= current reader, versions alone suffice;
-    \* otherwise (rolling back to an older writer, including past a format bump that never wrote!), inspect the store
-    \* under a shared lock (~srvUp) and allow iff maxReader <= Writes(prevBuild).
-    /\ IF Writes(prevBuild) >= Writes(curBuild) /\ Writes(prevBuild) >= Reader(curBuild)
-       THEN TRUE
-       ELSE IF Bug = "blind_back"
-            THEN ~srvUp
-            ELSE ~srvUp /\ maxReader <= Writes(prevBuild)
-    /\ curBuild' = prevBuild
-    /\ prevBuild' = curBuild
     /\ buildOps' = buildOps + 1
     /\ UNCHANGED <<pc, curPart, migLock, topNow, topDur, topSockNow, topSockDur, oldSrv,
                    dirNow, dirDur, fileSynced, stgNow, stgDur, planNow, planDur, refusedConflict,
@@ -477,7 +450,9 @@ SrvOpen ==
     /\ ~InitConflict
     /\ LET badReader == maxReader > Writes(curBuild)
            badUnknown == (Bug = "refuse_unknown_change") /\ curBuild = 1 /\ unknownChgRec
-       IN IF badReader \/ badUnknown
+       IN IF badReader
+          THEN UNCHANGED <<srvUp, openFailed>>   \* refused: a reader past what it writes, nothing changed
+          ELSE IF badUnknown
           THEN /\ openFailed' = TRUE
                /\ UNCHANGED srvUp
           ELSE /\ srvUp' = TRUE
@@ -558,7 +533,6 @@ Next ==
     \/ OldStop
     \/ Crash
     \/ \E b \in AllowedBuilds : SwitchBuild(b)
-    \/ RollbackBuild
     \/ SrvOpen
     \/ SrvWrite
     \/ SrvCompact
@@ -635,13 +609,13 @@ MovesOnce ==
     /\ srvUp => (TopClean /\ planNow = {})
     /\ migratedOnce => (TopClean /\ planNow = {})
 
-\* The current build can always read every record and snapshot in ~/.nexus/server/store.
-CurAlwaysReadsStore ==
-    (~InitConflict) => maxReader <= Writes(curBuild)
+\* A server serves only a store it reads: every record and snapshot in ~/.nexus/server/store.
+ServerReadsStore ==
+    srvUp => maxReader <= Writes(curBuild)
 
-\* Rolling back from a compatible newer build (appended fields, unknown change-only record, unknown entry kind) opens
-\* cleanly and loses no base session or entry.
-RollbackReadable ==
+\* Switching from a compatible newer build (appended fields, unknown change-only record, unknown entry kind) to an older
+\* one opens cleanly and loses no base session or entry.
+OlderBuildReads ==
     /\ ~openFailed
     /\ (ReadyForBuilds /\ ~InitConflict) => baseEntries >= InitBase
 

@@ -1,10 +1,10 @@
-// migration_walk: a random walk of the real layer 5 migration, store-reader and build-rollback code
+// migration_walk: a random walk of the real layer 5 migration, store-reader and build-switch code
 // (src/server/migration.cpp, src/store/store.cpp, src/server/builds.cpp) on real POSIX files and locks, written as a
 // trace for models/migration/MigrationTrace.tla.
 //
 // Usage:
 //   migration_walk <seed> <steps>
-//     [--fault <no-lock|ignore-live-old|clobber-new|no-sync|no-plan|leave-old|blind-back|multihop|refuse-unknown-change>]
+//     [--fault <no-lock|ignore-live-old|clobber-new|no-sync|no-plan|leave-old|refuse-unknown-change>]
 //     <out.tla>
 
 #include "server/builds.h"
@@ -53,8 +53,6 @@ enum class WalkFault {
     NoSync,
     NoPlan,
     LeaveOld,
-    BlindBack,
-    MultiHop,
     RefuseUnknownChange
 };
 
@@ -364,16 +362,6 @@ struct Walk {
         }
     }
 
-    builds::Fault buildsFault() const {
-        if (fault == WalkFault::BlindBack) {
-            return builds::Fault::BlindBack;
-        }
-        if (fault == WalkFault::MultiHop) {
-            return builds::Fault::MultiHopNoStoreCheck;
-        }
-        return builds::Fault::None;
-    }
-
     // Checks whether ~/.nexus/server is flock'd exclusively in the OS right now.
     std::string probeLockHolder() const {
         const int fd = ::open(serverDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -449,8 +437,7 @@ struct Walk {
             initDir = {"log"};
             initTopSock = false;
             initOldSrv = "off";
-        } else if (fault == WalkFault::BlindBack || fault == WalkFault::MultiHop ||
-                   fault == WalkFault::RefuseUnknownChange) {
+        } else if (fault == WalkFault::RefuseUnknownChange) {
             initTop = {};
             initDir = {"log"};
             initTopSock = false;
@@ -712,22 +699,10 @@ struct Walk {
         if (target == cb) {
             return;
         }
-        builds::Options bo;
-        bo.fault = buildsFault();
-        builds::Builds b(serverDir.string(), bo);
+        builds::Builds b(serverDir.string(), builds::Options{});
         builds::Result r;
         if (b.makeCurrent(hashOfBuild[target], r) == builds::kExitOk) {
             record("switch", "", "none", target);
-        }
-    }
-
-    void tryRollback() {
-        builds::Options bo;
-        bo.fault = buildsFault();
-        builds::Builds b(serverDir.string(), bo);
-        builds::Result r;
-        if (b.back(r) == builds::kExitOk) {
-            record("rollback");
         }
     }
 
@@ -736,6 +711,19 @@ struct Walk {
         (void)pb;
         srvFs = store::make_posix_fs(store::PosixOptions{
             [] { return std::uint64_t(1000); }, [](std::uint64_t) {}, 0, {}, false, false});
+        // A build's store refuses a record or snapshot whose reader is past what the build writes (build 1 writes 3;
+        // 2 and 3 write 5): the open is refused and nothing changes. This walk's one Store reads them all, so the
+        // refusal of the older build is the readers on disk against what it writes.
+        store::StoreReaders onDisk;
+        if (store::Store::inspect_readers(*srvFs, (serverDir / "store").string(), onDisk).is_ok() && onDisk.exists) {
+            const std::uint32_t snapR = onDisk.snapshot_reader >= 5 ? 5 : (onDisk.snapshot_reader > 0 ? 3 : 0);
+            const std::uint32_t recR = onDisk.record_reader >= 5 ? 5 : (onDisk.record_reader > 0 ? 3 : 0);
+            if (std::max(snapR, recR) > (cb == 1 ? 3u : 5u)) {
+                srvFs.reset();
+                record("srv_open");
+                return;
+            }
+        }
         if (cb == 1) {
             store::StoreOptions so;
             so.test_refuse_unknown_change = (fault == WalkFault::RefuseUnknownChange);
@@ -871,25 +859,12 @@ struct Walk {
             startActor(actors[0]);
             stepActor(actors[0]);
             stepActor(actors[0]);  // Fault::IgnoreLiveOld advances `probe -> plan` while oldSrv = "sock"!
-        } else if (fault == WalkFault::BlindBack && steps >= 8) {
-            trySwitch(3);
-            doSrvOpen();
-            doSrvWrite();
-            doSrvStop();
-            tryRollback();  // Fault::BlindBack allows 3 -> 1 with maxReader = 5!
-        } else if (fault == WalkFault::MultiHop && steps >= 9) {
-            trySwitch(3);
-            doSrvOpen();
-            doSrvWrite();
-            doSrvStop();
-            trySwitch(2);
-            trySwitch(1);   // Fault::MultiHopNoStoreCheck allows 2 -> 1 with maxReader = 5!
         } else if (fault == WalkFault::RefuseUnknownChange && steps >= 8) {
             trySwitch(2);
             doSrvOpen();
             doSrvWrite();
             doSrvStop();
-            tryRollback();
+            trySwitch(1);
             doSrvOpen();    // test_refuse_unknown_change fails Store::open on build 1!
         }
 
@@ -939,9 +914,6 @@ struct Walk {
                 if (topCleanOnDisk() && !srvUp) {
                     for (int b : {1, 2, 3}) {
                         c.push_back({3, [this, b] { trySwitch(b); }});
-                    }
-                    if (activeBuilds().second != 0) {
-                        c.push_back({4, [this] { tryRollback(); }});
                     }
                 }
             }
@@ -1027,8 +999,6 @@ int main(int argc, char** argv) {
         {"no-sync", WalkFault::NoSync},
         {"no-plan", WalkFault::NoPlan},
         {"leave-old", WalkFault::LeaveOld},
-        {"blind-back", WalkFault::BlindBack},
-        {"multihop", WalkFault::MultiHop},
         {"refuse-unknown-change", WalkFault::RefuseUnknownChange},
     };
     const auto f = faults.find(faultName);

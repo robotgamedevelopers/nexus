@@ -553,14 +553,10 @@ std::string placeTestedBuild(builds::Builds& b, const std::string& name, const s
     return h;
 }
 
-// Case 4: store format against rollback across real placed builds:
-//   - N+1 (5/3) writes appended fields, unknown-change-only record on held session 1, and unknown entry kind ->
-//     `builds back` to N (3/3) succeeds and N's DurableStore replays everything (unknown entry shown as Notice).
-//   - N+1 (5/5) crashes BEFORE writing format 5 -> `builds back` to N (3/3) succeeds.
-//   - N+1 (5/5) DOES write reader=5 -> `builds back` to N refuses (exit 3), and multi-hop 5/5 -> 5/3 -> 3/3 refuses
-//     until 5/3 compacts the store to reader <= 4, after which `builds current N` succeeds.
-//   - Config version 3 on disk refuses rollback to a build whose `config` writer is 2.
-void caseRollbackFormats() {
+// Case 4: an older build reads what a newer one wrote: N+1 (5/3) writes appended fields, an unknown-change-only record
+// on held session 1, and an unknown entry kind; `builds current N` (3/3) and N's DurableStore replays everything (the
+// unknown entry shown as a Notice). A switch checks no formats: a build that cannot read the store fails to serve.
+void caseOlderBuildReads() {
     const fs::path serverDir = root / "srv";
     fs::create_directories(serverDir);
     ::chmod(serverDir.c_str(), 0700);
@@ -572,12 +568,6 @@ void caseRollbackFormats() {
     const std::string hCompat = placeTestedBuild(
         b, "b-5-3",
         "format store-record 5 3\nformat store-snapshot 5 4\nformat config 2 2\nformat link 4 1\nformat driver-protocol 1 1\n");
-    const std::string hBreak = placeTestedBuild(
-        b, "b-5-5",
-        "format store-record 5 5\nformat store-snapshot 5 5\nformat config 2 2\nformat link 4 1\nformat driver-protocol 1 1\n");
-    const std::string hCfg3 = placeTestedBuild(
-        b, "b-cfg-3",
-        "format store-record 3 3\nformat store-snapshot 4 4\nformat config 3 3\nformat link 4 1\nformat driver-protocol 1 1\n");
 
     builds::Result r;
     CHECK(b.makeCurrent(hBase, r) == builds::kExitOk);
@@ -594,7 +584,8 @@ void caseRollbackFormats() {
     }
 
     // 4a. Upgrade N (3/3) -> N+1 (5/3), write format-5 records (reader=3) with appended fields, unknown entry kind 7,
-    // and an unknown-change-only record (`Change::Kind = 9`) on session 1; roll back to N and replay via DurableStore.
+    // and an unknown-change-only record (`Change::Kind = 9`) on session 1; make N current again and replay via
+    // DurableStore.
     CHECK(b.makeCurrent(hCompat, r) == builds::kExitOk);
     {
         std::unique_ptr<store::FileLock> lk;
@@ -642,7 +633,7 @@ void caseRollbackFormats() {
         CHECK(j.sync().is_ok());
     }
 
-    CHECK(b.back(r) == builds::kExitOk);
+    CHECK(b.makeCurrent(hBase, r) == builds::kExitOk);
     {
         DurableStore ds;
         CHECK(ds.open(*pfs, (serverDir / "store").string(), &why));
@@ -658,101 +649,11 @@ void caseRollbackFormats() {
         }
         // Build N continues committing to the same store cleanly.
         const sync::SessionChange u2{
-            std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::Person, "written after rollback", true}),
+            std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::Person, "written after the switch", true}),
             ""};
         CHECK(ds.commit(1, {u2}, "win-1", 4, &why));
     }
 
-    // 4b. Upgrade N (3/3) -> B3 (5/5), B3 crashes BEFORE writing format 5 -> `builds back` to N SUCCEEDS!
-    CHECK(b.makeCurrent(hBreak, r) == builds::kExitOk);
-    CHECK(b.back(r) == builds::kExitOk);
-
-    // 4c. Upgrade N -> B3 (5/5), B3 DOES write a reader=5 record -> `builds back` refuses (exit 3), and multi-hop
-    // B3 -> B2 (5/3) -> B1 (3/3) also refuses until B2 compacts the store to reader <= 4!
-    CHECK(b.makeCurrent(hBreak, r) == builds::kExitOk);
-    {
-        std::unique_ptr<store::FileLock> lk;
-        CHECK(pfs->lock((serverDir / "store").string(), store::LockMode::Exclusive, lk).is_ok());
-        store::Journal j(*pfs, (serverDir / "store").string());
-        store::Journal::Recovery rec;
-        CHECK(j.open(rec).is_ok());
-        store::Writer w;
-        w.u8(5);
-        w.u8(5);
-        w.u64(1);
-        w.u32(1);
-        w.u8(std::uint8_t(store::Change::Kind::Enqueue));
-        store::Writer frame;
-        frame.str("breaking-prompt");
-        w.bytes(frame.out());
-        w.str("");
-        w.u64(0);
-        CHECK(j.append(w.out()).is_ok());
-        CHECK(j.sync().is_ok());
-    }
-    CHECK(b.back(r) == builds::kExitRefused);
-    CHECK(!r.err.empty() && has(r.err[0], "store-record") && has(r.err[0], "requires a reader of at least 5"));
-
-    // Multi-hop: B3 (5/5) -> B2 (5/3) is allowed, then B2 (5/3) -> B1 (3/3) is REFUSED while reader 5 is in the log!
-    CHECK(b.makeCurrent(hCompat, r) == builds::kExitOk);
-    CHECK(b.makeCurrent(hBase, r) == builds::kExitRefused);
-    CHECK(!r.err.empty() && has(r.err[0], "store-record") && has(r.err[0], "requires a reader of at least 5"));
-
-    // Once B2 compacts the store into a snapshot with reader = 4 (clearing the reader=5 log record), B2 -> B1 succeeds!
-    {
-        std::unique_ptr<store::FileLock> lk;
-        CHECK(pfs->lock((serverDir / "store").string(), store::LockMode::Exclusive, lk).is_ok());
-        store::Journal j(*pfs, (serverDir / "store").string());
-        store::Journal::Recovery rec;
-        CHECK(j.open(rec).is_ok());
-        store::Writer snap;
-        snap.u8(5);
-        snap.u8(4);
-        snap.u64(2);
-        snap.u32(1);
-        {
-            store::Writer s;
-            s.u64(1);
-            for (const char* f : {"ada", "claude", "main", "opus", "high"}) {
-                s.str(f);
-            }
-            s.u32(1);
-            {
-                store::Writer e;
-                e.u8(0);
-                e.u8(1);
-                e.str("compacted by B2");
-                s.bytes(e.out());
-            }
-            s.u32(0);
-            s.u64(1);
-            s.u64(0);
-            s.str("");
-            s.u32(0);
-            s.u8(0);
-            s.str("");
-            s.str("");
-            s.str("b2-extra-session-tail");
-            snap.bytes(s.out());
-        }
-        snap.u32(0);
-        CHECK(j.compact(snap.out()).is_ok());
-    }
-    CHECK(b.makeCurrent(hBase, r) == builds::kExitOk);
-    {
-        DurableStore ds;
-        CHECK(ds.open(*pfs, (serverDir / "store").string(), &why));
-        const sync::StoredSession* ses = ds.find(1);
-        CHECK(ses != nullptr && ses->transcript.size() == 1 && ses->transcript[0]->text == "compacted by B2");
-    }
-
-    // 4d. Config version 3 in nexus-config/accounts.json refuses rollback from hCfg3 (3/3) to hBase (2/2).
-    builds::Result rCfg;
-    CHECK(b.makeCurrent(hCfg3, rCfg) == builds::kExitOk);
-    writeFile(serverDir / "nexus-config" / "accounts.json", "{\"version\": 3, \"accounts\": []}\n", false, 0600);
-    rCfg = builds::Result{};
-    CHECK(b.back(rCfg) == builds::kExitRefused);
-    CHECK(!rCfg.err.empty() && has(rCfg.err[0], "accounts.json") && has(rCfg.err[0], "requires a reader of at least 3"));
 }
 
 } // namespace
@@ -776,8 +677,8 @@ int main(int argc, char** argv) {
         caseLiveOldRefused();
     } else if (which == "crash_resume_and_conflict") {
         caseCrashResumeAndConflict();
-    } else if (which == "rollback_formats") {
-        caseRollbackFormats();
+    } else if (which == "older_build_reads") {
+        caseOlderBuildReads();
     } else {
         std::fprintf(stderr, "unknown case: %s\n", which.c_str());
         return 2;

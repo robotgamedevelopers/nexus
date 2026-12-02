@@ -2896,50 +2896,12 @@ int replyImageCommand(const Paths& p, const std::vector<std::string>& args) {
 }
 
 int storeCommand(const Paths& p, const std::vector<std::string>& args) {
-    std::string forBuild;
-    if (args.size() == 3 && args[0] == "check" && args[1] == "--for") {
-        forBuild = args[2];
-    } else if (args.size() != 1 || args[0] != "check") {
-        std::fprintf(stderr, "usage: nexus-server store check [--for <build-hash>] [--dir DIR]\n"
-                             "Reads DIR/store without changing it; --for checks whether placed build <build-hash>\n"
-                             "can read DIR/store and DIR/nexus-config\n");
+    if (args.size() != 1 || args[0] != "check") {
+        std::fprintf(stderr, "usage: nexus-server store check [--dir DIR]\n"
+                             "Reads DIR/store without changing it\n");
         return 2;
     }
     std::unique_ptr<store::Fs> fs = store::make_posix_fs();
-    if (!forBuild.empty()) {
-        if (!builds::isHash(forBuild)) {
-            std::fprintf(stderr, "nexus-server: `%s` is not a build's hash (64 hex digits; `nexus-server builds list`)\n",
-                         forBuild.c_str());
-            return builds::kExitRefused;
-        }
-        builds::Manifest m;
-        const store::Status ms = builds::checkBuild(p.dir + "/" + builds::kBuildsDir, forBuild, &m);
-        if (ms.code() == store::Status::Code::NotFound) {
-            std::fprintf(stderr, "nexus-server: build %s is not placed (`nexus-server builds list`)\n",
-                         forBuild.c_str());
-            return builds::kExitRefused;
-        }
-        if (!ms.is_ok()) {
-            std::fprintf(stderr, "nexus-server: %s\n", ms.message().c_str());
-            return 1;
-        }
-        builds::DiskFormats disk;
-        const store::Status ds = migration::readDiskFormats(*fs, p.dir, &disk);
-        if (!ds.is_ok()) {
-            std::fprintf(stderr, "nexus-server: %s\n", ds.message().c_str());
-            return 1;
-        }
-        const std::string ref = builds::diskFormatsRefusal(m.formats, forBuild, disk);
-        if (!ref.empty()) {
-            std::fprintf(stderr, "nexus-server: %s\n", ref.c_str());
-            return builds::kExitRefused;
-        }
-        std::printf("OK store %s and config are readable by build %s (readers: store-record %u, store-snapshot %u, "
-                    "config %u); nothing was changed\n",
-                    p.store.c_str(), forBuild.c_str(), disk.storeRecordReader, disk.storeSnapshotReader,
-                    disk.configVersion);
-        return 0;
-    }
     store::MemFs copy;
     std::unique_ptr<store::Store> s;
     store::OpenReport r;

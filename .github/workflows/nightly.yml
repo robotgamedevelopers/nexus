@@ -845,7 +845,7 @@ jobs:
           for seed in 1 2 3 4; do
             walk build/tests/server/migration_walk "$seed" 100
           done
-          for fault_seed in no-lock:1 ignore-live-old:1 clobber-new:1 no-sync:3 no-plan:3 leave-old:3 blind-back:1 multihop:1 refuse-unknown-change:1; do
+          for fault_seed in no-lock:1 ignore-live-old:1 clobber-new:1 no-sync:3 no-plan:3 leave-old:3 refuse-unknown-change:1; do
             walk build/tests/server/migration_walk "${fault_seed#*:}" 100 --fault "${fault_seed%%:*}"
           done
           for seed in 1 2 3 4; do
@@ -1478,7 +1478,7 @@ jobs:
           unit build/tests/server/handover_test
           # supervision: every group (state, units, lifecycle, restart, refusals, MemFs crashes)
           unit build/tests/server/supervision_test
-          # layer 5 migration and store format against rollback
+          # layer 5 migration and older builds reading newer formats
           unit build/tests/server/migration_test
           # layer 6 end-to-end takeover composition seams
           unit build/tests/server/takeover_test
@@ -1655,7 +1655,7 @@ jobs:
           for seed in 1 2 3 4; do
             walk build/tests/server/migration_walk "$seed" 300
           done
-          for fault_seed in no-lock:1 ignore-live-old:1 clobber-new:1 no-sync:3 no-plan:3 leave-old:3 blind-back:1 multihop:1 refuse-unknown-change:1; do
+          for fault_seed in no-lock:1 ignore-live-old:1 clobber-new:1 no-sync:3 no-plan:3 leave-old:3 refuse-unknown-change:1; do
             walk build/tests/server/migration_walk "${fault_seed#*:}" 300 --fault "${fault_seed%%:*}"
           done
           # layer 6 end-to-end takeover walks across all five layers and their seven faults

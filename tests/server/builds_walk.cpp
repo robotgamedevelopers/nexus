@@ -3,7 +3,7 @@
 // (beside the trace it writes), real locks, threads; no time (the lock wait's clock stands still and its pause is a
 // step of the walk), no sockets, no network.
 //
-// Two actors (a1, a2), each a thread with its own Builds, run verbs (place, current, back, prune --keep 0); every step
+// Two actors (a1, a2), each a thread with its own Builds, run verbs (place, current, prune --keep 0); every step
 // of the code stops at its hook (Options::hook, and the lock wait's pause) until the walk lets that actor take its next
 // step, so the walk chooses the interleaving. An actor may be killed between two steps (an exception from its hook:
 // its descriptors close, so the OS releases its locks, as on kill -9), and the machine may crash (every actor killed,
@@ -407,19 +407,13 @@ struct Walk {
                 Result r;
                 b->place(tree, evf, r);
             };
-        } else if (pick < 70) {
+        } else if (pick < 80) {
             v = "switch";
             t = int(below(3)) + 1;
             const std::string h = hashOf[t];
             job = [b, h] {
                 Result r;
                 b->makeCurrent(h, r);
-            };
-        } else if (pick < 80) {
-            v = "back";
-            job = [b] {
-                Result r;
-                b->back(r);
             };
         } else {
             v = "prune";
