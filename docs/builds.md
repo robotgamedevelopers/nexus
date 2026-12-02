@@ -390,8 +390,8 @@ stage switching
 end
 ```
 
-`stage` is one of `switching`, `draining`, `starting`, or `rolling-back`; `previous` is `none` when no working build
-was current before.
+`stage` is one of `switching`, `draining`, or `starting`; `previous` is the build current before (`none` when there was
+none).
 
 ### Steps and crash recovery
 
@@ -400,8 +400,7 @@ descriptor (checked with `unlockable_filesystem` and `locks_kept`), syncs `hando
 and inspects `handover/state` first:
 
 1. **Unfinished `handover/state` present**: whatever command acquired the lock finishes resuming that interrupted
-   handover first before starting any new target, so `previous` (the last working build) is never overwritten by a
-   broken build that never reached `SERVING`.
+   handover first before starting any new target.
    A new `handover <hash>`, before anything changes, asks whether the supervisor that will start the target can read
    it: where a launchd agent's `supervise` job runs a build other than the target, that build's own
    `builds verify <hash>` must pass. If it does not, the handover is refused, says so, and names `nexus-server install
@@ -414,8 +413,8 @@ and inspects `handover/state` first:
    closes `server.sock`, ends its drivers, and exits `75` (`EX_TEMPFAIL`). An upgrade never interrupts a working AI
    (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `NeverCutsWork` in `models/handover/Handover.tla`): work still
    running when the 10-minute drain deadline passes is not cut. The server withdraws the drain, says so in its log,
-   and serves on; the handover then switches `builds/active` back to the build still serving, clears
-   `handover/state`, and exits `6` (deferred), with nothing stopped. `nexus-server handover <hash> --interrupt` is the
+   and serves on; the handover then turns into a handover to the build still serving (`previous`), which switches
+   `builds/active` back to it and ends at once, as it serves, and exits `6` (deferred), with nothing stopped. `nexus-server handover <hash> --interrupt` is the
    operator's override: it gives a draining server 10 s to reach a quiet point by itself, then stops it and the work it
    kept with `handover-stop`, which exits `75` and leaves no `supervise/stopped` (a server from before `handover-stop`
    is sent `stop`, and every start clears the marker that leaves). `--interrupt` never asks a swap: the target is
@@ -438,13 +437,11 @@ and inspects `handover/state` first:
    supervisor waits while a handover holds the lock, then resumes `handover/state` itself (below, Supervision step 1),
    forking the build as the agent's own job. So once `starting` is synced, `handover` kicks the agent, releases the
    lock to that supervisor, and waits without it until `handover/state` is gone: the supervisor has started `target`,
-   or, when `target` fails, rolled back and started `previous` (step 5, done by the supervisor). `handover` then
-   reports what serves: `0` for `target`, `5` for `previous`. If it had first resumed another's interrupted handover,
+   or found it does not serve (step 5). `handover` then reports what serves: `0` for `target`, `1` otherwise. If it had first resumed another's interrupted handover,
    it takes the lock again and goes on with its own. If no supervisor finishes within 150 s, `handover` exits `1` and
    `handover/state` stays for the supervisor or `nexus-server handover resume` to finish. Until 2026-11-29 `handover`
-   held the lock while it waited, so the supervisor never started anything: the start and then the rollback's start
-   both timed out (`did not answer SERVING within 30000 ms ... rollback ... failed`), and the supervisor rolled back
-   only after `handover` had exited (`StartServes` and the `hold_lock_start` witness in
+   held the lock while it waited, so the supervisor never started anything: the start timed out (`did not answer SERVING
+   within 30000 ms`), and the supervisor started `current` only after `handover` had exited (`StartServes` and the `hold_lock_start` witness in
    `models/handover/Handover.tla`). An agent whose job is `serve` starts the server at once, and `handover` waits for it
    under the lock as before.
 
@@ -454,13 +451,14 @@ and inspects `handover/state` first:
    A start clears `supervise/stopped` and a supervisor never honours it while `handover/state` is unfinished:
    until 2026-11-29 `--interrupt` stopped the old server with `stop`, which wrote the marker, so the supervisor the
    start was handed to exited `stopped` and launchd, seeing a clean exit, started nothing (`ServingOrRestarting` and
-   the `HInterruptMarksStopped` witness in `models/handover/Handover.tla`).5. **`rolling-back`**: if `target` exits non-zero or does not answer `SERVING` in time, any hung started child is
-   ended, `rolling-back` is synced to `handover/state`, `builds/active` is switched back to `previous`, `previous` is
-   started until it answers `SERVING`, and `handover/state` is removed and synced.
+   the `HInterruptMarksStopped` witness in `models/handover/Handover.tla`).
+5. **A target that does not serve**: if `target` exits non-zero or does not answer `SERVING` in time, any hung started
+   child is ended, `handover/state` is removed and synced, and `handover` exits `1`. Nothing is put back by itself:
+   `current` stays `target`, and the operator puts the build they want back with `nexus-server install <hash>` (Glenn,
+   2026-12-01: "i never asked for rollback").
 
 Exit statuses of `nexus-server handover`: `0` ok (for `resume`, recovered to `SERVING`); `1` failed; `2` usage; `3`
-refused (not placed, untested, incompatible formats, no current build); `4` lock busy; `5` target failed to serve and
-rolled back to `previous`; `6` deferred: work outlasted the drain, nothing was cut, and the old build serves on (hand
+refused (not placed, untested, incompatible formats, no current build); `4` lock busy; `6` deferred: work outlasted the drain, nothing was cut, and the old build serves on (hand
 over again at a quiet point, or with `--interrupt`).
 
 Handover does not touch `<server dir>/policy.bundle.json`. If the server has one, apply it again from the new build's
@@ -482,7 +480,7 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   beside them (`NoOrphanDriver`, witness `HSwapToOlder`).
   A swap asked of a server already draining (a supervisor's drain) sets the drain aside: a draining server never
   finishes a usage refresh, so its swap point would never come (`SwapNotDraining`, witness `HSwapKeepsDrain`; the
-  studio, 2026-11-30, where a rollback's swap back waited until the supervisor killed the server).
+  studio, 2026-11-30, where a swap waited until the supervisor killed the server).
 - **The server's steps.** It answers at once, then at the end of a round of its loop (no batch held, nothing staged
   for a driver unwritten) with no driver starting (its hello not yet read), no secret request open, no pasted value held
   until its file is written, no sign-in running (one being cancelled included), no usage refresh or config push
@@ -544,7 +542,7 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   and TLC checks each trace against `SwapPointTrace.tla` and rejects the walks of both faulty fillings.
 - **A crash once exec'd.** A target that crashes after the exec ends the process as any crash does: the drivers' pipes
   close, they end, and their open turns are cut and shown as cut (sequence rule 9 of `docs/driver-protocol.md`). The
-  handover then starts the target and rolls back to `previous` as for any target that fails to serve (`SwapCrashed` is
+  handover then starts the target and fails as for any target that does not serve (`SwapCrashed` is
   the one exemption from `NeverCutsWork`). Placed builds carry test evidence, so this is a broken build, not a deploy's
   ordinary path.
 - **`status`.** A server that takes a swap answers `status` with a third line, `pid <n>`, which a swap leaves the same,

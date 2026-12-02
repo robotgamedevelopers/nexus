@@ -1392,7 +1392,7 @@ int main(int argc, char** argv) {
                 ? std::set<std::string>{"drain_wait", "start"}
                 : std::set<std::string>{"start"};
         if (hoActor.atStep == "inspect") {
-            hoActor.stepTo({"drain", "drain_wait", "start", "rollback"});
+            hoActor.stepTo({"drain", "drain_wait", "start"});
         }
         // "drain" asks, each poll after is "drain_wait" (handover.cpp): parked at either while a turn holds the drain.
         if (hoActor.running && (hoActor.atStep == "drain" || hoActor.atStep == "drain_wait")) {
@@ -1404,24 +1404,13 @@ int main(int argc, char** argv) {
 
     auto stepHoStart = [&]() {
         if (hoActor.atStep == "inspect") {
-            hoActor.stepTo({"start", "rollback"});
+            hoActor.stepTo({"start"});
         }
         if (hoActor.running && hoActor.atStep == "start") {
-            hoActor.stepTo({"rollback"});
-        }
-        joinHoIfDone();
-        snapshot("ho_start");
-    };
-
-    auto stepHoRollback = [&]() {
-        if (hoActor.atStep == "inspect") {
-            hoActor.stepTo({"rollback"});
-        }
-        if (hoActor.running && hoActor.atStep == "rollback") {
             hoActor.stepTo({});
         }
         joinHoIfDone();
-        snapshot("ho_rollback");
+        snapshot("ho_start");
     };
 
     auto doHoCut = [&]() {
@@ -1634,8 +1623,6 @@ int main(int argc, char** argv) {
                     } else if (cur.hstage == "starting" && (cur.srvState == "down" ||
                                (cur.srvState == "serving" && cur.srvB == cur.htarget))) {
                         enabled.push_back(stepHoStart);
-                    } else if (cur.hstage == "rolling-back" && cur.srvState == "down") {
-                        enabled.push_back(stepHoRollback);
                     }
                 }
             }

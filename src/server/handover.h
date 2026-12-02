@@ -6,20 +6,20 @@
 // Under the server's directory (server/home.h):
 //   handover/               mode 0700; its exclusive flock (store/fs.h: unlockable_filesystem and locks_kept checked,
 //                           released by the OS however the process ends) keeps at most one handover running at a time
-//   handover/state          target, previous (the last working build) and stage (`switching`, `draining`, `starting`,
-//                           `rolling-back`), written through a synced `.state-*` file, renamed over `state`, with
+//   handover/state          target, previous (the build that served) and stage (`switching`, `draining`, `starting`),
+//                           written through a synced `.state-*` file, renamed over `state`, with
 //                           `handover/` synced before the stage acts
 //   handover/.state-*       what an interrupted state write left; removed under the lock after syncing `handover/`
 //
 // Any run acquiring the handover lock settles `handover/`, removes `.state-*` leftovers, and if `handover/state` is
-// present, finishes resuming that interrupted handover before starting any new one, so `previous` (the last known
-// working build) is never overwritten by a broken build that never served. If the target build fails to answer SERVING
-// within `start_wait_ms`, handover records `rolling-back`, switches `builds/active` back to `previous`, starts
-// `previous` until it answers SERVING, and only then clears `handover/state`.
+// present, finishes resuming that interrupted handover before starting any new one. If the target build fails to answer
+// SERVING within `start_wait_ms`, the handover fails (exit 1) and clears `handover/state`: `current` stays the target,
+// and nothing puts another build back by itself (Glenn, 2026-12-01: "i never asked for rollback"); the operator does,
+// with a handover (or `nexus-server install`) of the build they want.
 //
 // Where a launchd agent runs the server (server/launch_agent.h), a start from any other process goes through the agent
 // (`launchctl kickstart`), and the agent's supervisor resumes `handover/state` only while the handover lock is free. So
-// a run whose start the agent takes (StartReply::Delegated) leaves its stage `starting` (or `rolling-back`) durable,
+// a run whose start the agent takes (StartReply::Delegated) leaves its stage `starting` durable,
 // releases the lock to that supervisor, and waits (step `await`) until `handover/state` is cleared; then it reports
 // the build serving, or, if it had resumed another's handover first, takes the lock again and goes on with its own
 // (Handover.tla Await, StartServes).
@@ -46,7 +46,6 @@ constexpr int kExitFailed = 1;      // a filesystem or OS call failed, locks can
 constexpr int kExitUsage = 2;       // the command line does not read
 constexpr int kExitRefused = 3;     // a rule refused the target (not placed, untested, formats, no current build)
 constexpr int kExitBusy = 4;        // another handover held the lock on handover/ for the whole wait
-constexpr int kExitRolledBack = 5;  // the target build failed to reach SERVING; rolled back to `previous`, now serving
 constexpr int kExitDeferred = 6;    // work outlasted the drain (it withdrew): nothing cut, the old build serves on
 
 constexpr std::uint64_t kLockWaitMs = 60'000;
@@ -55,8 +54,8 @@ constexpr std::uint64_t kStartMs = 30'000;
 constexpr std::uint64_t kDrainWaitMs = kDrainMs + 30'000;
 constexpr std::uint64_t kPollMs = 20;
 // The most a run that handed its start to the launch agent waits for the agent's supervisor to finish it: the
-// supervisor's own wait for the lock, the target's start, and a rollback's start.
-constexpr std::uint64_t kAgentWaitMs = kLockWaitMs + 2 * kStartMs + 30'000;
+// supervisor's own wait for the lock and the target's start.
+constexpr std::uint64_t kAgentWaitMs = kLockWaitMs + kStartMs + 30'000;
 // How long `--interrupt` lets a draining server reach a quiet point by itself before it stops the work: the operator's
 // override cuts at once, not after the drain's 10-minute deadline.
 constexpr std::uint64_t kInterruptGraceMs = 10'000;
@@ -65,7 +64,7 @@ inline const char* const kHandoverDir = "handover";
 inline const char* const kStateFile = "state";
 inline const char* const kStateTmpPrefix = ".state-";
 
-enum class Stage { Switching, Draining, Starting, RollingBack };
+enum class Stage { Switching, Draining, Starting };
 
 const char* stageName(Stage s);
 bool parseStage(const std::string& text, Stage* out);
@@ -74,7 +73,7 @@ bool parseStage(const std::string& text, Stage* out);
 //   nexus-handover 1
 //   target <hash>
 //   previous <hash|none>
-//   stage <switching|draining|starting|rolling-back>
+//   stage <switching|draining|starting>
 //   end
 struct StateRecord {
     std::string target;
@@ -93,8 +92,6 @@ enum class Fault {
     NoLock,
     NoSync,
     InMemoryOnly,
-    OverwritePrev,
-    NoRollback,
     StopCuts,
     AllowUntested,
     ServeBroken,
@@ -125,6 +122,8 @@ public:
     virtual int active(std::string* current, std::string* previous, builds::Result& r) = 0;
     virtual int checkSwitch(const std::string& hash, builds::Result& r, bool allowUntested) = 0;
     virtual int makeCurrent(const std::string& hash, builds::Result& r, bool allowUntested) = 0;
+    // The supervisor's post-start rollback (supervision.cpp): `current` back to `hash`, refused when the store on disk
+    // holds a format it cannot read.
     virtual int rollback(const std::string& hash, builds::Result& r) { return makeCurrent(hash, r, false); }
     // Whether the placed build `hash` takes a swap (its formats state server-swap: server/swap.h takesSwap), the
     // target's half of Handover.tla Swappable. A port that cannot tell says no, and the server is drained.
@@ -192,7 +191,7 @@ public:
 
 struct Options {
     // Called before each step (matching `pc` in Handover.tla: lock, settle, clean, inspect, wswitch, sswitch, switch,
-    // wdrain, sdrain, drain, drain_wait, wstart, sstart, start, wrollback, srollback, rollback, start_rb, clear, sclear,
+    // wdrain, sdrain, drain, drain_wait, wstart, sstart, start, clear, sclear,
     // unlock, await),
     // and with "idle" when the command ends.
     std::function<void(const std::string& step)> hook;

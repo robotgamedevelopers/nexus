@@ -66,7 +66,6 @@ Step(r) ==
       [] r.op = "ho_resume" -> S!HoResumeAcquire
       [] r.op = "ho_drain" -> S!HoDrain
       [] r.op = "ho_start" -> S!HoStart
-      [] r.op = "ho_rollback" -> S!HoRollback
       [] r.op = "ho_cut" -> S!HoCut
       [] r.op = "turn_open" -> S!TurnOpen
       [] r.op = "turn_done" -> S!TurnComplete

@@ -584,8 +584,6 @@ const char* stageName(Stage s) {
         return "draining";
     case Stage::Starting:
         return "starting";
-    case Stage::RollingBack:
-        return "rolling-back";
     }
     return "switching";
 }
@@ -601,10 +599,6 @@ bool parseStage(const std::string& text, Stage* out) {
     }
     if (text == "starting") {
         *out = Stage::Starting;
-        return true;
-    }
-    if (text == "rolling-back") {
-        *out = Stage::RollingBack;
         return true;
     }
     return false;
@@ -854,7 +848,7 @@ struct Handover::Run {
     }
 
     // Hands the lock to the launch agent's supervisor, which resumes `handover/state` once it is free (Handover.tla
-    // StartStep and StartRollback, `~Forks(a)`).
+    // StartStep, `~Forks(a)`).
     void releaseToAgent() {
         hold.reset();
         h.locked_ = false;
@@ -862,7 +856,7 @@ struct Handover::Run {
     }
 
     // Whether a start the launch agent took is awaited without the lock: not when the caller holds it for us (the
-    // supervisor's own rollback, which is the agent's job and never delegates) or under the reversed fault.
+    // supervisor's own run, which is the agent's job and never delegates) or under the reversed fault.
     bool awaitsAgent() const { return !h.options_.lock_already_held && !fault(Fault::HoldLockStart); }
 
     // A start is an explicit start: it clears `supervise/stopped`, which a stop of the old server (an older server's
@@ -898,9 +892,6 @@ struct Handover::Run {
             Drain,
             WStart,
             Start,
-            WRollback,
-            Rollback,
-            StartRb,
             Clear,
             Await,
             Unlock,
@@ -911,7 +902,6 @@ struct Handover::Run {
         std::string rprev;
         bool didOwn = false;
         bool resumingExplicit = false;
-        std::string startFailWhy;
         Status outcome = Status::ok();
         bool explicitExit = false;
         int explicitCode = kExitOk;
@@ -930,7 +920,6 @@ struct Handover::Run {
             switch (next) {
             case Step::Inspect: {
                 at("inspect");
-                startFailWhy.clear();
                 store::Bytes raw;
                 const Status rs = h.fs_.read_all(statePath, raw);
                 if (!rs.is_ok() && rs.code() != Status::Code::NotFound) {
@@ -939,7 +928,7 @@ struct Handover::Run {
                     break;
                 }
                 const bool hasState = rs.is_ok();
-                if (hasState && !(fault(Fault::OverwritePrev) && isTo)) {
+                if (hasState) {
                     StateRecord rec;
                     std::string why;
                     if (!readState(fromBytes(raw), &rec, &why)) {
@@ -960,9 +949,6 @@ struct Handover::Run {
                         break;
                     case Stage::Starting:
                         next = Step::Start;
-                        break;
-                    case Stage::RollingBack:
-                        next = Step::Rollback;
                         break;
                     }
                     break;
@@ -1139,7 +1125,9 @@ struct Handover::Run {
                         continue;
                     }
                     if (!seen.legacy && seen.build == rtgt && !seen.draining) {
-                        if (didOwn) {
+                        if (deferred) {
+                            r.out.push_back("deferred: still serving " + rtgt);
+                        } else if (didOwn) {
                             if ((isTo || resumingExplicit) && !fault(Fault::InMemoryOnly)) {
                                 (void)supervision::noteHandoverTarget(h.fs_, siblingSuperviseDir(h.handoverDir_), rtgt);
                             }
@@ -1166,8 +1154,10 @@ struct Handover::Run {
                             }
                             break;
                         }
-                        // Deferred: nothing is stopped. builds/active goes back to the build still serving; a server
-                        // still draining past this wait is left to hand over at its own quiet point.
+                        // Deferred: nothing is stopped. When the build still serving is the previous one, this turns
+                        // into a handover to it (Handover.tla DrainWait, DeferBack): from `wswitch` it points
+                        // builds/active back at it and ends at once, as it serves. A server still draining past this
+                        // wait is left to hand over at its own quiet point.
                         const bool back = !seen.draining && !rprev.empty() && !seen.legacy && seen.build == rprev;
                         const std::string why =
                             (seen.draining ? "the server was still draining after " +
@@ -1185,7 +1175,13 @@ struct Handover::Run {
                             explicitExit = true;
                             explicitCode = kExitDeferred;
                         }
-                        next = back ? Step::WRollback : Step::Clear;
+                        if (back) {
+                            rtgt = rprev;
+                            rprev.clear();
+                            next = Step::WSwitch;
+                        } else {
+                            next = Step::Clear;
+                        }
                         break;
                     }
                     if (!asked) {
@@ -1305,111 +1301,12 @@ struct Handover::Run {
                     }
                     if (sr == StartReply::Failed) {
                         h.server_.abortStarted();
-                        startFailWhy = why;
-                        if (fault(Fault::NoRollback) || rprev.empty()) {
-                            if (didOwn) {
-                                outcome = Status::failed(
-                                    why + (rprev.empty() ? " (there is no previous build to roll back to)" : ""));
-                            }
-                            next = Step::Clear;
-                        } else {
-                            next = Step::WRollback;
-                        }
-                        break;
-                    }
-                    pause(h.options_.poll_ms);
-                }
-                break;
-            }
-
-            case Step::WRollback: {
-                s = writeStage("wrollback", Stage::RollingBack, "srollback", rtgt, rprev);
-                if (!s.is_ok()) {
-                    outcome = s;
-                    next = Step::Unlock;
-                } else {
-                    next = Step::Rollback;
-                }
-                break;
-            }
-
-            case Step::Rollback: {
-                at("rollback");
-                h.server_.abortStarted();
-                ServerSeen seen;
-                if (h.server_.probe(&seen).is_ok() && seen.serving &&
-                    (seen.legacy || seen.build != rprev || seen.draining)) {
-                    (void)h.server_.stop();
-                }
-                builds::Result br;
-                const int rbRc = h.placement_.rollback(rprev, br);
-                if (rbRc == builds::kExitOk) {
-                    next = Step::StartRb;
-                } else if (rbRc == builds::kExitRefused) {
-                    for (const std::string& e : br.err) {
-                        r.err.push_back(e);
-                    }
-                    explicitExit = true;
-                    explicitCode = kExitRefused;
-                    next = Step::Clear;
-                } else {
-                    adoptBuildsFailure(br);
-                }
-                break;
-            }
-
-            case Step::StartRb: {
-                h.server_.abortStarted();
-                const std::uint64_t rbBegan = now();
-                for (;;) {
-                    at("start_rb");
-                    clearStopForStart();
-                    ServerSeen seen;
-                    const Status ps = h.server_.probe(&seen);
-                    if (!ps.is_ok()) {
-                        h.server_.abortStarted();
-                        outcome = ps;
-                        next = Step::Unlock;
-                        break;
-                    }
-                    if (seen.serving && !seen.legacy && seen.build == rprev && !seen.draining) {
-                        h.server_.keepStarted();
-                        if (deferred) {
-                            r.out.push_back("deferred: still serving " + rprev);
-                        } else if (didOwn) {
-                            r.out.push_back("rolled back to " + rprev);
-                            if (isTo) {
-                                r.err.push_back(
-                                    (startFailWhy.empty() ? ("build " + rtgt + " did not reach SERVING")
-                                                          : startFailWhy) +
-                                    "; rolled back to " + rprev + ", which is serving");
-                                explicitExit = true;
-                                explicitCode = kExitRolledBack;
-                            }
+                        // The target does not serve: the handover fails and ends; `current` stays the target and
+                        // nothing is put back by itself (Handover.tla StartStep; Glenn, 2026-12-01).
+                        if (didOwn) {
+                            outcome = Status::failed(why + "; current stays " + rtgt);
                         }
                         next = Step::Clear;
-                        break;
-                    }
-                    if (seen.serving) {
-                        h.server_.abortStarted();
-                        outcome = Status::failed("while rolling back to " + rprev + ", another build answered on " +
-                                                 h.handoverDir_);
-                        next = Step::Unlock;
-                        break;
-                    }
-                    std::string why;
-                    const StartReply sr =
-                        h.server_.stepStart(rprev, now() - rbBegan, h.options_.start_wait_ms, &why);
-                    if (sr == StartReply::Delegated && awaitsAgent()) {
-                        releaseToAgent();
-                        next = Step::Await;
-                        break;
-                    }
-                    if (sr == StartReply::Failed) {
-                        h.server_.abortStarted();
-                        outcome = Status::failed((startFailWhy.empty() ? std::string() : startFailWhy + "; and ") +
-                                                 "rollback to " + rprev + " failed: " + why);
-                        next = Step::Unlock;
                         break;
                     }
                     pause(h.options_.poll_ms);
@@ -1477,25 +1374,14 @@ struct Handover::Run {
                         if (!ps.is_ok()) {
                             outcome = ps;
                         } else if (seen.serving && !seen.legacy && !seen.draining && seen.build == rtgt) {
-                            r.out.push_back("serving " + rtgt +
-                                            (rprev.empty() ? std::string() : " (previous " + rprev + ")"));
-                        } else if (seen.serving && !seen.legacy && !seen.draining && !rprev.empty() &&
-                                   seen.build == rprev) {
-                            r.out.push_back(deferred ? "deferred: still serving " + rprev : "rolled back to " + rprev);
-                            if (isTo && !deferred) {
-                                r.err.push_back("build " + rtgt + " did not reach SERVING through the launch agent; "
-                                                "rolled back to " + rprev + ", which is serving (see " +
-                                                h.handoverDir_ + "/../server.log)");
-                                explicitExit = true;
-                                explicitCode = kExitRolledBack;
-                            }
+                            r.out.push_back(deferred ? "deferred: still serving " + rtgt
+                                                     : "serving " + rtgt +
+                                                           (rprev.empty() ? std::string() : " (previous " + rprev + ")"));
                         } else if (const std::string laterCur = currentNow();
-                                   !fault(Fault::AwaitSupersededFails) && !laterCur.empty() && laterCur != rtgt &&
-                                   laterCur != rprev) {
-                            // `current` is neither this handover's target nor its previous: a later handover has made
-                            // another build current since the launch agent finished this one (only a handover moves
-                            // it past both), so what serves now is that one's doing, not a failure of this one
-                            // (Handover.tla Await, StartServes).
+                                   !fault(Fault::AwaitSupersededFails) && !laterCur.empty() && laterCur != rtgt) {
+                            // `current` is not this handover's target: a later handover has made another build current
+                            // since the launch agent finished this one (only a handover moves it), so what serves now is
+                            // that one's doing, not a failure of this one (Handover.tla Await, StartServes).
                             r.out.push_back("build " + rtgt + " was put in place by the launch agent; a later handover "
                                             "has since made " + laterCur + " current");
                         } else {
@@ -1506,7 +1392,7 @@ struct Handover::Run {
                                                              : "build " + (seen.build.empty() ? std::string("none")
                                                                                               : seen.build) +
                                                                    (seen.draining ? " is draining" : " serves")) +
-                                "; `nexus-server handover status`");
+                                "; its log is " + h.handoverDir_ + "/../server.log");
                         }
                         next = Step::Unlock;
                         break;
@@ -1646,13 +1532,13 @@ std::string help(const std::string& verb) {
         return "nexus-server handover: replace the running server with a placed build under an OS lock\n"
                "  handover <hash> [--interrupt]\n"
                "                     switch current to <hash>, drain the running server at a quiet point,\n"
-               "                     start <hash>, and roll back to previous if <hash> does not reach SERVING;\n"
+               "                     start <hash>; if it does not reach SERVING, exit 1 (nothing is put back);\n"
                "                     work outlasting the drain is never cut (exit 6) unless --interrupt\n"
                "  handover [resume]  finish any interrupted handover in DIR/handover/state, or start\n"
                "                     DIR/builds/active's current build if it is not serving\n"
                "  handover status    print DIR/handover/state, current/previous, and the running server\n"
                "  handover help [<verb>]\n"
-               "exit statuses: 0 ok, 1 failed, 2 usage, 3 refused, 4 busy, 5 rolled back to previous,\n"
+               "exit statuses: 0 ok, 1 failed, 2 usage, 3 refused, 4 busy,\n"
                "  6 deferred: work still running, nothing cut, the old build serves on\n";
     }
     if (verb == "to" || verb == "switch") {
@@ -1667,13 +1553,13 @@ std::string help(const std::string& verb) {
                "     goes back to the build serving, and handover exits 6. --interrupt instead gives a draining\n"
                "     server 10 s, then stops it (handover-stop: exit 75, no supervise/stopped)\n"
                "  4. writes stage starting and starts DIR/current/bin/nexus-server serve --dir DIR\n"
-               "  5. if <hash> fails to answer SERVING within the start limit, writes stage rolling-back,\n"
-               "     switches DIR/builds/active back to previous, starts previous, and exits 5\n";
+               "  5. if <hash> fails to answer SERVING within the start limit, clears the state and exits 1;\n"
+               "     current stays <hash>: `nexus-server install <previous>` puts the build before back\n";
     }
     if (verb == "resume") {
         return "nexus-server handover [resume] [--dir DIR]\n"
                "  takes the exclusive flock on DIR/handover and resumes whatever stage DIR/handover/state\n"
-               "  records (switching, draining, starting or rolling-back); with no state file, drains any\n"
+               "  records (switching, draining or starting); with no state file, drains any\n"
                "  other running build and starts DIR/builds/active's current build. Exits 0 once serving.\n";
     }
     if (verb == "status") {

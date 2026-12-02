@@ -129,57 +129,6 @@ public:
     }
 };
 
-class FakeHandoverServer final : public handover::ServerPort {
-public:
-    bool running = true;
-    bool kept = true;
-    std::string servingHash = kB1;
-    std::set<std::string> startupBroken;
-
-    store::Status probe(ServerSeen* out) override {
-        *out = ServerSeen{};
-        out->serving = running;
-        out->build = running ? servingHash : std::string();
-        return store::Status::ok();
-    }
-
-    handover::DrainReply requestDrain(std::string*) override {
-        running = false;
-        kept = false;
-        servingHash.clear();
-        return handover::DrainReply::Accepted;
-    }
-
-    store::Status stop() override {
-        running = false;
-        kept = false;
-        servingHash.clear();
-        return store::Status::ok();
-    }
-
-    handover::StartReply stepStart(const std::string& expectedBuild, std::uint64_t, std::uint64_t,
-                                   std::string* why) override {
-        if (startupBroken.count(expectedBuild) > 0) {
-            if (why) {
-                *why = "simulated startup failure on " + expectedBuild;
-            }
-            return handover::StartReply::Failed;
-        }
-        running = true;
-        kept = false;
-        servingHash = expectedBuild;
-        return handover::StartReply::Waiting;
-    }
-
-    void keepStarted() override { kept = true; }
-    void abortStarted() override {
-        if (!kept) {
-            running = false;
-            servingHash.clear();
-        }
-    }
-};
-
 class FakeGate final : public supervision::HandoverGate {
 public:
     store::Fs& fs;
@@ -236,66 +185,6 @@ public:
         return c;
     }
 };
-
-void testFormatRollbackHandover() {
-    // Case 1: Handover from B1 (3/3) to startup-broken B3 (5/5) while diskMaxReader == 3 MUST roll back to B1!
-    {
-        store::MemFs fs;
-        FormatAwarePlacement placement;
-        placement.cur = kB1;
-        placement.diskMaxReader = 3;
-        FakeHandoverServer srv;
-        srv.running = true;
-        srv.servingHash = kB1;
-        srv.startupBroken.insert(kB3);
-
-        std::uint64_t clockMs = 1000;
-        handover::Options opts;
-        opts.now_ms = [&] { return clockMs; };
-        opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
-
-        handover::Handover ho(fs, placement, srv, "/handover", opts);
-        handover::Result r;
-        const int rc = ho.to(kB3, r);
-        CHECK(rc == handover::kExitRolledBack);
-        CHECK(placement.cur == kB1);
-        CHECK(srv.running && srv.servingHash == kB1);
-
-        std::uint64_t sz = 0;
-        CHECK(fs.size("/handover/state", sz).code() == store::Status::Code::NotFound);
-    }
-
-    // Case 2: Interrupted handover in `rolling-back` where B3 already raised diskMaxReader == 5 refuses rollback to B1
-    // AND clears `/handover/state` so handover is not permanently wedged.
-    {
-        store::MemFs fs;
-        CHECK(fs.private_dir("/handover").is_ok());
-        handover::StateRecord rec{kB3, kB1, handover::Stage::RollingBack};
-        const std::string text = handover::formatState(rec);
-        CHECK(fs.write_new("/handover/state", store::Bytes(text.begin(), text.end())).is_ok());
-
-        FormatAwarePlacement placement;
-        placement.cur = kB3;
-        placement.prev = kB1;
-        placement.diskMaxReader = 5;
-        FakeHandoverServer srv;
-        srv.running = false;
-        srv.startupBroken.insert(kB3);
-
-        std::uint64_t clockMs = 1000;
-        handover::Options opts;
-        opts.now_ms = [&] { return clockMs; };
-        opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
-
-        handover::Handover ho(fs, placement, srv, "/handover", opts);
-        handover::Result r;
-        const int rc = ho.resume(r);
-        CHECK(rc == handover::kExitRefused);
-        CHECK(placement.cur == kB3);
-        std::uint64_t sz = 0;
-        CHECK(fs.size("/handover/state", sz).code() == store::Status::Code::NotFound);
-    }
-}
 
 void testFormatRollbackSupervision() {
     // B3 (5/5) is active with B1 (3/3) as previous, and diskMaxReader == 3 (B3 never wrote format 5).
@@ -450,9 +339,6 @@ void testMigrationGuardsInMemory() {
 
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "all";
-    if (group == "all" || group == "format_rollback_handover") {
-        testFormatRollbackHandover();
-    }
     if (group == "all" || group == "format_rollback_supervision") {
         testFormatRollbackSupervision();
     }

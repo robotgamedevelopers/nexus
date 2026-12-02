@@ -457,7 +457,7 @@ void testE2ePostStartCrashFormat5CompatRollback(const std::string& fakeBin, cons
     const pid_t hoPid = spawnProc((sdir / "current/bin/nexus-server").string(),
                                   {"handover", b3Crash, "--dir", sdir.string()}, home.string());
     const int hoRc = waitProc(hoPid);
-    CHECK(hoRc == handover::kExitOk || hoRc == handover::kExitRolledBack);
+    CHECK(hoRc == handover::kExitOk || hoRc == handover::kExitFailed);
 
     CHECK(waitServingHash(sock, b1, 15000));
     CHECK(askSocket(sock, "entries", &reply) && reply == "1");

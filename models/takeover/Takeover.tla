@@ -240,7 +240,6 @@ HoStart ==
     /\ (hlock = "ho" \/ (Bug = "no_handover_lock" /\ hstate.stage = "starting"))
     /\ hstate.stage = "starting"
     /\ LET rtgt == hstate.target
-           rprev == hstate.previous
        IN \/ /\ srv.state = "serving"
              /\ srv.b = rtgt
              /\ UNCHANGED <<srv, maxReader>>
@@ -258,34 +257,13 @@ HoStart ==
                                                    !.halted = FALSE, !.stopped = FALSE]
                      /\ hstate' = NoHState
                      /\ hlock' = "none"
-                ELSE \* Target failed before reaching SERVING: roll back to `rprev` if present!
+                ELSE \* Target failed before reaching SERVING: the handover fails and ends; nothing is put back by
+                     \* itself (Handover.tla StartStep; Glenn, 2026-12-01).
                      /\ UNCHANGED <<srv, maxReader, explicitPick, supDisk>>
-                     /\ IF rprev = 0
-                        THEN /\ hstate' = NoHState
-                             /\ hlock' = "none"
-                        ELSE /\ hstate' = [hstate EXCEPT !.stage = "rolling-back"]
-                             /\ UNCHANGED hlock
+                     /\ hstate' = NoHState
+                     /\ hlock' = "none"
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev,
                    supLock, supPc, sessions, wroteBreaking, Counts>>
-
-HoRollback ==
-    /\ (hlock = "ho" \/ (Bug = "no_handover_lock" /\ hstate.stage = "rolling-back"))
-    /\ hstate.stage = "rolling-back"
-    /\ srv.state = "down"
-    /\ LET rtgt == hstate.target
-           rprev == hstate.previous
-       IN /\ IF rprev # 0 /\ rprev \in tested /\ RollbackFormatOk(rprev, cur)
-             THEN /\ cur' = rprev
-                  /\ prev' = cur
-                  /\ IF CanServe(rprev)
-                     THEN /\ srv' = [state |-> "serving", b |-> rprev, turn |-> FALSE, code |-> 0]
-                          /\ maxReader' = IF maxReader = 0 THEN 3 ELSE maxReader
-                     ELSE UNCHANGED <<srv, maxReader>>
-             ELSE UNCHANGED <<cur, prev, srv, maxReader>>
-          /\ hstate' = NoHState
-          /\ hlock' = "none"
-    /\ UNCHANGED <<oldLayout, migrated, placed, tested, supLock, supPc, supDisk,
-                   explicitPick, sessions, wroteBreaking, Counts>>
 
 HoCut ==
     /\ hlock = "ho"
@@ -608,7 +586,7 @@ Done ==
     /\ UNCHANGED vars
 
 SupProgress == SupCheck \/ SupWatch \/ SupReap \/ SupRollback
-HoProgress == HoResumeAcquire \/ HoDrain \/ HoStart \/ HoRollback
+HoProgress == HoResumeAcquire \/ HoDrain \/ HoStart
 
 Next ==
     \/ OldServerStop
@@ -651,7 +629,7 @@ TypeOK ==
     /\ cur \in {0} \cup AllowedBuilds
     /\ prev \in {0} \cup AllowedBuilds
     /\ hlock \in {"none", "ho", "sup"}
-    /\ hstate.stage \in {"none", "switching", "draining", "starting", "rolling-back"}
+    /\ hstate.stage \in {"none", "switching", "draining", "starting"}
     /\ supLock \in BOOLEAN
     /\ supPc \in {"idle", "check", "watch", "reap", "rollback"}
     /\ supDisk.shunned \subseteq AllowedBuilds

@@ -356,7 +356,7 @@ void testDrain() {
 }
 
 void testState() {
-    for (Stage st : {Stage::Switching, Stage::Draining, Stage::Starting, Stage::RollingBack}) {
+    for (Stage st : {Stage::Switching, Stage::Draining, Stage::Starting}) {
         for (const std::string& prev : {std::string(), kB1}) {
             const StateRecord rec{kB2, prev, st};
             const std::string text = formatState(rec);
@@ -440,7 +440,8 @@ void testHandover() {
     }
 
     // 3. A turn outlasting the server's drain deadline is never cut: the server withdraws the drain and serves on,
-    //    current goes back to B1, nothing is stopped, and the handover ends deferred (Handover.tla NeverCutsWork).
+    //    nothing is stopped, the handover turns into one to B1, the build serving (Handover.tla DeferBack), which points
+    //    current back at it, and ends deferred (NeverCutsWork).
     //    Then `--interrupt`, the operator's override, hands over and cuts it.
     {
         store::MemFs fs;
@@ -468,10 +469,11 @@ void testHandover() {
               r.err[0].find("nothing was cut") != std::string::npos &&
               r.err[0].find("--interrupt") != std::string::npos);
         CHECK(!r.out.empty() && r.out.back() == "deferred: still serving " + kB1);
-        // The steps: ask once ("drain"), then poll ("drain_wait"), then roll current back.
-        CHECK(std::count(steps.begin(), steps.end(), "drain") == 1);
+        // The steps: ask once ("drain"), poll ("drain_wait"), switch current back to B1, and look once more ("drain"):
+        // B1 serves.
+        CHECK(std::count(steps.begin(), steps.end(), "drain") == 2);
         CHECK(std::count(steps.begin(), steps.end(), "drain_wait") >= 1);
-        CHECK(std::find(steps.begin(), steps.end(), "rollback") != steps.end());
+        CHECK(std::count(steps.begin(), steps.end(), "switch") == 2);
         CHECK(std::find(steps.begin(), steps.end(), "start") == steps.end());
 
         Result ri;
@@ -586,8 +588,10 @@ void testHandover() {
     }
 }
 
-void testRollback() {
-    // 1. Handover to broken build kBad rolls back to kB1, leaves kB1 serving, and exits kExitRolledBack.
+void testBroken() {
+    // 1. A handover to a build that does not serve fails (exit 1), clears its state, and puts nothing back: current
+    //    stays kBad and nothing serves (Handover.tla StartStep; Glenn, 2026-12-01). A handover to kB1, the command a
+    //    person runs, puts kB1 back.
     {
         store::MemFs fs;
         FakePlacement pl;
@@ -599,34 +603,16 @@ void testRollback() {
         Handover h(fs, pl, srv, "handover", opts);
 
         Result r;
-        CHECK(h.to(kBad, r) == kExitRolledBack);
-        CHECK(pl.cur == kB1);
-        CHECK(pl.prev == kBad); // builds/active pair is (kB1, kBad)
-        CHECK(!srv.down && srv.build == kB1);
+        CHECK(h.to(kBad, r) == kExitFailed);
+        CHECK(pl.cur == kBad && pl.prev == kB1);
+        CHECK(srv.down);
         CHECK(!fs.has("handover/state"));
+        CHECK(!r.err.empty() && r.err.back().find("current stays " + kBad) != std::string::npos);
 
-        // Post-rollback crash with ~HasState: pl.prev is kBad (broken!), pl.cur is kB1 (working).
-        // `resume` when server is down MUST NOT record pl.prev (kBad) as rprev in handover/state!
-        srv.down = true;
-        srv.build.clear();
-        bool checkedState = false;
-        opts.hook = [&](const std::string& step) {
-            if (step == "start") {
-                store::Bytes raw;
-                CHECK(fs.read_all("handover/state", raw).is_ok());
-                StateRecord rec;
-                std::string why;
-                CHECK(readState(std::string(reinterpret_cast<const char*>(raw.data()), raw.size()), &rec, &why));
-                CHECK(rec.target == kB1);
-                CHECK(rec.previous.empty());
-                checkedState = true;
-            }
-        };
-        Handover h2(fs, pl, srv, "handover", opts);
-        Result r2;
-        CHECK(h2.resume(r2) == kExitOk);
-        CHECK(checkedState);
-        CHECK(!srv.down && srv.build == kB1);
+        Result back;
+        CHECK(h.to(kB1, back) == kExitOk);
+        CHECK(pl.cur == kB1 && !srv.down && srv.build == kB1);
+        CHECK(!fs.has("handover/state"));
     }
 
     // 2. First install (`previous` empty) to broken build fails cleanly and clears state.
@@ -653,8 +639,8 @@ void testRollback() {
 struct Cut {};
 
 void testCrash() {
-    // 1. Cut at EVERY hook step of both a good handover (kB1 -> kB2) and a broken handover (kB1 -> kBad -> kB1),
-    //    then `resume()` finishes from what is on disk.
+    // 1. Cut at EVERY hook step of both a good handover (kB1 -> kB2) and a broken one (kB1 -> kBad), then `resume()`
+    //    finishes from what is on disk: serving current, or, with current kBad, failing with nothing put back.
     for (const std::string& target : {kB2, kBad}) {
         std::vector<std::string> steps;
         {
@@ -722,17 +708,23 @@ void testCrash() {
                 resOpts.sleep_ms = [&](std::uint64_t ms) { nowCopy += ms; };
                 Handover h2(fsCopy, plCopy, srvCopy, "handover", resOpts);
                 Result r2;
-                CHECK(h2.resume(r2) == kExitOk);
+                const int rc = h2.resume(r2);
                 CHECK(!fsCopy.has("handover/state"));
-                CHECK(!srvCopy.down && !srvCopy.draining);
-                CHECK(srvCopy.build == plCopy.cur);
-                CHECK(plCopy.cur == kB1 || plCopy.cur == kB2);
+                if (plCopy.cur == kBad) {
+                    CHECK(rc == kExitFailed && srvCopy.down);
+                } else {
+                    CHECK(rc == kExitOk);
+                    CHECK(!srvCopy.down && !srvCopy.draining);
+                    CHECK(srvCopy.build == plCopy.cur);
+                    CHECK(plCopy.cur == kB1 || plCopy.cur == kB2);
+                }
             }
         }
     }
 
-    // 2. Unfinished handover to broken kBad cut at `switch` (so pl.cur == kBad!), followed by `handover kB3`
-    //    (and kB3 is ALSO broken!): must first resume kBad -> rollback kB1, then try kB3 -> rollback kB1!
+    // 2. Unfinished handover to broken kBad cut at `wdrain` (so pl.cur == kBad), followed by `handover kB3` (also
+    //    broken): it first finishes kBad's handover (it fails), then hands over to kB3, which fails too; nothing is put
+    //    back by itself. `handover kB1` then puts kB1 back.
     {
         store::MemFs fs;
         FakePlacement pl;
@@ -763,11 +755,13 @@ void testCrash() {
         opts2.sleep_ms = [&](std::uint64_t ms) { now += ms; };
         Handover h2(fs, pl, srv, "handover", opts2);
         Result r2;
-        CHECK(h2.to(kB3, r2) == kExitRolledBack);
-        // Because h2 resumed kBad -> kB1 before starting kB3, kB3's rollback restored working kB1, NEVER broken kBad!
-        CHECK(pl.cur == kB1);
-        CHECK(!srv.down && srv.build == kB1);
+        CHECK(h2.to(kB3, r2) == kExitFailed);
+        CHECK(pl.cur == kB3 && pl.prev == kBad);
+        CHECK(srv.down);
         CHECK(!fs.has("handover/state"));
+        Result r3;
+        CHECK(h2.to(kB1, r3) == kExitOk);
+        CHECK(pl.cur == kB1 && !srv.down && srv.build == kB1);
     }
 
     // 3. Exhaustive MemFs::fail_at(k) + MemFs::crash sweep at every mutating call, followed by resume().
@@ -812,7 +806,7 @@ void testCrash() {
             // Leftover `.state-*` files, if any, must be cleaned by resume().
             Handover h2(fs, pl, srv, "handover", opts);
             Result r2;
-            CHECK(h2.resume(r2) == kExitOk);
+            const int rc = h2.resume(r2);
             CHECK(!fs.has("handover/state"));
             std::vector<std::string> leftNames;
             if (fs.list("handover", leftNames).is_ok()) {
@@ -820,8 +814,12 @@ void testCrash() {
                     CHECK(n.rfind(kStateTmpPrefix, 0) != 0);
                 }
             }
-            CHECK(!srv.down && srv.build == pl.cur);
-            CHECK(pl.cur == kB1 || pl.cur == kB2);
+            if (pl.cur == kBad) {
+                CHECK(rc == kExitFailed && srv.down);
+            } else {
+                CHECK(rc == kExitOk && !srv.down && srv.build == pl.cur);
+                CHECK(pl.cur == kB1 || pl.cur == kB2);
+            }
         }
     }
 }
@@ -938,7 +936,6 @@ struct AgentRig {
     bool supAlive = true;    // the agent's supervisor runs (launchd keeps it alive)
     bool inSup = false;
     int supRuns = 0;
-    int supRolledBack = 0;
     std::vector<std::string> steps;
     bool lockHeldInAwait = false;
     std::function<void()> onAwait;  // called at each of the command's awaits, after the supervisor's turn
@@ -1002,12 +999,8 @@ struct AgentRig {
         }
         inSup = true;
         Result r;
-        const int rc = sup->resume(r);
-        CHECK(rc != kExitBusy);
+        CHECK(sup->resume(r) != kExitBusy);
         ++supRuns;
-        if (rc == kExitRolledBack) {
-            ++supRolledBack;
-        }
         inSup = false;
     }
 
@@ -1040,40 +1033,40 @@ void testAgent() {
         CHECK(!g.srv.down && g.srv.build == kB2 && !g.srv.draining);
         CHECK(!g.fs.has("handover/state"));
         CHECK(g.sawStep("start") && g.sawStep("await") && !g.lockHeldInAwait);
-        CHECK(!g.sawStep("wrollback"));
         CHECK(std::find(r.out.begin(), r.out.end(), "serving " + kB2 + " (previous " + kB1 + ")") != r.out.end());
         CHECK(!g.cli->holdsLock());
     }
 
-    // 2. A broken target: the supervisor's start fails and it rolls back to kB1 itself; the command reports the
-    //    rollback (exit 5) and kB1 serves.
+    // 2. A broken target: the supervisor's start fails and the handover ends failed; current stays kBad, nothing is
+    //    put back by itself, and the command says the start failed (exit 1). `handover kB1` puts kB1 back.
     {
         AgentRig g;
         Result r;
-        CHECK(g.cli->to(kBad, r) == kExitRolledBack);
+        CHECK(g.cli->to(kBad, r) == kExitFailed);
         CHECK(g.port.kicks == 1);
-        CHECK(g.supRolledBack == 0);  // the supervisor resumes: its own exit is OK once kB1 serves
-        CHECK(g.pl.cur == kB1);
-        CHECK(!g.srv.down && g.srv.build == kB1);
+        CHECK(g.pl.cur == kBad);
+        CHECK(g.srv.down);
         CHECK(!g.fs.has("handover/state"));
-        CHECK(std::find(r.out.begin(), r.out.end(), "rolled back to " + kB1) != r.out.end());
         CHECK(!r.err.empty());
+        Result back;
+        CHECK(g.cli->to(kB1, back) == kExitOk);
+        CHECK(g.pl.cur == kB1 && !g.srv.down && g.srv.build == kB1);
     }
 
     // 3. Reversed (the code before 2026-11-29, the studio's 2026-11-28 handover): awaited under the lock, the
-    //    supervisor is paused on it, the target's start times out, the rollback's start times out the same way, and
-    //    the command fails with no server; the supervisor finishes the rollback only once the command has ended.
+    //    supervisor is paused on it, the target's start times out, and the command fails with no server; the supervisor
+    //    starts current only once the command has ended.
     {
         AgentRig g(Fault::HoldLockStart);
         Result r;
         CHECK(g.cli->to(kB2, r) == kExitFailed);
-        CHECK(g.port.kicks == 2);
+        CHECK(g.port.kicks == 1);
         CHECK(g.supRuns == 0);
         CHECK(g.srv.down);
-        CHECK(g.stateStage() == "rolling-back");
-        CHECK(!r.err.empty() && r.err.back().find("rollback to " + kB1 + " failed") != std::string::npos);
+        CHECK(g.stateStage() == "none");
+        CHECK(!r.err.empty());
         g.supervise();
-        CHECK(g.supRuns == 1 && !g.srv.down && g.srv.build == kB1 && g.pl.cur == kB1);
+        CHECK(g.supRuns == 1 && !g.srv.down && g.srv.build == kB2 && g.pl.cur == kB2);
         CHECK(!g.fs.has("handover/state"));
     }
 
@@ -1137,25 +1130,6 @@ void testAgent() {
         CHECK(r.err.empty());
         CHECK(std::find(r.out.begin(), r.out.end(), "build " + kB2 + " was put in place by the launch agent; a later "
                         "handover has since made " + kB3 + " current") != r.out.end());
-    }
-
-    // 6. `handover resume` of an interrupted rollback goes through the agent too: the supervisor starts previous.
-    {
-        AgentRig g;
-        CHECK(g.fs.private_dir("handover").is_ok());
-        const std::string text = formatState(StateRecord{kBad, kB1, Stage::RollingBack});
-        CHECK(g.fs.write_new("handover/state", std::span<const std::uint8_t>(
-                                                   reinterpret_cast<const std::uint8_t*>(text.data()), text.size()))
-                  .is_ok());
-        g.pl.cur = kBad;
-        g.pl.prev = kB1;
-        g.srv.down = true;
-        g.srv.build.clear();
-        Result r;
-        CHECK(g.cli->resume(r) == kExitOk);
-        CHECK(g.port.kicks == 1);
-        CHECK(g.pl.cur == kB1 && !g.srv.down && g.srv.build == kB1);
-        CHECK(!g.fs.has("handover/state"));
     }
 
     // 7. `handover kB2 --interrupt` while a turn runs that would outlast the drain, with a server whose `stop` writes
@@ -1392,7 +1366,7 @@ int main(int argc, char** argv) {
         {"drain", testDrain},
         {"state", testState},
         {"handover", testHandover},
-        {"rollback", testRollback},
+        {"broken", testBroken},
         {"crash", testCrash},
         {"refusals", testRefusals},
         {"agent", testAgent},

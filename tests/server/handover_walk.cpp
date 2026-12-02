@@ -13,7 +13,7 @@
 // handover lock is free and `handover/state` is left or no server runs (Handover.tla Sup, SupStart), forking the server
 // itself.
 //
-// Usage: handover_walk <seed> <steps> [--fault <no-lock|no-sync|in-memory-only|overwrite-prev|no-rollback|stop-cuts|
+// Usage: handover_walk <seed> <steps> [--fault <no-lock|no-sync|in-memory-only|stop-cuts|
 //                                               allow-untested|serve-broken|cut-at-deadline|agents-ignored|
 //                                               defer-stops|hold-lock-start|stop-marks|
 //                                               swap-to-older|swap-drops|swap-resends|swap-as-person>]
@@ -387,12 +387,6 @@ Fault parseFault(const std::string& name) {
     }
     if (name == "in-memory-only") {
         return Fault::InMemoryOnly;
-    }
-    if (name == "overwrite-prev") {
-        return Fault::OverwritePrev;
-    }
-    if (name == "no-rollback") {
-        return Fault::NoRollback;
     }
     if (name == "stop-cuts") {
         return Fault::StopCuts;

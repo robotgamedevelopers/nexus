@@ -767,10 +767,10 @@ endforeach()
 
 # Handover (src/server/handover.h, src/server/drain.h, docs/builds.md, models/handover):
 #   unit        handover_test (handover_unit_*): Drain, status second-line formatting/parsing, StateRecord codec,
-#               handover/drain/legacy/cold-start over MemFs, broken-build rollback, cut-and-resume at every hook step
+#               handover/drain/legacy/cold-start over MemFs, a broken build failing, cut-and-resume at every hook step
 #               and every MemFs::fail_at + crash point, and refusals. No real files, processes, sockets or clock.
 #   functional  handover_functional (handover_functional_*): two-build drain (idle, open turn with durable store commit,
-#               drain deadline, pre-drain legacy stop), broken-build rollback (crash and hung store-lock holder),
+#               drain deadline, pre-drain legacy stop), a broken build failing (crash and hung store-lock holder),
 #               fork/_exit crash at every hook step followed by resume, concurrent handovers, and unlockable filesystem
 #               refusals.
 #   model       TLC: Handover.tla (spec, cut-and-resume, legacy, and both again where a launchd agent's supervisor
@@ -781,7 +781,7 @@ endforeach()
 add_executable(handover_test handover_test.cpp)
 target_link_libraries(handover_test PRIVATE nexus_handover)
 target_compile_options(handover_test PRIVATE ${warnings})
-foreach(group drain state handover rollback crash refusals agent swap)
+foreach(group drain state handover broken crash refusals agent swap)
     add_test(NAME handover_unit_${group} COMMAND handover_test ${group})
     set_tests_properties(handover_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -808,7 +808,7 @@ if(NOT WIN32)
     string(MD5 handover_build_hash "${CMAKE_BINARY_DIR}")
     string(SUBSTRING "${handover_build_hash}" 0 10 handover_build_hash)
     set(handover_func_base "/tmp/nexus-ho-${handover_build_hash}")
-    foreach(case drain_idle_and_turn drain_deadline_and_legacy rollback_crash_and_hang crash_every_step
+    foreach(case drain_idle_and_turn drain_deadline_and_legacy broken_crash_and_hang crash_every_step
                  concurrent_and_locks launch_agent launch_agent_supervise)
         add_test(NAME handover_functional_${case} COMMAND handover_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${handover_func_base}-${case})
@@ -875,13 +875,7 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_witness_no_lock witnesses/HNoLock.cfg Handover invariant
                       PROPERTY OneHandover)
     handover_tlc_test(tlc_handover_witness_no_sync witnesses/HNoSync.cfg Handover invariant
-                      PROPERTY IdleCurrentWorks)
-    handover_tlc_test(tlc_handover_witness_in_memory_only witnesses/HInMemoryOnly.cfg Handover invariant
-                      PROPERTY IdleCurrentWorks)
-    handover_tlc_test(tlc_handover_witness_overwrite_prev witnesses/HOverwritePrev.cfg Handover invariant
                       PROPERTY StateValid)
-    handover_tlc_test(tlc_handover_witness_no_rollback witnesses/HNoRollback.cfg Handover invariant
-                      PROPERTY IdleCurrentWorks)
     handover_tlc_test(tlc_handover_witness_stop_cuts witnesses/HStopCutsTurn.cfg Handover action
                       PROPERTY DrainCutsOnlyLate)
     handover_tlc_test(tlc_handover_witness_stop_idle witnesses/HStopIdleNonLegacy.cfg Handover action
@@ -920,8 +914,6 @@ if(NOT WIN32)
                       PROPERTY NoOrphanDriver)
     handover_tlc_test(tlc_handover_witness_swap_refused_ends witnesses/HSwapRefusedEnds.cfg Handover action
                       PROPERTY NeverCutsWork)
-    handover_tlc_test(tlc_handover_witness_hold_lock_start_swap witnesses/HHoldLockStartSwap.cfg Handover temporal
-                      PROPERTY StartServes)
     handover_tlc_test(tlc_handover_witness_starter_unread witnesses/HStarterUnread.cfg Handover invariant
                       PROPERTY ServingOrRestarting)
 
@@ -929,7 +921,7 @@ if(NOT WIN32)
         handover_tlc_test(tlc_handover_trace_seed_${seed} HandoverTrace.cfg HandoverTrace invariant
                           PROPERTY TraceUnfinished WALK ${seed} 600)
     endforeach()
-    foreach(fault_seed no-lock:1 no-sync:1 in-memory-only:1 overwrite-prev:2 no-rollback:1 stop-cuts:1
+    foreach(fault_seed no-lock:1 no-sync:1 in-memory-only:1 stop-cuts:1
                        allow-untested:1 serve-broken:1 cut-at-deadline:1 agents-ignored:7 defer-stops:8)
         string(REPLACE ":" ";" fs "${fault_seed}")
         list(GET fs 0 fault)
@@ -1194,7 +1186,7 @@ endif()
 add_executable(takeover_test takeover_test.cpp)
 target_link_libraries(takeover_test PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
 target_compile_options(takeover_test PRIVATE ${warnings})
-foreach(group format_rollback_handover format_rollback_supervision format_refused_shuns_and_halts migration_guards)
+foreach(group format_rollback_supervision format_refused_shuns_and_halts migration_guards)
     add_test(NAME takeover_unit_${group} COMMAND takeover_test ${group})
     set_tests_properties(takeover_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

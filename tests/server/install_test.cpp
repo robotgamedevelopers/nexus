@@ -499,13 +499,14 @@ void testNoBoot() {
         CHECK(has(r.err, "No other build served before it: `nexus-server builds list`"));
         CHECK(!has(r.err, "To put back"));
     }
-    // The handover beneath put the build before back itself (it serves): said, and no command to run.
+    // The handover beneath failed before it replaced anything (the build before still serves): said, and no command to
+    // run.
     {
         Rig g;
-        g.w.handoverExit = 5;
+        g.w.handoverExit = 1;
         Result r;
         CHECK(g.run(r) == kExitFailed);
-        CHECK(has(r.err, "FAILED: the build did not come up; build " + kOld + " serves (the handover exited 5)"));
+        CHECK(has(r.err, "FAILED: the build did not come up; build " + kOld + " serves (the handover exited 1)"));
         CHECK(!has(r.err, "To put back"));
     }
 }

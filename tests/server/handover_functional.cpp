@@ -24,6 +24,7 @@
 #include <string>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <utility>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -311,7 +312,7 @@ void caseDrainDeadlineAndLegacy(const fs::path& work, const std::string& serverD
     CHECK(askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[1] == "build " + b1);
 }
 
-void caseRollbackCrashAndHang(const fs::path& work, const std::string& serverDir, const std::string& fakeBin) {
+void caseBrokenCrashAndHang(const fs::path& work, const std::string& serverDir, const std::string& fakeBin) {
     const std::string b1 = placeFakeBuild(work, serverDir, fakeBin, "b1", "good");
     const std::string bCrash = placeFakeBuild(work, serverDir, fakeBin, "bcrash", "crash");
     const std::string bHang = placeFakeBuild(work, serverDir, fakeBin, "bhang", "hang");
@@ -326,27 +327,25 @@ void caseRollbackCrashAndHang(const fs::path& work, const std::string& serverDir
         CHECK(command(serverDir, {"resume"}, {}, r) == kExitOk);
     }
 
-    // 1. Target crashes on startup -> rolls back to B1, B1 answers SERVING, returns kExitRolledBack (5).
-    {
-        Options opts;
-        opts.start_wait_ms = 2000;
-        Result r;
-        CHECK(command(serverDir, {bCrash}, opts, r) == kExitRolledBack);
+    // 1. Target crashes on startup: the handover fails (exit 1), clears its state, and puts nothing back (no server
+    //    answers); `handover <B1>`, the command a person runs, brings B1 back.
+    // 2. Target hangs holding the store lock without binding server.sock: killed after start_wait_ms, the same.
+    for (const auto& [target, waitMs] : {std::pair<std::string, std::uint64_t>{bCrash, 2000}, {bHang, 300}}) {
+        {
+            Options opts;
+            opts.start_wait_ms = waitMs;
+            Result r;
+            CHECK(command(serverDir, {target}, opts, r) == kExitFailed);
+        }
+        std::vector<std::string> st;
+        CHECK(!askSocket(serverDir + "/server.sock", "status", &st));
+        CHECK(!fs::exists(fs::path(serverDir) / "handover/state"));
+        {
+            Result r;
+            CHECK(command(serverDir, {b1}, {}, r) == kExitOk);
+        }
+        CHECK(askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[1] == "build " + b1);
     }
-    std::vector<std::string> st;
-    CHECK(askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[1] == "build " + b1);
-    CHECK(!fs::exists(fs::path(serverDir) / "handover/state"));
-
-    // 2. Target hangs holding the store lock without binding server.sock -> killed after start_wait_ms, rolled back to
-    //    B1, B1 acquires the store lock and answers SERVING!
-    {
-        Options opts;
-        opts.start_wait_ms = 300;
-        Result r;
-        CHECK(command(serverDir, {bHang}, opts, r) == kExitRolledBack);
-    }
-    CHECK(askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[1] == "build " + b1);
-    CHECK(!fs::exists(fs::path(serverDir) / "handover/state"));
 }
 
 void caseCrashEveryStep(const fs::path& work, const std::string& serverDir, const std::string& fakeBin) {
@@ -378,7 +377,7 @@ void caseCrashEveryStep(const fs::path& work, const std::string& serverDir, cons
             };
             Result r;
             const int dryRc = command(serverDir, {target}, opts, r);
-            CHECK(dryRc == (target == b2 ? kExitOk : kExitRolledBack));
+            CHECK(dryRc == (target == b2 ? kExitOk : kExitFailed));
         }
         CHECK(!steps.empty());
 
@@ -424,10 +423,11 @@ void caseCrashEveryStep(const fs::path& work, const std::string& serverDir, cons
             CHECK(::waitpid(pid, &wstatus, 0) == pid);
             CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 99);
 
-            // Resume in this process: must recover to a working build (B1 or B2), remove state & leftovers, exit 0!
+            // Resume in this process: removes state and leftovers, and serves current (B1 or B2), or, with current the
+            // crashing build, fails (exit 1) with nothing put back.
             Options resOpts;
             Result rr;
-            CHECK(command(serverDir, {"resume"}, resOpts, rr) == kExitOk);
+            const int resumeRc = command(serverDir, {"resume"}, resOpts, rr);
             CHECK(!fs::exists(fs::path(serverDir) / "handover/state"));
             CHECK(!fs::exists(fs::path(serverDir) / "handover/.state-torn"));
 
@@ -438,8 +438,14 @@ void caseCrashEveryStep(const fs::path& work, const std::string& serverDir, cons
                 builds::Result br;
                 CHECK(b.active(&cur, &prev, br) == builds::kExitOk);
             }
-            CHECK(cur == b1 || cur == b2);
             std::vector<std::string> st;
+            if (cur == bCrash) {
+                CHECK(resumeRc == kExitFailed);
+                CHECK(!askSocket(serverDir + "/server.sock", "status", &st));
+                continue;
+            }
+            CHECK(resumeRc == kExitOk);
+            CHECK(cur == b1 || cur == b2);
             CHECK(askSocket(serverDir + "/server.sock", "status", &st) && st.size() == 2 && st[0] == "SERVING" &&
                   st[1] == "build " + cur);
         }
@@ -776,8 +782,8 @@ int main(int argc, char** argv) {
         caseDrainIdleAndTurn(root, serverDir, fakeBin);
     } else if (which == "drain_deadline_and_legacy") {
         caseDrainDeadlineAndLegacy(root, serverDir, fakeBin);
-    } else if (which == "rollback_crash_and_hang") {
-        caseRollbackCrashAndHang(root, serverDir, fakeBin);
+    } else if (which == "broken_crash_and_hang") {
+        caseBrokenCrashAndHang(root, serverDir, fakeBin);
     } else if (which == "crash_every_step") {
         caseCrashEveryStep(root, serverDir, fakeBin);
     } else if (which == "concurrent_and_locks") {

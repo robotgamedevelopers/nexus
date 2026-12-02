@@ -15,34 +15,33 @@
 (*   - Before switching `builds/active` or touching the running server,    *)
 (*     the handover writes `<server dir>/handover/state` through a synced  *)
 (*     temporary file (`.state-*`), renames it over `state`, and syncs the *)
-(*     `handover/` directory: target, previous (the last serving build),   *)
-(*     and stage (`switching`, `draining`, `starting`, `rolling-back`).    *)
+(*     `handover/` directory: target, previous (the build that served),    *)
+(*     and stage (`switching`, `draining`, `starting`).                    *)
 (*   - Any actor acquiring the handover lock settles `handover/`, removes  *)
 (*     `.state-*` leftovers, and if `handover/state` is present, finishes  *)
-(*     resuming that interrupted handover before starting any new one, so  *)
-(*     `previous` (the last known good build) is never overwritten by a    *)
-(*     broken build that never served.                                     *)
+(*     resuming that interrupted handover before starting any new one.     *)
 (*   - A server that knows `drain` exits only at a quiet point: no open    *)
 (*     turn, no driver starting one, and no background agent running in   *)
 (*     any session (srv.turn and srv.agents). Work still running when its  *)
 (*     drain deadline passes is never cut: the server withdraws the drain  *)
-(*     and serves on, and the handover rolls `builds/active` back to the   *)
-(*     build still serving and ends deferred. Only the operator's explicit *)
+(*     and serves on, and the handover points `builds/active` back at the  *)
+(*     build still serving (a handover to it, through the same steps) and  *)
+(*     ends deferred. Only the operator's explicit                         *)
 (*     `handover <build> --interrupt` (verb "to!") stops a server whose    *)
 (*     drain was withdrawn. A server from before `drain` (`LegacyBuild`)   *)
 (*     is stopped with `stop`.                                             *)
-(*   - If the target build fails to serve in time, handover records        *)
-(*     `rolling-back`, switches `builds/active` back to `previous`, starts *)
-(*     `previous` until it serves, and only then removes `handover/state`. *)
+(*   - A target that fails to serve fails the handover, and nothing is put *)
+(*     back by itself: `current` stays the target and the operator puts    *)
+(*     another build in (Glenn, 2026-12-01: "i never asked for rollback"). *)
 (*   - Where a launchd agent runs the server (`Agent`, server/launch_agent.h)*)
 (*     a handover command never forks the server: it kickstarts the agent, *)
 (*     whose supervisor (`Sup`) resumes `handover/state` under the lock    *)
-(*     and forks the build itself. So the command, its stage `starting` or *)
-(*     `rolling-back` durable, hands the lock to that supervisor and waits *)
-(*     for `handover/state` to clear (pc "await"). Holding the lock while  *)
-(*     it waits (Bug "hold_lock_start", the code before 2026-11-29) leaves *)
-(*     the supervisor paused on the lock: the start and then the rollback  *)
-(*     time out (StartServes).                                             *)
+(*     and forks the build itself. So the command, its stage `starting`    *)
+(*     durable, hands the lock to that supervisor and waits for            *)
+(*     `handover/state` to clear (pc "await"). Holding the lock while it   *)
+(*     waits (Bug "hold_lock_start", the code before 2026-11-29) leaves    *)
+(*     the supervisor paused on the lock: the start times out              *)
+(*     (StartServes).                                                      *)
 (*   - A handover's stop is `handover-stop`: the server exits 75 and       *)
 (*     leaves `supervise/stopped` alone; each start clears the marker, and *)
 (*     the supervisor never lets it hold over an unfinished handover.      *)
@@ -65,9 +64,10 @@
 (*     new image refused the record and exec'd back) leaves the old build  *)
 (*     serving with its work, and the handover is deferred. A target that  *)
 (*     crashes once exec'd cuts the work as a crash does (the one way a    *)
-(*     swap cuts: NeverCutsWork's exemption), and the handover starts and  *)
-(*     rolls back as for any target that fails. A target that does not     *)
-(*     take a swap is never swapped to (swap_to_older: its image would      *)
+(*     swap cuts: NeverCutsWork's exemption), and the handover starts it   *)
+(*     and fails as for any target that does not serve.                    *)
+(*     A target that does not take a swap is never swapped to             *)
+(*     (swap_to_older: its image would                                     *)
 (*     leave the drivers it was handed running with no server, and start   *)
 (*     new ones beside them, NoOrphanDriver); it is drained.               *)
 (***************************************************************************)
@@ -106,14 +106,14 @@ ASSUME StartSrv \in {0, Initial, LegacyBuild}
 ASSUME Agent \in BOOLEAN /\ Sup \notin Actors
 ASSUME Swaps \subseteq Builds
 ASSUME SupReads \subseteq Builds
-ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only", "overwrite_prev",
-                "no_rollback", "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
+ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only",
+                "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
                 "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
                 "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain",
                 "interrupt_swaps", "swap_present_first", "swap_refused_ends", "starter_unread",
                 "await_superseded_fails"}
 
-Stages == {"switching", "draining", "starting", "rolling-back"}
+Stages == {"switching", "draining", "starting"}
 \* "to!" is `handover <build> --interrupt`: the operator's override, which may stop work a withdrawn drain left running.
 Verbs == {"to", "to!", "resume"}
 IsTo(v) == v \in {"to", "to!"}
@@ -147,7 +147,7 @@ VARIABLES
     verb,     \* "to", "to!" (with --interrupt) or "resume"
     tgt,      \* requested build for "to" (0 for "resume")
     rtgt,     \* active handover's target build
-    rprev,    \* active handover's rollback build (0 when none)
+    rprev,    \* active handover's previous build, the one that served (0 when none): a deferral goes back to it
     didOwn,   \* true once this actor's own requested target is underway or done
     wf,       \* file id in handover/ for an in-flight state write
     lock,     \* holder of handover/'s exclusive flock, or None
@@ -323,13 +323,12 @@ StagePc(st) ==
     CASE st = "switching"    -> "switch"
       [] st = "draining"     -> "drain"
       [] st = "starting"     -> "start"
-      [] st = "rolling-back" -> "rollback"
 
 \* Inspect `handover/state`, `builds/active`, and the running server.
-\* If an unfinished `handover/state` is on disk, resume it first (unless `overwrite_prev` skips it on "to").
+\* If an unfinished `handover/state` is on disk, resume it first.
 Inspect(a) ==
     /\ pc[a] = "inspect"
-    /\ IF HasState /\ ~(Bug = "overwrite_prev" /\ IsTo(verb[a]))
+    /\ IF HasState
        THEN IF StateRec.kind # "rec"
             THEN /\ pc' = [pc EXCEPT ![a] = "unlock"]
                  /\ UNCHANGED <<rtgt, rprev, didOwn>>
@@ -363,7 +362,7 @@ Inspect(a) ==
                     /\ didOwn' = [didOwn EXCEPT ![a] = TRUE]
                     /\ pc' = [pc EXCEPT ![a] = "wswitch"]
     \* A fresh `handover <t>` of a build that swaps the checks clears supervise/stopped (noteHandoverBegin).
-    /\ stopMark' = IF IsTo(verb[a]) /\ ~(HasState /\ ~(Bug = "overwrite_prev" /\ IsTo(verb[a])))
+    /\ stopMark' = IF IsTo(verb[a]) /\ ~HasState
                       /\ tgt[a] \in Builds /\ (tgt[a] \in Tested \/ Bug = "allow_untested")
                       /\ ~(Agent /\ tgt[a] \notin SupReads /\ Bug # "starter_unread")
                       /\ Bug # "in_memory_only"
@@ -408,7 +407,7 @@ Switch(a) ==
     /\ UNCHANGED <<Locals, lock, HDisk, srv, Counts>>
     /\ UNCHANGED Marks
 
-\* A handover's stop of a running server (legacy, `--interrupt`, or a rollback replacing a build) is `handover-stop`:
+\* A handover's stop of a running server (legacy, or `--interrupt`) is `handover-stop`:
 \* the server exits 75 and supervise/stopped is left as it was. `stop_marks` (the code before 2026-11-29, the studio's
 \* 2026-11-29 outage) sent plain `stop`, which writes the marker, and the agent's supervisor then started nothing.
 HandoverStopMark ==
@@ -420,7 +419,7 @@ HandoverStopMark ==
 \* already asked (by a command that died) is waited for as it is.
 \* A swap asked of a server already draining (a supervisor's drain) sets the drain aside (draining FALSE), as the
 \* server does (server.cpp, `swap <hash>`; Drain::setAside). Until 2026-11-30 the code kept draining, and a usage refresh
-\* a draining server never finishes kept its swap point away (the studio: a rollback's swap back that never came).
+\* a draining server never finishes kept its swap point away (the studio: a swap that never came).
 DrainStep(a) ==
     /\ pc[a] = "drain"
     /\ IF srv.b = 0
@@ -445,9 +444,13 @@ DrainStep(a) ==
 
 \* Wait for the server: a swap asked is carried out or refused (SrvSwap); a draining server exits at a quiet point
 \* (then start), or a server of `rtgt[a]` serves (done: a swap carried out, or a drain's restart), or the drain was
-\* withdrawn because work outlasted the deadline. Withdrawn, or the swap refused, the handover is deferred:
-\* `builds/active` goes back to `rprev[a]` when that is the build still serving (nothing is stopped), and otherwise is
-\* left as it is. Only "to!" (--interrupt) stops the server then; `defer_stops` stops it for any handover.
+\* withdrawn because work outlasted the deadline. Withdrawn, or the swap refused, the handover is deferred: nothing is
+\* stopped, and when `rprev[a]` is the build still serving the handover turns into one to it (target `rprev[a]`, no
+\* previous) and goes on from `wswitch`, which points `builds/active` back at it and ends at once, as it serves;
+\* otherwise `builds/active` is left as it is. Only "to!" (--interrupt) stops the server then; `defer_stops` stops it
+\* for any handover.
+DeferBack(a) == rprev[a] # 0 /\ srv.b = rprev[a]
+
 DrainWait(a) ==
     /\ pc[a] = "drain_wait"
     /\ IF srv.b = 0
@@ -468,10 +471,12 @@ DrainWait(a) ==
        ELSE IF verb[a] = "to!" \/ Bug = "defer_stops"
        THEN /\ srv' = DownSrv
             /\ pc' = [pc EXCEPT ![a] = "wstart"]
-       ELSE /\ pc' = [pc EXCEPT ![a] = IF rprev[a] # 0 /\ srv.b = rprev[a] THEN "wrollback" ELSE "clear"]
+       ELSE /\ pc' = [pc EXCEPT ![a] = IF DeferBack(a) THEN "wswitch" ELSE "clear"]
             /\ UNCHANGED srv
+    /\ rtgt' = IF pc'[a] = "wswitch" THEN [rtgt EXCEPT ![a] = rprev[a]] ELSE rtgt
+    /\ rprev' = IF pc'[a] = "wswitch" THEN [rprev EXCEPT ![a] = 0] ELSE rprev
     /\ HandoverStopMark
-    /\ UNCHANGED <<Locals, lock, cur, prev, HDisk, Counts, stops, asPerson, orphan>>
+    /\ UNCHANGED <<verb, tgt, didOwn, wf, lock, cur, prev, HDisk, Counts, stops, asPerson, orphan>>
 
 \* Start `rtgt[a]` (through `current/bin/nexus-server serve`) and wait for it to answer SERVING.
 \* Where the launch agent runs the server, a command other than its supervisor starts it with `launchctl kickstart`
@@ -486,6 +491,8 @@ StartClearsStop == stopMark' = IF Bug = "stop_marks" THEN stopMark ELSE "none"
 \* The command's outcome: a start that failed or timed out fails its own handover (didOwn), not one it resumed first.
 StartFails(a, fails) == failed' = [failed EXCEPT ![a] = fails /\ didOwn[a]]
 
+\* A target that does not serve (Broken) fails the command, and the handover ends: `builds/active` stays on it and
+\* nothing is put back by itself (Glenn, 2026-12-01). The operator puts another build in with a handover to it.
 StartStep(a) ==
     /\ pc[a] = "start"
     /\ IF srv.b = rtgt[a] /\ ~srv.draining
@@ -502,55 +509,23 @@ StartStep(a) ==
        THEN /\ srv' = UpSrv(rtgt[a])
             /\ UNCHANGED <<pc, lock, failed>>
        ELSE /\ UNCHANGED <<srv, lock>>
-            /\ StartFails(a, Bug = "no_rollback" \/ rprev[a] = 0)
-            /\ pc' = [pc EXCEPT ![a] = IF Bug = "no_rollback" \/ rprev[a] = 0 THEN "clear" ELSE "wrollback"]
-    /\ StartClearsStop
-    /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies, stops, asPerson, orphan>>
-
-\* Switch `builds/active` back to `rprev[a]` (idempotent via `Builds::makeCurrent(rprev[a])`).
-RollbackSwitch(a) ==
-    /\ pc[a] = "rollback"
-    /\ srv' = IF srv.b # 0 /\ srv.b # rprev[a] THEN DownSrv ELSE srv
-    /\ IF cur # rprev[a]
-       THEN /\ prev' = cur
-            /\ cur' = rprev[a]
-       ELSE UNCHANGED <<cur, prev>>
-    /\ pc' = [pc EXCEPT ![a] = "start_rb"]
-    /\ HandoverStopMark
-    /\ UNCHANGED <<Locals, lock, HDisk, Counts, stops, asPerson, orphan>>
-
-\* Start `rprev[a]` and wait for it to answer SERVING.
-StartRollback(a) ==
-    /\ pc[a] = "start_rb"
-    /\ IF srv.b = rprev[a] /\ ~srv.draining
-       THEN /\ pc' = [pc EXCEPT ![a] = "clear"]
-            /\ UNCHANGED <<srv, lock, failed>>
-       ELSE IF srv.b = 0 /\ ~Forks(a) /\ Bug # "hold_lock_start"
-       THEN /\ lock' = IF lock = a THEN None ELSE lock
-            /\ pc' = [pc EXCEPT ![a] = "await"]
-            /\ UNCHANGED <<srv, failed>>
-       ELSE IF srv.b = 0 /\ Forks(a) /\ rprev[a] \notin Broken
-       THEN /\ srv' = UpSrv(rprev[a])
-            /\ UNCHANGED <<pc, lock, failed>>
-       ELSE /\ pc' = [pc EXCEPT ![a] = "unlock"]
-            /\ failed' = [failed EXCEPT ![a] = TRUE]
-            /\ UNCHANGED <<srv, lock>>
+            /\ StartFails(a, TRUE)
+            /\ pc' = [pc EXCEPT ![a] = "clear"]
     /\ StartClearsStop
     /\ UNCHANGED <<Locals, cur, prev, HDisk, Tallies, stops, asPerson, orphan>>
 
 \* A command that handed the start to the launch agent waits, without the lock, until no `handover/state` is left (the
-\* supervisor finished it, rolled back or not, or a later handover did). Its own handover done, it reports what serves;
+\* supervisor finished it, served or failed, or a later handover did). Its own handover done, it reports what serves;
 \* resuming another's interrupted handover first, it takes the lock again and goes on with its own.
 Await(a) ==
     /\ pc[a] = "await"
     /\ IF ~HasState
        THEN IF didOwn[a]
             THEN /\ pc' = [pc EXCEPT ![a] = "idle"]
-                 \* A handover a later one has superseded (`cur` moved past its target and previous: only a handover
-                 \* moves it so) did finish; what serves is the later one's doing. "await_superseded_fails" (the code
-                 \* before 2026-11-30) reports it failed.
-                 /\ StartFails(a, ~(srv.b \in {rtgt[a], rprev[a]} \ {0} /\ ~srv.draining)
-                                  /\ (cur \in {rtgt[a], rprev[a]} \/ Bug = "await_superseded_fails"))
+                 \* A handover a later one has superseded (`cur` moved off its target: only a handover moves it) did
+                 \* finish; what serves is the later one's doing. "await_superseded_fails" (the code before 2026-11-30)
+                 \* reports it failed.
+                 /\ StartFails(a, ~(srv.b = rtgt[a] /\ ~srv.draining) /\ (cur = rtgt[a] \/ Bug = "await_superseded_fails"))
                  /\ ResetLocals(a)
             ELSE /\ pc' = [pc EXCEPT ![a] = "lock"]
                  /\ UNCHANGED <<Locals, failed>>
@@ -758,9 +733,6 @@ Step(a) ==
     \/ WriteState(a, "wstart", "starting", "sstart", "start")
     \/ SyncState(a, "sstart", "start")
     \/ StartStep(a)
-    \/ WriteState(a, "wrollback", "rolling-back", "srollback", "rollback")
-    \/ SyncState(a, "srollback", "rollback")
-    \/ RollbackSwitch(a) \/ StartRollback(a)
     \/ ClearState(a) \/ SyncClear(a) \/ Unlock(a)
     \/ Await(a) \/ AwaitGiveUp(a)
 
@@ -783,10 +755,13 @@ Spec == Init /\ [][Next]_vars
 
 \* Fairness: an actor that has begun a command takes its steps; a draining server's deadline eventually passes and a
 \* ready draining server exits, or one still holding work withdraws. TurnEnd, AgentsEnd, Start, Die, and Crash are
-\* never assumed.
+\* never assumed. A command awaiting the launch agent sees `handover/state` gone whenever it is gone again and again
+\* (strong fairness): with a build that does not serve as `current`, the supervisor keeps starting it, and the record
+\* comes and goes; the command polls every poll_ms, far shorter than the supervisor's restart.
 Live ==
     /\ Spec
     /\ (\A a \in Procs : WF_vars(Step(a)))
+    /\ (\A a \in Actors : SF_vars(Await(a)))
     /\ WF_vars(SupStart)
     /\ WF_vars(DrainLate)
     /\ WF_vars(SrvDrainExit)
@@ -814,6 +789,8 @@ CutResumeLive ==
     /\ WF_vars(A1Start)
     /\ WF_vars(Step("a1"))
     /\ WF_vars(Step("a2"))
+    /\ SF_vars(Await("a1"))
+    /\ SF_vars(Await("a2"))
     /\ WF_vars(DrainLate)
     /\ WF_vars(SrvDrainExit)
     /\ WF_vars(Withdraw)
@@ -829,7 +806,6 @@ AllPcs == {"idle", "lock", "settle", "clean", "inspect",
            "wswitch", "sswitch", "switch",
            "wdrain", "sdrain", "drain", "drain_wait",
            "wstart", "sstart", "start",
-           "wrollback", "srollback", "rollback", "start_rb",
            "clear", "sclear", "unlock", "await"}
 
 TypeOK ==
@@ -857,17 +833,13 @@ CurrentTested == cur \in Tested
 \* A broken build never reaches SERVING.
 NeverServesBroken == srv.b \notin Broken
 
-\* Every durable `handover/state` record on disk is whole, names a tested target, and keeps a working rollback build.
+\* Every durable `handover/state` record on disk is whole and names tested builds.
 StateValid ==
     HasState =>
         /\ StateRec.kind = "rec"
         /\ StateRec.target \in Tested
-        /\ StateRec.prev \in (Tested \ Broken) \cup {0}
+        /\ StateRec.prev \in Tested \cup {0}
         /\ StateRec.stage \in Stages
-
-\* Whenever no handover is running and no unfinished `handover/state` is on disk, `current` is a working build.
-IdleCurrentWorks ==
-    (~HasState /\ \A a \in Procs : pc[a] = "idle") => cur \in (Tested \ Broken)
 
 \* A non-legacy server with an open turn never stops for a handover before its drain deadline, except by the operator's
 \* `--interrupt` (which stops once its short grace passes, not at the deadline), the person's own stop, a crash, or a
@@ -905,7 +877,7 @@ SwapNeverAdoptsWork ==
 
 \* A swap is never asked of a draining server: asking it sets the drain aside (server.cpp `swap <hash>`, Drain::setAside).
 \* A draining server skips the work a swap point waits on (a usage refresh it never finishes), so a swap asked while it
-\* drains never comes: on the studio, 2026-11-30, a rollback's swap back waited until the supervisor killed the server.
+\* drains never comes: on the studio, 2026-11-30, a swap waited until the supervisor killed the server.
 SwapNotDraining == srv.to # 0 => ~srv.draining
 
 \* `handover <build> --interrupt` never asks a swap: the operator's override drains, stops the work once its grace has
@@ -924,17 +896,16 @@ NothingAsPerson == ~asPerson
 \* Every driver running is held by the server: none is left running unowned beside a new one for its session.
 NoOrphanDriver == ~orphan
 
-\* Every handover or resume begun finishes (done, rolled back, refused, or busy).
+\* Every handover or resume begun finishes (done, failed, deferred, refused, or busy).
 HandoverEnds == \A a \in Procs : (pc[a] # "idle") ~> (pc[a] = "idle")
 
-\* A handover that reaches `starting` (a working target, or a broken one with a previous build to roll back to) ends
-\* with its target or its previous build serving: the start the launch agent makes is never blocked by the command
-\* waiting on it (2026-11-28, the studio: `did not answer SERVING within 30000 ms ... rollback ... failed`). A command
+\* A command's own handover that reaches `starting` with a working target ends with it serving: the start the launch agent makes is never blocked by the command
+\* waiting on it (2026-11-28, the studio: `did not answer SERVING within 30000 ms`). A command
 \* killed or cut by a crash ends without failing; `handover resume` or the supervisor then finishes it
 \* (AlwaysRecoversToServing). A person's `nexus-server stop` (PersonStop) of the build that served is theirs, not a
 \* failed start: the command then reports nothing serving, and the property holds by `stopMark = "person"`.
 StartServes ==
-    \A a \in Actors : (pc[a] = "start" /\ (rtgt[a] \notin Broken \/ rprev[a] # 0))
+    \A a \in Actors : (pc[a] = "start" /\ didOwn[a] /\ rtgt[a] \notin Broken)
                         ~> (pc[a] = "idle" /\ (~failed[a] \/ stopMark = "person"))
 
 \* After any handover outcome (every command idle), some build is serving or the launch agent's supervisor is restarting
@@ -950,9 +921,11 @@ ServingOrRestarting ==
 
 \* Cut anywhere (SIGKILL or power loss, target working or broken, turn open or not), `handover resume` brings a
 \* working tested build to SERVING, clears `handover/state`, and leaves `current` matching the serving build, unless
-\* work kept running on the serving build and the handover was deferred rather than cut it.
+\* work kept running on the serving build and the handover was deferred rather than cut it, or `current` is a build that
+\* does not serve: nothing puts another back by itself (Glenn, 2026-12-01); the operator installs one.
 AlwaysRecoversToServing ==
-    <>[](srv.b \in (Tested \ Broken) /\ ~srv.draining /\ srv.to = 0 /\ (cur = srv.b \/ Work(srv)) /\ ~HasState
-         /\ \A a \in Procs : pc[a] = "idle")
+    <>[](\/ cur \in Broken
+         \/ /\ srv.b \in (Tested \ Broken) /\ ~srv.draining /\ srv.to = 0 /\ (cur = srv.b \/ Work(srv)) /\ ~HasState
+            /\ \A a \in Procs : pc[a] = "idle")
 
 =============================================================================

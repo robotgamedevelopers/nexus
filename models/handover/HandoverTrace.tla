@@ -86,10 +86,6 @@ Step(r) ==
       [] r.op = "wstart"     -> S!WriteState(r.p, "wstart", "starting", "sstart", "start")
       [] r.op = "sstart"     -> S!SyncState(r.p, "sstart", "start")
       [] r.op = "start_srv"  -> S!StartStep(r.p)
-      [] r.op = "wrollback"  -> S!WriteState(r.p, "wrollback", "rolling-back", "srollback", "rollback")
-      [] r.op = "srollback"  -> S!SyncState(r.p, "srollback", "rollback")
-      [] r.op = "rollback"   -> S!RollbackSwitch(r.p)
-      [] r.op = "start_rb"   -> S!StartRollback(r.p)
       [] r.op = "clear"      -> S!ClearState(r.p)
       [] r.op = "sclear"     -> S!SyncClear(r.p)
       [] r.op = "unlock"     -> S!Unlock(r.p)
@@ -129,7 +125,6 @@ OneHandover == S!OneHandover
 CurrentTested == S!CurrentTested
 NeverServesBroken == S!NeverServesBroken
 StateValid == S!StateValid
-IdleCurrentWorks == S!IdleCurrentWorks
 DrainCutsOnlyLate == S!DrainCutsOnlyLate
 StopOnlyLegacy == S!StopOnlyLegacy
 NeverCutsWork == S!NeverCutsWork
