@@ -119,7 +119,6 @@ void messagesRoundTrip() {
     w.u32(5);
     m.body = w.bytes();
     const std::string bytes = dbus::encodeMessage(m);
-|| !m.body.empty());
     CHECK(dbus::messageLength(bytes) == bytes.size());
     const auto back = dbus::decodeMessage(bytes);
     CHECK(back.has_value());

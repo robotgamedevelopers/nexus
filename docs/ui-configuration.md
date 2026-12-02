@@ -608,8 +608,8 @@ name (Glenn, 2026-11-29: "I don't like the dot near an AIs name when they have s
 "I don't need it."). Viewing the tab (it is selected in a shown window that has the keyboard) clears the mark on every
 window, which withdraws its notification.
 
-On macOS a "needs you" mark also posts a system notification when the window is hidden, lacks the keyboard, or shows
-another tab; clicking it shows nexus on that AI's tab, and reading the tab anywhere withdraws it. `ui_flags.notifications`
+On macOS and Linux (the desktop's notification service, over the session bus) a "needs you" mark also posts a system
+notification when the window is hidden, lacks the keyboard, or shows another tab; clicking it shows nexus on that AI's tab, and reading the tab anywhere withdraws it. `ui_flags.notifications`
 turns them off; the top-level `notification_quiet_ais` (a list of AI names) turns them off per AI; each AI gets at most one
 in `ui_style.notification_interval_seconds`. The title is `ui_text.notification_<reason>_title` and the body the AI's
 own last line (its question, or the error's plain sentence), or `notification_<reason>_body` when it has none; reasons
