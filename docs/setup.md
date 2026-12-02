@@ -201,17 +201,24 @@ as the server's login item. On a desktop it also:
 - binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
   "switch windows of an application", which keeps Super-\`; it also takes Alt-Escape, nexus's stop key, from GNOME's
-  "switch windows directly" (Alt-Tab still switches). On any other desktop it prints the one line to bind, by the
-  desktop's name in `XDG_CURRENT_DESKTOP`; add it to the desktop's shortcuts. With `<nexus>` standing for
+  "switch windows directly" (Alt-Tab still switches). On KDE Plasma setup binds Alt-\` through KWin's own shortcut
+  service (kglobalaccel, on the session bus): it takes Alt-\` from KWin's "Walk Through Windows of Current
+  Application" and Alt-~ from its reverse, which keep Meta-\` and Meta-~; it writes
+  `~/.local/share/applications/nexus-toggle.desktop`, which runs `nexus --toggle`; and it gives Alt-\` to that, as
+  System Settings' own Add New, Command or Script does (Keyboard, Shortcuts shows it as Nexus). KWin takes each change
+  at once and keeps it in `~/.config/kglobalshortcutsrc`; nothing else is changed. Setup says what it changed and
+  prints the one line that undoes it, `hotkey: to undo this, run: ...` (it gives KWin back exactly the keys it had);
+  pass that line on to the person. Run setup from a terminal in the Plasma session: where KWin does not answer, it
+  binds nothing and prints the steps in System Settings instead. On any other desktop it prints the one line to bind,
+  by the desktop's name in `XDG_CURRENT_DESKTOP`; add it to the desktop's shortcuts. With `<nexus>` standing for
   `~/.nexus/server/current/bin/nexus`: sway, `bindsym Mod1+grave exec <nexus> --toggle` in the sway config, then
-  `swaymsg reload`; Hyprland, `bind = ALT, grave, exec, <nexus> --toggle`; KDE, System Settings, Keyboard, Shortcuts,
-  Add New, the command `<nexus> --toggle` on Alt-\`; river and labwc get their own line too. Tested live on GNOME 46
-  and sway 1.9 (Ubuntu 24.04), at scales 1, 1.25 and 2. Beside that line, on every desktop but GNOME the window
-  itself asks the desktop's GlobalShortcuts portal for the key where the portal has one (KDE Plasma, Hyprland; not
-  sway, river or labwc): KDE asks the person once, in its own dialog, and KWin's own Alt-\` (walk through the
-  windows of the current application) must give the key up first; Hyprland binds what its config says. The window's
-  stderr says whether the portal bound it. On sway, river, labwc, Hyprland and KDE the overlay is a wlr-layer-shell
-  surface over the whole screen, bars and panels included; on GNOME it is a fullscreen window;
+  `swaymsg reload`; Hyprland, `bind = ALT, grave, exec, <nexus> --toggle`; river and labwc get their own line too.
+  Tested live on GNOME 46 and sway 1.9 (Ubuntu 24.04), at scales 1, 1.25 and 2, and on KDE Plasma 6.6 (Ubuntu 26.04).
+  Beside that line, on Hyprland the window itself asks the desktop's GlobalShortcuts portal for the key (not on GNOME
+  or KDE, whose key setup binds, nor on sway, river or labwc, which have no such portal); Hyprland binds what its
+  config says, and the window's stderr says whether the portal bound it. On sway, river, labwc, Hyprland and KDE the
+  overlay is a wlr-layer-shell surface over the whole screen, bars and panels included; on GNOME it is a fullscreen
+  window;
 - says when the desktop has no default web browser. The sign-in page opens in one on this machine (its page returns
   here), so install one (`sudo apt install firefox`) or set one (`xdg-settings set default-web-browser
   firefox.desktop`) before the person signs in.

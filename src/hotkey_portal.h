@@ -5,8 +5,9 @@
 // on the toggle socket is (overlay_toggle.h). The socket stays: it is the way in where the portal is missing (sway,
 // river, labwc, GNOME 46), and what the desktop shortcut that `nexus server setup` binds or prints runs.
 //
-// GNOME is left to setup's own binding (a custom shortcut on Alt-backtick running `nexus --toggle`, docs/setup.md),
-// which works on every GNOME and asks nothing; the portal there would bind the same key a second time, after a dialog.
+// GNOME and KDE Plasma are left to setup's own binding (a custom shortcut on Alt-backtick running `nexus --toggle`,
+// docs/setup.md; on KDE setup also takes the key from KWin's walk through the windows of an application), which works
+// there and asks nothing; the portal would bind the same key a second time, after a dialog.
 //
 // The portal's D-Bus is sd-bus, loaded at run time (dbus_linux.h). Everything happens on a thread of the object's own,
 // which owns the bus; a desktop without the portal or without D-Bus costs one line on stderr and nothing else.
@@ -24,7 +25,7 @@ namespace nexus {
 std::string portalRequestPath(const std::string& uniqueName, const std::string& token);
 
 // Whether the window asks the portal for its hotkey on the desktop that XDG_CURRENT_DESKTOP names (a colon-separated
-// list, or null): everywhere but GNOME, whose hotkey setup binds.
+// list, or null): everywhere but GNOME and KDE, whose hotkey setup binds.
 bool portalHotkeyWanted(const char* currentDesktop);
 
 class PortalHotkey {

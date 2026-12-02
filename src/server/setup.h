@@ -35,7 +35,8 @@
 //   browser    Linux with the window: a desktop with no default web browser (xdg-mime) is said, as the sign-in
 //              page opens in one on this machine
 //   hotkey     Linux with the window: the desktop's own shortcut for Alt-backtick, which runs `nexus --toggle`
-//              (GNOME: bound here through gsettings; any other desktop: the line to bind is printed)
+//              (GNOME: bound here through gsettings; KDE Plasma: through kglobalaccel, kdeHotkey below, with the
+//              one command that undoes it printed; any other desktop: the line to bind is printed)
 //   window     inside WSL only: the Windows window (--window, the build's nexus.exe) in the person's Run key
 //              (HKCU), so that it starts hidden at login, and started now once the server serves
 //   confirm    the server answers SERVING on the placed build
@@ -138,6 +139,25 @@ bool readRecord(const std::string& text, Record* out);
 // a machine nobody is logged in to it waits for the next login rather than fail.
 std::string windowUnit(const std::string& program, const std::string& home, const std::string& path);
 inline constexpr const char* kWindowUnitName = "nexus-window.service";
+
+// KDE Plasma's part of the `hotkey` step. KWin holds Alt-` (and Alt-~, its reverse) for "Walk Through Windows of
+// Current Application", and its shortcut service, kglobalaccel, lives in KWin on the session bus, where `busctl
+// --user` reaches it. Setup takes Alt-` and Alt-~ from that pair (their other keys, Meta-` and Meta-~ by default,
+// stay), writes ~/.local/share/applications/nexus-toggle.desktop running `toggle`, and binds Alt-` to it as KDE's own
+// custom shortcuts are bound (System Settings, Keyboard, Shortcuts shows it as Nexus). kglobalaccel takes each change
+// at once and keeps it in ~/.config/kglobalshortcutsrc; nothing else is touched. `busctl` is its path; `home` is HOME.
+struct KdeHotkey {
+    bool reached = false;            // kglobalaccel answered; else nothing was changed and the line to bind is printed
+    std::vector<std::string> did;    // what changed, in order
+    std::string undo;                // the one command that puts back what changed; "" when nothing did
+    std::string fail;                // a change kglobalaccel refused, or the file not written: what was left undone
+};
+inline constexpr const char* kKdeDesktopFile = "nexus-toggle.desktop";
+KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const std::string& toggle,
+                    const std::function<Run(const std::vector<std::string>& argv)>& run);
+// The desktop entry kglobalaccel launches on Alt-`: hidden from menus, running `toggle` (its Exec, quoted as the
+// Desktop Entry Specification says).
+std::string kdeDesktopEntry(const std::string& toggle);
 
 // The drivers file for one AI: the installing harness as the primary conversation (server/driver_table.h).
 struct DriverPaths {
