@@ -20,7 +20,10 @@ import (
 //go:embed assets
 var data embed.FS
 
-type request struct{ Action, Tool, Name string }
+type request struct {
+	Action, Tool, Name string
+	Full               bool // the whole answer, where the default is a summary or the head of a long one
+}
 type port struct{ Tool, Verb, Status, Nexus, Scope, Evidence string }
 
 func call(raw []byte) (string, error) {
@@ -40,6 +43,9 @@ func call(raw []byte) (string, error) {
 		var rows []port
 		if err = json.Unmarshal([]byte(contents), &rows); err != nil {
 			return "", err
+		}
+		if r.Tool == "" && r.Name == "" && !r.Full {
+			return catalogSummary(rows), nil
 		}
 		var out strings.Builder
 		for _, row := range rows {
@@ -70,14 +76,16 @@ func call(raw []byte) (string, error) {
 			for _, file := range files {
 				name := file.Name()
 				if r.Name == strings.TrimSuffix(name, path.Ext(name)) {
-					return read("fleet/" + name)
+					text, err := read("fleet/" + name)
+					return head(text, name, r.Full), err
 				}
 			}
 			return "", errors.New("unknown bundled fleet play or file")
 		}
 	case "schema":
 		if r.Tool == "config" && r.Name == "" {
-			return read("schema.sql")
+			text, err := read("schema.sql")
+			return head(text, "schema.sql", r.Full), err
 		}
 	case "plan", "check", "probe":
 		if r.Tool == "fleet" && r.Action != "probe" {
