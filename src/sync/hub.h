@@ -325,6 +325,9 @@ public:
 
     static constexpr std::uint64_t kGoalIntervalMs = 5 * 60 * 1000;
     void goalsWith(std::function<std::uint64_t()> clock) { goalClock_ = std::move(clock); }
+    // Where a goal's life is told (server.log): set, a reminder sent or passed over, stopped. Each line names the session
+    // and its AI and gives the goal's length, never its text, as no prompt's text goes to the log (docs/goals.md).
+    void goalsLogWith(std::function<void(const std::string&)> log) { goalLog_ = std::move(log); }
     bool serveGoals(); // due reminders, without reinterpreting their text as application commands
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
@@ -762,6 +765,8 @@ private:
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;   // each asker's asks in the last kSecretAskWindowMs
     std::function<LoginAsk(const accounts::Account&)> loginAsk_;
     std::function<void(const std::string&)> settleLog_;
+    std::function<void(const std::string&)> goalLog_;
+    void logGoal(const char* what, SessionId id, const std::string& ai, std::size_t length) const;
     std::deque<std::pair<std::string, std::string>> reask_;     // nexus's own asks to make again: account, what
     SignInDesk signIns_;
     std::optional<SignInHooks> signInHooks_;

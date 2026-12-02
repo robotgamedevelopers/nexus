@@ -104,8 +104,12 @@ lines (3; 1 to 20), each one line cut at the last whole character that fits, wit
 hides work groups altogether; this is how they show with it off. A click on a group does nothing (there is no popup), and
 a double-click on any of its lines quotes the whole group, every line of it, into the prompt.
 
-The active goal has its own pinned bubble below the held message and above the prompt. Its label, outline width,
-gap and height limits are in `transcript_style`. Its orange outline uses the cursor's pulse curve and HDR headroom.
+The active goal shows as its text alone, bold, centred at the top of the output area and drawn over it, inside an
+outline in the prompt caret's orange lamp (its pulse, glow and HDR headroom). Its look is in `transcript_style`:
+`goal_outline_width` (4), `goal_padding` (8, between the text and the outline), `goal_ink` (`#ffffff`), `goal_fill`
+(the box's fill, the panel's fill when unset), and `goal_max_width_fraction` and `goal_max_height_fraction` (each
+0.3333 of the output area; a longer goal wraps inside the width and, past the height, ends with "…"). The older
+`goal_label`, `goal_gap`, `goal_max_height_percent` and `goal_min_height` are still read and no longer used.
 Both `/goal clear` and `/goal off` stop it; Command–Delete also clears the composer. See [goals](goals.md).
 
 ## Clock

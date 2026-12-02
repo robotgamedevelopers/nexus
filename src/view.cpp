@@ -206,7 +206,7 @@ enum class Part : unsigned char {
     SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
 };
 
-// The window's own scroll containers (the transcript, the goal bubble, the help sheet) show no scrollbars, as before Prax
+// The window's own scroll containers (the transcript, the help sheet) show no scrollbars, as before Prax
 // drew them (its pin of 2026-11-30, d02474bf): they stay scrollable by the wheel, the keys and the trackpad.
 constexpr PrLayoutScrollbarWidth kNoScrollbars = PrLayoutScrollbarWidth_None;
 
@@ -3965,6 +3965,21 @@ struct Builder {
             : view.time - ScannerNudge::origin(found->second.started, found->second.nudged, view.time);
     }
 
+    // The prompt caret's lamp this frame (promptCaret): the one source of the caret's orange, its light and its pulse.
+    // The goal's outline is drawn in it too (goalOverlay), so the two always match. Reduced motion holds it lit.
+    struct PromptLamp {
+        ScannerLamp lamp;
+        uint8_t level;
+    };
+    PromptLamp promptLamp() {
+        const bool animate = idleAnimation(view.lastInput);
+        view.energyAnimating |= animate;
+        const double light = animate ? pipPulse().opposite(scannerClock()) : 1.0;
+        const auto level = uint8_t(std::lround(light * 255));
+        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
+        return {scannerLamp(look, level, peak, 255, look.prompt.caretInk), level};
+    }
+
     PrColor promptPulse(bool visible, double amplitude) {
         return linearGain(rgb(look.prompt.caretInk), promptPulseGain(visible, amplitude));
     }
@@ -4031,13 +4046,8 @@ struct Builder {
         // A one-pip scanner lamp in the caret's orange (Glenn, 2026-11-30: "make the prompt orange equivalent to a one
         // pip knight rider bar (but have it out of phase, thanks!)"): the scanner's lamp (scannerLamp, lampGlow), its
         // light the one-pip pulse half a cycle from the blue pip's on the same clock (PipPulse::opposite,
-        // scannerClock), at the scanner's peak; reduced motion holds it lit, as it holds the blue pip.
-        const bool animate = idleAnimation(view.lastInput);
-        view.energyAnimating |= animate;
-        const double light = animate ? pipPulse().opposite(scannerClock()) : 1.0;
-        const auto level = uint8_t(std::lround(light * 255));
-        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
-        const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
+        // scannerClock), at the scanner's peak; reduced motion holds it lit, as it holds the blue pip (promptLamp).
+        const auto [lamp, level] = promptLamp();
         const auto glowed = lampGlow(look, lamp, level, 255, drawnWidth, k());
         auto decoration = prLayoutDecorationStyleDefault();
         decoration.background = prColor16FromColor(lamp.core);
@@ -4276,44 +4286,150 @@ struct Builder {
         }
     }
 
-    // `composing`: an input method was composing in the prompt before this round's events (read in build).
-    void goalBubble(PrLayoutNode footer) {
-        if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) return;
-        const auto active = model.active();
-        const auto goal = view.goal ? view.goal(model.tab(active).id) : std::string();
-        if (!goal.empty()) {
-            const auto row = element(footer, Part::Entry, 0, prHashString(sv("active-goal"), 0));
-            PrKitPlace place{};
-            place.margin.bottom = look.transcriptStyle.goalGap * k();
-            prKitPlace(kit, row, place);
-            const auto bubble = element(row, Part::PendingBubble);
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
-            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-            box.maxWidth = prLayoutLengthPercent(look.ui.bubble_max_percent);
-            auto decoration = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
-            const auto orange = prColor16FromColor(promptPulse(true, 1.0));
-            for (int side = 0; side < PrRectSide_Count; ++side) {
-                box.border[side] = prLayoutUnitFromPx(look.transcriptStyle.goalOutlineWidth * k());
-                decoration.borderStyle[side] = PrDrawBorderStyle_Solid;
-                decoration.borderColor[side] = orange;
-            }
-            box.maxHeight = px(std::max(look.transcriptStyle.goalMinHeight,
-                view.extent.y * look.transcriptStyle.goalMaxHeightPercent / 100));
-            box.overflowY = PrLayoutOverflow_Scroll;
-            box.scrollbarWidth = kNoScrollbars;
+    // The active goal (Glenn, 2026-12-02: "It should be a visual outline, of ONLY THE GOAL TEXT", "nothing but the text
+    // of the goal!!!!", "put the goal TOP center", "inside the output window.", "give it spacing if we're close to the
+    // line", "bold.", "white.", "outline is the glowing prompt color. (orange)." and "it can be at most 1/3rd of the
+    // display."): the goal's text alone, bold in goal_ink, inside an outline of the prompt caret's lamp (promptLamp: its
+    // orange, pulse, glow and HDR) that hugs the text at goal_padding, on goal_fill (the panel's fill when unset), centred
+    // across the output area (the transcript's scroller) and footer_padding below its top edge, the distance the panel
+    // keeps from the line under the tabs. It is fixed over the area: it takes no layout space, the transcript scrolls
+    // under it and it is drawn after it; it takes no pointer, so what is under it still scrolls and selects. At most
+    // goal_max_width_fraction of the area wide (the text wraps inside) and goal_max_height_fraction of it high (past that
+    // the last line that fits ends with "…"; `/goal` still answers the whole text). It shows while the server's state
+    // holds a goal for the tab's session (View::goal), in hide mode too, and only in that tab.
+    void goalOverlay() {
+        if (view.transcript == kPrLayoutNodeNone || !view.goal || !model.tab_count() ||
+                model.tab(model.active()).kind != TabKind::AI) return;
+        const auto goal = view.goal(model.tab(model.active()).id);
+        if (goal.empty()) return;
+        // The area's extent at the last layout: reading it runs the frame another round when it changes, so the goal
+        // follows the area within the frame. Before the area's first layout there is none, and the next round has it.
+        PrVec2 extent{};
+        if (!prUiExtent(ui, view.transcript, PrUiAxisFlag_Both, &extent) || extent.x <= 0 || extent.y <= 0) return;
+        const auto area = prLayoutRectToPx(prLayoutNodeBounds(tree, view.transcript, PrLayoutCoordinates_Viewport));
+        const auto& s = look.transcriptStyle;
+        const float scale = k();
+        const float edge = s.goalOutlineWidth * scale, pad = s.goalPadding * scale;
+        const float maxWidth = extent.x * s.goalMaxWidthFraction, maxHeight = extent.y * s.goalMaxHeightFraction;
+        const float size = kit->theme.types[PrKitTextRole_Body].size;
+        const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
+        PrTextFont* font = helpFont(size, look.ui.bold_weight);
+        const float textWidth = std::max(1.f, maxWidth - 2 * (edge + pad));
+        const int lines = std::max(1, int(std::floor((maxHeight - 2 * (edge + pad)) / lineHeight)));
+        const std::string shown = goalFitted(goal, font, textWidth, lines, lineHeight);
+
+        const auto styled = [&](const PrLayoutBoxStyle& box, const PrLayoutFlexStyle& flex,
+                                const PrLayoutDecorationStyle& decoration, bool hit) {
+            auto record = prLayoutStyleDefault();
             record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
             record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
-            prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
-            // The goal already owns a padded, bounded card. Nested caption bubbles would apply the
-            // warning width limit again and needlessly clip its text with wider platform fonts.
-            label(bubble, look.transcriptStyle.goalLabel, textStyle(PrKitTextRole_Meta, kStatusTone));
-            label(bubble, goal, textStyle(PrKitTextRole_Body, kPersonTone));
+            if (!hit) {
+                auto colors = prLayoutColorStyleDefault();
+                colors.pointerEvents = PrLayoutPointerEvents_None;
+                record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+            }
+            if (box.zIndexed) {
+                // Over the transcript's bubbles (level 1), at the popups' level (2), and declared before them, so a popup, the
+                // Disconnected card and the help sheet (100) still stand over it.
+                auto effect = prLayoutEffectStyleDefault();
+                effect.zIndex = 2;
+                record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(tree, &effect);
+            }
+            return prLayoutStyleIntern(tree, &record);
+        };
+        // The layer: the area's width, fixed at its top, centring the goal across it.
+        auto box = prLayoutBoxStyleDefault();
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.display = PrLayoutDisplay_Flex;
+        box.position = PrLayoutPosition_Fixed;
+        box.zIndexed = 1;
+        box.inset[PrRectSide_Left] = px(area.left);
+        box.inset[PrRectSide_Top] = px(area.top + look.ui.footer_padding * scale);
+        box.inset[PrRectSide_Right] = box.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
+        box.width = px(extent.x);
+        auto flex = prLayoutFlexStyleDefault();
+        flex.direction = PrLayoutFlexDirection_Row;
+        flex.justifyContent = PrLayoutAlignment_Center;
+        flex.alignItems = PrLayoutAlignment_FlexStart;
+        const PrLayoutNode parent = popupParent_ != kPrLayoutNodeNone ? popupParent_ : prLayoutTreeRoot(tree);
+        const auto layer = prUiElement(ui, parent, prHashString(sv("active-goal"), 0),
+            styled(box, flex, prLayoutDecorationStyleDefault(), false), 0);
+        // The outline round the text, in the caret's lamp and glow.
+        const auto [lamp, level] = promptLamp();
+        const auto glowed = lampGlow(look, lamp, level, 255, edge, scale);
+        box = prLayoutBoxStyleDefault();
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.display = PrLayoutDisplay_Block;
+        box.minWidth = px(0);
+        box.maxWidth = px(maxWidth);
+        box.maxHeight = px(maxHeight);
+        box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;
+        padding(box, pad, pad, pad, pad);
+        auto decoration = prLayoutDecorationStyleDefault();
+        decoration.background = prColor16FromColor(rgb(s.goalFill.value_or(
+            s.conversationPanel ? s.panelFill.value_or(look.tabs.fill) : look.colors.background)));
+        for (int side = 0; side < PrRectSide_Count; ++side) {
+            box.border[side] = prLayoutUnitFromPx(edge);
+            decoration.borderStyle[side] = PrDrawBorderStyle_Solid;
+            decoration.borderColor[side] = prColor16FromColor(lamp.body);
         }
+        radius(decoration, look.prompt.radius * scale);
+        PrLayoutShadow shadows[2]{};
+        decoration.shadows = prLayoutShadowIntern(tree, shadows, glowShadows(shadows, lamp.body, glowed.strength, glowed.reach));
+        flex = prLayoutFlexStyleDefault();
+        flex.shrink = 1;
+        view.goalBox = prUiElement(ui, layer, 0, styled(box, flex, decoration, false), 0);
+        // The text: bold, goal_ink, the prompt's size and line height, centred line by line.
+        auto appearance = textStyle(PrKitTextRole_Body, kChatTone, PrKitTextAlign_Center);
+        appearance.wrap = PrKitWrap_Wrap;
+        const auto text = label(view.goalBox, shown, appearance);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, text));
+        auto face = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
+        face.font = font;
+        face.letterSpacing = 0;
+        face.lineHeight = prLayoutLineHeightPx(lineHeight);
+        record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &face);
+        auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+        colors.color = prColor16FromColor(rgb(s.goalInk));
+        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+        prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &record));
     }
 
+    // `goal` as the goal's box shows it: whole when it wraps to at most `lines` lines `width` px wide in `font`, else the
+    // longest start of it that, ended with "…", does.
+    std::string goalFitted(const std::string& goal, PrTextFont* font, float width, int lines, float lineHeight) {
+        if (!view.windowShaper && !fallbackTabShaper)
+            fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+        auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+        if (!shaper || !font) return goal;
+        if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+        const auto fits = [&](std::string_view text) {
+            const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width,
+                .lineHeight = lineHeight};
+            prTextLayoutSet(tabLayout.get(), &desc);
+            return prTextLayoutLineCount(tabLayout.get()) <= uint32_t(lines);
+        };
+        if (fits(goal)) return goal;
+        const auto cut = [&](size_t at) {
+            std::string out = goal.substr(0, at);
+            while (!out.empty() && (out.back() == ' ' || out.back() == '\n' || out.back() == '\t')) out.pop_back();
+            return out + "…";
+        };
+        std::vector<size_t> starts;     // where each character after the first begins
+        for (size_t i = 1; i < goal.size(); ++i)
+            if ((static_cast<unsigned char>(goal[i]) & 0xC0) != 0x80) starts.push_back(i);
+        size_t lo = 0, hi = starts.size();     // the answer is in starts[lo, hi), or none fits
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (fits(cut(starts[mid]))) lo = mid + 1; else hi = mid;
+        }
+        return lo == 0 ? std::string("…") : cut(starts[lo - 1]);
+    }
+
+    // `composing`: an input method was composing in the prompt before this round's events (read in build).
     void prompt(PrLayoutNode footer, bool composing) {
         const auto active = model.active();
-        goalBubble(footer);
         // The prompt's rounded box, holding the plus and the text area: the kit has no rounded text area and no slot
         // for an icon inside one (frameless). Enter sends and Command-Enter queues, captured on the box, so the area
         // never sees them; every other Enter (Shift-Enter among them) goes to the area, which breaks the line (pr/ui.h).
@@ -5979,6 +6095,7 @@ struct Builder {
         view.disconnectedCard = kPrLayoutNodeNone;
         view.popups.clear();
         view.conversation = kPrLayoutNodeNone;
+        view.goalBox = kPrLayoutNodeNone;
         view.controls.clear();
         updateApplication(); // A shortcut or the strip may have selected another tab this round.
         const auto& panels = view.windowApp.panels;
@@ -6023,7 +6140,7 @@ struct Builder {
                 case Panel::Find: findBar(window); break;
                 case Panel::Terminal: terminal(window, model.tab(model.active())); break;
                 case Panel::Spacer: prKitPlace(kit, prKitBox(kit, window, {}, {}), {.flex = PrKitFlex_Fill}); break;
-                case Panel::Transcript: transcript(window); break;
+                case Panel::Transcript: transcript(window); goalOverlay(); break;
                 case Panel::Prompt: {
                     // Files dropped on the window become attachments above the prompt (View::dropFiles).
                     if (view.dropFiles && !pickerInput) (void)prUiIsDropTarget(ui, window, kPrUiPayloadKindSystem);
@@ -6089,10 +6206,6 @@ struct Builder {
                     break;
             }
         }
-        if (std::find(panels.begin(), panels.end(), Panel::Prompt) == panels.end() && model.tab_count() &&
-                model.tab(model.active()).kind == TabKind::AI && view.goal &&
-                !view.goal(model.tab(model.active()).id).empty())
-            goalBubble(element(window, Part::Footer));
         if (!view.extensionProblem.empty() && model.tab_count() && model.tab(model.active()).kind == TabKind::Extension)
             caption(element(window, Part::ReplyRow), view.extensionProblem, textStyle(PrKitTextRole_BodySmall, kNoticeTone));
         // A refusal shows before any tab exists too: a window refused at launch has never heard a tab list.

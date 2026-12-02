@@ -620,6 +620,7 @@ struct View {
     uint32_t promptRows = 1;                    // lines of text the prompt showed at the last layout
     PrLayoutNode prompt = kPrLayoutNodeNone;    // the prompt's text area, as the last round built it
     PrLayoutNode promptBox = kPrLayoutNodeNone; // the rounded box that holds the text area
+    PrLayoutNode goalBox = kPrLayoutNodeNone;   // the active goal's outlined box over the output area, this round (goalOverlay)
     PrLayoutNode conversation = kPrLayoutNodeNone;
     PrLayoutNode transcript = kPrLayoutNodeNone; // the transcript's scroller, as the last round built it
     PrLayoutNode boardBox = kPrLayoutNodeNone;  // the box that holds the sprint tab's page, as the last round built it
