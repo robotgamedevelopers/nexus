@@ -218,7 +218,8 @@ bool saveTerminals(const TabOrderStore& store, const std::vector<std::string>& d
 //
 // The file is changed only by a change (KeptChange), read, merged and written whole under an OS lock on a file beside
 // it (kept-drafts.lock), never by writing a window's own drafts over it: so two windows, each keeping or giving back
-// drafts, never lose each other's (models/AIStrip.tla FileKeepsOthers). It is written 0600, by a rename.
+// drafts, never lose each other's (models/AIStrip.tla FileKeepsOthers). It is written 0600 (on Windows, with the
+// profile's permissions), by a rename.
 using KeptFile = std::map<std::pair<std::string, std::string>, std::string>;    // (server, AI) -> draft
 
 // A window's change of the file, for its server: the drafts it keeps (`put`, each AI's name and draft) and those it
@@ -262,8 +263,9 @@ struct KeptDraftsStore {
 };
 
 // The store in kept-drafts.txt beside tab-order.txt, locked by kept-drafts.lock there. `where` is empty if there is no
-// home, and both calls fail saying so. Not on Windows yet, where the file and its lock are not written: both calls fail
-// there, saying so, and the window keeps that run's drafts in memory only.
+// home, and both calls fail saying so. The same file and format on every desktop: the lock is flock on macOS and
+// Linux and LockFileEx on Windows, the rename is rename(2) then a sync of the directory, or MoveFileEx with
+// write-through; on Windows the files take the user's profile's permissions rather than 0600.
 KeptDraftsStore fileKeptDraftsStore();
 // The store in the file at `path`, locked by `path` with ".lock" in place of its ".txt" (or after it).
 KeptDraftsStore fileKeptDraftsStore(std::string path);

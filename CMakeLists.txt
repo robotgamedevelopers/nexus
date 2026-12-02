@@ -462,6 +462,13 @@ add_library(nexus_terminal_launch STATIC src/terminal_launch.cpp)
 target_include_directories(nexus_terminal_launch PUBLIC src)
 target_compile_options(nexus_terminal_launch PRIVATE ${NEXUS_WARNINGS})
 
+# What a terminal tab's shell runs, for its label (src/foreground.h): sysctl on macOS, /proc on Linux, and on Windows
+# WSL2's /proc through one helper (src/wsl_foreground.h, models/WslForeground.tla), whose life and the parsing of what it
+# says are pure. No Prax, so it builds and is tested everywhere.
+add_library(nexus_foreground STATIC src/foreground.cpp src/wsl_foreground.cpp)
+target_include_directories(nexus_foreground PUBLIC src)
+target_compile_options(nexus_foreground PRIVATE ${NEXUS_WARNINGS})
+
 # Synchronization of a terminal tab's foreground process group between the background poll thread and the frame thread
 # (src/terminal_watch.h, models/TerminalWatch.tla). No OS, no time, no Prax, so it builds and is unit-tested everywhere.
 add_library(nexus_terminal_watch STATIC src/terminal_watch.cpp)
@@ -512,10 +519,10 @@ if(NEXUS_WINDOW)
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
 
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
-    add_library(nexus_terminals STATIC src/terminals.cpp src/foreground.cpp)
+    add_library(nexus_terminals STATIC src/terminals.cpp)
     target_include_directories(nexus_terminals PUBLIC src)
     target_compile_options(nexus_terminals PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_terminals PUBLIC nexus_view nexus_terminal_launch nexus_terminal_watch
+    target_link_libraries(nexus_terminals PUBLIC nexus_view nexus_terminal_launch nexus_terminal_watch nexus_foreground
         prax::studio_terminal prax::process prax::vterm prax::core prax::core_cpp)
 
     # The sprint tab's page over Prax's HTML view, scripts and network (view.h Board): built by the app, and run by the

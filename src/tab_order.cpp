@@ -10,7 +10,16 @@
 #include <set>
 #include <thread>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <filesystem>
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -854,18 +863,154 @@ bool parseKeptDrafts(std::string_view text, KeptFile* file, std::string* error) 
 
 #if defined(_WIN32)
 
+namespace {
+
+// The path as Windows takes it: UTF-8 to UTF-16 (client_home.cpp makes the home's path the same way).
+std::wstring widePath(const std::string& path) {
+    return std::filesystem::path(std::u8string(path.begin(), path.end())).wstring();
+}
+
+std::string windowsError(DWORD code) {
+    return "Windows error " + std::to_string(code);
+}
+
+// The whole of the file at `path`: true with `text` (empty, and `exists` false, when there is none), false with
+// `error`. Opened sharing delete, so that a writer's rename over it is never refused while it is read.
+bool readWhole(const std::string& path, std::string* text, bool* exists, std::string* error) {
+    text->clear();
+    *exists = false;
+    const HANDLE file = CreateFileW(widePath(path).c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD code = GetLastError();
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
+            return true;
+        }
+        *error = windowsError(code);
+        return false;
+    }
+    *exists = true;
+    char buffer[65536];
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(file, buffer, DWORD(sizeof buffer), &n, nullptr)) {
+            *error = windowsError(GetLastError());
+            CloseHandle(file);
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        text->append(buffer, n);
+    }
+    CloseHandle(file);
+    return true;
+}
+
+// Whether a rename refused for `code` may go through a moment later: another program (an indexer, an antivirus
+// scanner) holds the file open without sharing delete.
+bool heldByAnother(DWORD code) {
+    return code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION;
+}
+
+// `text` into `path` whole: a file beside it, written and flushed to the disk, then moved over it with write-through, so
+// that the move is on the disk when it returns (the POSIX side's directory sync). The file takes its directory's
+// permissions: the user's profile, which only the user, SYSTEM and Administrators may read, as tab-order.txt beside it.
+bool writeWhole(const std::string& path, const std::string& text, std::string* error) {
+    const std::string temp = path + "." + std::to_string(static_cast<unsigned long>(GetCurrentProcessId())) + ".tmp";
+    const std::wstring wideTemp = widePath(temp);
+    const HANDLE file = CreateFileW(wideTemp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        *error = windowsError(GetLastError());
+        return false;
+    }
+    std::size_t done = 0;
+    while (done < text.size()) {
+        const DWORD chunk = DWORD(std::min<std::size_t>(text.size() - done, 1u << 20));
+        DWORD n = 0;
+        if (!WriteFile(file, text.data() + done, chunk, &n, nullptr)) {
+            *error = windowsError(GetLastError());
+            CloseHandle(file);
+            DeleteFileW(wideTemp.c_str());
+            return false;
+        }
+        done += n;
+    }
+    if (!FlushFileBuffers(file)) {
+        *error = windowsError(GetLastError());
+        CloseHandle(file);
+        DeleteFileW(wideTemp.c_str());
+        return false;
+    }
+    CloseHandle(file);
+    const std::wstring widePathTo = widePath(path);
+    // A program that holds the file without sharing delete refuses the move: tried again a few times, 20 ms apart, on
+    // the writer's thread (StoreWriter), never a frame's.
+    for (int attempt = 0;; ++attempt) {
+        if (MoveFileExW(wideTemp.c_str(), widePathTo.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+        const DWORD code = GetLastError();
+        if (!heldByAnother(code) || attempt == 4) {
+            *error = windowsError(code);
+            DeleteFileW(wideTemp.c_str());
+            return false;
+        }
+        Sleep(20);
+    }
+}
+
+// The lock beside `path`: kept-drafts.lock for kept-drafts.txt.
+std::string lockPathOf(const std::string& path) {
+    const std::string_view txt = ".txt";
+    if (path.size() > txt.size() && path.compare(path.size() - txt.size(), txt.size(), txt) == 0) {
+        return path.substr(0, path.size() - txt.size()) + ".lock";
+    }
+    return path + ".lock";
+}
+
+} // namespace
+
 KeptDraftsStore fileKeptDraftsStore(std::string path) {
     KeptDraftsStore store;
     store.where = path;
-    store.read = [](KeptFile*, std::string* error) {
-        *error = "drafts are not kept across launches on Windows yet: the kept drafts' file and its lock are POSIX only "
-            "(src/tab_order.cpp); this run keeps them in memory";
-        return false;
+    store.read = [path](KeptFile* file, std::string* error) {
+        file->clear();
+        std::string text;
+        bool exists = false;
+        if (!readWhole(path, &text, &exists, error)) {
+            return false;
+        }
+        return !exists || parseKeptDrafts(text, file, error);
     };
-    store.update = [](const KeptChange&, std::string* error) {
-        *error = "drafts are not kept across launches on Windows yet: the kept drafts' file and its lock are POSIX only "
-            "(src/tab_order.cpp); this run keeps them in memory";
-        return false;
+    // The lock is LockFileEx's exclusive lock on the whole of the lock file, which waits for another window's; it is
+    // the process's until the handle closes (or the process ends), as flock's is on the POSIX side.
+    store.update = [path, lock = lockPathOf(path)](const KeptChange& change, std::string* error) {
+        const HANDLE handle = CreateFileW(widePath(lock).c_str(), GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+            nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            *error = "its lock " + lock + " cannot be opened (" + windowsError(GetLastError()) + ")";
+            return false;
+        }
+        OVERLAPPED whole{};
+        if (!LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &whole)) {
+            *error = "its lock " + lock + " cannot be taken (" + windowsError(GetLastError()) + ")";
+            CloseHandle(handle);
+            return false;
+        }
+        KeptFile file;
+        std::string text;
+        bool exists = false;
+        bool ok = readWhole(path, &text, &exists, error) && (!exists || parseKeptDrafts(text, &file, error));
+        if (ok) {
+            applyKeptChange(&file, change);
+            ok = writeWhole(path, formatKeptDrafts(file), error);
+        }
+        UnlockFileEx(handle, 0, MAXDWORD, MAXDWORD, &whole);
+        CloseHandle(handle);    // and with it the lock
+        return ok;
     };
     return store;
 }

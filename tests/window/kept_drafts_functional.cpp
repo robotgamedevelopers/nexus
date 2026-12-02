@@ -7,13 +7,18 @@
 // The cases: two_windows (two windows of one server keep drafts, one of them for the same AI, and neither loses the
 // other's; a third gets both back, and the window that gave back only its own leaves the rest), two_servers (a draft
 // kept on one server is not given to an AI of the same name on another), and racing (processes changing the file at
-// once, each through the lock: every draft each kept is there at the end). Each checks that the file and its lock are
-// 0600. On Linux, durable (a change of the file synced with its name: the directory that holds it synced after the
+// once, each through the lock: every draft each kept is there at the end). Each checks, on macOS and Linux, that the file
+// and its lock are 0600 (on Windows they take the profile's permissions). The racing processes are forks on macOS and
+// Linux, and on Windows this program again, started as `nexus_kept_drafts_functional <dir> racer <n>`. On Linux, durable (a change of the file synced with its name: the directory that holds it synced after the
 // rename), under tests/fs_fault_shim.c, which notes each directory synced in NEXUS_SHIM_DIR_SYNCS.
 
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -111,6 +116,14 @@ std::string kept(const KeptFile& file, const std::string& server, const std::str
     return at == file.end() ? std::string("(none)") : at->second;
 }
 
+#if defined(_WIN32)
+// On Windows the files take the permissions of the directory that holds them (the user's profile, for the window's
+// home); both are there.
+void privateFiles(const std::string& dir) {
+    CHECK(std::filesystem::is_regular_file(dir + "/kept-drafts.txt"));
+    CHECK(std::filesystem::is_regular_file(dir + "/kept-drafts.lock"));
+}
+#else
 int modeOf(const std::string& path) {
     struct stat st {};
     return ::lstat(path.c_str(), &st) == 0 ? static_cast<int>(st.st_mode & 0777) : -1;
@@ -120,6 +133,7 @@ void privateFiles(const std::string& dir) {
     CHECK(modeOf(dir + "/kept-drafts.txt") == 0600);
     CHECK(modeOf(dir + "/kept-drafts.lock") == 0600);
 }
+#endif
 
 void twoWindows(const std::string& dir) {
     const std::string path = dir + "/kept-drafts.txt";
@@ -190,26 +204,52 @@ void twoServers(const std::string& dir) {
     privateFiles(dir);
 }
 
+constexpr int kRacers = 4;
+constexpr int kRacerChanges = 40;
+
+// One racing process's changes: kRacerChanges drafts of its own, each a change of the file through the lock. The
+// number of changes that failed.
+int race(const std::string& path, int p) {
+    const KeptDraftsStore store = fileKeptDraftsStore(path);
+    int bad = 0;
+    for (int i = 0; i < kRacerChanges; ++i) {
+        std::string error;
+        const std::string name = "p" + std::to_string(p) + "n" + std::to_string(i);
+        if (!saveKeptChange(store, KeptChange{"studio", {{name, "draft " + name}}, {}}, &error)) {
+            std::fprintf(stderr, "racing: %s\n", error.c_str());
+            ++bad;
+        }
+    }
+    return bad;
+}
+
 // Processes changing the file at once: each keeps its own drafts, one change at a time, through the lock.
-void racing(const std::string& dir) {
+void racing(const std::string& dir, const char* self) {
     const std::string path = dir + "/kept-drafts.txt";
-    constexpr int kProcesses = 4;
-    constexpr int kChanges = 40;
+#if defined(_WIN32)
+    std::vector<intptr_t> children;
+    const std::string quotedSelf = "\"" + std::string(self) + "\"";
+    const std::string quotedDir = "\"" + dir + "\"";
+    for (int p = 0; p < kRacers; ++p) {
+        const std::string number = std::to_string(p);
+        const char* args[] = {quotedSelf.c_str(), quotedDir.c_str(), "racer", number.c_str(), nullptr};
+        const intptr_t child = _spawnv(_P_NOWAIT, self, args);
+        CHECK(child != -1);
+        if (child != -1) {
+            children.push_back(child);
+        }
+    }
+    for (intptr_t child : children) {
+        int status = -1;
+        CHECK(_cwait(&status, child, 0) == child && status == 0);
+    }
+#else
+    (void)self;
     std::vector<pid_t> children;
-    for (int p = 0; p < kProcesses; ++p) {
+    for (int p = 0; p < kRacers; ++p) {
         const pid_t pid = ::fork();
         if (pid == 0) {
-            const KeptDraftsStore store = fileKeptDraftsStore(path);
-            int bad = 0;
-            for (int i = 0; i < kChanges; ++i) {
-                std::string error;
-                const std::string name = "p" + std::to_string(p) + "n" + std::to_string(i);
-                if (!saveKeptChange(store, KeptChange{"studio", {{name, "draft " + name}}, {}}, &error)) {
-                    std::fprintf(stderr, "racing: %s\n", error.c_str());
-                    ++bad;
-                }
-            }
-            std::_Exit(bad == 0 ? 0 : 1);
+            std::_Exit(race(path, p) == 0 ? 0 : 1);
         }
         CHECK(pid > 0);
         children.push_back(pid);
@@ -218,10 +258,11 @@ void racing(const std::string& dir) {
         int status = 0;
         CHECK(::waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
+#endif
     const KeptFile file = fileOf(path);
-    CHECK(file.size() == static_cast<std::size_t>(kProcesses * kChanges));
-    for (int p = 0; p < kProcesses; ++p) {
-        for (int i = 0; i < kChanges; ++i) {
+    CHECK(file.size() == static_cast<std::size_t>(kRacers * kRacerChanges));
+    for (int p = 0; p < kRacers; ++p) {
+        for (int i = 0; i < kRacerChanges; ++i) {
             const std::string name = "p" + std::to_string(p) + "n" + std::to_string(i);
             const auto at = file.find({"studio", name});
             CHECK(at != file.end() && at->second == "draft " + name);
@@ -230,6 +271,7 @@ void racing(const std::string& dir) {
     privateFiles(dir);
 }
 
+#if !defined(_WIN32)
 // A change of the file survives a power loss with its name: the directory that holds the file is synced after the
 // rename that puts the new file in place.
 void durable(const std::string& dir) {
@@ -254,10 +296,14 @@ void durable(const std::string& dir) {
     }
     CHECK(synced);
 }
+#endif
 
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 4 && std::string(argv[2]) == "racer") {
+        return race(std::string(argv[1]) + "/kept-drafts.txt", std::atoi(argv[3])) == 0 ? 0 : 1;
+    }
     if (argc != 3) {
         std::fprintf(stderr, "usage: nexus_kept_drafts_functional <dir> <case>\n");
         return 2;
@@ -271,9 +317,11 @@ int main(int argc, char** argv) {
     } else if (name == "two_servers") {
         twoServers(dir);
     } else if (name == "racing") {
-        racing(dir);
+        racing(dir, argv[0]);
+#if !defined(_WIN32)
     } else if (name == "durable") {
         durable(dir);
+#endif
     } else {
         std::fprintf(stderr, "nexus_kept_drafts_functional: no case %s\n", name.c_str());
         return 2;
