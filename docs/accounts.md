@@ -504,10 +504,15 @@ remembers. It is:
   folder it used before nexus). It must exist: one that is not there is refused at the AI's check and its start,
   never made empty in its place. Never the home directory or above it, `~/.ssh`, the logins' directory, any other part
   of `~/.nexus`, or a directory that holds a file that runs outside the sandbox (as `~/.claude` itself);
-- otherwise nexus's own place for it, `~/.nexus/server/ais/<AI>/memory`, made (owner only, empty) at the AI's first
-  start.
+- otherwise nexus's own place for it, `~/.nexus/server/ais/<AI>/memory`, made (owner only) at the AI's first
+  start. While it is empty, a Claude AI's start carries into it the memory Claude kept for the account it starts on
+  and its working directory before nexus gave the AI a memory of its own (Claude's default place,
+  `~/.nexus/server/harness/claude/<account>/projects/<directory>/memory`): its files are copied, owner only, never
+  over a file, and the old directory is left as it was. The server log says what was carried, or why it could not
+  be. Once the AI's memory holds anything, nothing is carried into it again; a directory ais.json names is never
+  written.
 
-It is used where it is, never copied: every account's harness reads and writes that one directory. The AI's tools may
+It is used where it is, never copied (but for that one carry): every account's harness reads and writes that one directory. The AI's tools may
 read and write it, limited or not, and nothing beside it or above it: not another AI's memory, not the rest of
 `~/.nexus`. Change `"memory"` and run `nexus-server config reload`; the AI's next start uses the new one (what was in
 the old one stays there).

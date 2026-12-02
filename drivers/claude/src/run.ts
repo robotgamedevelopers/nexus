@@ -5,7 +5,7 @@ import { closeSync, fstatSync, readSync, realpathSync, statSync } from 'node:fs'
 
 import { isAccount, openConfigDir, readAccount, type Account, type AccountRefusal } from './account.js';
 import { Driver, newSessionId, parseArguments, type Arguments, type Harness, type HarnessStart, type Host } from './driver.js';
-import { openMemoryDir } from './memory.js';
+import { adoptAccountMemory, openMemoryDir } from './memory.js';
 import { encode, kProtocolVersion, type DriverMessage } from './protocol.js';
 import { verifiedAccess, verifiedAccessWaiting } from './verified.js';
 import { kDataRoots, limitRefusal } from './wall.js';
@@ -108,7 +108,8 @@ export function readStartupContext(args: Arguments): Extract<DriverMessage, { ki
 export function prepare(argv: readonly string[], isDir: (path: string) => boolean,
     findAccount: (name: string, verified: boolean) => Account | AccountRefusal,
     openConfig: (account: Account, migrateSettings: boolean) => string | undefined = () => undefined,
-    tools?: { cause: string; fix: string }, place: Place = kHere):
+    tools?: { cause: string; fix: string }, place: Place = kHere,
+    log: (line: string) => void = (line) => { process.stderr.write(line); }):
     { args: Arguments; account: Account } | { refusal: DriverMessage[] } {
     const hello: DriverMessage = { kind: 'hello', protocol: kProtocolVersion, harness: 'claude', features: ['limit', 'check'] };
     const args = parseArguments(argv);
@@ -159,6 +160,22 @@ export function prepare(argv: readonly string[], isDir: (path: string) => boolea
     if (config !== undefined) {
         return { refusal: [hello, { kind: 'error', cause: `the account ${found.name}'s Claude state: ${config}`,
             fix: 'fix the directory named, then start the session again', code: 'other' }] };
+    }
+    // An AI that kept memory on this account before nexus gave it one of its own wakes with it (memory.ts).
+    if (args.memoryDir !== undefined) {
+        const cwds = [args.cwd];
+        try {
+            const real = place.realpath(args.cwd);
+            if (real !== args.cwd) cwds.push(real);
+        } catch { /* the cwd as given */ }
+        const adopted = adoptAccountMemory(args.memoryDir, place.home, found.configDir, cwds);
+        if ('error' in adopted) {
+            log(`nexus-claude-driver: the memory kept on the account ${found.name} could not be carried into `
+                + `${args.memoryDir} (${adopted.error}); it is still where it was\n`);
+        } else if (adopted.adopted.length > 0) {
+            log(`nexus-claude-driver: carried ${adopted.adopted.length} memory file(s) from ${adopted.from ?? ''} `
+                + `into the AI's memory ${args.memoryDir}\n`);
+        }
     }
     return { args, account: found };
 }

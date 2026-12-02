@@ -12,7 +12,8 @@ import { configDirOf, type Account } from '../../src/account.js';
 import { checkStart, type CheckSystem } from '../../src/check.js';
 import { parseArguments } from '../../src/driver.js';
 import {
-    defaultMemoryDir, isDefaultMemoryDir, kAIsUnderHome, memoryDirRefusal, openMemoryDir, withMemory,
+    adoptAccountMemory, defaultMemoryDir, isDefaultMemoryDir, kAIsUnderHome, memoryDirRefusal, openMemoryDir, withMemory,
+    type AdoptFs,
 } from '../../src/memory.js';
 import { prepare } from '../../src/run.js';
 import { carveOut, outsideOf, wallOptions, type WallOptions } from '../../src/wall.js';
@@ -260,4 +261,90 @@ void test('nexus\'s own place for an AI\'s memory is the server\'s: src/server/h
     const header = readFileSync(join(import.meta.dirname, '..', '..', '..', '..', '..', 'src', 'server', 'home.h'), 'utf8');
     assert.ok(header.includes(`kAIsUnderHome = "${kAIsUnderHome}";`), 'home.h names another place');
     assert.equal(defaultMemoryDir('/h/', 'rowan'), `/h/${kAIsUnderHome}/rowan/memory`);
+});
+
+/** The memory Claude kept for `account` in `cwd` before nexus gave the AI one of its own (Claude's default place). */
+function keptOnAccount(home: string, account: string, cwd: string, files: Record<string, string>): string {
+    const dir = join(configDirOf(home, account), 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), 'memory');
+    mkdirSync(dir, { recursive: true });
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    return dir;
+}
+
+// The gap this closes (2026-12-01, nexus 0.2.17): the first start after the AI's memory moved to nexus's own place for
+// it made that place empty, and the AI woke without its memory ("Instructions no longer present: .../MEMORY.md") while
+// the index it had kept on its account was still on disk. Now the start carries it in, once, while the place is empty.
+void test('an AI wakes with the memory it kept on its account before nexus gave it one of its own', () => {
+    for (const madeEmptyAlready of [false, true]) {
+        const { home, cwd } = machine();
+        const old = keptOnAccount(home, 'personal', cwd, { 'MEMORY.md': '- [a note](note.md)\n', 'note.md': 'kept\n' });
+        const memory = defaultMemoryDir(home, 'rowan');
+        if (madeEmptyAlready) mkdirSync(memory, { recursive: true, mode: 0o700 });    // a 0.2.17 start made it empty
+        const s = start(home, cwd, 'personal', memory, false);
+        const what = `made empty already ${String(madeEmptyAlready)}`;
+        assert.deepEqual(readdirSync(s.memoryDir).sort(), ['MEMORY.md', 'note.md'], what);
+        assert.equal(readFileSync(join(s.memoryDir, 'MEMORY.md'), 'utf8'), '- [a note](note.md)\n', what);
+        if (process.platform !== 'win32') assert.equal(statSync(join(s.memoryDir, 'note.md')).mode & 0o777, 0o600, what);
+        assert.deepEqual(readdirSync(old).sort(), ['MEMORY.md', 'note.md'], `${what}: copied, the old left as it was`);
+        // Once the AI's memory holds something it is the AI's: another account's old memory never overwrites it.
+        writeFileSync(join(s.memoryDir, 'MEMORY.md'), 'written since\n');
+        keptOnAccount(home, 'other', cwd, { 'MEMORY.md': 'stale\n', 'extra.md': 'stale\n' });
+        start(home, cwd, 'other', memory, false);
+        assert.equal(readFileSync(join(s.memoryDir, 'MEMORY.md'), 'utf8'), 'written since\n', what);
+        assert.equal(existsSync(join(s.memoryDir, 'extra.md')), false, what);
+    }
+});
+
+void test('a memory directory ais.json names is never written by the carry', () => {
+    const { home, cwd } = machine();
+    keptOnAccount(home, 'a', cwd, { 'MEMORY.md': 'old\n' });
+    const own = mkdtempSync(join(scratch, 'named-'));
+    start(home, cwd, 'a', own, false);
+    assert.deepEqual(readdirSync(own), []);
+    // No old memory: nexus's own place is made empty, as before.
+    const fresh = machine();
+    const s = start(fresh.home, fresh.cwd, 'a', defaultMemoryDir(fresh.home, 'new'), false);
+    assert.deepEqual(readdirSync(s.memoryDir), []);
+});
+
+void test('a carry that fails is said, and the start goes on', () => {
+    const fs: AdoptFs = {
+        list: (d) => (d.endsWith('/memory') && d.includes('/projects/') ? ['MEMORY.md'] : []),
+        isFile: () => true,
+        copy: () => { throw new Error('EACCES: permission denied'); },
+    };
+    const r = adoptAccountMemory('/h/.nexus/server/ais/rowan/memory', '/h', '/h/.nexus/server/harness/claude/a', ['/w'], fs);
+    assert.ok('error' in r && r.error.includes('EACCES'));
+    const lines: string[] = [];
+    const { home, cwd } = machine();
+    const old = keptOnAccount(home, 'a', cwd, { 'MEMORY.md': 'old\n' });
+    const memory = defaultMemoryDir(home, 'rowan');
+    mkdirSync(memory, { recursive: true });
+    writeFileSync(join(memory, 'MEMORY.md'), 'x');           // not empty: nothing carried, nothing said
+    const ready = prepare(['--account', 'a', '--cwd', cwd, '--memory-dir', memory], (p) => existsSync(p),
+        (name) => accountOf(home, name), () => undefined, undefined,
+        { home, platform: process.platform, realpath: realpathSync }, (l) => lines.push(l));
+    assert.ok(!('refusal' in ready));
+    assert.equal(lines.length, 0, lines.join(""));
+    rmSync(join(memory, 'MEMORY.md'));
+    const again = prepare(['--account', 'a', '--cwd', cwd, '--memory-dir', memory], (p) => existsSync(p),
+        (name) => accountOf(home, name), () => undefined, undefined,
+        { home, platform: process.platform, realpath: realpathSync }, (l) => lines.push(l));
+    assert.ok(!('refusal' in again));
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0]?.includes(`from ${old}`), lines.join(""));
+});
+
+void test('a working directory past Claude\'s 200 characters is found by its prefix', () => {
+    const long = `/w/${'x'.repeat(240)}`;
+    const prefix = long.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200);
+    const copied: string[] = [];
+    const fs: AdoptFs = {
+        list: (d) => (d === '/c/projects' ? [`${prefix}-abc12`, 'other'] : d === `/c/projects/${prefix}-abc12/memory` ? ['MEMORY.md'] : []),
+        isFile: () => true,
+        copy: (from, to) => { copied.push(`${from} -> ${to}`); },
+    };
+    const r = adoptAccountMemory('/h/.nexus/server/ais/r/memory', '/h', '/c', [long], fs);
+    assert.deepEqual(r, { adopted: ['MEMORY.md'], from: `/c/projects/${prefix}-abc12/memory` });
+    assert.deepEqual(copied, [`/c/projects/${prefix}-abc12/memory/MEMORY.md -> /h/.nexus/server/ais/r/memory/MEMORY.md`]);
 });

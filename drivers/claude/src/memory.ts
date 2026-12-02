@@ -3,9 +3,12 @@
 // "memory" for the AI when it gives one (a directory the AI already keeps its memory in), else nexus's own place for
 // it, ~/.nexus/server/ais/<AI>/memory. The driver hands it to Claude as its auto-memory directory
 // (autoMemoryDirectory, main.ts), and the wall lets the AI read and write that one directory and nothing around it
-// (wall.ts wallOptions). Never a copy: every account's Claude reads and writes the one directory.
+// (wall.ts wallOptions). Never a copy: every account's Claude reads and writes the one directory. The one carry: an
+// AI that kept memory on its account before this (Claude's default, <config>/projects/<cwd slug>/memory) has it
+// copied into nexus's own place for its memory while that is still empty (adoptAccountMemory), so it never wakes
+// without what it remembered.
 
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 
 import type { Settings } from '@anthropic-ai/claude-agent-sdk';
@@ -160,4 +163,75 @@ export function withMemory(settings: Settings | string | undefined, dir: string 
         throw new Error('the flag settings are a file, so the AI\'s memory directory cannot be given with them');
     }
     return { ...(settings ?? {}), autoMemoryDirectory: dir };
+}
+
+/** Claude's own name for a working directory under <config>/projects (its sanitizer: every character but a letter or a
+ * digit becomes `-`; past 200 characters Claude adds a hash, which is matched by the 200-character prefix). */
+function projectSlug(cwd: string): { name: string; long: boolean } {
+    const name = cwd.replace(/[^a-zA-Z0-9]/g, '-');
+    return name.length <= 200 ? { name, long: false } : { name: name.slice(0, 200), long: true };
+}
+
+/** What adoptAccountMemory reaches the file system through: a seam for the unit tests. */
+export interface AdoptFs {
+    list(dir: string): string[] | undefined;         // undefined: nothing there
+    isFile(p: string): boolean;                      // a regular file, not a link
+    copy(from: string, to: string): void;            // never over an existing file, mode 0600
+}
+
+export const realAdoptFs: AdoptFs = {
+    list(dir) {
+        try {
+            return readdirSync(dir);
+        } catch (e) {
+            if (codeOf(e) === 'ENOENT') return undefined;
+            throw e;
+        }
+    },
+    isFile: (p) => lstatSync(p).isFile(),
+    copy(from, to) {
+        copyFileSync(from, to, constants.COPYFILE_EXCL);
+        chmodSync(to, 0o600);
+    },
+};
+
+/**
+ * The memory Claude kept for this account and working directory before nexus gave the AI a memory of its own
+ * (<config>/projects/<cwd slug>/memory, Claude's default auto-memory directory), carried into nexus's own place for the
+ * AI's memory `dir` when that holds nothing yet: the AI wakes with what it remembered, not empty. Copied, never moved,
+ * never over a file; a directory ais.json names is the AI's own and is never written. Returns the files carried in, or
+ * why the carry failed (the start goes on: the old memory is still where it was).
+ */
+export function adoptAccountMemory(dir: string, home: string, configDir: string, cwds: readonly string[],
+    fs: AdoptFs = realAdoptFs): { adopted: string[]; from?: string } | { error: string } {
+    try {
+        const realHome = (() => { try { return realpathSync(home); } catch { return home; } })();
+        if (!isDefaultMemoryDir(dir, home) && !isDefaultMemoryDir(dir, realHome)) {
+            return { adopted: [] };        // a directory ais.json names: the AI's own, never written here
+        }
+        const here = fs.list(dir);
+        if (here !== undefined && here.length > 0) {
+            return { adopted: [] };
+        }
+        const projects = `${configDir.replace(/\/+$/, '')}/projects`;
+        for (const cwd of cwds) {
+            const slug = projectSlug(cwd);
+            let name: string | undefined = slug.name;
+            if (slug.long) {
+                const found = (fs.list(projects) ?? []).filter((n) => n.startsWith(`${slug.name}-`));
+                name = found.length === 1 ? found[0] : undefined;
+            }
+            if (name === undefined) continue;
+            const from = `${projects}/${name}/memory`;
+            const files = (fs.list(from) ?? []).filter((f) => fs.isFile(`${from}/${f}`)).sort();
+            if (files.length === 0) continue;
+            for (const f of files) {
+                fs.copy(`${from}/${f}`, `${dir}/${f}`);
+            }
+            return { adopted: files, from };
+        }
+        return { adopted: [] };
+    } catch (e) {
+        return { error: e instanceof Error ? e.message : String(e) };
+    }
 }
