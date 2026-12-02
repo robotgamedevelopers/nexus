@@ -11,6 +11,8 @@ import (
 	"bytes"
 	"context"
 	"regexp"
+
+	"nexus.local/capabilities"
 )
 
 // kUnseenUpstreamFix is nova-sprint's fix on the UNSEEN line (modules/verbs/unseen.go unseenFix, v2.0.65).
@@ -23,8 +25,10 @@ const kUnseenNexusFix = "nexus keeps your bus hook and shows you each NEEDS YOU 
 // unseenLine is the UNSEEN line with nova-sprint's fix, at the start of a line.
 var unseenLine = regexp.MustCompile(`(?m)^(UNSEEN [0-9]+ judgements open, oldest [^:\n]+: )` + regexp.QuoteMeta(kUnseenUpstreamFix) + `$`)
 
-// inNexus is nova-sprint's output with the UNSEEN line's fix replaced by kUnseenNexusFix; any other output as it is.
+// inNexus is nova-sprint's output with the UNSEEN line's fix replaced by kUnseenNexusFix, and each "next:" hint
+// naming a nova-* command as the nexus_* call that runs it (capabilities.NexusHints); any other output as it is.
 func inNexus(out []byte) []byte {
+	out = capabilities.NexusHints(out)
 	if !bytes.Contains(out, []byte(kUnseenUpstreamFix)) {
 		return out
 	}

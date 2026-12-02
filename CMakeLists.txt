@@ -661,6 +661,7 @@ if(NEXUS_LINK)
                     ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper} .
             WORKING_DIRECTORY ${helper_src}
             DEPENDS ${helper_inputs} ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/grants.go ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/registry.go
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/capabilities/hints.go
             VERBATIM)
         add_custom_target(nexus_${helper}_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper})
     endforeach()

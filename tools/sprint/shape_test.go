@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"nexus.local/capabilities"
 )
 
 // bigSnapshot is show's whole snapshot as nova-sprint prints it (store.Snapshot with each card's brief), with cards
@@ -53,9 +55,9 @@ func TestShowAndQueueAreSummariesUnlessFull(t *testing.T) {
 	}{
 		{`{"action":"show"}`, snap, []string{"UNSEEN 2 messages", "sprint epoch=3 seq=912", "identity: sprint-bot <bot@example.invalid>",
 			"streams (2): schema(held) nexus", "rows (2): emma:coordinator/up stella:worker/up", "cards (1000): producers ready=167 working=167 landed=166; consumers done=500",
-			"judgements (2): answered=1 open=1", "full: true", "next: nova-sprint next --as stella"}},
+			"judgements (2): answered=1 open=1", "full: true", "next: nexus_sprint {\"action\":\"next\"}"}},
 		{`{"action":"queue"}`, queue, []string{"queue: 3000 producers", "by state: ready=2000 waiting=1000", "by stream: nexus=1500 schema=1500",
-			"first 40 in deal order:", "c39 stream=schema", "full: true", "--stream", "next: nova-sprint show <card>"}},
+			"first 40 in deal order:", "c39 stream=schema", "full: true", "--stream", "next: nexus_sprint {\"action\":\"show\",\"args\":[\"<card>\"]}"}},
 	} {
 		f := &fake{answers: []result{{Output: []byte(c.out)}}}
 		r, err := callWith(t, f, "stella", c.body)
@@ -79,7 +81,7 @@ func TestShowAndQueueAreSummariesUnlessFull(t *testing.T) {
 		}
 		full := strings.Replace(c.body, "}", `,"full":true}`, 1)
 		f = &fake{answers: []result{{Output: []byte(c.out)}}}
-		if r, err := callWith(t, f, "stella", full); err != nil || string(r.Output) != c.out {
+		if r, err := callWith(t, f, "stella", full); err != nil || string(r.Output) != inNexusHints(c.out) {
 			t.Errorf("%s: not whole (%d of %d bytes), %v", full, len(r.Output), len(c.out), err)
 		}
 	}
@@ -90,7 +92,7 @@ func TestShowAndQueueAreSummariesUnlessFull(t *testing.T) {
 		{`{"action":"show","args":["c1"]}`, "{\n  \"id\": \"c1\"\n}\nnext: nova-sprint next --as stella\n"},
 	} {
 		f := &fake{answers: []result{{Output: []byte(c.out)}}}
-		if r, _ := callWith(t, f, "stella", c.body); string(r.Output) != c.out {
+		if r, _ := callWith(t, f, "stella", c.body); string(r.Output) != inNexusHints(c.out) {
 			t.Errorf("%s: changed:\n%s", c.body, r.Output)
 		}
 	}
@@ -156,3 +158,6 @@ func TestIdentityOnCoordinatorRowNeedsNoHook(t *testing.T) {
 		t.Fatalf("not read from show alone: %+v", f.calls)
 	}
 }
+
+// inNexusHints is out as an AI in Nexus is given it: whole, its nova-* hints as the nexus_* calls (capabilities.NexusHints).
+func inNexusHints(out string) string { return string(capabilities.NexusHints([]byte(out))) }

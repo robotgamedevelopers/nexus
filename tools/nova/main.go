@@ -208,7 +208,17 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 			return refuse(err)
 		}
 	}
+	// Every time a nova-* command prints is UTC, as the bus's are (Emma, 2026-12-02: nova-go-cache-clean's -0500 beside the
+	// bus's Z made her do the zone arithmetic to line up a delay).
+	// nova-sandbox prints no time, and passes on only the names its --env gives: it gets the environment as before.
 	cmdEnv := commandEnv(env, cmd.Env)
+	if tool != "sandbox" {
+		cmdEnv = append(cmdEnv, "TZ=UTC")
+	}
+	// Its "next:" hints name the nexus_* call, never a nova-* stand-in that refuses (capabilities.NexusHints).
+	hints := &hintFilter{to: out}
+	defer hints.flush()
+	out = hints
 	if tool == "sandbox" {
 		cmdEnv = sandboxEnv(cmdEnv)
 	}
