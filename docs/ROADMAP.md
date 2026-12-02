@@ -195,8 +195,9 @@ The layers of nexus's own Tailscale node (docs/tailscale.md), bottom up, each se
 | 5. mosh over tsnet: mosh's transport unmodified, through an in-process loopback relay between its 127.0.0.1 socket and the shim's tailnet UDP; a layout model if the relay keeps rings; the added latency measured in milliseconds against the 8.3 ms frame | ❌ |
 | 6. Discovery: the client lists the peers whose host name is nexus-server-* (matched and dialed by their DNS name, which a control server may change for a duplicate) and offers them as servers; --server takes a name from that list | ❌ |
 | 7. Expiry and recovery shown in the app from the shim's expired and failed states and its key expiry time (an untagged node expires after 180 days); recovery by a new login that keeps the node's identity (nts_login), approved again by the person; ssh retires once layers 4 to 6 are secured | ❌ |
+| v1.1, first: the link gets its own post-quantum layer (ML-KEM hybrid key exchange, AES-256 for the session) over whatever carries it, because Tailscale's WireGuard is X25519 only and 256-bit curves are now likely classically weak | ❌ |
 | Later, not built: use your own control server (headscale). An option for people who want to run their own server: they set headscale up themselves, they give its address, and our embedded nodes use it instead of Tailscale's hosted service | ❌ |
-| complete | 30% |
+| complete | 27% |
 
 [Source data](roadmap.sexp)
 
