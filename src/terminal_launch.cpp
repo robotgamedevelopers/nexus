@@ -1,5 +1,7 @@
 #include "terminal_launch.h"
 
+#include "wsl_foreground.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -80,7 +82,8 @@ bool isLinuxPath(std::string_view dir) {
     return !dir.empty() && dir.front() == '/';
 }
 
-TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const std::string& dir) {
+TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const std::string& dir,
+        const std::string& mark) {
     TerminalLaunch launch;
     if (host == ShellHost::Posix || !program.empty()) {
         launch.program = program;
@@ -91,6 +94,10 @@ TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const 
     launch.arguments = {"--cd", isLinuxPath(dir) ? dir : std::string("~")};
     for (const char* a : kWsl2Shell) {
         launch.arguments.emplace_back(a);
+        // The mark goes to env beside TERM, so that bash starts with it in its environment.
+        if (!mark.empty() && std::string_view(a) == "TERM=xterm-256color") {
+            launch.arguments.push_back(std::string(kWslMarkVariable) + "=" + mark);
+        }
     }
     return launch;
 }

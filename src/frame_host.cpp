@@ -13,11 +13,13 @@
 
 #include "pr/hash.h"
 #include "pr/ui_records.h"
+#include "pr/ui_text_edit.h"
 
 #include "platform.h"
 #include "board.h"
 #if NEXUS_PROCESSES
 #include "command.h"
+#include "edit_keys.h"
 #include "launch_paths.h"
 #include "terminals.h"
 #endif
@@ -2092,6 +2094,40 @@ bool FrameHost::disconnectedPasses(const PrAppEvent& e) {
 
 bool FrameHost::event(const PrAppEvent& e) {
     HitchScope scope(hitch, Phase::Input);
+    return route(e) || (view != nullptr && editKeyTaken(*view, ui, e));
+}
+
+bool editKeyTaken(const View& view, PrUi* ui, const PrAppEvent& e) {
+    if (ui == nullptr || (e.kind != PrAppEventKind_KeyDown && e.kind != PrAppEventKind_KeyUp)) return false;
+    const PrLayoutNode focus = prUiFocus(ui);
+    if (focus == kPrLayoutNodeNone || prUiTextEditView(ui, focus) == nullptr) return false;
+    const auto held = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
+    const auto is = [&](std::string_view chord) {
+        PrAppKey key{};
+        PrAppModifierFlags modifiers{};
+        return !chord.empty() && uiChord(chord, key, modifiers) && key == e.keyboard.key && modifiers == held;
+    };
+    for (const auto& binding : view.windowApp.shortcuts)
+        if (binding.key == e.keyboard.key && binding.modifiers == held) return false;
+    if (focus == view.prompt) {
+        const auto& keys = view.windowApp.surface.keys;
+        for (const std::string_view chord : {std::string_view(keys.paste), std::string_view(keys.copy),
+                 std::string_view(keys.cut), std::string_view(keys.submit), std::string_view(keys.queue),
+                 std::string_view(keys.remove_attachment)})
+            if (is(chord)) return false;
+    }
+    const EditKey edit = editKey(style::kKeyboardPlatform, view.windowApp.surface.flags.mac_mode, e.keyboard.key,
+        e.modifiers);
+    if (edit.action == EditKeyAction::Pass) return false;
+    if (edit.action == EditKeyAction::Rewrite) {
+        PrAppEvent mapped = e;
+        mapped.modifiers = edit.modifiers;
+        prUiPushEvent(ui, kPrUiViewportMain, &mapped);
+    }
+    return true;
+}
+
+bool FrameHost::route(const PrAppEvent& e) {
     if (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerDown)
         view->keyboardTabSelection = false;
     // The person's next key in an AI's tab (typing, Enter, Escape, a paste, an account key) ends its session's sign-in
@@ -2142,8 +2178,7 @@ bool FrameHost::event(const PrAppEvent& e) {
     const bool selected = view->selection.hasAI();
     if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
             e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
-            ((e.modifiers & ~PrAppModifierFlag_CapsLock) == style::kCommand ||
-             (e.modifiers & ~PrAppModifierFlag_CapsLock) == PrAppModifierFlag_Control)) {
+            outputCopyModifiers(style::kKeyboardPlatform, view->windowApp.surface.flags.mac_mode, e.modifiers)) {
         if (view->copy) view->copy(view->selection.aiText([&](size_t i) { return selectedReplyParts(*view, i); }));
         return true;
     }
@@ -2199,7 +2234,8 @@ bool FrameHost::event(const PrAppEvent& e) {
     if (routeAccountMenu(*view, ui, e)) return true;
     if (!view->accountPicker && view->choiceKind.empty() &&
             (!view->windowApp.surface.items || view->windowApp.surface.items->empty())) {
-        const bool output = view->selection.event(e, view->transcript, view->copy, view->openLink);
+        const bool output = view->selection.event(e, view->transcript, view->copy, view->openLink,
+            view->windowApp.surface.flags.mac_mode);
         // A double-clicked paragraph goes to the end of the draft as a quote, the caret on the line under it and the
         // prompt focused, ready for the reply; nothing is sent, and the transcript stays where it is (Glenn,
         // 2026-11-29; AGENTS.md, AI tabs).

@@ -132,6 +132,43 @@ void loadsTheMachineList() {
     CHECK(failed.error.find("machine list --json") != std::string::npos);
     CHECK(failed.error.find("no store: set NOVA_PG_DSN") != std::string::npos);
     CHECK(failed.error.find("host as typed") != std::string::npos);
+    CHECK(failed.calm.empty());
+
+    // No nova-config configured and none installed: calm, an empty list, no error.
+    const Command bare = machineListCommand(nullptr, "/bin/sh");
+    for (CommandResult::End end : {CommandResult::End::NotFound, CommandResult::End::Exited}) {
+        MachineList missing = loadMachines(bare, [&](const Command&, int) {
+            CommandResult r;
+            r.end = end;
+            r.code = end == CommandResult::End::Exited ? 127 : 0;
+            return r;
+        }, false);
+        CHECK(missing.machines.empty());
+        CHECK(missing.error.empty());
+        CHECK(missing.calm == "no fleet machine list (nova-config not installed)");
+    }
+    // A configured path that is not found stays loud, and so does any other failure with none configured.
+    MachineList loud = loadMachines(command, [](const Command&, int) {
+        CommandResult r;
+        r.end = CommandResult::End::Exited;
+        r.code = 127;
+        return r;
+    }, true);
+    CHECK(!loud.error.empty() && loud.calm.empty());
+    MachineList other = loadMachines(bare, [](const Command&, int) {
+        CommandResult r;
+        r.end = CommandResult::End::Exited;
+        r.code = 2;
+        r.err = "boom";
+        return r;
+    }, false);
+    CHECK(!other.error.empty() && other.calm.empty());
+    MachineList timedOut = loadMachines(bare, [](const Command&, int) {
+        CommandResult r;
+        r.end = CommandResult::End::TimedOut;
+        return r;
+    }, false);
+    CHECK(!timedOut.error.empty() && timedOut.calm.empty());
 }
 
 // Observations a frame apart (1/60 s), from a clock that starts at 1000.

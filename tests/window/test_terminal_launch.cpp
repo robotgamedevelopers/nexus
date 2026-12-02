@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "terminal_launch.h"
+#include "wsl_foreground.h"
 
 namespace {
 
@@ -87,6 +88,19 @@ void windowsIsAWsl2LoginBashInTheWsl2Home() {
         CHECK(a.find("powershell") == std::string::npos);
         CHECK(a != "-d" && a != "--distribution");  // the default distribution
     }
+}
+
+// A marked shell has its mark in its environment, set by env beside TERM, so that it starts bash with it
+// (wsl_foreground.h); the mark changes nothing else, and a POSIX shell or a named program takes none.
+void windowsShellCarriesItsMark() {
+    Strings marked = {"--cd", "~", "--exec", "/usr/bin/env", "TERM=xterm-256color", "NEXUS_TERMINAL=4242-7", "/bin/bash",
+        "--login", "-i"};
+    CHECK(terminalLaunch(ShellHost::Wsl2, "", "", "4242-7").arguments == marked);
+    CHECK(terminalLaunch(ShellHost::Wsl2, "", "", "").arguments == wslArguments("~"));
+    CHECK(terminalLaunch(ShellHost::Wsl2, "C:\\test.exe", "", "4242-7").arguments.empty());
+    const TerminalLaunch posix = terminalLaunch(ShellHost::Posix, "", "/tmp", "4242-7");
+    CHECK(posix.program.empty() && posix.arguments.empty() && posix.directory == "/tmp");
+    CHECK(wslShellMark(4242, 7) == "4242-7");
 }
 
 // A saved directory that is a Linux path is where the restored shell starts; a Windows path (what a shell that never
@@ -213,6 +227,7 @@ void messages() {
 int main() {
     posixIsTheLoginShell();
     windowsIsAWsl2LoginBashInTheWsl2Home();
+    windowsShellCarriesItsMark();
     windowsDirectoryIsALinuxPathOrHome();
     windowsNamedProgramRunsAsIs();
     probeCommands();

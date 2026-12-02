@@ -281,9 +281,11 @@ struct Harness {
         }, this);
     }
 
-    // Queues an event as the window does: to the context's main viewport, as it arrives (Caps Lock and all).
+    // Queues an event as the window does: to the context's main viewport, as it arrives (Caps Lock and all), a key for a
+    // focused text field read as mac mode has it first (frame_host.h editKeyTaken, FrameHost::event's last step).
     void push(PrAppEvent e) {
         e.time = time;
+        if (editKeyTaken(view, ui, e)) return;
         prUiPushEvent(ui, kPrUiViewportMain, &e);
     }
 
@@ -1842,13 +1844,47 @@ DrawnQuote transcriptQuote(const Harness& h, PrLayoutNode leaf) {
 
 PrLayoutNode transcriptQuoteRow(const Harness& h, PrLayoutNode leaf) { return transcriptQuote(h, leaf).row; }
 
+// The text leaves under `root` that together hold `text`, in order: one leaf, or more where the layout split the
+// paragraph (an AI reply's orphan break, replyOrphanBreak, ends a leaf at the line it forces, and whether a paragraph
+// takes one depends on the face's widths: DejaVu Sans on Linux, SF on macOS). Empty when no run of leaves is `text`.
+std::vector<PrLayoutNode> paragraphLeaves(const Harness& h, PrLayoutNode root, std::string_view text) {
+    std::vector<PrLayoutNode> leaves;
+    std::vector<std::string_view> texts;
+    textNodes(h.tree, root, [&](PrLayoutNode leaf) {
+        const auto t = prLayoutNodeText(h.tree, leaf);
+        leaves.push_back(leaf);
+        texts.emplace_back(t.data ? t.data : "", t.size);
+    });
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+        std::size_t at = 0;
+        for (std::size_t j = i; j < leaves.size() && !texts[j].empty() && text.substr(at).starts_with(texts[j]); ++j) {
+            at += texts[j].size();
+            if (at == text.size()) return {leaves.begin() + std::ptrdiff_t(i), leaves.begin() + std::ptrdiff_t(j + 1)};
+        }
+    }
+    return {};
+}
+
+// The text boxes of a paragraph's leaves (paragraphLeaves), in order, at most `capacity`.
+uint32_t paragraphBoxes(const Harness& h, const std::vector<PrLayoutNode>& leaves, PrLayoutRect* boxes, uint32_t capacity) {
+    uint32_t count = 0;
+    for (const auto leaf : leaves) {
+        const auto size = prLayoutNodeText(h.tree, leaf).size;
+        count += prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, uint32_t(size), PrLayoutCoordinates_Viewport, boxes + count,
+                                            capacity - count);
+        if (count >= capacity) return capacity;
+    }
+    return count;
+}
+
 void checkMarkdownQuote(Harness& h, bool marks) {
     const std::string words = "iW This quote wraps within the bubble when the available width is used up. "
                               "The following line stays inside the same bubble.";
     h.model.append(0, {EntryKind::AI, "> " + words + "\n>\n> Second paragraph\n\n│ Literal bar"});
     h.frame();
     h.frame();
-    const auto first = h.findText(h.window(), words);
+    const auto paragraph = paragraphLeaves(h, h.window(), words);
+    const auto first = paragraph.empty() ? kPrLayoutNodeNone : paragraph.front();
     const auto second = h.findText(h.window(), "Second paragraph");
     const auto literal = h.findText(h.window(), "│ Literal bar");
     CHECK(first && second && literal);
@@ -1869,8 +1905,8 @@ void checkMarkdownQuote(Harness& h, bool marks) {
     CHECK(content == container(second) && content != container(literal));
     CHECK(near(h.bounds(second).left, h.bounds(first).left));
     PrLayoutRect lines[16]{};
-    const auto count = prLayoutNodeTextRangeBoxes(h.tree, first, 0, static_cast<uint32_t>(words.size()),
-                                                 PrLayoutCoordinates_Viewport, lines, 16);
+    for (const auto leaf : paragraph) CHECK(container(leaf) == content);
+    const auto count = paragraphBoxes(h, paragraph, lines, 16);
     CHECK(count >= 2 && count <= 16);
     if (count < 2 || count > 16) return;
     const auto nextLine = std::find_if(lines + 1, lines + count, [&](const auto& box) {
@@ -2293,6 +2329,9 @@ void markdownTableRowsMeetAndWrap() {
         CHECK(near(c.left, d.left) && near(d.left, e.left) && near(c.right, e.right));
         CHECK(c.right <= h.extent.x && c.right - a.left <= 0.60f * width);
         CHECK(c.right - a.left > 0.50f * width);
+        if (!(c.right - c.left >= (c.right - a.left) * 0.29f))
+            std::fprintf(stderr, "table at %g: columns %g %g %g of %g\n", double(width), double(a.right - a.left),
+                         double(b.right - b.left), double(c.right - c.left), double(c.right - a.left));
         CHECK(c.right - c.left >= (c.right - a.left) * 0.29f);
         PrLayoutRect lines[32]{};
         const auto leaf = h.findText(detail, next);
@@ -2433,16 +2472,16 @@ void markdownListsAndLinks() {
     h.model.append(0, {EntryKind::AI, "9. " + words + "\n10. Second  \n    continuation\n    - Nested [web link](https://example.org/path) "});
     h.frame();
     h.frame();
-    auto first = h.findText(h.window(), words);
+    const auto paragraph = paragraphLeaves(h, h.window(), words);
     auto second = h.findText(h.window(), "Second\ncontinuation");
     auto nested = h.findText(h.window(), "web link");
-    CHECK(first && second && nested);
-    if (!first || !second || !nested) return;
+    CHECK(!paragraph.empty() && second && nested);
+    if (paragraph.empty() || !second || !nested) return;
     PrLayoutRect lines[16]{};
     auto boxes = [&](PrLayoutNode node, size_t size) {
         return prLayoutNodeTextRangeBoxes(h.tree, node, 0, static_cast<uint32_t>(size), PrLayoutCoordinates_Viewport, lines, 16);
     };
-    CHECK(boxes(first, words.size()) >= 2);
+    CHECK(paragraphBoxes(h, paragraph, lines, 16) >= 2);
     float x = prLayoutUnitToPx(lines[0].left);
     CHECK(near(x, prLayoutUnitToPx(lines[1].left)));
     CHECK(boxes(second, 19) >= 2);
@@ -3257,8 +3296,11 @@ void longReplyFirstLineSitsOnTheBubble() {
     CHECK(near(shortGap, 0));
     CHECK(near(longGap, 0));
     // A long reply that is one plain paragraph (one label at the measure) sits on the top as well, broken before an
-    // orphan or not: at 2400 wide, 16 words then "end." takes the orphan break (replyOrphansInTheWindow), 17 does not.
-    for (const int words : {16, 17}) {
+    // orphan or not (replyOrphansInTheWindow). Which count of words leaves "end." an orphan at 2400 wide depends on the
+    // face's widths (16 words then "end." with SF on macOS, other counts with DejaVu Sans on Linux), so the counts are
+    // walked until both have been drawn: the first that takes the orphan break and the first after it that does not.
+    bool orphaned = false, plainAfter = false;
+    for (int words = 8; words <= 48 && !plainAfter; ++words) {
         Harness p;
         p.extent = p.view.extent = {2400, 1600};
         std::string plain;
@@ -3278,8 +3320,11 @@ void longReplyFirstLineSitsOnTheBubble() {
         const float gap = prLayoutUnitToPx(lines[0].top) - p.bounds(bubble).top;
         if (!near(gap, 0)) std::fprintf(stderr, "reply band: plain reply of %d words starts %g below its bubble\n", words, gap);
         CHECK(near(gap, 0));
-        CHECK((p.findText(plainEntries[0], "word end.") != kPrLayoutNodeNone) == (words == 16));
+        const bool broken = p.findText(plainEntries[0], "word end.") != kPrLayoutNodeNone;
+        if (broken) orphaned = true;
+        else if (orphaned) plainAfter = true;
     }
+    CHECK(orphaned && plainAfter);
 }
 
 void longInlineCommandWrapsInTheReply() {
@@ -3369,11 +3414,10 @@ void personBubblesWrapFromTheRight() {
 // The line boxes of the text `text` in `entry` at the last layout, one for each line it wraps to, each its first box.
 std::vector<PrRect> textLines(const Harness& h, PrLayoutNode entry, const std::string& text) {
     std::vector<PrRect> out;
-    const auto leaf = h.findText(entry, text);
-    if (!leaf) return out;
+    const auto leaves = paragraphLeaves(h, entry, text);
+    if (leaves.empty()) return out;
     PrLayoutRect boxes[16]{};
-    const auto count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(text.size()),
-        PrLayoutCoordinates_Viewport, boxes, 16);
+    const auto count = paragraphBoxes(h, leaves, boxes, 16);
     for (uint32_t i = 0; i < count && i < 16; ++i) {
         const auto box = prLayoutRectToPx(boxes[i]);
         // A space a line breaks after hangs past it in a box of its own on the same line: not a line, nor its width.

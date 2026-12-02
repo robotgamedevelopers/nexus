@@ -184,7 +184,13 @@ PraxTerminals::Started PraxTerminals::start(const Start& s) {
             where.clear();
         }
     }
-    const TerminalLaunch launch = terminalLaunch(kShellHost, s.program, where);
+    // A WSL2 shell is marked, so that its foreground process can be found inside WSL2 (foreground.h): by a number of
+    // the window's own, the tab's id plus one.
+    if (kShellHost == ShellHost::Wsl2 && s.program.empty()) {
+        done.shell = static_cast<int>(s.id % 0x7ffffffe) + 1;
+    }
+    const TerminalLaunch launch = terminalLaunch(kShellHost, s.program, where,
+        done.shell > 0 ? terminalMark(done.shell) : std::string());
     std::vector<PrStringView> arguments;
     for (const std::string& a : launch.arguments) {
         arguments.push_back(view(a));
@@ -289,7 +295,7 @@ void PraxTerminals::attach(const Started& s) {
     labels_[s.id] = TabLabel();
     dirs_[s.id] = s.dir;
     scales_[s.id] = s.scale;
-    if (const auto pid = static_cast<int>(prTerminalProcessId(s.terminal)); pid > 0) {
+    if (const auto pid = s.shell > 0 ? s.shell : static_cast<int>(prTerminalProcessId(s.terminal)); pid > 0) {
         pids_[s.id] = pid;
         std::lock_guard lock(mutex_);
         shells_[s.id] = pid;
