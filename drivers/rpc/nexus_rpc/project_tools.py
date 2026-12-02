@@ -203,6 +203,57 @@ def github_route(routes):
     return {"reads": [directory], "env": env}
 
 
+# Antigravity's own data directory, its appDataDir: antigravity-cli in the --gemini-dir its driver gives it
+# (antigravity_account._command), inside the account's directory under the server's harness directory.
+ANTIGRAVITY_DATA = (".gemini", "antigravity-cli")
+HARNESS_DIR = (".nexus", "server", "harness")
+# An Antigravity conversation id, the name of its directory under brain/: a UUID, never a path.
+_CONVERSATION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def antigravity_grants(account, conversation, server_home=None):
+    """What an Antigravity AI's shell reads of its own harness's data, for its conversation `conversation`
+    in the account directory `account` (Emma, 2026-12-02: agy writes an MCP output over about 8 KB to
+    <appDataDir>/brain/<conversation>/.system_generated/steps/<N>/output.txt and hands the AI that path, and the
+    nexus-worker sub-agents' tool schemas are in <appDataDir>/mcp/nexus_project/*.json; with agy's own file tools off,
+    the AI could read neither). The reads: the served tools' schemas and this conversation's brain directory, read
+    only (agy writes its overflow files itself; a written directory would let the AI plant a link there that agy then
+    writes through); never brain/ whole, another conversation's directory, agy's login or anything else of the account.
+
+    Each only when it exists as a real directory where it should be, reached by no link (the wall grants real paths;
+    a link would point the grant elsewhere), and when the data directory is inside the server's harness directory,
+    never the person's own ~/.gemini."""
+    if not isinstance(conversation, str) or not _CONVERSATION_ID.fullmatch(conversation):
+        return []
+    try:
+        harness = Path(server_home or Path.home()).joinpath(*HARNESS_DIR).resolve(strict=True)
+        data = Path(account).joinpath(*ANTIGRAVITY_DATA).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return []
+    if not data.is_relative_to(harness) or data == harness:
+        return []
+
+    def own(path):
+        try:
+            real = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return []
+        return [real] if real == path and real.is_dir() and not path.is_symlink() else []
+
+    return [*own(data / "mcp" / "nexus_project"), *own(data / "brain" / conversation)]
+
+
+def conversation_setup(setup, account, conversation):
+    """`setup` with the grants of the conversation the call `conversation()` names (antigravity_grants), worked out at
+    each call: the id is known only once the harness has begun the conversation, and its directory once agy made it."""
+    if not conversation:
+        return setup
+    reads = antigravity_grants(account, conversation())
+    if not reads:
+        return setup
+    return {**setup, "reads": [*setup["reads"], *reads]}
+
+
 def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir):
     """The shell's PATH, its read grants and its extra environment, worked out once per driver."""
     path = path or login_path()
@@ -282,21 +333,18 @@ def shell_command(wall, root, scratch, command, setup=None):
     return [*argv, "--", "/bin/sh", "-c", command], env
 
 
-async def shell(wall, root, scratch, command, setup=None):
+async def shell(wall, root, scratch, command, setup=None, banner=None):
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
         raise ValueError("Supply a nonempty project command")
     argv, env = shell_command(wall, root, scratch, command, setup)
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=root, env=env, start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    output = bytearray()
-    truncated = False
+    output = ShellOutput(walled=wall is not None)
     try:
         async with asyncio.timeout(600):
             while chunk := await proc.stdout.read(32768):
-                available = 131072 - len(output)
-                output.extend(chunk[:available])
-                truncated |= len(chunk) > available
+                output.feed(chunk)
             await proc.wait()
     finally:
         try:
@@ -304,10 +352,113 @@ async def shell(wall, root, scratch, command, setup=None):
         except ProcessLookupError:
             pass
         await proc.wait()
-    text = bytes(output).decode(errors="replace")
-    if truncated:
-        text += "\n[output truncated]"
-    return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{text}"}], "isError": proc.returncode != 0}
+    show = banner is None or banner.show(output.wall_line(), proc.returncode, output)
+    return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{output.text(wall=show)}"}],
+            "isError": proc.returncode != 0}
+
+
+class WallBanner:
+    """Which project_shell results carry the wall's line, over a session (Emma, 2026-12-02: "Print project_shell's
+    1,905-byte WALL read=... banner only once per session (or on Exit 125 refusal)": some 480 tokens of the same line on
+    every call). The line is nexus-sandbox's account of its grants, there so that a refused path or an open network can
+    be read off the result. So it comes with the session's first call, with any call whose line differs from every one
+    shown before (a grant that came or went), and with every call the wall refused: exit 125 (it would not start), or
+    output that says a path was not permitted, as a command reports the wall's denial, whatever the command's exit."""
+
+    DENIED = (b"Operation not permitted", b"Permission denied")
+
+    def __init__(self):
+        self.shown = set()
+
+    def show(self, line, code, output):
+        if not line:
+            return False
+        if code == 125 or output.says(self.DENIED) or line not in self.shown:
+            self.shown.add(line)
+            return True
+        return False
+
+
+# The driver's one session: a driver process serves one conversation, through each project_tools it enters.
+SESSION_BANNER = WallBanner()
+
+
+class ShellOutput:
+    """A project_shell command's output as the AI gets it (Johnny, 2026-12-02: "Every project_shell result starts with
+    the WALL read line, and a long show is cut near 19.5KB, so the middle of the file I asked for is gone").
+
+    The command's own output comes first. nexus-sandbox's one WALL line (its grants, printed before the command starts,
+    so a refused path or an open network can be read off the result) is kept, after the output, on the calls the session's
+    WallBanner shows it. An output longer than
+    HEAD + TAIL bytes keeps its first HEAD and last TAIL bytes with a marker between that names the bytes left out and
+    the command that reads them: the result stays under the cut the AI's harness makes on its own, unmarked, in the
+    middle (near 19.5 KB for Johnny's)."""
+
+    HEAD = 12288
+    TAIL = 4096
+    WALL_MAX = 2048
+
+    def __init__(self, walled):
+        self._wall = bytearray() if walled else None
+        self._walled = walled
+        self._head = bytearray()
+        self._tail = bytearray()
+        self.total = 0
+
+    def feed(self, chunk):
+        if self._walled:
+            # The sandbox's line comes first, before the command can write: up to its newline it is the wall's.
+            end = chunk.find(b"\n")
+            self._wall.extend(chunk if end < 0 else chunk[:end + 1])
+            if end < 0 and len(self._wall) < 65536:
+                return
+            self._end_wall()
+            chunk = b"" if end < 0 else chunk[end + 1:]
+        self._take(chunk)
+
+    def _end_wall(self):
+        self._walled = False
+        if not self._wall.startswith(b"WALL "):
+            # Not the sandbox's line (a malformed call's one line, say): the output's own start, in its place.
+            line, self._wall = bytes(self._wall), bytearray()
+            self._take(line)
+
+    def _take(self, chunk):
+        self.total += len(chunk)
+        room = self.HEAD - len(self._head)
+        if room > 0:
+            self._head.extend(chunk[:room])
+            chunk = chunk[room:]
+        self._tail.extend(chunk)
+        del self._tail[:-self.TAIL]
+
+    def wall_line(self):
+        if self._walled:
+            self._end_wall()
+        return bytes(self._wall or b"")
+
+    def says(self, markers):
+        """Whether the output kept (its head and tail) holds any of `markers`."""
+        return any(m in self._head or m in self._tail for m in markers)
+
+    def text(self, wall=True):
+        if self._walled:
+            self._end_wall()
+        out = bytes(self._head)
+        if self.total > self.HEAD + self.TAIL:
+            first, last = self.HEAD + 1, self.total - self.TAIL
+            out += (f"\n[project_shell: bytes {first}-{last} of {self.total} were left out here; a result holds the first "
+                    f"{self.HEAD} and the last {self.TAIL}. Read them with: <command> | tail -c +{first} | head -c "
+                    f"{last - first + 1}, or a smaller range of them]\n").encode()
+        out += bytes(self._tail)
+        wall = bytes(self._wall or b"") if wall else b""
+        if wall:
+            if len(wall) > self.WALL_MAX:
+                wall = wall[:self.WALL_MAX] + f"... [the WALL line is {len(wall)} bytes]\n".encode()
+            if out and not out.endswith(b"\n"):
+                out += b"\n"
+            out += wall if wall.endswith(b"\n") else wall + b"\n"
+        return out.decode(errors="replace")
 
 
 def listed_tools(*, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
@@ -436,7 +587,9 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, banner=SESSION_BANNER):
+    """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
+    of its own harness data (antigravity_grants). `banner`: when a result carries the wall's line (WallBanner)."""
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -450,8 +603,10 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
               await asyncio.to_thread(room_setup, keep_out, home, routes)) if root else None)
     if setup and git_grant and not admin:
         # The AI's own GitHub repository through the driver (git_grant.py): its git pushes and fetches there with no
-        # key in the wall. A work route's own GitHub settings, when there are any, come after and win.
-        setup = {**setup, "writes": [git_grant.directory], "env": {**git_grant.env, **setup["env"]}}
+        # key in the wall. A work route's own GitHub settings, when there are any, come after and win. The login's
+        # helper directory, which every URL names (git_grant.GitGrant._helper), is read and never written.
+        reads = [*setup["reads"], *([git_grant.helper] if git_grant.helper else [])]
+        setup = {**setup, "reads": reads, "writes": [git_grant.directory], "env": {**git_grant.env, **setup["env"]}}
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)
@@ -503,13 +658,15 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                 elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
                     result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
                 elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
-                    result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
+                    result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}),
+                                                       str(root) if root else None)
                 elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
                       and (params["name"] != "nexus_sandbox" or sandbox)):
                     result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
                                                   progress_to(send, params), fleet=nova_fleet)
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
-                    result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
+                    result = await shell(wall, root, scratch, params["arguments"]["command"],
+                                         conversation_setup(setup, home, None if admin else conversation), banner)
                 elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                     result = await query_bus(params.get("arguments"))
                 elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:

@@ -179,6 +179,20 @@ export function blockStop(session: string): SDKMessage {
     return { type: 'stream_event', event: { type: 'content_block_stop', index: 0 }, parent_tool_use_id: null, ...base(session) };
 }
 
+/** A later text content block in the same message: its start, one delta, and its stop. */
+export function moreText(session: string, text: string): SDKMessage[] {
+    const event = (e: object): SDKMessage => ({ type: 'stream_event', event: e, parent_tool_use_id: null, ...base(session) }) as SDKMessage;
+    return [
+        event({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }),
+        event({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text } }),
+        event({ type: 'content_block_stop', index: 1 }),
+    ];
+}
+
+export function messageStop(session: string): SDKMessage {
+    return { type: 'stream_event', event: { type: 'message_stop' }, parent_tool_use_id: null, ...base(session) };
+}
+
 export function assistant(session: string, id: string, content: object[], error?: string, parent: string | null = null): SDKMessage {
     return {
         type: 'assistant',

@@ -195,7 +195,7 @@
     "tool": "config",
     "verb": "friend watch",
     "status": "adapted",
-    "nexus": "nexus_registry friend watch (the fleet's registry); also nexus_config friend watch (Nexus's own records)",
+    "nexus": "nexus_config friend watch (Nexus's own records, waitSeconds up to 8); nexus_registry refuses it (a stream): nexus_registry friend list instead",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -427,7 +427,7 @@
     "tool": "config",
     "verb": "schema",
     "status": "available",
-    "nexus": "nexus_tools schema (upstream reference SQL)",
+    "nexus": "nexus_tools schema with tool config: {\"action\":\"schema\",\"tool\":\"config\"} (upstream reference SQL)",
     "scope": "Read-only bundled data",
     "evidence": "tools/toolkit/check_ports.py"
   },

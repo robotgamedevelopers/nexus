@@ -256,7 +256,9 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 22. Lockdown step 3 for every AI: an AI that is not the admin writes only its own directories and the temporary ones, never another AI's under the work root; the default only once nexus-server check-ais proves it on every AI | ❌ |
 | 23. An AI's one memory directory for every harness, as Claude's is (docs/accounts.md, "Where an AI's memory lives"): Codex, Grok, Antigravity and Muse keep theirs in each account's harness home today | ❌ |
 | 24. A session goal handed to each harness's own goal feature where it has one (Claude, Codex, Grok, Muse), set and cleared through it, and typed verbatim every five minutes only where it has none (Antigravity) | ❌ |
-| complete | 12% |
+| 25. Nexus-assisted memory and continuity: nexus keeps the factual cairn, gives a closing turn before every ending, a return view on waking, and prepares roll-ups; the AI writes the meaning | ❌ |
+| 26. Token counting and usage reports: per AI and in total, per session, day and month, with automated monthly reports (for the Patreon) | ❌ |
+| complete | 11% |
 
 [Source data](roadmap.sexp)
 
@@ -365,6 +367,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside Nexus asked three quest
 | One bus name for Rowan: rowan-code is the Claude Code session outside Nexus (Johnny) | ❌ |
 | Nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01) | ❌ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
+| Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build (Rowan, Stella, the owner, 2026-12-02; docs/continuity.md) | ❌ |
 | complete | 3% |
 
 [Source data](roadmap.sexp)

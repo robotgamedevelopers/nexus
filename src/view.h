@@ -385,8 +385,17 @@ struct View {
     std::vector<PrLayoutNode> promptQuoteBars;  // the bars drawn beside the prompt's quotes this round, in draft order
     // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
     std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
+    // A sent bubble's balanced width (balancedSentMaxWidth) by its text, face and room, emptied past 512, so a bubble is
+    // measured once, not per round: a round that draws it again only looks it up.
+    std::unordered_map<std::string, float> balancedWidths;
+    // An AI paragraph's orphan break (view.cpp orphanBreak) by its text, faces and width, emptied past 512: the shaping
+    // runs once per paragraph and width, never per round.
+    std::unordered_map<std::string, std::size_t> orphanBreaks;
+    // Text layouts made to typeset bubbles (balance, orphans) since the view began; a round served from the caches adds
+    // none (window_functional_sent_balance, window_functional_reply_orphans).
+    std::size_t typesetLayouts = 0;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
-    // Faces a run's look needs that no kit role has (the prompt's bold, bold italic for emphasis in bold text), each
+    // Faces a run's look needs that no kit role has (a bold prompt, bold italic for emphasis in bold text), each
     // made once for its family and style (madeFace).
     struct MadeFace {
         const PrFontFamily* family;
@@ -442,10 +451,6 @@ struct View {
     struct TabWidth { std::string title; float advance = 0; };
     PrTextShaper* windowShaper = nullptr; // borrowed from the window for measuring tab titles
     std::vector<TabWidth> tabWidths;
-    // A sent bubble's balanced width (view.cpp balanceSent) by its text: the font, line height and room it was found
-    // for, and the width, 0 where it is not balanced. Emptied when it grows past a few hundred.
-    struct BalancedWidth { PrTextFont* font = nullptr; float lineHeight = 0; float room = 0; float width = 0; };
-    std::unordered_map<std::string, BalancedWidth> balancedWidths;
     std::vector<PrLayoutNode> tabNodes;
     bool keyboardTabSelection = false; // suppress the stationary pointer highlight until it moves
     PrLayoutNode accountAnchor = kPrLayoutNodeNone;

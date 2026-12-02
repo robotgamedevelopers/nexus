@@ -1162,6 +1162,7 @@ struct Handover::Run {
                                 outcome = ss;
                                 next = Step::Unlock;
                             } else {
+                                r.out.push_back(kInterruptStoppedWork);
                                 next = Step::WStart;
                             }
                             break;

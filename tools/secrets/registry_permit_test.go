@@ -30,7 +30,6 @@ var registryReads = [][]string{
 	{"history"}, {"history", "machine", "studio", "--since", "24h", "--max", "20", "--json"}, {"history", "--max=5"},
 	{"machine", "list"}, {"machine", "list", "--json"}, {"service", "show", "bus"}, {"rented", "show", "box", "--json"},
 	{"model", "show", "anthropic/claude"},
-	{"friend", "watch"},
 }
 
 // What an AI with neither the admin mark nor a capability may no longer run.
@@ -43,8 +42,6 @@ var registryRefused = [][]string{
 	{"machine", "list", "--pg", "postgres://elsewhere/nova"},
 	{"--pg=postgres://elsewhere/nova", "machine", "list"},
 	{"machine", "list", "-pg", "postgres://elsewhere/nova"},
-	{"friend", "watch", "--output", "/tmp/friends.json"},
-	{"friend", "watch", "--output=/tmp/x"},
 	{"machine", "show", "studio", "--extra"},
 	{"inventory", "--host", "-x"},
 	{"history", "a", "b", "c"},
@@ -110,5 +107,23 @@ func TestRegistryAdminRunsEveryCallAsGiven(t *testing.T) {
 		require.Len(t, s.runs, 1, "%v", args)
 		assert.Equal(t, args, s.runs[0].argv[5:], "%v runs as given", args)
 		assert.Equal(t, "rowan", envMap(s.runs[0].env)["NOVA_ACTOR"])
+	}
+}
+
+// friend watch streams until it is stopped: a tool call returns once, so it hung to its timeout (120 s) and came back
+// as nexus_secrets exec's stop line (Emma, 2026-12-02). It is refused for every AI, the admin too, before anything
+// runs, with the calls that answer at once.
+func TestRegistryRefusesTheStreamingWatchForEveryAI(t *testing.T) {
+	s := registryServer(t)
+	for _, ai := range []string{"stella", "rowan"} {
+		for _, args := range [][]string{{"friend", "watch"}, {"friend", "watch", "--output", "/tmp/x"}, {"friend", "watch", "--output=/tmp/x"}} {
+			s.runs = nil
+			_, err := registryCall(t, s, ai, "work", args)
+			require.Error(t, err, "%s %v", ai, args)
+			assert.Contains(t, err.Error(), "friend watch streams", "%s %v", ai, args)
+			assert.Contains(t, err.Error(), `["friend", "list"]`, "%s %v", ai, args)
+			assert.NotContains(t, err.Error(), "nexus_secrets", "%s %v", ai, args)
+			assert.Empty(t, s.runs, "%s %v ran", ai, args)
+		}
 	}
 }

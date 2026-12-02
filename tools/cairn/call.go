@@ -35,7 +35,7 @@ func handleNote(store string, in io.Reader, out io.Writer) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
-		return errors.New("invalid note arguments")
+		return fmt.Errorf("invalid note arguments (%v): nexus_cairn takes action, entry, text, query, limit, files, links, coverage, frontmatter, exclude and exempt", err)
 	}
 	limit := 20
 	if req.Limit != nil {
@@ -60,7 +60,7 @@ func handleNote(store string, in io.Reader, out io.Writer) error {
 		return inspectNotes(store, req, limit, out)
 	case "open", "stats", "check", "verify", "document-search", "index":
 	default:
-		return errors.New("unknown note action")
+		return fmt.Errorf("unknown note action %q: the actions are append and receipt (with entry), index (recent IDs), search (with query), open, stats, check, verify, document-search, self-talk and version", req.Action)
 	}
 	if !filepath.IsAbs(store) {
 		return errors.New("missing session store")

@@ -8,7 +8,10 @@ sandbox, to github.com with the person's ssh setup for `alias` ("github.com": th
 reach only github.com and only Git's two services.
 
 An AI's grant directory is the same every turn and across driver restarts (`/var/tmp/nexus-git-<uid>-<ai>`, GitGrant._stable),
-so a path to the helper the AI kept (an ext:: URL in a remote, a script) still works; the sockets are bound each turn."""
+and the sockets are bound each turn. Every URL names the login's own copy of the helper (`/var/tmp/nexus-git-<uid>`,
+GitGrant._helper), which no turn removes, and the helper takes the turn's sockets from NEXUS_GIT_GRANT: a URL the AI kept
+(in a remote, a script) works in every later turn, also one from a turn that served from a fresh directory (Johnny,
+2026-12-02: "The first fetch died with 'No such file or directory' on git-connect")."""
 import asyncio
 import fcntl
 import os
@@ -60,12 +63,14 @@ def ssh_argv(alias, repository, service):
             f"{service} '{parse_repository(repository)}.git'"]
 
 
-def git_env(directory):
-    """The environment the AI's commands get: every GitHub URL taken over by the grant's sockets, through the copy of
-    git-connect in the grant's own directory (which every sandbox here reads)."""
-    base = f"ext::/bin/sh {directory}/git-connect {directory} %S "
+def git_env(directory, helper=None):
+    """The environment the AI's commands get: every GitHub URL taken over by the grant's sockets in `directory`,
+    through the copy of git-connect in `helper` (the login's own, GitGrant._helper; else the grant directory's). The
+    helper reaches the sockets NEXUS_GIT_GRANT names, so a URL kept from an earlier turn reaches this turn's."""
+    helper = helper or directory
+    base = f"ext::/bin/sh {helper}/git-connect {directory} %S "
     pairs = [("protocol.ext.allow", "user")] + [(f"url.{base}.insteadOf", url) for url in GITHUB_URLS]
-    env = {"GIT_CONFIG_COUNT": str(len(pairs))}
+    env = {"GIT_CONFIG_COUNT": str(len(pairs)), "NEXUS_GIT_GRANT": str(directory)}
     for i, (key, value) in enumerate(pairs):
         env[f"GIT_CONFIG_KEY_{i}"] = key
         env[f"GIT_CONFIG_VALUE_{i}"] = value
@@ -78,6 +83,26 @@ def git_env(directory):
 SOCKET_ROOT = "/var/tmp"
 
 
+def _install_helper(directory):
+    """A fresh copy of git-connect in `directory`, put in place by one rename, so a git running the old copy at that
+    moment never finds the name missing. What a sandbox left there is never followed: a link named git-connect is
+    replaced by the rename, never written through, and a directory by that name is removed first."""
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            if stat.S_ISDIR(os.lstat("git-connect", dir_fd=fd).st_mode):
+                shutil.rmtree(Path(directory) / "git-connect")
+        except FileNotFoundError:
+            pass
+        stage = f".git-connect-{os.getpid()}"
+        out = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o700, dir_fd=fd)
+        with os.fdopen(out, "wb") as copy:
+            copy.write(HELPER.read_bytes())
+        os.replace(stage, "git-connect", src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
 class GitGrant:
     """Serves the two sockets while open (`async with`); `directory`, `sockets` and `env` are what the sandbox gets."""
 
@@ -88,6 +113,7 @@ class GitGrant:
         self._base = base
         self._servers = []
         self.directory = None
+        self.helper = None
         self.sockets = ()
         self.env = {}
         self._keep = False
@@ -164,28 +190,39 @@ class GitGrant:
         self._lock = lock
         return path
 
+    def _helper(self):
+        """The login's own helper directory, /var/tmp/nexus-git-<uid>: git-connect alone, the same for every turn of
+        every AI of this login and never removed, so every URL can name it (git_env). A directory of this login's, mode
+        0700, never a link; the sandboxes read it and never write it. The copy is replaced whole each turn (identical
+        bytes, so drivers at once need no lock). None when it cannot be held: the URL then names the grant directory."""
+        path = Path(self._base).resolve() / f"nexus-git-{os.getuid()}"
+        try:
+            try:
+                os.mkdir(path, 0o700)
+            except FileExistsError:
+                pass
+            info = os.lstat(path)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return None
+            _install_helper(path)
+        except OSError:
+            return None
+        return path
+
     async def __aenter__(self):
         stable = self._stable()
         self.directory = stable or Path(tempfile.mkdtemp(prefix="nexus-git-", dir=self._base)).resolve()
         self._keep = stable is not None
-        fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            # What the AI's sandbox left in the directory it writes is never followed: each name is replaced, never
-            # written through (a link named git-connect would otherwise have the copy written to where it points).
-            for name in ("git-connect", *SERVICES):
-                try:
-                    os.unlink(name, dir_fd=fd)
-                except FileNotFoundError:
-                    pass
-                except IsADirectoryError:
-                    shutil.rmtree(self.directory / name)
-            stage = f".git-connect-{os.getpid()}"
-            out = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o700, dir_fd=fd)
-            with os.fdopen(out, "wb") as copy:
-                copy.write(HELPER.read_bytes())
-            os.replace(stage, "git-connect", src_dir_fd=fd, dst_dir_fd=fd)
-        finally:
-            os.close(fd)
+        # The grant directory keeps a copy too, for a URL kept before every URL named the login's helper. The sockets'
+        # names are cleared for this turn's bind; what the sandbox left there is never followed.
+        for service in SERVICES:
+            path = self.directory / service
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        _install_helper(self.directory)
+        self.helper = self._helper()
         sockets = []
         for service in SERVICES:
             path = self.directory / service
@@ -193,7 +230,7 @@ class GitGrant:
             self._servers.append(server)
             sockets.append(path)
         self.sockets = tuple(sockets)
-        self.env = git_env(self.directory)
+        self.env = git_env(self.directory, self.helper)
         return self
 
     async def __aexit__(self, *exc):

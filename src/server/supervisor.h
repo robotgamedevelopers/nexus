@@ -47,6 +47,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -54,6 +55,7 @@
 
 #include "driver/protocol.h"
 #include "server/credits.h"
+#include "server/driver_jobs.h"
 #include "model.h"
 #include "sync/hub.h"
 
@@ -416,6 +418,9 @@ public:
         bool operator==(const Written&) const = default;
     };
     const std::vector<Written>& written() const { return written_; }
+    // The messages written into the open turn that the harness has not taken in, oldest first, each with how long ago
+    // it was written (none when not known): held in the driver, which nexus_bus_status pending counts (Hub::busStatus).
+    std::vector<std::pair<std::string, std::optional<Millis>>> held(Millis now) const;
     const driver::Queue& reported() const { return reported_; }
     bool taken(std::uint64_t id) const;
     std::size_t untaken() const;      // written into the open turn and not yet taken in by the harness
@@ -426,9 +431,10 @@ public:
     bool driverSettles() const { return driverSettles_; }
     std::uint32_t activeAgents() const { return childAgents_ + (state_.openTurn != 0); }
     // Whether this session holds work a handover must wait for (Drivers::busy; Handover.tla Work): an open turn, a
-    // driver starting, or a background agent its driver reports.
+    // driver starting, a background task its driver reports (a sub-agent, a background shell, a monitor), or a turn
+    // its harness runs of its own (server/driver_jobs.h holdsWork; models/DriverEnd.tla QuietMeansNoJobs).
     bool holdsWork() const {
-        return state_.openTurn != 0 || phase_ == Phase::Starting || childAgents_ != 0 || harnessBusy_;
+        return server::holdsWork(WorkSeen{state_.openTurn != 0, phase_ == Phase::Starting, childAgents_, harnessBusy_});
     }
 
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap): everything this supervisor holds in
@@ -532,6 +538,11 @@ public:
     // calls it when the driver does not wait for a secret it asked for (Drivers::serve, preparePrompt, adopt).
     // Supervisor.tla RetireStale, StaleRetireNeverCutsWork, StaleEventuallyFresh.
     Output retireStale(Millis now);
+    // Processes the ended driver had started, ended with it (Drivers::collect, server/driver_jobs.h describeEnded):
+    // said to the AI at the front of its next send, in this server's memory only (a restarted server's AI hears it
+    // from its harness: Claude Code says on resume which background tasks it marked stopped, now true).
+    void noteEndedJobs(std::string what) { endedJobs_ = std::move(what); }
+    const std::string& endedJobs() const { return endedJobs_; }
 
 private:
     Supervisor() = default;
@@ -544,7 +555,7 @@ private:
     // The queue's head, joined by `join` within the hub's text limit, written into the open turn as one steer, when the
     // driver takes it there now and nothing waits ahead of it (a prompt given back waits first, and the queue after it:
     // models/TakeQueue.tla QueuedOnceInOrder). Whether it was.
-    bool queueIntoTurn(const std::string& join);
+    bool queueIntoTurn(const std::string& join, Millis now);
     bool steering(const driver::DriverMessage& message, std::uint64_t open, Millis now);
     void giveBack();
     void cutWritten();
@@ -588,6 +599,7 @@ private:
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
     std::uint32_t childAgents_ = 0;
+    std::string endedJobs_;             // noteEndedJobs, until the next send carries it
     // The driver's last busy line (driver::Busy): its harness does work of its own with no turn open, or will wake the
     // AI. Reset, with the count, when the driver exits. models/RpcWake.tla sBusy, GreyMeansStopped.
     bool harnessBusy_ = false;
@@ -628,6 +640,9 @@ private:
     bool driverSettles_ = false;
     std::uint64_t nextWritten_ = 1;     // the next steer or follow-up's id: from 1, never reused in this server
     std::vector<Written> written_;      // written into the open turn, oldest first
+    // When each of written_ was written, by id: not in the snapshot (a swap's record does not carry it), so one adopted
+    // across a swap has no known age (held).
+    std::map<std::uint64_t, Millis> writtenAt_;
     driver::Queue reported_;            // the driver's last whole queue report for the open turn
     std::set<std::uint64_t> everReported_;  // every id it reported for the open turn
     bool settled_ = false;              // the open turn's settled has arrived

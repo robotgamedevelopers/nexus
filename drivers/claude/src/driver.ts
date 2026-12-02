@@ -471,7 +471,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(fleetConfig ? [configTool(fleetConfig)] : []),
             ...(sprint ? [sprintTool(sprint)] : []),
             ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
-            ...(roadmap ? [roadmapTool(roadmap)] : []),
+            ...(roadmap ? [roadmapTool(roadmap, () => reserve?.()?.project)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(
                 kSecretToolName,
@@ -1207,6 +1207,10 @@ export class Driver {
                 const old = this.harness;
                 const commands = [...this.children.keys()].filter((id) => this.described.get(id)?.startsWith('c'));
                 const stopTask = old?.stopTask?.bind(old);
+                // Said in the server's log: a new Claude process is a restart the AI notices, and was unexplained
+                // there (2026-12-02, 13:30Z: the login renewed, the next turn's start replaced the harness).
+                this.host.log(`nexus-claude-driver: the login was renewed: a new Claude process takes over at turn ${String(t.turn)}`
+                    + (commands.length > 0 ? `, after stopping ${String(commands.length)} background command${commands.length === 1 ? '' : 's'}` : ''));
                 if (stopTask !== undefined && commands.length > 0) {
                     await Promise.allSettled(commands.map((id) => stopTask(id)));
                     if (!waiting()) return;
@@ -1530,13 +1534,18 @@ export class Driver {
             case 'system': {
                 const before = this.children.size;
                 // A child agent, or another task (a shell) once it runs in the background; never an ambient
-                // (housekeeping) task, which the SDK says is no activity (models/ClaudeChildAgents.tla).
+                // (housekeeping) task, which the SDK says is no activity (models/ClaudeChildAgents.tla). The SDK sets
+                // is_backgrounded only for agents and shells (sdk.d.ts SDKTaskStartedMessage: "Set for local_agent and
+                // local_bash tasks"); a task started without it (a Monitor watching a log or a remote run, a workflow)
+                // runs on past the call that started it, so it counts as a background command until its notification:
+                // the AI shows working while it waits, a quiet point waits for it, and an end stops it (2026-12-02:
+                // Monitors were cut by restarts with nothing counted).
                 if (m.subtype === 'task_started' && m.ambient !== true) {
                     const agent = m.task_type === 'local_agent' || Boolean(m.subagent_type) || Boolean(m.spawn_depth);
                     this.foreground.delete(m.task_id);
                     this.background.delete(m.task_id);
                     if (m.parent_task_id) this.nested.add(m.task_id); else this.nested.delete(m.task_id);
-                    if (agent || m.is_backgrounded === true) {
+                    if (agent || m.is_backgrounded === true || (m.is_backgrounded === undefined && m.task_type !== 'local_bash')) {
                         this.children.set(m.task_id, m.run_id);
                         this.described.set(m.task_id, (agent ? 'a' : 'c') + oneLine(m.description));
                         if (m.is_backgrounded === true && !this.nested.has(m.task_id)) this.background.add(m.task_id);
@@ -1568,6 +1577,29 @@ export class Driver {
                         if (this.background.delete(m.task_id) && m.status !== 'stopped') this.queued = true;
                     }
                     if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) this.nested.delete(m.task_id);
+                } else if (m.subtype === 'background_tasks_changed') {
+                    // The SDK's level: every live background task, to replace our set with (sdk.d.ts
+                    // SDKBackgroundTasksChangedMessage), so a missed task_notification never holds the AI working or a
+                    // drain open (cold review 2026-12-02: a Monitor that never ends). A background task we count that
+                    // the level leaves out has ended; one in it we never saw start is counted. A foreground agent is
+                    // not in the level and is left as it is. Ambient tasks are no activity.
+                    const level = new Map(m.tasks.filter((t) => t.ambient !== true).map((t) => [t.task_id, t]));
+                    for (const id of [...this.children.keys()]) {
+                        const command = this.described.get(id)?.startsWith('c') ?? false;
+                        if (level.has(id) || !(command || this.background.has(id))) continue;
+                        this.children.delete(id);
+                        this.described.delete(id);
+                        this.background.delete(id);
+                        this.nested.delete(id);
+                    }
+                    for (const [id, t] of level) {
+                        if (this.children.has(id)) continue;
+                        const agent = t.task_type === 'local_agent' || Boolean(t.subagent_type);
+                        this.foreground.delete(id);
+                        this.children.set(id, t.run_id);
+                        this.described.set(id, (agent ? 'a' : 'c') + oneLine(t.description));
+                        if (t.parent_task_id) this.nested.add(id); else this.background.add(id);
+                    }
                 }
                 // Rising before falling: the server never reads a count of zero ahead of the busy that follows it.
                 this.syncBusy();
@@ -1641,7 +1673,10 @@ export class Driver {
             if (this.text(t, e.delta.text)) {
                 this.record('delta');
             }
-        } else if (e.type === 'content_block_stop' || e.type === 'message_stop') {
+        } else if (e.type === 'message_stop') {
+            // A content_block_stop is not the reply's end. Claude closes a block mid-word and the next
+            // block continues it; text-end on that stop stores a second entry and the window draws a
+            // paragraph gap. The block stays open until message_stop, a tool, or the turn's end.
             this.closeText(t);
             this.record('block-end');
         }

@@ -1533,3 +1533,49 @@ if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
              ${PROJECT_SOURCE_DIR}/docs/setup.md ${CMAKE_CURRENT_BINARY_DIR}/setup-docs)
     set_tests_properties(setup_functional_docs PROPERTIES LABELS functional TIMEOUT 60)
 endif()
+
+# Driver jobs (src/server/driver_jobs.h, docs/continuity.md, models/DriverEnd.tla): every process a driver started
+# ends with it (the tree followed by parent id, an orphan kept, SIGTERM then SIGKILL after the grace), the session
+# told, and background work shown working and holding the quiet point. Over a fake process table: no processes.
+add_executable(driver_jobs_test driver_jobs_test.cpp)
+target_link_libraries(driver_jobs_test PRIVATE nexus_drivers nexus_durable)
+target_compile_options(driver_jobs_test PRIVATE ${warnings})
+# Its working directory holds the memory test's directories (memoryIsTheSameAcrossRestarts), and nothing outside it.
+set(driver_jobs_unit_dir "${CMAKE_CURRENT_BINARY_DIR}/unit_driver_jobs")
+file(MAKE_DIRECTORY "${driver_jobs_unit_dir}")
+add_test(NAME drivers_unit_jobs COMMAND driver_jobs_test WORKING_DIRECTORY "${driver_jobs_unit_dir}")
+set_tests_properties(drivers_unit_jobs PROPERTIES LABELS unit TIMEOUT 30)
+# The same with real processes, on Linux (setsid): a driver's two background jobs in sessions of their own, one
+# ignoring SIGTERM, orphaned when the driver quits, ended by the server's stop.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(driver_jobs_functional driver_jobs_functional.cpp)
+    target_link_libraries(driver_jobs_functional PRIVATE nexus_drivers nexus_durable)
+    target_compile_options(driver_jobs_functional PRIVATE ${warnings})
+    set(driver_jobs_dir "${CMAKE_CURRENT_BINARY_DIR}/functional_driver_jobs")
+    file(MAKE_DIRECTORY "${driver_jobs_dir}")
+    add_test(NAME drivers_functional_jobs_end COMMAND driver_jobs_functional WORKING_DIRECTORY "${driver_jobs_dir}")
+    set_tests_properties(drivers_functional_jobs_end PROPERTIES LABELS functional TIMEOUT 60)
+endif()
+
+# The end of a driver and everything it started, and the quiet point's view of its background work
+# (models/DriverEnd.tla): the model, three reversed witnesses, and driver_end_walk's traces of the server's own code
+# (driver_jobs.h track, planEnd, holdsWork; drain.h drainVerdict) checked against DriverEndTrace.tla, with the
+# three faulty walks (the end of the driver's group only; a quiet point blind to background tasks; the whole tree ended,
+# an install the AI ran with it) rejected (a deadlock).
+add_executable(driver_end_walk driver_end_walk.cpp)
+target_link_libraries(driver_end_walk PRIVATE nexus_handover nexus_supervisor)
+target_compile_options(driver_end_walk PRIVATE ${warnings})
+add_dependencies(model_checks driver_end_walk)
+tlc_test(tlc_driver_end DriverEnd DriverEnd.cfg pass)
+tlc_test(tlc_driver_end_witness_group_only DriverEnd witnesses/WDriverEndGroupOnly.cfg invariant PROPERTY NoGhost)
+tlc_test(tlc_driver_end_witness_quiet DriverEnd witnesses/WDriverEndQuiet.cfg invariant PROPERTY QuietMeansNoJobs)
+tlc_test(tlc_driver_end_witness_whole_tree DriverEnd witnesses/WDriverEndWholeTree.cfg invariant PROPERTY Spared)
+foreach(seed 1 2 3 4 5 6)
+    tlc_test(tlc_driver_end_trace_seed_${seed} DriverEndTrace DriverEndTrace.cfg pass
+             SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Seed 1 is the first whose faulty walk leaves the model (every fault).
+foreach(fault group quiet whole)
+    tlc_test(tlc_driver_end_trace_faulty_${fault}_rejected DriverEndTrace DriverEndTrace.cfg deadlock
+             SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()

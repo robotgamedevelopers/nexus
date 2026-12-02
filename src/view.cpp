@@ -22,6 +22,7 @@
 #include "pr/compress_select.h"
 #include "pr/kit_input.h"
 #include "pr/kit_menu.h"
+#include "pr/font.h"
 #include "pr/kit_text.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
@@ -36,6 +37,7 @@
 #include "credits_bubble.h"
 #include "scanner_glow.h"
 #include "style.h"
+#include "reply_orphan.h"
 
 namespace nexus {
 
@@ -322,8 +324,9 @@ struct BoxRecipe {
                 break;
             case Part::AssistantMessage:
                 // Everything from the AI starts on one left edge, the column's, where a command block's box starts: no
-                // margin or inset of its own (docs/policy.md, "One left edge, one right edge").
-                box.display = PrLayoutDisplay_Block;
+                // margin or inset of its own (docs/policy.md, "One left edge, one right edge"). A flow root keeps the
+                // first line's negative margin inside the bubble.
+                box.display = PrLayoutDisplay_FlowRoot;
                 box.width = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
                 break;
             case Part::Conversation:
@@ -2343,6 +2346,42 @@ struct Builder {
         return {std::max(w, 1.f), std::max(h, 1.f)};
     }
 
+    // The width an AI reply's prose wraps at: reply_measure characters (about half an em each), never wider than the
+    // reply's share of the column (reply_width) less `indent` (a list item's gutter, a quote's bar): the measure narrows
+    // a long line, it never widens a reply past two thirds. Tables, images, tools, notices and code blocks keep reply_width.
+    // The column is read off the last layout; before there is one (its width is zero) it is the window's prompt share.
+    float replyMeasureWidth(const Tab* tab, float indent = 0) {
+        const float em = kit->theme.types[PrKitTextRole_Body].size;
+        const float wanted = std::max(1.f, look.transcriptStyle.replyMeasure) * 0.5f * em;
+        float column = tab ? itemsOf(*tab).width : 0;
+        if (column < 1) column = view.extent.x * look.prompt.width / 100.f;
+        const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
+        const float room = std::max(1.f, (column - panelPadding) * look.transcriptStyle.replyWidth / 100.f - indent);
+        return std::min(wanted, room);
+    }
+
+    // From a reply's left edge to a paragraph's text: a list item's indent and marker gutter, a quote's bar and gap.
+    float proseIndent(const ChatParagraph& paragraph, bool quoted) {
+        float indent = quoted ? quoteLook().indent : 0;
+        if (paragraph.depth) {
+            const float em = kit->theme.types[PrKitTextRole_Body].size;
+            indent += em * (look.ui.list_column_em * (paragraph.ancestorColumns + paragraph.markerColumns) +
+                paragraph.depth * look.transcriptStyle.listGap);
+        }
+        return indent;
+    }
+
+    // An AI reply's paragraphs and bullets wrap at the measure (replyMeasureWidth).
+    void placeReplyMeasure(PrLayoutNode text, const Tab* tab, float indent = 0) {
+        const float width = replyMeasureWidth(tab, indent);
+        prKitPlace(kit, text, {
+            .width = prKitPx(width),
+            .minWidth = prKitPx(width),
+            .maxWidth = prKitPx(width),
+            .flex = PrKitFlex_Fixed,
+        });
+    }
+
     // The width an AI's reply has for an image: its share of the column, as its text wraps at (tableWholeWordColumns).
     float replyRoom(const Tab& tab) {
         const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
@@ -2360,6 +2399,86 @@ struct Builder {
         widest = std::min(widest, view.extent.x * look.ui.desktop_person_viewport_percent / 100);
 #endif
         return widest - 2 * look.ui.bubble_padding_x * k();
+    }
+
+    // Narrowest border-box max-width that keeps a sent bubble's line count, for two to four lines (CSS text-wrap:
+    // balance). Zero keeps today's cap: one line, five or more, a quote (its bar indents the text), or a word already
+    // wider than the cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
+    // per text, face and room (View::balancedWidths): a round that draws the bubble again makes no text layout.
+    float balancedSentMaxWidth(const Tab& tab, std::string_view text) {
+        if (text.empty() || text.starts_with('>') || text.find("\n>") != std::string_view::npos) return 0;
+        const float pad = look.ui.bubble_padding_x * k();
+        const float innerCap = personRoom(tab);
+        if (innerCap <= 1) return 0;
+        const auto role = look.transcriptStyle.personBold ? PrKitTextRole_Strong : PrKitTextRole_Body;
+        PrTextFont* font = kit->fonts[role];
+        if (!font) return 0;
+        std::string key;
+        key.reserve(text.size() + 32);
+        const auto face = prTextFontStyle(font);
+        key.append(reinterpret_cast<const char*>(&font), sizeof font);
+        key.append(reinterpret_cast<const char*>(&face.size), sizeof face.size);
+        key.append(reinterpret_cast<const char*>(&face.weight), sizeof face.weight);
+        key.append(reinterpret_cast<const char*>(&innerCap), sizeof innerCap);
+        key.append(reinterpret_cast<const char*>(&pad), sizeof pad);
+        key.append(text);
+        if (const auto found = view.balancedWidths.find(key); found != view.balancedWidths.end()) return found->second;
+        const float width = measureBalancedWidth(text, font, innerCap, pad);
+        if (view.balancedWidths.size() >= 512) view.balancedWidths.clear();
+        view.balancedWidths.emplace(std::move(key), width);
+        return width;
+    }
+
+    float measureBalancedWidth(std::string_view text, PrTextFont* font, float innerCap, float pad) {
+        if (!view.windowShaper && !fallbackTabShaper)
+            fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+        auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+        if (!shaper) return 0;
+        if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+        const auto linesAt = [&](float width) {
+            const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width};
+            prTextLayoutSet(tabLayout.get(), &desc);
+            ++view.typesetLayouts;
+            return prTextLayoutLineCount(tabLayout.get());
+        };
+        // The line count first: a bubble of one line or of five and more is settled by one layout.
+        const uint32_t lines = linesAt(innerCap);
+        if (lines < 2 || lines > 4) return 0;
+        float longest = 0;
+        for (size_t i = 0; i < text.size();) {
+            size_t j = i;
+            while (j < text.size() && text[j] != ' ' && text[j] != '\n' && text[j] != '\t') ++j;
+            if (j > i) {
+                const PrTextLayoutDesc desc{.text = sv(text.substr(i, j - i)), .font = font, .shaper = shaper};
+                prTextLayoutSet(tabLayout.get(), &desc);
+                ++view.typesetLayouts;
+                longest = std::max(longest, prTextLayoutExtent(tabLayout.get()).x);
+            }
+            i = j < text.size() ? j + 1 : j;
+        }
+        if (longest > innerCap + 0.5f) return 0;
+        int lo = std::max(1, int(std::ceil(longest)));
+        int hi = std::max(lo, int(std::floor(innerCap)));
+        while (lo < hi) {
+            const int mid = lo + (hi - lo) / 2;
+            if (linesAt(float(mid)) <= lines) hi = mid;
+            else lo = mid + 1;
+        }
+        // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
+        const float inner = std::min(innerCap, float(lo) + 1.f);
+        if (inner >= innerCap - 0.5f) return 0;
+        return inner + 2 * pad;
+    }
+
+    void balanceSentBubble(PrLayoutNode bubble, const Tab& tab, std::string_view text) {
+        const float maxWidth = balancedSentMaxWidth(tab, text);
+        if (!(maxWidth > 0)) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
+        auto& group = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, group);
+        box.maxWidth = px(maxWidth);
+        group = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
     }
 
     // The one gap between an image and what stands next to it in a message, text or another image: a paragraph's gap,
@@ -2409,10 +2528,8 @@ struct Builder {
         for (std::size_t i = 0; i < key.size(); ++i) {
             const auto it = view.sentPictures.find({tab.id, key[i]});
             if (it != view.sentPictures.end()) {
-                if (pictures == kPrLayoutNodeNone) {
+                if (pictures == kPrLayoutNodeNone)
                     pictures = prKitBox(kit, bubble, {}, {.align = PrKitAlign_Start, .gap = imageGap()});
-                    picturedBubble = bubble;
-                }
                 if (picture(pictures, it->second.picture, *it->second.bytes, it->second.facts,
                         prHashMixKeys(std::hash<std::string>{}(key[i]), tab.id), PrKitAlign_Start, room)) continue;
             }
@@ -2488,7 +2605,8 @@ struct Builder {
         auto face = prTextFontStyle(like);
         if (size > 0) face.size = size;
         face.weight = weight;
-        face.slope = italic ? PrFontSlope_Italic : PrFontSlope_Normal;
+        // Cast: the slopes are an unnamed enum, which MSVC warns of narrowing to PrFontSlope (C4244).
+        face.slope = static_cast<PrFontSlope>(italic ? PrFontSlope_Italic : PrFontSlope_Normal);
         std::erase_if(view.madeFaces, [&](const View::MadeFace& f) { return prTextFontSet(f.font.get()) != kit->theme.fonts; });
         for (const auto& f : view.madeFaces) {
             const auto have = prTextFontStyle(f.font.get());
@@ -2562,7 +2680,7 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
     }
 
-    // The quoted text's face: the regular weight, never the person's bold. Apart from quoteLook so that a round with no
+    // The quoted text's face: the regular weight, the same as the person's own text. Apart from quoteLook so that a round with no
     // quote does not read the quote style (a policy that has not loaded yet would be cached as the default).
     static PrKitTextRole quoteRole() { return PrKitTextRole_Body; }
 
@@ -2893,61 +3011,188 @@ struct Builder {
         if (view.prompt) prUiSetFocus(ui, view.prompt);
     }
 
-    // A sent bubble whose text wraps to two to kBalancedLines lines at its widest is made as narrow as keeps that many
-    // lines, so they come out near equal rather than full lines and a short tail, as CSS's text-wrap: balance (Glenn,
-    // 2026-12-02: "When I type a line just over the max bubble size, it would be much nice if it were split more
-    // evenly (or close to it) so it sits as a nice balanced 2 liner."). The width is a binary search over the text set
-    // as its label sets it (its role's font, the shaper, the line height), kept by text in View::balancedWidths. A
-    // bubble with a picture keeps the picture's width, and one line or more than kBalancedLines are as they were.
-    // Prax has no text-wrap: balance (a request to its author).
-    static constexpr uint32_t kBalancedLines = 4;
-    PrLayoutNode picturedBubble = kPrLayoutNodeNone;    // the last bubble this round that sentPictures put a picture in
-    void balanceSent(PrLayoutNode bubble, std::string_view text, PrKitTextRole role, const Tab& tab) {
-        if (bubble == picturedBubble) return;
-        PrTextFont* font = kit->fonts[role];
-        const auto& type = kit->theme.types[role];
-        const float room = personRoom(tab);
-        if (!font || type.letterSpacing != 0 || room < 1) return;
-        auto& cached = view.balancedWidths[std::string(text)];
-        if (cached.font != font || cached.lineHeight != type.lineHeight || cached.room != room) {
-            if (view.balancedWidths.size() > 512) {
-                view.balancedWidths.clear();
-                balanceSent(bubble, text, role, tab);
-                return;
+
+    // Advance of `text` in `font`, with no wrap. menuTextWidth is unchanged; this is the reply measure.
+    float shapedAdvance(std::string_view text, PrTextFont* font) {
+        if (text.empty()) return 0;
+        const float fallback = float(text.size()) * kit->theme.types[PrKitTextRole_Body].size * 0.6f;
+        if (!view.windowShaper && !fallbackTabShaper)
+            fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+        auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+        if (!shaper || !font) return fallback;
+        if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+        const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper};
+        prTextLayoutSet(tabLayout.get(), &desc);
+        ++view.typesetLayouts;
+        return prTextLayoutExtent(tabLayout.get()).x;
+    }
+
+    // A stretch of a paragraph's drawn text, [begin, end), in the face it is drawn in.
+    struct OrphanPiece {
+        std::size_t begin;
+        std::size_t end;
+        PrTextFont* font;
+    };
+
+    // The byte to break `drawn` at so its last line is not one short word alone (replyOrphanBreak), wrapped at `width`
+    // with each piece in its own face; npos keeps the greedy wrap. Kept by the text, its faces and the width
+    // (View::orphanBreaks, emptied past 512 as toolLinks is): the shaping runs once for a paragraph at a width, and a
+    // round that draws it again only looks it up (Rowan's review, 2026-12-02: "no flicker, ever", nothing per round).
+    std::size_t orphanBreak(std::string_view drawn, const std::vector<OrphanPiece>& pieces, float width) {
+        if (!(width >= 1) || drawn.empty() || pieces.empty()) return std::string_view::npos;
+        std::string key;
+        key.reserve(drawn.size() + sizeof width + pieces.size() * (2 * sizeof(std::size_t) + sizeof(void*) + 8));
+        const auto put = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof value); };
+        put(width);
+        put(pieces.size());
+        for (const auto& piece : pieces) {
+            put(piece.begin);
+            put(piece.end);
+            put(piece.font);
+            if (piece.font) {
+                const auto face = prTextFontStyle(piece.font);
+                put(face.size);
+                put(face.weight);
             }
-            cached = {font, type.lineHeight, room, 0};
-            if (!view.windowShaper && !fallbackTabShaper)
-                fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
-            auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
-            if (!shaper) return;
-            if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
-            const auto lines = [&](float width) {
-                const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width,
-                    .lineHeight = type.lineHeight};
-                prTextLayoutSet(tabLayout.get(), &desc);
-                return prTextLayoutLineCount(tabLayout.get());
-            };
-            const uint32_t wanted = lines(room);
-            if (wanted < 2 || wanted > kBalancedLines) return;
-            float lo = 0, hi = room;     // lines(hi) == wanted; the narrowest width that keeps it is in (lo, hi]
-            while (hi - lo > 1) {
-                const float mid = std::floor((lo + hi) / 2);
-                if (lines(mid) <= wanted) hi = mid; else lo = mid;
-            }
-            lines(hi);
-            float widest = 0;
-            for (uint32_t i = 0; i < prTextLayoutLineCount(tabLayout.get()); ++i)
-                widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
-            // A pixel to spare, so the lines the measure fitted fit the layout too (as the goal's box).
-            cached.width = std::min(room, std::ceil(widest) + 1);
         }
-        if (cached.width <= 0) return;
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
-        auto& group = record.groups[PrLayoutGroup_Box];
-        auto box = prLayoutBoxStyleRecord(tree, group);
-        box.width = px(cached.width + 2 * look.ui.bubble_padding_x * k());
-        group = prLayoutBoxStyleIntern(tree, &box);
-        prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
+        key.append(drawn);
+        if (const auto found = view.orphanBreaks.find(key); found != view.orphanBreaks.end()) return found->second;
+        const std::size_t at = replyOrphanBreak(drawn, width, [&](std::string_view slice) {
+            const char* base = drawn.data();
+            if (slice.data() < base || slice.data() + slice.size() > base + drawn.size())
+                return shapedAdvance(slice, pieces.front().font);
+            const std::size_t from = std::size_t(slice.data() - base);
+            const std::size_t to = from + slice.size();
+            float advance = 0;
+            for (const auto& piece : pieces) {
+                if (piece.end <= from || piece.begin >= to) continue;
+                const std::size_t a = std::max(piece.begin, from);
+                const std::size_t b = std::min(piece.end, to);
+                advance += shapedAdvance(std::string_view(base + a, b - a), piece.font);
+            }
+            return advance;
+        });
+        if (view.orphanBreaks.size() >= 512) view.orphanBreaks.clear();
+        view.orphanBreaks.emplace(std::move(key), at);
+        return at;
+    }
+
+    PrTextFont* replyRunFont(PrKitTextRole role, bool inlineCode, bool emphasized) {
+        PrTextFont* font = kit->fonts[role];
+        if (!font) return nullptr;
+        if (inlineCode) {
+            auto face = prTextFontStyle(font);
+            face.size += look.transcriptStyle.codeSizeOffset * k();
+            if (!view.inlineFont || prTextFontStyle(view.inlineFont.get()).size != face.size ||
+                    prTextFontSet(view.inlineFont.get()) != kit->theme.fonts) {
+                const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.mono,
+                    .familyCount = 1, .style = face, .locale = prTextFontLocale(font)};
+                view.inlineFont.reset(prTextFontCreate(&desc));
+            }
+            return view.inlineFont.get();
+        }
+        if (emphasized)
+            return madeFace(font, &kit->theme.ui, kit->theme.types[PrKitTextRole_Strong].weight, true);
+        return font;
+    }
+
+    void makeInline(PrLayoutNode node) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        record.groups[PrLayoutGroup_Box] = prLayoutStyleDefault().groups[PrLayoutGroup_Box];
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    void forceLineBreak(PrLayoutNode paragraph) {
+        auto breakStyle = prLayoutStyleDefault();
+        prLayoutTreeFrameLineBreak(tree, paragraph, 0, prLayoutStyleIntern(tree, &breakStyle));
+    }
+
+    // `text` in two inline halves. Byte `at` starts the second, so the space before it stays on the first.
+    PrLayoutNode brokenPlain(PrLayoutNode parent, std::string_view text, PrKitTextStyle appearance, std::size_t at) {
+        auto wrapping = appearance;
+        wrapping.wrap = PrKitWrap_Wrap;
+        const auto node = prKitText(kit, parent, {}, wrapping);
+        auto piece = [&](std::string_view part) {
+            if (part.empty()) return;
+            const auto span = prKitText(kit, node, {}, wrapping);
+            makeInline(span);
+            prLayoutTreeFrameText(tree, span, 0, sv(part));
+        };
+        piece(text.substr(0, at));
+        forceLineBreak(node);
+        piece(text.substr(at));
+        return node;
+    }
+
+    // The band above an AI reply's first line. A line box keeps half of (line height - ascent - descent)
+    // above the face's content area, floored to a target pixel, which is where layoutTextExtent puts that area.
+    float firstLineClearance(PrKitTextRole role, float lineHeightPx) const {
+        float ratio = prLayoutTreeTargetPixelRatio(tree);
+        if (!(ratio > 0.f)) ratio = 1.f;
+        PrTextFont* font = kit->fonts[role];
+        const float size = font ? prTextFontStyle(font).size : kit->theme.types[role].size;
+        float ascentPx = size * 0.8f;
+        float descentPx = size * 0.2f;
+        if (font) {
+            const uint32_t first = prTextFontFirst(font);
+            if (first != kPrTextMatchNone) {
+                const PrFontMetrics metrics = prFontMetrics(prTextFontMatchedFont(font, first));
+                ascentPx = metrics.ascent * size;
+                descentPx = metrics.descent * size;
+            }
+        }
+        auto roundToTarget = [&](float px) {
+            const double snapped = std::round(double(px) * double(ratio)) / double(ratio);
+            return prLayoutUnitFromPxFloorDouble(snapped);
+        };
+        const PrLayoutUnit content = roundToTarget(ascentPx) + roundToTarget(descentPx);
+        const PrLayoutUnit height = prLayoutUnitFromPx(lineHeightPx);
+        if (height.raw <= content.raw) return 0.f;
+        PrLayoutUnit half{(height.raw - content.raw) / 2};
+        const float units = float(kPrLayoutUnitsPerPx) / ratio;
+        const int32_t step = units == std::floor(units) && units >= 1.f ? int32_t(units) : 0;
+        if (step != 0) {
+            int32_t below = half.raw % step;
+            if (below < 0) below += step;
+            half.raw -= below;
+        } else {
+            const double px = prLayoutUnitToPxDouble(half);
+            half = prLayoutUnitFromPxFloorDouble(std::floor(px * double(ratio)) / double(ratio));
+        }
+        return half.raw > 0 ? prLayoutUnitToPx(half) : 0.f;
+    }
+
+    // Takes the first line's half-leading back, so the line's text sits on the bubble's content top.
+    void seatFirstLine(PrLayoutNode block, float band) {
+        if (!(band > 0.f)) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, block));
+        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        box.margin[PrRectSide_Top] = px(-band);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, block, prLayoutStyleIntern(tree, &record));
+    }
+
+    // The first line of an AI reply. A quote's line pitch replaces the body strut; any other first line is the taller
+    // of its own face and the body strut the paragraph is set on.
+    void seatReply(PrLayoutNode block, const ChatMarkdown& paragraphs) {
+        if (paragraphs.empty() || !paragraphs.front().image.empty() || !paragraphs.front().tableRows.empty()) return;
+        const auto& runs = paragraphs.front().runs;
+        if (runs.empty()) return;
+        const bool quoted = runs.front().text.starts_with("\u2502 ");
+        PrKitTextRole role = PrKitTextRole_Body;
+        for (const auto& run : runs) {
+            if (run.decoration || run.text.empty()) continue;
+            role = run.role;
+            break;
+        }
+        const auto& bodyType = kit->theme.types[PrKitTextRole_Body];
+        const float lineHeight = quoted ? bodyType.size * look.ui.quote_line_pitch : kit->theme.types[role].lineHeight;
+        float band = firstLineClearance(quoted ? PrKitTextRole_Body : role, lineHeight);
+        if (!quoted) {
+            const float strut = firstLineClearance(PrKitTextRole_Body, bodyType.lineHeight);
+            if (strut > band) band = strut;
+        }
+        seatFirstLine(block, band);
     }
 
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
@@ -2983,18 +3228,51 @@ struct Builder {
             if (gain != 1 || sourceInk) ink(node, sourceInk.value_or(style.personInk), false, gain);
             return node;
         };
+        // An AI's reply drawn as one plain label (no Markdown in it) wraps at the measure as its paragraphs do.
+        const auto proseMeasure = [&](PrLayoutNode node) {
+            if (speaker == EntryKind::AI) placeReplyMeasure(node, tab);
+            return node;
+        };
+        // A forced break splits one label into two leaves. Light each from where it sits in the source.
+        const auto lightBroken = [&](PrLayoutNode node) {
+            if (trail) {
+                size_t at = 0;
+                textNodes(tree, node, [&](auto leaf) {
+                    glyphLight(leaf, at, *trail, look.transcriptStyle.ink);
+                    at += prLayoutNodeText(tree, leaf).size;
+                });
+            }
+            if (gain != 1 || sourceInk) ink(node, sourceInk.value_or(style.personInk), false, gain);
+            return node;
+        };
+        // The reply still streaming (the open entry, after the transcript) keeps the greedy wrap on its last paragraph:
+        // a break there would move a word down and back up as each word arrives. The paragraph takes its break once,
+        // when the next one starts or the reply closes.
+        const bool growing = tab != nullptr && entryIndex == tab->transcript.size();
+        const auto plainAiBreak = [&](std::string_view text) {
+            if (speaker != EntryKind::AI || growing) return std::string_view::npos;
+            const auto role = static_cast<PrKitTextRole>(bold ? PrKitTextRole_Strong : PrKitTextRole_Body);
+            return orphanBreak(text, {OrphanPiece{0, text.size(), kit->fonts[role]}}, replyMeasureWidth(tab));
+        };
         size_t part = 0;
         const auto select = [&](PrLayoutNode p) {
             std::optional<ChatSelection::Block> id;
             if (speaker == EntryKind::AI && entryIndex != SIZE_MAX) id = ChatSelection::Block{entryIndex, part++};
             view.selection.paragraph(p, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)), id);
         };
-        const auto balance = [&] {
-            if (speaker == EntryKind::Person) balanceSent(parent, source, body.role, tab ? *tab : model.tab(model.active()));
+        // An AI's reply with no Markdown in it is one label at the measure, broken before its last line's orphan, its
+        // first line seated on the bubble's top.
+        const auto plainReply = [&] {
+            const auto at = plainAiBreak(source);
+            const auto node = at != std::string_view::npos ?
+                lightBroken(proseMeasure(brokenPlain(parent, source, body, at))) :
+                plainLabel(proseMeasure(label(parent, source, body)));
+            if (speaker == EntryKind::AI && !usage)
+                seatFirstLine(node, firstLineClearance(PrKitTextRole_Body, kit->theme.types[PrKitTextRole_Body].lineHeight));
+            select(node);
         };
         if (!look.transcriptStyle.markdown) {
-            balance();
-            select(plainLabel(label(parent, source, body)));
+            plainReply();
             return;
         }
         constexpr std::string_view usageTitle = "**Usage**\n";
@@ -3041,8 +3319,7 @@ struct Builder {
         const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&
                 paragraphs.front().runs.front().role == PrKitTextRole_Body && paragraphs.front().runs.front().text == source) {
-            balance();
-            select(plainLabel(label(parent, source, body)));
+            plainReply();
             return;
         }
         // Desktop tables share the reply column. Mobile (iOS, the build with no processes) keeps its edge-to-edge table
@@ -3152,49 +3429,92 @@ struct Builder {
             const auto text = prKitText(kit, row, {}, body);
             if (quoted) quoteLinePitch(text);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
+            std::size_t orphanAt = std::string_view::npos;
+            if (speaker == EntryKind::AI && !paragraph.codeBlock && !(growing && i + 1 == paragraphs.size())) {
+                std::string drawn;
+                std::vector<OrphanPiece> pieces;
+                for (const auto& run : paragraph.runs) {
+                    std::string_view content = run.text;
+                    if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
+                        content.remove_prefix(quoteMark.size());
+                    if (content.empty()) continue;
+                    const auto role = quoted ? quoteRole() :
+                        bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
+                    const bool emphasized = !quoted && (run.emphasized || (bold && run.role == PrKitTextRole_BodyItalic));
+                    const std::size_t begin = drawn.size();
+                    drawn.append(content);
+                    pieces.push_back(OrphanPiece{begin, drawn.size(),
+                        replyRunFont(static_cast<PrKitTextRole>(role), run.inlineCode && !quoted, emphasized)});
+                }
+                // The text wraps at the measure (placeReplyMeasure below), so the break is found at that width.
+                orphanAt = orphanBreak(drawn, pieces, replyMeasureWidth(tab, proseIndent(paragraph, quoted)));
+            }
+            std::size_t drawnAt = 0;
             for (const auto& run : paragraph.runs) {
                 std::string_view content = run.text;
                 if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
                     content.remove_prefix(quoteMark.size());
                 if (content.empty()) continue;
-                // A quote's text is the prompt's quote (quoteLook): the regular weight, the person's bubble and the AI's
-                // alike (Glenn, 2026-11-30: "Please do not do quoted text in bold when i double click in my prompt
-                // window, nor in my bubble after i go enter"), all of it in the muted ink.
-                const auto role = quoted ? quoteRole() :
-                    bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
-                auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
-                // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
-                runStyle.wrap = PrKitWrap_Wrap;
-                const auto span = prKitText(kit, text, {}, runStyle);
-                const auto ordinary = run.inlineCode ? style.codeInk.value_or(plain) : plain;
-                const auto color = speaker == EntryKind::Bus ? style.busInk :
-                    run.href.empty() ? ordinary : style.linkInk.value_or(look.tabs.selectedFill);
-                ink(span, color, true, gain);
-                if (quoted) {
-                    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
-                    auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
-                    colors.color = quoteLook().text;
-                    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
-                    prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
-                    quoteLinePitch(span);
-                }
-                if (run.inlineCode && !quoted) inlineCodeLook(span);
-                // Emphasis keeps the weight of the text around it: in the person's bold message it is bold italic, as
-                // the prompt draws it while it is typed (promptStyledBuffer); strong emphasis is bold italic everywhere.
-                else if (!quoted && (run.emphasized || (bold && run.role == PrKitTextRole_BodyItalic)))
-                    setFace(span, kit->theme.types[PrKitTextRole_Strong].weight, true);
-                const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(content));
-                if (trail) {
-                    const auto offset = source.find(content, sourceOffset);
-                    if (offset != source.npos) {
-                        if (!quoted) glyphLight(leaf, offset, *trail, color);
-                        sourceOffset = offset + content.size();
+                const auto emit = [&](std::string_view piece) {
+                    if (piece.empty()) return;
+                    // A quote's text is the prompt's quote (quoteLook): the regular weight, the person's bubble and the AI's
+                    // alike (Glenn, 2026-11-30: "Please do not do quoted text in bold when i double click in my prompt
+                    // window, nor in my bubble after i go enter"), all of it in the muted ink.
+                    const auto role = quoted ? quoteRole() :
+                        bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
+                    auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
+                    // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
+                    runStyle.wrap = PrKitWrap_Wrap;
+                    const auto span = prKitText(kit, text, {}, runStyle);
+                    const auto ordinary = run.inlineCode ? style.codeInk.value_or(plain) : plain;
+                    const auto color = speaker == EntryKind::Bus ? style.busInk :
+                        run.href.empty() ? ordinary : style.linkInk.value_or(look.tabs.selectedFill);
+                    ink(span, color, true, gain);
+                    if (quoted) {
+                        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
+                        auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+                        colors.color = quoteLook().text;
+                        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+                        prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+                        quoteLinePitch(span);
                     }
+                    if (run.inlineCode && !quoted) inlineCodeLook(span);
+                    // Emphasis keeps the weight of the text around it: italic at that weight, as
+                    // the prompt draws it while it is typed (promptStyledBuffer); strong emphasis is bold italic everywhere.
+                    else if (!quoted && (run.emphasized || (bold && run.role == PrKitTextRole_BodyItalic)))
+                        setFace(span, kit->theme.types[PrKitTextRole_Strong].weight, true);
+                    const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(piece));
+                    if (trail) {
+                        const auto offset = source.find(piece, sourceOffset);
+                        if (offset != source.npos) {
+                            if (!quoted) glyphLight(leaf, offset, *trail, color);
+                            sourceOffset = offset + piece.size();
+                        }
+                    }
+                    if (!run.href.empty()) view.selection.link(leaf, run.href);
+                };
+                const std::size_t start = drawnAt;
+                const bool split = orphanAt != std::string_view::npos && orphanAt >= start &&
+                    orphanAt < start + content.size();
+                if (split && orphanAt > start) {
+                    emit(content.substr(0, orphanAt - start));
+                    forceLineBreak(text);
+                    emit(content.substr(orphanAt - start));
+                } else if (split) {
+                    forceLineBreak(text);
+                    emit(content);
+                } else {
+                    emit(content);
                 }
-                if (!run.href.empty()) view.selection.link(leaf, run.href);
+                drawnAt += content.size();
             }
+
             if (quoted && !isQuote(i + 1) && quoteStyle().marks) punctuation(text, "”");
-            if (paragraph.depth) {
+            // A code block keeps the reply's whole width, as before the measure: its lines are never wrapped by the
+            // prose measure (Rowan's review of the measure, 2026-12-02).
+            if (speaker == EntryKind::AI && !paragraph.codeBlock)
+                placeReplyMeasure(text, tab, proseIndent(paragraph, quoted));
+            else if (paragraph.depth) {
                 PrKitPlace content{};
                 content.minWidth = prKitPx(0);
                 content.flex = PrKitFlex_Fill;
@@ -3204,6 +3524,8 @@ struct Builder {
             // the gutter's, outside the selection, so a double-click, a drag and a copy all leave them out.
             select(text);
         }
+        if (speaker == EntryKind::AI && !usage)
+            seatReply(column, paragraphs);
     }
 
     void switchLabel(PrLayoutNode bubble, const Entry& entry) {
@@ -3290,6 +3612,8 @@ struct Builder {
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
                     const std::string& label = compact == view.attachmentLabels.end() ? e.text : compact->second;
                     const std::string text = e.kind == EntryKind::Person ? sentPictures(bubble, tab, e.text, label) : label;
+                    if (e.kind == EntryKind::Person && text == label)
+                        balanceSentBubble(bubble, tab, text);
                     if (e.kind != EntryKind::Person || !text.empty())
                         message(bubble, text, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
                 }
@@ -3824,7 +4148,8 @@ struct Builder {
             const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
             const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
             view.energyAnimating |= animate && settings.pendingTextPulse > 0;
-            message(bubble, text, EntryKind::Person, gain, nullptr, &tab);
+            balanceSentBubble(bubble, tab, text);
+            message(bubble, text, EntryKind::Person, gain);
 
             if (settings.pendingOutlineWidth <= 0) return;
             const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
@@ -3850,15 +4175,18 @@ struct Builder {
         };
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
+            const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
             const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
-            const auto left = sentPictures(bubble, tab, text, compact == view.attachmentLabels.end() ? text : compact->second);
-            if (!left.empty()) message(bubble, left, EntryKind::Person, 1, nullptr, &tab);
+            const auto left = sentPictures(bubble, tab, text, shown);
+            if (left == shown) balanceSentBubble(bubble, tab, left);
+            if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;
             const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
             const auto left = sentPictures(bubble, tab, sendingBubble.text, sendingBubble.text);
-            if (!left.empty()) message(bubble, left, EntryKind::Person, 1, nullptr, &tab);
+            if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
+            if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         if (!tab.held.empty()) pendingBubble(tab.held);
     }
@@ -4780,14 +5108,14 @@ struct Builder {
         // The area's value (its first child) is read off the last layout, so a round that builds the area for the
         // first time (a switch from the Dashboard, which has no prompt, or a tab chosen before the frame) finds none.
         // It reads the area's extent then, which the round's layout changes, so the frame runs another round and
-        // shows the value bold and inked.
+        // shows the value in its weight and inked.
         const auto value = prLayoutNodeFirstChild(tree, edit);
         if (value == kPrLayoutNodeNone) {
             PrVec2 extent{};
             (void)prUiExtent(ui, edit, PrUiAxisFlag_Both, &extent);
         }
         // The prompt's own weight on the text, and not on a quote's (kPromptQuote: the regular weight). Emphasis keeps
-        // the weight around it, so in the bold prompt it is bold italic, as the person's bold bubble draws it.
+        // the weight around it, so it is italic at that weight, as the person's bubble draws it.
         const auto promptFace = [&](PrLayoutNode node, PrTextEditStyle style) {
             if (style == kPromptQuote) return;
             const bool italic = style == kPromptEmphasis || style == kPromptStrongEmphasis;
