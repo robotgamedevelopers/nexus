@@ -1945,7 +1945,7 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
             // "You're out of usage credits. Switch to another model to continue." (Claude, 2026-12-02, on an account
             // with credits left on other models): the credits of the model in use ran out, not the account's. Another
             // model goes on, so it is a model limit (Glenn, 2026-12-02: "YOU ARE THE SAME ACCOUNT").
-            const otherModel = /\bswitch to (?:another|a different|an?other) model\b/i.test(said);
+            const otherModel = /\bswitch to (?:another|a different) model\b/i.test(said);
             const accountQuota = /\b(?:weekly|session|subscription|five[- ]hour|5[- ]hour|usage) limit\b|\bout of (?:subscription |usage )?credits\b/i.test(said);
             return { cause: `Claude reported a rate limit (${detail})`, rateLimited: true,
                 code: fable || otherModel ? 'model-limit' : accountQuota ? 'usage-limit' : 'harness',

@@ -603,6 +603,10 @@ int main(int argc, char** argv) {
                     // Drivers, once the hold is committed: the policy's switch, or (as with a policy that says no)
                     // none, and the choice stays the person's.
                     if (rng.below(3) != 0) {
+                        // The hold is a state of its own (OutOfCredits' ModelLimit), then the server's switch
+                        // (AutoSwitch) is the next step.
+                        pass();
+                        trace.push_back(record());
                         if (hub->switchModelAfterLimit(sid).empty()) fail("the server did not switch to Opus");
                         ++autoSwitches;
                         configure(wasOut);
