@@ -124,7 +124,13 @@ int main() {
 
     // The sweep: every command the help sheet lists, alone and with one or two words after it, on every key the
     // prompt sends: the client policy never says the noise, and a window command is never sent.
-    const auto all = commands(host);
+    auto all = commands(host);
+    // /account and /secrets still work but are off the sheet (configuring is done by talking with your AI): the sheet
+    // must not list them, and the sweep still covers them.
+    for (const char* unlisted : {"/account", "/secrets"}) {
+        for (const auto& c : all) CHECK(c != unlisted);
+        all.push_back(unlisted);
+    }
     CHECK(all.size() >= window.size() + 7);
     for (const auto& name : window) {
         bool listed = false;
