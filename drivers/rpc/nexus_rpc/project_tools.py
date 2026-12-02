@@ -203,6 +203,57 @@ def github_route(routes):
     return {"reads": [directory], "env": env}
 
 
+# Antigravity's own data directory, its appDataDir: antigravity-cli in the --gemini-dir its driver gives it
+# (antigravity_account._command), inside the account's directory under the server's harness directory.
+ANTIGRAVITY_DATA = (".gemini", "antigravity-cli")
+HARNESS_DIR = (".nexus", "server", "harness")
+# An Antigravity conversation id, the name of its directory under brain/: a UUID, never a path.
+_CONVERSATION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def antigravity_grants(account, conversation, server_home=None):
+    """What an Antigravity AI's shell reads of its own harness's data, for its conversation `conversation`
+    in the account directory `account` (Emma, 2026-12-02: agy writes an MCP output over about 8 KB to
+    <appDataDir>/brain/<conversation>/.system_generated/steps/<N>/output.txt and hands the AI that path, and the
+    nexus-worker sub-agents' tool schemas are in <appDataDir>/mcp/nexus_project/*.json; with agy's own file tools off,
+    the AI could read neither). The reads: the served tools' schemas and this conversation's brain directory, read
+    only (agy writes its overflow files itself; a written directory would let the AI plant a link there that agy then
+    writes through); never brain/ whole, another conversation's directory, agy's login or anything else of the account.
+
+    Each only when it exists as a real directory where it should be, reached by no link (the wall grants real paths;
+    a link would point the grant elsewhere), and when the data directory is inside the server's harness directory,
+    never the person's own ~/.gemini."""
+    if not isinstance(conversation, str) or not _CONVERSATION_ID.fullmatch(conversation):
+        return []
+    try:
+        harness = Path(server_home or Path.home()).joinpath(*HARNESS_DIR).resolve(strict=True)
+        data = Path(account).joinpath(*ANTIGRAVITY_DATA).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return []
+    if not data.is_relative_to(harness) or data == harness:
+        return []
+
+    def own(path):
+        try:
+            real = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return []
+        return [real] if real == path and real.is_dir() and not path.is_symlink() else []
+
+    return [*own(data / "mcp" / "nexus_project"), *own(data / "brain" / conversation)]
+
+
+def conversation_setup(setup, account, conversation):
+    """`setup` with the grants of the conversation the call `conversation()` names (antigravity_grants), worked out at
+    each call: the id is known only once the harness has begun the conversation, and its directory once agy made it."""
+    if not conversation:
+        return setup
+    reads = antigravity_grants(account, conversation())
+    if not reads:
+        return setup
+    return {**setup, "reads": [*setup["reads"], *reads]}
+
+
 def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir):
     """The shell's PATH, its read grants and its extra environment, worked out once per driver."""
     path = path or login_path()
@@ -499,7 +550,9 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None):
+    """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
+    of its own harness data (antigravity_grants)."""
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -574,7 +627,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                     result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
                                                   progress_to(send, params), fleet=nova_fleet)
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
-                    result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
+                    result = await shell(wall, root, scratch, params["arguments"]["command"],
+                                         conversation_setup(setup, home, None if admin else conversation))
                 elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                     result = await query_bus(params.get("arguments"))
                 elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
