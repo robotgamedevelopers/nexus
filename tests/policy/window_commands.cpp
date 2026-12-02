@@ -138,9 +138,9 @@ int main() {
     // /switch is gone: it is neither listed nor run, and answers with the one form to use.
     for (const auto& c : all) CHECK(c != "/switch");
     for (const auto& name : window) {
-        bool listed = false;
-        for (const auto& c : all) listed |= c == name;
-        CHECK(listed);
+        bool inSheet = false;   // not `listed`, the vector above (MSVC C4456)
+        for (const auto& c : all) inSheet |= c == name;
+        CHECK(inSheet);
     }
     for (const auto& name : all) {
         bool isWindow = false;
