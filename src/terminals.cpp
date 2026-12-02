@@ -134,7 +134,7 @@ void PraxTerminals::run() {
                 const ForegroundSeen snap = it != snapshot.end() ? it->second : ForegroundSeen{};
                 const int group = foregroundGroup(pid);
                 std::string remote = pollNeedsArguments(snap, group)
-                    ? remoteLabel(sshDestination(processArguments(group)), machines)
+                    ? remoteLabel(sshDestination(processArguments(group)), watchedMachines)
                     : snap.remote;
                 polled.push_back(Polled{id, snap, group, std::move(remote)});
             }

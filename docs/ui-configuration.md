@@ -429,7 +429,6 @@ checks every row of this table with the setting on and off for Linux and Windows
 |---|---|
 | `sign_in_action` | `"Sign in to {account}"` |
 | `sign_in_hint` | `"Press Enter or click to sign in."` |
-| `dashboard_title` | `"Dashboard"` |
 | `dashboard_unavailable` | `"this build has no dashboard"` |
 | `dashboard_failed` | `"Dashboard unavailable"` (the one short line a dashboard that failed to load shows, centred; the address, cause and retry go to the log, and the load is tried again every 10 s until it works) |
 | `disconnected_label` | `"Disconnected"`: the card over every dashboard and AI tab while the server is lost (terminal tabs show none) |
@@ -439,19 +438,13 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `enable_sign_out` | `"Enable the sign_out operation in the client prompt policy to use /logout."` |
 | `combined_message_limit` | `"The combined message exceeds 32 KB. Shorten the current line before adding it."` |
 | `logout_needs_sign_in` | `"{ai} will ask you to sign in."` |
-| `logout_next_account` | `"{ai} moves to {account}."` |
 | `account_switch_pending` | `"{ai} has no accounts on this server, or a switch is on its way."` |
 | `secret_requested_by_app` | `"asked by nexus"` |
 | `secret_requested_by` | `"asked by {asker}"` |
 | `account_title` | `"Account"` |
 | `sign_in_title` | `"Sign in"` |
-| `browser_logout_title` | `"Sign out in your browser"` |
 | `sign_out_title` | `"Sign out"` |
-| `browser_logout_instruction` | `"Sign out of Claude in the browser page that opened. Then return here to continue with the selected account."` |
-| `browser_logout_hint` | `"If the browser already shows a sign-in page, continue. nexus waits for your confirmation."` |
-| `browser_open` | `"Open Claude"` |
 | `cancel` | `"Cancel"` |
-| `browser_logout_continue` | `"I’ve signed out — Continue"` |
 | `logout_confirmation` | `"Sign {ai} out of {account}? This deletes its saved login."` |
 | `logout_failed` | `"Could not sign out. Your account is unchanged."` |
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
@@ -459,13 +452,11 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `sign_in_another` | `"Sign in to another account…"` |
 | `server_title` | `"Server"` |
 | `server_description` | `"The nexus-server this device connects to, as user@host."` |
-| `connect_configured_account` | `"Connect to an AI with a configured account to sign in."` |
 | `service_required` | `"Connect to a server and configure a service for this tab type."` |
 | `renderer_unavailable` | `"The native renderer for this tab is unavailable. Check its registration."` |
 | `change_server` | `"Change server"` |
 | `open_ai_account` | `"Open an AI's tab to choose its account."` |
 | `connect_choose_account` | `"Connect to the nexus server to choose an account."` |
-| `connect_sign_in` | `"Connect to the nexus server to sign in."` |
 | `cut_prompt` | `"{omitted} of {given} bytes were left out: the prompt holds 32 KB."` |
 | `clipboard_file_failed` | `"Could not read {file} from the clipboard."` |
 | `clipboard_failed` | `"Could not read the clipboard."` |
@@ -479,7 +470,6 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `find_previous` / `find_next` | `"↑"` / `"↓"` (the find bar's buttons) |
 | `attachment_more` | `"+{count}"` (stamps beneath the pile's visible ones) |
 | `attachment_failed` | `"Attachment failed: {reason}"` |
-| `attachment_read_failed` | `"Could not read {file}: {reason}"` |
 | `secrets_usage` | `"Use /secrets, /secrets NAME or /secrets set NAME."` |
 | `secrets_needs_account` | `"Select a connected AI account to open its vault."` |
 | `stop_needs_ai` | `"Select an AI conversation to stop its current turn."` |
