@@ -9264,7 +9264,9 @@ void replyParagraphsAndBulletsShareTheMeasure() {
         const auto leaf = h.findTextStarting(h.window(), prefix);
         const auto raw = leaf ? prLayoutNodeText(h.tree, leaf) : PrStringView{};
         PrLayoutRect lines[8]{};
-        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, raw.size, PrLayoutCoordinates_Viewport, lines, 8) : 0u;
+        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(raw.size),
+                                                         PrLayoutCoordinates_Viewport, lines, 8)
+                            : 0u;
         if (!leaf || n < 2) {
             std::fprintf(stderr, "reply measure: no wrap for %s (lines %u)\n", prefix, n);
             return -1.f;
@@ -9319,7 +9321,9 @@ void replyMeasureLeavesCodeWholeAndTakesPlainReplies() {
         const auto leaf = h.findTextStarting(h.window(), prefix);
         const auto raw = leaf ? prLayoutNodeText(h.tree, leaf) : PrStringView{};
         PrLayoutRect lines[16]{};
-        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, raw.size, PrLayoutCoordinates_Viewport, lines, 16) : 0u;
+        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(raw.size),
+                                                         PrLayoutCoordinates_Viewport, lines, 16)
+                            : 0u;
         if (!leaf || n < 2) {
             std::fprintf(stderr, "reply measure: no wrap for %s (lines %u)\n", prefix, n);
             return -1.f;
