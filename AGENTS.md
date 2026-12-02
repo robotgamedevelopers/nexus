@@ -334,9 +334,14 @@ Tabs
   a full screen popup over the whole page, with cancel on ESC to leave it. And separate out a nice display of the slash
   commands and the keyboard commands, grouped nicely by function if possible.", "If it doesn't fit on one page, make it
   scrollable.", "Make it dynamically laid out (different screen sizes...)" and "Make it very clear and easy to read and
-  scan"): over the whole page, tabs included, opened by `/help` or Command-? and closed by Escape or Command-? with the
-  draft untouched; modal; the slash commands and the keyboard in groups by function, one short row each, keys drawn as
-  keys; laid out for the window's size and scrolled when it does not fit. It is made from the live command table and
+  scan"): opened by `/help` or Command-?, the draft untouched; the slash commands and the keyboard in groups by
+  function, one short row each, keys drawn as keys; laid out for the window's size and scrolled when it does not fit.
+  It is a compact popup, no logo (owner, 2026-12-02: "Can we make the help dialog more compact. Maybe even cut out the
+  logo at the top.", "Maybe just fit it in as a popup over the overlay?", "make sure it's modal, esc to cancel, and it
+  does 50% darken the rest of the app.", "fully model. nothing until you esc.", "so greys out everything, even tabs"):
+  a card in the window's middle sized to what it holds, scrolling inside when the window is too small; the whole
+  window behind it, tab strip included, darkened by `help.dim` (0.5); fully modal: only Escape closes it, and no other
+  key or click (the help key, a click outside the card) does anything but scroll it. It is made from the live command table and
   bindings, and its groups are config (`docs/ui-configuration.md`, "The help sheet"; `help_overlay_unit`).
 - Keys are shown as the keyboard prints them (owner, 2026-12-02: "When you are on a mac, you should show keys as on a
   mac.", "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is on the left on my mac

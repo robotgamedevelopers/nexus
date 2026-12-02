@@ -854,7 +854,7 @@ void quitCommandQuitsTheClientOnly() {
     h.type("/help");
     h.enter();
     h.frame();
-    CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/quit") != std::string::npos);
+    CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/quit") == std::string::npos);   // off the sheet: "just ESC"
     CHECK(h.quits == 2);
 }
 

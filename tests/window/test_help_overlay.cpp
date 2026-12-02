@@ -345,7 +345,10 @@ void opensAndCloses() {
     w.type("half a thought");
     w.commandQuestion();
     CHECK(w.view.help.open && w.ai().draft == "half a thought");
+    // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key again does nothing.
     w.commandQuestion();
+    CHECK(w.view.help.open && w.ai().draft == "half a thought");
+    w.escape();
     CHECK(!w.view.help.open && w.ai().draft == "half a thought");
     // The other spelling, as a layout or platform that reports the unshifted key gives it.
     w.key(PrAppKey('/'), PrAppKeyCode_Slash, kCommandShift);
@@ -372,6 +375,17 @@ void modal() {
     CHECK(w.click(PrVec2{w.extent.x / 2, w.extent.y - 40}));
     CHECK(w.key(PrAppKey('1'), PrAppKeyCode_Digit1, style::kCommand));
     CHECK(w.key(PrAppKey_Escape, PrAppKeyCode_Escape, style::kCommand));
+    // Fully modal (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, Command-T and Command-W, a
+    // click outside the card (the window's corners, the tab strip) change nothing and close
+    // nothing. Plants: close on the help key; close on a click outside the card.
+    const auto tabs = w.model.tab_count();
+    CHECK(w.commandQuestion());
+    CHECK(w.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand));
+    CHECK(w.key(PrAppKey('W'), PrAppKeyCode_KeyW, style::kCommand));
+    CHECK(w.click(PrVec2{4, w.extent.y - 4}));
+    CHECK(w.click(PrVec2{w.extent.x / 2, 10}));
+    CHECK(w.click(PrVec2{w.extent.x - 4, 4}));
+    CHECK(w.view.help.open && w.model.tab_count() == tabs);
     CHECK(w.view.help.open && w.ai().draft == "keep" && w.link.sent.size() == sent && w.model.active() == active);
     CHECK(!w.promptFocused());
     CHECK(w.board.held || w.model.tab(w.model.active()).kind != TabKind::Dashboard);
@@ -379,6 +393,48 @@ void modal() {
     CHECK(!w.view.help.open);
     w.frame();
     CHECK(w.promptFocused() && w.ai().draft == "keep");
+}
+
+// The popup (Glenn, 2026-12-02: "Maybe just fit it in as a popup over the overlay?", "it does 50% darken the rest of
+// the app", "so greys out everything, even tabs"): a card in the window's middle, smaller than the window, a margin
+// clear of each edge; behind it one layer over the whole window, the tab strip included, black at help.dim (0.5
+// shipped, a person's layer changes it). Plants: dim from the strip's bottom down (popupLayer); a full-window card; the
+// dim fixed at 0.5.
+float helpDim(const Window& w) {
+    const auto record = prLayoutStyleRecord(w.tree, prLayoutTreeFrameStyle(w.tree, w.view.help.layer));
+    const auto decoration = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
+    const PrColor16 c = decoration.background;
+    CHECK(prFloat16ToFloat(c.r) == 0 && prFloat16ToFloat(c.g) == 0 && prFloat16ToFloat(c.b) == 0);
+    return prFloat16ToFloat(c.a);
+}
+
+void popupOverADimmedWindow() {
+    for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{860, 600}}) {
+        Window w(size);
+        w.commandQuestion();
+        w.frame();
+        CHECK(w.view.help.open && w.valid(w.view.help.layer) && w.valid(w.view.help.card));
+        const PrRect layer = w.bounds(w.view.help.layer), card = w.bounds(w.view.help.card);
+        CHECK(layer.left <= 0.5f && layer.top <= 0.5f && layer.right >= size.x - 0.5f && layer.bottom >= size.y - 0.5f);
+        CHECK(std::fabs(helpDim(w) - 0.5f) < 0.01f);
+        // The tab strip is under the dim: the layer starts above it.
+        CHECK(w.view.headerHeight > 0 && layer.top <= 0.5f);
+        const float margin = w.view.help.plan.margin;
+        CHECK(card.left >= margin - 1 && card.top >= margin - 1 && card.right <= size.x - margin + 1 &&
+              card.bottom <= size.y - margin + 1);
+        CHECK(std::fabs((card.left + card.right) / 2 - size.x / 2) <= 1 && std::fabs((card.top + card.bottom) / 2 - size.y / 2) <= 1);
+        // Every row drawn is inside the card.
+        std::vector<Drawn> drawn;
+        w.texts(w.view.help.card, drawn);
+        CHECK(drawn.size() == w.sheetTexts());
+        if (size.x > 1000) std::printf("help popup at %gx%g: %gx%g\n", size.x, size.y, card.right - card.left, card.bottom - card.top);
+    }
+    auto host = std::make_shared<policy::Host>("client");
+    std::string why;
+    CHECK(host->adoptLayer("./help-overlay-test.bundle.json", R"({"version":1,"settings":{"help":{"dim":0.8}}})", why) != 0);
+    Window w(PrVec2{1728, 1117}, host);
+    w.commandQuestion();
+    CHECK(w.view.help.open && std::fabs(helpDim(w) - 0.8f) < 0.01f);
 }
 
 // Open, held, closed: the first frame after the key shows the whole sheet, every frame while it is held is that frame
@@ -508,7 +564,7 @@ void wholeSheetFits() {
         const auto& plan = w.view.help.plan;
         CHECK(w.view.help.open);
         CHECK(!plan.stacked);
-        bool fits = plan.height <= size.y + 0.5f;
+        bool fits = plan.height <= size.y - 2 * plan.margin + 0.5f;   // the card, a margin clear of top and bottom
 #if !defined(__APPLE__)
         const auto& style = w.view.help.sheet.layout;
         if (size.x < 2000) fits |= plan.type.text <= style.textSize * style.minScale + 0.01f;
@@ -724,14 +780,19 @@ void bannerPlan() {
     CHECK(!helpBanner(s, PrVec2{0, 0}, PrVec2{1728, 1117}, em, 1560, 84).shown);
 }
 
-// The banner in the window: drawn at its plan in the sheet's first frame, in place of the title, the close pill over it,
+// The banner in the window, for a person who turns it on (help.banner true; off by default since the sheet became a
+// popup): drawn at its plan in the sheet's first frame, in place of the title, the close pill over it,
 // and every row of each section's first group on the first screen at 1728x1117; while the sheet is closed it is drawn
 // too small to see, so its texture is ready before the sheet opens. Plants: open the source on the sheet's first frame
 // only; draw the title too.
 void bannerDrawn() {
     for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{1280, 800}, PrVec2{2560, 1440}, PrVec2{860, 1117},
                               PrVec2{480, 900}, PrVec2{1728, 600}}) {
-        Window w(size);
+        auto host = std::make_shared<policy::Host>("client");
+        std::string why;
+        CHECK(host->adoptLayer("./help-overlay-test.bundle.json", R"({"version":1,"settings":{"help":{"banner":true}}})",
+                               why) != 0);
+        Window w(size, host);
         CHECK(w.valid(w.view.help.bannerNode));                      // warming before the sheet opens
         const PrRect warm = w.bounds(w.view.help.bannerNode);
         CHECK(warm.right - warm.left <= 1.5f && warm.bottom - warm.top <= 1.5f);
@@ -741,7 +802,8 @@ void bannerDrawn() {
         const PrRect b = w.bounds(w.view.help.bannerNode);
         CHECK(std::fabs((b.bottom - b.top) - plan.banner.height) <= 1);
         CHECK(std::fabs((b.right - b.left) - plan.banner.width) <= 1);
-        CHECK(std::fabs(b.left - (plan.left + plan.banner.left)) <= 1);
+        const PrRect card = w.bounds(w.view.help.card);
+        CHECK(b.left >= card.left - 0.5f && b.right <= card.right + 0.5f);
         CHECK(b.left >= -0.5f && b.right <= size.x + 0.5f);
         std::vector<Drawn> drawn;
         w.texts(w.view.help.layer, drawn);
@@ -764,12 +826,10 @@ void bannerDrawn() {
     }
 }
 
-// help.banner false (the person's layer): the title text, no banner. Plant: ignore help.banner.
+// The shipped sheet (help.banner false: Glenn, 2026-12-02, "Maybe even cut out the logo at the top."): the title text, no
+// banner. Plant: default help.banner to true.
 void bannerOff() {
-    auto host = std::make_shared<policy::Host>("client");
-    std::string why;
-    CHECK(host->adoptLayer("./help-overlay-test.bundle.json", R"({"version":1,"settings":{"help":{"banner":false}}})", why) != 0);
-    Window w(PrVec2{1728, 1117}, host);
+    Window w(PrVec2{1728, 1117});
     w.commandQuestion();
     CHECK(w.view.help.open && !w.view.help.sheet.banner && !w.view.help.plan.banner.shown);
     std::vector<Drawn> drawn;
@@ -1098,6 +1158,7 @@ int main(int argc, char** argv) {
     }
     opensAndCloses();
     modal();
+    popupOverADimmedWindow();
     stillFrames();
     scrolling();
     resize();

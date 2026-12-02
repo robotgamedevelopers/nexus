@@ -5424,7 +5424,7 @@ struct Builder {
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {
-            view.help.layer = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+            view.help.layer = view.help.card = view.help.scroller = view.help.content = kPrLayoutNodeNone;
             helpBannerWarm(window);
         }
     }
@@ -6040,8 +6040,10 @@ struct Builder {
         float fit = 1;
         for (int step = 0; step < 4; ++step) {
             planHelpAt(scale * fit);
-            if (help.plan.height <= view.extent.y + 0.5f || fit <= floor + 0.001f) break;
-            fit = std::max(floor, fit * (view.extent.y / help.plan.height) * 0.995f);
+            // The card stands a margin in from the window's top and bottom.
+            const float room = view.extent.y - 2 * help.plan.margin;
+            if (help.plan.height <= room + 0.5f || fit <= floor + 0.001f) break;
+            fit = std::max(floor, fit * (room / help.plan.height) * 0.995f);
         }
         help.plannedExtent = view.extent;
         help.plannedK = scale;
@@ -6297,6 +6299,9 @@ struct Builder {
         const auto& c = sheet.colors;
         const auto& plan = help.plan;
         const float em = plan.type.em;
+        // The whole window, the strip included, darkened by help.dim behind the card (Glenn, 2026-12-02: "it does 50%
+        // darken the rest of the app", "so greys out everything, even tabs"). It takes no input of its own: while the
+        // popup is open every input is helpInput's.
         const auto layer = helpBox(window, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
             b.position = PrLayoutPosition_Fixed;
             b.inset[PrRectSide_Left] = px(0);
@@ -6306,27 +6311,44 @@ struct Builder {
             b.height = px(view.extent.y);
             b.overflowX = b.overflowY = PrLayoutOverflow_Hidden;
             flex.direction = PrLayoutFlexDirection_Column;
-            d.background = prColor16FromColor(c.background);
+            flex.alignItems = PrLayoutAlignment_Center;
+            flex.justifyContent = PrLayoutAlignment_Center;
+            d.background = prColor16FromColor(faded(rgb(0), sheet.dim));
         }, 100);
         help.layer = layer;
-        popupShown("help", layer);
-        const auto scroller = helpBox(layer, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+        // The popup: a card in the window's middle, as wide and tall as what it holds, the margin inside it and the
+        // same again around it; taller than the window allows, it scrolls inside (Glenn, 2026-12-02: "Maybe just fit
+        // it in as a popup over the overlay?"). The popups' corner (message_card.radius).
+        const float cardWidth = std::min(plan.width + 2 * plan.margin, view.extent.x - 2 * plan.margin);
+        const auto card = helpBox(layer, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+            b.width = px(std::max(1.0f, cardWidth));
+            b.maxHeight = px(std::max(1.0f, view.extent.y - 2 * plan.margin));
+            b.overflowX = b.overflowY = PrLayoutOverflow_Hidden;
+            flex.direction = PrLayoutFlexDirection_Column;
+            flex.shrink = 0;
+            d.background = prColor16FromColor(c.background);
+            radius(d, look.messageCard.radius * k());
+            // Its edge in the sheet's rule colour, so the card stands off the darkened page.
+            d.outlineStyle = PrDrawBorderStyle_Solid;
+            d.outlineColor = prColor16FromColor(c.rule);
+            d.outlineWidth = prLayoutUnitFromPx(std::max(1.0f, k()));
+            d.outlineOffset = prLayoutUnitFromPx(-std::max(1.0f, k()));
+        });
+        help.card = card;
+        popupShown("help", card);
+        const auto scroller = helpBox(card, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             b.width = prLayoutLengthPercent(100);
-            b.height = prLayoutLengthPercent(100);
             b.minHeight = px(0);
             b.overflowX = PrLayoutOverflow_Hidden;
             b.overflowY = PrLayoutOverflow_Scroll;
             b.scrollbarWidth = kNoScrollbars;
             flex.direction = PrLayoutFlexDirection_Column;
+            flex.shrink = 1;
         });
         help.scroller = scroller;
-        // Centred down a window it fits in; from the margin in one it overflows.
-        const float body = plan.height - 2 * plan.margin;
-        const float top = body < view.extent.y - 2 * plan.margin ? std::floor((view.extent.y - body) / 2) : plan.margin;
         const auto content = helpBox(scroller, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
-            b.width = px(plan.width);
-            b.margin[PrRectSide_Left] = px(plan.left);
-            padding(b, top, 0, plan.margin, 0);
+            b.width = px(std::max(1.0f, cardWidth));
+            padding(b, plan.margin, plan.margin, plan.margin, plan.margin);
             flex.direction = PrLayoutFlexDirection_Column;
             flex.shrink = 0;
         });
@@ -7072,10 +7094,9 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
         const bool dismiss = uiChord(view.windowApp.surface.keys.dismiss.empty() ? std::string_view("Escape")
                                          : std::string_view(view.windowApp.surface.keys.dismiss), dismissKey, dismissModifiers) &&
                              key == dismissKey && modifiers == dismissModifiers;
-        bool helpKey = false;
-        for (const auto& binding : view.windowApp.shortcuts)
-            helpKey = helpKey || (binding.command == WindowCommand::Help && binding.key == key && binding.modifiers == modifiers);
-        if (dismiss || helpKey) {
+        // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, any other key
+        // and any click do nothing but scroll it.
+        if (dismiss) {
             closeHelp(view);
             if (ui != nullptr) prUiRequestFrame(ui);
             return true;

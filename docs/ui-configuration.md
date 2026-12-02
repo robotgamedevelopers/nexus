@@ -449,11 +449,15 @@ locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 ## The help sheet
 
 `/help`, or Command-? on any tab (`help_keys`, default `["Command+Shift+?", "Command+Shift+/"]`: macOS reports the key
-as "?"), opens a full-window sheet over the whole page; Escape or the same key closes it, the draft untouched. It shows
+as "?"), opens a popup card in the window's middle; only Escape closes it, the draft untouched. While it is open it
+is fully modal: no other key or click (the help key, a click outside the card) does anything but scroll it, and the
+whole window behind it, the tab strip included, is darkened by `help.dim` (Glenn, 2026-12-02: "fully model. nothing
+until you esc.", "so greys out everything, even tabs"). It shows
 the slash commands and the keyboard, each in groups, made from the live command table and key bindings
 (`policy/rules/client/window.star`, `_help_sheet`). It lays itself out for the window: as many columns as fit, measured
 from the widest key and description, the two sections side by side from two columns and stacked below that, the type
-scaled with the window; a resize lays it out again at once. It scrolls when it does not fit.
+scaled with the window; a resize lays it out again at once. The card is as wide and tall as what it holds, the margin
+inside it and the same again around it; it scrolls inside when it does not fit.
 
 Everything it shows is config under `help`, read the next time it opens, with no rebuild:
 
@@ -461,12 +465,13 @@ Everything it shows is config under `help`, read the next time it opens, with no
 |---|---|---|
 | `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"section": "commands" or "keys", "title": ..., "items": [row ids]}`. A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...). Rows no group names show in a last group, `more_title`. |
 | `help.sections` | Slash commands, Keyboard | Each section's `id` and `title`, in order. |
-| `help.banner` | `true` | The Nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
+| `help.dim` | `0.5` | How dark the window goes behind the popup, 0 (none) to 1 (black). |
+| `help.banner` | `false` | The Nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
 | `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
 | `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
 | `help.key_names` | | How a key is drawn (`{"Command": "⌘", "Enter": "return", ...}`). |
-| `help_keys` | Command-? | The keys that open and close it; `[]` unbinds them. |
+| `help_keys` | Command-? | The keys that open it (only Escape closes it); `[]` unbinds them. |
 
 What the sheet lists, and how it names keys:
 
