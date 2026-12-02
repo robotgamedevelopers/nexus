@@ -125,15 +125,16 @@ int main() {
     // The sweep: every command the help sheet lists, alone and with one or two words after it, on every key the
     // prompt sends: the client policy never says the noise, and a window command is never sent.
     // The exact sets, so a change to either is deliberate: what the sheet lists, in its order, and what is accepted
-    // but unlisted (/account and /secrets still work; configuring is done by talking with your AI).
+    // but unlisted (/account and /secrets still work; configuring is done by talking with your AI; /help, /restart,
+    // /close and /quit still work, and are left off: Glenn, 2026-12-02, "like closing session, quit window -- these are
+    // just ESC").
     auto all = commands(host);
     const std::vector<std::string> listed{"/clear", "/compact", "/goal", "/stop", "/model", "/effort", "/select",
-                                          "/login", "/logout", "/usage", "/info", "/quiet", "/loud", "/help",
-                                          "/restart", "/close", "/quit"};
+                                          "/login", "/logout", "/usage", "/info", "/quiet", "/loud"};
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());
-    for (const char* unlisted : {"/account", "/secrets"}) all.push_back(unlisted);
+    for (const char* unlisted : {"/account", "/secrets", "/help", "/restart", "/close", "/quit"}) all.push_back(unlisted);
     // /switch is gone: it is neither listed nor run, and answers with the one form to use.
     for (const auto& c : all) CHECK(c != "/switch");
     for (const auto& name : window) {

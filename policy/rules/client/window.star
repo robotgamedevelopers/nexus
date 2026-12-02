@@ -64,7 +64,9 @@ _COMMAND_HELP = [
     (["/goal"], "/goal", "Show goal"),
     (["/goal clear"], "/goal", "Clear goal"),
     (["/stop"], "/stop", "Stop AI"),
-    (["/model <model>"], "/model", "Switch model"),
+    # The effort is optional (/model fable works); shown because it is the common path (Glenn, 2026-12-02: "make sure
+    # to document /model <model> <effort>", "since that will be common path", "for example: /model fable high").
+    (["/model <model> <effort>"], "/model", "Switch model"),
     (["/effort <level>"], "/effort", "Set effort"),
     (["/select <email>"], "/select", "Select account"),
     (["/login <email>"], "/login", "Sign in"),
@@ -251,7 +253,6 @@ _HELP_GROUPS = [
     {"section": "commands", "title": "Model and account",
      "items": ["/model", "/effort", "/select", "/login", "/logout", "/usage", "/info"]},
     {"section": "commands", "title": "Sound", "items": ["/quiet", "/loud"]},
-    {"section": "commands", "title": "Window", "items": ["/help", "/restart", "/close", "/quit"]},
     {"section": "keys", "title": "Essentials", "items": ["overlay", "send_now", "hold", "stop", "escape", "help"]},
     {"section": "keys", "title": "Model and account",
      "items": ["model", "effort", "account_switch", "picker", "complete", "limit_account", "limit_model",
@@ -259,8 +260,8 @@ _HELP_GROUPS = [
     {"section": "keys", "title": "Tabs",
      "items": ["tab_select", "tab_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
     {"section": "keys", "title": "Reading the conversation",
-     "items": ["scroll_page", "scroll_top", "scroll_bottom", "hide_mode", "quote_click", "select_message",
-               "quote_selected", "copy_message"]},
+     "items": ["scroll_page", "scroll_top", "scroll_bottom", "hide_mode", "quote_click", "select_drag",
+               "select_message", "quote_selected", "copy_message"]},
     {"section": "keys", "title": "Editing the prompt",
      "items": ["newline", "clear_draft", "select_edge", "word_move", "word_delete", "line_move", "clipboard",
                "remove_attachment"]},
@@ -413,7 +414,10 @@ def _help_key_rows(config, names):
     step = _by_value(config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}))
     row("tab_step", step.get("-1", []) + step.get("1", []), "Previous or next tab")
     row("terminal_open", window_keys.get("open_terminal", []), "Open terminal")
-    row("tab_close", window_keys.get("close_tab", []), "Close tab")
+    # The one row that closes anything: the window's close key closes a terminal's tab, and does nothing on an AI's or
+    # the sprint's (their groups are not closable, _BUILTINS). Glenn, 2026-12-02: "there is no close tab!", "only the
+    # fucking terminal", "cmd-w".
+    row("tab_close", window_keys.get("close_tab", []), "Close terminal")
     move = _by_value(config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}))
     row("tab_move", move.get("-1", []) + move.get("1", []), "Move tab left or right")
     row("dashboard_reload", config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS), "Reload dashboard")
@@ -430,6 +434,8 @@ def _help_key_rows(config, names):
     row("scroll_bottom", scroll.get("bottom", []), "Go to newest")
     row("hide_mode", config.get("hide_mode_keys", _HIDE_MODE_KEYS), "Hide or show AI chatter")
     row("quote_click", [], "Quote in prompt", ["double-click"])
+    # A press and drag over the output selects its text, across paragraphs (chat_selection.cpp); the copy key copies it.
+    row("select_drag", [], "Select text", ["click-drag"])
     selection = _by_value(config.get("output_selection_keys", _OUTPUT_SELECTION_KEYS))
     row("select_message", selection.get("previous", []) + selection.get("next", []), "Select message")
     row("quote_selected", selection.get("quote", []) + selection.get("dismiss", []), "Quote or drop selection")
@@ -464,11 +470,15 @@ def _help_key_rows(config, names):
 # (Glenn, 2026-12-02: "move pick or close a menu? nooo", "silly.", "tab completion. no... obvious."), or because they
 # mean something only while a card is up that names its own keys ("i have no idea about the at a limit ones"). They
 # stay bound; the sheet lists what is particular to nexus ("remove all silly things please.", "standard macos feature
-# sir."). help.unlisted replaces the list.
+# sir."). In the output only ⌘H, double-click and click-drag are listed (Glenn, 2026-12-02: "Remove the shift up/down,
+# return/esc, copy message. all dumb.", "cmd-H and double click are the only real things to do in output window mate",
+# "and click drag."); the window commands are left out ("like closing session, quit window -- these are just ESC").
+# help.unlisted replaces the list.
 _HELP_UNLISTED = [
     "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom", "find_open",
     "find_next", "find_previous", "find_bar_step", "find_bar_close", "select_edge", "word_move", "word_delete",
-    "line_move", "clipboard", "remove_attachment", "zoom_in", "zoom_out", "tab_close", "hide_app",
+    "line_move", "clipboard", "remove_attachment", "zoom_in", "zoom_out", "hide_app", "select_message",
+    "quote_selected", "copy_message", "/help", "/restart", "/close", "/quit",
 ]
 
 def _help_sheet(config):

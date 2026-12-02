@@ -351,11 +351,16 @@ Tabs
   configuration.", "Same with fleet."). The help sheet lists what a person uses; nothing is added to it, or to the
   command table, for something that is configuration (`/account` and `/secrets` work typed and are unlisted). Handling
   secrets by talking never puts a secret's value in the chat: a secret is entered only in the vault's own field.
-  One listed form a command (`/select <email>`, `/login <email>`, `/model <model>`, `/goal clear`; owner: "Standardize
-  on /select <account>", "remove switch", "Use /select <email>", "don't duplicate /goal off/clear -- /goal clear").
+  One listed form a command (`/select <email>`, `/login <email>`, `/model <model> <effort>` with the effort optional,
+  `/goal clear`; owner: "Standardize on /select <account>", "remove switch", "Use /select <email>", "don't duplicate
+  /goal off/clear -- /goal clear", "make sure to document /model <model> <effort>"). The sheet lists no window
+  commands (`/help`, `/restart`, `/close`, `/quit` work typed; owner: "these are just ESC"); the one row that closes
+  anything is ⌘W "Close terminal" ("there is no close tab!", "only the fucking terminal"). Reading the conversation is
+  ⌘H, double-click and click-drag ("cmd-H and double click are the only real things to do in output window mate",
+  "and click drag."); the output selection and copy keys stay bound, off the sheet.
 - Fixed text is short, always (owner, 2026-12-02: "Please simplify text.", "SHORT ALWAYS"): verb and object, no
   articles, no possessives, no trailing explanation ("Choose model", "Switch model", "Compact conversation", "Close
-  tab"), on the help sheet and in every fixed line Nexus shows.
+  terminal"), on the help sheet and in every fixed line Nexus shows.
 - An account switch is shown (Glenn, 2026-11-30, changing the rule above for this one case: "If you auto switch to another account, show it to me", "light blue, bold white text", "Switched to <account email>"): every switch of a session's account, automatic or the person's, is one light blue bubble in the transcript, left-aligned, its one line "Switched to <email>" in bold white (the account's name where no email is configured), in hide mode too; the shipped profile no longer hides "Switched to " (`switchLine` in `src/model.h`, `kSwitchFill` in `src/credits_bubble.h`; `window_input` `switchNoticeBubble`). It is an event and stays where it happened; the "Out of credits" bubble is the session's state at the transcript's foot and goes when the account changes.
 - A run of account switches is one bubble, the latest (Glenn, 2026-12-01, changing "stays where it happened" for a run: "When i switch accounts, can you make them just a status notification that replaces the previous one, not stacking like this?"): a switch replaces the switch shown just above it when nothing is shown between them. A switch the person then works after stays in the history ("obviously, if I actually type some stuff and engage with the AI and the AI works then yes, sure stick it in the history. good."). It is the window's layout alone: every switch is still an entry in the transcript (`itemsOf` in `src/view.cpp`; `window_input` `switchRunIsOneBubble`).
 - A sign-in keeps its login under the account it is, and its card carries no status text (Glenn, 2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end.", "Stop with the silly cross-account shit.", "Stop showing me status text in the popup"; docs/accounts.md "Signing in to the right Claude account"; `models/LoginSwitch.tla` SignInAs). A Claude sign-in opened while another of the AI's accounts is signed in asks Claude's page for the account first, because Claude's authorize page otherwise takes the browser's own Claude session without a word ("it's a footgun"; `claudeChooseAccountUrl`, `FrameHost::chooseAccountFirst`).
