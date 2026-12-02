@@ -3510,14 +3510,17 @@ void sentParagraphsBalanceTogether() {
 }
 
 // `nexus_input_tests --balanced-shot FILE`: sent bubbles at 2x as the window draws them (offscreen.h): a one-liner, a
-// line just past the widest bubble (two balanced lines), and a longer message that keeps the widest bubble.
+// line just past the widest bubble (two balanced lines), Glenn's merged bubble of three paragraphs (kMergedPrompts), two
+// paragraphs that both wrap, and a longer message that keeps the widest bubble.
 int balancedShot(const char* path) {
     const float width = 1200;
     const std::string text = justPastTheWidest(width);
     Harness h;
-    h.extent = h.view.extent = {width, 900};
+    h.extent = h.view.extent = {width, 1500};
     h.model.append(0, {EntryKind::Person, "Thanks, that works."});
     h.model.append(0, {EntryKind::Person, text});
+    h.model.append(0, {EntryKind::Person, mergedPrompt()});
+    h.model.append(0, {EntryKind::Person, text + "\n\nA second paragraph that wraps as well, so the one width of the bubble is chosen over the lines of both of them together."});
     std::string longer;
     for (int i = 0; i < 4; ++i) longer += text + " ";
     h.model.append(0, {EntryKind::Person, longer});

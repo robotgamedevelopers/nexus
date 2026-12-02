@@ -2401,9 +2401,12 @@ struct Builder {
         return widest - 2 * look.ui.bubble_padding_x * k();
     }
 
-    // Narrowest border-box max-width that keeps a sent bubble's line count, for two to four lines (CSS text-wrap:
-    // balance). Zero keeps today's cap: one line, five or more, a quote (its bar indents the text), or a word already
-    // wider than the cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
+    // Narrowest border-box max-width that keeps a sent bubble's line count, CSS text-wrap: balance over all its lines at
+    // once: one width for the bubble, so every paragraph that wraps comes out near equal and none gets a line more
+    // (Glenn, 2026-12-02: "the most aesthetically pleasing wrap", "considering all lines"). It applies when some
+    // paragraph (the text between line feeds) wraps and none wraps to more than four lines. Zero keeps today's cap: no
+    // paragraph wraps, one wraps to five or more, a quote (its bar indents the text), or a word already wider than the
+    // cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
     // per text, face and room (View::balancedWidths): a round that draws the bubble again makes no text layout.
     float balancedSentMaxWidth(const Tab& tab, std::string_view text) {
         if (text.empty() || text.starts_with('>') || text.find("\n>") != std::string_view::npos) return 0;
@@ -2441,9 +2444,16 @@ struct Builder {
             ++view.typesetLayouts;
             return prTextLayoutLineCount(tabLayout.get());
         };
-        // The line count first: a bubble of one line or of five and more is settled by one layout.
+        // The line count first, and each paragraph's from the same layout: a bubble with no paragraph that wraps, or
+        // one that wraps to five lines and more, is settled by one layout.
         const uint32_t lines = linesAt(innerCap);
-        if (lines < 2 || lines > 4) return 0;
+        uint32_t most = 0, run = 0;
+        for (uint32_t i = 0; i < lines; ++i) {
+            const auto end = prTextLayoutLine(tabLayout.get(), i).end;
+            most = std::max(most, ++run);
+            if (end == 0 || end >= text.size() || text[end - 1] == '\n') run = 0;
+        }
+        if (most < 2 || most > 4) return 0;
         float longest = 0;
         for (size_t i = 0; i < text.size();) {
             size_t j = i;
