@@ -20,6 +20,14 @@ extern const char* const kDefaultRelayScript;
 // as nexus-link-relay takes them). An empty `relay` is the default with nothing after the host.
 std::vector<std::string> relayCommand(const std::string& host, const std::vector<std::string>& relay);
 
+// `relay` (as relayCommand takes it) with a server command after the host: `-- WORDS`, the words of `command` (the
+// window's --server-command or the config's server-command) split at spaces and tabs with no quoting, exactly as
+// link/bootstrap.h serverCommandWords splits them on macOS and Linux. The relay runs them in place of `nexus-server new`
+// (link/relay_main.cpp). An empty `relay` gets the default program (an empty first word). False, with why, when
+// `command` has no word, or when `relay` already carries a `--` (NEXUS_WSL_RELAY's own command): the window never
+// drops one of the two.
+bool relayWithServerCommand(std::vector<std::string>* relay, const std::string& command, std::string* why);
+
 // A Windows command line for `words`, each quoted as CommandLineToArgvW reads it back.
 std::string windowsCommandLine(const std::vector<std::string>& words);
 

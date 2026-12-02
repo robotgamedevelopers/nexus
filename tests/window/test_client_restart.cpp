@@ -99,6 +99,17 @@ void arguments() {
     CHECK(!restartFd(nullptr) && !restartFd("") && !restartFd("2") && !restartFd("-3") && !restartFd("3x") &&
           !restartFd("1024"));
     CHECK(restartFd("3") == 3 && restartFd("1023") == 1023);
+
+    // Windows: the pipe's write end and the old window's process, as "<pipe>,<process>". Plant: accept a missing half,
+    // and a stray "5" makes a launch wait for a lock no old window lets go.
+    const RestartHandles handed{1234, 5678};
+    CHECK(formatRestartHandles(handed) == "1234,5678");
+    CHECK(restartHandles("1234,5678") == handed);
+    CHECK(restartHandles(formatRestartHandles(RestartHandles{4294967295ull, 4})) == (RestartHandles{4294967295ull, 4}));
+    CHECK(!restartHandles(nullptr) && !restartHandles("") && !restartHandles("5") && !restartHandles("5,") &&
+          !restartHandles(",5") && !restartHandles("0,5") && !restartHandles("5,0") && !restartHandles("5,5") &&
+          !restartHandles("-1,5") && !restartHandles("5,6x") && !restartHandles("4294967296,5") &&
+          !restartHandles("5,6,7"));
 }
 
 // The ports as calls in order, with what each answers set by the test.

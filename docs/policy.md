@@ -226,8 +226,9 @@ handler returns `{"op": "restart"}`, alone. It restarts the client only, never t
 window keeps what a quit would lose: every AI tab's unsent draft and held message (through the kept drafts), the
 selected tab, the layout and the terminals, whether the overlay showed, and a normal window's place. The old window
 ends only once the new one is up; if the new one cannot start, the old one stays and says why. An applied bundle from
-before `/restart` sends it as a message: the window takes it as the command anyway, never sending it to an AI. Not
-supported on Windows and iOS yet, where it says so.
+before `/restart` sends it as a message: the window takes it as the command anyway, never sending it to an AI. On
+Windows the handover is the same, over an inherited pipe and the old window's process handle in place of the socket
+pair. Not supported on iOS yet, where it says so.
 
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
 The prompt handler receives `signed_out` and can return `clear_local` to clear the active

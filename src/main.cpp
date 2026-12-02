@@ -182,9 +182,7 @@ struct App {
         return scope.empty() ? std::string{} : soundServer + " " + scope;
     }
     void play(const Chirp& cue) {
-#if !defined(_WIN32)
         if (restart && restart->phase() != RestartPhase::Idle) return;  // the new window plays from here on
-#endif
         const auto it = sessionQuiet.find(soundKey());
         audio.setQuiet(it == sessionQuiet.end() ? defaultQuiet : it->second);
         audio.play(cue);
@@ -247,15 +245,13 @@ struct App {
 #if NEXUS_LIVE_LINK
     std::unique_ptr<LinkPort> link;
 #endif
-#if !defined(_WIN32)
     // /restart (client_restart.h). The old window's side: the rules over this process's ports, and the new window
-    // it started. The new window's side: its end of the socket, and what the old window showed.
+    // it started. The new window's side: its end of the socket (Windows: the pipe), and what the old window showed.
     std::unique_ptr<ClientRestart> restart;
     std::unique_ptr<RestartChild> restartChild;
     RestartParent restartFrom;
     std::optional<RestartState> restored;
     double restartShowUntil = 0;
-#endif
 };
 
 // The hitch budget from the main display's refresh rate (120 Hz on ProMotion), or 120 Hz when Prax gives none.
@@ -748,8 +744,16 @@ bool open(void* context, PrStudioWindow* window) {
     a.view.openLink = openUnlessLocked(openExternal, lockedNow, logLine);
     a.view.playChirp = [&a](const Chirp& cue) { a.play(cue); };
     a.host.signIn.openUrl = openExternal;
-#if NEXUS_LINK && !defined(_WIN32)
-    a.host.signIn.forwardPage = forwardSignInPage;
+#if NEXUS_LINK
+    a.host.signIn.forwardPage = [](const std::string& host, std::uint16_t port, bool codex, std::function<void()> wake) {
+        return forwardSignInPage(host, port, codex, std::move(wake));
+    };
+#elif NEXUS_LIVE_LINK && defined(_WIN32)
+    // A remote server's private sign-in page through WSL2, as the link and an upload reach it (command.h
+    // signInForwardCommand): ssh there forwards the page's port, and WSL2 hands it to Windows' loopback for the browser.
+    a.host.signIn.forwardPage = [&a](const std::string& host, std::uint16_t port, bool codex, std::function<void()> wake) {
+        return forwardSignInPage(host, port, codex, std::move(wake), a.host.wsl);
+    };
 #endif
     // Return or a click on the lock screen asks the system again.
     a.view.unlock = [&a] { if (a.lock) a.lock->ask(); };
@@ -767,7 +771,6 @@ bool open(void* context, PrStudioWindow* window) {
         a.lockInbox->app = prStudioWindowApp(window);
         if (a.lock) a.lock->ask();
     }
-#if !defined(_WIN32)
     // A restarted normal window stands where the old one stood, then tells it that it is up (client_restart.h).
     if (!a.overlay && a.restartFrom.restarting()) {
         auto* appWindow = prStudioWindowAppWindow(window);
@@ -780,7 +783,6 @@ bool open(void* context, PrStudioWindow* window) {
         a.restartFrom.ready();
         a.restartFrom.close();
     }
-#endif
     return true;
 }
 
@@ -933,7 +935,6 @@ bool start(void* context, PrStudioApp* studio) {
     // Launch shows nothing and takes no focus (the owner 2026-11-10: "I want nothing visible no change, no input focus
     // change ... until the hotkey"); the link connects meanwhile. Only with no hotkey does launch show it, else never.
     // A restart is the exception: the overlay shows again if it showed, once the old window has ended.
-#if !defined(_WIN32)
     if (a.restartFrom.restarting()) {
         a.restartFrom.ready();
         if (a.restored && a.restored->overlayVisible && status == PrStatus_Ok) {
@@ -943,7 +944,6 @@ bool start(void* context, PrStudioApp* studio) {
             a.restartFrom.close();
         }
     }
-#endif
     if (status != PrStatus_Ok)
         carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
     return true;
@@ -997,7 +997,6 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         }
     }
 #endif
-#if !defined(_WIN32)
     if (e->kind == PrAppEventKind_Timer && e->tag == kRestartTag) {
         if (a.restart) a.restart->tick(lockNow());
         if (!a.restart || a.restart->phase() == RestartPhase::Idle) prAppTimerCancel(prStudioAppApp(studio), kRestartTag);
@@ -1010,7 +1009,6 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         if (!overlayVisible(a)) carryOut(a, a.rules.hotkey(false, false));
         return;
     }
-#endif
     if (!a.overlay) {
         // A normal window has no hotkey; the policy's idle timeout is all it reads.
         if (a.lock && e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
@@ -1348,13 +1346,8 @@ int nexusClientMain(int argc, char** argv) {
     std::string home;
     // A window the old one started for /restart (client_restart.h) waits for the old one's lock rather than exiting as a
     // second window does. The variable leaves the environment either way, so no child of this window sees it.
-#if !defined(_WIN32)
     RestartParent restartFrom;
     const bool restarted = restartFrom.take() && state == nullptr && !usage && !shot && !printConfig;
-#else
-    // No /restart on Windows. Not const: a const false makes each test of it below a constant condition (MSVC C4127).
-    bool restarted = false;
-#endif
     if (state == nullptr) {
         std::string homeWhy;
         const bool haveHome = clientHome(&home, &homeWhy);
@@ -1429,14 +1422,6 @@ int nexusClientMain(int argc, char** argv) {
                 "--demo-terminal, --bench or --print-window-config\n");
             return 2;
         }
-#if !NEXUS_LINK
-        // The relay (Windows) does not pass a server command on yet: refused, never dropped (docs/mock.md).
-        if (serverCommand != nullptr) {
-            std::fprintf(stderr, "nexus: --server-command is not supported on Windows yet (the window's link through "
-                "WSL2 does not pass it on)\n");
-            return 2;
-        }
-#endif
 #else
         std::fprintf(stderr, "nexus: this build has no --server (it was configured with -DNEXUS_LINK=OFF)\n");
         return 2;
@@ -1752,7 +1737,6 @@ int nexusClientMain(int argc, char** argv) {
         };
     }
     a.host.hitch = &a.hitch;
-#if !defined(_WIN32)
     a.restartFrom = std::move(restartFrom);
     a.restored = std::move(restored);
     // /restart (client_restart.h): this window's side of the handshake, over its own processes, lock, hotkey and files.
@@ -1851,7 +1835,6 @@ int nexusClientMain(int argc, char** argv) {
                 prAppTimerSet(prStudioWindowApp(a.window), kRestartTag, kRestartPollSeconds, kRestartPollSeconds);
         };
     }
-#endif
 #if NEXUS_LIVE_LINK
     if (server != nullptr) {
 #if NEXUS_LINK
@@ -1888,11 +1871,6 @@ int nexusClientMain(int argc, char** argv) {
         // another host over ssh from WSL2. NEXUS_WSL_RELAY, when set, is the relay's command there instead of
         // ~/.local/bin/nexus-link-relay (relay/relay_words.h): the program, then what follows the host (a test's `-- COMMAND`), split at
         // spaces.
-        if (!clientConfig().serverCommand.empty()) {
-            std::fprintf(stderr, "nexus: the config's server-command is not supported on Windows yet (the window's link "
-                "through WSL2 does not pass it on)\n");
-            return 2;
-        }
         relay::RelayPort::Options options;
         options.host = server;
         // An attachment's upload reaches the server as the link does, through wsl.exe (command.h receiveCommand).
@@ -1900,6 +1878,16 @@ int nexusClientMain(int argc, char** argv) {
         if (const char* relayWords = std::getenv("NEXUS_WSL_RELAY")) {
             std::istringstream words(relayWords);
             for (std::string word; words >> word;) options.relay.push_back(word);
+        }
+        // --server-command, else the config's server-command, as on macOS and Linux: the relay runs it inside WSL2 in
+        // place of nexus-server new (`-- COMMAND`, link/relay_main.cpp), with ssh from WSL2 for another host.
+        const std::string command = serverCommand != nullptr ? serverCommand : clientConfig().serverCommand;
+        if (!command.empty()) {
+            std::string why;
+            if (!relay::relayWithServerCommand(&options.relay, command, &why)) {
+                std::fprintf(stderr, "nexus: --server-command: %s\n", why.c_str());
+                return 2;
+            }
         }
 #endif
         options.wake = [&a] {
