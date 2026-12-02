@@ -1089,9 +1089,11 @@ tlc_test(tlc_friend_push_pips_rejected FriendPush witnesses/WFriendPushPips.cfg 
 tlc_test(tlc_friend_push_self_rejected FriendPush witnesses/WFriendPushSelf.cfg invariant PROPERTY NeverToSelf)
 tlc_test(tlc_friend_push_early_rejected FriendPush witnesses/WFriendPushEarly.cfg action PROPERTY Coalesced)
 tlc_test(tlc_friend_push_unfiltered_rejected FriendPush witnesses/WFriendPushUnfiltered.cfg invariant PROPERTY Filtered)
-# Bound to the code: walks of the real FriendNotes (friend_push_walk: turns, children, a new AI, kinds turned off, time,
-# notes given at a turn's start and to the AIs a new AI wakes), each a behaviour of the spec; a hub that gives mid-turn,
-# reads a child as working, gives before the window or does not filter, rejected.
+# Bound to the code: walks of the real hub (friend_push_walk: persons' prompts that open turns or steer running ones,
+# children, a new AI, kinds turned off, time, notes riding on a prompt and to the AIs a new AI wakes, through the one
+# guard Hub::notesGivable), each a behaviour of the spec; a driver whose activity lags as a steer comes (a note into the
+# running turn), one whose activity flickers as a child starts, a clock a window ahead when giving, and a notify not
+# kept, rejected.
 foreach(seed 1 2 3)
     tlc_test(tlc_friend_push_trace_seed_${seed} FriendPushTrace FriendPushTrace.cfg pass
              SIMPLEWALK friend_push_walk DATA FriendPushTraceData SEED ${seed} STEPS 600)

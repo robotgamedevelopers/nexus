@@ -1,30 +1,35 @@
-// Trace walk: drives the push of friend status (src/sync/friend_notes.cpp, FriendNotes) with a seeded random walk and
+// Trace walk: drives the push of friend status through the real hub (src/sync/hub.cpp: Hub::observeFriends,
+// Hub::wakeFriends, the friend notes riding on a person's prompt in Hub::apply, and the one guard against a note inside
+// a turn, Hub::notesGivable; src/sync/friend_notes.cpp under it) over a MemoryStore with a seeded random walk, and
 // writes the trace as FriendPushTraceData.tla, for TLC to check against models/FriendPush.tla
 // (models/FriendPushTrace.tla). No files but its output, no clock, no sockets, no processes.
 //
 //   friend_push_walk <seed> <steps> <out.tla> [--faulty-mid-turn | --faulty-pips | --faulty-early | --faulty-unfiltered]
 //
-// AIs a and b are configured at the start; c is added during the walk. The walk plays the hub's part, as
-// Hub::serveFriendNotes and Hub::giveNotes do: it keeps each AI's FriendStatus (its turn and its children),
-// reads every AI to FriendNotes::observe after each change with the kinds each turned off, turns kinds off with
-// FriendNotes::turnedOff, and gives notes with FriendNotes::take, passing the AI's turn, at a turn about to open or to an
-// AI FriendNotes::toWake names. Its clock moves in ticks of half kCoalesceMs.
+// AIs a and b are configured at the start; c is added during the walk. The walk plays the driver layer: it tells the hub
+// each AI's activity as the supervisor does (Working while its turn runs, Busy while only children of it work, Idle)
+// with its children, and its responder takes every prompt and message. A person types to an AI (Hub::apply, a Send
+// with a client), whose turn then opens, or which steers a turn that runs; the hub reads the AIs (observeFriends) after
+// each change, and wakes the AIs a new AI's note is for (wakeFriends). Each AI has the kind human turned off, since a
+// person typing is a change the model does not carry. Its clock moves in ticks of half kCoalesceMs.
 //
 // The steps it records, each with the code's state after it (the AIs configured, each AI's turn, children and kinds
 // off, the changes held for it, the time the oldest came, the new AIs waiting to be told it, the clock):
-//   open    an AI's turn opens (given what waits for it first, as Hub::giveNotes does before a prompt)
+//   give    the notes held for an AI left it: riding on a person's prompt, or in a turn of its own for a new AI
+//   open    an AI's turn opens (a person's prompt to it, idle)
 //   close   an AI's turn ends
 //   kids    a child agent of an AI comes or goes
 //   add     a new AI is configured
 //   mask    an AI sets the kinds it has off (nexus_bus_status notify)
 //   tick    time passes
-//   give    an AI is given notes: its turn about to open, or woken for a new AI
+// A person's prompt to an AI whose turn runs (a steer) is no step: nothing of the model changes, and a note given
+// then is a "give" step the spec refuses.
 //
 // The faults, for the tests that show the check can fail:
-//   --faulty-mid-turn     a hub that gives notes without asking whether the AI's turn runs
-//   --faulty-pips         a hub that reads an AI with a child running as working (pips told as starting work)
+//   --faulty-mid-turn     a driver whose activity reads idle for a moment while its turn runs, as a steer comes
+//   --faulty-pips         a driver whose activity flickers to idle and back as a child starts in a running turn
 //   --faulty-early        a hub whose clock runs a window ahead when it gives (held notes before their window)
-//   --faulty-unfiltered   a hub that reads no AI's kinds off to observe
+//   --faulty-unfiltered   a notify the walk records but never sends
 
 #include <cstdint>
 #include <cstdio>
@@ -32,12 +37,17 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "accounts/registry.h"
+#include "sync/actions.h"
 #include "sync/friend_notes.h"
+#include "sync/hub.h"
+#include "sync/sessions.h"
 
 namespace {
 
@@ -65,18 +75,42 @@ std::string q(const std::string& s) { return "\"" + s + "\""; }
 
 enum class Fault { None, MidTurn, Pips, Early, Unfiltered };
 
+// The driver layer as the hub sees it: every prompt and message taken.
+struct Responder : sync::Responder {
+    sync::SessionInfo defaults(const std::string& aiName) const override {
+        return sync::SessionInfo{aiName, sync::kDefaultHarness, "", "", ""};
+    }
+    std::vector<sync::SessionChange> prepareBus(sync::SessionId, const std::string&, std::string& why) override {
+        why.clear();
+        return {};
+    }
+    std::vector<sync::SessionChange> send(sync::SessionId, const std::string&) override { return {}; }
+    std::vector<sync::SessionChange> queue(sync::SessionId, const std::string&) override { return {}; }
+    std::vector<sync::SessionChange> stop(sync::SessionId) override { return {}; }
+    void sent(sync::SessionId, bool) override {}
+    void configured(sync::SessionId, const sync::SessionInfo&) override {}
+};
+
 struct Ai {
     bool working = false;
     unsigned kids = 0;
     sync::KindsOff off = 0;
+    sync::SessionId id = 0;
 };
+
+using Held = std::map<std::string, sync::FriendNotes::Held>;
+using Joined = std::map<std::string, std::vector<sync::FriendEvent>>;
 
 class Walk {
 public:
     explicit Walk(Fault fault) : fault_(fault) {
-        for (const auto& name : kStarting) present_.insert(name);
+        hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, &responder_);
+        hub_->goalsWith([this] { return now() + (early_ ? sync::kCoalesceMs : 0); });
+        for (const auto& name : kStarting) registry_.ais.push_back(accounts::AI{name, {}, {}});
+        if (!hub_->useAccounts(registry_, nullptr).empty()) fail("useAccounts");
         for (const auto& name : kAIs) ais_[name];
-        observe();   // the first reading: it tells nothing
+        for (const auto& name : kStarting) join(name);
+        hub_->observeFriends();     // the first reading: it tells nothing
     }
 
     void run(std::size_t steps) {
@@ -85,10 +119,12 @@ public:
 
     bool fired() const {
         switch (fault_) {
-        case Fault::None: return heldGiven_ > 0 && joinedGiven_ > 0 && masked_ > 0 && pipsSteps_ > 0 && capped_;
+        case Fault::None:
+            return heldGiven_ > 0 && joinedGiven_ > 0 && masked_ > 0 && pipsInTurn_ > 0 && steers_ > 0 &&
+                   busyStops_ > 0 && busySteers_ > 0;
         case Fault::MidTurn: return midTurn_;
         case Fault::Pips: return pipsTold_;
-        case Fault::Early: return early_;
+        case Fault::Early: return early_given_;
         case Fault::Unfiltered: return unfiltered_;
         }
         return false;
@@ -112,31 +148,70 @@ public:
     }
 
 private:
-    std::uint64_t now() const { return clock_ * kTick; }
+    std::uint64_t now() const { return 1'796'000'000'000 + clock_ * kTick; }
 
-    sync::FriendStatus status(const std::string& name) const {
-        const Ai& ai = ais_.at(name);
-        sync::FriendStatus f;
-        f.name = name;
-        const bool reads = ai.working || (fault_ == Fault::Pips && ai.kids > 0);
-        f.state = reads ? "working" : "idle";
-        f.pips = ai.kids + (ai.working ? 1 : 0);
-        f.children.assign(ai.kids, "");
-        return f;
+    std::string client() { return "walk"; }
+
+    void apply(sync::Action action) {
+        action.num = ++num_;
+        std::string why;
+        if (!hub_->apply(action, &why, client())) fail("apply: " + why);
     }
 
-    void observe() {
-        std::vector<sync::FriendStatus> all;
-        for (const auto& name : kAIs)
-            if (present_.contains(name)) all.push_back(status(name));
-        const auto off = [this](const std::string& name) { return ais_.at(name).off; };
-        notes_.observe(now(), all, {}, fault_ == Fault::Unfiltered ? std::function<sync::KindsOff(const std::string&)>{}
-                                                                    : off);
-        for (const auto& [to, held] : notes_.held())
-            for (const auto& e : held.events)
-                if (ais_.at(to).off & sync::bit(e.kind)) unfiltered_ = true;
-        for (const auto& [to, held] : notes_.held())
-            if (held.events.size() == sync::kMaxHeld) capped_ = true;
+    // A configured AI's session, and the kind human off for it (a person typing is no change of the model's).
+    void join(const std::string& name) {
+        sync::Action ensure;
+        ensure.kind = sync::ActionKind::Ensure;
+        ensure.aiName = name;
+        apply(ensure);
+        for (const auto& s : hub_->state().sessions())
+            if (s->info.aiName == name) ais_.at(name).id = s->id;
+        if (!ais_.at(name).id) fail("no session for " + name);
+        if (hub_->busStatus(ais_.at(name).id, "notify off human").find("Off: human.") == std::string::npos)
+            fail("notify off human for " + name);
+        present_.insert(name);
+    }
+
+    // What the supervisor tells the hub: Working while its turn runs, Busy while only children work, else Idle.
+    void tell(const std::string& name) {
+        const Ai& ai = ais_.at(name);
+        const auto activity = ai.working ? sync::Activity::Working : ai.kids ? sync::Activity::Busy : sync::Activity::Idle;
+        hub_->setActivity(ai.id, activity, (ai.working ? 1 : 0) + ai.kids);
+        hub_->setChildren(ai.id, ai.kids, {});
+    }
+
+    void person(const std::string& name, const std::string& text) {
+        sync::Action send;
+        send.kind = sync::ActionKind::Send;
+        send.session = ais_.at(name).id;
+        send.text = text;
+        apply(send);
+    }
+
+    // The notes that left each AI between `held`/`joined` and the hub's now, each its own "give" step.
+    void gives(const Held& held, const Joined& joined) {
+        Held h = held;
+        Joined j = joined;
+        const auto& nowHeld = hub_->friendNotes().held();
+        const auto& nowJoined = hub_->friendNotes().joined();
+        for (const auto& name : kAIs) {
+            const auto before = std::pair{held.find(name), joined.find(name)};
+            const bool heldLeft = before.first != held.end() && !nowHeld.contains(name);
+            const bool joinedLeft = before.second != joined.end() && !nowJoined.contains(name);
+            if (!heldLeft && !joinedLeft) continue;
+            const Ai& ai = ais_.at(name);
+            if (ai.working || ai.kids) midTurn_ = true;
+            if (heldLeft) {
+                ++heldGiven_;
+                if (now() < before.first->second.first + sync::kCoalesceMs) early_given_ = true;
+                h.erase(name);
+            }
+            if (joinedLeft) {
+                ++joinedGiven_;
+                j.erase(name);
+            }
+            record("give", name, 0, h, j);
+        }
     }
 
     std::string pick(bool presentOnly) {
@@ -146,70 +221,74 @@ private:
         return from[rnd(from.size())];
     }
 
-    // Hub::giveNotes: the notes for `name`, given only when its turn does not run (unless the fault forgets to ask).
-    bool give(const std::string& name) {
-        const Ai& ai = ais_.at(name);
-        const bool working = fault_ == Fault::MidTurn ? false : ai.working;
-        const auto before = notes_.held();
-        const auto joinedBefore = notes_.joined();
-        const std::uint64_t at = fault_ == Fault::Early ? now() + sync::kCoalesceMs : now();
-        const auto notes = notes_.take(name, at, working);
-        if (notes.empty()) return false;
-        if (ai.working) midTurn_ = true;
-        const auto it = before.find(name);
-        if (it != before.end() && !notes_.held().contains(name)) {
-            ++heldGiven_;
-            if (now() < it->second.first + sync::kCoalesceMs) early_ = true;
+    void open(const std::string& name) {
+        Ai& ai = ais_.at(name);
+        const Held held = hub_->friendNotes().held();
+        const Joined joined = hub_->friendNotes().joined();
+        if (ai.working) {
+            // A steer into the turn that runs: nothing changes, and no note goes in.
+            ++steers_;
+            const bool lag = fault_ == Fault::MidTurn;
+            if (lag) hub_->setActivity(ai.id, sync::Activity::Idle, 0);
+            early_ = fault_ == Fault::Early;
+            person(name, "steer");
+            early_ = false;
+            if (lag) tell(name);
+            gives(held, joined);
+            return;
         }
-        if (joinedBefore.contains(name)) ++joinedGiven_;
-        record("give", name);
-        return true;
+        if (ai.kids) ++busySteers_;     // Busy: a turn opens, and still no note (a child of it works)
+        early_ = fault_ == Fault::Early;
+        person(name, "go");
+        early_ = false;
+        gives(held, joined);
+        ai.working = true;
+        tell(name);
+        hub_->observeFriends();
+        record("open", name);
     }
 
     void step() {
         switch (rnd(fault_ == Fault::None ? 9 : 8)) {
-        case 0: {   // a turn opens: what waits for the AI first, as before a prompt
-            const auto name = pick(true);
-            Ai& ai = ais_.at(name);
-            if (ai.working) {
-                if (fault_ == Fault::MidTurn) give(name);
-                return;
-            }
-            give(name);
-            ai.working = true;
-            observe();
-            record("open", name);
+        case 0:
+        case 1:
+            open(pick(true));
             return;
-        }
-        case 1: {
+        case 2: {
             const auto name = pick(true);
             Ai& ai = ais_.at(name);
             if (!ai.working) return;
             ai.working = false;
-            observe();
+            tell(name);
+            hub_->observeFriends();
             record("close", name);
             return;
         }
-        case 2: {
+        case 3: {
             const auto name = pick(true);
             Ai& ai = ais_.at(name);
+            const unsigned was = ai.kids;
             ai.kids = ai.kids ? 0 : 1;
-            const auto held = notes_.held();
-            observe();
-            ++pipsSteps_;
-            if (notes_.held() != held) pipsTold_ = true;
+            if (ai.working) ++pipsInTurn_;
+            if (!ai.working && was && !ai.kids) ++busyStops_;
+            const auto held = hub_->friendNotes().held();
+            if (fault_ == Fault::Pips && ai.working && ai.kids) {
+                hub_->setActivity(ai.id, sync::Activity::Idle, 0);
+                hub_->observeFriends();
+            }
+            tell(name);
+            hub_->observeFriends();
+            if (ai.working && hub_->friendNotes().held() != held) pipsTold_ = true;
             record("kids", name, ai.kids);
             return;
         }
-        case 3:
-            return;
         case 4: {
-            if (rnd(4) != 0) return;   // added rarely, so the walk runs with two AIs a while first
-            const auto name = pick(false);
-            if (present_.contains(name)) return;
-            present_.insert(name);
-            observe();
-            record("add", name);
+            if (rnd(4) != 0 || present_.contains("c")) return;   // added once, after the walk ran a while with two
+            registry_.ais.push_back(accounts::AI{"c", {}, {}});
+            if (!hub_->useAccounts(registry_, nullptr).empty()) fail("useAccounts with c");
+            join("c");
+            hub_->observeFriends();
+            record("add", "c");
             return;
         }
         case 5: {
@@ -217,11 +296,21 @@ private:
             const auto name = pick(true);
             Ai& ai = ais_.at(name);
             sync::KindsOff off = 0;
+            std::string names;
             for (const auto kind : kMask)
-                if (rnd(4) == 0) off |= sync::bit(kind);
+                if (rnd(4) == 0) {
+                    off |= sync::bit(kind);
+                    names += (names.empty() ? "" : ",") + std::string(sync::kindName(kind));
+                }
             if (off == ai.off) return;
             ai.off = off;
-            notes_.turnedOff(name, off);
+            if (fault_ != Fault::Unfiltered) {
+                hub_->busStatus(ai.id, "notify on working,stopped,ai-added");
+                if (!names.empty()) hub_->busStatus(ai.id, "notify off " + names);
+            }
+            for (const auto& [to, held] : hub_->friendNotes().held())
+                for (const auto& e : held.events)
+                    if (ais_.at(to).off & sync::bit(e.kind)) unfiltered_ = true;
             ++masked_;
             record("mask", name);
             return;
@@ -231,20 +320,26 @@ private:
             record("tick", "a");
             return;
         case 7: {   // the AIs a new AI's note wakes (Hub::serveFriendNotes)
-            const auto wake = notes_.toWake([this](const std::string& name) {
-                return fault_ == Fault::MidTurn ? false : ais_.at(name).working;
-            });
-            if (!wake.empty()) give(wake[rnd(wake.size())]);
+            const Held held = hub_->friendNotes().held();
+            const Joined joined = hub_->friendNotes().joined();
+            early_ = fault_ == Fault::Early;
+            hub_->wakeFriends();
+            early_ = false;
+            gives(held, joined);
             return;
         }
-        default: {  // a run of turns by one AI, nobody else given anything: the cap on what is held
+        default: {  // a run of turns by one AI with nobody else given anything
             const auto name = pick(true);
             for (int n = 0; n < 8; ++n) {
                 Ai& ai = ais_.at(name);
-                if (!ai.working) give(name);
-                ai.working = !ai.working;
-                observe();
-                record(ai.working ? "open" : "close", name);
+                if (ai.working) {
+                    ai.working = false;
+                    tell(name);
+                    hub_->observeFriends();
+                    record("close", name);
+                } else {
+                    open(name);
+                }
             }
             return;
         }
@@ -266,12 +361,15 @@ private:
     }
 
     void record(const std::string& op, const std::string& name, unsigned n = 0) {
+        record(op, name, n, hub_->friendNotes().held(), hub_->friendNotes().joined());
+    }
+
+    void record(const std::string& op, const std::string& name, unsigned n, const Held& held, const Joined& joined) {
         std::string presentSet = "{";
         for (const auto& p : present_) presentSet += (presentSet.size() > 1 ? ", " : "") + q(p);
         presentSet += "}";
-        const auto& held = notes_.held();
-        const auto& joined = notes_.joined();
         const Ai& ai = ais_.at(name);
+        const std::uint64_t base = 1'796'000'000'000;
         std::ostringstream r;
         r << "[op |-> " << q(op) << ", a |-> " << q(name) << ", n |-> " << n << ", K |-> " << offOf(ai)
           << ", present |-> " << presentSet
@@ -290,7 +388,7 @@ private:
              })
           << ", first |-> " << fnOf([&](const std::string& x) {
                  const auto it = held.find(x);
-                 return std::to_string(it == held.end() ? 0 : it->second.first / kTick);
+                 return std::to_string(it == held.end() ? 0 : (it->second.first - base) / kTick);
              })
           << ", joined |-> " << fnOf([&](const std::string& x) {
                  std::string s = "<<";
@@ -303,12 +401,18 @@ private:
     }
 
     Fault fault_;
-    sync::FriendNotes notes_;
+    sync::MemoryStore store_;
+    Responder responder_;
+    accounts::Registry registry_;
+    std::unique_ptr<sync::Hub> hub_;
     std::map<std::string, Ai> ais_;
     std::set<std::string> present_;
     std::uint64_t clock_ = 0;
-    std::size_t heldGiven_ = 0, joinedGiven_ = 0, masked_ = 0, pipsSteps_ = 0;
-    bool capped_ = false, midTurn_ = false, pipsTold_ = false, early_ = false, unfiltered_ = false;
+    std::uint64_t num_ = 0;
+    bool early_ = false;
+    std::size_t heldGiven_ = 0, joinedGiven_ = 0, masked_ = 0, pipsInTurn_ = 0, steers_ = 0, busyStops_ = 0,
+                busySteers_ = 0;
+    bool midTurn_ = false, pipsTold_ = false, early_given_ = false, unfiltered_ = false;
     std::vector<std::string> trace_;
 };
 
@@ -328,7 +432,7 @@ int main(int argc, char** argv) {
     const Fault fault = argc < 5 ? Fault::None : faults.at(argv[4]);
     // A walk that never did what its check is about would pass for the wrong reason: try the seed's next attempts until
     // one does.
-    for (std::uint64_t attempt = 0; attempt < 1000; ++attempt) {
+    for (std::uint64_t attempt = 0; attempt < 200; ++attempt) {
         rngState = (seed * 1000 + attempt) * 0x9E3779B97F4A7C15ull + 1;
         Walk walk(fault);
         walk.run(steps);
@@ -337,5 +441,5 @@ int main(int argc, char** argv) {
             return 0;
         }
     }
-    fail("no walk from seed " + std::to_string(seed) + " did what its check is about in 1000 attempts");
+    fail("no walk from seed " + std::to_string(seed) + " did what its check is about in 200 attempts");
 }

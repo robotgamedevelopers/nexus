@@ -31,7 +31,8 @@
 (* for (JoinedGiven).                                                      *)
 (*                                                                         *)
 (* The reversed witnesses (models/witnesses/WFriendPush*.cfg), each a bug  *)
-(* the design rules out: a note given mid-turn, a pip that is told, a     *)
+(* the design rules out: a note given mid-turn (or while Busy), a pip     *)
+(* told while the turn runs, a                                            *)
 (* change told to its own AI, a note given before the window, a kind held *)
 (* though turned off. Bound to the code by FriendPushTrace.tla, whose      *)
 (* traces tests/model/friend_push_walk.cpp writes from the real class.     *)
@@ -98,25 +99,32 @@ Emit(F, a, k) ==
     /\ held' = [r \in AIs |-> IF r \in To(F, a, k) THEN Hold(held[r], [k |-> k, a |-> a]) ELSE held[r]]
     /\ first' = [r \in AIs |-> IF r \in To(F, a, k) /\ held[r] = <<>> THEN clock ELSE first[r]]
 
+\* What friends see of an AI: working while its turn runs or a child of it works (the strip's Busy is working too).
+Shown(a) == st[a] = "working" \/ kids[a] > 0
+
+\* A turn opening or ending is told only where it changes what friends see: with a child at work it was working already.
 Open(F, a) ==
     /\ a \in present /\ st[a] = "idle"
     /\ st' = [st EXCEPT ![a] = "working"]
-    /\ Emit(F, a, "working")
+    /\ IF kids[a] = 0 THEN Emit(F, a, "working") ELSE UNCHANGED <<held, first>>
     /\ UNCHANGED <<present, kids, off, joined, clock>>
 
 Close(F, a) ==
     /\ a \in present /\ st[a] = "working"
     /\ st' = [st EXCEPT ![a] = "idle"]
-    /\ Emit(F, a, "stopped")
+    /\ IF kids[a] = 0 THEN Emit(F, a, "stopped") ELSE UNCHANGED <<held, first>>
     /\ UNCHANGED <<present, kids, off, joined, clock>>
 
-\* A child agent comes or goes: the window's pips change, and nothing is told (Glenn: never push on pips). With "pips",
-\* the AI reads as working while a child runs, so a child coming to an idle AI is told as it starting work.
+\* A child agent comes or goes: the window's pips change, and nothing is told (Glenn: never push on pips), unless it
+\* changes what friends see: a background child starting with no turn running (idle to Busy) is starting work, and
+\* the last one ending (Busy to idle) is stopping it. With "pips", every child that comes is told, its turn running or
+\* not.
 Kids(F, a, n) ==
     /\ a \in present /\ n /= kids[a]
     /\ kids' = [kids EXCEPT ![a] = n]
-    /\ IF "pips" \in F /\ st[a] = "idle" /\ n > 0
-       THEN Emit(F, a, "working")
+    /\ IF "pips" \in F /\ n > kids[a] THEN Emit(F, a, "working")
+       ELSE IF st[a] = "idle" /\ kids[a] = 0 THEN Emit(F, a, "working")
+       ELSE IF st[a] = "idle" /\ n = 0 THEN Emit(F, a, "stopped")
        ELSE UNCHANGED <<held, first>>
     /\ UNCHANGED <<present, st, off, joined, clock>>
 
@@ -144,11 +152,12 @@ Tick ==
     /\ UNCHANGED <<present, st, kids, off, held, first, joined>>
 
 \* What waits for r is given it, when its turn is about to open or it is woken for a new AI: the new AIs, each its own
-\* note, and the held changes once the oldest is a window old (FriendNotes::take). Never while its turn runs.
+\* note, and the held changes once the oldest is a window old (FriendNotes::ready, given). Never while its turn runs
+\* or a child of it works (Hub::notesGivable).
 Aged(F, r) == held[r] /= <<>> /\ ("early" \in F \/ clock >= first[r] + Window)
 Give(F, r) ==
     /\ r \in present
-    /\ "mid" \in F \/ st[r] = "idle"
+    /\ "mid" \in F \/ ~Shown(r)
     /\ joined[r] /= <<>> \/ Aged(F, r)
     /\ joined' = [joined EXCEPT ![r] = <<>>]
     /\ held' = IF Aged(F, r) THEN [held EXCEPT ![r] = <<>>] ELSE held
@@ -163,7 +172,7 @@ NextWith(F) ==
 
 Next == NextWith({})
 
-Fairness == \A a \in AIs : WF_vars(Close({}, a)) /\ SF_vars(Give({}, a))
+Fairness == \A a \in AIs : WF_vars(Close({}, a)) /\ WF_vars(Kids({}, a, 0)) /\ SF_vars(Give({}, a))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -184,13 +193,14 @@ Filtered ==
 \* r given a note: a new AI's note or its held changes leave it, by no change of the kinds it has off.
 Given(r) == off'[r] = off[r] /\ ((joined[r] /= <<>> /\ joined'[r] = <<>>) \/ (held[r] /= <<>> /\ held'[r] = <<>>))
 
-NoMidTurn == [][\A r \in AIs : Given(r) => st[r] = "idle"]_vars
+NoMidTurn == [][\A r \in AIs : Given(r) => ~Shown(r)]_vars
 
 Coalesced == [][\A r \in AIs : (off'[r] = off[r] /\ held[r] /= <<>> /\ held'[r] = <<>>) => clock >= first[r] + Window]_vars
 
 HeldBounded == \A r \in AIs : Len(held[r]) <= MaxHeld
 
-PipsQuiet == [][\A a \in AIs : kids'[a] /= kids[a] => (held' = held /\ joined' = joined)]_vars
+\* A child coming or going that leaves what friends see as it was holds nothing.
+PipsQuiet == [][\A a \in AIs : (kids'[a] /= kids[a] /\ st[a] = "working") => (held' = held /\ joined' = joined)]_vars
 
 \* A new AI's note reaches every AI it waits for: given, or the AI turned ai-added off.
 JoinedGiven == \A r \in AIs : joined[r] /= <<>> ~> joined[r] = <<>>

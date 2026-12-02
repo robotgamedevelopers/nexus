@@ -65,8 +65,8 @@ NeverToSelf == Q!NeverToSelf
 Filtered == Q!Filtered
 HeldBounded == Q!HeldBounded
 Given(r) == off'[r] = off[r] /\ ((joined[r] /= <<>> /\ joined'[r] = <<>>) \/ (held[r] /= <<>> /\ held'[r] = <<>>))
-NoMidTurn == [][\A r \in TraceAIs : Given(r) => st[r] = "idle"]_traceVars
+NoMidTurn == [][\A r \in TraceAIs : Given(r) => (st[r] = "idle" /\ kids[r] = 0)]_traceVars
 Coalesced == [][\A r \in TraceAIs : (off'[r] = off[r] /\ held[r] /= <<>> /\ held'[r] = <<>>) =>
                                         clock >= first[r] + TraceWindow]_traceVars
-PipsQuiet == [][\A a \in TraceAIs : kids'[a] /= kids[a] => (held' = held /\ joined' = joined)]_traceVars
+PipsQuiet == [][\A a \in TraceAIs : (kids'[a] /= kids[a] /\ st[a] = "working") => (held' = held /\ joined' = joined)]_traceVars
 =============================================================================
