@@ -320,7 +320,9 @@ slot in the host's one ledger, counted with every other build on the machine, an
 
 - Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
-  (the whole disk). A limited AI keeps `:minimal` and its own directory.
+  (the whole disk). A limited AI keeps `:minimal` and its own directory. Both read the system perl runtime
+  (`/System/Library/Perl`, read only), which `:minimal` leaves out and `/usr/bin/shasum` and the other `/usr/bin` perl
+  scripts need to start.
 - Claude, for an AI that is not limited (`drivers/claude/src/wall.ts` `processWallDirs`): its sandbox and file tools
   get a limited AI's reads and writes, widened to the wall's directories, never all of the home directory. A wall
   directory that holds or is inside a path the driver protects (the session's own `.claude` settings, `~/.nexus`, a
