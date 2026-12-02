@@ -52,7 +52,8 @@ def native_args(args):
         rest["body"] = "In reply to message bus id " + args["reply_to"] + "\n\n" + rest["body"]
     return rest
 STATUS = "nexus_bus_status"
-ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status"]
+ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status", "notify"]
+KINDS = r"[a-z-]+(?:,[a-z-]+)*"
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
 WHO_HELP = ("Action who lists every Nexus AI, one line each: name, state (working, idle, down or configured), pips "
             "(the cells of its working strip: its turn plus each child agent or background program) and how long it "
@@ -61,7 +62,10 @@ WHO_HELP = ("Action who lists every Nexus AI, one line each: name, state (workin
             "AI in full: also its goal, model and effort, account and credits left, the tool it runs, the messages "
             "waiting for it, its restarts today, what it says of itself, its seat and the messages you sent it with "
             "their stages. Lines are tab-separated. Action status sets what friends read of you: text (what you work "
-            "on, one line) or taking (open or busy for new work, or clear for both).")
+            "on, one line) or taking (open or busy for new work, or clear for both). Nexus also tells you of your friends "
+            "without asking, at the start of your next turn: action notify shows which kinds you get, and notify with "
+            "on or off (kinds, comma separated) turns them on or off: working, stopped, credits, credits-low, online, "
+            "account, model, human, goal, compaction, ai-added, ai-removed, restart, delivery, wake-from-others.")
 STATUS_TOOL = {"name":STATUS,"description":"See what your friends in Nexus are doing, inspect delivery status for this "
                "conversation, or ask where a message you sent is (action delivery, with the id its send receipt gave): "
                "queued, delivered in a turn, or wake failed, with the time of each. " + WHO_HELP,
@@ -69,7 +73,9 @@ STATUS_TOOL = {"name":STATUS,"description":"See what your friends in Nexus are d
                                                              "id":{"type":"string","pattern":"^" + NATIVE_ID + "$"},
                                                              "name":{"type":"string","pattern":"^" + NAME + "$"},
                                                              "text":{"type":"string","pattern":"^[^\\r\\n\\t]{1,200}$"},
-                                                             "taking":{"type":"string","enum":["open","busy","clear"]}},
+                                                             "taking":{"type":"string","enum":["open","busy","clear"]},
+                                                             "on":{"type":"string","pattern":"^" + KINDS + "$","maxLength":256},
+                                                             "off":{"type":"string","pattern":"^" + KINDS + "$","maxLength":256}},
                               "required":["action"],"additionalProperties":False}}
 
 
@@ -88,6 +94,10 @@ def status_action(args):
         if set(args) == {"action", "taking"} and args["taking"] in ("open", "busy", "clear"):
             return "status " + args["taking"]
         return None
+    if args["action"] == "notify" and len(args) == 2:
+        (key, value), = ((k, v) for k, v in args.items() if k != "action")
+        ok = key in ("on", "off") and isinstance(value, str) and len(value) <= 256 and re.fullmatch(KINDS, value)
+        return f"notify {key} {value}" if ok else None
     if args["action"] == "who" and set(args) == {"action", "name"}:
         return "who " + args["name"] if isinstance(args["name"], str) and re.fullmatch(NAME, args["name"]) else None
     return args["action"] if set(args) == {"action"} else None
