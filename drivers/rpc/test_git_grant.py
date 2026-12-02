@@ -42,6 +42,7 @@ def fleet_ssh_argv(arguments, home, cwd, tmp=()):
 
 class FakeGrant:
     directory = Path("/private/var/tmp/nexus-git-x")
+    helper = Path("/private/var/tmp/nexus-git-501")
     sockets = (Path("/private/var/tmp/nexus-git-x/git-upload-pack"), Path("/private/var/tmp/nexus-git-x/git-receive-pack"))
     env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "user"}
 
@@ -101,6 +102,8 @@ class Profile(unittest.TestCase):
             self.assertEqual(setting(command, "features.network_proxy="), "features.network_proxy=true")
             self.assertEqual(setting(command, profile + ".unix_sockets="), profile + ".unix_sockets=" + sockets)
         self.assertIn('GIT_CONFIG_KEY_0="protocol.ext.allow"', setting(command, "shell_environment_policy.set="))
+        # The login's helper directory, which every URL names, is read and never written.
+        self.assertEqual(self.filesystem(command)[json.dumps(str(FakeGrant.helper))], '"read"')
 
     def test_a_limited_ai_runs_git_without_the_persons_gitconfig(self):
         self.assertNotIn("GIT_CONFIG_GLOBAL", setting(self.command(), "shell_environment_policy.set="))
@@ -706,6 +709,48 @@ class GrantFunctional(unittest.TestCase):
         self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack"] + ["git-upload-pack"] * 3)
 
 
+    @unittest.skipUnless(shutil.which("git") and Path("/usr/bin/nc").exists(), "requires git and /usr/bin/nc")
+    def test_a_remote_kept_from_a_turn_that_did_not_hold_the_directory_fetches_the_next_turn(self):
+        # Johnny, 2026-12-02: a remote set to the URL a turn's git used failed the next turn ("No such file or
+        # directory" on git-connect) when that turn had served from a fresh directory.
+        root = Path(tempfile.mkdtemp(dir="/private/tmp" if sys.platform == "darwin" else None))
+        self.addCleanup(shutil.rmtree, root)
+        bare = root / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        work = root / "work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+        (work / "a").write_text("a\n")
+        git = ["git", "-C", str(work), "-c", "user.name=T", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "add", "a"], check=True)
+        subprocess.run([*git, "commit", "-qm", "a"], check=True)
+
+        async def spawn(argv):
+            service, _ = argv[-1].split()
+            return await asyncio.create_subprocess_exec(service, str(bare), stdin=asyncio.subprocess.PIPE,
+                                                        stdout=asyncio.subprocess.PIPE)
+
+        async def call(grant, *args):
+            env = {**os.environ, **grant.env, "GIT_CONFIG_GLOBAL": "/dev/null"}
+            proc = await asyncio.create_subprocess_exec(*git, *args, env=env, stderr=asyncio.subprocess.PIPE)
+            _, err = await asyncio.wait_for(proc.communicate(), 30)
+            return proc.returncode, err
+
+        async def run():
+            async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)):
+                async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)) as second:
+                    # The URL this turn's git used, kept in the remote by hand, as Johnny did.
+                    key = next(second.env[k] for k in second.env if second.env[k].startswith("url.ext::"))
+                    url = key[len("url."):-len(".insteadOf")] + "o/r.git"
+                    self.assertEqual(await call(second, "remote", "add", "origin", url), (0, b""))
+                    code, err = await call(second, "push", "-q", "origin", "main")
+                    self.assertEqual(code, 0, err)
+            async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)) as later:
+                code, err = await call(later, "fetch", "-q", "origin", "main")
+                self.assertEqual(code, 0, err)
+
+        asyncio.run(run())
+
+
 class GrantDirectory(unittest.TestCase):
     """An ext:: URL naming the git-connect helper, kept in a remote, failed the next turn ("No such file"): each turn's
     grant had a fresh directory. An AI's grant directory is now the same every turn and across driver restarts."""
@@ -732,6 +777,38 @@ class GrantDirectory(unittest.TestCase):
         # Another AI has its own.
         other, _, _ = self.open(GitGrant(ai="stella", base=str(self.base)))
         self.assertNotEqual(other, first)
+
+    def test_a_url_from_any_turn_names_a_helper_that_stays(self):
+        """Johnny, 2026-12-02: "The first fetch died with 'No such file or directory' on git-connect and 'fatal: Could
+        not read from remote repository,' and I had to point the remote at the new helper by hand." A turn that could
+        not hold the AI's own directory (another driver of the same AI held it, or the AI had no name) served from a
+        fresh directory and named it in its URL; the directory went with the turn, and a remote kept with that URL
+        broke. Every URL now names the login's own helper, which stays; the helper finds the turn's sockets through
+        NEXUS_GIT_GRANT."""
+        def helper(env):
+            # url.ext::/bin/sh <helper> <directory> %S .insteadOf
+            return Path(env["GIT_CONFIG_KEY_1"].split()[1])
+
+        async def run():
+            kept = []
+            async with GitGrant(ai="johnny", base=str(self.base)) as held:
+                kept.append((held.env, held.directory))
+                async with GitGrant(ai="johnny", base=str(self.base)) as second:
+                    kept.append((second.env, second.directory))
+            async with GitGrant(ai="", base=str(self.base)) as nameless:
+                kept.append((nameless.env, nameless.directory))
+            return kept
+        kept = asyncio.run(run())
+        self.open(GitGrant(ai="johnny", base=str(self.base)))
+        for env, directory in kept:
+            self.assertTrue(helper(env).is_file(), helper(env))
+            self.assertEqual(helper(env), self.base / f"nexus-git-{os.getuid()}" / "git-connect")
+            self.assertEqual(env.get("NEXUS_GIT_GRANT"), str(directory))
+        # The login's helper directory is its own, mode 0700, and holds the helper alone.
+        shared = self.base / f"nexus-git-{os.getuid()}"
+        self.assertEqual(shared.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(sorted(p.name for p in shared.iterdir()), ["git-connect"])
+
 
     def test_a_link_the_sandbox_left_is_replaced_never_written_through(self):
         directory, _, _ = self.open(GitGrant(ai="johnny", base=str(self.base)))

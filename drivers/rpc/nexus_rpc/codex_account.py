@@ -174,6 +174,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     access.update({str(path): "none" for path in sorted(resolved)})
     if git_grant:
         access[str(git_grant.directory)] = "read"
+        if git_grant.helper:
+            access[str(git_grant.helper)] = "read"
     # ssh's host keys and host aliases, never a key: the more specific read wins over ~/.ssh's none.
     for name in ("known_hosts", "config", "config.d"):
         if (operator / ".ssh" / name).exists():

@@ -513,8 +513,10 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
               await asyncio.to_thread(room_setup, keep_out, home, routes)) if root else None)
     if setup and git_grant and not admin:
         # The AI's own GitHub repository through the driver (git_grant.py): its git pushes and fetches there with no
-        # key in the wall. A work route's own GitHub settings, when there are any, come after and win.
-        setup = {**setup, "writes": [git_grant.directory], "env": {**git_grant.env, **setup["env"]}}
+        # key in the wall. A work route's own GitHub settings, when there are any, come after and win. The login's
+        # helper directory, which every URL names (git_grant.GitGrant._helper), is read and never written.
+        reads = [*setup["reads"], *([git_grant.helper] if git_grant.helper else [])]
+        setup = {**setup, "reads": reads, "writes": [git_grant.directory], "env": {**git_grant.env, **setup["env"]}}
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)
