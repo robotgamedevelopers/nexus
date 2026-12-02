@@ -392,64 +392,6 @@ bool Engine::startThroughManager(std::string* why) {
     return true;
 }
 
-bool Engine::confirm(const std::string& target, const Job& job, std::vector<std::string>* problems) {
-    ServerSeen seen;
-    const Status s = control_.status(&seen);
-    if (!s.is_ok()) {
-        problems->push_back(s.message());
-        return false;
-    }
-    if (!seen.serving || seen.legacy || seen.build != target || seen.draining) {
-        problems->push_back(!seen.serving ? std::string("no server answers SERVING")
-                                          : "the server serves " + (seen.build.empty() ? std::string("none") : seen.build) +
-                                                (seen.draining ? " and is draining" : "") + ", not " + target);
-        return false;
-    }
-    if (seen.pid == 0) {
-        problems->push_back("the server does not say its process on `status`");
-        return false;
-    }
-    bool ok = true;
-    if (!underJob(seen.pid, job)) {
-        problems->push_back("the server (process " + std::to_string(seen.pid) + ") does not run under " + job.name +
-                            (job.pid > 0 ? " (process " + std::to_string(job.pid) + ")" : std::string(", which is not running")));
-        ok = false;
-    }
-    Processes after;
-    bool known = false;
-    std::string why;
-    if (!control_.processes(&after, &known, &why)) {
-        problems->push_back(known || !why.empty() ? "its `processes` did not read: " + why
-                                                  : std::string("it does not answer `processes`"));
-        return false;
-    }
-    if (after.session != options_.session) {
-        problems->push_back("it runs in a " + after.session + " session" +
-                            (options_.session == "login" ? ", where the login keychain is not readable"
-                                                          : ", not the " + options_.session + " session"));
-        ok = false;
-    }
-    if (before_.serving && before_.pid == seen.pid && before_.known) {
-        for (const auto& [id, pid] : before_.processes.drivers) {
-            const auto it = after.drivers.find(id);
-            if (it == after.drivers.end() || it->second != pid || !os_.alive(pid)) {
-                problems->push_back("session " + std::to_string(id) + "'s driver (process " + std::to_string(pid) +
-                                    ") did not go on through the swap");
-                ok = false;
-            }
-        }
-        for (const auto& [name, pid] : before_.processes.services) {
-            const auto it = after.services.find(name);
-            if (it == after.services.end() || it->second != pid || !os_.alive(pid)) {
-                problems->push_back("service " + name + " (process " + std::to_string(pid) +
-                                    ") did not go on through the swap");
-                ok = false;
-            }
-        }
-    }
-    return ok;
-}
-
 int Engine::run(const std::string& hash, Result& r) {
     std::string why;
     const std::optional<Job> job = manager_.find(&why);
@@ -477,11 +419,6 @@ int Engine::run(const std::string& hash, Result& r) {
         return r.exit;
     }
     emit("inspected");
-    // The canary's baseline: each AI's readiness on the build before, from its own drivers, before anything changes.
-    if (options_.canary && options_.fault != Fault::NoCanary && before_.serving && !before_.build.empty() &&
-        before_.build != hash) {
-        before_.canaryRan = options_.canary(before_.build, &before_.ready, &before_.canaryWhy);
-    }
     if (before_.outside) {
         r.out.push_back("the server (process " + std::to_string(before_.pid) + ") runs outside " + job->name +
                         (before_.outsideSupervisor > 0
@@ -517,190 +454,62 @@ int Engine::run(const std::string& hash, Result& r) {
         emit("deferred");
         return r.exit;
     }
-    if (hc == handover::kExitRolledBack) {
-        r.exit = kExitRolledBack;
-        emit("rolled-back");
-        return r.exit;
-    }
-    if (hc != handover::kExitOk) {
-        r.exit = hc == handover::kExitRefused || hc == handover::kExitBusy || hc == handover::kExitUsage ? hc : kExitFailed;
+    if (hc == handover::kExitRefused || hc == handover::kExitBusy || hc == handover::kExitUsage) {
+        // Refused before anything changed: the build before serves on as it was.
+        r.exit = hc;
         emit("failed");
         return r.exit;
     }
-    emit("handed");
-    if (options_.fault == Fault::NoConfirm) {
+    if (hc == handover::kExitOk) {
+        emit("handed");
+    }
+    if (options_.fault == Fault::NoCheck) {
         r.out.push_back("installed " + hash);
         r.exit = kExitOk;
-        emit("confirmed");
+        emit("installed");
         return r.exit;
     }
-    std::string jw;
-    const std::optional<Job> now = manager_.find(&jw);
-    std::vector<std::string> problems;
-    if (now && confirm(hash, *now, &problems)) {
-        ServerSeen seen;
-        (void)control_.status(&seen);
-        const bool swapped = before_.serving && before_.pid == seen.pid;
-        emit("canary");
-        std::vector<std::string> lost;
-        if (!canary(hash, swapped, &lost, r)) {
-            for (const std::string& p : lost) {
-                r.err.push_back(p);
-            }
-            emit("rollback");
-            return rollback(hash, now, r);
-        }
-        r.out.push_back("installed " + hash + ": serving under " + now->name + " (process " + std::to_string(seen.pid) +
-                        "), in the " + options_.session + " session");
-        if (swapped) {
-            r.out.push_back("swapped in place: " + std::to_string(before_.processes.drivers.size()) + " drivers and " +
-                            std::to_string(before_.processes.services.size()) +
-                            " services went on, the same processes");
-        } else if (before_.serving) {
-            r.out.push_back("handed over at a quiet point: no turn or background agent was open; drivers start again at "
-                            "the next prompt, and services were started again by the new server");
-        }
-        r.exit = kExitOk;
-        emit("confirmed");
-        return r.exit;
-    }
-    if (!now) {
-        problems.push_back(jw.empty() ? "the service manager's job is gone" : jw);
-    }
-    for (const std::string& p : problems) {
-        r.err.push_back("not confirmed: " + p);
-    }
-    emit("rollback");
-    return rollback(hash, now, r);
-}
-
-// The canary (models/Install.tla Canary): each AI's driver of the target, started fresh from its build, against each
-// AI's readiness on the build before (inspect ran it there). Never the drivers the server runs: after a swap those
-// were adopted and still run the build before's code (witness canary-adopted).
-bool Engine::canary(const std::string& target, bool swapped, std::vector<std::string>* problems, Result& r) {
-    if (!options_.canary || options_.fault == Fault::NoCanary) {
-        return true;
-    }
-    if (!before_.canaryRan) {
-        r.out.push_back("canary: " + (before_.canaryWhy.empty() ? std::string("no build served before") : before_.canaryWhy) +
-                        ", so no AI's readiness before to compare with");
-        return true;
-    }
-    const std::string build = options_.fault == Fault::CanaryAdopted && swapped ? before_.build : target;
-    std::vector<AIReady> after;
-    std::string why;
-    std::vector<std::string> lost;
-    if (!options_.canary(build, &after, &why)) {
-        lost.push_back("the canary could not check the target's drivers: " + why);
-    } else {
-        lost = lostReadiness(before_.ready, after);
-    }
-    if (lost.empty()) {
-        r.out.push_back("canary: every AI ready before is ready on " + target + " (" + std::to_string(after.size()) +
-                        " checked, their drivers started from the build, no provider asked)");
-        return true;
-    }
-    std::string line;
-    for (const std::string& l : lost) {
-        line += (line.empty() ? "" : "; ") + l;
-    }
-    if (options_.force) {
-        r.err.push_back("kept with --force, though the canary found the target stops " + line);
-        return true;
-    }
-    problems->push_back("not kept: the target stops " + line);
-    return false;
-}
-
-int Engine::rollback(const std::string& hash, const std::optional<Job>& now, Result& r) {
-    if (!before_.serving || before_.build.empty() || before_.build == hash) {
-        r.err.push_back("no other build served before, so there is nothing to roll back to");
-        r.exit = kExitFailed;
-        emit("failed");
-        return r.exit;
-    }
-    // Back to the build before only by a swap, the same process and its work going on (models/Install.tla
-    // RollbackSwap). A server that serves and cannot be swapped back is left serving the target: a rollback never ends
-    // work (NeverCutsWork, witness rollback-stop; the studio, 2026-11-30: a rollback that could not swap was ended by
-    // its supervisor with every turn). Only with no server serving does the job start the build before.
+    // One look (models/Install.tla Check): the target serves, not draining. Nothing is put back here.
     ServerSeen seen;
-    (void)control_.status(&seen);
-    std::string cannot;
-    if (seen.serving) {
-        std::string sw;
-        if (!now) {
-            cannot = "the service manager's job is gone";
-        } else if (!underJob(seen.pid, *now)) {
-            cannot = "it runs outside " + now->name;
-        } else if (!supervisorKeepsSwap(*now, &sw)) {
-            cannot = now->name + "'s supervisor " + sw;
-        } else if (!buildStates(before_.build, kSwapFormatName, kSwapRecordVersion)) {
-            cannot = "build " + before_.build + " takes no swap";
-        }
-    }
-    if (!cannot.empty() && options_.fault != Fault::RollbackStop) {
-        r.err.push_back("not rolled back: the server (process " + std::to_string(seen.pid) + ") serves " +
-                        (seen.build.empty() ? std::string("its build") : seen.build) + " and cannot be swapped back to " +
-                        before_.build + " (" + cannot + "), and a rollback never stops work: it serves on, nothing was "
-                        "ended. Fix what the confirm or the canary found, then install again, or roll back at a quiet point with "
-                        "`nexus-server install " + before_.build + "`");
-        r.exit = kExitFailed;
-        emit("failed");
+    const Status s = control_.status(&seen);
+    if (hc == handover::kExitOk && s.is_ok() && seen.serving && !seen.legacy && seen.build == hash && !seen.draining) {
+        r.out.push_back("installed " + hash + ": serving" +
+                        (seen.pid > 0 ? " (process " + std::to_string(seen.pid) + ")" : std::string()) +
+                        (before_.serving && before_.pid > 0 && before_.pid == seen.pid ? ", swapped in place" : ""));
+        r.exit = kExitOk;
+        emit("installed");
         return r.exit;
     }
-    const bool swapBack = seen.serving && cannot.empty();
-    std::vector<std::string> rout;
-    std::vector<std::string> rerr;
-    const int rc = handover_(before_.build, swapBack, false, &rout, &rerr);
-    r.out.insert(r.out.end(), rout.begin(), rout.end());
-    r.err.insert(r.err.end(), rerr.begin(), rerr.end());
-    if (rc == handover::kExitOk) {
-        r.out.push_back("rolled back to " + before_.build + ", which serves");
-        r.exit = kExitRolledBack;
-        emit("rolled-back");
-        return r.exit;
+    std::string why = hc != handover::kExitOk ? "the handover exited " + std::to_string(hc)
+                      : !s.is_ok()            ? s.message()
+                                              : std::string();
+    return notServing(hash, why, r);
+}
+
+int Engine::notServing(const std::string& hash, const std::string& why, Result& r) {
+    ServerSeen seen;
+    const Status s = control_.status(&seen);
+    const std::string now = !s.is_ok() ? "no server answers (" + s.message() + ")"
+                            : !seen.serving ? std::string("no server answers SERVING")
+                            : seen.legacy   ? std::string("a server from before placed builds serves")
+                                            : "build " + (seen.build.empty() ? std::string("none") : seen.build) +
+                                                  (seen.draining ? " is draining" : " serves");
+    std::string line = "install " + hash + " FAILED: the build did not come up; " + now;
+    if (!why.empty()) {
+        line += " (" + why + ")";
     }
-    r.err.push_back("the rollback to " + before_.build + " did not finish (handover exit " + std::to_string(rc) +
-                    "); `nexus-server handover status`");
+    line += ". Its log is " + serverDir_ + "/server.log.";
+    const bool previousServes = s.is_ok() && seen.serving && !seen.legacy && !seen.draining && seen.build == before_.build;
+    if (before_.serving && !before_.build.empty() && before_.build != hash && !previousServes) {
+        line += " To put back the build that served before: nexus-server install " + before_.build;
+    } else if (!previousServes) {
+        line += " No other build served before it: `nexus-server builds list` names the placed builds, and "
+                "`nexus-server install <hash>` puts one in place";
+    }
+    r.err.push_back(line);
     r.exit = kExitFailed;
     emit("failed");
     return r.exit;
-}
-
-std::string pinDriversToBuild(const std::string& text, const std::string& serverDir, const std::string& build) {
-    const std::string from = trimSlash(serverDir) + "/current/";
-    const std::string to = trimSlash(serverDir) + "/builds/" + build + "/";
-    std::string out;
-    std::size_t at = 0;
-    for (std::size_t hit = text.find(from); hit != std::string::npos; hit = text.find(from, at)) {
-        out.append(text, at, hit - at);
-        out += to;
-        at = hit + from.size();
-    }
-    out.append(text, at, std::string::npos);
-    return out;
-}
-
-std::vector<std::string> lostReadiness(const std::vector<AIReady>& before, const std::vector<AIReady>& after) {
-    std::vector<std::string> lost;
-    for (const AIReady& a : after) {
-        if (a.ready) {
-            continue;
-        }
-        const bool wasReady = std::any_of(before.begin(), before.end(),
-                                          [&](const AIReady& b) { return b.name == a.name && b.ready; });
-        if (wasReady) {
-            lost.push_back(a.name + ": " + (a.reason.empty() ? std::string("not ready") : a.reason));
-        }
-    }
-    // An AI ready before that the target's check does not list at all is lost too: its driver line is gone.
-    for (const AIReady& b : before) {
-        const bool listed = std::any_of(after.begin(), after.end(), [&](const AIReady& a) { return a.name == b.name; });
-        if (b.ready && !listed) {
-            lost.push_back(b.name + ": the target's check does not list it");
-        }
-    }
-    return lost;
 }
 
 // ---- the real ports ----
@@ -1130,44 +939,36 @@ std::unique_ptr<Control> makeControl(const std::string& serverDir) {
 }
 
 std::string help() {
-    return "nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--force] [--dir DIR]\n"
-           "  puts a tested build in place of the running server, under the service manager, from any session:\n"
+    return "nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]\n"
+           "  updates the server to a tested build, under the service manager, from any session:\n"
            "  1. check: a build directory is placed with its evidence (`builds place`; refused without it), a hash\n"
            "     must be placed and tested\n"
            "  2. find: the launch agent in gui/<uid> (macOS) or the systemd user unit (Linux) whose job is\n"
            "     `nexus-server supervise --dir DIR`; refused when there is none (install never starts a server itself)\n"
-           "  3. inspect: the running server's process, drivers and services, and whether it runs under that job\n"
+           "  3. inspect: the running server's process, and whether it runs under that job\n"
            "  4. handover: a server under the job swaps in place (every driver, turn, background agent and service goes\n"
            "     on); one outside it, or of a build that takes no swap, drains at a quiet point (never cutting work: a\n"
            "     drain that outlasts its deadline defers, exit 6), an outside supervisor is then ended, and the job\n"
            "     starts the target; the job's supervisor is ended first when it runs another build than the target\n"
            "     --interrupt: no swap; a drain whose work outlasts the grace has that work stopped, and the job starts\n"
            "     the target under a supervisor of its own build\n"
-           "  5. confirm: SERVING on the target under the job, in the login session (keychain readable), and after a\n"
-           "     swap the same process with every driver and service it had\n"
-           "  6. canary: each AI's driver of the target, started fresh from its build (never a driver the server\n"
-           "     adopted), lists its tools and passes its health check with no provider asked; an AI ready on the build\n"
-           "     before and not on the target is named with why, and the target is not kept\n"
-           "     --force: kept even so, saying which AIs it stops\n"
-           "  7. otherwise roll back to the build that served before, through the same path, and exit 5\n"
-           "exit statuses: 0 installed, 1 failed, 2 usage, 3 refused, 4 busy, 5 rolled back, 6 deferred\n";
+           "  5. one look: the target answers SERVING. If it does not, install exits 1 saying what it read and the\n"
+           "     command that puts back the build that served before (`nexus-server install <previous hash>`);\n"
+           "     install itself never puts another build back\n"
+           "exit statuses: 0 installed, 1 failed, 2 usage, 3 refused, 4 busy, 6 deferred\n";
 }
 
-int command(const std::string& serverDir, const std::string& home, const std::vector<std::string>& args, Result& r,
-            Canary canary) {
+int command(const std::string& serverDir, const std::string& home, const std::vector<std::string>& args, Result& r) {
     r = Result{};
     ::signal(SIGPIPE, SIG_IGN);
     std::string target;
     std::string evidence;
     bool interrupt = false;
-    bool force = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (args[i] == "--evidence" && i + 1 < args.size()) {
             evidence = args[++i];
         } else if (args[i] == "--interrupt") {
             interrupt = true;
-        } else if (args[i] == "--force") {
-            force = true;
         } else if (target.empty() && !args[i].empty() && args[i][0] != '-') {
             target = args[i];
         } else {
@@ -1184,7 +985,7 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
         return r.exit = kExitOk;
     }
     if (target.empty()) {
-        r.err.push_back("usage: nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--force] [--dir DIR]");
+        r.err.push_back("usage: nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]");
         return r.exit = kExitUsage;
     }
     const std::string dir = trimSlash(serverDir);
@@ -1241,8 +1042,6 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     std::unique_ptr<Manager> manager = makeManager(dir, home);
     Options options;
     options.interrupt = interrupt;
-    options.force = force;
-    options.canary = std::move(canary);
     return installPlaced(dir, home, hash, *manager, r, std::move(options));
 }
 

@@ -1,8 +1,8 @@
 """The driver's `tools` check step (docs/driver-protocol.md, "Checking that a driver can start"): every tool this
 driver can list, with every binding on, has a schema every harness takes. A harness builds its toolbox as a session
 opens, and one tool it refuses ends every session before any turn (Emma, 2026-12-01: Antigravity refused
-nexus_sprint's lookahead pattern, "advertises an invalid parameter schema"). So the check an install's canary runs
-(docs/builds.md, "The canary") sees it before the build is kept, from the driver's own code, with nothing started.
+nexus_sprint's lookahead pattern, "advertises an invalid parameter schema"). So `--check` (and `nexus-server check-ais`)
+sees it from the driver's own code, with nothing started.
 
 The rules are the strictest harness's that a schema can break: arguments an object, and every pattern one Go's regexp
 (RE2, Antigravity's) compiles: no lookaround, atomic group, backreference or possessive quantifier. The full

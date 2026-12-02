@@ -193,7 +193,7 @@ class Check(unittest.TestCase):
 
     def test_a_tool_a_harness_refuses_fails_the_tools_step(self):
         # nexus_sprint's action pattern as it shipped on 2026-11-30: Antigravity refused the toolbox and Emma's every
-        # session ended before a turn. The check (an install's canary runs it from the new build) names the tool, for
+        # session ended before a turn. The check names the tool, for
         # every harness: a tool is listed to every one.
         lookahead = r"^(?!(?:run|worker|dash)(?: |$))[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$"
         for harness in HARNESSES:

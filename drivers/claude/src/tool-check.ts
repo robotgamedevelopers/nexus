@@ -1,8 +1,8 @@
 // The driver's `tools` check step (docs/driver-protocol.md, "Checking that a driver can start"): every tool this
 // driver's MCP server can list, with every binding on, has a schema every harness takes. A harness builds its toolbox
 // as a session opens, and one tool it refuses ends every session before any turn (2026-12-01: Antigravity refused
-// nexus_sprint's lookahead pattern and stopped an AI). So the check an install's canary runs from the new build
-// (docs/builds.md, "The canary") sees it before the build is kept. The full conformance (the 2020-12 metaschema, the
+// nexus_sprint's lookahead pattern and stopped an AI). So `--check` (and `nexus-server check-ais`)
+// sees it with nothing started. The full conformance (the 2020-12 metaschema, the
 // Go MCP SDK, ECMAScript, Python's re) is the tool-schemas CI job's (tools/schemacheck); this is the part a driver can
 // say for itself: arguments an object, and every pattern one Go's regexp (RE2) compiles. Nothing is called, started
 // or reached: the server is listed over an in-memory transport, and every context it would read is a stand-in that

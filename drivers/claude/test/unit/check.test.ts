@@ -185,7 +185,7 @@ void test('bad arguments and a bad startup context name their step', async () =>
 
 void test('a tool a harness refuses fails the tools step, naming it; the real listing passes', async () => {
     // nexus_sprint's action pattern as it shipped on 2026-11-30: Antigravity refused the toolbox, and every session of
-    // the AI ended before a turn. An install's canary runs this check from the new build (docs/builds.md "The canary").
+    // the AI ended before a turn. `--check` runs this check.
     const lookahead = '^(?!(?:run|worker|dash)(?: |$))[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$';
     const planted = (): Promise<Listed> => Promise.resolve([
         { name: 'nexus_bus_send', inputSchema: { type: 'object', properties: { to: { type: 'string' } } } },

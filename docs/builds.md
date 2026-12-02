@@ -596,7 +596,7 @@ foreground with its log on stderr, for debugging; `server.log` is written only b
 
 ## Install
 
-`nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--force] [--dir DIR]` (`docs/roadmap.sexp`, `install-command`;
+`nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]` (`docs/roadmap.sexp`, `install-command`;
 `src/server/install.h`; `models/Install.tla`) puts a tested build in place of the running server and leaves it serving
 under the service manager. It replaces the old deploy's `builds current`, `stop` and `supervise --start`, which ended
 every driver, turn and background agent. It is safe to run from ssh or an AI's room: it never starts a server itself.
@@ -637,8 +637,7 @@ The steps:
      changed. Install again at a quiet point.
    - `--interrupt`, the operator's override, never asks a swap. The handover runs with `--interrupt`: work that
      outlasts its grace is stopped, and the job starts the target under a supervisor of the target's own build
-     (the job's supervisor is ended once its server has gone, whatever its build). The rollback is never
-     `--interrupt`.
+     (the job's supervisor is ended once its server has gone, whatever its build).
    - A start never forks. When the server has gone (drained, or none ran), an outside supervisor, and the job's own
      supervisor from before the swap or of another build than the target (it may not read the target's files: on
      2026-11-30 an older supervisor found the target damaged and halted), are ended first: SIGTERM, then SIGKILL
@@ -646,94 +645,62 @@ The steps:
      nothing it ran ends. A supervisor that outlived its server would otherwise restart it outside again, or keep the
      next install from swapping. Then the job is started (its supervisor now of the current build) (`launchctl kickstart` without `-k`, or
      `systemctl --user start`), and its supervisor finishes the handover. It resumes `handover/state` once the lock is
-     free and starts the target, or rolls back (Handover, steps 4 and 5).
-5. **confirm.** The server answers SERVING with the target's build, not draining. Its process runs under the job,
-   and `processes` says `session login`. On macOS that is a security session with graphic access, the person's
-   login session, where the login keychain is readable. A Background session (ssh, a room) has none. On Linux it means
-   the process runs under the person's systemd user manager (`user@<uid>.service`). After a swap (the same process
-   before and after), every driver and every service that was up before is still up under the same process.
-6. **canary.** Each AI's driver of the target is started fresh, with `--check` and never `--check-provider`, so no
-   provider is asked: it lists its tools and passes its health check, all AIs at once ("The canary" below). An AI ready
-   on the build before and not on the target is named with why in one line (`not kept: the target stops <ai>: <why>`),
-   and install rolls back. `--force` keeps the target anyway, saying which AIs it stops.
-7. **rollback.** When the confirm or the canary fails, install swaps back to the build that served before: the same process, its
-   drivers and turns going on. It exits 5 and says why (`not confirmed: ...`). A rollback is only ever a swap: a server
-   that serves and cannot be swapped back (it runs outside the job, the job's supervisor is from before the swap, or
-   the build before takes no swap) is left serving the target with nothing stopped, and install exits 1 saying so
-   (`not rolled back: ... a rollback never stops work`; `NeverCutsWork` in `models/Install.tla`, witness
-   `rollback-stop`). Only when no server serves at all does the job start the build before. When the swap back does not
-   finish (no swap point before its deadline: the server then drains at a quiet point by itself), install exits 1 and
-   says to run `nexus-server handover status`. The rollback is a handover to the old build, so `builds/active`
-   afterwards holds the old build current and the failed build previous.
+     free and starts the target (Handover, step 4).
+5. **check.** One look: the server answers SERVING with the target's build, not draining. Installed, exit 0
+   (`installed <hash>: serving (process N)`, with `, swapped in place` after a swap). Otherwise install fails, exit 1,
+   in one line: the build, what it read (what serves now, and the handover's exit), where its log is, and the command
+   that puts back the build that served before:
 
-Exit statuses: `0` installed; `1` failed; `2` usage; `3` refused (untested, not placed, formats, no job); `4` another
-handover held the lock; `5` rolled back (the target did not serve, or failed the confirm or the canary), and the build before serves;
-`6` deferred: work outlasted the drain, nothing was cut, and the old build serves on.
+   ```
+   install <hash> FAILED: the build did not come up; no server answers SERVING (the handover exited 1). Its log is
+   <dir>/server.log. To put back the build that served before: nexus-server install <previous hash>
+   ```
 
-### The canary
+   Install never puts another build back by itself (Glenn, 2026-12-01: "i never asked for rollback", "just update the
+   build"). A broken build is caught before install, in CI.
 
-On 2026-12-01 a build whose rpc driver listed a tool schema Antigravity refuses (a lookahead in nexus_sprint's
-pattern, which Go's regexp lacks) was installed, confirmed and kept, and every session of an Antigravity AI ended
-before its first turn. The confirm could not see it: after a swap the server's drivers are adopted, and run the build
-before's code until each retires, so the AIs went on working until their drivers started again from the new build.
-
-The canary runs each AI's driver of the target as a new session would: the drivers file's lines, every path through
-`<dir>/current/` pinned to `<dir>/builds/<target>/` (`install.h` `pinDriversToBuild`), started fresh by the install
-process with `--check` (docs/driver-protocol.md, "Checking that a driver can start"), never a driver the server runs.
-Each driver's check now has a `tools` step: every tool it lists, with every binding on, has arguments that are an
-object and patterns Go's regexp compiles. The rpc drivers run from the server's Python environment (`<dir>/venv`),
-which no build holds: the canary's fresh process runs what is installed there now, which is what every new session
-runs. The same check runs on the build before at inspect, from the same process, so an AI not ready for a reason of
-this machine (not signed in, a session whose privacy differs) is not counted against the target: only an AI ready
-before and not after is. With no server before there is nothing to compare, and install says so. A canary that
-cannot check the target at all (the AIs do not read) is not kept either.
-
-The model's `Canary` step (`models/Install.tla`) holds `BrokenNeverKept`: a target whose drivers stop an AI that was
-ready is never installed, unless `--force`. Its reversed witnesses are the canary left out (`no-canary`, the code
-before 2026-12-01) and the canary asking the drivers the server adopted through a swap (`canary-adopted`): both keep
-the broken build. The walk's seeds 225 to 448 have a target whose drivers stop an AI, 449 to 672 the same with
-`--force`; the walks of both faulty engines are rejected (seed 225, swapped in place).
+Exit statuses: `0` installed; `1` failed (the target does not serve, said as above; or a filesystem, OS or tool call
+failed); `2` usage; `3` refused (untested, not placed, formats, no job); `4` another handover held the lock; `6`
+deferred: work outlasted the drain, nothing was cut, and the old build serves on.
 
 **With an AI mid-turn.** Under the job, the server swaps at its swap point. The AI's driver keeps its process and pipes,
 and its turn reads on from where the old image stopped. Its background agents never notice. No prompt is written
-again, and no settings line or "please continue" is sent. The confirm checks the driver's process is the same.
+again, and no settings line or "please continue" is sent.
 A window's link session is not carried across the exec: the window reconnects to the same process by itself, as after
 any takeover, and is shown the turn as it went on.
 Outside the job, the server drains: install waits up to the drain's deadline for the turn and its agents to end. It
 then hands over at that quiet point, or it defers and cuts nothing.
 
 **With the sprint board service** (a `services.json` service, such as nova-sprint's board): a swap adopts its helper
-and its lifetime socket, so the board keeps its process and its port, and the confirm checks its helper's process is
-the same. A drain stops every service as the server exits at its quiet point, and the target starts them again once it
+and its lifetime socket, so the board keeps its process and its port. A drain stops every service as the server exits at its quiet point, and the target starts them again once it
 serves: the board is down for the moment between, and comes back on the same address.
 
 Install does not place the client (`nexus.app`), the PATH link or the policy bundle. Those stay with the deploy
 (`docs/roadmap.sexp`, `install-client`). It does not write, load or change a service unit.
 
 The model (`models/Install.tla`) states install's own decisions above the handover, whose steps are
-`models/handover/Handover.tla`. Its properties: `NeverForks`, `NeverCutsWork` (a rollback too), `OkIsConfirmed`
-(installed means the target serves under the job, confirmed), `HealthyInstalls` (a target that passes the confirm is
-installed or deferred: a server outside the job is repaired, and one that serves the target under the job is confirmed),
-`NeverHalts` (a supervisor that cannot read the target never starts it), `BrokenNeverKept` (a target whose drivers
-stop an AI that was ready is never kept, unless `--force`), `InterruptNeverSwaps`,
-and `Ends`. Its reversed witnesses are a forked start, an outside supervisor ended before its server drained, a swap of
-a server outside the job, an install taken as done without the confirm, a swap under a supervisor from before the swap
-(`swap-stale`: the confirm refuses a server that serves the target), and a rollback that cannot swap handed over anyway
-(`rollback-stop`: the rollback cuts work), `--interrupt` asking a swap (`interrupt-swaps`), and the job's supervisor
-of another build kept to start the target (`keep-unreader`: it halts). `install_walk` drives the real engine (`Engine::run`) over a world of its own
-from every start (seeds 1 to 56: with the job's supervisor current or from before the swap, and the build before taking
-a swap or not; every third seed of 57 to 224 again with the job's supervisor of another build, with `--interrupt`,
-and both; 225 to 280 with a target whose drivers stop an AI, every fourth of 449 to 504 that with `--force`). TLC
-checks each trace against `InstallTrace.tla`, and rejects the walks of nine faulty engines. The tests:
-`install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`,
-`link_e2e_install_stale_supervisor` and `link_e2e_install_interrupt` (functional, every pull request). The first serves a placed build as the test's child, with a fake driver streaming a
-turn and a service under it, and installs a second build mid-turn with the test's process as the job. It checks the
-same server, driver and service processes, the turn's done arriving after the swap, the prompt written to the driver
-once and nothing after the swap, and the person's entries only the one prompt. The confirm's session is the test's own
-there (`Options::session`), as ssh and CI jobs have no login session. The second plays a supervisor from before the swap
-as well, on a thread (it drains a child serving another build than the one it spawned, and kills it at the drain's
-deadline), and installs mid-turn: no swap, the drain outlasted by the turn, exit 6, the same server and driver, the turn
-done with every word, and that supervisor never drains or kills anything.
+`models/handover/Handover.tla`. Its properties: `NeverForks`, `NeverCutsWork`, `OkIsServing` (installed means the
+target serves under the job, not draining), `BootsInstalls` (a target that comes up is installed or deferred: a server
+outside the job is repaired, and one that serves the target under the job is never drained by a supervisor from before
+the swap), `NoBootFails` (a target that does not come up is never taken as installed), `NeverHalts` (a supervisor that
+cannot read the target never starts it), `InterruptNeverSwaps`, and `Ends`. Its reversed witnesses are a forked start,
+an outside supervisor ended before its server drained, a swap of a server outside the job, an install taken as done
+without looking (`no-check`), a swap under a supervisor from before the swap (`swap-stale`), `--interrupt` asking a
+swap (`interrupt-swaps`), and the job's supervisor of another build kept to start the target (`keep-unreader`: it
+halts). `install_walk` drives the real engine (`Engine::run`) over a world of its own from every start (seeds 1 to 56:
+the target coming up or not, the job's supervisor current or from before the swap, and the build before taking a swap
+or not; every third seed of 57 to 224 again with the job's supervisor of another build, with `--interrupt`, and both).
+TLC checks each trace against `InstallTrace.tla`, and rejects the walks of six faulty engines. The tests:
+`install_unit_*` (unit: `install_unit_noboot` is a target that does not come up, exit 1 said once, nothing put back,
+and the named command putting the build before back), `tlc_install*` (the model, its witnesses and the walks), and
+`link_e2e_install_swap`, `link_e2e_install_stale_supervisor` and `link_e2e_install_interrupt` (functional, every pull
+request). The first serves a placed build as the test's child, with a fake driver streaming a turn and a service under
+it, and installs a second build mid-turn with the test's process as the job. It checks the same server, driver and
+service processes, the turn's done arriving after the swap, the prompt written to the driver once and nothing after the
+swap, and the person's entries only the one prompt. The second plays a supervisor from before the swap as well, on a
+thread (it drains a child serving another build than the one it spawned, and kills it at the drain's deadline), and
+installs mid-turn: no swap, the drain outlasted by the turn, exit 6, the same server and driver, the turn done with
+every word, and that supervisor never drains or kills anything.
 
 ## Supervision
 

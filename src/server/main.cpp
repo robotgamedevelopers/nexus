@@ -337,13 +337,7 @@ int nexusServerMain(int argc, char** argv) {
     }
     if (command == "install") {
         nexus::server::install::Result r;
-        // The canary (install.h): each AI's driver of a placed build, started fresh with --check, no provider asked.
-        const nexus::server::install::Canary canary = [&paths](const std::string& build,
-                                                               std::vector<nexus::server::install::AIReady>* ais,
-                                                               std::string* why) {
-            return nexus::server::canaryReadiness(paths, build, ais, why);
-        };
-        const int code = nexus::server::install::command(paths.dir, paths.home, configArgs, r, canary);
+        const int code = nexus::server::install::command(paths.dir, paths.home, configArgs, r);
         for (const std::string& line : r.out) {
             std::printf("%s\n", line.c_str());
         }

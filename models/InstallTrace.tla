@@ -5,9 +5,8 @@
 (*                                                                         *)
 (* tests/server/install_walk drives Engine::run with a seeded random walk  *)
 (* over a world of its own (where the server runs, an outside supervisor,  *)
-(* work coming and going, a target that passes the confirm or not, whose   *)
-(* drivers leave an AI not ready or not, --force or not, and a            *)
-(* handover that swaps, drains or defers as the engine asks) and writes    *)
+(* work coming and going, a target that comes up or not, and a handover    *)
+(* that swaps, drains or defers as the engine asks) and writes             *)
 (* InstallTraceData.tla beside this module: one record per step, the state *)
 (* after it. Each record after the first must be one step of Install's     *)
 (* Next from the one before, or no change at all (a deadlock otherwise).   *)
@@ -16,31 +15,29 @@ EXTENDS Integers, Sequences, TLC, InstallTraceData
 
 CONSTANTS Fault
 
-VARIABLES pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted, breaks, force, adopted, l
+VARIABLES pc, where, build, sup, stale, oldSwaps, draining, work, repair, boots, forked, cut, result, intr, reads,
+          halted, l
 
 I == INSTANCE Install
 
-specVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-              reads, halted, breaks, force, adopted>>
-traceVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-               reads, halted, breaks, force, adopted, l>>
+specVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, boots, forked, cut, result, intr,
+              reads, halted>>
+traceVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, boots, forked, cut, result, intr,
+               reads, halted, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
     /\ pc = r.pc /\ where = r.where /\ build = r.build /\ sup = r.sup /\ stale = r.stale /\ oldSwaps = r.oldSwaps
     /\ draining = r.draining /\ work = r.work /\ repair = r.repair
-    /\ healthy = r.healthy /\ forked = r.forked /\ cut = r.cut /\ result = r.result
+    /\ boots = r.boots /\ forked = r.forked /\ cut = r.cut /\ result = r.result
     /\ intr = r.intr /\ reads = r.reads /\ halted = r.halted
-    /\ breaks = r.breaks /\ force = r.force /\ adopted = r.adopted
 
 Becomes(k) ==
     LET r == Trace[k] IN
     /\ pc' = r.pc /\ where' = r.where /\ build' = r.build /\ sup' = r.sup /\ stale' = r.stale
     /\ oldSwaps' = r.oldSwaps /\ draining' = r.draining /\ work' = r.work /\ repair' = r.repair
-    /\ healthy' = r.healthy /\ forked' = r.forked /\ cut' = r.cut /\ result' = r.result
+    /\ boots' = r.boots /\ forked' = r.forked /\ cut' = r.cut /\ result' = r.result
     /\ intr' = r.intr /\ reads' = r.reads /\ halted' = r.halted
-    /\ breaks' = r.breaks /\ force' = r.force /\ adopted' = r.adopted
 
 TraceMatches == Is(l)
 
@@ -60,9 +57,9 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 TypeOK == I!TypeOK
 NeverForks == I!NeverForks
 NeverCutsWork == I!NeverCutsWork
-OkIsConfirmed == I!OkIsConfirmed
-HealthyInstalls == I!HealthyInstalls
-BrokenNeverKept == I!BrokenNeverKept
+OkIsServing == I!OkIsServing
+BootsInstalls == I!BootsInstalls
+NoBootFails == I!NoBootFails
 NeverHalts == I!NeverHalts
 InterruptNeverSwaps == I!InterruptNeverSwaps
 

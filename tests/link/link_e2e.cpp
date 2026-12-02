@@ -2766,10 +2766,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     std::atomic<bool> installed{false};
     int rc = -1;
     std::thread installer([&] {
-        // The server is this test's child: the session it must run in is this test's (no login session under ssh
-        // or a CI job).
         server::install::Options options;
-        options.session = server::install::thisSession();
         options.interrupt = interrupt;
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
@@ -2861,7 +2858,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(job.starts == 0);
     bool saidSwapped = false;
     for (const std::string& line : result.out)
-        saidSwapped = saidSwapped || line.find("swapped in place: 1 drivers and 1 services") == 0;
+        saidSwapped = saidSwapped || line.find(", swapped in place") != std::string::npos;
     CHECK(saidSwapped);
 
     // The same process, now of the second build, with the same driver and service.

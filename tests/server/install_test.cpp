@@ -118,28 +118,18 @@ struct World {
     std::string build = kOld;
     pid_t pid = 100;
     pid_t parent = kJobPid;
-    std::string session = "login";
-    std::map<std::uint64_t, pid_t> drivers = {{1, 300}};
-    std::map<std::string, pid_t> services = {{"sprint-board", 400}};
-    bool knowsProcesses = true;
     // An outside supervisor.
     bool sup = false;
     bool supIgnoresTerm = false;
     std::vector<int> supSignals;
     bool supEndedWhileServing = false;
     // The target's character, and what the handover does.
-    std::string newSession = "login";
-    bool newKeepsDrivers = true;
+    bool newBoots = true;    // the target comes up: swapped to it serves; started, it answers SERVING
     bool work = false;
     int handoverExit = -1;   // -1: as the world goes
-    int rollbackExit = 0;
     std::vector<std::pair<std::string, bool>> handovers;   // (hash, allowSwap)
     std::vector<bool> interrupts;                          // each handover's --interrupt
     std::vector<std::string> events;
-    // The canary's port: each AI's readiness by the build whose drivers it starts, and the builds it was asked.
-    std::map<std::string, std::vector<AIReady>> readyOn;
-    std::vector<std::string> canaryAsked;
-    bool canaryFails = false;
 };
 
 struct FakeManager final : Manager {
@@ -172,12 +162,6 @@ struct FakeOs final : Os {
         if (pid == kSupPid) return w.sup;
         if (pid == kJobPid) return w.jobSupAlive;
         if (pid == w.pid) return w.serving;
-        for (const auto& [id, p] : w.drivers) {
-            if (p == pid) return w.serving;
-        }
-        for (const auto& [n, p] : w.services) {
-            if (p == pid) return w.serving;
-        }
         return false;
     }
     std::vector<std::string> args(pid_t pid) override {
@@ -220,12 +204,9 @@ struct FakeControl final : Control {
         return store::Status::ok();
     }
     bool processes(Processes* out, bool* known, std::string*) override {
-        *known = w.knowsProcesses;
-        if (!w.knowsProcesses) return false;
+        *known = true;
         out->pid = w.pid;
-        out->session = w.session;
-        out->drivers = w.drivers;
-        out->services = w.services;
+        out->session = "login";
         return true;
     }
 };
@@ -237,22 +218,10 @@ struct Rig {
     FakeControl control{w};
     std::unique_ptr<Engine> engine;
 
-    explicit Rig(bool interrupt = false, bool canary = false, bool force = false, Fault fault = Fault::None) {
+    explicit Rig(bool interrupt = false, Fault fault = Fault::None) {
         Options o;
         o.interrupt = interrupt;
-        o.force = force;
         o.fault = fault;
-        if (canary) {
-            o.canary = [this](const std::string& build, std::vector<AIReady>* ais, std::string* why) {
-                w.canaryAsked.push_back(build);
-                if (w.canaryFails && build == kNew) {
-                    *why = "the AIs in /srv/nexus-config do not read";
-                    return false;
-                }
-                *ais = w.readyOn[build];
-                return true;
-            };
-        }
         std::uint64_t t = 0;
         o.now_ms = [t]() mutable { return t += 100; };
         o.sleep_ms = [](std::uint64_t) {};
@@ -262,17 +231,20 @@ struct Rig {
         };
         engine = std::make_unique<Engine>("/srv", "/h", manager, os, control,
             [this](const std::string& hash, bool allowSwap, bool interrupt, std::vector<std::string>* out,
-                   std::vector<std::string>*) {
+                   std::vector<std::string>* err) {
                 w.handovers.emplace_back(hash, allowSwap);
                 w.interrupts.push_back(interrupt);
-                const bool rollingBack = w.handovers.size() > 1;
-                if (rollingBack && w.rollbackExit != 0) return w.rollbackExit;
-                if (!rollingBack && w.handoverExit >= 0) return w.handoverExit;
+                if (w.handoverExit >= 0) return w.handoverExit;
+                const bool boots = hash != kNew || w.newBoots;
                 if (w.serving && allowSwap) {
-                    // The swap: the same process, its drivers and services.
+                    // The swap: the same process. A target that does not come up crashes once exec'd.
+                    if (!boots) {
+                        w.serving = false;
+                        err->push_back("the server (process " + std::to_string(w.pid) + ") swapping to " + hash +
+                                       " ended");
+                        return handover::kExitFailed;
+                    }
                     w.build = hash;
-                    w.session = hash == kNew ? w.newSession : "login";
-                    if (!w.newKeepsDrivers) w.drivers.clear();
                     out->push_back("serving " + hash);
                     return 0;
                 }
@@ -280,33 +252,45 @@ struct Rig {
                     if (w.work && !interrupt) return handover::kExitDeferred;
                     w.work = false;   // --interrupt: the work outlasting the grace is stopped
                     w.serving = false;   // drained at a quiet point
-                    w.drivers.clear();
                 }
                 std::string why;
                 if (!engine->startThroughManager(&why)) return handover::kExitFailed;
+                if (!boots) {
+                    err->push_back("the launch agent finished the handover to " + hash +
+                                   " but no server answers SERVING");
+                    return handover::kExitFailed;
+                }
                 w.serving = true;
                 w.build = hash;
                 w.pid += 100;
                 w.parent = kJobPid;
-                w.session = hash == kNew ? w.newSession : "login";
                 out->push_back("serving " + hash);
                 return 0;
             },
             o);
     }
-    int run(Result& r) { return engine->run(kNew, r); }
+    int run(Result& r, const std::string& hash = kNew) { return engine->run(hash, r); }
 };
 
+std::size_t count(const std::vector<std::string>& lines, const std::string& part) {
+    std::size_t n = 0;
+    for (const std::string& l : lines) {
+        if (l.find(part) != std::string::npos) ++n;
+    }
+    return n;
+}
+
 void testEngine() {
-    // Under the job: a swap, the same process, every driver and service went on; the job is never started.
+    // Under the job: a swap, the same process; the job is never started.
     {
         Rig g;
         Result r;
         CHECK(g.run(r) == kExitOk);
         CHECK(g.w.handovers.size() == 1 && g.w.handovers[0].second);
         CHECK(g.w.starts == 0);
-        CHECK(has(r.out, "swapped in place: 1 drivers and 1 services went on"));
-        CHECK(g.w.events.back() == "confirmed");
+        CHECK(has(r.out, "installed " + kNew + ": serving (process 100), swapped in place"));
+        CHECK(r.err.empty());
+        CHECK(g.w.events.back() == "installed");
     }
     // Outside the job, under a supervisor of its own: no swap; the server drains, then the supervisor is ended, then the
     // job starts the target.
@@ -326,7 +310,8 @@ void testEngine() {
         };
         CHECK(at("drained") < at("sup-term") && at("sup-term") < at("sup-ended") && at("sup-ended") < at("job-start"));
         CHECK(has(r.out, "runs outside gui/501/com.robotgamedevelopers.nexus-server"));
-        CHECK(has(r.out, "handed over at a quiet point"));
+        CHECK(has(r.out, "installed " + kNew + ": serving (process 200)"));
+        CHECK(!has(r.out, "swapped in place"));
     }
     // Its supervisor ignores SIGTERM: SIGKILL, still after the drain.
     {
@@ -376,37 +361,9 @@ void testEngine() {
         CHECK(g.w.handovers.empty());
         CHECK(has(r.err, i == 0 ? "no service manager job" : i == 1 ? "is not loaded" : "runs `nexus-server serve`"));
     }
-    // The target serves in a background session: not confirmed, rolled back by a swap back, exit 5.
-    {
-        Rig g;
-        g.w.newSession = "background";
-        Result r;
-        CHECK(g.run(r) == kExitRolledBack);
-        CHECK(g.w.handovers.size() == 2 && g.w.handovers[1].first == kOld && g.w.handovers[1].second);
-        CHECK(g.w.build == kOld);
-        CHECK(has(r.err, "background session"));
-        CHECK(has(r.out, "rolled back to " + kOld));
-    }
-    // A driver lost through the swap: not confirmed, rolled back.
-    {
-        Rig g;
-        g.w.newKeepsDrivers = false;
-        Result r;
-        CHECK(g.run(r) == kExitRolledBack);
-        CHECK(has(r.err, "session 1's driver (process 300) did not go on through the swap"));
-    }
-    // A target that does not answer `processes`: not confirmed.
-    {
-        Rig g;
-        g.w.knowsProcesses = false;
-        Result r;
-        CHECK(g.run(r) == kExitRolledBack);
-        CHECK(has(r.err, "does not answer `processes`"));
-    }
-    // The job's supervisor is from before the swap (the studio, 2026-11-30: it drained the swapped server as stale, the
-    // confirm refused a server serving the target, and the rollback ended every turn): no swap. The server drains at a
-    // quiet point, then that supervisor is ended, never while its server serves, and the job starts the target under a
-    // supervisor of the current build.
+    // The job's supervisor is from before the swap (the studio, 2026-11-30: it drained the swapped server as stale): no
+    // swap. The server drains at a quiet point, then that supervisor is ended, never while its server serves, and the job
+    // starts the target under a supervisor of the current build.
     {
         Rig g;
         g.w.keepsSwap = false;
@@ -417,7 +374,6 @@ void testEngine() {
         CHECK(!g.w.jobSupEndedWhileServing);
         CHECK(g.w.starts == 1 && g.w.build == kNew);
         CHECK(has(r.out, "not swapped: gui/501/com.robotgamedevelopers.nexus-server's supervisor"));
-        CHECK(has(r.out, "handed over at a quiet point"));
     }
     // The job's supervisor runs another build than the target (the studio, 2026-11-30: an older supervisor found the
     // target damaged, stopped it and halted). A swap keeps it (nothing is started); a server replaced by a drain has it
@@ -452,8 +408,7 @@ void testEngine() {
         CHECK(g.w.jobSupSignals.empty() && g.w.starts == 1);
     }
     // --interrupt: never a swap, even where one would be taken; the work is stopped by the handover's --interrupt, the
-    // job's supervisor (of the current build too) ended once the server has gone, and the job starts the target. The
-    // rollback is never --interrupt.
+    // job's supervisor (of the current build too) ended once the server has gone, and the job starts the target.
     {
         Rig g(true);
         g.w.work = true;
@@ -465,14 +420,7 @@ void testEngine() {
         CHECK(g.w.starts == 1 && g.w.build == kNew);
         CHECK(has(r.out, "--interrupt: no swap"));
     }
-    {
-        Rig g(true);
-        g.w.newSession = "background";
-        Result r;
-        CHECK(g.run(r) == kExitRolledBack);
-        CHECK(g.w.interrupts.size() == 2 && g.w.interrupts[0] && !g.w.interrupts[1]);
-    }
-    // The same with work running: deferred, nothing cut, nothing signalled or started.
+    // The same with work running and no --interrupt: deferred, nothing cut, nothing signalled or started.
     {
         Rig g;
         g.w.keepsSwap = false;
@@ -482,160 +430,99 @@ void testEngine() {
         CHECK(g.w.handovers.size() == 1 && !g.w.handovers[0].second);
         CHECK(g.w.jobSupSignals.empty() && g.w.starts == 0 && g.w.serving && g.w.build == kOld);
     }
-    // A confirm that fails where the build before takes no swap: no rollback at all. The target serves on with its
-    // work, nothing stopped or started, and install says so (exit 1).
-    {
-        Rig g;
-        g.w.newSession = "background";
-        g.w.oldTakesSwap = false;
-        g.w.work = true;
-        Result r;
-        CHECK(g.run(r) == kExitFailed);
-        CHECK(g.w.handovers.size() == 1);
-        CHECK(g.w.serving && g.w.build == kNew && g.w.starts == 0 && g.w.drivers.size() == 1);
-        CHECK(has(r.err, "not rolled back: the server (process 100) serves " + kNew));
-        CHECK(has(r.err, "a rollback never stops work"));
-    }
-    // The rollback fails: exit 1, said.
-    {
-        Rig g;
-        g.w.newSession = "background";
-        g.w.rollbackExit = handover::kExitFailed;
-        Result r;
-        CHECK(g.run(r) == kExitFailed);
-        CHECK(has(r.err, "the rollback to " + kOld + " did not finish"));
-    }
-    // The handover's own outcomes: rolled back (the target never served), busy, refused.
-    for (const int hc : {handover::kExitRolledBack, handover::kExitBusy, handover::kExitRefused, handover::kExitFailed}) {
+    // The handover's refusals and its busy lock: the same exit, and install adds nothing (nothing changed).
+    for (const int hc : {handover::kExitBusy, handover::kExitRefused}) {
         Rig g;
         g.w.handoverExit = hc;
         Result r;
         CHECK(g.run(r) == hc);
-        CHECK(g.w.handovers.size() == 1);
+        CHECK(g.w.handovers.size() == 1 && !has(r.err, "FAILED"));
+    }
+    // The handover says it handed over, and yet the target does not serve (the planted no-check takes its word): exit
+    // 1, said. The reversed fault exits 0.
+    {
+        Rig g;
+        g.w.handoverExit = handover::kExitOk;
+        Result r;
+        CHECK(g.run(r) == kExitFailed);
+        CHECK(has(r.err, "install " + kNew + " FAILED: the build did not come up; build " + kOld + " serves"));
+        Rig n(false, Fault::NoCheck);
+        n.w.handoverExit = handover::kExitOk;
+        Result rn;
+        CHECK(n.run(rn) == kExitOk);
     }
 }
 
-// The canary (install.h; models/Install.tla Canary, witnesses no-canary and canary-adopted): after the confirm, each
-// AI's driver of the target, started from its build, against each AI's readiness on the build before.
-void testCanary() {
-    const std::vector<AIReady> ready = {{"emma", true, ""}, {"ada", true, ""}};
-    // The breakage of 2026-12-01: a target whose drivers list a tool Antigravity refuses. Swapped in place, the
-    // server's drivers are the adopted ones, of the build before, and still serve: the canary asks the target's own,
-    // which fail, and the install rolls back by a swap, saying which AI and why in one line.
+// A target that does not come up (models/Install.tla Check, NoBootFails): install fails loudly, in one line naming the
+// build, what it read and the one command that puts the build before back. Install puts nothing back itself: one
+// handover, never a second. And that command, run, puts the build before back.
+void testNoBoot() {
+    // Swapped in place, the target crashes once exec'd: nothing serves.
     {
-        Rig g(false, true);
-        g.w.readyOn[kOld] = ready;
-        g.w.readyOn[kNew] = {{"emma", false, "tools: nexus_sprint: the pattern uses what Go's regexp lacks"},
-                             {"ada", true, ""}};
+        Rig g;
+        g.w.newBoots = false;
         Result r;
-        CHECK(g.run(r) == kExitRolledBack);
-        CHECK(g.w.handovers.size() == 2 && g.w.handovers[0].second && g.w.handovers[1].first == kOld &&
-              g.w.handovers[1].second);
-        CHECK(g.w.pid == 100 && g.w.drivers.count(1) == 1);   // swapped: the same process, its adopted driver alive
-        CHECK((g.w.canaryAsked == std::vector<std::string>{kOld, kNew}));
-        CHECK(g.w.build == kOld);
-        int lines = 0;
-        for (const std::string& l : r.err) {
-            if (l.find("not kept") != std::string::npos) ++lines;
-        }
-        CHECK(lines == 1);
-        CHECK(has(r.err, "not kept: the target stops emma: tools: nexus_sprint"));
-        CHECK(!has(r.err, "ada:"));
-        CHECK(has(r.out, "rolled back to " + kOld));
-        const auto at = [&](const std::string& e) {
-            for (std::size_t i = 0; i < g.w.events.size(); ++i) if (g.w.events[i] == e) return i;
-            return g.w.events.size();
-        };
-        CHECK(at("handed") < at("canary") && at("canary") < at("rollback") && at("rollback") < at("rolled-back"));
+        CHECK(g.run(r) == kExitFailed);
+        CHECK(g.w.handovers.size() == 1 && g.w.handovers[0].first == kNew);
+        CHECK(!g.w.serving && g.w.starts == 0);
+        CHECK(count(r.err, "FAILED") == 1);
+        CHECK(has(r.err, "install " + kNew + " FAILED: the build did not come up; no server answers SERVING (the "
+                         "handover exited 1). Its log is /srv/server.log. To put back the build that served before: "
+                         "nexus-server install " + kOld));
+        CHECK(has(r.err, "swapping to " + kNew + " ended"));   // the handover's own why, as it said it
+        CHECK(g.w.events.back() == "failed");
+        // The documented command: the build before comes back, started by the job.
+        Result back;
+        CHECK(g.run(back, kOld) == kExitOk);
+        CHECK(g.w.handovers.size() == 2 && g.w.handovers[1].first == kOld);
+        CHECK(g.w.serving && g.w.build == kOld && g.w.starts == 1);
+        CHECK(has(back.out, "installed " + kOld));
     }
-    // The reversed fault: the canary asks the drivers the server runs, after a swap the adopted ones of the build
-    // before, which are fine; the broken target is kept. So the test above holds only because the target's own
-    // drivers are asked.
+    // Replaced at a quiet point (outside the job), the job starts the target and it never answers: the same.
     {
-        Rig g(false, true, false, Fault::CanaryAdopted);
-        g.w.readyOn[kOld] = ready;
-        g.w.readyOn[kNew] = {{"emma", false, "tools"}, {"ada", true, ""}};
-        Result r;
-        CHECK(g.run(r) == kExitOk);
-        CHECK((g.w.canaryAsked == std::vector<std::string>{kOld, kOld}));
-    }
-    // --force: kept, saying which AI it stops.
-    {
-        Rig g(false, true, true);
-        g.w.readyOn[kOld] = ready;
-        g.w.readyOn[kNew] = {{"emma", false, "tools: nexus_sprint"}, {"ada", true, ""}};
-        Result r;
-        CHECK(g.run(r) == kExitOk);
-        CHECK(g.w.build == kNew && g.w.handovers.size() == 1);
-        CHECK(has(r.err, "kept with --force, though the canary found the target stops emma: tools: nexus_sprint"));
-    }
-    // Every AI ready before is ready after: kept. An AI not ready before (not signed in) and not after is not the
-    // target's doing; one the target lists newly is not counted either.
-    {
-        Rig g(false, true);
-        g.w.readyOn[kOld] = {{"emma", true, ""}, {"ada", false, "not signed in"}};
-        g.w.readyOn[kNew] = {{"emma", true, ""}, {"ada", false, "not signed in"}, {"zed", false, "new"}};
-        Result r;
-        CHECK(g.run(r) == kExitOk);
-        CHECK(has(r.out, "canary: every AI ready before is ready on " + kNew + " (3 checked"));
-    }
-    // Replaced at a quiet point (no swap: the server outside the job), the canary asks the target too, and a broken
-    // one is swapped back to the build before.
-    {
-        Rig g(false, true);
+        Rig g;
         g.w.parent = 1;
-        g.w.readyOn[kOld] = ready;
-        g.w.readyOn[kNew] = {{"emma", true, ""}};   // ada's line gone from the target's check
+        g.w.newBoots = false;
         Result r;
-        CHECK(g.run(r) != kExitOk);
-        CHECK((g.w.canaryAsked == std::vector<std::string>{kOld, kNew}));
-        CHECK(has(r.err, "not kept: the target stops ada: the target's check does not list it"));
+        CHECK(g.run(r) == kExitFailed);
+        CHECK(g.w.handovers.size() == 1 && g.w.starts == 1 && !g.w.serving);
+        CHECK(count(r.err, "FAILED") == 1 && has(r.err, "nexus-server install " + kOld));
+        CHECK(has(r.err, "no server answers SERVING"));
     }
-    // The canary cannot check the target at all: not kept.
+    // No build served before: nothing to name but the placed builds.
     {
-        Rig g(false, true);
-        g.w.readyOn[kOld] = ready;
-        g.w.canaryFails = true;
-        Result r;
-        CHECK(g.run(r) == kExitRolledBack);
-        CHECK(has(r.err, "the canary could not check the target's drivers: the AIs in /srv/nexus-config do not read"));
-    }
-    // No server before: nothing to compare with, said, and kept; the planted no-canary never asks.
-    {
-        Rig g(false, true);
+        Rig g;
         g.w.serving = false;
+        g.w.newBoots = false;
         Result r;
-        CHECK(g.run(r) == kExitOk);
-        CHECK(g.w.canaryAsked.empty() && has(r.out, "canary: no build served before"));
-        Rig n(false, true, false, Fault::NoCanary);
-        n.w.readyOn[kNew] = {{"emma", false, "tools"}};
-        CHECK(n.run(r) == kExitOk && n.w.canaryAsked.empty());
+        CHECK(g.run(r) == kExitFailed);
+        CHECK(has(r.err, "No other build served before it: `nexus-server builds list`"));
+        CHECK(!has(r.err, "To put back"));
     }
-    // lostReadiness and the drivers file pinned to a build.
-    CHECK(lostReadiness({{"a", true, ""}}, {{"a", false, ""}}) == std::vector<std::string>{"a: not ready"});
-    CHECK(lostReadiness({{"a", false, "x"}}, {{"a", false, "y"}}).empty());
-    const std::string hash(64, 'c');
-    CHECK(pinDriversToBuild("driver claude /n/venv/bin/node /srv/current/drivers/claude/dist/src/main.js\n"
-                            "primary-driver codex [\"/srv/venv/bin/python\",\"/srv/current/bin/x\"]\n",
-                            "/srv/", hash) ==
-          "driver claude /n/venv/bin/node /srv/builds/" + hash + "/drivers/claude/dist/src/main.js\n"
-          "primary-driver codex [\"/srv/venv/bin/python\",\"/srv/builds/" + hash + "/bin/x\"]\n");
-    CHECK(pinDriversToBuild("/other/current/x /srv/currently", "/srv", hash) == "/other/current/x /srv/currently");
+    // The handover beneath put the build before back itself (it serves): said, and no command to run.
+    {
+        Rig g;
+        g.w.handoverExit = 5;
+        Result r;
+        CHECK(g.run(r) == kExitFailed);
+        CHECK(has(r.err, "FAILED: the build did not come up; build " + kOld + " serves (the handover exited 5)"));
+        CHECK(!has(r.err, "To put back"));
+    }
 }
 
 void testCommand() {
     Result r;
     CHECK(command("/nonexistent-install-test", "/h", {}, r) == kExitUsage);
     CHECK(command("/nonexistent-install-test", "/h", {"help"}, r) == kExitOk && has(r.out, "never starts a server"));
+    CHECK(has(r.out, "never puts another build back") && !has(r.out, "--force"));
     CHECK(command("/nonexistent-install-test", "/h", {"no-such-build-or-hash"}, r) == kExitUsage);
     CHECK(command("/nonexistent-install-test", "/h", {"."}, r) == kExitRefused && has(r.err, "untested build"));
     CHECK(command("/nonexistent-install-test", "/h", {kNew, "--evidence", "e"}, r) == kExitUsage);
     CHECK(command("/nonexistent-install-test", "/h", {kNew, kOld}, r) == kExitUsage);
     // --interrupt reads as a flag, not the target.
     CHECK(command("/nonexistent-install-test", "/h", {kNew, "--interrupt"}, r) == kExitRefused && has(r.err, "is not placed"));
-    // --force too.
-    CHECK(command("/nonexistent-install-test", "/h", {kNew, "--force"}, r) == kExitRefused && has(r.err, "is not placed"));
-    CHECK(command("/nonexistent-install-test", "/h", {"help"}, r) == kExitOk && has(r.out, "--force: kept even so"));
+    // --force is gone: the command line does not read.
+    CHECK(command("/nonexistent-install-test", "/h", {kNew, "--force"}, r) == kExitUsage);
 }
 
 } // namespace
@@ -649,7 +536,7 @@ int main(int argc, char** argv) {
         {"processes", testProcesses},
         {"tools", testTools},
         {"engine", testEngine},
-        {"canary", testCanary},
+        {"noboot", testNoBoot},
         {"command", testCommand},
     };
     int ran = 0;
