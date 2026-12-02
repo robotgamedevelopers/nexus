@@ -1085,7 +1085,7 @@ void storedVault(Window& w) {
 // gate closes. The URL is made up, and no node of the window holds it.
 void signIn(Window& w) {
     std::atomic<int> browsed{0};
-    UrlOpener urls([&browsed](const std::string&) {
+    UrlOpener urls([&browsed](const std::string&, OpenerCall&) {
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         ++browsed;
     });

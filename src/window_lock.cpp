@@ -8,7 +8,12 @@ namespace nexus {
 
 WindowLock::WindowLock(double idleSeconds, std::unique_ptr<LockAuthenticator> authenticator, Hooks hooks)
     : lock_(idleSeconds), authenticator_(std::move(authenticator)), hooks_(std::move(hooks)) {
-    if (authenticator_) method_ = authenticator_->method();
+    showScreen();
+}
+
+void WindowLock::setWords(const UiText& words) {
+    if (words == words_) return;
+    words_ = words;
     showScreen();
 }
 
@@ -18,8 +23,9 @@ void WindowLock::showScreen() {
         hooks_.screen(std::nullopt);
         return;
     }
-    hooks_.screen(View::LockScreen{lockTitle(lock_.state()), lockMessage(lock_.state(), lock_.reason(), method_,
-                                                                          detail_)});
+    const std::string method = authenticator_ ? authenticator_->method(words_) : std::string();
+    hooks_.screen(View::LockScreen{lockTitle(lock_.state(), words_),
+                                   lockMessage(lock_.state(), lock_.reason(), method, detail_, kLockInput, words_)});
 }
 
 void WindowLock::ask() {

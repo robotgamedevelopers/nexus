@@ -290,7 +290,9 @@ include(cmake/policy.cmake)
 # No OS, no time.
 add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/cursor.cpp src/credits_bubble.cpp src/client_lock.cpp src/attachments.cpp
     src/prompt_quotes.cpp src/client_reload_attempts.cpp src/notice_tray.cpp)
-target_include_directories(nexus_model PUBLIC src)
+# The words it puts on screen (the lock's, the credits bubble's) default to the shipped profile (cmake/ui_defaults.cmake).
+include(cmake/ui_defaults.cmake)
+target_include_directories(nexus_model PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_model PRIVATE ${NEXUS_WARNINGS})
 
 # The accounts and AIs nexus-server holds (src/accounts/registry.h): their rules, their JSON files' text (with
@@ -392,8 +394,20 @@ if(NEXUS_SERVER_PARTS)
 
     # Placement (src/server/builds.h, docs/builds.md): the installed builds, each immutable and named by its content's
     # hash, and the one pointer to the current and previous. POSIX files and locks; no time but what is passed in.
+    # The words of the lock's stand-in authenticator (cmake/stand_in_markers.cmake), which place refuses in a program.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/stand_in_markers.cmake)
+    set(NEXUS_STAND_IN_HALVES "")
+    foreach(word IN LISTS NEXUS_STAND_IN_MARKERS)
+        string(LENGTH "${word}" word_len)
+        math(EXPR word_half "${word_len} / 2")
+        math(EXPR word_rest "${word_len} - ${word_half}")
+        string(SUBSTRING "${word}" 0 ${word_half} word_a)
+        string(SUBSTRING "${word}" ${word_half} ${word_rest} word_b)
+        string(APPEND NEXUS_STAND_IN_HALVES "        {\"${word_a}\", \"${word_b}\"},\n")
+    endforeach()
+    configure_file(src/server/stand_in_markers.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/server/stand_in_markers.h @ONLY)
     add_library(nexus_builds STATIC src/server/sha256.cpp src/server/build_manifest.cpp src/server/builds.cpp)
-    target_include_directories(nexus_builds PUBLIC src)
+    target_include_directories(nexus_builds PUBLIC src PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(nexus_builds PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_builds PUBLIC nexus_store)
     target_link_libraries(nexus_supervisor PRIVATE nexus_builds)
@@ -472,7 +486,6 @@ target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
 
 # The sprint board's scrolling (src/scroll_glide.h): the curves and the scroller over its page. No OS, no time, no
 # Prax, so that the model job builds its trace walk alone.
-include(cmake/ui_defaults.cmake)
 add_library(nexus_scroll STATIC src/scroll_glide.cpp)
 target_include_directories(nexus_scroll PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_scroll PRIVATE ${NEXUS_WARNINGS})
@@ -576,6 +589,9 @@ if(NEXUS_WINDOW)
         nexus_signin_gate Threads::Threads)
     if(WIN32)
         target_link_libraries(nexus_frame PUBLIC shell32 ole32)
+    elseif(APPLE)
+        # Launch Services opens the links (url_opener.cpp systemBrowser).
+        target_link_libraries(nexus_frame PUBLIC "-framework CoreServices" "-framework CoreFoundation")
     endif()
 endif()
 
@@ -934,7 +950,7 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
         COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
     set_tests_properties(nexus_no_test_authenticator PROPERTIES LABELS unit TIMEOUT 30)
     add_test(NAME nexus_no_test_authenticator_detects
-        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake/stand_in_markers.cmake
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
     set_tests_properties(nexus_no_test_authenticator_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")

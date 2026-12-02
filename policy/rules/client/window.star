@@ -863,6 +863,7 @@ def handle(event, state, config):
             "ui_fonts": config.get("ui_fonts", {}),
             "ui_scroll": config.get("ui_scroll", {}),
             "clock_text": _clock(state, config),
+            "clock": config.get("clock", {}),
 
             "message_card": config.get("message_card", {"fill":"#303030", "ink":"#ffffff", "email_ink":"#477fba", "text_size":34, "radius":20}),
             "transcript_style": _transcript_style(config),

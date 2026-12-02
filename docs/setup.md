@@ -80,6 +80,14 @@ More questions about you will be asked here.
 
 #### Run it
 
+Run it as the person, in their own desktop session: the terminal you already have on this Mac, logged in as them.
+The login items load only into that session, so setup checks it first (`launchctl managername` says `Aqua`): over
+ssh, from `su`, or as a user not logged in at the screen, it stops with exit 3, "this is not your desktop session",
+before anything is written. There, run it from Terminal on the Mac itself; or pass `--no-login-item`, which starts
+the server from your session, registers no login item (nothing comes back after a restart), and leaves the window to
+be opened by hand (`open ~/.nexus/server/current/Nexus.app`). Setup registers the server's login item before the
+window's, so a window's that does not load still leaves the server running.
+
 ```sh
 build/nexus-server setup
 ```

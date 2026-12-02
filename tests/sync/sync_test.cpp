@@ -2635,16 +2635,27 @@ void out_of_credits_reaches_the_window() {
     local.tm_wday = 2;
     local.tm_hour = 4;
     local.tm_min = 5;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 4:05 AM");
+    // The words are the shipped profile's (ui_text credits_resets_at) and the names the clock's (config.json clock).
+    const nexus::UiText words;
+    const nexus::UiClockNames names;
+    const auto line = [&](const std::tm& at) { return resetsAtLine(at, words.credits_resets_at, names); };
+    CHECK(line(local) == "Resets at Tue 1 Dec, 4:05 AM");
     local.tm_hour = 16;
     local.tm_min = 30;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 4:30 PM");
+    CHECK(line(local) == "Resets at Tue 1 Dec, 4:30 PM");
     local.tm_hour = 0;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 12:30 AM");
+    CHECK(line(local) == "Resets at Tue 1 Dec, 12:30 AM");
     local.tm_hour = 12;
-    CHECK(resetsAtLine(local) == "Resets at Tue 1 Dec, 12:30 PM");
-    CHECK(resetsAtLine(std::uint64_t(0)).empty());
-    CHECK(resetsAtLine(std::uint64_t(1796090400)).rfind("Resets at ", 0) == 0);
+    CHECK(line(local) == "Resets at Tue 1 Dec, 12:30 PM");
+    CHECK(resetsAtLine(std::uint64_t(0), words.credits_resets_at, names).empty());
+    CHECK(resetsAtLine(std::uint64_t(1796090400), words.credits_resets_at, names).rfind("Resets at ", 0) == 0);
+    // A profile's own pattern and names reach the line: no day or month name of nexus's own is left in it.
+    nexus::UiClockNames french;
+    french.weekdays[2] = "mar.";
+    french.months[11] = "déc.";
+    french.pm = "";
+    CHECK(resetsAtLine(local, "Réinitialisé le {weekday} {day} {month} {year} à {hour24}:{minute}{ampm}", french) ==
+          "Réinitialisé le mar. 1 déc. 2026 à 12:30");
 }
 
 void sessions_tail_carries_open_apart() {

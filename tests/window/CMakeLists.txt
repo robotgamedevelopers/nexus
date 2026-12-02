@@ -408,6 +408,10 @@ if(NEXUS_WINDOW)
     # Out of credits: one dark red bubble, in hide mode too, never stacked, gone when the credits are back.
     add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
     set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)
+    # The profile's knobs (ui_text, ui_colors, ui_style, transcript_style.hidden_tool_prefixes) reach what the window
+    # draws, and with none set it draws today's.
+    add_test(NAME window_unit_profile_knobs COMMAND nexus_input_tests --profile-knobs)
+    set_tests_properties(window_unit_profile_knobs PROPERTIES LABELS unit TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
     # The glow round the cursors and the scanner's lamps: scaled by each lamp's light, drawn, moving nothing, every
     # setting read.
@@ -607,6 +611,16 @@ if(NEXUS_WINDOW)
     add_executable(nexus_url_opener_tests test_url_opener.cpp)
     target_compile_options(nexus_url_opener_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_url_opener_tests PRIVATE nexus_frame)
+    # Its end over a test clock and stub handlers (no real time, no process): joined when done, a stuck call left after
+    # the bound with nothing of the window's to borrow, a stuck handler left, and closing during a handler's wait.
+    set(url_opener_unit_cases done running borrow)
+    if(UNIX AND NOT APPLE)
+        list(APPEND url_opener_unit_cases handler stuckchild closing)
+    endif()
+    foreach(case IN LISTS url_opener_unit_cases)
+        add_test(NAME window_url_opener_${case}_unit COMMAND nexus_url_opener_tests ${case})
+        set_tests_properties(window_url_opener_${case}_unit PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
     foreach(case ordered stuck)
         add_test(NAME window_functional_url_opener_${case} COMMAND nexus_url_opener_tests ${case})
         set_tests_properties(window_functional_url_opener_${case} PROPERTIES LABELS functional TIMEOUT 30)

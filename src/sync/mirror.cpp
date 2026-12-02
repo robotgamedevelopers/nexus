@@ -1,4 +1,5 @@
 #include "sync/mirror.h"
+#include "sync/signin.h"
 
 #include <algorithm>
 #include <vector>
@@ -189,8 +190,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 continue;
             }
             // The account picker already explains how to sign in.
-            if (e.kind == EntryKind::Notice && e.text == view->info.account +
-                    " needs signing in: show nexus's window (its hotkey) to sign in in the browser") {
+            if (e.kind == EntryKind::Notice && e.text == signInNeededNotice(view->info.account)) {
                 ++seen.next;
                 continue;
             }

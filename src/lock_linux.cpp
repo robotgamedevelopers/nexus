@@ -11,7 +11,7 @@ namespace {
 
 class LinuxAuthenticator final : public LockAuthenticator {
 public:
-    std::string method() const override { return "your desktop's own screen lock"; }
+    std::string method(const UiText& words) const override { return words.lock_method_linux; }
 
     void request(std::uint64_t attempt, const PrSurface&, LockPost post) override {
         post({LockNotice::Kind::Answer, attempt, LockAnswer::Unavailable, LockReason::None,

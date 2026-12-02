@@ -89,6 +89,7 @@ struct AccountSurface {
     UiFonts fonts;
     UiScroll scroll;
     std::string clockText;
+    UiClockNames clockNames;    // the profile's clock names (clock: weekdays, months, am, pm), for dates the window words
     Chirp copyChirp{1600, 480, 32, 0.04f};
     Chirp tabChirp, confirmChirp, openChirp, closeChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
     Chirp nudgeChirp;   // an empty Enter that interrupts a working AI to read its queue (frame_host.cpp takeQueue)
@@ -171,6 +172,14 @@ struct TranscriptStyle {
         return false;
     }
     bool showTools = true;
+    // Tool lines the transcript always leaves out, by the start of their text (hidden_tool_prefixes): sub-agent and bus
+    // traffic, which the person reads as the replies and bus messages it makes.
+    std::vector<std::string> hiddenToolPrefixes{"Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"};
+    bool hidesTool(std::string_view text) const {
+        for (const auto& prefix : hiddenToolPrefixes)
+            if (text.starts_with(prefix)) return true;
+        return false;
+    }
     std::map<std::string, std::string, std::less<>> toolPrompts, toolPreviews;
     std::map<std::string, unsigned, std::less<>> toolInks;
     bool personBold = false;

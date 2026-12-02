@@ -480,15 +480,6 @@ struct BoxRecipe {
     }
 };
 
-// An OKLCH colour (cursor.h Oklch) in sRGB for the layout, clamped into the gamut.
-PrColor oklchColor(Oklch c) {
-    const double in[3] = {c.l, c.c, c.h};
-    double out[3] = {};
-    prColorConvert(PrColorSpace_Oklch, PrColorSpace_Srgb, in, out);
-    auto channel = [](double v) { return float(std::clamp(v, 0.0, 1.0)); };
-    return PrColor{channel(out[0]), channel(out[1]), channel(out[2]), 1};
-}
-
 struct DecorationRecipe {
     static constexpr PrLayoutGroup kKind = PrLayoutGroup_Decoration;
     Part part;
@@ -552,21 +543,21 @@ struct DecorationRecipe {
             case Part::CreditsBubble: {
                 // The notice bubble's shape in dark red, outlined a point wide in a brighter red inside its own rounded
                 // edge (credits_bubble.h; Glenn, 2026-11-30).
-                d.background = prColor16FromColor(oklchColor(kCreditsFill));
+                d.background = prColor16FromColor(rgb(look.colors.credits_fill));
                 radius(d, look.transcriptStyle.radius * k);
                 d.outlineStyle = PrDrawBorderStyle_Solid;
-                d.outlineColor = prColor16FromColor(oklchColor(kCreditsOutline));
-                d.outlineWidth = prLayoutUnitFromPx(kCreditsOutlinePoints * k);
+                d.outlineColor = prColor16FromColor(rgb(look.colors.credits_outline));
+                d.outlineWidth = prLayoutUnitFromPx(look.ui.credits_outline_width * k);
                 d.outlineOffset = -d.outlineWidth;
                 break;
             }
             case Part::SwitchBubble: {
                 // The account-switch bubble: the same shape in light blue, outlined in a lighter blue (credits_bubble.h).
-                d.background = prColor16FromColor(oklchColor(kSwitchFill));
+                d.background = prColor16FromColor(rgb(look.colors.switch_fill));
                 radius(d, look.transcriptStyle.radius * k);
                 d.outlineStyle = PrDrawBorderStyle_Solid;
-                d.outlineColor = prColor16FromColor(oklchColor(kSwitchOutline));
-                d.outlineWidth = prLayoutUnitFromPx(kCreditsOutlinePoints * k);
+                d.outlineColor = prColor16FromColor(rgb(look.colors.switch_outline));
+                d.outlineWidth = prLayoutUnitFromPx(look.ui.credits_outline_width * k);
                 d.outlineOffset = -d.outlineWidth;
                 break;
             }
@@ -2286,33 +2277,34 @@ struct Builder {
             auto appearance = textStyle(PrKitTextRole_BodySmall, tone);
             appearance.wrap = PrKitWrap_Wrap;
             view.selection.paragraph(label(parent, text, appearance),
-                prColor16FromColor(faded(rgb(look.prompt.selection), 0.65f)));
+                prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)));
         };
-        const std::string named = paragraph.alt.empty() ? paragraph.image : paragraph.alt + " (" + paragraph.image + ")";
+        const auto& words = look.words;
+        const std::string named = paragraph.alt.empty() ? paragraph.image :
+            uiFormat(words.image_named, {{"alt", paragraph.alt}, {"path", paragraph.image}});
         if (index >= ReplyImages::kMaxPerMessage) {
             if (index == ReplyImages::kMaxPerMessage)
-                line("[More images not shown: one reply shows at most " +
-                    std::to_string(ReplyImages::kMaxPerMessage) + ".]", kNoticeTone);
+                line(uiFormat(words.image_more, {{"count", std::to_string(ReplyImages::kMaxPerMessage)}}), kNoticeTone);
             return;
         }
         const std::uint64_t session = view.sessionOf ? view.sessionOf(tab) : 0;
         if (session == 0) {
-            line("[Image not shown: " + named + ": this tab has no session yet.]", kNoticeTone);
+            line(uiFormat(words.image_no_session, {{"image", named}}), kNoticeTone);
             return;
         }
         const ImageRef ref{session, paragraph.image};
         const ImageSlot& slot = view.images.want(ref, view.imageFrame);
         if (slot.state == ImageState::Wanted || slot.state == ImageState::Fetching) {
-            line("[Image " + named + ": asking the server for it.]", kStatusTone);
+            line(uiFormat(words.image_waiting, {{"image", named}}), kStatusTone);
             return;
         }
         if (slot.state == ImageState::Refused) {
-            line("[Image not shown: " + named + ": " + slot.why + ".]", kNoticeTone);
+            line(uiFormat(words.image_not_shown, {{"image", named}, {"reason", slot.why}}), kNoticeTone);
             return;
         }
         if (!picture(parent, view.pictures[ref], *slot.bytes, slot.facts,
                 prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start, replyRoom(tab)))
-            line("[Image not shown: " + named + ": " + view.pictures[ref].error + ".]", kNoticeTone);
+            line(uiFormat(words.image_not_shown, {{"image", named}, {"reason", view.pictures[ref].error}}), kNoticeTone);
     }
 
     // A picture's texture, made from `bytes` the first time; false, with the picture's error, if it did not decode.
@@ -2324,7 +2316,10 @@ struct Builder {
                 {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()}, codecs,
                 nullptr, PrImageTextureColor_Srgb, &source) : PrStatus_NotSupported;
             if (status == PrStatus_Ok && source != nullptr) picture.source = source;
-            else picture.error = "it did not decode (" + [&] { const auto n = prStatusName(status); return std::string(n.data, n.size); }() + ")";
+            else {
+                const auto name = prStatusName(status);
+                picture.error = uiFormat(look.words.image_undecodable, {{"status", std::string_view(name.data, name.size)}});
+            }
         }
         return picture.source != nullptr;
     }
@@ -2880,9 +2875,7 @@ struct Builder {
         // "If you auto switch to another account, show it to me").
         if (!switchLine(e).empty()) return false;
         return !hideModeKeeps(look.transcriptStyle, e, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
-                    e.text.starts_with("Agent:") || e.text.starts_with("SendMessage:") ||
-                    e.text.starts_with("mcp__nexus__nexus_bus_send:") ||
-                    e.text.starts_with("nexus_bus_send:"))) ||
+                    look.transcriptStyle.hidesTool(e.text))) ||
                (e.kind == EntryKind::Notice && !look.transcriptStyle.showsNotice(e.text));
     }
 
@@ -3678,7 +3671,7 @@ struct Builder {
                 if (!switched.empty()) {
                     // The account switch: one line, "Switched to <email>", bold white in the blue bubble (Glenn,
                     // 2026-11-30: "light blue, bold white text", "Switched to <account email>").
-                    ink(label(bubble, switched, textStyle(PrKitTextRole_Strong, kChatTone)), 0xffffffu);
+                    ink(label(bubble, switched, textStyle(PrKitTextRole_Strong, kChatTone)), look.colors.switch_ink);
                 } else if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
                     switchLabel(bubble, e);
                 } else if (e.kind == EntryKind::Notice && e.detailStart) {
@@ -4005,11 +3998,12 @@ struct Builder {
         if (const auto credits = view.outOfCredits ? view.outOfCredits(tab.id) : std::nullopt) {
             const auto bubble = element(element(column, Part::ReplyRow), Part::CreditsBubble);
             auto line = [&](std::string_view text, PrKitTextRole role) {
-                ink(label(bubble, text, textStyle(role, kChatTone)), 0xffffffu);
+                ink(label(bubble, text, textStyle(role, kChatTone)), look.colors.credits_ink);
             };
-            line(kOutOfCredits, PrKitTextRole_Strong);
+            line(look.words.credits_out, PrKitTextRole_Strong);
             if (!credits->account.empty()) line(credits->account, PrKitTextRole_Body);
-            const std::string resets = resetsAtLine(credits->resetAt);
+            const std::string resets = resetsAtLine(credits->resetAt, look.words.credits_resets_at,
+                                                    view.windowApp.surface.clockNames);
             if (!resets.empty()) line(resets, PrKitTextRole_Body);
         }
         // The state cursor, on its own line under the last text: the busy one breathes, so frames go on while it shows.
@@ -4313,11 +4307,11 @@ struct Builder {
             if (words >> extra || (action != "names" && (name.empty() || name.size() > 128 ||
                 name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") != name.npos ||
                 (name.front() >= '0' && name.front() <= '9')))) {
-                view.problem = "Use /secrets, /secrets NAME or /secrets set NAME.";
+                view.problem = look.words.secrets_usage;
                 return;
             }
             if (view.secrets && view.secrets->openVault(action, name)) model.set_draft(active, {});
-            else view.problem = "Select a connected AI account to open its vault.";
+            else view.problem = look.words.secrets_needs_account;
             return;
         }
         const bool logout = tab.draft == "/logout";
@@ -4378,8 +4372,7 @@ struct Builder {
             model.set_draft(active, {});    // the command itself is no draft to keep
             view.problem.clear();
             if (view.restartClient) view.restartClient();
-            else view.problem = "/restart is not supported here yet: quit Nexus and start it again. The server and "
-                "the AIs keep running either way.";
+            else view.problem = look.words.restart_unsupported;
             return;
         }
         if (plan.delivery == policy::Delivery::Stop) {
@@ -4387,7 +4380,7 @@ struct Builder {
                 model.set_draft(active, {});
                 view.stop();
             } else {
-                view.problem = "Select an AI conversation to stop its current turn.";
+                view.problem = look.words.stop_needs_ai;
             }
             return;
         }
@@ -4421,14 +4414,14 @@ struct Builder {
                 view.closeSession();
                 view.problem.clear();
             } else {
-                view.problem = "Select an AI conversation connected to its server to close its session.";
+                view.problem = look.words.close_needs_ai;
             }
             return;
         }
         if (plan.delivery == policy::Delivery::Quit) {
             model.set_draft(active, {});
             if (view.quit) view.quit();
-            else view.problem = "This window cannot quit itself.";
+            else view.problem = look.words.quit_unsupported;
             return;
         }
         if (plan.delivery == policy::Delivery::Quiet || plan.delivery == policy::Delivery::Loud) {
@@ -5443,13 +5436,14 @@ struct Builder {
             if (asking->page == VaultPage::Names && !asking->names.empty()) {
                 auto& selected = view.vaultSelection;
                 const auto count = asking->names.size();
-                if (uiKey(body, "Up")) selected = (selected + count - 1) % count;
-                if (uiKey(body, "Down")) selected = (selected + 1) % count;
+                const auto& keys = view.windowApp.surface.keys;
+                if (uiKey(body, keys.previous)) selected = (selected + count - 1) % count;
+                if (uiKey(body, keys.next)) selected = (selected + 1) % count;
                 for (std::size_t i = 0; i < count; ++i) {
                     const auto& name = asking->names[i];
                     const auto button = prKitButton(kit, body, {.key=prHashString(sv(name), asking->id), .text=sv(name)}, {});
                     if (i == selected) prUiSetFocus(ui, button);
-                    if (prKitActivated(kit, button) || (selected == i && uiKey(body, "Enter"))) {
+                    if (prKitActivated(kit, button) || (selected == i && uiKey(body, keys.confirm))) {
                         const auto picked = name;
                         view.secrets->openVault("show", picked);
                         break;
@@ -6218,7 +6212,7 @@ struct Builder {
                         // /select <account> switches to it, signing in to it first when it is signed out, the same as
                         // the /select card's row (FrameHost::startLogin), and the card shows it as the one signing in.
                         auto& act = view.selectAccount;
-                        if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
+                        if (input >> extra) { view.problem = uiFormat(look.words.select_usage, {{"command", command}}); break; }
                         const auto rows = view.accountLoginRows ? view.accountLoginRows() : std::vector<AccountMenuRow>{};
                         const auto match = accountNamed(rows, address);
                         if (!match || !act) {
@@ -7122,6 +7116,7 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     if (view.board) {
         view.board->setScrollStyle(surface.scroll);
         view.board->setBackgroundUpdates(surface.flags.dashboard_background_updates);
+        view.board->setRetrySeconds(surface.ui.dashboard_retry_seconds);
     }
     const bool uiChanged = look.ui != surface.ui || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
     const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != surface.ui;
@@ -7147,6 +7142,7 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         look.flags = surface.flags;
         if (look.transcriptStyle.showNotices != askedTranscript.showNotices ||
             look.transcriptStyle.hiddenNoticeFragments != askedTranscript.hiddenNoticeFragments ||
+            look.transcriptStyle.hiddenToolPrefixes != askedTranscript.hiddenToolPrefixes ||
             look.transcriptStyle.hideModeKinds != askedTranscript.hideModeKinds ||
             look.transcriptStyle.hideModeNoticeFragments != askedTranscript.hideModeNoticeFragments ||
             look.transcriptStyle.showTools != askedTranscript.showTools ||
@@ -7518,7 +7514,8 @@ bool openHelp(View& view) {
     std::string why;
     HelpSheet sheet;
     if (!view.application || !helpSheetOf(*view.application, sheet, why)) {
-        view.problem = "/help: " + (why.empty() ? std::string("the client policy gives no help sheet") : why);
+        const auto& words = view.windowApp.surface.words;
+        view.problem = uiFormat(words.help_failed, {{"reason", why.empty() ? words.help_missing : why}});
         return false;
     }
     view.help.sheet = std::move(sheet);
@@ -7558,7 +7555,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
     const auto& plan = view.help.plan;
     const float line = plan.type.line(std::max(plan.type.text, plan.type.key), view.help.sheet.layout) +
                        view.help.sheet.layout.rowGap * plan.type.em;
-    float page = view.extent.y * 0.9f;
+    float page = view.extent.y * view.windowApp.surface.ui.scroll_page_fraction;
     if (ui != nullptr && view.help.scroller != kPrLayoutNodeNone && prLayoutNodeIsValid(prUiTree(ui), view.help.scroller)) {
         PrLayoutScrollInfo info{};
         if (prLayoutNodeScrollInfo(prUiTree(ui), view.help.scroller, &info))

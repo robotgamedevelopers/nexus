@@ -81,6 +81,11 @@ public:
     LinkPort* port = nullptr;
     sync::SecretPrompt prompt;
     LinkSignIn* signIn = nullptr;       // its code ask, when it has one, shows first
+    const UiText* words = nullptr;      // the profile's words (ui_text vault_*, sign_in_code_*); unset: the shipped ones
+    const UiText& text() const {
+        static const UiText shipped;
+        return words != nullptr ? *words : shipped;
+    }
 
     struct Binding {
         sync::SessionId session{};
@@ -120,6 +125,11 @@ private:
 class LinkSignIn {
 public:
     LinkPort* port = nullptr;
+    const UiText* words = nullptr;      // the profile's words (ui_text sign_in_*); unset: the shipped ones
+    const UiText& text() const {
+        static const UiText shipped;
+        return words != nullptr ? *words : shipped;
+    }
     sync::SignInOpener opener;          // its claim token, random per launch (connect)
     std::string serverArg;              // where the window reaches the server (--server)
     std::string local;                  // this machine's host name, for sync::sameMachine
@@ -381,6 +391,8 @@ struct FrameHost {
     struct Notice {
         sync::SessionId session = 0;
         std::string ai, title, body;
+        bool sound = true;          // ui_flags.notification_sound
+        bool whenActive = true;     // ui_flags.notification_when_active
     };
     std::function<bool()> attending;
     std::function<void(const Notice&)> notify;

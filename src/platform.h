@@ -99,13 +99,16 @@ bool coverScreen(const PrSurface& surface);
 // that refuses the icon or the balloon is said once on stderr. withdrawNotification takes a session's away (its mark was
 // read on some window). takeNotificationClicks: the sessions whose notification the person clicked since the last call,
 // oldest first (on Windows a click on the icon is the newest outstanding session's). Nothing happens on macOS in a
-// process with no bundle identifier (a test binary), which the notification centre refuses.
+// process with no bundle identifier (a test binary), which the notification centre refuses. On macOS `sound` plays the
+// system's sound with it (ui_flags.notification_sound) and `whenActive` shows it while nexus is the active app too
+// (ui_flags.notification_when_active); Windows' balloon and Linux's desktop notice take neither.
 // On Linux the desktop's notification service over the session bus (desktop_notify.h), connected at the first post:
 // no permission is asked (the desktop has none to ask), a click is the notice's default action, and a desktop with no
 // notification server is said once on stderr.
 #if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
 void notificationsStart(std::function<void()> wake);
-void postNotification(std::uint64_t session, const std::string& title, const std::string& body);
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound = true,
+                      bool whenActive = true);
 void withdrawNotification(std::uint64_t session);
 std::vector<std::uint64_t> takeNotificationClicks();
 #endif

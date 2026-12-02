@@ -1,5 +1,6 @@
 #include "platform.h"
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -301,6 +302,7 @@ std::mutex gNotifyMutex;
 std::vector<std::uint64_t> gNotifyClicks;
 std::function<void()> gNotifyWake;
 bool gNotifyAsked = false;
+std::atomic<bool> gNotifyWhenActive{true};     // the latest post's ui_flags.notification_when_active
 }
 
 @interface NexusNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
@@ -322,14 +324,16 @@ bool gNotifyAsked = false;
     completionHandler();
 }
 
-// Shown even while nexus is the active app: its window may be hidden, or on another tab.
+// Shown even while nexus is the active app: its window may be hidden, or on another tab (ui_flags
+// notification_when_active, on by default; off, the centre keeps it in its list without a banner or a sound).
 - (void)userNotificationCenter:(UNUserNotificationCenter*)center
        willPresentNotification:(UNNotification*)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
     (void)center;
     (void)notification;
-    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
-                      UNNotificationPresentationOptionSound);
+    completionHandler(gNotifyWhenActive.load() ? (UNNotificationPresentationOptionBanner |
+                          UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound)
+                      : UNNotificationPresentationOptionList);
 }
 @end
 
@@ -360,9 +364,11 @@ void notificationsStart(std::function<void()> wake) {
     center.delegate = gNotifyDelegate;
 }
 
-void postNotification(std::uint64_t session, const std::string& title, const std::string& body) {
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound,
+                      bool whenActive) {
     UNUserNotificationCenter* center = notificationCenter();
     if (center == nil) return;
+    gNotifyWhenActive.store(whenActive);
     if (!gNotifyAsked) {
         gNotifyAsked = true;
         [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
@@ -378,7 +384,7 @@ void postNotification(std::uint64_t session, const std::string& title, const std
     NSString* bodyText = [NSString stringWithUTF8String:body.c_str()];
     content.title = titleText != nil ? titleText : @"nexus";
     content.body = bodyText != nil ? bodyText : @"";
-    content.sound = UNNotificationSound.defaultSound;
+    content.sound = sound ? UNNotificationSound.defaultSound : nil;
     content.threadIdentifier = identifierOf(session);
     content.userInfo = @{@"session": @(session)};
     UNNotificationRequest* request = [UNNotificationRequest requestWithIdentifier:identifierOf(session) content:content

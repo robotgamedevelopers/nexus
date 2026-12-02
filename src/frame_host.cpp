@@ -402,16 +402,17 @@ void LinkSignIn::choose(const std::string& account) {
 }
 
 std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
-    if (locked) return "Unlock Nexus to sign in.";
-    if (!ownsActiveSession(offer.account)) return "Continue this sign-in in the tab that started it.";
+    const auto& words = text();
+    if (locked) return words.sign_in_locked;
+    if (!ownsActiveSession(offer.account)) return words.sign_in_other_tab;
     askCodeAgain(offer.id);
-    if (offer.opener != opener.token()) return "This sign-in is open in another nexus window.";
-    if (offer.url.empty() || !opener.opened().contains(offer.id)) return "Opening the sign-in page…";
+    if (offer.opener != opener.token()) return words.sign_in_other_window;
+    if (offer.url.empty() || !opener.opened().contains(offer.id)) return words.sign_in_opening;
     sync::SignInTarget target;
     if (!sync::parseOfferedSignInUrl(offer.provider, offer.url.bytes(), &target))
-        return "The sign-in address failed validation.";
+        return words.sign_in_bad_address;
     if (sync::usesLocalSignInPage(offer.provider) && target.port && !loopback) {
-        if (!canOpenPage(offer.provider)) return "Open Nexus on the server machine to sign in.";
+        if (!canOpenPage(offer.provider)) return words.sign_in_server_machine;
         problem.clear();
         auto& page = forwards_[offer.id];
         if (!page.connection || page.connection->poll() == SignInForward::State::Failed)
@@ -421,7 +422,7 @@ std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
         return problem;
     }
     if (!browserCanReachPage(offer, this) && opener.gate() != offer.id)
-        return "The sign-in callback is no longer waiting. Retry when this attempt ends.";
+        return words.sign_in_callback_gone;
     if (openUrl) openUrl(browserUrl(offer.provider, offer.account, offer.url.bytes()));
     return {};
 }
@@ -713,10 +714,10 @@ bool LinkSecrets::openVault(std::string_view action, std::string_view name) {
     vaultName_ = name;
     vault_.id = (std::uint64_t{1} << 62) | ++generation_;
     vault_.account = binding.account;
-    vault_.what = name.empty() ? "Secrets" : std::string(name);
+    vault_.what = name.empty() ? text().vault_title : std::string(name);
     if (action == "set") {
         vault_.page = VaultPage::Write;
-        vault_.why = "Enter the value, then press Return to save.";
+        vault_.why = text().vault_enter_value;
     } else fetchVault();
     return true;
 }
@@ -725,10 +726,10 @@ void LinkSecrets::fetchVault() {
     if (port && port->startVault(binding_.session, binding_.ai, binding_.account, operation_, vaultName_,
                                  sync::SecretValue(vaultValue_.bytes()))) {
         vault_.page = VaultPage::Waiting;
-        vault_.why = operation_ == "set" ? "Saving…" : "Opening…";
+        vault_.why = operation_ == "set" ? text().vault_saving : text().vault_opening;
     } else {
         vault_.page = operation_ == "set" ? VaultPage::Write : VaultPage::Message;
-        vault_.why = operation_ == "set" ? "Could not save. Press Return to retry." : "The vault is unavailable. Close and try again.";
+        vault_.why = operation_ == "set" ? text().vault_save_failed : text().vault_unavailable;
     }
 }
 
@@ -742,11 +743,11 @@ const SecretAsk* LinkSecrets::showing() {
                 vault_.page = VaultPage::Message;
                 if (!ok && operation_ == "set") {
                     vault_.page = VaultPage::Write;
-                    vault_.why = "Could not save. Press Return to retry.";
-                } else if (!ok) vault_.why = "The vault request failed.";
+                    vault_.why = text().vault_save_failed;
+                } else if (!ok) vault_.why = text().vault_failed;
                 else if (operation_ == "set") {
                     vaultValue_.clear();
-                    vault_.why = "Saved.";
+                    vault_.why = text().vault_saved;
                 }
                 else if (operation_ == "show") {
                     vaultValue_ = std::move(result);
@@ -756,7 +757,7 @@ const SecretAsk* LinkSecrets::showing() {
                     std::istringstream names(result.bytes());
                     for (std::string name; std::getline(names, name);) vault_.names.push_back(std::move(name));
                     vault_.page = VaultPage::Names;
-                    vault_.why = vault_.names.empty() ? "No stored secrets. Use /secrets set NAME to add one." : "";
+                    vault_.why = vault_.names.empty() ? text().vault_empty : "";
                 }
             }
             return &vault_;
@@ -766,8 +767,8 @@ const SecretAsk* LinkSecrets::showing() {
         code_ = true;
         if (shown_.id != (ask->id | kCodeAsk)) {
             signIn->typeCode({});
-            shown_ = SecretAsk{ask->id | kCodeAsk, ask->account, "sign-in code", std::string(),
-                               "Paste the code the sign-in page showed after you signed in, then press Enter."};
+            shown_ = SecretAsk{ask->id | kCodeAsk, ask->account, text().sign_in_code_name, std::string(),
+                               text().sign_in_code_hint};
         }
         return &shown_;
     }
@@ -1409,6 +1410,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     secrets.port = port;
     secrets.signIn = &signIn;
+    secrets.words = signIn.words = &view->windowApp.surface.words;
     view->secrets = &secrets;
     signIn.port = port;
     view->sessionOf = [this](const Tab& tab) -> std::uint64_t {
@@ -1759,6 +1761,8 @@ void FrameHost::stepAttention(std::uint64_t nowMs) {
         notice.ai = n.ai;
         notice.title = uiFormat(title, {{"ai", name}});
         notice.body = n.text.empty() ? uiFormat(body, {{"ai", name}}) : n.text;
+        notice.sound = surface.flags.notification_sound;
+        notice.whenActive = surface.flags.notification_when_active;
         notify(notice);
     }
 }
