@@ -763,7 +763,10 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
                         std::to_string(100 - std::min(sample.percent, 100u)) + "% left");
                 }
             if (shownRank == 3 && !shown->entries.empty() && shown->entries.back()->kind == EntryKind::Tool) {
-                f.tool = cut(shown->entries.back()->text, 160);
+                // The tool's name only (the line is "<name>: <summary>", Supervisor): never its arguments, which carry
+                // command lines and paths no friend reads.
+                const std::string& line = shown->entries.back()->text;
+                f.tool = cut(line.substr(0, line.find(": ")), 80);
                 if (const auto since = toolSince_.find(shown->id); since != toolSince_.end() &&
                         since->second.first == shown->entries.back() && now >= since->second.second)
                     f.toolMs = now - since->second.second;

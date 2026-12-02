@@ -267,9 +267,13 @@ class Rpc:
                 return msg["result"]
 
 
+# Every control character (C0, DEL, C1) and line or paragraph separator: none is ever in a label.
+_LABEL_BREAKERS = re.compile("[\u0000-\u001f\u007f-\u009f\u2028\u2029]+")
+
+
 def child_label(text):
-    """A child's label as the server takes it: one line, at most 120 characters."""
-    line = " ".join(text.split()) if isinstance(text, str) else ""
+    """A child's label as the server takes it: one line with no control character, at most 120 characters."""
+    line = " ".join(_LABEL_BREAKERS.sub(" ", text).split()) if isinstance(text, str) else ""
     return line if len(line) <= 120 else line[:119] + "\u2026"
 
 
@@ -505,8 +509,8 @@ class Turn:
         total = self.agent_count + len(self.programs)
         tracker = getattr(self, "agents", None)
         said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
-        labels = [child_label(label) for label in said[:self.agent_count]]
-        labels += [""] * (total - len(labels))
+        labels = [child_label(label) for label in said[:min(self.agent_count, 64)]]
+        labels += [""] * (min(total, 64) - len(labels))
         if not any(labels):
             labels = []
         if (total, labels) != (self.children, getattr(self, "labels", [])):

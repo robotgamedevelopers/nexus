@@ -814,7 +814,8 @@ void test_friend_status() {
     CHECK(has(full, "\nada\tgoal\tnone\n"));
     CHECK(has(full, "\nada\tmodel\topus\teffort high\n"));
     CHECK(has(full, "\nada\taccount\tnone\tcredits not known\n"));
-    CHECK(has(full, "\nada\ttool\tBash: make test\tfor 5s\n"));
+    CHECK(has(full, "\nada\ttool\tBash\tfor 5s\n"));
+    CHECK(full.find("make test") == std::string::npos);     // the tool's name, never its arguments
     CHECK(has(full, "\nada\twaiting\t0 messages from other AIs\n"));
     CHECK(has(full, "\nada\trestarts today\t2\n"));
     CHECK(has(full, "\nada\tsays\tnothing\tnot said if taking new work\n"));
