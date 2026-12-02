@@ -537,6 +537,10 @@
      ("ai-rename" "Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md)" :later t)
      ("config-history-pruning" "Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed" :later t)
      ("limited-ai-github" "A limited AI pushes its own branches, opens and updates pull requests and reads CI status through a Nexus-brokered tool: the operation runs in nexus-server with the credential from nexus-secrets, scoped to the AI's repositories and logged, the token never in any AI process; tags and merges only where policy grants them; readiness reports can push / can open PRs per AI; tested against a fake GitHub. Today such an AI hands those steps to another AI (2026-11-29). The pull request after the AI health check" :later t)
+     ("v11-commands-policy" "v1.1: slash commands decided in window.star: the binary keeps a fixed table of actions, the policy maps verbs, parses arguments and words the problems, so renaming or merging a command needs no new binary")
+     ("v11-dashboards-config" "v1.1: per-dashboard style and script in config (dashboards.<name>.style, script, fit_selector), the sprint board shipping today’s CSS and JS; no dashboard gets sprint’s injected code by default")
+     ("v11-terminal-config" "v1.1: terminal tabs from config: shell, args, start directory, scrollback, theme, the WSL2 shell; defaults equal today")
+     ("v11-find-hide-attach" "v1.1: find options (case, start, wrap; FindCursor.tla extended), hide-mode always_show kinds (Glenn’s 2026-11-30 list the default) and the attachment reference template in policy")
      )
    :columns (("done" "done"))
    :cells (
@@ -561,6 +565,10 @@
      ("ai-rename" "done" "t-ai-rename")
      ("config-history-pruning" "done" "t-config-history-pruning")
      ("limited-ai-github" "done" "t-limited-ai-github")
+     ("v11-commands-policy" "done" "t-v11-commands-policy")
+     ("v11-dashboards-config" "done" "t-v11-dashboards-config")
+     ("v11-terminal-config" "done" "t-v11-terminal-config")
+     ("v11-find-hide-attach" "done" "t-v11-find-hide-attach")
      ))
   (:id "tab-kinds" :type :roadmap :title "Tab kinds"
    :rows (
@@ -709,6 +717,10 @@
   (:id "t-config-remote-signin" :type :task :title "In-app GitHub sign-in for config pushes" :state :todo)
   (:id "t-config-history-pruning" :type :task :title "Config history pruning: whether and how" :state :todo)
   (:id "t-limited-ai-github" :type :task :title "Brokered git and GitHub for a limited AI: push, pull requests, CI status; no token in any AI process" :state :todo)
+  (:id "t-v11-commands-policy" :type :task :title "v1.1: slash commands decided in window.star" :state :todo :note "Glenn, live, 2026-12-02: \"The more minimal the binary is on client and server, the more customizable we can be, without having to redeploy it.\" / \"if it’s so large then push it to roadmap for v1.1\". Today view.cpp promptKey (~4260-4390) interprets /secrets, /logout, /restart, /stop, /close, /quit, /select and /help. Defaults reproduce today exactly.")
+  (:id "t-v11-dashboards-config" :type :task :title "v1.1: per-dashboard style and script in config" :state :todo :note "Glenn, live, 2026-12-02 (see t-v11-commands-policy). Today sprint.h 73-93, sprint.cpp 46-247 and board.cpp inject the sprint board’s CSS and JS into every dashboard.")
+  (:id "t-v11-terminal-config" :type :task :title "v1.1: terminal tabs from config" :state :todo :note "Glenn, live, 2026-12-02 (see t-v11-commands-policy). Today terminals.cpp 186-216 and terminal_launch.cpp 11.")
+  (:id "t-v11-find-hide-attach" :type :task :title "v1.1: find options, hide-mode kinds and attachment reference in policy" :state :todo :note "Glenn, live, 2026-12-02 (see t-v11-commands-policy). Today transcript_find.cpp, view.cpp 2877-2879 with hideModeHides, and frame_host.cpp 1556-1560. FindCursor.tla extended for the options.")
   (:id "t-sprint-tab-from-config" :type :task :title "Dashboard tabs from nexus-server's config, none by default, every address validated, nothing lost on upgrade" :state :doing
    :evidence ("tests/sync/sync_test.cpp: sessions_dashboards_appended" "tests/server/home_test.cpp: dashboard lines" "tests/window/test_frame_host.cpp: dashboards"))
   (:id "t-ai-default-names" :type :task :title "Default names by harness product; the installing AI's own name through setup --name" :state :done
