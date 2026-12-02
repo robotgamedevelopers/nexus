@@ -72,6 +72,10 @@ add_test(NAME link_e2e_takeover COMMAND link_e2e ${server} ${e2e_dir}-takeover t
 # driver retired at idle and a second prompt answered by a fresh driver told the new build's helpers.
 add_test(NAME link_e2e_install_swap COMMAND link_e2e ${server} ${e2e_dir}-install install_swap
          $<TARGET_FILE:nexus_fake_driver>)
+# The same with bo's driver idle at the swap (link_e2e.cpp installSwap, idle; the studio, 2026-12-02: aurora's idle
+# driver): the target retires it at once, the confirm takes it as carried through, and the swap is kept.
+add_test(NAME link_e2e_install_swap_idle COMMAND link_e2e ${server} ${e2e_dir}-install-idle install_swap_idle
+         $<TARGET_FILE:nexus_fake_driver>)
 # An install under a service manager's supervisor from before the swap (link_e2e.cpp installSwap, stale; the studio,
 # 2026-11-30): never swapped, so that supervisor never drains or kills the server; the turn outlasts the drain, the
 # install defers, and nothing ends.
@@ -83,11 +87,11 @@ add_test(NAME link_e2e_install_interrupt COMMAND link_e2e ${server} ${e2e_dir}-i
          install_interrupt $<TARGET_FILE:nexus_fake_driver>)
 set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush
     link_e2e_secret link_e2e_ais link_e2e_signin link_e2e_signin_leaky link_e2e_verified_claude link_e2e_account_switch
-    link_e2e_takeover link_e2e_install_swap link_e2e_install_stale_supervisor link_e2e_install_interrupt
-    link_e2e_silent_window)
+    link_e2e_takeover link_e2e_install_swap link_e2e_install_swap_idle link_e2e_install_stale_supervisor
+    link_e2e_install_interrupt link_e2e_silent_window)
 set(e2e_dirs -loopback -outage -soak -restart -older
     -flush -secret -ais -signin -leaky -verified-claude -account-switch -takeover
-    -install -install-stale -install-interrupt -silent)
+    -install -install-idle -install-stale -install-interrupt -silent)
 # The stop fixture takes each server's whole directory: the suffixes above made full, as every one appended below is.
 list(TRANSFORM e2e_dirs PREPEND ${e2e_dir})
 # Each harness that signs in through nexus's sign-in helper (drivers/rpc/nexus_rpc/enroll.py), through the real server,

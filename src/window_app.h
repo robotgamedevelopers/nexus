@@ -132,6 +132,9 @@ struct TranscriptStyle {
     float radius = style::kBubbleRadius;
     float pendingOutlineWidth = 3, sentOutlineWidth = 0, pendingDashSeconds = 2;
     float pendingTextPulse = 0.10f, pendingTextSeconds = 2.8f;
+    // A prompt the server holds in its queue (sent, not yet taken by the AI): the held bubble's dashes, still, thinner
+    // and fainter (queued_outline_width points, queued_outline_opacity of the selection ink); 0 wide draws none.
+    float queuedOutlineWidth = 1.5f, queuedOutlineOpacity = 0.55f;
     bool idleAnimations = true;
     float batteryAnimationIdleSeconds = 0;
     // The active goal over the output area (Builder::goalOverlay): only its text, bold, in goal_ink, inside an outline in
@@ -196,7 +199,7 @@ struct TranscriptStyle {
     float scannerSeconds = 1.5f, scannerPeak = 3, scannerPulseFloor = 0.12f;
     // The nudge's flash, its fade to dark, and the dark before the sweep restarts (scanner_glow.h ScannerNudge). The dark
     // is the nudge sound's length: sounds.nudge duration_ms, 220 ms shipped.
-    float scannerNudgePeak = 1, scannerNudgeSeconds = 1.2f, scannerNudgeDarkSeconds = 0.22f;
+    float scannerNudgePeak = 1, scannerNudgeSeconds = 0.3f, scannerNudgeDarkSeconds = 0.055f;
     float scannerCountHold = 0.25f;     // a change of the agents working shows once it has held this long (ScannerCount)
     float listItemGapLines = 0.5f;
     float listGap = 0.4f; // em between a list marker and its text

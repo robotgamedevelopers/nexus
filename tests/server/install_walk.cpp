@@ -4,7 +4,8 @@
 //   install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop | --faulty-no-confirm |
 //                                          --faulty-swap-stale | --faulty-rollback-stop |
 //                                          --faulty-interrupt-swaps | --faulty-keep-unreader |
-//                                          --faulty-no-canary | --faulty-canary-adopted]
+//                                          --faulty-no-canary | --faulty-canary-adopted |
+//                                          --faulty-retired-lost]
 //
 // The seed picks the world's start (seeds 57 to 112 are 1 to 56 with the job's supervisor of another build than the
 // target, which halts if it starts it; 113 to 168 with --interrupt; 169 to 224 with both; 1 to 56 go through every one: the server under the job, outside it under a
@@ -21,7 +22,9 @@
 // Seeds 225 to 448 are 1 to 224 with a target whose drivers leave an AI that was ready on the build before not ready
 // (breaks: the canary's port answers so for the target's build, and every AI ready for the build before), wherever a
 // server served before; 449 to 672 the same with --force. A swap keeps the server's drivers (adopted: they run the
-// build before's code), and a server that goes takes its drivers with it.
+// build before's code), and a server that goes takes its drivers with it. Wherever a server serves, a second driver may
+// be idle at the swap (idle, from a generator of its own so the seeds' other choices are as they were): the target
+// retires it at once (retired), and its `processes` names it retired rather than running.
 // <steps> bounds the records. Writes InstallTraceData.tla: one record per step, the state after it. Each --faulty-*
 // runs the engine with that reversed fault (install.h Fault), and TLC must reject its trace.
 
@@ -45,6 +48,7 @@ const std::string kNew(64, 'b');
 constexpr pid_t kJob = 10;
 constexpr pid_t kSup = 20;
 constexpr pid_t kDriver = 300;
+constexpr pid_t kIdleDriver = 301;
 
 struct World {
     std::string pc = "idle";
@@ -66,6 +70,8 @@ struct World {
     bool breaks = false;     // the target's drivers leave an AI that was ready before not ready
     bool force = false;      // install --force
     bool adopted = false;    // the server's drivers were adopted through a swap: the build before's code
+    bool idle = false;       // a second driver is idle at the swap (its harness retires at idle)
+    bool retired = false;    // the swap's target retired it at once
     bool jobSup = true;      // the job's supervisor runs
     pid_t serverPid = 100;
     std::string pending;   // the build a start brings up
@@ -80,7 +86,8 @@ std::string record(const World& w) {
            boolean(w.healthy) + ", forked |-> " + boolean(w.forked) + ", cut |-> " + boolean(w.cut) +
            ", result |-> \"" + w.result + "\", intr |-> " + boolean(w.intr) + ", reads |-> " + boolean(w.reads) +
            ", halted |-> " + boolean(w.halted) + ", breaks |-> " + boolean(w.breaks) + ", force |-> " +
-           boolean(w.force) + ", adopted |-> " + boolean(w.adopted) + "]";
+           boolean(w.force) + ", adopted |-> " + boolean(w.adopted) + ", idle |-> " + boolean(w.idle) +
+           ", retired |-> " + boolean(w.retired) + "]";
 }
 
 class Walk;
@@ -125,7 +132,9 @@ public:
         return pid == kSup && w_.sup ? 1 : 0;
     }
     bool alive(pid_t pid) override {
-        return (pid == kJob && w_.jobSup) || (pid == kSup && w_.sup) || (pid == kDriver && w_.where != "none") || (pid == w_.serverPid && w_.where != "none");
+        return (pid == kJob && w_.jobSup) || (pid == kSup && w_.sup) || (pid == kDriver && w_.where != "none") ||
+               (pid == kIdleDriver && w_.idle && !w_.retired && w_.where != "none") ||
+               (pid == w_.serverPid && w_.where != "none");
     }
     std::vector<std::string> args(pid_t pid) override {
         if (pid == kSup && w_.sup) {
@@ -190,6 +199,10 @@ public:
         out->session = (w_.build == "new" && !w_.healthy) ? "background" : "login";
         if (w_.serverPid == 100) {
             out->drivers[1] = kDriver;   // the first process's driver, which a swap keeps
+            if (w_.idle) {
+                // The idle one: running, until the swap's target retires it at its idle point.
+                (w_.retired ? out->retired : out->drivers)[2] = kIdleDriver;
+            }
         }
         return true;
     }
@@ -213,12 +226,14 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-keep-unreader") == 0) fault = install::Fault::KeepUnreader;
         else if (std::strcmp(argv[i], "--faulty-no-canary") == 0) fault = install::Fault::NoCanary;
         else if (std::strcmp(argv[i], "--faulty-canary-adopted") == 0) fault = install::Fault::CanaryAdopted;
+        else if (std::strcmp(argv[i], "--faulty-retired-lost") == 0) fault = install::Fault::RetiredLost;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop "
                              "| --faulty-no-confirm | --faulty-swap-stale | --faulty-rollback-stop | --faulty-interrupt-swaps "
-                             "| --faulty-keep-unreader | --faulty-no-canary | --faulty-canary-adopted]\n");
+                             "| --faulty-keep-unreader | --faulty-no-canary | --faulty-canary-adopted "
+                             "| --faulty-retired-lost]\n");
         return 2;
     }
     const unsigned seed = static_cast<unsigned>(std::stoul(args[0]));
@@ -256,6 +271,8 @@ int main(int argc, char** argv) {
         const std::size_t block = (seed - 1) / (4 * starts.size());
         w.breaks = block >= 1 && w.where != "none";
         w.force = block >= 2;
+        std::mt19937 idleRng(seed * 7919u + 1u);
+        w.idle = idleRng() % 2 == 0 && w.where != "none";
     }
 
     std::vector<std::string> trace{record(w)};
@@ -307,6 +324,7 @@ int main(int argc, char** argv) {
                 w.build = to;
                 w.draining = w.stale;
                 w.adopted = true;
+                w.retired = w.idle;   // the target retires an idle adopted driver at once
                 return handover::kExitOk;
             }
             if (w.work && !interrupt) {
@@ -403,6 +421,7 @@ int main(int argc, char** argv) {
             : fault == install::Fault::KeepUnreader ? ", faulty-keep-unreader"
             : fault == install::Fault::NoCanary ? ", faulty-no-canary"
             : fault == install::Fault::CanaryAdopted ? ", faulty-canary-adopted"
+            : fault == install::Fault::RetiredLost ? ", faulty-retired-lost"
                                                   : "")
         << ".\n";
     out << "Trace == <<\n";

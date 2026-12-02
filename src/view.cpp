@@ -848,11 +848,14 @@ constexpr PrKitTone kPersonTone = PrKitTone_AxisW;
 constexpr PrKitTone kNoticeTone = PrKitTone_AxisY;
 constexpr PrKitTone kStatusTone = PrKitTone_AxisZ;
 
-void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
-    const auto& view = *static_cast<View*>(context);
+// The dashed outline of a bubble not yet in the conversation: a held one (pending_outline_width, its dashes marching),
+// or with `queued`, one the server holds in its queue, sent and not yet taken by the AI (queued_outline_width and
+// queued_outline_opacity: the same dashes, still, thinner and fainter).
+void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list, bool queued) {
     const auto& look = *view.look;
+    const auto& settings = look.transcriptStyle;
     const float scale = look.ui.scale(look.textSteps);
-    const float width = look.transcriptStyle.pendingOutlineWidth * scale;
+    const float width = (queued ? settings.queuedOutlineWidth : settings.pendingOutlineWidth) * scale;
     const float inset = width * 0.5f;
     if (size.x <= width || size.y <= width || width <= 0) return;
     const float pattern[] = {look.ui.pending_dash_length * width, look.ui.pending_dash_gap * width};
@@ -860,12 +863,21 @@ void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
     stroke.shape.width = width;
     stroke.shape.dashes = pattern;
     stroke.shape.dashCount = 2;
-    stroke.shape.dashOffset = -5 * width * view.pendingDashStep / 64;
+    stroke.shape.dashOffset = queued ? 0 : -5 * width * view.pendingDashStep / 64;
     PrDrawPaint paint{};
-    paint.color = prColor16FromColor(rgb(look.prompt.caretInk));
+    paint.color = prColor16FromColor(queued ? faded(rgb(look.prompt.caretInk), settings.queuedOutlineOpacity)
+                                            : rgb(look.prompt.caretInk));
     paint.stroke = &stroke;
     prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
         std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
+}
+
+void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
+    paintBubbleOutline(*static_cast<View*>(context), size, list, false);
+}
+
+void paintQueuedOutline(void* context, PrVec2 size, PrDrawList* list) {
+    paintBubbleOutline(*static_cast<View*>(context), size, list, true);
 }
 
 // The Lost cursor (cursor.h CursorLook::Outline): the idle cell's size and place, hollow, a kLostOutlinePoints stroke
@@ -2713,6 +2725,27 @@ struct Builder {
         return row;
     }
 
+    // The space between a quote and the text, image or table above or below it in a message, the prompt's and every
+    // bubble's alike: the space a person's bubble leaves above a quote that starts it (bubble_padding_y), so a quote
+    // stands in the same space on every side, never a paragraph's whole blank line (Glenn, 2026-12-01: "This is too
+    // much vertical space", and "Can you also have the same spacing, in the prompt window, under the quote. When I
+    // double click to paste.").
+    float quoteGap() const { return look.ui.bubble_padding_y * k(); }
+
+    // A quote's row in a message's paragraphs (Part::Paragraphs, one line_pitch apart) takes back the part of that gap
+    // past quoteGap on the side where something stands next to it (`above`, `below`). Inside the quote its paragraphs
+    // keep their own gap.
+    void quoteMargins(PrLayoutNode row, bool above, bool below) {
+        const float back = std::min(0.f, quoteGap() - look.ui.line_pitch * k());
+        if (back == 0 || (!above && !below)) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
+        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        if (above) box.margin[PrRectSide_Top] = px(back);
+        if (below) box.margin[PrRectSide_Bottom] = px(back);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
+    }
+
     // Which of a table's columns wrap at spaces alone, so that no word breaks inside itself. Each column as wide as its
     // longest word, padded and ruled, has to fit the reply's width; while they do not, the column with the longest word
     // lets its words break anywhere, until the rest fit. So a narrow window breaks words only in the columns that must,
@@ -3448,6 +3481,7 @@ struct Builder {
                 select(markdownTable(column, paragraph, tab));
                 continue;
             }
+            const bool proseStarts = !prose;
             if (!prose) prose = element(element(column, Part::AssistantMessage), Part::Paragraphs);
             const bool quoted = isQuote(i);
             if (quoted != (quote != kPrLayoutNodeNone)) {
@@ -3455,6 +3489,11 @@ struct Builder {
                 quote = kPrLayoutNodeNone;
                 if (quoted) {
                     const auto bar = quoteBar(prose);
+                    // One quote gap from what stands above it and below it, not a paragraph's (quoteGap).
+                    std::size_t next = i + 1;
+                    while (next < paragraphs.size() && isQuote(next)) ++next;
+                    quoteMargins(bar, i > 0 && !proseStarts, next < paragraphs.size() &&
+                        !(wideTables && (!paragraphs[next].image.empty() || !paragraphs[next].tableRows.empty())));
                     if (quoteStyle().marks) {
                         const auto mark = punctuation(bar, "“");
                         prKitPlace(kit, mark, {.flex = PrKitFlex_Fixed, .align = PrKitAlign_Start});
@@ -4208,6 +4247,26 @@ struct Builder {
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
+        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline, paintQueuedOutline); `revision` is what
+        // its drawing depends on beyond the bubble's size.
+        const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
+            auto box = prLayoutBoxStyleDefault();
+            box.position = PrLayoutPosition_Absolute;
+            box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
+            box.width = box.height = prLayoutLengthPercent(100);
+            auto hit = prLayoutColorStyleDefault();
+            hit.pointerEvents = PrLayoutPointerEvents_None;
+            auto record = prLayoutStyleDefault();
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+            const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
+            PrLayoutContent content{};
+            content.kind = PrLayoutContentKind_Painter;
+            content.painter.context = &view;
+            content.painter.paint = paint;
+            content.revision = revision;
+            prLayoutTreeFrameSetContent(tree, border, &content);
+        };
         const auto pendingBubble = [&](const std::string& text) {
             const auto row = element(column, Part::Entry);
             const auto bubble = element(row, Part::PendingBubble);
@@ -4223,24 +4282,14 @@ struct Builder {
             const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
             view.energyAnimating |= moving;
             view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
-            auto box = prLayoutBoxStyleDefault();
-            box.position = PrLayoutPosition_Absolute;
-            box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
-            box.width = box.height = prLayoutLengthPercent(100);
-            auto hit = prLayoutColorStyleDefault();
-            hit.pointerEvents = PrLayoutPointerEvents_None;
-            auto record = prLayoutStyleDefault();
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
-            const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
-            PrLayoutContent content{};
-            content.kind = PrLayoutContentKind_Painter;
-            content.painter.context = &view;
-            content.painter.paint = paintPendingOutline;
-            content.revision = prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
-                prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k())));
-            prLayoutTreeFrameSetContent(tree, border, &content);
+            outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
+                prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
         };
+        // A prompt the server holds in its queue: sent, waiting, not yet taken by the AI, so the next empty Enter hands
+        // it over (Glenn, 2026-12-02: "Keep the queue, show it."). The sent bubble as it will be once taken, in the same
+        // place, with a still, quieter version of the held bubble's dashes over it (transcript_style
+        // queued_outline_width, queued_outline_opacity): when the AI takes it, only the outline goes.
+        view.queuedBubbles.clear();
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
             const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
@@ -4248,6 +4297,13 @@ struct Builder {
             const auto left = sentPictures(bubble, tab, text, shown);
             if (left == shown) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
+            const auto& settings = look.transcriptStyle;
+            if (settings.queuedOutlineWidth > 0) {
+                outlineBubble(bubble, paintQueuedOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk,
+                    std::hash<float>{}(settings.queuedOutlineOpacity)), prHashMixKeys(
+                    std::hash<float>{}(settings.queuedOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
+                view.queuedBubbles.push_back(bubble);
+            }
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;
@@ -4257,6 +4313,24 @@ struct Builder {
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         if (!tab.held.empty()) pendingBubble(tab.held);
+    }
+
+    // While the prompt shows a quote, its area is as tall as its text at the last layout, up to kPromptMaxLines of the
+    // prompt's lines: the quote's closer lines (quote_line_pitch) and its gaps (quoteGap) are not whole rows, and the
+    // kit's area is a whole number of them (promptRows), which would hide the line typed under the quote or leave part
+    // of an empty one. The area's padding and borders are the kit's (oneLineArea).
+    void quoteAreaHeight(PrLayoutNode area) {
+        if (view.promptShown.quotes.empty() || view.prompt == kPrLayoutNodeNone) return;
+        const PrLayoutNode text = prLayoutNodeFirstChild(tree, view.prompt);
+        if (text == kPrLayoutNodeNone) return;
+        const PrLayoutRect box = prLayoutNodeBounds(tree, text, PrLayoutCoordinates_Layout);
+        const float pitch = look.ui.line_pitch * k();
+        const float height = std::clamp(prLayoutUnitToPx(box.bottom - box.top), pitch, look.prompt.maxLines * pitch);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, area));
+        auto geometry = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        geometry.height = px(height + oneLineArea(k(), look.ui.line_pitch) - pitch);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &geometry);
+        prLayoutTreeFrameSetStyle(tree, area, prLayoutStyleIntern(tree, &record));
     }
 
     // The kit's text area has a fixed number of rows; the prompt grows with its text up to kPromptMaxLines, so the rows
@@ -4309,6 +4383,16 @@ struct Builder {
                 (plan.text && plan.text->size() > kPromptBytes)) {
             view.problem = uiFormat(look.words.prompt_failure, {{"reason", why.empty() ? look.words.prompt_limit : why}});
             return;
+        }
+        if (plan.nudge && model.tab(active).kind == TabKind::AI) {
+            // The nudge, as feedback for an empty Enter while the AI works (window.star prompt_key): a sound of its own
+            // that says "hey, look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), and the scanner flashes,
+            // its sweep from the left; every press again. Alone it sends nothing; with the take that may follow it,
+            // it is the take's one sound (the merged prompt makes no send blip: FrameHost::pollLink).
+            model.set_draft(active, {});
+            view.chirp(view.windowApp.surface.nudgeChirp);
+            view.nudgeScanner(model.tab(active).id);
+            view.problem.clear();
         }
         if (plan.delivery == policy::Delivery::Help) {
             // The sheet over the whole window (help_sheet.h); the typed /help ran, so it leaves the draft.
@@ -4367,24 +4451,12 @@ struct Builder {
             return;
         }
         if (plan.delivery == policy::Delivery::TakeQueue) {
-            // An empty Enter while the AI works with prompts queued: the server stops the turn and opens the next with
-            // every queued prompt (src/sync/hub.cpp takeQueueAction); it decides again, and does nothing if the queue
-            // is gone by then.
+            // An empty Enter while the AI works with prompts queued: the server hands the AI every queued prompt as one
+            // message (src/sync/hub.cpp takeQueueAction); it decides again, and does nothing if the queue is gone by
+            // then. Its sound and flash are the nudge's, above.
             if (model.tab(active).kind == TabKind::AI && view.takeQueue) {
                 model.set_draft(active, {});
                 view.takeQueue();
-                view.problem.clear();
-            }
-            return;
-        }
-        if (plan.delivery == policy::Delivery::Nudge) {
-            // An empty Enter while the AI works with nothing queued: the nudge, a sound of its own that says "hey,
-            // look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), and the scanner flashes, its sweep from
-            // the left. Nothing is sent. A take-queue is a send and makes the send blip instead (frame_host.cpp).
-            if (model.tab(active).kind == TabKind::AI) {
-                model.set_draft(active, {});
-                view.chirp(view.windowApp.surface.nudgeChirp);
-                view.nudgeScanner(model.tab(active).id);
                 view.problem.clear();
             }
             return;
@@ -5200,6 +5272,7 @@ struct Builder {
         fill.flex = PrKitFlex_Fill;
         prKitPlace(kit, edit, fill);
         frameless(edit);
+        quoteAreaHeight(edit);
         // The area's value (its first child) is read off the last layout, so a round that builds the area for the
         // first time (a switch from the Dashboard, which has no prompt, or a tab chosen before the frame) finds none.
         // It reads the area's extent then, which the round's layout changes, so the frame runs another round and
@@ -5251,6 +5324,14 @@ struct Builder {
                         auto geometry = prLayoutBoxStyleRecord(tree, frame.groups[PrLayoutGroup_Box]);
                         geometry.display = PrLayoutDisplay_InlineBlock;
                         geometry.margin[PrRectSide_Left] = px(quoteLook().indent);
+                        // One quote gap from the text above it, if any, and from the line below it, where the typing
+                        // goes on, as the bubble it is sent in shows (quoteGap); a quote right under another has the
+                        // one gap the other leaves under it.
+                        const auto& quotes = view.promptShown.quotes;
+                        const bool underQuote = std::any_of(quotes.begin(), quotes.end(),
+                            [&](const PromptQuote& q) { return q.lineTo + 1 == offset; });
+                        if (offset > 0 && !underQuote) geometry.margin[PrRectSide_Top] = px(quoteGap());
+                        geometry.margin[PrRectSide_Bottom] = px(quoteGap());
                         frame.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &geometry);
                         prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &frame));
                     }

@@ -77,7 +77,13 @@ bool RelayLife::started(LifeMs now) {
 }
 
 bool RelayLife::wantsWrite() const {
-    return live_ && !stopped_ && (helloOwed_ || !out_.empty());
+    if (!live_ || stopped_) return false;
+    if (helloOwed_) return true;
+    // Nothing but the window's Hello goes to a relay whose own Hello is not yet read and found this build's
+    // (models/RelayLife.tla: Write requires "running", HeldUntilHello): a missing relay (wsl.exe running a shell's
+    // "not found") or another build's would take the actions and the secrets in them with it, cut. They wait, in
+    // order, and go once the Hello is read; a relay that ends before it cuts nothing, and says why.
+    return client_.helloRead() && !out_.empty();
 }
 
 bool RelayLife::take(std::string* bytes) {

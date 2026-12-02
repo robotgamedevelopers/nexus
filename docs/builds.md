@@ -657,7 +657,13 @@ The steps:
    and `processes` says `session login`. On macOS that is a security session with graphic access, the person's
    login session, where the login keychain is readable. A Background session (ssh, a room) has none. On Linux it means
    the process runs under the person's systemd user manager (`user@<uid>.service`). After a swap (the same process
-   before and after), every driver and every service that was up before is still up under the same process.
+   before and after), every driver and every service that was up before is still up under the same process, or, for a
+   driver, was retired at idle by the target ("Stale drivers" above): `processes` names it on a `retired <session>
+   <pid>` line, and the confirm takes it as carried through, since it ended at a quiet point by the server's own rule
+   with nothing of its work cut. Install says which (`1 idle driver of the build before retired at idle (session 5)`).
+   On 2026-12-02 the studio's install rolled a good build back for this: aurora's driver was idle (her account at its
+   usage limit), the target retired it at once, and the confirm read it as a driver that "did not go on through the
+   swap" (`models/Install.tla` `Confirm`, witness `retired-lost`).
 6. **canary.** Each AI's driver of the target is started fresh, with `--check` and never `--check-provider`, so no
    provider is asked: it lists its tools and passes its health check, all AIs at once ("The canary" below). An AI ready
    on the build before and not on the target is named with why in one line (`not kept: the target stops <ai>: <why>`),
@@ -725,14 +731,19 @@ stop an AI that was ready is never kept, unless `--force`), `InterruptNeverSwaps
 and `Ends`. Its reversed witnesses are a forked start, an outside supervisor ended before its server drained, a swap of
 a server outside the job, an install taken as done without the confirm, a swap under a supervisor from before the swap
 (`swap-stale`: the confirm refuses a server that serves the target), and a rollback that cannot swap handed over anyway
-(`rollback-stop`: the rollback cuts work), `--interrupt` asking a swap (`interrupt-swaps`), and the job's supervisor
-of another build kept to start the target (`keep-unreader`: it halts). `install_walk` drives the real engine (`Engine::run`) over a world of its own
+(`rollback-stop`: the rollback cuts work), `--interrupt` asking a swap (`interrupt-swaps`), the job's supervisor
+of another build kept to start the target (`keep-unreader`: it halts), and the confirm reading a driver the target
+retired at idle as lost (`retired-lost`: a good build swapped in under an idle AI is rolled back). `install_walk` drives the real engine (`Engine::run`) over a world of its own
 from every start (seeds 1 to 56: with the job's supervisor current or from before the swap, and the build before taking
 a swap or not; every third seed of 57 to 224 again with the job's supervisor of another build, with `--interrupt`,
 and both; 225 to 280 with a target whose drivers stop an AI, every fourth of 449 to 504 that with `--force`). TLC
-checks each trace against `InstallTrace.tla`, and rejects the walks of nine faulty engines. The tests:
+checks each trace against `InstallTrace.tla`, and rejects the walks of ten faulty engines. Wherever a server serves, a
+second driver may be idle at the swap, and the target retires it. The tests:
 `install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`,
-`link_e2e_install_stale_supervisor` and `link_e2e_install_interrupt` (functional, every pull request). The first serves a placed build as the test's child, with a fake driver streaming a
+`link_e2e_install_swap_idle`, `link_e2e_install_stale_supervisor` and `link_e2e_install_interrupt` (functional, every
+pull request). `link_e2e_install_swap_idle` is the first with a second AI whose driver is idle at the swap: the target
+retires it at once, install keeps the swap (exit 0, nothing rolled back), and that AI's next prompt starts a driver of
+the target. The first serves a placed build as the test's child, with a fake driver streaming a
 turn and a service under it, and installs a second build mid-turn with the test's process as the job. It checks the
 same server, driver and service processes, the turn's done arriving after the swap, the prompt written to the driver
 once and nothing after the swap, and the person's entries only the one prompt. The confirm's session is the test's own

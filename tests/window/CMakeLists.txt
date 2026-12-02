@@ -432,6 +432,11 @@ if(NEXUS_WINDOW)
     # A quote stays the regular weight.
     add_test(NAME window_functional_sent_weight COMMAND nexus_input_tests --sent-weight)
     set_tests_properties(window_functional_sent_weight PROPERTIES LABELS functional TIMEOUT 30)
+    # Headless, offscreen at 2x: a person's message quoting an AI's line with the reply under it, a quote alone, and the
+    # prompt holding the same line quoted by a double-click with a word typed under it: one quote gap under each quote
+    # (Glenn, 2026-12-01: "This is too much vertical space").
+    add_test(NAME window_quote_gap_screenshot COMMAND nexus_input_tests --quote-gap-shot ${CMAKE_CURRENT_BINARY_DIR}/quote_gap.png)
+    set_tests_properties(window_quote_gap_screenshot PROPERTIES LABELS functional TIMEOUT 30)
     # Markdown renders in the prompt as it is typed, as the sent bubble draws it (Glenn, 2026-12-01: "the idea is that
     # markdown renders as it's typed"): emphasis italic at the prompt's regular weight, strong, inline code, its markers dimmed;
     # no jump, the caret and the selection exact. The shot draws his sentence in the bubble and the prompt.

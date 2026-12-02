@@ -90,20 +90,26 @@ void shippedNudgeIsSlightlyLouderThanTheBlip() {
     CHECK(packCue(example.nudgeChirp) == packCue(nudge));
 }
 
-// The scanner's dark after the nudge's flash is the nudge sound's length (Glenn, 2026-12-02: "flashes, then goes dark,
-// before restarting the knight rider sweep left to right (after the sound finishes basically)."): the shipped
-// transcript_style scanner_nudge_dark_seconds, and the window's default, are sounds.nudge duration_ms.
+// The sweep restarts only once the nudge sound has finished (Glenn, 2026-12-02: "flashes, then goes dark, before
+// restarting the knight rider sweep left to right (after the sound finishes basically)."), and the whole delay is a
+// quarter of what it was (Glenn, same day: "reduce the delay after nudge before it goes to scanning again on knight
+// rider to 25% of current time"): the shipped fade plus dark, and the window's defaults, are 0.355 s, past
+// sounds.nudge duration_ms.
 void shippedNudgeDarkIsTheNudgeSound() {
     AccountSurface surface;
     const std::string config = read("policy/rules/config.json");
     CHECK(readSurfaceFrom(config, surface));
-    const std::string key = "\"scanner_nudge_dark_seconds\":";
-    const auto at = config.find(key);
-    CHECK(at != std::string::npos);
-    if (at == std::string::npos) return;
-    const double shipped = std::strtod(config.c_str() + at + key.size(), nullptr);
-    CHECK(std::lround(shipped * 1000) == std::lround(surface.nudgeChirp.durationMs));
-    CHECK(std::lround(TranscriptStyle{}.scannerNudgeDarkSeconds * 1000) == std::lround(surface.nudgeChirp.durationMs));
+    const auto number = [&](const std::string& name) {
+        const std::string key = "\"" + name + "\":";
+        const auto at = config.find(key);
+        CHECK(at != std::string::npos);
+        return at == std::string::npos ? 0.0 : std::strtod(config.c_str() + at + key.size(), nullptr);
+    };
+    const double shipped = number("scanner_nudge_seconds") + number("scanner_nudge_dark_seconds");
+    CHECK(std::lround(shipped * 1000) == 355);
+    CHECK(shipped * 1000 >= surface.nudgeChirp.durationMs);
+    const TranscriptStyle defaults;
+    CHECK(std::lround((double(defaults.scannerNudgeSeconds) + defaults.scannerNudgeDarkSeconds) * 1000) == 355);
 }
 
 // Every one-note cue, the shipped ones among them, renders as it did before notes.

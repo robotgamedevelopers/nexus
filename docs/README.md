@@ -134,7 +134,9 @@ Linux. With the default server, `localhost`, it runs `nexus-server new` in WSL2 
 Actions sent to the old one and not yet acknowledged by the server are never sent again (the server might have applied
 one whose acknowledgement was lost, and would apply it twice): the window says how many may not have arrived, and puts
 a message among them back in its tab, pending, to send again after a look at the conversation. Actions not yet handed
-to the old relay go to the next. The window starts `wsl.exe` from Windows' system directory (System32), and ssh on
+to the old relay go to the next. No action, sign-in steps and secrets included, is handed to a relay before its own
+Hello is read and found this build's: a relay that is missing or of another build is shown as the reason the link
+failed, and what waited goes, in order, to the next relay that is this build's. The window starts `wsl.exe` from Windows' system directory (System32), and ssh on
 macOS and Linux as `/usr/bin/ssh`, never by a name found on PATH; a missing one is an error that names the path. In a
 test build only (CMake option `NEXUS_TEST_WSL_RELAY`, refused in a Release build), `NEXUS_WSL_RELAY`, when set
 (through `WSLENV`), is the relay's command in WSL2 in place of `nexus-link-relay`: its program, then what goes after

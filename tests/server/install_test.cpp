@@ -57,6 +57,13 @@ void testProcesses() {
     CHECK(!readProcesses("pid 1\nsession login\ndriver 1 2 3\nOK\n", &back, &why));
     CHECK(!readProcesses("pid 0\nsession login\nOK\n", &back, &why));
     CHECK(!readProcesses("pid 1\nsession login\nOK\nmore\n", &back, &why));
+    // A driver the server retired at idle after a swap: its own line, read back; none, and the answer is as before.
+    p.retired = {{5, 10297}};
+    const std::string withRetired = formatProcesses(p);
+    CHECK(withRetired == "pid 4242\nsession login\ndriver 1 501\ndriver 7 502\nservice sprint-board 600\nretired 5 10297\nOK\n");
+    CHECK(readProcesses(withRetired, &back, &why) && back == p);
+    CHECK(!readProcesses("pid 1\nsession login\nretired 5\nOK\n", &back, &why));
+    CHECK(!readProcesses("pid 1\nsession login\nretired 5 6\nretired 5 7\nOK\n", &back, &why));
 }
 
 void testTools() {
@@ -121,6 +128,9 @@ struct World {
     std::string session = "login";
     std::map<std::uint64_t, pid_t> drivers = {{1, 300}};
     std::map<std::string, pid_t> services = {{"sprint-board", 400}};
+    std::map<std::uint64_t, pid_t> retired;   // drivers the server retired at idle after a swap (`processes`)
+    bool retiresIdle = false;                 // the swap's target retires session 5's idle adopted driver at once
+    pid_t retiredAs = 0;                      // the process its `retired` line names, 0: that driver's
     bool knowsProcesses = true;
     // An outside supervisor.
     bool sup = false;
@@ -226,6 +236,7 @@ struct FakeControl final : Control {
         out->session = w.session;
         out->drivers = w.drivers;
         out->services = w.services;
+        out->retired = w.retired;
         return true;
     }
 };
@@ -273,6 +284,11 @@ struct Rig {
                     w.build = hash;
                     w.session = hash == kNew ? w.newSession : "login";
                     if (!w.newKeepsDrivers) w.drivers.clear();
+                    if (w.retiresIdle && hash == kNew && w.drivers.count(5) == 1) {
+                        // The target retires the idle adopted driver at its idle point (Supervisor::retireStale).
+                        w.retired[5] = w.retiredAs != 0 ? w.retiredAs : w.drivers.at(5);
+                        w.drivers.erase(5);
+                    }
                     out->push_back("serving " + hash);
                     return 0;
                 }
@@ -396,6 +412,35 @@ void testEngine() {
         Result r;
         CHECK(g.run(r) == kExitRolledBack);
         CHECK(has(r.err, "session 1's driver (process 300) did not go on through the swap"));
+    }
+    // An idle driver the target retired at once after the swap (the studio, 2026-12-02: aurora's, at its usage
+    // limit): carried through as the server means it, so confirmed, and the install says which; the planted
+    // retired-lost reads it as lost and rolls the good build back.
+    for (const bool planted : {false, true}) {
+        Rig g(false, false, false, planted ? Fault::RetiredLost : Fault::None);
+        g.w.drivers[5] = 10297;
+        g.w.retiresIdle = true;
+        Result r;
+        if (!planted) {
+            CHECK(g.run(r) == kExitOk);
+            CHECK(g.w.handovers.size() == 1 && g.w.build == kNew);
+            CHECK(has(r.out, "swapped in place: 1 drivers and 1 services went on, the same processes; 1 idle driver of "
+                             "the build before retired at idle (session 5)"));
+            CHECK(!has(r.err, "did not go on"));
+        } else {
+            CHECK(g.run(r) == kExitRolledBack);
+            CHECK(has(r.err, "session 5's driver (process 10297) did not go on through the swap"));
+        }
+    }
+    // A retired line for the session, but another process than the driver that ran before: that one is still lost.
+    {
+        Rig g;
+        g.w.drivers[5] = 10297;
+        g.w.retiresIdle = true;
+        g.w.retiredAs = 777;
+        Result r;
+        CHECK(g.run(r) == kExitRolledBack);
+        CHECK(has(r.err, "session 5's driver (process 10297) did not go on through the swap"));
     }
     // A target that does not answer `processes`: not confirmed.
     {

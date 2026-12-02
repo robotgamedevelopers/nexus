@@ -1387,11 +1387,12 @@ set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
 #          under a supervisor from before the swap (the confirm refuses a server serving the target) and a rollback
 #          that cannot swap handed over anyway (it cuts work), --interrupt asking a swap, and the job's supervisor of
 #          another build kept to start the target (it halts), the canary left out and the canary asking the
-#          drivers the server adopted through a swap (a target that stops an AI stays installed); and install_walk's
+#          drivers the server adopted through a swap (a target that stops an AI stays installed), and the confirm
+#          reading a driver the target retired at idle as lost (a good build rolled back); and install_walk's
 #          traces of the real engine checked against InstallTrace.tla on every start of the world (seeds 1 to 56), and
 #          on every start again with the job's supervisor of another build, with --interrupt, and both (every third
 #          seed of 57 to 224), with a target whose drivers stop an AI (225 to 280) and that with --force (every fourth
-#          of 449 to 504), with nine faulty engines' walks rejected.
+#          of 449 to 504), with ten faulty engines' walks rejected.
 add_executable(install_test install_test.cpp)
 target_link_libraries(install_test PRIVATE nexus_install)
 target_compile_options(install_test PRIVATE ${warnings})
@@ -1407,7 +1408,7 @@ add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
 foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
         SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts NoCanary:BrokenNeverKept
-        CanaryAdopted:BrokenNeverKept)
+        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -1436,9 +1437,10 @@ endforeach()
 # fails the confirm; seed 15 under the job's supervisor from before the swap (seeds 15 to 28); seed 30 under the job
 # with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42); seed 61
 # outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken; seed
-# 225 under the job, a swap taken, the target's drivers stopping an AI.
+# 225 under the job, a swap taken, the target's drivers stopping an AI; seed 1 under the job, a swap taken, a second
+# driver idle at it and retired by the target.
 foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30 keep-unreader:61
-        interrupt-swaps:114 no-canary:225 canary-adopted:225)
+        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
