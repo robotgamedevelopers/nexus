@@ -64,16 +64,33 @@ func (e noSlot) Error() string {
 		"the command did not run. Try again later, or give waitSeconds to wait longer", e.want, e.capacity, e.free, e.waited)
 }
 
+// held is a lease as an answer shows it: its token under "lease", the argument renew and release take it back in, so
+// the handle is passed back under the name it came with (Emma, 2026-12-02: "token" out, "lease" in). The ledger keeps
+// its own "token" (lease), unchanged.
+type held struct {
+	Lease     string `json:"lease"`
+	Until     int64  `json:"expires_unix"`
+	Exclusive bool   `json:"exclusive"`
+	Slots     int    `json:"slots,omitempty"`
+	Job       bool   `json:"job,omitempty"`
+}
+
+// pool says which reservations these are, on every answer: this nexus server's own, which nova-reserve in a shell
+// does not see (Emma, 2026-12-02: capacity 1 here, 8 in the shell, and neither excluded the other).
+const pool = "this nexus server's reservations, for nexus_reserve calls only; nova-reserve in a shell keeps the " +
+	"machine's separate pool (/var/tmp/nova-reserve) and the two do not exclude each other"
+
 type reply struct {
 	State     string `json:"state"`
+	Pool      string `json:"pool"`
 	Capacity  int    `json:"capacity"`
 	Available int    `json:"available"`
-	Held      *lease `json:"your_lease,omitempty"`
+	Held      *held  `json:"your_lease,omitempty"`
 }
 
 // A lost reply can be retried. A stale release or renewal cannot touch a replacement lease.
 func transition(r request, owner string, leases map[string]lease, capacity int, now time.Time) (reply, bool, error) {
-	out := reply{State: "status", Capacity: capacity}
+	out := reply{State: "status", Pool: pool, Capacity: capacity}
 	minutes := 15
 	if r.Minutes != nil {
 		if r.Action != "acquire" && r.Action != "renew" {
@@ -182,7 +199,7 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 		return out, false, errors.New("unknown reservation action")
 	}
 	if exists {
-		out.Held = &mine
+		out.Held = &held{Lease: mine.Token, Until: mine.Until, Exclusive: mine.Exclusive, Slots: mine.Slots, Job: mine.Job}
 	}
 	return out, changed, nil
 }

@@ -87,7 +87,7 @@ server and session. The tool coordinates cooperating jobs on that host. Call `ac
 before starting work through the usual project tools. A `held` result includes the lease
 token and expiry time. A `busy` result means retry later. Pass `exclusive: true` for a
 benchmark that needs the whole pool. Repeating an acquire returns the current hold.
-Use `renew` or `release` with the token from `your_lease`. A lease defaults to 15 minutes
+Use `renew` or `release` with `lease` set to `your_lease.lease` from the answer. These are the nexus server's own reservations: `nova-reserve` in a shell keeps the machine's separate pool, and the two do not exclude each other. A lease defaults to 15 minutes
 and accepts 1–120 minutes per grant or renewal. An expired lease stops counting automatically,
 even after a server restart. Jobs that outlive a lease must renew it while running.
 
