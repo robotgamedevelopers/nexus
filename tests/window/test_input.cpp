@@ -5613,6 +5613,164 @@ void quoteLinesAreSpacedAsBodyText() {
     CHECK(near(inPrompt, want) && inPrompt < body);
 }
 
+// The line boxes of a text leaf, in px, one per line (the boxes of one line merged).
+std::vector<PrRect> lineRects(const Harness& h, PrLayoutNode text) {
+    PrLayoutRect boxes[64]{};
+    const auto count = std::min<uint32_t>(prLayoutNodeTextRangeBoxes(h.tree, text, 0,
+        uint32_t(prLayoutNodeText(h.tree, text).size), PrLayoutCoordinates_Viewport, boxes, 64), 64);
+    std::vector<PrRect> lines;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto r = prLayoutRectToPx(boxes[i]);
+        if (!lines.empty() && std::fabs(lines.back().top - r.top) < 1) {
+            lines.back().left = std::min(lines.back().left, r.left);
+            lines.back().right = std::max(lines.back().right, r.right);
+            lines.back().bottom = std::max(lines.back().bottom, r.bottom);
+        } else {
+            lines.push_back(r);
+        }
+    }
+    return lines;
+}
+
+// The ancestor of `leaf` that stands beside `row` (a child of the same parent): the block a paragraph after or before a
+// quote makes in its message's paragraphs.
+PrLayoutNode besideRow(const Harness& h, PrLayoutNode row, PrLayoutNode leaf) {
+    const auto parent = prLayoutNodeParent(h.tree, row);
+    for (auto n = leaf; n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n))
+        if (prLayoutNodeParent(h.tree, n) == parent) return n;
+    return kPrLayoutNodeNone;
+}
+
+// A quote stands one quote gap (ui_style bubble_padding_y, the space a person's bubble leaves above a quote that starts
+// it) from the text above and below it, never a paragraph's whole blank line (line_pitch), in a person's sent and
+// queued bubbles and an AI's reply alike; a bubble holding only a quote has it as far from its bottom as from its top;
+// two quotes in a row stay one quote, its inner spacing its own. The prompt holding a quote a double-click put there
+// leaves the same gap under it, the caret's line right after it with no empty line, the area tall enough to show the
+// line typed there, and the bubble it is sent as shows the gap the prompt showed (Glenn, 2026-12-01: "This is too much
+// vertical space", and "Can you also have the same spacing, in the prompt window, under the quote. When I double click
+// to paste."). Plant: Part::Paragraphs' line_pitch around a quote (a blank line under it), or the prompt's quote with no
+// gap under it.
+void quoteStandsOneGapFromItsText() {
+    const auto close = [](float a, float b) { return std::fabs(a - b) <= 1.f; };
+    {
+        Harness h;
+        h.extent = h.view.extent = {900, 2400};
+        const float k = h.look.ui.scale(h.look.textSteps);
+        const float gap = h.look.ui.bubble_padding_y * k;
+        h.model.append(0, {EntryKind::Person, "> Lanes: 24 beats 32.\n\nWhy?"});
+        h.model.append(0, {EntryKind::Person, "> Only the quote."});
+        h.model.append(0, {EntryKind::Person, "Before the quote.\n\n> Quoted after text."});
+        h.model.append(0, {EntryKind::Person, "> First quote.\n\n> Second quote."});
+        h.model.append(0, {EntryKind::AI, "> The AI's quoted line.\n\nThe AI's paragraph after it."});
+        h.model.set_draft(0, "> Queued quote.\n\nQueued reply.");
+        CHECK(h.model.queue(0));
+        for (int i = 0; i < 4; ++i) h.frame();
+        // The space from a quote's row to the paragraph below it, or from the paragraph above it.
+        const auto below = [&](const char* quoted, const char* text) {
+            const auto row = transcriptQuoteRow(h, h.findTextStarting(h.view.transcript, quoted));
+            const auto block = row ? besideRow(h, row, h.findTextStarting(h.view.transcript, text)) : kPrLayoutNodeNone;
+            CHECK(row && block);
+            return row && block ? h.bounds(block).top - h.bounds(row).bottom : -1.f;
+        };
+        for (const auto& [quoted, text] : {std::pair{"Lanes: 24", "Why?"}, std::pair{"The AI's quoted", "The AI's paragraph"},
+                std::pair{"Queued quote", "Queued reply"}}) {
+            const float measured = below(quoted, text);
+            if (!close(measured, gap)) std::fprintf(stderr, "  %s: %g under the quote, one quote gap is %g\n", text, double(measured), double(gap));
+            CHECK(close(measured, gap));
+        }
+        {
+            const auto row = transcriptQuoteRow(h, h.findTextStarting(h.view.transcript, "Quoted after text"));
+            const auto block = row ? besideRow(h, row, h.findTextStarting(h.view.transcript, "Before the quote")) : kPrLayoutNodeNone;
+            CHECK(row && block);
+            if (row && block) {
+                const float measured = h.bounds(row).top - h.bounds(block).bottom;
+                if (!close(measured, gap)) std::fprintf(stderr, "  %g over the quote, one quote gap is %g\n", double(measured), double(gap));
+                CHECK(close(measured, gap));
+            }
+        }
+        {
+            const auto leaf = h.findTextStarting(h.view.transcript, "Only the quote");
+            const auto row = transcriptQuoteRow(h, leaf);
+            PrLayoutNode bubble = kPrLayoutNodeNone;
+            for (const auto entry : h.entries())
+                if (h.findTextStarting(entry, "Only the quote")) bubble = prLayoutNodeFirstChild(h.tree, entry);
+            CHECK(row && bubble);
+            if (row && bubble) {
+                const auto r = h.bounds(row), b = h.bounds(bubble);
+                if (!close(r.top - b.top, b.bottom - r.bottom))
+                    std::fprintf(stderr, "  a quote alone: %g above it, %g below\n", double(r.top - b.top), double(b.bottom - r.bottom));
+                CHECK(close(r.top - b.top, b.bottom - r.bottom));
+            }
+        }
+        // Two quotes in a row are one quote: one row, one bar.
+        const auto first = transcriptQuoteRow(h, h.findTextStarting(h.view.transcript, "First quote"));
+        CHECK(first && first == transcriptQuoteRow(h, h.findTextStarting(h.view.transcript, "Second quote")));
+    }
+    {
+        QuoteHarness q;
+        auto& h = q.h;
+        h.extent = h.view.extent = {900, 1400};
+        h.frame(); h.frame();
+        q.doubleClick("First paragraph of words.");
+        CHECK(h.model.tab(0).draft == "> First paragraph of words.\n\n");
+        CHECK(q.shown() == "First paragraph of words.\n");     // the caret's line right under it: no empty line
+        h.type("Because");
+        h.frame(); h.frame();
+        CHECK(q.shown() == "First paragraph of words.\nBecause");
+        // The line bottom of the quote and top of the typed line, in the prompt and then in the bubble it is sent as.
+        const auto lineGap = [&](PrLayoutNode root) {
+            const auto quoted = textStarting(h.tree, root, "First paragraph of words.");
+            const auto typed = h.findText(root, "\nBecause") ? h.findText(root, "\nBecause") : h.findText(root, "Because");
+            CHECK(quoted && typed);
+            if (!quoted || !typed) return -1.f;
+            const auto a = lineRects(h, quoted), b = lineRects(h, typed);
+            CHECK(!a.empty() && !b.empty());
+            return a.empty() || b.empty() ? -1.f : b.back().top - a.back().bottom;
+        };
+        const float prompt = lineGap(h.view.prompt);
+        // The area shows the typed line whole: the text ends inside it.
+        const auto text = prLayoutNodeFirstChild(h.tree, h.view.prompt);
+        CHECK(text && h.bounds(text).bottom <= h.bounds(h.view.prompt).bottom + 0.5f);
+        h.enter(); h.enter();
+        CHECK(h.active().transcript.size() == 2);
+        CHECK(h.active().transcript.back().text == "> First paragraph of words.\n\nBecause");
+        h.frame(); h.frame();
+        PrLayoutNode sent = kPrLayoutNodeNone;
+        for (const auto entry : h.entries()) if (h.findText(entry, "Because")) sent = entry;
+        CHECK(sent);
+        const float bubble = sent ? lineGap(sent) : -1.f;
+        if (!close(prompt, bubble)) std::fprintf(stderr, "  under the quote: %g in the prompt, %g in the bubble sent\n", double(prompt), double(bubble));
+        CHECK(prompt > 0 && close(prompt, bubble));
+    }
+}
+
+// Glenn's case (2026-12-01: "This is too much vertical space"): an AI's line, the person's message quoting it with the
+// reply under it, a quote alone, and the prompt holding the same line quoted by a double-click with one word typed under
+// it, drawn offscreen at 2x (`--quote-gap-shot <out.png>`).
+int quoteGapShot(const char* out) {
+    Harness h;
+    h.extent = h.view.extent = {900, 760};
+    h.model.append(0, {EntryKind::AI, "Lanes: 24 beats 32."});
+    h.model.append(0, {EntryKind::Person, "> Lanes: 24 beats 32.\n\nWhy?"});
+    h.model.append(0, {EntryKind::Person, "> Only the quote."});
+    h.frame(); h.frame();
+    FrameHost host;
+    host.ui = h.ui; host.view = &h.view; host.model = &h.model;
+    const auto leaf = h.findText(h.view.transcript, "Lanes: 24 beats 32.");
+    if (!leaf) return 1;
+    const auto rect = h.bounds(leaf);
+    auto e = pointerEvent(PrAppEventKind_PointerDown, {rect.right - 4, (rect.top + rect.bottom) / 2});
+    e.pointer.clicks = 2;
+    host.event(e); e.kind = PrAppEventKind_PointerUp; host.event(e);
+    h.frame(); h.frame();
+    h.type("Why?");
+    h.frame(); h.frame();
+    h.view.prompted = ~std::size_t(0);
+    OffscreenFrame frame(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) frame.frame();
+    return frame.write(out, false) ? 0 : 1;
+}
+
 // A sent message with a quote and the reply typed under it, and an AI's reply holding a quote, drawn offscreen at 2x
 // (`--transcript-quote-shot <sent.png> <ai.png>`).
 int transcriptQuoteShot(const char* sent, const char* ai) {
@@ -10365,6 +10523,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--quote-gap-shot") return quoteGapShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
     if (argc == 4 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2], std::atoi(argv[3]));
     if (argc == 2 && std::string(argv[1]) == "--prompt-markdown-cost") return promptMarkdownCost();
@@ -10399,6 +10558,7 @@ int main(int argc, char** argv) {
         quoteTextIsTheRegularWeight();
         quoteBarStandsOnTheTextEdge();
         quoteLinesAreSpacedAsBodyText();
+        quoteStandsOneGapFromItsText();
         if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
         return failures ? 1 : 0;
     }
