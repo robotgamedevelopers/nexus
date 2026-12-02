@@ -9,4 +9,5 @@ TraceNext == IF cursor < Len(Trace)
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 Matches == /\ active = Trace[cursor].active /\ due = Trace[cursor].due /\ sends = Trace[cursor].sends
+           /\ native = Trace[cursor].native
 =============================================================================

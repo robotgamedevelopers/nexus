@@ -521,6 +521,10 @@ export class Driver {
     private quelled = false;                     // a turn of Claude's own the person stopped, until its result
     // A wake was written: the turn Claude began itself, with no Nexus turn open, waits here for the next send.
     private held: SDKMessage[] | undefined;
+    // Claude Code's own /goal (docs/goals.md, "Per harness"): the server sends `/goal <condition>` or `/goal clear` as a
+    // prompt or a steer, Claude runs it as its command and says what it did as a local_command_output; the driver
+    // reports that as a goal line. True from such a prompt until Claude's answer to it, or the turn's end without one.
+    private goalAsked = false;
     private readonly host: Host;
     private readonly args: Arguments;
     private readonly reader = new LineReader();
@@ -1127,6 +1131,7 @@ export class Driver {
     /** The settings received so far go with this turn: a stop before it starts gives them back (finish). */
     private send(turn: number, prompt: string, wake: boolean): void {
         this.lastTurn = turn;
+        if (isGoalCommand(prompt)) this.goalAsked = true;
         const t: Turn = {
             turn, prompt, changes: this.pending, applying: false, pushed: false, taken: false, stopping: false,
             textOpen: false, held: '', streamed: new Set(), steers: [],
@@ -1356,6 +1361,7 @@ export class Driver {
         if (t?.turn !== turn || t.stopping || this.ended) {
             return;
         }
+        if (isGoalCommand(text)) this.goalAsked = true;
         t.steers.push({ id, text, uuid: randomUUID(), pushed: false, taken: false });
         this.queueReport(t);
         this.pushSteers(t);
@@ -1500,6 +1506,7 @@ export class Driver {
         }
         const requested = this.claudeTurn;     // a request of this turn was seen before this message
         if (!replay) {
+            this.goalSaid(m);
             this.steersTaken(m);
             // Claude's own state, as it comes: a request of the main thread begins (it takes what is queued), or its
             // turn ends. A result with results still queued means Claude begins a turn of its own next: busy now,
@@ -1869,8 +1876,42 @@ export class Driver {
         });
     }
 
+    /**
+     * What Claude said of its own goal (Claude Code 2.1.322, read from the build: its non-interactive /goal answers
+     * "Goal set: <condition>", "Goal cleared: <condition>" or "No goal set", and anything else is why it did not take
+     * it; an active_goal whose value is null says the goal was met and cleared), as a goal line for the server.
+     */
+    private goalSaid(m: SDKMessage): void {
+        const said = m as { type?: string; subtype?: string; content?: unknown; value?: unknown };
+        if (said.type === 'active_goal') {
+            if (said.value === null) this.write({ kind: 'goal', state: 'cleared' });
+            return;
+        }
+        if (said.type !== 'system' || said.subtype !== 'local_command_output' || typeof said.content !== 'string') return;
+        const content = said.content.trim();
+        if (content.startsWith('Goal set: ')) {
+            this.goalAsked = false;
+            this.write({ kind: 'goal', state: 'set', text: content.slice('Goal set: '.length) });
+        } else if (content.startsWith('Goal cleared') || content === 'No goal set') {
+            this.goalAsked = false;
+            this.write({ kind: 'goal', state: 'cleared' });
+        } else if (this.goalAsked) {
+            this.goalAsked = false;
+            this.write({ kind: 'goal', state: 'refused', cause: cut(content, 400) });
+        }
+    }
+
     private finish(t: Turn, outcome: 'ok' | 'stopped' | 'error', r?: SDKResultMessage): void {
         this.cancelAsk();
+        // A /goal steer the query never read goes back to the server, which sends it again as the next turn's prompt.
+        const again = t.steers.some((st) => !st.pushed && isGoalCommand(st.text));
+        if (this.goalAsked && !again) {
+            // Never silent (docs/goals.md): a /goal Claude did not answer as its command was not taken as one.
+            this.goalAsked = false;
+            this.write({ kind: 'goal', state: 'refused', cause: outcome === 'ok'
+                ? 'Claude ended the turn without running its /goal command, so no goal is set'
+                : 'the turn that carried the /goal command ended before Claude ran it, so no goal is set' });
+        }
         this.closeText(t);
         if (t.steers.length > 0) {
             // The queue is final: what the query never read waits again on the server; what Claude read reaches the AI
@@ -1955,6 +1996,11 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
 }
 
 /** A fresh session id. */
+/** A prompt that is Claude Code's own /goal command (docs/goals.md, "Per harness"). */
+export function isGoalCommand(text: string): boolean {
+    return text === '/goal' || text.startsWith('/goal ');
+}
+
 export function newSessionId(): string {
     return randomUUID();
 }

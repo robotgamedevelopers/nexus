@@ -58,6 +58,8 @@ std::string kindOf(const DriverMessage& message) {
             return "wake";
         } else if constexpr (std::is_same_v<M, Busy>) {
             return "busy";
+        } else if constexpr (std::is_same_v<M, GoalReport>) {
+            return "goal";
         } else {
             return m.kind;
         }
@@ -838,6 +840,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         childAgents_ = agents->count;
     } else if (const auto* busy = std::get_if<Busy>(&message)) {
         harnessBusy_ = busy->busy;
+    } else if (const auto* goal = std::get_if<GoalReport>(&message)) {
+        out_.goals.push_back(*goal);    // the hub's alone (Hub::goalReported): nothing of the turn changes
     } else if (const auto* w = std::get_if<Wake>(&message)) {
         // The driver's harness has work for the AI with no turn open (its sub-agents finished): the next turn is
         // opened for it, ahead of anything waiting. One that crosses a send on the way (a turn open, or the driver not

@@ -982,6 +982,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     std::string refused;
     ActionKind kind = action.kind;
     std::size_t goalSet = 0;    // the length of a goal this message sets, told in the log once it is committed
+    std::size_t goalChange = 0; // where in `notices` that goal's info change is, plus one (0: none)
+    std::string goalCommand;    // a native goal's command for the harness (Responder::nativeGoal), which `text` names
+    std::size_t goalAsked = 0;  // the length of a native goal command sent, told in the log once it is committed
     const std::string ai = session.info.aiName;     // `session` is the store's, which a commit can replace
     const std::string* text = &action.text;
     if (!goalReminder && kind != ActionKind::Stop && text->size() <= limits_.text) {
@@ -1031,7 +1034,17 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 notices.emplace_back(answer(notice), std::string());
             if (plan.text)
                 text = &*plan.text;
-            if (plan.delivery == policy::Delivery::Goal) {
+            // Per harness (docs/goals.md, Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the native goal
+            // support, and only do it via text, if the harness doesn't have goal"): a harness with its own goal gets
+            // its own command, and the goal shows only once the harness says it holds it (goalReported); Nexus sends
+            // it no reminders.
+            const std::string native = plan.delivery == policy::Delivery::Goal && plan.text && responder_ ?
+                responder_->nativeGoal(session.info) : std::string();
+            if (!native.empty()) {
+                goalCommand = native + " " + (plan.text->empty() ? std::string("clear") : *plan.text);
+                text = &goalCommand;
+                goalAsked = goalCommand.size();
+            } else if (plan.delivery == policy::Delivery::Goal) {
                 if (!plan.text || plan.text->empty()) {
                     std::vector<SessionChange> changes;
                     if (plan.text) {
@@ -1052,6 +1065,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 info.goal = *text;
                 info.goalNextMs = goalClock_() + kGoalIntervalMs;
                 notices.push_back(infoChange(std::move(info)));
+                goalChange = notices.size();
                 goalSet = text->size();
             }
             if (plan.delivery == policy::Delivery::SetModel || plan.delivery == policy::Delivery::SetEffort) {
@@ -1153,6 +1167,13 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     std::vector<SessionChange> changes;
     if (kind == ActionKind::Send && responder_ != nullptr) {
         changes = goalReminder ? responder_->remind(action.session, *text) : responder_->send(action.session, *text);
+        // A goal whose text did not reach the driver (the responder refused it with a notice: no driver for the AI,
+        // the AI not in ais.json) is not set: no goal is shown that the AI never got, and the notice says so.
+        if ((goalSet || goalAsked) && !goalReminder && !responder_->admitted()) {
+            if (goalChange) notices.erase(notices.begin() + std::ptrdiff_t(goalChange - 1));
+            changes.push_back({answer("The goal was not set: it did not reach " + ai + " (the notice above says why)."), {}});
+            goalSet = goalAsked = 0;
+        }
     } else if (kind == ActionKind::Send) {
         changes.push_back(SessionChange{entry(EntryKind::Person, *text), {}});
         changes.push_back(SessionChange{entry(EntryKind::AI, kReceived), {}});
@@ -1172,6 +1193,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         return false;
     }
     if (goalSet) logGoal("set", action.session, ai, goalSet);
+    if (goalAsked) logGoal("command handed to the harness", action.session, ai, goalAsked);
     if (goalReminder) logGoal("reminder handed to its driver", action.session, ai, text->size());
     refresh(action.session);
     return true;
@@ -1182,12 +1204,49 @@ void Hub::logGoal(const char* what, SessionId id, const std::string& ai, std::si
         std::to_string(length) + " bytes");
 }
 
+bool Hub::goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause) {
+    const auto* session = store_.find(id);
+    if (session == nullptr) return false;
+    const std::string ai = session->info.aiName;
+    auto info = session->info;
+    std::vector<SessionChange> changes;
+    std::size_t length = 0;
+    const char* what = nullptr;
+    if (state == "set") {
+        if (text.empty() || (info.goal == text && info.goalNextMs == 0)) return false;
+        info.goal = text;
+        info.goalNextMs = 0;    // the harness holds it: no deadline, no reminder from Nexus (serveGoals)
+        changes.push_back(infoChange(std::move(info)));
+        length = text.size();
+        what = "set (the harness holds it)";
+    } else if (state == "cleared") {
+        if (info.goal.empty()) return false;
+        length = info.goal.size();
+        info.goal.clear();
+        info.goalNextMs = 0;
+        changes.push_back(infoChange(std::move(info)));
+        changes.push_back({answer(policy::noticeText(application_, bundlePath_(), "goal_stopped", {{"goal", text}})), {}});
+        what = "stopped";
+    } else {
+        // Loud, with the harness's own words: a goal the harness did not take is never shown as active.
+        changes.push_back({answer("The goal command was not taken by " + ai + "'s harness: " +
+            (cause.empty() ? std::string("it gave no reason") : cause)), {}});
+        length = text.size();
+        what = "command refused by the harness";
+    }
+    if (!store_.commit(id, changes, {}, 0, nullptr)) return false;
+    logGoal(what, id, ai, length);
+    refresh(id);
+    return true;
+}
+
 bool Hub::serveGoals() {
     const auto now = goalClock_();
     bool changed = false;
     for (const auto id : store_.ids()) {
         const auto* session = store_.find(id);
-        if (session->info.goal.empty() || now < session->info.goalNextMs ||
+        // goalNextMs 0 with a goal: a native goal its harness holds (goalReported), which Nexus never repeats.
+        if (session->info.goal.empty() || session->info.goalNextMs == 0 || now < session->info.goalNextMs ||
                 (session->info.aiName == kPrimaryChat && !isPrimary(id))) continue;
         const auto& text = session->info.goal;
         const auto contains = [&](const auto& list) { return std::find(list.begin(), list.end(), text) != list.end(); };

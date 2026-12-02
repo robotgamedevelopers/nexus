@@ -188,6 +188,15 @@ public:
     // The same for a goal reminder (/goal): the server's prompt, not the person's. A responder may hold it back while
     // nothing but the person's own prompt may go to the session's account (out of credits until a reset time).
     virtual std::vector<SessionChange> remind(SessionId id, const std::string& prompt) { return send(id, prompt); }
+    // Whether the send or reminder just prepared went to the session's driver (Drivers: a supervisor took it), or was
+    // refused with a notice (no driver for the AI, the AI not in ais.json). A goal is only shown once its text reached
+    // the driver (Glenn, 2026-12-02: "Advertising a goal feature and drawing it in big gold bar ... then it does
+    // nothding... is pretty lame"; docs/goals.md).
+    virtual bool admitted() const { return true; }
+    // The harness's own goal command for a session that runs `info` (docs/goals.md, "Per harness"): "/goal" for
+    // Claude Code, whose /goal <condition> and /goal clear the driver reports back (driver::GoalReport). Empty: the
+    // harness has no native goal Nexus drives, and the goal is its text, as typed, every five minutes.
+    virtual std::string nativeGoal(const SessionInfo& info) const { (void)info; return {}; }
     // Prepare a literal prompt from the bus. On acceptance, return the driver's state changes without a person's
     // transcript entry. On refusal, set why. The hub finishes either outcome through sent().
     virtual std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string& why) {
@@ -332,6 +341,11 @@ public:
     // and its AI and gives the goal's length, never its text, as no prompt's text goes to the log (docs/goals.md).
     void goalsLogWith(std::function<void(const std::string&)> log) { goalLog_ = std::move(log); }
     bool serveGoals(); // due reminders, without reinterpreting their text as application commands
+    // What the harness of session `id` said of its native goal (Responder::nativeGoal; driver::GoalReport): `state`
+    // "set" with the goal's text, "cleared" (by /goal clear, or met), or "refused" with the harness's cause. Only this
+    // makes a native goal active or stops it, so the goal shown is the one the harness holds. True when it changed
+    // what a window gets.
+    bool goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause);
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.

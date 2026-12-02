@@ -1,11 +1,37 @@
-# Repeating session goals
+# Session goals
 
-`/goal <text>` sends the literal text immediately and repeats it every five minutes in this session, through whichever
-harness the session uses. Setting another goal replaces the old one and restarts the interval. `/goal` shows its status;
-`/goal clear` stops future repetitions. Command–Delete also stops the goal while clearing the composer and held message.
-A turn already submitted is not recalled; Command–Escape stops current work.
+`/goal <text>` sets this session's goal, per harness (Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the
+native goal support, and only do it via text, if the harness doesn't have goal."). Where the harness has a goal of its
+own that Nexus drives (the table below), the goal is the harness's: Nexus sends the harness's own command, and the
+harness keeps the AI at it; Nexus sends no reminders. Where it has none, Nexus sends the literal text immediately and
+repeats it every five minutes ("we literally stick it in like I type it, every 5 minutes"). Setting another goal
+replaces the old one (and, for the text, restarts the interval). `/goal` shows its status; `/goal clear` stops it.
+Command–Delete also stops the goal while clearing the composer and held message. A turn already submitted is not
+recalled; Command–Escape stops current work.
 
-The server owns and persists the goal and its next deadline. It continues while the client is hidden or disconnected,
+## Per harness
+
+Each answer was read from the harness Nexus runs, never guessed (2026-12-02, the Studio's installed builds):
+
+| harness | build | native goal | how it was read | what Nexus does |
+|---|---|---|---|---|
+| Claude Code | 2.1.322 (claude-agent-sdk 0.3.322) | yes: `/goal <condition>`, `/goal clear`; runs in a non-interactive session (`supportsNonInteractive`); a separate check after each turn keeps Claude working until the condition is met | the bundled `claude` binary: the command's definition, its answers ("Goal set: ...", "Goal cleared: ...", "No goal set", its refusals), and the SDK's `active_goal` message (`sdk.d.ts`) | native: sends `/goal <text>` or `/goal clear` as the prompt (or into the running turn); the Claude driver reports Claude's answer as a `goal` line (docs/driver-protocol.md) |
+| Codex | 0.167.2 | yes: `thread/goal/set`, `thread/goal/get`, `thread/goal/clear` on its app-server, `thread/goal/updated` and `thread/goal/cleared` notifications, `/goal` in its TUI | the binary's method and type names | the text, until the rpc driver drives `thread/goal/*` from a recording (docs/roadmap.sexp t-v10-native-goals) |
+| Grok | 1.0.88 | yes: `/goal <objective>`, `/goal clear`, `/goal pause`, `/goal resume`, `/goal status` | the binary's strings (its `goal` session module and command help) | the text, as for Codex |
+| Muse | as the drivers file runs it | yes: `goal/set`, `goal/clear`, `goal/pause`, `goal/resume`, `session/goalChanged` | the binary's method names | the text, as for Codex |
+| Antigravity | `agy` as installed | a `/goal` command in its changelog; no ACP method for it found | the binary's strings | the text |
+
+A native goal is shown only once the harness says it holds it, and stops showing only when the harness says it is
+cleared, by `/goal clear` or because the harness found it met. A harness that does not take the command (Claude
+refusing it, or ending the turn without running it) is said in the session in its own words: "The goal command was not
+taken by <AI>'s harness: <cause>", and no goal is shown. A text goal is shown only once its text reached the AI's driver:
+one refused on the way (no driver for the AI, the AI not in ais.json) is not set, and the session says "The goal was not
+set: it did not reach <AI>" under the refusal. The goal shown is always one the AI has (Glenn, 2026-12-02: "Advertising
+a goal feature and drawing it in big gold bar ... then it does nothding... is pretty lame").
+
+## The goal on the server
+
+The server owns and persists the goal and, for a text goal, its next deadline (none for a native goal: `goalNextMs` 0). It continues while the client is hidden or disconnected,
 including on a headless server. Reconnecting displays the authoritative goal again. A restart or missed interval sends
 at most one reminder, never a catch-up burst. If the same goal is already waiting for the harness, no duplicate is added.
 A new session starts without a goal; changing the account or harness of this session retains its goal.
@@ -28,5 +54,7 @@ interval before retrying. A store failure does not advance the deadline or dispa
 
 The server log tells each goal's life by session, AI and the goal's length in bytes, never its text: `goal set`, `goal
 reminder handed to its driver`, `goal reminder passed over (the goal is already waiting)`, `goal reminder not sent
-(refused)` and `goal stopped` (`Hub::logGoal`; `server_unit_goals`). A driver may still skip a reminder it was handed
+(refused)` and `goal stopped`; for a native goal, `goal command handed to the harness`, `goal set (the harness holds it)`,
+`goal command refused by the harness` and `goal stopped` (`Hub::logGoal`; `server_unit_goals`). The model is
+`models/SessionGoal.tla`, and the hub's walk of both paths is trace-checked against it (`tlc_session_goal_*`). A driver may still skip a reminder it was handed
 (out of credits until a known reset: [the code that runs you](the-code-that-runs-you.md)).

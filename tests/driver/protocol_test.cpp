@@ -703,6 +703,15 @@ void steering() {
     CHECK(roundTrips(DriverMessage{Busy{true}}) && roundTrips(DriverMessage{Busy{false}}));
     CHECK(!driverError("{\"kind\":\"busy\"}").empty());
     CHECK(!driverError("{\"kind\":\"busy\",\"busy\":1}").empty());
+    // goal: what the harness said of its own goal (docs/goals.md, "Per harness"), any time, in a turn or not.
+    CHECK(encode(DriverMessage{GoalReport{"set", "tests pass", ""}}).line ==
+        "{\"kind\":\"goal\",\"state\":\"set\",\"text\":\"tests pass\"}\n");
+    CHECK(roundTrips(DriverMessage{GoalReport{"set", "tests pass", ""}}) &&
+        roundTrips(DriverMessage{GoalReport{"cleared", "", ""}}) &&
+        roundTrips(DriverMessage{GoalReport{"refused", "", "hooks are disabled"}}));
+    CHECK(!driverError("{\"kind\":\"goal\"}").empty());
+    CHECK(!driverError("{\"kind\":\"goal\",\"state\":\"maybe\"}").empty());
+    CHECK(!driverError("{\"kind\":\"goal\",\"state\":\"set\"}").empty());
     for (const std::string& t : kTexts) {
         CHECK(roundTrips(ServerMessage{Steer{1, kMaxInteger, t}}));
         CHECK(roundTrips(ServerMessage{FollowUp{kMaxTurn, 1, t}}));

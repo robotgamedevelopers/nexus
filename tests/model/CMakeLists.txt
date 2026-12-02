@@ -1148,7 +1148,7 @@ endforeach()
 
 if(NEXUS_SERVER_PARTS)
     tlc_test(tlc_session_goal_trace SessionGoalTrace SessionGoalTrace.cfg pass GOALTRACE)
-    foreach(fault ignore_stop early pending)
+    foreach(fault ignore_stop early pending trust drop)
         tlc_test(tlc_session_goal_${fault} SessionGoalTrace SessionGoalTrace.cfg invariant PROPERTY Matches GOALTRACE FAULTY ${fault})
     endforeach()
 endif()

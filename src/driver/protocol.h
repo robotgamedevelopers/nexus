@@ -297,8 +297,15 @@ struct BusSend {
     bool operator==(const BusSend&) const = default;
 };
 
+// What the harness said of its own goal (docs/goals.md, "Per harness"; docs/driver-protocol.md `goal`): "set" with the
+// goal's text, "cleared" (cleared, or met), or "refused" with the harness's own cause. Any time, in a turn or not.
+struct GoalReport {
+    std::string state, text, cause;
+    bool operator==(const GoalReport&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, Wake, Busy, Unknown>;
+    Queue, Settled, BusSend, BusQuery, Wake, Busy, GoalReport, Unknown>;
 
 // ---- Encoding and decoding ----
 

@@ -91,6 +91,7 @@ void append(Output& into, Output from) {
         if (from.limitResetAt != 0) into.limitResetAt = from.limitResetAt;
     }
     if (from.answeredOn) into.answeredOn = from.answeredOn;
+    for (auto& g : from.goals) into.goals.push_back(std::move(g));
     into.staleRetired = into.staleRetired || from.staleRetired;
     into.taken += from.taken;
 }
@@ -861,6 +862,14 @@ std::vector<sync::SessionChange> Drivers::send(sync::SessionId id, const std::st
 
 std::vector<sync::SessionChange> Drivers::remind(sync::SessionId id, const std::string& prompt) {
     return preparePrompt(id, prompt, nullptr, false);
+}
+
+// Read from each harness itself (docs/goals.md, "Per harness", with the build and the evidence): Claude Code 2.1.322
+// (claude-agent-sdk 0.3.322) runs /goal <condition> and /goal clear in a non-interactive session and says "Goal set: ...";
+// the Claude driver reports that back. Codex, Grok, Muse and Antigravity have goals of their own too, but their drivers
+// do not drive them yet: their goal is the text, as typed, every five minutes.
+std::string Drivers::nativeGoal(const sync::SessionInfo& info) const {
+    return info.harness == "claude" ? "/goal" : std::string();
 }
 
 bool Drivers::busHeld(sync::SessionId id) const {
@@ -1951,6 +1960,11 @@ bool Drivers::serve(Millis now, bool* changed) {
             if (hub_->reportLimit(out.account, out.limitResetAt) && changed != nullptr) *changed = true;
         }
         if (hub_ && out.answeredOn && hub_->reportAnswered(id, *out.answeredOn) && changed != nullptr) *changed = true;
+        if (hub_) {
+            for (const auto& g : out.goals)
+                if (hub_->goalReported(id, g.state, g.text, g.cause) && changed != nullptr) *changed = true;
+        }
+        out.goals.clear();
         if (t.sup.awaitingRotation()) {
             out.account = t.sup.account();
             out.usageLimit = true;
