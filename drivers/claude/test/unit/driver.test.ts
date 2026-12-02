@@ -1509,12 +1509,12 @@ void test('nexus_bus_status delivery asks where a sent message is, by the id its
     for (const id of ['1796003958742-0', 'nx-3-' + 'a'.repeat(32) + ' who', 'nx-0-' + 'a'.repeat(32)])
         assert.equal(idSchema.safeParse(id).success, false, id);
     const sent = 'nx-3-' + 'a'.repeat(32);
-    const answer = await status.handler({name: undefined, text: undefined, taking: undefined, action: 'delivery', id: sent}, {});
+    const answer = await status.handler({name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, action: 'delivery', id: sent}, {});
     assert.deepEqual(asked, ['delivery ' + sent]);
     assert.deepEqual(answer.content, [{type: 'text', text: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.'}]);
     assert.ok(!answer.isError);
-    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, action: 'delivery', id: undefined}, {})).isError);
-    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, action: 'who', id: sent}, {})).isError);
+    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, action: 'delivery', id: undefined}, {})).isError);
+    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, action: 'who', id: sent}, {})).isError);
     assert.deepEqual(asked, ['delivery ' + sent]);
 });
 
