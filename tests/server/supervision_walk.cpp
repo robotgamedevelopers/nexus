@@ -3,14 +3,13 @@
 // models/supervision/SupervisionTrace.tla.
 //
 // Two supervisor actors (s1, s2), each on its own thread with its own PosixFs and SupervisorLoop instance, coordinate
-// over real `<work>/builds`, `<work>/supervise`, and `<work>/handover` directories while external handovers, post-start
-// crashes, intentional `stop` requests, concurrent lock races, and supervisor deaths (`SIGKILL` unwinding) interleave
-// at every hook step. All read-only placed build trees under `<work>` are made writable and removed unconditionally
+// over real `<work>/builds`, `<work>/supervise`, and `<work>/handover` directories while external handovers,
+// crashes, intentional `stop` requests, concurrent lock races, and supervisor deaths (`SIGKILL` unwinding) interleave at
+// every hook step. All read-only placed build trees under `<work>` are made writable and removed unconditionally
 // before exit.
 //
-// Usage: supervision_walk <seed> <steps> [--fault <no-sup-lock|no-handover-lock|drain-stops|stop-restarts|
-//                                                  no-post-start-rollback|ping-pong-rollback|no-halt-bound|
-//                                                  in-memory-state|serve-untested>] <out.tla>
+// Usage: supervision_walk <seed> <steps> [--fault <no-sup-lock|drain-stops|stop-restarts|serve-untested|
+//                                                  refuse-stops-serving>] <out.tla>
 
 #include "server/builds.h"
 #include "server/supervision.h"
@@ -110,14 +109,6 @@ public:
 
     bool isLockedByOther() override { return extLocked; }
 
-    nexus::store::Status tryLock(std::unique_ptr<nexus::store::FileLock>& out) override {
-        const nexus::store::Status ds = fs.private_dir(handoverDir);
-        if (!ds.is_ok()) {
-            return ds;
-        }
-        return fs.lock(handoverDir, nexus::store::LockMode::Exclusive, out);
-    }
-
     nexus::store::Status resumeIfNeeded(bool lockAlreadyHeld = false) override {
         const nexus::store::Status ds = fs.private_dir(handoverDir);
         if (!ds.is_ok()) {
@@ -126,24 +117,8 @@ public:
         std::unique_ptr<nexus::store::Fs> probeFs = nexus::store::make_posix_fs();
         std::unique_ptr<nexus::store::FileLock> probeHold;
         const nexus::store::Status ls = probeFs->lock(handoverDir, nexus::store::LockMode::Exclusive, probeHold);
-        if (lockAlreadyHeld) {
-            if (ls.code() != nexus::store::Status::Code::Busy) {
-                return nexus::store::Status::failed("rollback resumeIfNeeded(true) called without holding handover lock");
-            }
-            return nexus::store::Status::ok();
-        }
-        if (ls.code() == nexus::store::Status::Code::Busy) {
-            return ls;
-        }
+        (void)lockAlreadyHeld;
         return ls;
-    }
-
-    bool hasExplicitPick(const std::string& build) override {
-        return hasPickedBuild(fs, superviseDir, build);
-    }
-
-    void clearExplicitPick(const std::string& build) override {
-        (void)clearPickedBuild(fs, superviseDir, build);
     }
 };
 
@@ -225,7 +200,6 @@ public:
     int makeCurrent(const std::string& hash, builds::Result& r, bool allowUntested) override {
         return inner_->makeCurrent(hash, r, allowUntested);
     }
-    int rollback(const std::string& hash, builds::Result& r) override { return inner_->rollback(hash, r); }
     bool takesSwap(const std::string& hash) override { return inner_->takesSwap(hash); }
 
 private:
@@ -366,10 +340,6 @@ bool parseFault(const std::string& name, Fault* out) {
         *out = Fault::NoSupLock;
         return true;
     }
-    if (name == "no-handover-lock") {
-        *out = Fault::NoHandoverLock;
-        return true;
-    }
     if (name == "drain-stops") {
         *out = Fault::DrainStops;
         return true;
@@ -378,28 +348,12 @@ bool parseFault(const std::string& name, Fault* out) {
         *out = Fault::StopRestarts;
         return true;
     }
-    if (name == "no-post-start-rollback") {
-        *out = Fault::NoPostStartRollback;
-        return true;
-    }
-    if (name == "ping-pong-rollback") {
-        *out = Fault::PingPongRollback;
-        return true;
-    }
-    if (name == "no-halt-bound") {
-        *out = Fault::NoHaltBound;
-        return true;
-    }
-    if (name == "in-memory-state") {
-        *out = Fault::InMemoryState;
-        return true;
-    }
     if (name == "serve-untested") {
         *out = Fault::ServeUntested;
         return true;
     }
-    if (name == "halt-stops-serving") {
-        *out = Fault::HaltStopsServing;
+    if (name == "refuse-stops-serving") {
+        *out = Fault::RefuseStopsServing;
         return true;
     }
     return false;
@@ -446,7 +400,7 @@ int main(int argc, char** argv) {
         std::set<int> tested{1, 2};
         std::set<int> startupBroken;
         std::set<int> lateBroken{2};
-        if (seed == 2 || fault == Fault::PingPongRollback || fault == Fault::NoHaltBound) {
+        if (seed == 2) {
             tested = {1, 2};
             startupBroken = {};
             lateBroken = {1, 2};
@@ -455,18 +409,18 @@ int main(int argc, char** argv) {
             startupBroken = {3};
             lateBroken = {2};
         }
-        // Seed 4 (and halt-stops-serving): builds 1 and 2 take a swap, and this supervisor cannot read build 2.
+        // Seed 4 (and refuse-stops-serving): builds 1 and 2 take a swap, and this supervisor cannot read build 2.
         std::set<int> swaps;
         std::set<int> unreadable;
-        if (seed == 4 || fault == Fault::HaltStopsServing) {
+        if (seed == 4 || fault == Fault::RefuseStopsServing) {
             tested = {1, 2};
             startupBroken = {};
             lateBroken = {};
             swaps = {1, 2};
             unreadable = {2};
         } else if (seed == 5) {
-            // Seed 5: builds 1 and 2 take a swap, and 2 crashes once serving: a child swapped to 2 is taken as the
-            // build watched, and its crash counted against 2 (Supervision.tla SwapAdopted).
+            // Seed 5: builds 1 and 2 take a swap, and 2 crashes once serving: a child swapped to 2 is started again
+            // after each exit.
             tested = {1, 2};
             startupBroken = {};
             lateBroken = {2};
@@ -519,7 +473,7 @@ int main(int argc, char** argv) {
 
         SimChild simChild;
         bool svcStopped = false;
-        bool svcHalted = false;
+        bool svcRefused = false;
         bool extHoLocked = false;
         int extHoTarget = 0;
         std::unique_ptr<nexus::store::FileLock> extHoHold;
@@ -552,11 +506,9 @@ int main(int argc, char** argv) {
             opts.hook = [ap](const std::string& step) { park(*ap, step); };
             opts.now_ms = [ap] { return ap->clockMs; };
             opts.sleep_ms = [ap](std::uint64_t d) { ap->clockMs += d; };
-            opts.max_crashes_before_rollback = 2;
-            opts.max_restarts = 3;
             opts.lock_wait_ms = 5'000;
             opts.service_stopped = &svcStopped;
-            opts.service_halted = &svcHalted;
+            opts.service_refused = &svcRefused;
             opts.fault = fault;
             ap->loop = std::make_unique<SupervisorLoop>(*ap->fs, *ap->placement, *ap->gate, *ap->child, superviseDir,
                                                         opts);
@@ -606,33 +558,10 @@ int main(int argc, char** argv) {
             if (extHoLocked) {
                 return "\"ho\"";
             }
-            if (a1.loop->holdsHandoverLock()) {
-                return "\"s1\"";
-            }
-            if (a2.loop->holdsHandoverLock()) {
-                return "\"s2\"";
-            }
             return "\"none\"";
         };
 
-        auto formatDiskRecord = [&]() -> std::string {
-            SuperviseState st;
-            const nexus::store::Status rs = loadEffectiveState(*envFs, superviseDir, &st);
-            if (!rs.is_ok()) {
-                throw std::runtime_error("corrupt supervise/state in walk: " + rs.message());
-            }
-            const int bid = st.build.empty() ? 0 : idByHash[st.build];
-            std::set<int> sh;
-            for (const std::string& h : st.shunned) {
-                if (idByHash.count(h)) {
-                    sh.insert(idByHash[h]);
-                }
-            }
-            std::ostringstream out;
-            out << "[build |-> " << bid << ", crashes |-> " << st.crashes << ", shunned |-> " << tlaSet(sh)
-                << ", halted |-> " << tlaBool(st.halted) << ", stopped |-> " << tlaBool(st.stopped) << "]";
-            return out.str();
-        };
+        auto marked = [&]() { return tlaBool(hasStoppedMarker(*envFs, superviseDir)); };
 
         auto formatChildRecord = [&]() -> std::string {
             const char* sname = "down";
@@ -654,8 +583,8 @@ int main(int argc, char** argv) {
             std::ostringstream rec;
             rec << "[" << opFields << ", pcs |-> <<\"" << a1.at << "\", \"" << a2.at << "\">>, supLock |-> "
                 << currentSupLock() << ", hlock |-> " << currentHLock() << ", cur |-> " << curId << ", prev |-> "
-                << prevId << ", disk |-> " << formatDiskRecord() << ", child |-> " << formatChildRecord()
-                << ", stopped |-> " << tlaBool(svcStopped) << ", halted |-> " << tlaBool(svcHalted) << "]";
+                << prevId << ", marked |-> " << marked() << ", child |-> " << formatChildRecord()
+                << ", stopped |-> " << tlaBool(svcStopped) << ", refused |-> " << tlaBool(svcRefused) << "]";
             records.push_back(rec.str());
         };
 
@@ -672,8 +601,8 @@ int main(int argc, char** argv) {
             };
             std::vector<Choice> choices;
 
-            // 1. EnsureSup when both actors are idle and service is neither stopped nor halted.
-            if (!a1.busy && !a2.busy && !svcStopped && !svcHalted) {
+            // 1. EnsureSup when both actors are idle and service is neither stopped nor refused.
+            if (!a1.busy && !a2.busy && !svcStopped && !svcRefused) {
                 Actor* pick = (below(2) == 0) ? &a1 : &a2;
                 choices.push_back({10, [&, pick] {
                                        pick->clockMs = 0;
@@ -690,7 +619,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 2; ++i) {
                 Actor& idleA = *actors[i];
                 Actor& otherA = *actors[1 - i];
-                if (!idleA.busy && otherA.busy && !svcStopped && !svcHalted) {
+                if (!idleA.busy && otherA.busy && !svcStopped && !svcRefused) {
                     const int w = (fault == Fault::NoSupLock) ? 40 : 3;
                     choices.push_back({w, [&idleA, &emit, &simChild] {
                                            idleA.clockMs = 0;
@@ -742,14 +671,6 @@ int main(int argc, char** argv) {
                         continue;
                     }
                 }
-                if (pc == "rb_lock" && extHoLocked && fault != Fault::NoHandoverLock) {
-                    // Keep retry clock well under handover::kLockWaitMs (60s) so it retries cleanly.
-                    choices.push_back({2, [ap, &emit] {
-                                           stepParked(*ap, 0);
-                                           emit("op |-> \"rb_lock\", p |-> \"" + ap->name + "\"");
-                                       }});
-                    continue;
-                }
                 choices.push_back({16, [ap, pc, &emit] {
                                        stepParked(*ap, 0);
                                        emit("op |-> \"" + pc + "\", p |-> \"" + ap->name + "\"");
@@ -781,11 +702,6 @@ int main(int argc, char** argv) {
                                                    throw std::runtime_error("handover makeCurrent failed");
                                                }
                                            }
-                                           if (fault == Fault::InMemoryState) {
-                                               (void)writePickedBuild(*envFs, superviseDir, hashById[t]);
-                                           } else {
-                                               (void)noteHandoverTarget(*envFs, superviseDir, hashById[t]);
-                                           }
                                        }
                                        extHoHold.reset();
                                        extHoLocked = false;
@@ -805,22 +721,17 @@ int main(int argc, char** argv) {
                 }
                 for (int t : targets) {
                     int w = 1;
-                    if (svcStopped || svcHalted) {
+                    if (svcStopped || svcRefused) {
                         w = 12;
                     } else if (fault == Fault::ServeUntested) {
                         w = 20;
                     } else if (fault == Fault::DrainStops && simChild.state == ChildState::Serving && t != simChild.b) {
                         w = 20;
                     } else if (prevId == 0 && t != curId) {
-                        // Establish a `previous` build promptly so post-start rollback paths are exercised deeply.
+                        // Establish a `previous` build promptly.
                         w = 10;
                     } else if (a1.busy || a2.busy) {
-                        // Avoid interrupting every crash/rollback sequence before `MaxCrashesBeforeRollback` /
-                        // `MaxRestarts` is reached.
-                        if (fault == Fault::NoHandoverLock || fault == Fault::NoPostStartRollback ||
-                            fault == Fault::PingPongRollback || fault == Fault::NoHaltBound) {
-                            continue;
-                        }
+                        // Mostly let a running supervisor go on through its restarts.
                         w = (below(4) == 0) ? 1 : 0;
                     }
                     if (w <= 0) {
@@ -834,8 +745,8 @@ int main(int argc, char** argv) {
                                            extHoLocked = true;
                                            extHoTarget = t;
                                            svcStopped = false;
-                                           svcHalted = false;
-                                           (void)noteHandoverBegin(*envFs, superviseDir);
+                                           svcRefused = false;
+                                           (void)noteHandoverStart(*envFs, superviseDir);
                                            if (simChild.state == ChildState::Serving && simChild.b != t) {
                                                simChild.state = ChildState::Exited;
                                                simChild.code = kDrainExit;
@@ -858,8 +769,8 @@ int main(int argc, char** argv) {
                                                extHoLocked = true;
                                                extHoTarget = t;
                                                svcStopped = false;
-                                               svcHalted = false;
-                                               (void)noteHandoverBegin(*envFs, superviseDir);
+                                               svcRefused = false;
+                                               (void)noteHandoverStart(*envFs, superviseDir);
                                                simChild.b = t;
                                                if (startupBroken.count(t) > 0) {
                                                    simChild.state = ChildState::Exited;
@@ -876,9 +787,6 @@ int main(int argc, char** argv) {
                 int w = 1;
                 if (fault == Fault::StopRestarts) {
                     w = 25;
-                } else if (fault == Fault::NoHandoverLock || fault == Fault::NoPostStartRollback ||
-                           fault == Fault::PingPongRollback || fault == Fault::NoHaltBound) {
-                    w = 0;
                 }
                 if (w > 0) {
                     choices.push_back({w, [&] {
@@ -891,7 +799,7 @@ int main(int argc, char** argv) {
             }
 
             // 7. Supervisor process death (SIGKILL). Avoid killing right before the targeted fault acts.
-            if (fault == Fault::None || fault == Fault::InMemoryState) {
+            if (fault == Fault::None) {
                 for (Actor* ap : actors) {
                     if (ap->busy && ap->parked) {
                         choices.push_back({2, [&, ap] {

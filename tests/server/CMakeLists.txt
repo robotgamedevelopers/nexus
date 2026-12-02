@@ -958,21 +958,21 @@ if(NOT WIN32)
 endif()
 
 # Supervision (src/server/supervision.h, src/server/supervise_state.h, docs/builds.md, models/supervision):
-#   unit        supervision_test (supervision_unit_*): SuperviseState codec and atomic updates, deterministic systemd
-#               unit and launchd plist generation and escaping, cold start / drain-restart (75) / stop-stays-stopped (0)
-#               / --start, post-start failure rollback with stability window, dual-broken shunning and halt bound (78),
-#               and MemFs fail_at + crash recovery sweeps. No real files, processes, sockets or sleeps.
+#   unit        supervision_test (supervision_unit_*): the stop marker, deterministic systemd unit and launchd plist
+#               generation and escaping, cold start / drain-restart (75) / stop-stays-stopped (0) / --start, a build that
+#               keeps exiting started again, a `current` it cannot start refused, and MemFs fail_at + crash recovery
+#               sweeps. No real files, processes, sockets or sleeps.
 #   functional  supervision_functional (supervision_functional_*): real supervise child processes over real sockets and
 #               OS locks in isolated temp dirs (start/stop/--start/SIGTERM, drain handover + adopted crash recovery,
-#               post-SERVING crash triggering automatic rollback to previous, dual-broken halt without ping-pong,
+#               a served build that crashes started again with `current` unmoved,
 #               offline unit generation/verification, busy lock, and unlockable filesystem refusals).
-#   model       TLC: Supervision.tla (spec, post-start rollback, dual-fail, swap, unreadable), 12 reversed witnesses, and
-#               supervision_walk traces checked against SupervisionTrace.tla (plus 10 faulty walks rejected).
+#   model       TLC: Supervision.tla (spec, swap, unreadable), 8 reversed witnesses, and supervision_walk traces checked
+#               against SupervisionTrace.tla (plus 5 faulty walks rejected).
 #   model_nightly  Supervision.tla on its larger 3-build, 2-handover, 2-supervisor-death instance.
 add_executable(supervision_test supervision_test.cpp)
 target_link_libraries(supervision_test PRIVATE nexus_supervision)
 target_compile_options(supervision_test PRIVATE ${warnings})
-foreach(group state units lifecycle handover_stop rollback dual_fail crash unreadable swap_adopted)
+foreach(group state units lifecycle handover_stop restart refuse crash unreadable)
     add_test(NAME supervision_unit_${group} COMMAND supervision_test ${group})
     set_tests_properties(supervision_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -984,7 +984,7 @@ if(NOT WIN32)
     add_dependencies(supervision_functional nexus_fake_build_server)
 
     set(supervision_func_base "/tmp/nexus-sup-${handover_build_hash}")
-    foreach(case start_and_stop drain_handover post_start_rollback dual_fail_halt units_and_locks swap_keeps_current
+    foreach(case start_and_stop drain_handover crash_restarts units_and_locks swap_keeps_current
                  spawn_sees_swapped)
         add_test(NAME supervision_functional_${case} COMMAND supervision_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${supervision_func_base}-${case})
@@ -1027,49 +1027,32 @@ if(NOT WIN32)
     endfunction()
 
     supervision_tlc_test(tlc_supervision_spec Supervision.cfg Supervision pass WORKERS 4 CAP 80)
-    supervision_tlc_test(tlc_supervision_rollback SupervisionRollback.cfg Supervision pass WORKERS 4 CAP 80)
-    supervision_tlc_test(tlc_supervision_dual_fail SupervisionDualFail.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_swap SupervisionSwap.cfg Supervision pass WORKERS 4 CAP 80)
-    supervision_tlc_test(tlc_supervision_swap_rollback SupervisionSwapRollback.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_unreadable SupervisionUnreadable.cfg Supervision pass WORKERS 4 CAP 80)
     supervision_tlc_test(tlc_supervision_large SupervisionLarge.cfg Supervision pass WORKERS 8 NIGHTLY CAP 600)
 
     supervision_tlc_test(tlc_supervision_witness_no_sup_lock witnesses/SNoSupLock.cfg Supervision invariant
                          PROPERTY OneSupervisor)
-    supervision_tlc_test(tlc_supervision_witness_no_handover_lock witnesses/SNoHandoverLock.cfg Supervision invariant
-                         PROPERTY HandoverSerialized)
     supervision_tlc_test(tlc_supervision_witness_serve_untested witnesses/SServeUntested.cfg Supervision invariant
                          PROPERTY CurrentTested)
     supervision_tlc_test(tlc_supervision_witness_stop_restarts witnesses/SStopRestarts.cfg Supervision action
                          PROPERTY StopStaysStopped)
     supervision_tlc_test(tlc_supervision_witness_drain_stops witnesses/SDrainStops.cfg Supervision action
                          PROPERTY DrainRestartsCurrent)
-    supervision_tlc_test(tlc_supervision_witness_no_post_start_rollback witnesses/SNoPostStartRollback.cfg Supervision
-                         temporal PROPERTY SettledHealthy)
-    supervision_tlc_test(tlc_supervision_witness_ping_pong_rollback witnesses/SPingPongRollback.cfg Supervision action
-                         PROPERTY NeverRollsBackToShunned)
-    supervision_tlc_test(tlc_supervision_witness_in_memory_state witnesses/SInMemoryState.cfg Supervision action
-                         PROPERTY NeverRollsBackToShunned)
-    supervision_tlc_test(tlc_supervision_witness_no_halt_bound witnesses/SNoHaltBound.cfg Supervision temporal
-                         PROPERTY SupervisorSettles)
     supervision_tlc_test(tlc_supervision_witness_swap_drains_current witnesses/SSwapDrainsCurrent.cfg Supervision action
                          PROPERTY NeverDrainsCurrent)
     supervision_tlc_test(tlc_supervision_witness_drain_kills witnesses/SDrainKills.cfg Supervision invariant
                          PROPERTY SupNeverCutsWork)
     supervision_tlc_test(tlc_supervision_witness_spawn_waits_spawned witnesses/SSpawnWaitsSpawned.cfg Supervision
                          invariant PROPERTY SupNeverCutsWork)
-    supervision_tlc_test(tlc_supervision_witness_halt_stops_serving witnesses/SHaltStopsServing.cfg Supervision invariant
-                         PROPERTY SupNeverCutsWork)
-    supervision_tlc_test(tlc_supervision_witness_swap_not_adopted witnesses/SSwapNotAdopted.cfg Supervision temporal
-                         PROPERTY SwapAdopted)
+    supervision_tlc_test(tlc_supervision_witness_refuse_stops_serving witnesses/SRefuseStopsServing.cfg Supervision
+                         invariant PROPERTY SupNeverCutsWork)
 
     foreach(seed 1 2 3 4 5)
         supervision_tlc_test(tlc_supervision_trace_seed_${seed} SupervisionTrace.cfg SupervisionTrace invariant
                              PROPERTY TraceUnfinished WALK ${seed} 350)
     endforeach()
-    foreach(fault_seed no-sup-lock:1 no-handover-lock:1 drain-stops:1 stop-restarts:1 no-post-start-rollback:1
-                       ping-pong-rollback:2 no-halt-bound:2 in-memory-state:1 serve-untested:1
-                       halt-stops-serving:4)
+    foreach(fault_seed no-sup-lock:1 drain-stops:1 stop-restarts:1 serve-untested:1 refuse-stops-serving:4)
         string(REPLACE ":" ";" fs "${fault_seed}")
         list(GET fs 0 fault)
         list(GET fs 1 seed)
@@ -1184,7 +1167,7 @@ endif()
 add_executable(takeover_test takeover_test.cpp)
 target_link_libraries(takeover_test PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
 target_compile_options(takeover_test PRIVATE ${warnings})
-foreach(group format_rollback_supervision format_refused_shuns_and_halts migration_guards)
+foreach(group crashed_build_starts_again migration_guards)
     add_test(NAME takeover_unit_${group} COMMAND takeover_test ${group})
     set_tests_properties(takeover_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1196,8 +1179,7 @@ if(NOT WIN32)
     add_dependencies(takeover_functional nexus_fake_build_server)
 
     set(takeover_func_base "/tmp/nexus-tk-${handover_build_hash}")
-    foreach(case e2e_migration_handover_drain e2e_post_start_crash_format5_compat_rollback
-                 e2e_breaking_format5_refuses_rollback_and_halts)
+    foreach(case e2e_migration_handover_drain e2e_crashed_build_starts_again)
         add_test(NAME takeover_functional_${case} COMMAND takeover_functional
                  $<TARGET_FILE:nexus_fake_build_server> ${case} ${takeover_func_base}-${case})
         set_tests_properties(takeover_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
@@ -1239,7 +1221,7 @@ if(NOT WIN32)
     endfunction()
 
     takeover_tlc_test(tlc_takeover_spec Takeover.cfg Takeover pass WORKERS 4 CAP 80)
-    takeover_tlc_test(tlc_takeover_format_rollback TakeoverFormatRollback.cfg Takeover pass WORKERS 4 CAP 80)
+    takeover_tlc_test(tlc_takeover_formats TakeoverFormats.cfg Takeover pass WORKERS 4 CAP 80)
     takeover_tlc_test(tlc_takeover_large TakeoverLarge.cfg Takeover pass WORKERS 8 NIGHTLY CAP 600)
 
     takeover_tlc_test(tlc_takeover_witness_ignore_live_old witnesses/WTakeoverIgnoreLiveOld.cfg Takeover action
@@ -1248,30 +1230,22 @@ if(NOT WIN32)
                       PROPERTY OldMigratedBeforeServe)
     takeover_tlc_test(tlc_takeover_witness_serve_untested witnesses/WTakeoverServeUntested.cfg Takeover invariant
                       PROPERTY CurrentAlwaysTested)
-    takeover_tlc_test(tlc_takeover_witness_no_handover_lock witnesses/WTakeoverNoHandoverLock.cfg Takeover invariant
-                      PROPERTY HandoverLockSerialized)
-    takeover_tlc_test(tlc_takeover_witness_blind_rollback witnesses/WTakeoverBlindRollback.cfg Takeover invariant
-                      PROPERTY NeverIncompatibleCurrent)
     takeover_tlc_test(tlc_takeover_witness_drain_cuts_turn witnesses/WTakeoverDrainCutsTurn.cfg Takeover action
                       PROPERTY OpenTurnPreserved)
     takeover_tlc_test(tlc_takeover_witness_stop_restarts witnesses/WTakeoverStopRestarts.cfg Takeover action
                       PROPERTY StopHonored)
     takeover_tlc_test(tlc_takeover_witness_drain_stops witnesses/WTakeoverDrainStops.cfg Takeover action
                       PROPERTY DrainNeverStops)
-    takeover_tlc_test(tlc_takeover_witness_version_only_rollback witnesses/WTakeoverVersionOnlyRollback.cfg Takeover
-                      temporal PROPERTY WorkingFallbackServes)
-    takeover_tlc_test(tlc_takeover_witness_spin_on_format_refusal witnesses/WTakeoverSpinOnFormatRefusal.cfg Takeover
-                      temporal PROPERTY SettlesOrHalts)
     takeover_tlc_test(tlc_takeover_witness_blame_build_for_live_old witnesses/WTakeoverBlameBuildForLiveOld.cfg Takeover
-                      temporal PROPERTY WorkingFallbackServes)
+                      temporal PROPERTY HealthyCurrentServes)
 
     foreach(seed 1 2 3 4)
         takeover_tlc_test(tlc_takeover_trace_seed_${seed} TakeoverTrace.cfg TakeoverTrace invariant
                           PROPERTY TraceUnfinished WALK ${seed} 120)
     endforeach()
 
-    foreach(fault ignore-live-old skip-migration serve-untested no-handover-lock blind-rollback drain-cuts-turn
-                  stop-restarts drain-stops version-only-rollback spin-on-format-refusal blame-build-for-live-old)
+    foreach(fault ignore-live-old skip-migration serve-untested drain-cuts-turn stop-restarts drain-stops
+                  blame-build-for-live-old)
         takeover_tlc_test(tlc_takeover_trace_${fault}_rejected TakeoverTrace.cfg TakeoverTrace pass
                           WALK 1 120 --fault ${fault})
     endforeach()

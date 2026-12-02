@@ -91,29 +91,14 @@ public:
     bool externalLocked = false;
     int resumeCalls = 0;
     bool lastResumeLockHeld = false;
-    std::set<std::string> picks;
 
     bool isLockedByOther() override { return externalLocked; }
-
-    store::Status tryLock(std::unique_ptr<store::FileLock>& out) override {
-        if (externalLocked) {
-            return store::Status::busy("external handover holds lock");
-        }
-        const store::Status s = fs_.private_dir(dir_);
-        if (!s.is_ok()) {
-            return s;
-        }
-        return fs_.lock(dir_, store::LockMode::Exclusive, out);
-    }
 
     store::Status resumeIfNeeded(bool lockAlreadyHeld = false) override {
         ++resumeCalls;
         lastResumeLockHeld = lockAlreadyHeld;
         return store::Status::ok();
     }
-
-    bool hasExplicitPick(const std::string& build) override { return picks.count(build) > 0; }
-    void clearExplicitPick(const std::string& build) override { picks.erase(build); }
 
 private:
     store::Fs& fs_;
@@ -190,88 +175,29 @@ public:
     }
 };
 
-SuperviseState loadStateFromMem(store::Fs& fs, const std::string& dir = "/supervise") {
-    SuperviseState st;
-    CHECK(loadEffectiveState(fs, dir, &st).is_ok());
-    return st;
-}
-
 void testState() {
-    SuperviseState st;
-    st.build = kB2;
-    st.crashes = 2;
-    st.halted = false;
-    st.stopped = true;
-    st.picked = kB2;
-    st.shunned = {kB1, kB3};
-
-    const std::string encoded = formatState(st);
-    SuperviseState parsed;
-    std::string why;
-    CHECK(readState(encoded, &parsed, &why));
-    CHECK(parsed == st);
-
-    // Empty build ("none") and no shunned/picked entries.
-    SuperviseState empty;
-    CHECK(readState(formatState(empty), &parsed, &why));
-    CHECK(parsed == empty);
-
-    // Reject damaged / malformed inputs.
-    CHECK(!readState("", &parsed, &why));
-    CHECK(!readState("nexus-supervise 99\nbuild none\ncrashes 0\nhalted 0\nstopped 0\nend\n", &parsed, &why));
-    CHECK(!readState("nexus-supervise 1\nbuild none\ncrashes 0\nhalted 0\nstopped 0\n", &parsed, &why));  // no `end`
-    CHECK(!readState("nexus-supervise 1\nbuild not-a-hash\ncrashes 0\nhalted 0\nstopped 0\nend\n", &parsed, &why));
-    CHECK(!readState("nexus-supervise 1\nbuild none\ncrashes -1\nhalted 0\nstopped 0\nend\n", &parsed, &why));
-    CHECK(!readState("nexus-supervise 1\nbuild none\ncrashes 0\nhalted 2\nstopped 0\nend\n", &parsed, &why));
-    CHECK(!readState("nexus-supervise 1\nbuild none\ncrashes 0\nhalted 0\nstopped 0\nshun bad\nend\n", &parsed, &why));
-    CHECK(!readState(encoded + "extra\n", &parsed, &why));
-
-    // noteHandoverBegin / noteHandoverTarget / noteIntentionalStop are no-ops when /supervise does not exist.
+    // noteHandoverStart / noteIntentionalStop are no-ops when /supervise does not exist.
     store::MemFs fs;
     const std::uint64_t callsBefore = fs.calls();
-    CHECK(noteHandoverBegin(fs, "/supervise").is_ok());
-    CHECK(noteHandoverTarget(fs, "/supervise", kB2).is_ok());
+    CHECK(noteHandoverStart(fs, "/supervise").is_ok());
     CHECK(noteIntentionalStop(fs, "/supervise").is_ok());
     CHECK(fs.calls() == callsBefore);
 
-    // Once /supervise exists, updates persist atomically and unshun explicitly chosen target.
+    // Once /supervise exists, a stop writes the marker and a handover's start clears it.
     CHECK(fs.private_dir("/supervise").is_ok());
-    SuperviseState initial;
-    initial.build = kB1;
-    initial.crashes = 3;
-    initial.halted = true;
-    initial.shunned = {kB2, kB3};
-    CHECK(writeStateFile(fs, "/supervise", initial).is_ok());
-
-    CHECK(noteHandoverBegin(fs, "/supervise").is_ok());
-    SuperviseState afterBegin = loadStateFromMem(fs);
-    CHECK(!afterBegin.halted);
-    CHECK(!afterBegin.stopped);
-    CHECK(afterBegin.shunned.count(kB2) == 1);
-
-    CHECK(noteHandoverTarget(fs, "/supervise", kB2).is_ok());
-    SuperviseState afterTarget = loadStateFromMem(fs);
-    CHECK(afterTarget.build == kB2);
-    CHECK(afterTarget.picked == kB2);
-    CHECK(afterTarget.crashes == 0);
-    CHECK(afterTarget.shunned.count(kB2) == 0);
-    CHECK(afterTarget.shunned.count(kB3) == 1);
-
+    CHECK(!hasStoppedMarker(fs, "/supervise"));
     CHECK(noteIntentionalStop(fs, "/supervise").is_ok());
     CHECK(hasStoppedMarker(fs, "/supervise"));
-    CHECK(hasPickedBuild(fs, "/supervise", kB2));
-    CHECK(loadStateFromMem(fs).stopped);
+    CHECK(noteIntentionalStop(fs, "/supervise").is_ok());
+    CHECK(hasStoppedMarker(fs, "/supervise"));
+    CHECK(noteHandoverStart(fs, "/supervise").is_ok());
+    CHECK(!hasStoppedMarker(fs, "/supervise"));
+    CHECK(noteHandoverStart(fs, "/supervise").is_ok());
 
-    // Concurrent background `supervise/state` write (`stopped = false`, `picked = ""`) must not clobber the atomic
-    // `supervise/stopped` or `supervise/picked` markers.
-    SuperviseState bgWrite;
-    bgWrite.build = kB1;
-    bgWrite.crashes = 0;
-    bgWrite.shunned = {kB2, kB3};
-    CHECK(writeStateFile(fs, "/supervise", bgWrite).is_ok());
-    const SuperviseState merged = loadStateFromMem(fs);
-    CHECK(merged.stopped);
-    CHECK(merged.picked == kB2);
+    // A stop holds, except over an unfinished handover.
+    CHECK(stopHolds(true, false));
+    CHECK(!stopHolds(true, true));
+    CHECK(!stopHolds(false, false));
 }
 
 void testUnits() {
@@ -340,7 +266,7 @@ void testLifecycle() {
                 // Simulate external handover switching builds/active to kB2 and draining kB1.
                 builds::Result br;
                 CHECK(placement.makeCurrent(kB2, br, false) == builds::kExitOk);
-                CHECK(noteHandoverTarget(fs, "/supervise", kB2).is_ok());
+                CHECK(noteHandoverStart(fs, "/supervise").is_ok());
                 child.current = ChildObs{ChildState::Exited, kB1, kDrainExit};
             } else if (watchSeen == 2) {
                 CHECK(child.current.build == kB2);
@@ -356,7 +282,7 @@ void testLifecycle() {
     CHECK(loop.run(r) == kExitOk);
     CHECK(watchSeen == 2);
     CHECK((child.spawned == std::vector<std::string>{kB1, kB2}));
-    CHECK(loadStateFromMem(fs).stopped);
+    CHECK(hasStoppedMarker(fs, "/supervise"));
 
     // 2. Restarting supervisor while `stopped == true` exits 0 immediately without spawning.
     child.spawned.clear();
@@ -381,7 +307,7 @@ void testLifecycle() {
     SupervisorLoop resumed(fs, placement, gate, child, "/supervise", startOpts);
     CHECK(resumed.run(r) == kExitOk);
     CHECK((child.spawned == std::vector<std::string>{kB2}));
-    CHECK(!loadStateFromMem(fs).stopped);
+    CHECK(!hasStoppedMarker(fs, "/supervise"));
 
     // 4. Busy lock returns kExitBusy (4).
     std::unique_ptr<store::FileLock> held;
@@ -481,159 +407,132 @@ void testHandoverStop() {
             CHECK(loop.run(r) == kExitOk);
             if (fixed) {
                 CHECK((child.spawned == std::vector<std::string>{kB1, kB1}));
-                CHECK(!loadStateFromMem(fs).stopped);
+                CHECK(!hasStoppedMarker(fs, "/supervise"));
             } else {
                 CHECK((child.spawned == std::vector<std::string>{kB1}));
-                CHECK(loadStateFromMem(fs).stopped);
+                CHECK(hasStoppedMarker(fs, "/supervise"));
             }
         }
     }
 }
 
-void testRollback() {
+// A `current` that keeps exiting is started again after each exit, after the backoff, and never anything else: nothing
+// puts another build back by itself (Glenn, 2026-12-01: "i never asked for rollback"). It is said once. The records
+// older builds kept (supervise/state, supervise/picked) are removed under the lock.
+void testRestart() {
     store::MemFs fs;
+    CHECK(fs.private_dir("/supervise").is_ok());
+    const std::string old =
+        "nexus-supervise 1\nbuild " + kB2 + "\ncrashes 3\nhalted 1\nstopped 0\nshun " + kB1 + "\nend\n";
+    for (const char* name : {"/supervise/state", "/supervise/picked", "/supervise/.state-1-1"}) {
+        CHECK(fs.write_new(name, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(old.data()),
+                                                                old.size()))
+                  .is_ok());
+    }
     FakePlacement placement;
     placement.cur = kB2;
     placement.prev = kB1;
     FakeHandoverGate gate(fs);
     FakeChildPort child;
-    // kB2 starts SERVING cleanly, then crashes on watch (post-start failure!).
     child.modes[kB2] = FakeChildPort::Mode::CrashOnWatch;
-    child.modes[kB1] = FakeChildPort::Mode::Healthy;
-    // Also give kB1 one transient crash so we verify stability window resets `crashes` without clearing `shunned`!
-    child.crashQuota[kB1] = 1;
 
-    std::uint64_t clockMs = 10'000;
-    bool sawHandoverLockOnRollback = false;
-    bool sawResumeWithHeldLock = false;
+    std::uint64_t clockMs = 1'000;
+    int backoffs = 0;
     bool stopSig = false;
-    int b1HealthyWatches = 0;
-
-    SupervisorLoop* loopPtr = nullptr;
     Options opts;
-    opts.max_crashes_before_rollback = 2;
-    opts.max_restarts = 5;
-    opts.stable_ms = 60'000;
     opts.backoff_ms = 500;
     opts.now_ms = [&] { return clockMs; };
     opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
     opts.stop_requested = [&] { return stopSig; };
     opts.hook = [&](const std::string& step) {
-        if (step == "rollback") {
-            sawHandoverLockOnRollback = loopPtr->holdsHandoverLock();
-        }
-        if (step == "rb_unlock") {
-            sawResumeWithHeldLock = gate.lastResumeLockHeld;
-        }
         if (step == "watch") {
-            if (child.current.build == kB2 || child.crashQuota[kB1] > 0) {
+            if (backoffs < 6) {
                 child.triggerWatchEvent();
-            } else if (child.current.build == kB1) {
-                ++b1HealthyWatches;
-                if (b1HealthyWatches == 1) {
-                    // Advance past stability window; next watch iteration persists `crashes = 0`.
-                    clockMs += 60'000;
-                } else if (b1HealthyWatches == 3) {
-                    const SuperviseState st = loadStateFromMem(fs);
-                    CHECK(st.build == kB1);
-                    CHECK(st.crashes == 0);
-                    CHECK(st.shunned.count(kB2) == 1);
-                    stopSig = true;
-                }
+            } else {
+                stopSig = true;
             }
+        } else if (step == "backoff") {
+            ++backoffs;
         }
     };
-
     SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
-    loopPtr = &loop;
     Result r;
     CHECK(loop.run(r) == kExitOk);
-    CHECK(sawHandoverLockOnRollback);
-    CHECK(sawResumeWithHeldLock);
-    CHECK(placement.cur == kB1);
-    CHECK(placement.prev == kB2);
-    // kB2 spawned twice (post-start crash x2 -> rollback), kB1 spawned twice (1 transient crash -> stable!).
-    CHECK((child.spawned == std::vector<std::string>{kB2, kB2, kB1, kB1}));
+    CHECK(backoffs == 6);
+    CHECK(child.spawned.size() == 7);
+    for (const std::string& b : child.spawned) {
+        CHECK(b == kB2);
+    }
+    CHECK(placement.switchCount == 0 && placement.cur == kB2 && placement.prev == kB1);
+    CHECK(clockMs >= 1'000 + 6 * 500);
+    int said = 0;
+    for (const std::string& e : r.err) {
+        said += e.find("build " + kB2 + " exited 139; starting it again") == 0 ? 1 : 0;
+    }
+    CHECK(said == 1);
+    std::vector<std::string> left;
+    CHECK(fs.list("/supervise", left).is_ok());
+    CHECK(left.empty());
 }
 
-void testDualFail() {
+// A `current` it cannot start is refused: exit 3, or 0 under launchd (`KeepAlive.SuccessfulExit=false` would start it
+// again every 10 s); nothing is spawned, and a handover's start lets the next supervisor run.
+void testRefuse() {
     store::MemFs fs;
     FakePlacement placement;
     placement.cur = kB2;
-    placement.prev = kB1;
+    placement.tested.erase(kB2);
     FakeHandoverGate gate(fs);
     FakeChildPort child;
-    // BOTH kB2 and kB1 crash after reaching SERVING!
-    child.modes[kB2] = FakeChildPort::Mode::CrashOnWatch;
-    child.modes[kB1] = FakeChildPort::Mode::CrashOnWatch;
-
     std::uint64_t clockMs = 1'000;
+    bool refused = false;
     Options opts;
-    opts.max_crashes_before_rollback = 2;
-    opts.max_restarts = 3;
     opts.now_ms = [&] { return clockMs; };
     opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
-    opts.hook = [&](const std::string& step) {
-        if (step == "watch") {
-            child.triggerWatchEvent();
-        }
-    };
-
+    opts.service_refused = &refused;
     SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
     Result r;
-    CHECK(loop.run(r) == kExitHalted);
-    // Rolled back once from kB2 -> kB1; NEVER ping-ponged back to shunned kB2!
-    CHECK(placement.switchCount == 1);
-    CHECK(placement.cur == kB1);
-    CHECK(placement.prev == kB2);
-    CHECK((child.spawned == std::vector<std::string>{kB2, kB2, kB1, kB1, kB1}));
+    CHECK(loop.run(r) == kExitRefused);
+    CHECK(refused && child.spawned.empty());
+    CHECK(!r.err.empty() && r.err.front().find("has no test evidence") != std::string::npos);
 
-    const SuperviseState haltedSt = loadStateFromMem(fs);
-    CHECK(haltedSt.halted);
-    CHECK(haltedSt.crashes == 3);
-    CHECK(haltedSt.shunned == std::set<std::string>{kB2});
-
-    // A restarted supervisor sees `halted == true` on disk and exits kExitHalted (78) without spawning anything!
-    child.spawned.clear();
-    SupervisorLoop second(fs, placement, gate, child, "/supervise", opts);
-    CHECK(second.run(r) == kExitHalted);
-    CHECK(child.spawned.empty());
-
-    // Under launchd (`launchd_mode = true`), a permanently halted supervisor still records the halt message and keeps
-    // `halted == true` on disk, while exiting 0 so `KeepAlive.SuccessfulExit=false` stops respawning it every 10s.
     Options launchdOpts = opts;
     launchdOpts.launchd_mode = true;
-    SupervisorLoop third(fs, placement, gate, child, "/supervise", launchdOpts);
-    CHECK(third.run(r) == kExitOk);
+    SupervisorLoop underLaunchd(fs, placement, gate, child, "/supervise", launchdOpts);
+    CHECK(underLaunchd.run(r) == kExitOk);
     CHECK(child.spawned.empty());
-    CHECK(loadStateFromMem(fs).halted);
+
+    // The same supervisor, once `current` is a build it can start, starts it: no refusal is remembered.
+    placement.tested.insert(kB2);
+    bool stopSig = false;
+    Options startOpts = opts;
+    startOpts.stop_requested = [&] { return stopSig; };
+    startOpts.hook = [&](const std::string& step) { stopSig = stopSig || step == "watch"; };
+    SupervisorLoop started(fs, placement, gate, child, "/supervise", startOpts);
+    CHECK(started.run(r) == kExitOk);
+    CHECK((child.spawned == std::vector<std::string>{kB2}));
 }
 
 void testCrashSweep() {
-    // Measure total MemFs steps during a post-start rollback run, then inject fail_at(k) + crash() at every k.
-    auto runOnce = [](store::MemFs& fs, bool inject, std::uint64_t failAt, bool* completedOk) {
+    // Measure total MemFs steps during a run where current exits once and is started again, then inject fail_at(k) +
+    // crash() at every k: a fresh supervisor on the crashed filesystem still starts current, and it serves.
+    auto runOnce = [](store::MemFs& fs, bool inject, std::uint64_t failAt) {
         FakePlacement placement;
-        placement.cur = kB2;
-        placement.prev = kB1;
         FakeHandoverGate gate(fs);
         FakeChildPort child;
-        child.modes[kB2] = FakeChildPort::Mode::CrashOnWatch;
-        child.modes[kB1] = FakeChildPort::Mode::Healthy;
+        child.crashQuota[kB1] = 1;
         std::uint64_t clockMs = 5'000;
         bool stopSig = false;
-
         if (inject) {
             fs.fail_at(failAt);
         }
         Options opts;
-        opts.max_crashes_before_rollback = 2;
-        opts.max_restarts = 4;
         opts.now_ms = [&] { return clockMs; };
         opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
         opts.stop_requested = [&] { return stopSig; };
         opts.hook = [&](const std::string& step) {
             if (step == "watch") {
-                if (child.current.build == kB2) {
+                if (child.crashQuota[kB1] > 0) {
                     child.triggerWatchEvent();
                 } else {
                     stopSig = true;
@@ -642,56 +541,39 @@ void testCrashSweep() {
         };
         SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
         Result r;
-        const int rc = loop.run(r);
-        *completedOk = (rc == kExitOk && placement.cur == kB1);
-        return placement.cur;
+        return loop.run(r) == kExitOk && child.spawned.size() == 2;
     };
 
     store::MemFs baseline;
-    bool ok = false;
-    (void)runOnce(baseline, false, 0, &ok);
-    CHECK(ok);
+    CHECK(runOnce(baseline, false, 0));
     const std::uint64_t totalCalls = baseline.calls();
-    CHECK(totalCalls >= 8);
+    CHECK(totalCalls >= 4);
 
     for (bool keepVolatile : {false, true}) {
         for (std::uint64_t k = 1; k <= totalCalls; ++k) {
             store::MemFs fs;
-            bool firstOk = false;
-            const std::string curAfterCrash = runOnce(fs, true, k, &firstOk);
+            (void)runOnce(fs, true, k);
             fs.crash(fs.plan_all(keepVolatile));
 
-            // Now recover on the crashed filesystem: regardless of where power was lost, a fresh supervisor recovers to
-            // SERVING kB1!
-            FakePlacement recoveryPlacement;
-            recoveryPlacement.cur = curAfterCrash;
-            recoveryPlacement.prev = (curAfterCrash == kB2) ? kB1 : kB2;
+            FakePlacement placement;
             FakeHandoverGate gate(fs);
             FakeChildPort child;
-            child.modes[kB2] = FakeChildPort::Mode::CrashOnWatch;
-            child.modes[kB1] = FakeChildPort::Mode::Healthy;
             std::uint64_t clockMs = 20'000;
             bool stopSig = false;
             Options opts;
-            opts.max_crashes_before_rollback = 2;
-            opts.max_restarts = 4;
             opts.now_ms = [&] { return clockMs; };
             opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
             opts.stop_requested = [&] { return stopSig; };
             opts.hook = [&](const std::string& step) {
                 if (step == "watch") {
-                    if (child.current.build == kB2) {
-                        child.triggerWatchEvent();
-                    } else {
-                        CHECK(child.current.build == kB1);
-                        stopSig = true;
-                    }
+                    CHECK(child.current.build == kB1);
+                    stopSig = true;
                 }
             };
-            SupervisorLoop recover(fs, recoveryPlacement, gate, child, "/supervise", opts);
+            SupervisorLoop recover(fs, placement, gate, child, "/supervise", opts);
             Result r;
             CHECK(recover.run(r) == kExitOk);
-            CHECK(recoveryPlacement.cur == kB1);
+            CHECK((child.spawned == std::vector<std::string>{kB1}));
         }
     }
 }
@@ -700,7 +582,7 @@ void testCrashSweep() {
 
 // A swap to a build this supervisor cannot read: its look during the exec answers as no server, it goes back to Check,
 // and `current` (the build swapped to) fails its check. The child serves on and is kept; a stop is still answered
-// (Supervision.tla SupCheck, witness SHaltStopsServing).
+// (Supervision.tla SupCheck, witness SRefuseStopsServing).
 void testUnreadable() {
     store::MemFs fs;
     FakePlacement placement;
@@ -734,56 +616,11 @@ void testUnreadable() {
     CHECK(checksServing == 3);
     CHECK(child.stopCalls == 1 && child.drainCalls == 0);
     CHECK((child.spawned == std::vector<std::string>{kB1}));
-    CHECK(!loadStateFromMem(fs).halted);
     int kept = 0;
     for (const std::string& e : r.err) {
         kept += e.find("the server serving " + kB2 + " is kept running: build " + kB2 + " is damaged") == 0 ? 1 : 0;
     }
     CHECK(kept == 1);
-}
-
-// A child swapped in place to `current` (a build this supervisor did not start) is taken as the build it watches: its
-// crash is counted against it, not against the build it was spawned as, which Check would then forgive because
-// `current` moved (Supervision.tla SwapAdopted, witness SSwapNotAdopted).
-void testSwapAdopted() {
-    store::MemFs fs;
-    FakePlacement placement;
-    FakeHandoverGate gate(fs);
-    FakeChildPort child;
-    std::uint64_t clockMs = 1'000;
-    int watches = 0;
-    int backoffs = 0;
-    bool stopSig = false;
-    Options opts;
-    opts.now_ms = [&] { return clockMs; };
-    opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
-    opts.stop_requested = [&] { return stopSig; };
-    opts.hook = [&](const std::string& step) {
-        if (step == "watch") {
-            ++watches;
-            if (watches == 1) {
-                CHECK(child.current.build == kB1);
-                // The handover swaps the child in place to kB2, makes kB2 current and picks it, and lets the lock go.
-                child.current = ChildObs{ChildState::Serving, kB2, 0};
-                placement.prev = kB1;
-                placement.cur = kB2;
-                gate.picks.insert(kB2);
-            } else if (watches == 3) {
-                // Then kB2 crashes, serving.
-                child.current = ChildObs{ChildState::Exited, kB2, 139};
-            }
-        } else if (step == "backoff" && ++backoffs == 1) {
-            const SuperviseState st = loadStateFromMem(fs);
-            CHECK(st.build == kB2);
-            CHECK(st.crashes == 1);
-            stopSig = true;
-        }
-    };
-    SupervisorLoop loop(fs, placement, gate, child, "/supervise", opts);
-    Result r;
-    CHECK(loop.run(r) == kExitOk);
-    CHECK(backoffs == 1);
-    CHECK((child.spawned == std::vector<std::string>{kB1}));
 }
 
 int main(int argc, char** argv) {
@@ -800,20 +637,17 @@ int main(int argc, char** argv) {
     if (group == "all" || group == "handover_stop") {
         testHandoverStop();
     }
-    if (group == "all" || group == "rollback") {
-        testRollback();
+    if (group == "all" || group == "restart") {
+        testRestart();
     }
-    if (group == "all" || group == "dual_fail") {
-        testDualFail();
+    if (group == "all" || group == "refuse") {
+        testRefuse();
     }
     if (group == "all" || group == "crash") {
         testCrashSweep();
     }
     if (group == "all" || group == "unreadable") {
         testUnreadable();
-    }
-    if (group == "all" || group == "swap_adopted") {
-        testSwapAdopted();
     }
     std::printf("supervision_test (%s): %d checks passed\n", group.c_str(), gChecks);
     return 0;

@@ -1,7 +1,7 @@
 // Supervision: keeping nexus-server running across boots, drain handovers (exit 75), intentional stops (exit 0), and
-// post-start build failures (docs/builds.md; models/supervision/Supervision.tla). Layer 4 of the takeover
-// (docs/roadmap.sexp, `takeover-supervision`), sitting above the store lock (layer 1), placement (layer 2), and
-// handover (layer 3).
+// a build that exits, started again after a pause (docs/builds.md; models/supervision/Supervision.tla). Layer 4 of
+// the takeover (docs/roadmap.sexp, `takeover-supervision`), sitting above the store lock (layer 1), placement
+// (layer 2), and handover (layer 3).
 //
 // `launchd` (macOS LaunchAgent) and `systemd` (Linux/WSL2 user unit) run:
 //   `<server dir>/current/bin/nexus-server supervise --dir <server dir>`
@@ -9,11 +9,9 @@
 // Under the server's directory (server/home.h):
 //   supervise/              mode 0700; its exclusive flock (store/fs.h: unlockable_filesystem and locks_kept checked,
 //                           released by the OS however the process ends) keeps at most one supervisor running
-//   supervise/state         durable supervision record: `build`, `crashes`, `halted`, `stopped`, `picked`, and `shun`
-//                           (builds already rolled back from so a dual-broken pair never ping-pongs across restarts)
 //   supervise/stopped       atomic intentional-stop marker written by `nexus-server stop` / `Reap(0)`
-//   supervise/picked        atomic explicit-handover target marker (`<hash>\n`) written by `handover <target>`
-//   supervise/.state-*      interrupted state/marker writes, removed under the lock after syncing `supervise/`
+//   supervise/.stopped-*    interrupted marker writes, removed under the lock after syncing `supervise/`, with the
+//                           records older builds kept (supervise_state.h)
 
 #pragma once
 
@@ -37,16 +35,12 @@ namespace nexus::server::supervision {
 constexpr int kExitOk = 0;        // stopped cleanly (`nexus-server stop` or SIGTERM/SIGINT)
 constexpr int kExitFailed = 1;    // filesystem or OS failure, or locks cannot be trusted
 constexpr int kExitUsage = 2;     // malformed command line
-constexpr int kExitRefused = 3;   // no current build placed or current build untested (`RestartPreventExitStatus=3 78`)
+constexpr int kExitRefused = 3;   // no current build, or one it cannot start (`RestartPreventExitStatus=3`)
 constexpr int kExitBusy = 4;      // another supervisor holds `<dir>/supervise` for the whole wait
-constexpr int kExitHalted = 78;   // EX_CONFIG: rollback and restart bounds exhausted (`RestartPreventExitStatus=3 78`)
 
-constexpr std::uint32_t kDefaultMaxCrashesBeforeRollback = 2;
-constexpr std::uint32_t kDefaultMaxRestarts = 5;
 constexpr std::uint64_t kLockWaitMs = 5'000;
 constexpr std::uint64_t kLockRetryMs = 10;
 constexpr std::uint64_t kStartWaitMs = 30'000;
-constexpr std::uint64_t kStableMs = 60'000;
 constexpr std::uint64_t kBackoffMs = 500;
 constexpr std::uint64_t kPollMs = 20;
 
@@ -85,21 +79,13 @@ std::string systemdUnit(const std::string& program, const std::string& serverDir
 enum class Fault {
     None,
     NoSupLock,
-    NoHandoverLock,
     DrainStops,
     StopRestarts,
-    NoPostStartRollback,
-    PingPongRollback,
-    NoHaltBound,
-    InMemoryState,
     ServeUntested,
-    HaltStopsServing,   // the code before 2026-11-30: a `current` it cannot read or verify halts it, and its serving
+    RefuseStopsServing, // the code before 2026-11-30: a `current` it cannot read or verify ends it, and its serving
                         // child ends with it
-    SpinOnFormatRefusal,
     StopOverHandover,   // the code before 2026-11-29: supervise/stopped holds over an unfinished handover, and a
                         // server ended 0 by a handover's `stop` is reaped as an intentional stop
-    SwapNotAdopted,     // the code before 2026-11-30: a child swapped in place to `current` is watched as the build it
-                        // was spawned as, and a crash of it is counted against that build
 };
 
 enum class ChildState { Down, Serving, Exited };
@@ -115,11 +101,8 @@ class HandoverGate {
 public:
     virtual ~HandoverGate() = default;
     virtual bool isLockedByOther() = 0;
-    virtual store::Status tryLock(std::unique_ptr<store::FileLock>& out) = 0;
     virtual store::Status resumeIfNeeded(bool lockAlreadyHeld = false) = 0;
     virtual pid_t takeResumedPid() { return -1; }
-    virtual bool hasExplicitPick(const std::string& build) { (void)build; return false; }
-    virtual void clearExplicitPick(const std::string& build) { (void)build; }
 };
 
 // Seam over spawning, watching, draining, stopping, and reaping the supervised `nexus-server serve` process.
@@ -143,23 +126,20 @@ public:
 };
 
 struct Options {
-    // Called before each step (matching `pc` in Supervision.tla: lock, load, check, spawn, watch, reap, backoff,
-    // rb_lock, rollback, rb_unlock, unlock) and with "idle" when supervise ends.
+    // Called before each step (matching `pc` in Supervision.tla: lock, load, check, spawn, spawn_wait, watch, reap,
+    // backoff, unlock) and with "idle" when supervise ends.
     std::function<void(const std::string& step)> hook;
     std::function<std::uint64_t()> now_ms;
     std::function<void(std::uint64_t)> sleep_ms;
     std::function<bool()> stop_requested;
-    std::uint32_t max_crashes_before_rollback = kDefaultMaxCrashesBeforeRollback;
-    std::uint32_t max_restarts = kDefaultMaxRestarts;
     std::uint64_t lock_wait_ms = kLockWaitMs;
     std::uint64_t start_wait_ms = kStartWaitMs;
-    std::uint64_t stable_ms = kStableMs;
     std::uint64_t backoff_ms = kBackoffMs;
     std::uint64_t poll_ms = kPollMs;
     bool clear_stopped_on_start = false;
     bool launchd_mode = false;
     bool* service_stopped = nullptr;
-    bool* service_halted = nullptr;
+    bool* service_refused = nullptr;   // set when it refuses `current` (the trace walk reads it)
     std::string test_fs_type;
     bool test_locks_ignored = false;
     Fault fault = Fault::None;
@@ -186,7 +166,6 @@ public:
 
     const std::string& phase() const { return phase_; }
     bool holdsLock() const { return locked_; }
-    bool holdsHandoverLock() const { return rbLocked_; }
 
     struct Run;
 
@@ -200,7 +179,6 @@ private:
     Options options_;
     std::string phase_ = "idle";
     bool locked_ = false;
-    bool rbLocked_ = false;
 };
 
 std::unique_ptr<HandoverGate> makePosixHandoverGate(const std::string& serverDir,

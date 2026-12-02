@@ -17,6 +17,7 @@
 #include <fstream>
 #include <poll.h>
 #include <spawn.h>
+#include <span>
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -418,7 +419,7 @@ void caseStartAndStop(const std::string& fakeBin, const fs::path& work) {
         Result sr;
         CHECK(command(sdir.string(), home.string(), {"status"}, {}, sr) == kExitOk);
         CHECK(sr.out.size() == 3);
-        CHECK(sr.out[0].find("supervise running build " + b1) == 0);
+        CHECK(sr.out[0] == "supervise running");
         CHECK(sr.out[2] == "server serving " + b1);
     }
 
@@ -588,17 +589,18 @@ void caseDrainHandover(const std::string& fakeBin, const fs::path& work) {
     const std::string sock = (sdir / "server.sock").string();
     const std::string supLog = (work / "sup.log").string();
 
-    // Plant an interrupted `handover/state` (`stage starting`, `target = b1`) AND mark `b2` shunned on disk so cold
-    // start exercises `PosixHandoverGate::resumeIfNeeded(false)` + child PID adoption (zero `<defunct>` zombies), and
-    // the subsequent concurrent drain handover to `b2` exercises `supervise/picked` un-shunning without RMW clobber.
+    // Plant an interrupted `handover/state` (`stage starting`, `target = b1`) so cold start exercises
+    // `PosixHandoverGate::resumeIfNeeded(false)` + child PID adoption (zero `<defunct>` zombies), and the record an older
+    // build kept (`supervise/state`, b2 shunned and halted), which the supervisor removes and never reads.
     writeInterruptedHandoverState(sdir, b1, std::string(), handover::Stage::Starting);
     {
         std::unique_ptr<nexus::store::Fs> fs = nexus::store::make_posix_fs();
         CHECK(fs->private_dir((sdir / kSuperviseDir).string()).is_ok());
-        SuperviseState seeded;
-        seeded.build = b1;
-        seeded.shunned = {b2};
-        CHECK(writeStateFile(*fs, (sdir / kSuperviseDir).string(), seeded).is_ok());
+        const std::string old =
+            "nexus-supervise 1\nbuild " + b2 + "\ncrashes 5\nhalted 1\nstopped 0\nshun " + b2 + "\nend\n";
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(old.data());
+        CHECK(fs->write_new((sdir / kSuperviseDir / "state").string(), std::span<const std::uint8_t>(bytes, old.size()))
+                  .is_ok());
     }
 
     ChildProc sup;
@@ -624,7 +626,7 @@ void caseDrainHandover(const std::string& fakeBin, const fs::path& work) {
     CHECK(handover::command(sdir.string(), {b2}, {}, hr) == handover::kExitOk);
     finisher.join();
 
-    // Supervisor stayed alive across the drain (exit 75), adopted b2, un-shunned b2 via `supervise/picked`, reaped the
+    // Supervisor stayed alive across the drain (exit 75), adopted b2, removed the older record, reaped the
     // `resumeIfNeeded`-spawned b1 with zero `<defunct>` zombies, and kept the durable store entry intact!
     CHECK(sup.pid > 0);
     int dummy = 0;
@@ -635,8 +637,8 @@ void caseDrainHandover(const std::string& fakeBin, const fs::path& work) {
     {
         Result sr;
         CHECK(command(sdir.string(), home.string(), {"status"}, {}, sr) == kExitOk);
-        CHECK(sr.out.size() == 3);
-        CHECK(sr.out[0].find("shunned 0") != std::string::npos);
+        CHECK(sr.out.size() == 3 && sr.out[0] == "supervise running");
+        CHECK(!fs::exists(sdir / kSuperviseDir / "state"));
     }
 
     // Now crash the adopted b2 (`crash` on server.sock): supervisor detects adopted crash and respawns b2!
@@ -648,14 +650,15 @@ void caseDrainHandover(const std::string& fakeBin, const fs::path& work) {
     CHECK(code == kExitOk);
 }
 
-void casePostStartRollback(const std::string& fakeBin, const fs::path& work) {
+// A served build that crashes is started again, every time, and `current` never moves: nothing puts another build back
+// by itself (Glenn, 2026-12-01: "i never asked for rollback"); `nexus-server install <hash>` does, by hand.
+void caseCrashRestarts(const std::string& fakeBin, const fs::path& work) {
     const fs::path home = work / "home";
     const fs::path sdir = work / "srv";
     ensurePrivateServerDir(home, sdir);
 
-    // The test requests crashes over the control socket after observing each serving generation.
     const std::string b1 = placeFakeBuild(work, sdir, fakeBin, "good", "1");
-    const std::string bLate = placeFakeBuild(work, sdir, fakeBin, "good", "2");
+    const std::string b2 = placeFakeBuild(work, sdir, fakeBin, "good", "2");
     {
         builds::Builds b(sdir.string(), {});
         builds::Result br;
@@ -669,114 +672,32 @@ void casePostStartRollback(const std::string& fakeBin, const fs::path& work) {
     ChildProc sup;
     sup.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
     CHECK(waitForServingBuild(sock, b1, 15000));
-
-    // Handover to bLate succeeds because bLate binds server.sock and answers SERVING!
     handover::Result hr;
-    CHECK(handover::command(sdir.string(), {bLate}, {}, hr) == handover::kExitOk);
+    CHECK(handover::command(sdir.string(), {b2}, {}, hr) == handover::kExitOk);
+    CHECK(waitForServingBuild(sock, b2, 15000));
 
-    // Wait for the supervisor to adopt the handed-over build before crashing it. Then wait for
-    // its replacement before planting interrupted state: rollback must resume it under its own lock.
-    auto disk = nexus::store::make_posix_fs();
-    const auto superviseDir = (sdir / kSuperviseDir).string();
-    auto waitForCrashes = [&](std::uint32_t count) {
-        const auto deadline = nowMs() + 15000;
-        while (nowMs() < deadline) {
-            SuperviseState state;
-            if (loadEffectiveState(*disk, superviseDir, &state).is_ok() &&
-                state.build == bLate && state.picked.empty() && state.crashes == count)
-                return true;
-            sleepMs(20);
-        }
-        return false;
-    };
     std::string reply;
-    CHECK(waitForCrashes(0));
-    CHECK(askSocket(sock, "crash", &reply) && reply == "OK");
-    CHECK(waitForCrashes(1));
-    CHECK(waitForServingBuild(sock, bLate, 15000));
-    writeInterruptedHandoverState(sdir, bLate, b1, handover::Stage::Starting);
-    CHECK(askSocket(sock, "crash", &reply) && reply == "OK");
-
-    const std::uint64_t deadline = nowMs() + 25000;
-    bool rolledBackAndServing = false;
-    while (nowMs() < deadline) {
-        builds::Builds b(sdir.string(), {});
-        std::string cur;
-        std::string prev;
-        builds::Result br;
-        if (b.active(&cur, &prev, br) == builds::kExitOk && cur == b1 && prev == bLate) {
-            if (waitForServingBuild(sock, b1, 5000)) {
-                rolledBackAndServing = true;
-                break;
-            }
-        }
-        sleepMs(40);
+    for (int crash = 0; crash < 3; ++crash) {
+        CHECK(askSocket(sock, "crash", &reply) && reply == "OK");
+        sleepMs(50);
+        CHECK(waitForServingBuild(sock, b2, 15000));
     }
-    CHECK(rolledBackAndServing);
-    CHECK(!fs::exists(sdir / handover::kHandoverDir / handover::kStateFile));
-    CHECK(countZombieChildren(sup.pid) == 0);
-
-    // Confirm supervise status shows shunned == 1 and b1 stably serving.
-    Result sr;
-    CHECK(command(sdir.string(), home.string(), {"status"}, {}, sr) == kExitOk);
-    CHECK(sr.out.size() == 3);
-    CHECK(sr.out[0].find("shunned 1") != std::string::npos);
-    CHECK(sr.out[1] == "current " + b1 + " previous " + bLate);
-    CHECK(sr.out[2] == "server serving " + b1);
-
-    int code = -1;
-    sup.terminateCleanly(&code);
-    CHECK(code == kExitOk);
-}
-
-void caseDualFailHalt(const std::string& fakeBin, const fs::path& work) {
-    const fs::path home = work / "home";
-    const fs::path sdir = work / "srv";
-    ensurePrivateServerDir(home, sdir);
-
-    // Both placed builds crash after reaching SERVING!
-    const std::string bLate1 = placeFakeBuild(work, sdir, fakeBin, "crash-after-serve", "1");
-    const std::string bLate2 = placeFakeBuild(work, sdir, fakeBin, "crash-after-serve", "2");
-    {
-        builds::Builds b(sdir.string(), {});
-        builds::Result br;
-        CHECK(b.makeCurrent(bLate1, br, false) == builds::kExitOk);
-        CHECK(b.makeCurrent(bLate2, br, false) == builds::kExitOk);
-    }
-
-    const std::string supExe = (sdir / "current/bin/nexus-server").string();
-    const std::string supLog = (work / "sup.log").string();
-
-    ChildProc sup;
-    sup.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
-    int code = -1;
-    CHECK(sup.waitExit(&code, 30000));
-    CHECK(code == kExitHalted);
-
-    // Rolled back once to bLate1 (shunning bLate2), never ping-ponged back to bLate2, and halted!
     builds::Builds b(sdir.string(), {});
     std::string cur;
     std::string prev;
     builds::Result br;
     CHECK(b.active(&cur, &prev, br) == builds::kExitOk);
-    CHECK(cur == bLate1);
-    CHECK(prev == bLate2);
+    CHECK(cur == b2 && prev == b1);
+    CHECK(countZombieChildren(sup.pid) == 0);
 
-    // A second supervisor invocation reads `halted = 1` and exits 78 immediately.
-    ChildProc sup2;
-    sup2.spawn(supExe, {"supervise", "--dir", sdir.string()}, home.string(), supLog);
-    CHECK(sup2.waitExit(&code, 5000));
-    CHECK(code == kExitHalted);
-
-    // Under launchd (`--launchd`), a permanently halted supervisor exits 0 (preventing 10s infinite respawn churn)
-    // while keeping `supervise halted` durable in `supervise status`.
-    ChildProc supLaunchd;
-    supLaunchd.spawn(supExe, {"supervise", "--launchd", "--dir", sdir.string()}, home.string(), supLog);
-    CHECK(supLaunchd.waitExit(&code, 5000));
-    CHECK(code == kExitOk);
     Result sr;
     CHECK(command(sdir.string(), home.string(), {"status"}, {}, sr) == kExitOk);
-    CHECK(!sr.out.empty() && sr.out[0].find("supervise halted ") == 0);
+    CHECK((sr.out == std::vector<std::string>{"supervise running", "current " + b2 + " previous " + b1,
+                                              "server serving " + b2}));
+
+    int code = -1;
+    sup.terminateCleanly(&code);
+    CHECK(code == kExitOk);
 }
 
 int runOfflineTool(const std::string& prog, const std::vector<std::string>& args) {
@@ -947,10 +868,8 @@ int main(int argc, char** argv) {
             caseSpawnSeesSwapped(fakeBin, work);
         } else if (which == "drain_handover") {
             caseDrainHandover(fakeBin, work);
-        } else if (which == "post_start_rollback") {
-            casePostStartRollback(fakeBin, work);
-        } else if (which == "dual_fail_halt") {
-            caseDualFailHalt(fakeBin, work);
+        } else if (which == "crash_restarts") {
+            caseCrashRestarts(fakeBin, work);
         } else if (which == "units_and_locks") {
             caseUnitsAndLocks(fakeBin, work);
         } else {

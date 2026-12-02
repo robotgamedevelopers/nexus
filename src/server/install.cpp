@@ -858,7 +858,6 @@ public:
     int active(std::string* c, std::string* p, builds::Result& r) override { return inner_->active(c, p, r); }
     int checkSwitch(const std::string& h, builds::Result& r, bool u) override { return inner_->checkSwitch(h, r, u); }
     int makeCurrent(const std::string& h, builds::Result& r, bool u) override { return inner_->makeCurrent(h, r, u); }
-    int rollback(const std::string& h, builds::Result& r) override { return inner_->rollback(h, r); }
     bool takesSwap(const std::string& h) override { return allowSwap_ && inner_->takesSwap(h); }
 
 private:

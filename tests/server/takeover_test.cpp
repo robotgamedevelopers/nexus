@@ -1,9 +1,6 @@
 // Unit tests for cross-layer takeover composition (layer 6, `takeover-binding`):
-//   - Handover startup-failure rollback from a 5/5 build to a 3/3 build when the disk store is still at reader 3, vs
-//     refusal + clean state clear when disk reader is 5.
-//   - Supervision post-start-crash rollback from a 5/5 build to a 3/3 build when the disk store is still at reader 3.
-//   - Supervision refusal + shunning (zero spin!) + bounded clean halt (78) when a 5/5 build wrote reader 5 to the
-//     store before crashing repeatedly.
+//   - A served 5/5 build that crashes after SERVING is started again after each exit, and `current` never moves to
+//     the 3/3 previous build (Glenn, 2026-12-01: "i never asked for rollback").
 //   - Old-layout migration guard in MemFs refusing a live old server cleanly before supervision starts, then migrating
 //     once and preserving sessions across Store::open.
 
@@ -17,7 +14,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -39,7 +35,7 @@ int gChecks = 0;
     } while (0)
 
 const std::string kB1(64, '1'); // 3/3 base build
-const std::string kB2(64, '2'); // 5/3 rollback-compatible build
+const std::string kB2(64, '2'); // 5/3 build (build 1 still reads its store)
 const std::string kB3(64, '3'); // 5/5 breaking-reader build
 
 struct BuildSpec {
@@ -48,15 +44,13 @@ struct BuildSpec {
     bool tested = true;
 };
 
-// Models Layer 2 (`Builds`) + Layer 5 (`readDiskFormats` / `diskFormatsRefusal`) in memory:
-//   - Forward `checkSwitch` / `makeCurrent`: enforces `Writes(target) >= Reader(cur)` (so 5/5 -> 3/3 is refused!).
-//   - `rollback`: enforces `diskMaxReader <= Writes(target)` (so 5/5 -> 3/3 is ALLOWED when diskMaxReader == 3, and
-//     REFUSED when diskMaxReader == 5!).
+// Models Layer 2 (`Builds`) in memory: `checkSwitch` / `makeCurrent` enforce `Writes(target) >= Reader(cur)` (so
+// 5/5 -> 3/3 is refused).
 class FormatAwarePlacement final : public handover::PlacementPort {
 public:
     std::string cur = kB1;
     std::string prev;
-    std::uint32_t diskMaxReader = 3;
+    int switches = 0;
     std::map<std::string, BuildSpec> specs{
         {kB1, {3, 3, true}},
         {kB2, {5, 3, true}},
@@ -99,31 +93,7 @@ public:
         if (hash != cur) {
             prev = cur;
             cur = hash;
-        }
-        return r.exit = builds::kExitOk;
-    }
-
-    int rollback(const std::string& hash, builds::Result& r) override {
-        r = {};
-        const std::string target = hash.empty() ? prev : hash;
-        const auto it = specs.find(target);
-        if (it == specs.end()) {
-            r.err.push_back("build " + target + " is not placed");
-            return r.exit = builds::kExitRefused;
-        }
-        if (!it->second.tested) {
-            r.err.push_back("build " + target + " is untested");
-            return r.exit = builds::kExitRefused;
-        }
-        if (diskMaxReader > it->second.writes) {
-            r.err.push_back("store on disk holds format reader " + std::to_string(diskMaxReader) +
-                            ", which build " + target + " (writes " + std::to_string(it->second.writes) +
-                            ") cannot read");
-            return r.exit = builds::kExitRefused;
-        }
-        if (target != cur) {
-            prev = cur;
-            cur = target;
+            ++switches;
         }
         return r.exit = builds::kExitOk;
     }
@@ -131,27 +101,14 @@ public:
 
 class FakeGate final : public supervision::HandoverGate {
 public:
-    store::Fs& fs;
-    explicit FakeGate(store::Fs& f) : fs(f) {}
-
     bool isLockedByOther() override { return false; }
-
-    store::Status tryLock(std::unique_ptr<store::FileLock>& out) override {
-        const store::Status s = fs.private_dir("/handover");
-        if (!s.is_ok()) {
-            return s;
-        }
-        return fs.lock("/handover", store::LockMode::Exclusive, out);
-    }
-
     store::Status resumeIfNeeded(bool) override { return store::Status::ok(); }
 };
 
 class FakeSupChild final : public supervision::ChildPort {
 public:
     supervision::ChildObs current;
-    std::set<std::string> crashAfterServe;
-    int spawns = 0;
+    std::map<std::string, int> spawnsOf;
 
     store::Status inspect(supervision::ChildObs* out) override {
         *out = current;
@@ -159,7 +116,7 @@ public:
     }
 
     store::Status spawn(const std::string& expectedBuild, std::uint64_t, supervision::ChildObs* out) override {
-        ++spawns;
+        ++spawnsOf[expectedBuild];
         current.state = supervision::ChildState::Serving;
         current.build = expectedBuild;
         current.exitCode = 0;
@@ -186,107 +143,58 @@ public:
     }
 };
 
-void testFormatRollbackSupervision() {
-    // B3 (5/5) is active with B1 (3/3) as previous, and diskMaxReader == 3 (B3 never wrote format 5).
-    // When B3 crashes twice after SERVING, SupervisorLoop MUST roll back to B1 without spinning or halting!
+void testCrashedBuildStartsAgain() {
+    // B3 (5/5) is current with B1 (3/3) as previous; B3 crashes each time it serves. The supervisor starts B3 again
+    // after each exit (Takeover.tla SupReap), and nothing puts B1 back: `current` stays B3 and B1 is never spawned.
     store::MemFs fs;
     FormatAwarePlacement placement;
     placement.cur = kB3;
     placement.prev = kB1;
-    placement.diskMaxReader = 3;
-    FakeGate gate(fs);
+    FakeGate gate;
     FakeSupChild child;
-    child.crashAfterServe.insert(kB3);
 
     std::uint64_t clockMs = 1000;
     bool stopSig = false;
-    bool servedB1AfterRollback = false;
     int steps = 0;
+    int backoffs = 0;
 
     supervision::Options opts;
-    opts.max_crashes_before_rollback = 2;
-    opts.max_restarts = 4;
     opts.now_ms = [&] { return clockMs; };
     opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
     opts.stop_requested = [&] { return stopSig; };
     opts.hook = [&](const std::string& step) {
-        if (++steps > 80) {
-            std::fprintf(stderr, "FAIL: SupervisorLoop spun past 80 hook steps on 5/5 -> 3/3 rollback!\n");
+        if (++steps > 200) {
+            std::fprintf(stderr, "FAIL: SupervisorLoop ran past 200 hook steps\n");
             std::exit(1);
         }
-        if (step == "watch") {
-            if (child.current.build == kB3) {
+        if (step == "backoff") {
+            ++backoffs;
+        }
+        if (step == "watch" && child.current.state == supervision::ChildState::Serving) {
+            if (child.spawnsOf[kB3] >= 5) {
+                stopSig = true;
+            } else {
                 child.current.state = supervision::ChildState::Exited;
                 child.current.exitCode = 1;
-            } else if (child.current.build == kB1) {
-                servedB1AfterRollback = true;
-                stopSig = true;
             }
         }
     };
 
+    bool refused = false;
+    opts.service_refused = &refused;
     supervision::SupervisorLoop sup(fs, placement, gate, child, "/supervise", opts);
     supervision::Result r;
     const int rc = sup.run(r);
     CHECK(rc == supervision::kExitOk);
-    CHECK(placement.cur == kB1);
-    CHECK(servedB1AfterRollback);
-
-    supervision::SuperviseState st;
-    CHECK(supervision::loadEffectiveState(fs, "/supervise", &st).is_ok());
-    CHECK(st.shunned.count(kB3) == 1);
-    CHECK(!st.halted);
-}
-
-void testFormatRefusedShunsAndHalts() {
-    // B3 (5/5) wrote diskMaxReader = 5 before crashing repeatedly with B1 (3/3) as previous.
-    // At crash #2 (`max_crashes_before_rollback = 2 < max_restarts = 4`), rollback to B1 is refused: SupervisorLoop
-    // MUST shun B1 (zero spin!), finish B3's remaining restarts (4 total), and halt cleanly with exit 78 while keeping
-    // `cur == B3`!
-    store::MemFs fs;
-    FormatAwarePlacement placement;
-    placement.cur = kB3;
-    placement.prev = kB1;
-    placement.diskMaxReader = 5;
-    FakeGate gate(fs);
-    FakeSupChild child;
-
-    std::uint64_t clockMs = 1000;
-    int steps = 0;
-    int rollbacks = 0;
-
-    supervision::Options opts;
-    opts.max_crashes_before_rollback = 2;
-    opts.max_restarts = 4;
-    opts.now_ms = [&] { return clockMs; };
-    opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
-    opts.hook = [&](const std::string& step) {
-        if (++steps > 80) {
-            std::fprintf(stderr, "FAIL: SupervisorLoop spun past 80 hook steps when format rollback was refused!\n");
-            std::exit(1);
-        }
-        if (step == "rollback") {
-            ++rollbacks;
-        }
-        if (step == "watch" && child.current.build == kB3) {
-            child.current.state = supervision::ChildState::Exited;
-            child.current.exitCode = 1;
-        }
-    };
-
-    supervision::SupervisorLoop sup(fs, placement, gate, child, "/supervise", opts);
-    supervision::Result r;
-    const int rc = sup.run(r);
-    CHECK(rc == supervision::kExitHalted);
-    CHECK(rollbacks == 1);
-    CHECK(child.spawns == 4);
+    CHECK(!refused);
+    CHECK(child.spawnsOf[kB3] == 5);
+    CHECK(child.spawnsOf.count(kB1) == 0);
+    CHECK(backoffs == 4);
     CHECK(placement.cur == kB3);
-
-    supervision::SuperviseState st;
-    CHECK(supervision::loadEffectiveState(fs, "/supervise", &st).is_ok());
-    CHECK(st.halted);
-    CHECK(st.crashes == 4);
-    CHECK(st.shunned.count(kB1) == 1);
+    CHECK(placement.prev == kB1);
+    CHECK(placement.switches == 0);
+    std::uint64_t sz = 0;
+    CHECK(fs.size("/supervise/state", sz).code() == store::Status::Code::NotFound);
 }
 
 void testMigrationGuardsInMemory() {
@@ -339,11 +247,8 @@ void testMigrationGuardsInMemory() {
 
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "all";
-    if (group == "all" || group == "format_rollback_supervision") {
-        testFormatRollbackSupervision();
-    }
-    if (group == "all" || group == "format_refused_shuns_and_halts") {
-        testFormatRefusedShunsAndHalts();
+    if (group == "all" || group == "crashed_build_starts_again") {
+        testCrashedBuildStartsAgain();
     }
     if (group == "all" || group == "migration_guards") {
         testMigrationGuardsInMemory();

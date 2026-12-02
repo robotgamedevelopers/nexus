@@ -11,8 +11,8 @@ EXTENDS Integers, Sequences, FiniteSets, TLC, TakeoverTraceData
 
 VARIABLES
     oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
-    supLock, supPc, supDisk, explicitPick, srv, maxReader, sessions,
-    wroteBreaking, handovers, cuts, supDeaths, turns, stops, l
+    supLock, supPc, marked, refused, srv, maxReader, sessions,
+    handovers, cuts, supDeaths, turns, stops, l
 
 Unbounded == 1000000
 
@@ -25,8 +25,6 @@ S == INSTANCE Takeover WITH
     StartupBroken <- TStartupBroken,
     LateBroken <- TLateBroken,
     Format5Writers <- TFormat5Writers,
-    MaxCrashesBeforeRollback <- TMaxCrashesBeforeRollback,
-    MaxRestarts <- TMaxRestarts,
     MaxHandovers <- Unbounded,
     MaxCuts <- Unbounded,
     MaxSupDeaths <- Unbounded,
@@ -48,8 +46,8 @@ Matches(k) ==
     /\ hstate = r.hstate
     /\ supLock = r.supLock
     /\ supPc = r.supPc
-    /\ supDisk = r.supDisk
-    /\ explicitPick = r.explicitPick
+    /\ marked = r.marked
+    /\ refused = r.refused
     /\ srv = r.srv
     /\ maxReader = r.maxReader
     /\ sessions = r.sessions
@@ -76,13 +74,12 @@ Step(r) ==
       [] r.op = "sup_check" -> S!SupCheck
       [] r.op = "sup_watch" -> S!SupWatch
       [] r.op = "sup_reap" -> S!SupReap
-      [] r.op = "sup_rollback" -> S!SupRollback
       [] r.op = "sup_die" -> S!SupDie
       [] OTHER -> FALSE
 
 traceVars == <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
-               supLock, supPc, supDisk, explicitPick, srv, maxReader, sessions,
-               wroteBreaking, handovers, cuts, supDeaths, turns, stops, l>>
+               supLock, supPc, marked, refused, srv, maxReader, sessions,
+               handovers, cuts, supDeaths, turns, stops, l>>
 
 TraceInit == l = 1 /\ S!Init /\ TraceMatches
 
@@ -100,7 +97,6 @@ TypeOK == S!TypeOK
 LiveOldUntouched == S!LiveOldUntouched
 OldMigratedBeforeServe == S!OldMigratedBeforeServe
 CurrentAlwaysTested == S!CurrentAlwaysTested
-HandoverLockSerialized == S!HandoverLockSerialized
 NeverIncompatibleCurrent == S!NeverIncompatibleCurrent
 SessionsNeverLost == S!SessionsNeverLost
 OpenTurnPreserved == S!OpenTurnPreserved

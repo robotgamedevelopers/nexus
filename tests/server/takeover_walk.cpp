@@ -4,8 +4,8 @@
 //
 // Usage:
 //   takeover_walk <seed> <steps>
-//     [--fault <ignore-live-old|skip-migration|serve-untested|no-handover-lock|blind-rollback|drain-cuts-turn|
-//               stop-restarts|drain-stops|version-only-rollback|spin-on-format-refusal|blame-build-for-live-old>]
+//     [--fault <ignore-live-old|skip-migration|serve-untested|drain-cuts-turn|stop-restarts|drain-stops|
+//               blame-build-for-live-old>]
 //     <out.tla>
 
 #include "server/builds.h"
@@ -53,13 +53,9 @@ enum class WalkFault {
     IgnoreLiveOld,
     SkipMigration,
     ServeUntested,
-    NoHandoverLock,
-    BlindRollback,
     DrainCutsTurn,
     StopRestarts,
     DrainStops,
-    VersionOnlyRollback,
-    SpinOnFormatRefusal,
     BlameBuildForLiveOld,
 };
 
@@ -121,7 +117,7 @@ void writeHostFile(const fs::path& p, const std::string& content, bool exec) {
 
 std::string buildFormatsText(int id) {
     // Build 1: 3/3 (base)
-    // Build 2: 5/3 (appended fields & unknown change kinds; rollback-compatible with 1)
+    // Build 2: 5/3 (appended fields & unknown change kinds; build 1 still reads its store)
     // Build 3: 5/5 (breaking reader version 5 once written)
     const std::uint32_t writes = (id == 1) ? 3 : 5;
     const std::uint32_t reader = (id == 3) ? 5 : 3;
@@ -306,44 +302,26 @@ struct LiveServer {
     }
 };
 
-// Wraps real `Builds` for `Handover` and `SupervisorLoop`, injecting only `version-only-rollback` or `blind-rollback`
-// when explicitly requested via `--fault`.
+// Real `Builds` for `Handover` and `SupervisorLoop`.
 class WalkPlacement final : public handover::PlacementPort {
 public:
     std::string serverDir;
-    WalkFault fault;
 
-    WalkPlacement(std::string dir, WalkFault f) : serverDir(std::move(dir)), fault(f) {}
-
-    builds::Options makeOpts() const {
-        builds::Options o;
-        if (fault == WalkFault::BlindRollback) {
-            o.fault = builds::Fault::BlindBack;
-        }
-        return o;
-    }
+    explicit WalkPlacement(std::string dir) : serverDir(std::move(dir)) {}
 
     int active(std::string* current, std::string* previous, builds::Result& r) override {
-        builds::Builds b(serverDir, makeOpts());
+        builds::Builds b(serverDir, {});
         return b.active(current, previous, r);
     }
 
     int checkSwitch(const std::string& hash, builds::Result& r, bool allowUntested) override {
-        builds::Builds b(serverDir, makeOpts());
+        builds::Builds b(serverDir, {});
         return b.checkSwitch(hash, r, allowUntested);
     }
 
     int makeCurrent(const std::string& hash, builds::Result& r, bool allowUntested) override {
-        builds::Builds b(serverDir, makeOpts());
+        builds::Builds b(serverDir, {});
         return b.makeCurrent(hash, r, allowUntested);
-    }
-
-    int rollback(const std::string& hash, builds::Result& r) override {
-        builds::Builds b(serverDir, makeOpts());
-        if (fault == WalkFault::VersionOnlyRollback) {
-            return b.makeCurrent(hash, r, false);
-        }
-        return b.rollbackTo(hash, r);
     }
 };
 
@@ -450,24 +428,7 @@ public:
         return fs.size(serverDir + "/handover/state", sz).is_ok();
     }
 
-    store::Status tryLock(std::unique_ptr<store::FileLock>& out) override {
-        const std::string hdir = serverDir + "/handover";
-        const store::Status ds = fs.private_dir(hdir);
-        if (!ds.is_ok()) {
-            return ds;
-        }
-        return fs.lock(hdir, store::LockMode::Exclusive, out);
-    }
-
     store::Status resumeIfNeeded(bool) override { return store::Status::ok(); }
-
-    bool hasExplicitPick(const std::string& build) override {
-        return supervision::hasPickedBuild(fs, serverDir + "/supervise", build);
-    }
-
-    void clearExplicitPick(const std::string& build) override {
-        (void)supervision::clearPickedBuild(fs, serverDir + "/supervise", build);
-    }
 };
 
 class WalkChildPort final : public supervision::ChildPort {
@@ -571,12 +532,8 @@ struct TraceRow {
     int hprev = 0;
     bool supLock = false;
     std::string supPc;
-    int sbuild = 0;
-    std::uint32_t scrashes = 0;
-    std::set<int> sshunned;
-    bool shalted = false;
-    bool sstopped = false;
-    int explicitPick = 0;
+    bool marked = false;
+    bool refused = false;
     std::string srvState;
     int srvB = 0;
     bool srvTurn = false;
@@ -678,20 +635,12 @@ int main(int argc, char** argv) {
             fault = WalkFault::SkipMigration;
         } else if (faultName == "serve-untested") {
             fault = WalkFault::ServeUntested;
-        } else if (faultName == "no-handover-lock") {
-            fault = WalkFault::NoHandoverLock;
-        } else if (faultName == "blind-rollback") {
-            fault = WalkFault::BlindRollback;
         } else if (faultName == "drain-cuts-turn") {
             fault = WalkFault::DrainCutsTurn;
         } else if (faultName == "stop-restarts") {
             fault = WalkFault::StopRestarts;
         } else if (faultName == "drain-stops") {
             fault = WalkFault::DrainStops;
-        } else if (faultName == "version-only-rollback") {
-            fault = WalkFault::VersionOnlyRollback;
-        } else if (faultName == "spin-on-format-refusal") {
-            fault = WalkFault::SpinOnFormatRefusal;
         } else if (faultName == "blame-build-for-live-old") {
             fault = WalkFault::BlameBuildForLiveOld;
         } else {
@@ -762,8 +711,6 @@ int main(int argc, char** argv) {
     std::set<int> startupBroken;
     std::set<int> lateBroken;
     std::set<int> format5Writers;
-    const std::uint32_t maxCrashesBeforeRollback = 2;
-    const std::uint32_t maxRestarts = 3;
 
     if (fault != WalkFault::None) {
         switch (fault) {
@@ -786,30 +733,6 @@ int main(int argc, char** argv) {
             initTested = {1};
             initCur = 1;
             break;
-        case WalkFault::NoHandoverLock:
-            initOldLayout = "none";
-            initPlaced = {1, 2};
-            initTested = {1, 2};
-            initCur = 1;
-            lateBroken = {2};
-            break;
-        case WalkFault::BlindRollback:
-        case WalkFault::SpinOnFormatRefusal:
-            initOldLayout = "none";
-            initPlaced = {1, 3};
-            initTested = {1, 3};
-            initCur = 1;
-            lateBroken = {3};
-            format5Writers = {3};
-            break;
-        case WalkFault::VersionOnlyRollback:
-            initOldLayout = "none";
-            initPlaced = {1, 3};
-            initTested = {1, 3};
-            initCur = 1;
-            lateBroken = {3};
-            format5Writers = {};
-            break;
         case WalkFault::DrainCutsTurn:
         case WalkFault::DrainStops:
             initOldLayout = "none";
@@ -829,14 +752,14 @@ int main(int argc, char** argv) {
     } else {
         // 4 rich cross-layer seeds:
         //   seed 1: live old layout -> stop -> migrate -> place 2 (5/3) & 3 (startup-broken) -> supervise -> handover
-        //           with open turn -> format-5 compat write -> handover to 3 (startup rollback) -> user stop -> resume
+        //           with open turn -> format-5 compat write -> handover to 3 (fails to start, stays current) -> user
+        //           stop -> resume
         //   seed 2: cold old layout -> supervise auto-migrates -> handover to 2 (late-broken) -> cut mid-handover ->
-        //           resume -> post-start crashes -> rollback to 1 -> supervisor death & recovery
-        //   seed 3: 1 (3/3) -> handover to 3 (5/5, late-broken, BEFORE writing format 5) -> post-start crashes roll
-        //           back cleanly to 1 via Builds::rollbackTo -> handover to 2 (5/3) -> format-5 compat write ->
-        //           downgrade handover back to 1
-        //   seed 4: 1 (3/3) -> handover to 3 (5/5, late-broken) -> writes breaking reader = 5 -> post-start crashes ->
-        //           Builds::rollbackTo refuses 1 -> supervisor shuns 1 without spinning and halts cleanly (exit 78)
+        //           resume -> post-start crashes, 2 started again each time -> supervisor death & recovery
+        //   seed 3: 1 (3/3) -> handover to 3 (5/5, late-broken) -> post-start crashes, 3 started again -> handover to
+        //           2 (5/3) -> format-5 compat write -> downgrade handover back to 1
+        //   seed 4: 1 (3/3) -> handover to 3 (5/5, late-broken) -> writes breaking reader = 5 -> post-start crashes,
+        //           3 started again each time; nothing puts 1 back, and a handover to 1 is refused by the disk check
         const std::uint64_t kind = (seed - 1) % 4;
         if (kind == 0) {
             initOldLayout = "live";
@@ -923,6 +846,7 @@ int main(int argc, char** argv) {
     LiveServer liveSrv;
     bool supLocked = false;
     bool hoLocked = false;
+    bool supRefused = false;   // the service refused `current` (exit 3): not restarted until a handover
     std::string supPc = "idle";
 
     ActorDriver supActor;
@@ -987,8 +911,7 @@ int main(int argc, char** argv) {
 
         supLocked = supActor.running && supLoop && supLoop->holdsLock();
         hoLocked = hoActor.running && hoLoop && hoLoop->holdsLock();
-        const bool supHoldsHo = supActor.running && supLoop && supLoop->holdsHandoverLock();
-        row.hlock = hoLocked ? "ho" : (supHoldsHo ? "sup" : "none");
+        row.hlock = hoLocked ? "ho" : "none";
 
         {
             store::Bytes raw;
@@ -1010,22 +933,8 @@ int main(int argc, char** argv) {
         row.supLock = supLocked;
         row.supPc = supLocked ? supPc : "idle";
 
-        {
-            supervision::SuperviseState st;
-            if (supervision::loadEffectiveState(*obsFs, (serverDir / "supervise").string(), &st).is_ok()) {
-                row.sbuild = readBuildId(st.build);
-                row.scrashes = st.crashes;
-                for (const std::string& sh : st.shunned) {
-                    const int sid = readBuildId(sh);
-                    if (sid != 0) {
-                        row.sshunned.insert(sid);
-                    }
-                }
-                row.shalted = st.halted;
-                row.sstopped = st.stopped;
-                row.explicitPick = readBuildId(st.picked);
-            }
-        }
+        row.marked = supervision::hasStoppedMarker(*obsFs, (serverDir / "supervise").string());
+        row.refused = supRefused;
 
         row.srvState = liveSrv.state;
         row.srvB = liveSrv.b;
@@ -1150,15 +1059,10 @@ int main(int argc, char** argv) {
         supPc = "idle";
         if (oldLive) {
             if (fault == WalkFault::BlameBuildForLiveOld) {
-                supervision::SuperviseState st;
-                (void)supervision::loadEffectiveState(*obsFs, (serverDir / "supervise").string(), &st);
-                st.build = hashById[trace.back().cur];
-                st.crashes = maxRestarts;
-                st.halted = true;
-                (void)obsFs->private_dir((serverDir / "supervise").string());
-                (void)supervision::writeStateFile(*obsFs, (serverDir / "supervise").string(), st);
+                // Faulty: the live old server is taken for a `current` that cannot start, and refused (exit 3).
+                supRefused = true;
                 snapshot("sup_start");
-                return true;
+                return false;
             }
             if (fault == WalkFault::IgnoreLiveOld) {
                 migration::Options mopts;
@@ -1168,7 +1072,7 @@ int main(int argc, char** argv) {
                     diskStoreDirty = true;
                 }
             } else {
-                // Clean refusal before touching supervise/state.
+                // Clean refusal (exit 1, retried later) that blames no build.
                 snapshot("sup_start");
                 return false;
             }
@@ -1183,26 +1087,21 @@ int main(int argc, char** argv) {
         }
 
         supFs = store::make_posix_fs();
-        supPlacement = std::make_unique<WalkPlacement>(serverDir.string(), fault);
+        supPlacement = std::make_unique<WalkPlacement>(serverDir.string());
         supGate = std::make_unique<WalkHandoverGate>(*supFs, serverDir.string(), hoLocked);
         supChild = std::make_unique<WalkChildPort>(liveSrv, serverDir.string(), topDir.string(), oldLive, idByHash,
                                                    hashById, startupBroken, fault);
 
         supervision::Options opts;
-        opts.max_crashes_before_rollback = maxCrashesBeforeRollback;
-        opts.max_restarts = maxRestarts;
         opts.now_ms = [] { return 1000ULL; };
         opts.sleep_ms = [](std::uint64_t) {};
-        if (fault == WalkFault::NoHandoverLock) {
-            opts.fault = supervision::Fault::NoHandoverLock;
-        } else if (fault == WalkFault::StopRestarts) {
+        opts.service_refused = &supRefused;
+        if (fault == WalkFault::StopRestarts) {
             opts.fault = supervision::Fault::StopRestarts;
         } else if (fault == WalkFault::DrainStops) {
             opts.fault = supervision::Fault::DrainStops;
         } else if (fault == WalkFault::ServeUntested) {
             opts.fault = supervision::Fault::ServeUntested;
-        } else if (fault == WalkFault::SpinOnFormatRefusal) {
-            opts.fault = supervision::Fault::SpinOnFormatRefusal;
         }
         opts.hook = [&](const std::string& step) { supActor.hook(step); };
 
@@ -1232,7 +1131,7 @@ int main(int argc, char** argv) {
     };
 
     auto stepSupCheck = [&]() {
-        supActor.stepTo({"watch", "reap", "rollback"});
+        supActor.stepTo({"watch", "reap"});
         if (!supActor.running) {
             supPc = "idle";
             joinSupIfDone();
@@ -1253,18 +1152,8 @@ int main(int argc, char** argv) {
         snapshot("sup_watch");
     };
 
+    // A crash passes the backoff on its way back to check.
     auto stepSupReap = [&]() {
-        supActor.stepTo({"check", "rollback"});
-        if (!supActor.running) {
-            supPc = "idle";
-            joinSupIfDone();
-        } else {
-            supPc = supActor.atStep;
-        }
-        snapshot("sup_reap");
-    };
-
-    auto stepSupRollback = [&]() {
         supActor.stepTo({"check"});
         if (!supActor.running) {
             supPc = "idle";
@@ -1272,7 +1161,7 @@ int main(int argc, char** argv) {
         } else {
             supPc = supActor.atStep;
         }
-        snapshot("sup_rollback");
+        snapshot("sup_reap");
     };
 
     auto doSupDie = [&]() {
@@ -1296,16 +1185,14 @@ int main(int argc, char** argv) {
         hoPlacement.reset();
         hoFs.reset();
         hoFs = store::make_posix_fs();
-        hoPlacement = std::make_unique<WalkPlacement>(serverDir.string(), fault);
+        hoPlacement = std::make_unique<WalkPlacement>(serverDir.string());
         hoServer = std::make_unique<WalkServerPort>(liveSrv, serverDir.string(), topDir.string(), oldLive, supLocked,
                                                     supPc, idByHash, hashById, startupBroken, fault);
 
         handover::Options opts;
         opts.now_ms = [] { return 1000ULL; };
         opts.sleep_ms = [](std::uint64_t) {};
-        if (fault == WalkFault::NoHandoverLock) {
-            opts.fault = handover::Fault::NoLock;
-        } else if (fault == WalkFault::ServeUntested) {
+        if (fault == WalkFault::ServeUntested) {
             opts.fault = handover::Fault::AllowUntested;
         } else if (fault == WalkFault::DrainCutsTurn) {
             opts.fault = handover::Fault::StopCuts;
@@ -1339,6 +1226,7 @@ int main(int argc, char** argv) {
         });
         hoActor.waitUntilPausedOrDone();
         joinHoIfDone();
+        supRefused = false;   // a handover's start brings a refused service back (Takeover.tla HoBegin)
         snapshot("ho_begin", targetId);
     };
 
@@ -1349,16 +1237,14 @@ int main(int argc, char** argv) {
         hoPlacement.reset();
         hoFs.reset();
         hoFs = store::make_posix_fs();
-        hoPlacement = std::make_unique<WalkPlacement>(serverDir.string(), fault);
+        hoPlacement = std::make_unique<WalkPlacement>(serverDir.string());
         hoServer = std::make_unique<WalkServerPort>(liveSrv, serverDir.string(), topDir.string(), oldLive, supLocked,
                                                     supPc, idByHash, hashById, startupBroken, fault);
 
         handover::Options opts;
         opts.now_ms = [] { return 1000ULL; };
         opts.sleep_ms = [](std::uint64_t) {};
-        if (fault == WalkFault::NoHandoverLock) {
-            opts.fault = handover::Fault::NoLock;
-        } else if (fault == WalkFault::DrainCutsTurn) {
+        if (fault == WalkFault::DrainCutsTurn) {
             opts.fault = handover::Fault::StopCuts;
         }
         opts.hook = [&](const std::string& step) { hoActor.hook(step); };
@@ -1497,61 +1383,6 @@ int main(int argc, char** argv) {
             doPlace(2, false);
             startHandoverTo(2);
             break;
-        case WalkFault::NoHandoverLock:
-            startSupervisor();
-            stepSupCheck(); // serving 1
-            startHandoverTo(2);
-            stepHoDrain();
-            stepSupWatch();
-            stepSupReap();
-            stepHoStart();  // serving 2 (lateBroken)
-            stepSupCheck(); // watch 2
-            doSrvCrash();
-            stepSupWatch();
-            stepSupReap();
-            stepSupCheck(); // respawn 2
-            doSrvCrash();
-            stepSupWatch();
-            stepSupReap();  // enters rollback WITHOUT handover lock!
-            break;
-        case WalkFault::BlindRollback:
-        case WalkFault::SpinOnFormatRefusal:
-            startSupervisor();
-            stepSupCheck(); // serving 1
-            startHandoverTo(3);
-            stepHoDrain();
-            stepSupWatch();
-            stepSupReap();
-            stepHoStart();  // serving 3 (5/5)
-            stepSupCheck(); // watch 3
-            doSrvWrite();   // raises maxReader = 5!
-            doSrvCrash();
-            stepSupWatch();
-            stepSupReap();
-            stepSupCheck(); // respawn 3
-            doSrvCrash();
-            stepSupWatch();
-            stepSupReap();  // rollback
-            stepSupRollback();
-            break;
-        case WalkFault::VersionOnlyRollback:
-            startSupervisor();
-            stepSupCheck(); // serving 1
-            startHandoverTo(3);
-            stepHoDrain();
-            stepSupWatch();
-            stepSupReap();
-            stepHoStart();  // serving 3 (5/5, WITHOUT writing format 5!)
-            stepSupCheck(); // watch 3
-            doSrvCrash();
-            stepSupWatch();
-            stepSupReap();
-            stepSupCheck(); // respawn 3
-            doSrvCrash();
-            stepSupWatch();
-            stepSupReap();  // rollback
-            stepSupRollback();
-            break;
         case WalkFault::DrainCutsTurn:
             startSupervisor();
             stepSupCheck(); // serving 1
@@ -1671,8 +1502,7 @@ int main(int argc, char** argv) {
             }
 
             // Supervisor actions.
-            if (!cur.supLock && cur.cur != 0 && !cur.sstopped &&
-                (!cur.shalted || cur.sbuild != cur.cur || cur.explicitPick == cur.cur) && cur.oldLayout != "live") {
+            if (!cur.supLock && cur.cur != 0 && !cur.marked && !cur.refused && cur.oldLayout != "live") {
                 enabled.push_back([&]() { (void)startSupervisor(); });
             }
             if (cur.supLock) {
@@ -1693,12 +1523,7 @@ int main(int argc, char** argv) {
                         enabled.push_back(stepSupWatch);
                     }
                 } else if (cur.supPc == "reap" && cur.srvState == "exited") {
-                    if (cur.srvCode == kDrainExit || cur.srvCode == 0 ||
-                        (cur.hlock == "none" && cur.hstage == "none")) {
-                        enabled.push_back(stepSupReap);
-                    }
-                } else if (cur.supPc == "rollback") {
-                    enabled.push_back(stepSupRollback);
+                    enabled.push_back(stepSupReap);
                 }
             }
 
@@ -1726,9 +1551,7 @@ int main(int argc, char** argv) {
     tla << "TInitOldLayout == \"" << initOldLayout << "\"\n";
     tla << "TStartupBroken == " << tlaIntSet(startupBroken) << "\n";
     tla << "TLateBroken == " << tlaIntSet(lateBroken) << "\n";
-    tla << "TFormat5Writers == " << tlaIntSet(format5Writers) << "\n";
-    tla << "TMaxCrashesBeforeRollback == " << maxCrashesBeforeRollback << "\n";
-    tla << "TMaxRestarts == " << maxRestarts << "\n\n";
+    tla << "TFormat5Writers == " << tlaIntSet(format5Writers) << "\n\n";
     tla << "Trace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) {
         const TraceRow& r = trace[i];
@@ -1740,10 +1563,7 @@ int main(int argc, char** argv) {
             << ", hstate |-> [stage |-> \"" << r.hstage << "\", target |-> " << r.htarget
             << ", previous |-> " << r.hprev << "]"
             << ", supLock |-> " << tlaBool(r.supLock) << ", supPc |-> \"" << r.supPc << "\""
-            << ", supDisk |-> [build |-> " << r.sbuild << ", crashes |-> " << r.scrashes
-            << ", shunned |-> " << tlaIntSet(r.sshunned) << ", halted |-> " << tlaBool(r.shalted)
-            << ", stopped |-> " << tlaBool(r.sstopped) << "]"
-            << ", explicitPick |-> " << r.explicitPick
+            << ", marked |-> " << tlaBool(r.marked) << ", refused |-> " << tlaBool(r.refused)
             << ", srv |-> [state |-> \"" << r.srvState << "\", b |-> " << r.srvB
             << ", turn |-> " << tlaBool(r.srvTurn) << ", code |-> " << r.srvCode << "]"
             << ", maxReader |-> " << r.maxReader << ", sessions |-> " << r.sessions << "]"

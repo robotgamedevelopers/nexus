@@ -1,5 +1,5 @@
 // Supervision (server/supervision.h): keeping nexus-server running across boots, drain handovers (exit 75),
-// intentional stops (exit 0), and post-start build failures (models/supervision/Supervision.tla).
+// intentional stops (exit 0), and a build that exits (models/supervision/Supervision.tla).
 
 #include "server/supervision.h"
 
@@ -84,8 +84,8 @@ void appendServerLog(const std::string& logPath, const std::string& text) {
     }
 }
 
-// A supervisor ending without a server serving says why in server.log: stopped (supervise/stopped), halted, refused,
-// or failed.
+// A supervisor ending without a server serving says why in server.log: stopped (supervise/stopped), refused, or
+// failed.
 void logOutcome(const std::string& logPath, const Result& r) {
     for (const std::string& line : r.out) {
         if (line == "stopped") {
@@ -343,14 +343,6 @@ public:
         return dirHasExclusiveFlock(handoverDir_);
     }
 
-    Status tryLock(std::unique_ptr<store::FileLock>& out) override {
-        const Status ds = fs_->private_dir(handoverDir_);
-        if (!ds.is_ok()) {
-            return ds;
-        }
-        return fs_->lock(handoverDir_, store::LockMode::Exclusive, out);
-    }
-
     Status resumeIfNeeded(bool lockAlreadyHeld = false) override {
         resumedPid_ = -1;
         if (::access(statePath_.c_str(), F_OK) != 0) {
@@ -380,14 +372,6 @@ public:
         const pid_t pid = resumedPid_;
         resumedPid_ = -1;
         return pid;
-    }
-
-    bool hasExplicitPick(const std::string& build) override {
-        return hasPickedBuild(*fs_, superviseDir_, build);
-    }
-
-    void clearExplicitPick(const std::string& build) override {
-        (void)clearPickedBuild(*fs_, superviseDir_, build);
     }
 
 private:
@@ -823,24 +807,9 @@ private:
         }
     }
 
-    bool readStoppedFlag() const {
-        SuperviseState st;
-        return loadEffectiveState(*fs_, superviseDir_, &st).is_ok() && st.stopped;
-    }
+    bool readStoppedFlag() const { return hasStoppedMarker(*fs_, superviseDir_); }
 
-    void restoreUnstoppedFlag() {
-        (void)clearStoppedMarker(*fs_, superviseDir_);
-        store::Bytes raw;
-        if (!fs_->read_all(superviseDir_ + "/" + kStateFile, raw).is_ok()) {
-            return;
-        }
-        SuperviseState st;
-        std::string why;
-        if (readState(fromBytes(raw), &st, &why) && st.stopped) {
-            st.stopped = false;
-            (void)writeStateFile(*fs_, superviseDir_, st);
-        }
-    }
+    void restoreUnstoppedFlag() { (void)clearStoppedMarker(*fs_, superviseDir_); }
 
     std::string serverDir_;
     std::string socketPath_;
@@ -960,6 +929,7 @@ std::string systemdUnit(const std::string& program, const std::string& serverDir
            " supervise --dir \"" + systemdEscapeQuoted(serverDir) + "\"\n";
     out += "KillMode=process\n";
     out += "Restart=on-failure\n";
+    // 78: a build before 2026-12-01, put back by hand, halts with it after its crash bound.
     out += "RestartPreventExitStatus=3 78\n";
     out += "RestartSec=2\n";
     out += "TimeoutStopSec=30\n\n";
@@ -972,14 +942,11 @@ struct SupervisorLoop::Run {
     SupervisorLoop& sup;
     Result& r;
     std::unique_ptr<store::FileLock> hold;
-    std::unique_ptr<store::FileLock> rbHold;
     bool pastLock = false;
 
     Run(SupervisorLoop& s, Result& res) : sup(s), r(res) {}
 
     ~Run() {
-        rbHold.reset();
-        sup.rbLocked_ = false;
         hold.reset();
         sup.locked_ = false;
         sup.phase_ = "idle";
@@ -1011,17 +978,13 @@ struct SupervisorLoop::Run {
         }
     }
 
-    void markHalted(bool v) {
-        if (sup.options_.service_halted) {
-            *sup.options_.service_halted = v;
+    void markRefused() {
+        if (sup.options_.service_refused) {
+            *sup.options_.service_refused = true;
         }
     }
 
     int finish(const Status& s, bool explicitExit = false, int code = kExitOk) {
-        if (rbHold || sup.rbLocked_) {
-            rbHold.reset();
-            sup.rbLocked_ = false;
-        }
         if (pastLock) {
             at("unlock");
             hold.reset();
@@ -1039,6 +1002,8 @@ struct SupervisorLoop::Run {
         return r.exit;
     }
 
+    // Under the lock: sync `supervise/`, and remove interrupted marker writes and the records older builds kept
+    // (supervise_state.h kOlderRecords), so a build put back by hand reads no halt or shun from them.
     Status settleDir() {
         Status s = sup.fs_.sync_dir(sup.superviseDir_);
         if (!s.is_ok()) {
@@ -1051,8 +1016,14 @@ struct SupervisorLoop::Run {
         }
         std::vector<std::string> leftovers;
         for (const std::string& n : entries) {
-            if (n.rfind(kStateTmpPrefix, 0) == 0 || n.rfind(kStoppedTmpPrefix, 0) == 0 ||
-                n.rfind(kPickedTmpPrefix, 0) == 0) {
+            bool older = n.rfind(kStoppedTmpPrefix, 0) == 0;
+            for (const char* name : kOlderRecords) {
+                older = older || n == name;
+            }
+            for (const char* prefix : kOlderTmpPrefixes) {
+                older = older || n.rfind(prefix, 0) == 0;
+            }
+            if (older) {
                 leftovers.push_back(n);
             }
         }
@@ -1063,7 +1034,7 @@ struct SupervisorLoop::Run {
                 return s;
             }
         }
-        return Status::ok();
+        return leftovers.empty() ? Status::ok() : sup.fs_.sync_dir(sup.superviseDir_);
     }
 
     // `<server dir>/handover/state` is present: a handover asked for a server and has not finished.
@@ -1086,40 +1057,20 @@ struct SupervisorLoop::Run {
         return stopped && (fault(Fault::StopOverHandover) || stopHolds(stopped, handoverUnfinished()));
     }
 
-    // An unfinished handover's start overrides an earlier stop: clear the marker, say so, and go on.
-    Status yieldStopToHandover(SuperviseState* disk) {
-        if (!disk->stopped || fault(Fault::StopOverHandover) || !handoverUnfinished()) {
+    // Reads supervise/stopped; an unfinished handover's start overrides an earlier stop: clear the marker, say so, and
+    // go on.
+    Status readStopped(bool* stopped) {
+        *stopped = hasStoppedMarker(sup.fs_, sup.superviseDir_);
+        if (!*stopped || fault(Fault::StopOverHandover) || !handoverUnfinished()) {
             return Status::ok();
         }
         r.out.push_back("a handover is unfinished (handover/state): resuming it, whatever the earlier stop said");
-        disk->stopped = false;
+        *stopped = false;
         return noteHandoverStart(sup.fs_, sup.superviseDir_);
     }
 
-    Status readDisk(SuperviseState* out) {
-        return loadEffectiveState(sup.fs_, sup.superviseDir_, out);
-    }
-
-    Status persistDisk(const std::string& b, std::uint32_t crashes, const std::set<std::string>& shunned, bool halted,
-                       bool stopped) {
-        if (fault(Fault::InMemoryState)) {
-            return Status::ok();
-        }
-        if (stopped) {
-            const Status ms = writeStoppedMarker(sup.fs_, sup.superviseDir_);
-            if (!ms.is_ok()) {
-                return ms;
-            }
-        } else if (fault(Fault::StopRestarts)) {
-            (void)clearStoppedMarker(sup.fs_, sup.superviseDir_);
-        }
-        SuperviseState st;
-        st.build = b;
-        st.crashes = crashes;
-        st.halted = halted;
-        st.stopped = stopped;
-        st.shunned = shunned;
-        return writeStateFile(sup.fs_, sup.superviseDir_, st);
+    Status markStoppedOnDisk() {
+        return writeStoppedMarker(sup.fs_, sup.superviseDir_);
     }
 
     int execute() {
@@ -1158,19 +1109,13 @@ struct SupervisorLoop::Run {
             Watch,
             Reap,
             Backoff,
-            RbLock,
-            Rollback,
-            RbUnlock,
             Unlock,
         };
 
         Step next = Step::Load;
         std::string sbuild;
-        std::uint32_t scrashes = 0;
-        std::set<std::string> sshunned;
-        std::uint64_t servingSince = 0;
+        std::string crashSaid;
         bool stoppedOutcome = false;
-        bool haltedOutcome = false;
         bool refusedOutcome = false;
         Status outcome = Status::ok();
 
@@ -1180,6 +1125,7 @@ struct SupervisorLoop::Run {
             }
             if (br.exit == builds::kExitRefused) {
                 refusedOutcome = true;
+                markRefused();
             } else {
                 outcome = Status::failed(br.err.empty() ? "builds error" : br.err.front());
             }
@@ -1187,12 +1133,12 @@ struct SupervisorLoop::Run {
         };
 
         // A `current` it cannot read or verify (damaged, or a build newer than this supervisor reads) while its child
-        // answers SERVING: halting would end that child with this process (~PosixChildPort), so it keeps it, says why
+        // answers SERVING: refusing would end that child with this process (~PosixChildPort), so it keeps it, says why
         // once, and looks again at the next poll; a stop is still answered (Supervision.tla SupCheck, witness
-        // SHaltStopsServing).
+        // SRefuseStopsServing).
         std::string keptSaid;
         auto keepServing = [&](const std::vector<std::string>& why) {
-            if (fault(Fault::HaltStopsServing)) {
+            if (fault(Fault::RefuseStopsServing)) {
                 return false;
             }
             ChildObs live;
@@ -1220,61 +1166,25 @@ struct SupervisorLoop::Run {
                     next = Step::Unlock;
                     break;
                 }
-                SuperviseState disk;
-                s = readDisk(&disk);
-                if (!s.is_ok()) {
-                    outcome = s;
-                    next = Step::Unlock;
-                    break;
-                }
-                if (sup.options_.clear_stopped_on_start && (disk.stopped || disk.halted)) {
-                    if (!fault(Fault::InMemoryState)) {
-                        s = clearStoppedMarker(sup.fs_, sup.superviseDir_);
-                        if (!s.is_ok()) {
-                            outcome = s;
-                            next = Step::Unlock;
-                            break;
-                        }
-                    }
-                    disk.stopped = false;
-                    disk.halted = false;
-                    disk.crashes = 0;
-                    s = persistDisk(disk.build, disk.crashes, disk.shunned, false, false);
+                if (sup.options_.clear_stopped_on_start) {
+                    s = clearStoppedMarker(sup.fs_, sup.superviseDir_);
                     if (!s.is_ok()) {
                         outcome = s;
                         next = Step::Unlock;
                         break;
                     }
                 }
-                sbuild = disk.build;
-                scrashes = disk.crashes;
-                sshunned = disk.shunned;
-
-                std::string cur;
-                std::string prev;
-                builds::Result br;
-                const bool haveActive = (sup.placement_.active(&cur, &prev, br) == builds::kExitOk);
-                const bool pickedCur =
-                    !cur.empty() && (sup.handoverGate_.hasExplicitPick(cur) || disk.picked == cur);
-
-                s = yieldStopToHandover(&disk);
+                bool stopped = false;
+                s = readStopped(&stopped);
                 if (!s.is_ok()) {
                     outcome = s;
                     next = Step::Unlock;
                     break;
                 }
-                if (stopHoldsNow(disk.stopped)) {
+                if (stopHoldsNow(stopped)) {
                     stoppedOutcome = true;
                     markStopped(true);
                     r.out.push_back("stopped");
-                    next = Step::Unlock;
-                } else if (disk.halted && haveActive && !cur.empty() && disk.build == cur && !pickedCur &&
-                           !fault(Fault::NoHaltBound)) {
-                    haltedOutcome = true;
-                    markHalted(true);
-                    r.err.push_back("supervision previously halted on build " + cur +
-                                    " after exhausting restart bounds; place and hand over to a healthy build or run "
-                                    "`nexus-server supervise --start`");
                     next = Step::Unlock;
                 } else {
                     next = Step::Check;
@@ -1295,17 +1205,12 @@ struct SupervisorLoop::Run {
                     pause(sup.options_.poll_ms);
                     break;
                 }
-                {
-                    SuperviseState before;
-                    s = readDisk(&before);
-                    if (s.is_ok()) {
-                        s = yieldStopToHandover(&before);
-                    }
-                    if (!s.is_ok()) {
-                        outcome = s;
-                        next = Step::Unlock;
-                        break;
-                    }
+                bool stopped = false;
+                s = readStopped(&stopped);
+                if (!s.is_ok()) {
+                    outcome = s;
+                    next = Step::Unlock;
+                    break;
                 }
                 s = sup.handoverGate_.resumeIfNeeded(false);
                 if (s.code() == Status::Code::Busy) {
@@ -1325,15 +1230,7 @@ struct SupervisorLoop::Run {
                         sup.child_.adoptSpawned(rpid, rcur);
                     }
                 }
-
-                SuperviseState diskNow;
-                s = readDisk(&diskNow);
-                if (!s.is_ok()) {
-                    outcome = s;
-                    next = Step::Unlock;
-                    break;
-                }
-                if (stopHoldsNow(diskNow.stopped)) {
+                if (stopHoldsNow(hasStoppedMarker(sup.fs_, sup.superviseDir_))) {
                     stoppedOutcome = true;
                     markStopped(true);
                     r.out.push_back("stopped");
@@ -1352,56 +1249,30 @@ struct SupervisorLoop::Run {
                     break;
                 }
                 if (cur.empty()) {
-                    if (sup.options_.launchd_mode) {
-                        (void)persistDisk(std::string(), scrashes, sshunned, true, false);
-                        markHalted(true);
-                    }
                     refusedOutcome = true;
-                    r.err.push_back("no build is current (`nexus-server builds current <hash>` chooses one)");
+                    markRefused();
+                    r.err.push_back("no build is current (`nexus-server install <hash>` installs one)");
                     next = Step::Unlock;
                     break;
                 }
 
-                const bool pickedCur = sup.handoverGate_.hasExplicitPick(cur) || (diskNow.picked == cur);
-                if (diskNow.halted && diskNow.build == cur && !pickedCur && !fault(Fault::NoHaltBound)) {
-                    haltedOutcome = true;
-                    markHalted(true);
-                    r.err.push_back("supervision halted on build " + cur);
-                    next = Step::Unlock;
-                    break;
-                }
-
+                // A `current` it cannot start (untested, damaged, or one it cannot read) is refused, and the service
+                // manager does not restart it (`RestartPreventExitStatus=3`): `nexus-server install <hash>` puts a
+                // build that starts in its place.
                 builds::Result cr;
                 if (sup.placement_.checkSwitch(cur, cr, fault(Fault::ServeUntested)) != builds::kExitOk) {
                     if (keepServing(cr.err)) {
                         break;
                     }
-                    s = persistDisk(cur, scrashes, sshunned, true, false);
-                    if (!s.is_ok()) {
-                        outcome = s;
-                    } else {
-                        haltedOutcome = true;
-                        markHalted(true);
-                        refusedOutcome = (cr.exit == builds::kExitRefused);
-                        for (const std::string& e : cr.err) {
-                            r.err.push_back(e);
-                        }
+                    refusedOutcome = true;
+                    markRefused();
+                    for (const std::string& e : cr.err) {
+                        r.err.push_back(e);
                     }
                     next = Step::Unlock;
                     break;
                 }
-
-                std::set<std::string> newShun = sshunned;
-                if (pickedCur) {
-                    newShun.erase(cur);
-                }
-                const std::uint32_t newCrashes = (sbuild == cur && !pickedCur) ? scrashes : 0;
                 sbuild = cur;
-                scrashes = newCrashes;
-                sshunned = newShun;
-                if (pickedCur) {
-                    sup.handoverGate_.clearExplicitPick(cur);
-                }
 
                 ChildObs obs;
                 s = sup.child_.inspect(&obs);
@@ -1410,63 +1281,11 @@ struct SupervisorLoop::Run {
                     next = Step::Unlock;
                     break;
                 }
-
-                const bool eligRb = !fault(Fault::NoPostStartRollback) &&
-                                    newCrashes >= sup.options_.max_crashes_before_rollback && !prev.empty() &&
-                                    (fault(Fault::PingPongRollback) || newShun.count(prev) == 0);
-                const bool mustHalt = !fault(Fault::NoHaltBound) && newCrashes >= sup.options_.max_restarts;
-
                 if (obs.state == ChildState::Serving) {
-                    s = persistDisk(cur, newCrashes, newShun, false, false);
-                    if (!s.is_ok()) {
-                        outcome = s;
-                        next = Step::Unlock;
-                        break;
-                    }
-                    haltedOutcome = false;
-                    markHalted(false);
-                    servingSince = now();
                     next = Step::Watch;
                 } else if (obs.state == ChildState::Exited) {
-                    s = persistDisk(cur, newCrashes, newShun, false, false);
-                    if (!s.is_ok()) {
-                        outcome = s;
-                        next = Step::Unlock;
-                        break;
-                    }
-                    haltedOutcome = false;
-                    markHalted(false);
                     next = Step::Reap;
-                } else if (eligRb) {
-                    s = persistDisk(cur, newCrashes, newShun, false, false);
-                    if (!s.is_ok()) {
-                        outcome = s;
-                        next = Step::Unlock;
-                        break;
-                    }
-                    haltedOutcome = false;
-                    markHalted(false);
-                    next = Step::RbLock;
-                } else if (mustHalt) {
-                    s = persistDisk(cur, newCrashes, newShun, true, false);
-                    if (!s.is_ok()) {
-                        outcome = s;
-                    } else {
-                        haltedOutcome = true;
-                        markHalted(true);
-                        r.err.push_back("build " + cur + " crashed " + std::to_string(newCrashes) +
-                                        " times with no unshunned previous build; halting supervision");
-                    }
-                    next = Step::Unlock;
                 } else {
-                    s = persistDisk(cur, newCrashes, newShun, false, false);
-                    if (!s.is_ok()) {
-                        outcome = s;
-                        next = Step::Unlock;
-                        break;
-                    }
-                    haltedOutcome = false;
-                    markHalted(false);
                     next = Step::Spawn;
                 }
                 break;
@@ -1479,13 +1298,6 @@ struct SupervisorLoop::Run {
                     next = Step::Unlock;
                     break;
                 }
-                SuperviseState diskNow;
-                s = readDisk(&diskNow);
-                if (!s.is_ok()) {
-                    outcome = s;
-                    next = Step::Unlock;
-                    break;
-                }
                 std::string curNow;
                 std::string prevNow;
                 builds::Result br;
@@ -1494,7 +1306,7 @@ struct SupervisorLoop::Run {
                     break;
                 }
                 if (sup.handoverGate_.isLockedByOther() || curNow != sbuild ||
-                    stopHoldsNow(diskNow.stopped)) {
+                    stopHoldsNow(hasStoppedMarker(sup.fs_, sup.superviseDir_))) {
                     next = Step::Check;
                     break;
                 }
@@ -1508,7 +1320,6 @@ struct SupervisorLoop::Run {
                 }
                 if (obs.state == ChildState::Serving) {
                     at("spawn_wait");
-                    servingSince = now();
                     next = Step::Watch;
                 } else {
                     next = Step::Reap;
@@ -1578,26 +1389,6 @@ struct SupervisorLoop::Run {
                             }
                             break;
                         }
-                        if (!fault(Fault::SwapNotAdopted) && !curNow.empty() && obs.state == ChildState::Serving &&
-                            obs.build == curNow && curNow != sbuild) {
-                            // A swap made the child serve `current` in place, a build this supervisor did not start:
-                            // Check takes it as the build it watches (its crash count, the handover's pick), so a
-                            // crash of it is counted against it, not against the build it was spawned as
-                            // (Supervision.tla SupWatch, SwapAdopted).
-                            next = Step::Check;
-                            break;
-                        }
-                    }
-                    if (!sup.handoverGate_.isLockedByOther() && obs.state == ChildState::Serving && scrashes > 0 &&
-                        now() - servingSince >= sup.options_.stable_ms) {
-                        scrashes = 0;
-                        s = persistDisk(sbuild, 0, sshunned, false, false);
-                        if (!s.is_ok()) {
-                            outcome = s;
-                            next = Step::Unlock;
-                            break;
-                        }
-                        continue;
                     }
                     pause(sup.options_.poll_ms);
                 }
@@ -1614,101 +1405,30 @@ struct SupervisorLoop::Run {
                     (sup.handoverGate_.isLockedByOther() || handoverUnfinished())) {
                     code = kDrainExit;
                 }
-                if (code == 0) {
-                    if (fault(Fault::StopRestarts)) {
-                        s = persistDisk(sbuild, 0, sshunned, false, false);
-                        if (!s.is_ok()) {
-                            outcome = s;
-                            next = Step::Unlock;
-                        } else {
-                            next = Step::Check;
-                        }
-                    } else {
-                        scrashes = 0;
-                        s = persistDisk(sbuild, 0, sshunned, false, true);
-                        if (!s.is_ok()) {
-                            outcome = s;
-                        } else {
-                            stoppedOutcome = true;
-                            haltedOutcome = false;
-                            markStopped(true);
-                            markHalted(false);
-                            r.out.push_back("stopped");
-                        }
-                        next = Step::Unlock;
-                    }
-                    break;
-                }
-                if (code == kDrainExit) {
-                    if (fault(Fault::DrainStops)) {
-                        s = persistDisk(sbuild, 0, sshunned, false, true);
-                        if (!s.is_ok()) {
-                            outcome = s;
-                        } else {
-                            stoppedOutcome = true;
-                            markStopped(true);
-                        }
-                        next = Step::Unlock;
-                    } else {
-                        scrashes = 0;
-                        s = persistDisk(sbuild, 0, sshunned, false, false);
-                        if (!s.is_ok()) {
-                            outcome = s;
-                            next = Step::Unlock;
-                        } else {
-                            next = Step::Check;
-                        }
-                    }
-                    break;
-                }
-
-                const std::uint32_t rawC = scrashes + 1;
-                const std::uint32_t nextC =
-                    (fault(Fault::NoHaltBound) && rawC > sup.options_.max_restarts) ? (sup.options_.max_restarts + 1)
-                                                                                    : rawC;
-                scrashes = nextC;
-
-                std::string curNow;
-                std::string prevNow;
-                builds::Result br;
-                if (sup.placement_.active(&curNow, &prevNow, br) != builds::kExitOk) {
-                    failWithBuilds(br);
-                    break;
-                }
-
-                const bool eligRb = !fault(Fault::NoPostStartRollback) &&
-                                    nextC >= sup.options_.max_crashes_before_rollback && !prevNow.empty() &&
-                                    (fault(Fault::PingPongRollback) || sshunned.count(prevNow) == 0);
-                const bool mustHalt = !fault(Fault::NoHaltBound) && nextC >= sup.options_.max_restarts;
-
-                if (eligRb) {
-                    s = persistDisk(sbuild, nextC, sshunned, false, false);
-                    if (!s.is_ok()) {
-                        outcome = s;
-                        next = Step::Unlock;
-                    } else {
-                        next = Step::RbLock;
-                    }
-                } else if (mustHalt) {
-                    s = persistDisk(sbuild, nextC, sshunned, true, false);
+                if ((code == 0 && !fault(Fault::StopRestarts)) || (code == kDrainExit && fault(Fault::DrainStops))) {
+                    s = markStoppedOnDisk();
                     if (!s.is_ok()) {
                         outcome = s;
                     } else {
-                        haltedOutcome = true;
-                        markHalted(true);
-                        r.err.push_back("build " + sbuild + " crashed " + std::to_string(nextC) +
-                                        " times with no eligible rollback build; halting supervision");
+                        stoppedOutcome = true;
+                        markStopped(true);
+                        r.out.push_back("stopped");
                     }
                     next = Step::Unlock;
-                } else {
-                    s = persistDisk(sbuild, nextC, sshunned, false, false);
-                    if (!s.is_ok()) {
-                        outcome = s;
-                        next = Step::Unlock;
-                    } else {
-                        next = Step::Backoff;
-                    }
+                    break;
                 }
+                if (code == 0 || code == kDrainExit) {
+                    next = Step::Check;
+                    break;
+                }
+                // Any other exit: start `current` again after a pause, for as long as it runs. A build that keeps
+                // exiting is said once; `nexus-server install <hash>` puts another in its place.
+                if (crashSaid != sbuild) {
+                    crashSaid = sbuild;
+                    r.err.push_back("build " + sbuild + " exited " + std::to_string(code) +
+                                    "; starting it again after each exit (its log is server.log)");
+                }
+                next = Step::Backoff;
                 break;
             }
 
@@ -1716,148 +1436,6 @@ struct SupervisorLoop::Run {
                 at("backoff");
                 pause(sup.options_.backoff_ms);
                 next = Step::Check;
-                break;
-            }
-
-            case Step::RbLock: {
-                const std::uint64_t rbBegan = now();
-                for (;;) {
-                    at("rb_lock");
-                    if (stopRequested()) {
-                        stoppedOutcome = true;
-                        next = Step::Unlock;
-                        break;
-                    }
-                    if (fault(Fault::NoHandoverLock)) {
-                        next = Step::Rollback;
-                        break;
-                    }
-                    s = sup.handoverGate_.tryLock(rbHold);
-                    if (s.is_ok()) {
-                        sup.rbLocked_ = true;
-                        next = Step::Rollback;
-                        break;
-                    }
-                    if (s.code() != Status::Code::Busy) {
-                        outcome = s;
-                        next = Step::Unlock;
-                        break;
-                    }
-                    if (now() - rbBegan >= handover::kLockWaitMs) {
-                        outcome = Status::busy("another handover held the lock while supervisor waited to roll back");
-                        next = Step::Unlock;
-                        break;
-                    }
-                    pause(kLockRetryMs);
-                }
-                break;
-            }
-
-            case Step::Rollback: {
-                at("rollback");
-                s = sup.handoverGate_.resumeIfNeeded(!fault(Fault::NoHandoverLock));
-                if (!s.is_ok()) {
-                    outcome = s;
-                    next = Step::RbUnlock;
-                    break;
-                }
-                if (const pid_t rpid = sup.handoverGate_.takeResumedPid(); rpid > 0) {
-                    std::string rcur;
-                    std::string rprev;
-                    builds::Result rbr;
-                    if (sup.placement_.active(&rcur, &rprev, rbr) == builds::kExitOk && !rcur.empty()) {
-                        sup.child_.adoptSpawned(rpid, rcur);
-                    }
-                }
-
-                std::string curNow;
-                std::string prevNow;
-                builds::Result br;
-                if (sup.placement_.active(&curNow, &prevNow, br) != builds::kExitOk) {
-                    for (const std::string& e : br.err) {
-                        r.err.push_back(e);
-                    }
-                    outcome = Status::failed(br.err.empty() ? "builds error" : br.err.front());
-                    next = Step::RbUnlock;
-                    break;
-                }
-
-                const bool eligible =
-                    !prevNow.empty() && (fault(Fault::PingPongRollback) || sshunned.count(prevNow) == 0);
-
-                std::set<std::string> newShun = sshunned;
-                if (!fault(Fault::PingPongRollback) && !curNow.empty()) {
-                    newShun.insert(curNow);
-                }
-
-                if (eligible) {
-                    builds::Result mr;
-                    const int mrc = sup.placement_.rollback(prevNow, mr);
-                    if (mrc == builds::kExitOk) {
-                        r.out.push_back("rolled back from " + curNow + " to " + prevNow);
-                        sbuild = prevNow;
-                        scrashes = 0;
-                        sshunned = newShun;
-                        s = persistDisk(prevNow, 0, newShun, false, false);
-                        if (!s.is_ok()) {
-                            outcome = s;
-                        }
-                        next = Step::RbUnlock;
-                    } else if (mrc == builds::kExitRefused) {
-                        for (const std::string& e : mr.err) {
-                            r.err.push_back(e);
-                        }
-                        if (!fault(Fault::SpinOnFormatRefusal)) {
-                            sshunned.insert(prevNow);
-                        }
-                        if (!fault(Fault::NoHaltBound) && scrashes >= sup.options_.max_restarts) {
-                            s = persistDisk(sbuild, scrashes, sshunned, true, false);
-                            if (!s.is_ok()) {
-                                outcome = s;
-                            } else {
-                                haltedOutcome = true;
-                                markHalted(true);
-                                r.err.push_back("cannot roll back from " + curNow + "; halting supervision");
-                            }
-                        } else {
-                            s = persistDisk(sbuild, scrashes, sshunned, false, false);
-                            if (!s.is_ok()) {
-                                outcome = s;
-                            }
-                        }
-                        next = Step::RbUnlock;
-                    } else {
-                        for (const std::string& e : mr.err) {
-                            r.err.push_back(e);
-                        }
-                        outcome = Status::failed(mr.err.empty() ? "cannot switch to previous build" : mr.err.front());
-                        next = Step::RbUnlock;
-                    }
-                } else if (!fault(Fault::NoHaltBound) && scrashes >= sup.options_.max_restarts) {
-                    s = persistDisk(sbuild, scrashes, sshunned, true, false);
-                    if (!s.is_ok()) {
-                        outcome = s;
-                    } else {
-                        haltedOutcome = true;
-                        markHalted(true);
-                        r.err.push_back("cannot roll back from " + curNow + "; halting supervision");
-                    }
-                    next = Step::RbUnlock;
-                } else {
-                    next = Step::RbUnlock;
-                }
-                break;
-            }
-
-            case Step::RbUnlock: {
-                at("rb_unlock");
-                rbHold.reset();
-                sup.rbLocked_ = false;
-                if (!outcome.is_ok() || haltedOutcome) {
-                    next = Step::Unlock;
-                } else {
-                    next = Step::Check;
-                }
                 break;
             }
 
@@ -1874,9 +1452,6 @@ struct SupervisorLoop::Run {
         }
         if (refusedOutcome) {
             return finish(Status::ok(), true, sup.options_.launchd_mode ? kExitOk : kExitRefused);
-        }
-        if (haltedOutcome) {
-            return finish(Status::ok(), true, sup.options_.launchd_mode ? kExitOk : kExitHalted);
         }
         return finish(Status::ok());
     }
@@ -1926,31 +1501,8 @@ int SupervisorLoop::status(Result& r) {
         return r.exit;
     }
 
-    SuperviseState disk;
-    const Status rs = loadEffectiveState(fs_, superviseDir_, &disk);
-    if (!rs.is_ok()) {
-        if (!lockBusy) {
-            r.err.push_back(rs.message());
-            r.exit = exitOf(rs);
-            return r.exit;
-        }
-        disk = SuperviseState{};
-        if (hasStoppedMarker(fs_, superviseDir_)) {
-            disk.stopped = true;
-        }
-    }
-
-    std::string supState = "idle";
-    if (lockBusy) {
-        supState = "running";
-    } else if (disk.stopped) {
-        supState = "stopped";
-    } else if (disk.halted) {
-        supState = "halted";
-    }
-
-    r.out.push_back("supervise " + supState + " build " + (disk.build.empty() ? std::string("none") : disk.build) +
-                    " crashes " + std::to_string(disk.crashes) + " shunned " + std::to_string(disk.shunned.size()));
+    const char* supState = lockBusy ? "running" : hasStoppedMarker(fs_, superviseDir_) ? "stopped" : "idle";
+    r.out.push_back(std::string("supervise ") + supState);
     r.out.push_back("current " + (cur.empty() ? std::string("none") : cur) + " previous " +
                     (prev.empty() ? std::string("none") : prev));
     if (obs.state == ChildState::Serving) {
@@ -1976,16 +1528,16 @@ std::unique_ptr<ChildPort> makePosixChildPort(const std::string& serverDir,
 
 std::string help(const std::string& verb) {
     if (verb.empty() || verb == "help") {
-        return "nexus-server supervise: keep the current placed build serving, restarting and rolling back\n"
+        return "nexus-server supervise: keep the current build serving, starting it again when it exits\n"
                "  supervise [--start] [--launchd]\n"
-               "                        run the supervisor loop under DIR/supervise (--start clears stopped/halted)\n"
-               "  supervise status      print DIR/supervise/state, current/previous, and the running server\n"
+               "                        run the supervisor loop under DIR/supervise (--start clears stopped)\n"
+               "  supervise status      print whether it runs or was stopped, current/previous, and the running server\n"
                "  supervise unit [--kind systemd|launchd] [--home HOME] [--path PATH]\n"
                "                        print the deterministic systemd user unit or launchd LaunchAgent plist\n"
                "  supervise unit-path [--kind systemd|launchd] [--home HOME]\n"
                "                        print the unit file path, unit/label name, program path and log path\n"
                "  supervise help [<verb>]\n"
-               "exit statuses: 0 stopped cleanly, 1 failed, 2 usage, 3 refused, 4 busy, 78 halted\n";
+               "exit statuses: 0 stopped cleanly, 1 failed, 2 usage, 3 refused (current cannot start), 4 busy\n";
     }
     if (verb == "unit" || verb == "unit-path") {
         return "nexus-server supervise unit [--kind systemd|launchd] [--home HOME] [--path PATH] [--dir DIR]\n"
@@ -1995,7 +1547,7 @@ std::string help(const std::string& verb) {
     }
     if (verb == "status") {
         return "nexus-server supervise status [--dir DIR]\n"
-               "  Reads DIR/supervise/state, DIR/builds/active and DIR/server.sock without changing anything.\n";
+               "  Reads DIR/supervise, DIR/builds/active and DIR/server.sock without changing anything.\n";
     }
     return std::string();
 }

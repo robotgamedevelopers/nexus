@@ -122,9 +122,6 @@ public:
     virtual int active(std::string* current, std::string* previous, builds::Result& r) = 0;
     virtual int checkSwitch(const std::string& hash, builds::Result& r, bool allowUntested) = 0;
     virtual int makeCurrent(const std::string& hash, builds::Result& r, bool allowUntested) = 0;
-    // The supervisor's post-start rollback (supervision.cpp): `current` back to `hash`, refused when the store on disk
-    // holds a format it cannot read.
-    virtual int rollback(const std::string& hash, builds::Result& r) { return makeCurrent(hash, r, false); }
     // Whether the placed build `hash` takes a swap (its formats state server-swap: server/swap.h takesSwap), the
     // target's half of Handover.tla Swappable. A port that cannot tell says no, and the server is drained.
     virtual bool takesSwap(const std::string& hash) {

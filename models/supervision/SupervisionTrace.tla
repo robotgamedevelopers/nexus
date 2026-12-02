@@ -7,8 +7,8 @@
 EXTENDS Integers, Sequences, FiniteSets, TLC, SupervisionTraceData
 
 VARIABLES
-    pc, sbuild, scrashes, sshunned, supLock, hlock, hTarget, explicitPick,
-    cur, prev, disk, child, stopped, halted, rbHistory, races, supDeaths, handovers, stops, work, cut, works, l
+    pc, sbuild, supLock, hlock, hTarget, cur, prev, marked, child, stopped, refused,
+    races, supDeaths, handovers, stops, work, cut, works, l
 
 Unbounded == 1000000
 
@@ -19,8 +19,6 @@ S == INSTANCE Supervision WITH
     StartupBroken <- TStartupBroken,
     LateBroken <- TLateBroken,
     Initial <- TInitial,
-    MaxCrashesBeforeRollback <- 2,
-    MaxRestarts <- 3,
     MaxLockRaces <- Unbounded,
     MaxSupDeaths <- Unbounded,
     MaxHandovers <- Unbounded,
@@ -38,10 +36,10 @@ Matches(k) ==
     /\ hlock = r.hlock
     /\ cur = r.cur
     /\ prev = r.prev
-    /\ disk = r.disk
+    /\ marked = r.marked
     /\ child = r.child
     /\ stopped = r.stopped
-    /\ halted = r.halted
+    /\ refused = r.refused
 
 TraceMatches == Matches(l)
 TraceUnfinished == l < Len(Trace)
@@ -60,11 +58,7 @@ Step(r) ==
       [] r.op = "watch"        -> S!SupWatch(r.p)
       [] r.op = "reap"         -> S!SupReap(r.p)
       [] r.op = "backoff"      -> S!SupBackoff(r.p)
-      [] r.op = "rb_lock"      -> S!SupRbLock(r.p)
-      [] r.op = "rollback"     -> S!SupRollback(r.p)
-      [] r.op = "rb_unlock"    -> S!SupRbUnlock(r.p)
       [] r.op = "unlock"       -> S!SupUnlock(r.p)
-      [] r.op = "stable"       -> S!ChildStable(r.p)
       [] r.op = "sup_die"      -> S!SupDie(r.p)
       [] r.op = "late_crash"   -> S!ChildLateCrash
       [] r.op = "user_stop"    -> S!UserStop
@@ -73,8 +67,8 @@ Step(r) ==
       [] r.op = "ho_finish"    -> S!HandoverFinish
       [] OTHER                 -> FALSE
 
-traceVars == <<pc, sbuild, scrashes, sshunned, supLock, hlock, hTarget, explicitPick,
-               cur, prev, disk, child, stopped, halted, rbHistory, races, supDeaths, handovers, stops, work, cut, works, l>>
+traceVars == <<pc, sbuild, supLock, hlock, hTarget, cur, prev, marked, child, stopped, refused,
+               races, supDeaths, handovers, stops, work, cut, works, l>>
 
 TraceInit == l = 1 /\ S!Init /\ TraceMatches
 
@@ -90,10 +84,7 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
 TypeOK == S!TypeOK
 OneSupervisor == S!OneSupervisor
-HandoverSerialized == S!HandoverSerialized
 CurrentTested == S!CurrentTested
-RestartsBounded == S!RestartsBounded
-NeverRollsBackToShunned == S!NeverRollsBackToShunned
 StopStaysStopped == S!StopStaysStopped
 DrainRestartsCurrent == S!DrainRestartsCurrent
 

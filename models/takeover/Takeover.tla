@@ -3,7 +3,7 @@
 (* End-to-end takeover composition (docs/roadmap.sexp, `takeover-binding`, *)
 (* layer 6 of 6): binds all five layers operating together on one server   *)
 (* home across upgrades, drains, post-start crashes, format bumps,         *)
-(* rollbacks, process cuts, and old-layout migration:                      *)
+(* process cuts, and old-layout migration:                                 *)
 (*                                                                         *)
 (*   Layer 1 (StoreLock):  exclusive store lock held while serving or      *)
 (*                         draining; shared lock for disk-format checks.   *)
@@ -12,14 +12,16 @@
 (*   Layer 3 (Handover):   exclusive flock on handover/, durable stage     *)
 (*                         records (handover/state), open-turn drain, and  *)
 (*                         cut-anywhere resume.                            *)
-(*   Layer 4 (Supervision):exclusive flock on supervise/, durable crash    *)
-(*                         counts & shunned set (supervise/state),         *)
-(*                         seamless drain (75), honored stop (0), and      *)
-(*                         post-start rollback / bounded halt (78).        *)
+(*   Layer 4 (Supervision):exclusive flock on supervise/, the stop marker  *)
+(*                         (supervise/stopped), seamless drain (75),       *)
+(*                         honored stop (0), refusal of a `current` it     *)
+(*                         cannot start (3), and any other exit started    *)
+(*                         again: nothing puts another build back by       *)
+(*                         itself (Glenn, 2026-12-01: "i never asked for   *)
+(*                         rollback").                                     *)
 (*   Layer 5 (Migration):  one-time ~/.nexus -> ~/.nexus/server move       *)
 (*                         refusing live old servers, and disk-format      *)
-(*                         reader checks (Builds::rollbackTo, Store)       *)
-(*                         across rollback and multi-hop downgrades.       *)
+(*                         reader checks (Store, the multi-hop downgrade). *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
@@ -32,8 +34,6 @@ CONSTANTS
     StartupBroken,            \* subset of AllowedBuilds that fail before reaching SERVING
     LateBroken,               \* subset of AllowedBuilds that reach SERVING, then crash later
     Format5Writers,           \* subset of AllowedBuilds that write format-5 records once serving
-    MaxCrashesBeforeRollback, \* crashes on `cur` before supervisor rolls back to `prev`
-    MaxRestarts,              \* crashes without an eligible rollback before supervisor halts (78)
     MaxHandovers,             \* bound on explicit `handover <target>` commands
     MaxCuts,                  \* bound on mid-handover process kills
     MaxSupDeaths,             \* bound on supervisor process kills
@@ -47,14 +47,17 @@ ASSUME InitCur = 0 \/ InitCur \in InitTested
 ASSUME InitOldLayout \in {"none", "cold", "live"}
 ASSUME StartupBroken \subseteq AllowedBuilds /\ LateBroken \subseteq AllowedBuilds
 ASSUME Format5Writers \subseteq AllowedBuilds
-ASSUME MaxCrashesBeforeRollback >= 1 /\ MaxRestarts >= MaxCrashesBeforeRollback
+ASSUME Bug \in {"none", "ignore_live_old", "skip_migration", "serve_untested", "drain_cuts_turn", "stop_restarts",
+                "drain_stops", "blame_build_for_live_old"}
 
 \* Format table of the three builds:
 \*   Build 1: writes 3, reader 3 (base)
-\*   Build 2: writes 5, reader 3 (appended fields & unknown change kinds; rollback-compatible with 1)
+\*   Build 2: writes 5, reader 3 (appended fields & unknown change kinds; build 1 still reads its store)
 \*   Build 3: writes 5, reader 5 (raises reader floor to 5 once it writes to the store)
 Writes(b) == IF b = 1 THEN 3 ELSE 5
 Reader(b) == IF b = 3 THEN 5 ELSE 3
+
+Broken == StartupBroken \cup LateBroken
 
 ExitStop == 0
 ExitCrash == 1
@@ -70,21 +73,20 @@ VARIABLES
     tested,         \* subset of placed with passing test evidence
     cur,            \* 0 or active current build
     prev,           \* 0 or active previous build
-    hlock,          \* "none", "ho" (handover CLI), or "sup" (supervisor rollback)
+    hlock,          \* "none" or "ho": holder of <dir>/handover's flock (the handover CLI, or its resume)
     hstate,         \* durable <dir>/handover/state: [stage, target, previous]
     supLock,        \* BOOLEAN: supervisor holds <dir>/supervise flock
-    supPc,          \* "idle", "check", "watch", "reap", "rollback"
-    supDisk,        \* durable <dir>/supervise/: [build, crashes, shunned, halted, stopped]
-    explicitPick,   \* 0 or build recorded by explicit handover (`supervise/picked`)
+    supPc,          \* "idle", "check", "watch", "reap"
+    marked,         \* BOOLEAN: the stop marker <dir>/supervise/stopped is present
+    refused,        \* BOOLEAN: supervision refused a `current` it cannot start (exit 3, not restarted)
     srv,            \* [state \in {"down","serving","draining","exited"}, b, turn, code]
     maxReader,      \* 0, 3, or 5: highest reader byte in <dir>/store on disk
     sessions,       \* Nat: durable entries/sessions in <dir>/store
-    wroteBreaking,  \* BOOLEAN ghost: a breaking build wrote reader = 5 to <dir>/store
     handovers, cuts, supDeaths, turns, stops
 
 vars == <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
-          supLock, supPc, supDisk, explicitPick, srv, maxReader, sessions,
-          wroteBreaking, handovers, cuts, supDeaths, turns, stops>>
+          supLock, supPc, marked, refused, srv, maxReader, sessions,
+          handovers, cuts, supDeaths, turns, stops>>
 
 Counts == <<handovers, cuts, supDeaths, turns, stops>>
 
@@ -99,34 +101,23 @@ Init ==
     /\ hstate = NoHState
     /\ supLock = FALSE
     /\ supPc = "idle"
-    /\ supDisk = [build |-> 0, crashes |-> 0, shunned |-> {}, halted |-> FALSE, stopped |-> FALSE]
-    /\ explicitPick = 0
+    /\ marked = FALSE
+    /\ refused = FALSE
     /\ srv = DownSrv
     /\ maxReader = 0
     /\ sessions = 0
-    /\ wroteBreaking = FALSE
     /\ handovers = 0
     /\ cuts = 0
     /\ supDeaths = 0
     /\ turns = 0
     /\ stops = 0
 
-\* Whether build `b` can open `<dir>/store` and reach SERVING.
+\* Whether build `b` can open `<dir>/store` and reach SERVING (the store refuses a format newer than `b` reads).
 CanServe(b) ==
     /\ b # 0
     /\ (oldLayout = "none" \/ Bug = "skip_migration")
     /\ b \notin StartupBroken
     /\ maxReader <= Writes(b)
-
-\* Layer 5 rollback format check (`Builds::rollbackTo`):
-\*   - Normal (`Bug = "none"`): inspects disk `maxReader <= Writes(target)`.
-\*   - `Bug = "blind_rollback"`: skips disk check (allows switching to unreadable build!).
-\*   - `Bug = "version_only_rollback"`: uses `formatsRefusal` (`Writes(target) >= Reader(from)`) instead of disk check,
-\*     falsely refusing rollback from a `5/5` build that crashed before writing format 5!
-RollbackFormatOk(target, from) ==
-    IF Bug = "blind_rollback" THEN TRUE
-    ELSE IF Bug = "version_only_rollback" THEN Writes(target) >= Reader(from)
-    ELSE maxReader <= Writes(target)
 
 -----------------------------------------------------------------------------
 (* Layer 5: Old-layout stop & migration                                    *)
@@ -136,8 +127,7 @@ OldServerStop ==
     /\ oldLayout = "live"
     /\ oldLayout' = "cold"
     /\ UNCHANGED <<migrated, placed, tested, cur, prev, hlock, hstate,
-                   supLock, supPc, supDisk, explicitPick, srv, maxReader, sessions,
-                   wroteBreaking, Counts>>
+                   supLock, supPc, marked, refused, srv, maxReader, sessions, Counts>>
 
 Migrate ==
     /\ oldLayout # "none"
@@ -149,7 +139,7 @@ Migrate ==
             /\ maxReader' = IF maxReader < 3 THEN 3 ELSE maxReader
             /\ sessions' = IF sessions < 1 THEN 1 ELSE sessions
     /\ UNCHANGED <<placed, tested, cur, prev, hlock, hstate,
-                   supLock, supPc, supDisk, explicitPick, srv, wroteBreaking, Counts>>
+                   supLock, supPc, marked, refused, srv, Counts>>
 
 -----------------------------------------------------------------------------
 (* Layer 2: Placing builds and choosing the first current build            *)
@@ -160,8 +150,7 @@ PlaceBuild(b, isTested) ==
     /\ placed' = placed \cup {b}
     /\ tested' = IF isTested THEN tested \cup {b} ELSE tested
     /\ UNCHANGED <<oldLayout, migrated, cur, prev, hlock, hstate,
-                   supLock, supPc, supDisk, explicitPick, srv, maxReader, sessions,
-                   wroteBreaking, Counts>>
+                   supLock, supPc, marked, refused, srv, maxReader, sessions, Counts>>
 
 SetInitialCurrent(b) ==
     /\ cur = 0
@@ -172,13 +161,14 @@ SetInitialCurrent(b) ==
     /\ cur' = b
     /\ prev' = 0
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, hlock, hstate,
-                   supLock, supPc, supDisk, explicitPick, srv, maxReader, sessions,
-                   wroteBreaking, Counts>>
+                   supLock, supPc, marked, refused, srv, maxReader, sessions, Counts>>
 
 -----------------------------------------------------------------------------
 (* Layer 3: Handover (`nexus-server handover <target>` & `resume`)         *)
 -----------------------------------------------------------------------------
 
+\* The handover clears the stop marker as it begins (noteHandoverStart, handover.cpp Inspect), and the service it starts
+\* is no longer a refused one.
 HoBegin(t) ==
     /\ handovers < MaxHandovers
     /\ hlock = "none"
@@ -192,26 +182,25 @@ HoBegin(t) ==
     /\ IF Writes(t) < Writes(cur)
        THEN srv.state \notin {"serving", "draining"} /\ maxReader <= Writes(t)
        ELSE TRUE
-    /\ hlock' = IF Bug = "no_handover_lock" THEN "none" ELSE "ho"
+    /\ hlock' = "ho"
     /\ hstate' = [stage |-> "draining", target |-> t, previous |-> cur]
     /\ prev' = cur
     /\ cur' = t
-    /\ supDisk' = [supDisk EXCEPT !.stopped = FALSE, !.halted = FALSE]
+    /\ marked' = FALSE
+    /\ refused' = FALSE
     /\ handovers' = handovers + 1
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, supLock, supPc,
-                   explicitPick, srv, maxReader, sessions, wroteBreaking,
-                   cuts, supDeaths, turns, stops>>
+                   srv, maxReader, sessions, cuts, supDeaths, turns, stops>>
 
 HoResumeAcquire ==
     /\ hlock = "none"
     /\ hstate.stage # "none"
-    /\ hlock' = IF Bug = "no_handover_lock" THEN "none" ELSE "ho"
+    /\ hlock' = "ho"
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hstate,
-                   supLock, supPc, supDisk, explicitPick, srv, maxReader, sessions,
-                   wroteBreaking, Counts>>
+                   supLock, supPc, marked, refused, srv, maxReader, sessions, Counts>>
 
 HoDrain ==
-    /\ (hlock = "ho" \/ (Bug = "no_handover_lock" /\ hstate.stage = "draining"))
+    /\ hlock = "ho"
     /\ hstate.stage = "draining"
     /\ IF srv.state = "serving" /\ srv.b # hstate.target
        THEN IF Bug = "drain_cuts_turn"
@@ -233,37 +222,28 @@ HoDrain ==
             ELSE /\ UNCHANGED srv
                  /\ hstate' = [hstate EXCEPT !.stage = "starting"]
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock,
-                   supLock, supPc, supDisk, explicitPick, maxReader, sessions,
-                   wroteBreaking, Counts>>
+                   supLock, supPc, marked, refused, maxReader, sessions, Counts>>
 
+\* The start step clears the stop marker each time it looks (clearStopForStart, handover.cpp Start), then finds the
+\* target serving, starts it, or finds it fails before SERVING: the handover then fails and ends, `current` stays the
+\* target, and nothing is put back by itself (Handover.tla StartStep; Glenn, 2026-12-01).
 HoStart ==
-    /\ (hlock = "ho" \/ (Bug = "no_handover_lock" /\ hstate.stage = "starting"))
+    /\ hlock = "ho"
     /\ hstate.stage = "starting"
     /\ LET rtgt == hstate.target
        IN \/ /\ srv.state = "serving"
              /\ srv.b = rtgt
              /\ UNCHANGED <<srv, maxReader>>
-             /\ explicitPick' = rtgt
-             /\ supDisk' = [supDisk EXCEPT !.build = rtgt, !.crashes = 0, !.shunned = @ \ {rtgt},
-                                           !.halted = FALSE, !.stopped = FALSE]
-             /\ hstate' = NoHState
-             /\ hlock' = "none"
           \/ /\ srv.state = "down"
              /\ IF CanServe(rtgt)
                 THEN /\ srv' = [state |-> "serving", b |-> rtgt, turn |-> FALSE, code |-> 0]
                      /\ maxReader' = IF maxReader = 0 THEN 3 ELSE maxReader
-                     /\ explicitPick' = rtgt
-                     /\ supDisk' = [supDisk EXCEPT !.build = rtgt, !.crashes = 0, !.shunned = @ \ {rtgt},
-                                                   !.halted = FALSE, !.stopped = FALSE]
-                     /\ hstate' = NoHState
-                     /\ hlock' = "none"
-                ELSE \* Target failed before reaching SERVING: the handover fails and ends; nothing is put back by
-                     \* itself (Handover.tla StartStep; Glenn, 2026-12-01).
-                     /\ UNCHANGED <<srv, maxReader, explicitPick, supDisk>>
-                     /\ hstate' = NoHState
-                     /\ hlock' = "none"
+                ELSE UNCHANGED <<srv, maxReader>>
+    /\ marked' = FALSE
+    /\ hstate' = NoHState
+    /\ hlock' = "none"
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev,
-                   supLock, supPc, sessions, wroteBreaking, Counts>>
+                   supLock, supPc, refused, sessions, Counts>>
 
 HoCut ==
     /\ hlock = "ho"
@@ -272,8 +252,8 @@ HoCut ==
     /\ hlock' = "none"
     /\ cuts' = cuts + 1
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hstate,
-                   supLock, supPc, supDisk, explicitPick, srv, maxReader, sessions,
-                   wroteBreaking, handovers, supDeaths, turns, stops>>
+                   supLock, supPc, marked, refused, srv, maxReader, sessions,
+                   handovers, supDeaths, turns, stops>>
 
 -----------------------------------------------------------------------------
 (* Layer 1 & Server runtime: turns, format-5 writes, crashes, stops        *)
@@ -286,41 +266,37 @@ TurnOpen ==
     /\ srv' = [srv EXCEPT !.turn = TRUE]
     /\ turns' = turns + 1
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
-                   supLock, supPc, supDisk, explicitPick, maxReader, sessions,
-                   wroteBreaking, handovers, cuts, supDeaths, stops>>
+                   supLock, supPc, marked, refused, maxReader, sessions,
+                   handovers, cuts, supDeaths, stops>>
 
 TurnComplete ==
     /\ srv.state \in {"serving", "draining"}
     /\ srv.turn
-    /\ LET wrote5 == srv.b \in Format5Writers /\ Reader(srv.b) = 5
-           nextR == IF srv.b \in Format5Writers /\ Reader(srv.b) > maxReader
+    /\ LET nextR == IF srv.b \in Format5Writers /\ Reader(srv.b) > maxReader
                     THEN Reader(srv.b)
                     ELSE IF maxReader = 0 THEN 3 ELSE maxReader
        IN /\ sessions' = sessions + 1
           /\ maxReader' = nextR
-          /\ wroteBreaking' = (wroteBreaking \/ wrote5)
           /\ IF srv.state = "draining"
              THEN srv' = IF supLock /\ supPc = "watch"
                          THEN [state |-> "exited", b |-> srv.b, turn |-> FALSE, code |-> ExitDrain]
                          ELSE DownSrv
              ELSE srv' = [srv EXCEPT !.turn = FALSE]
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
-                   supLock, supPc, supDisk, explicitPick, Counts>>
+                   supLock, supPc, marked, refused, Counts>>
 
 SrvWriteFormat ==
     /\ srv.state = "serving"
     /\ ~srv.turn
     /\ srv.b \in Format5Writers
     /\ turns < MaxTurns
-    /\ LET wrote5 == Reader(srv.b) = 5
-           nextR == IF Reader(srv.b) > maxReader THEN Reader(srv.b)
+    /\ LET nextR == IF Reader(srv.b) > maxReader THEN Reader(srv.b)
                     ELSE IF maxReader = 0 THEN 3 ELSE maxReader
        IN /\ sessions' = sessions + 1
           /\ maxReader' = nextR
-          /\ wroteBreaking' = (wroteBreaking \/ wrote5)
           /\ turns' = turns + 1
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
-                   supLock, supPc, supDisk, explicitPick, srv,
+                   supLock, supPc, marked, refused, srv,
                    handovers, cuts, supDeaths, stops>>
 
 SrvLateCrash ==
@@ -331,9 +307,10 @@ SrvLateCrash ==
               THEN [state |-> "exited", b |-> srv.b, turn |-> FALSE, code |-> ExitCrash]
               ELSE DownSrv
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
-                   supLock, supPc, supDisk, explicitPick, maxReader, sessions,
-                   wroteBreaking, Counts>>
+                   supLock, supPc, marked, refused, maxReader, sessions, Counts>>
 
+\* `nexus-server stop`: writes `supervise/stopped` before the server exits 0, so a supervisor that dies before reaping
+\* it still honours the stop.
 UserStop ==
     /\ stops < MaxStops
     /\ srv.state = "serving"
@@ -341,28 +318,30 @@ UserStop ==
     /\ (~supLock \/ supPc = "watch")
     /\ hlock = "none"
     /\ hstate.stage = "none"
-    /\ supDisk' = [supDisk EXCEPT !.stopped = TRUE]
+    /\ marked' = TRUE
     /\ srv' = IF supLock /\ supPc = "watch"
               THEN [state |-> "exited", b |-> srv.b, turn |-> FALSE, code |-> ExitStop]
               ELSE DownSrv
     /\ stops' = stops + 1
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
-                   supLock, supPc, explicitPick, maxReader, sessions, wroteBreaking,
+                   supLock, supPc, refused, maxReader, sessions,
                    handovers, cuts, supDeaths, turns>>
 
 -----------------------------------------------------------------------------
 (* Layer 4: Supervision (`nexus-server supervise`)                         *)
 -----------------------------------------------------------------------------
 
+\* The service manager starts `supervise` unless the service is stopped (the marker) or refused (exit 3 is not
+\* restarted). It runs `migrateOldLayout` first: a live old server is refused cleanly (exit 1, retried later) and blames
+\* no build. "blame_build_for_live_old" refuses `current` instead (exit 3), so the service never comes back.
 SupStart ==
     /\ ~supLock
     /\ cur # 0
-    /\ (~supDisk.stopped \/ Bug = "stop_restarts")
-    /\ (~supDisk.halted \/ supDisk.build # cur \/ explicitPick = cur)
+    /\ (~marked \/ Bug = "stop_restarts")
+    /\ ~refused
     /\ IF oldLayout = "live"
        THEN IF Bug = "blame_build_for_live_old"
-            THEN \* Faulty: spawns `serve` repeatedly while live old server holds ~/.nexus/server.sock and halts!
-                 /\ supDisk' = [supDisk EXCEPT !.build = cur, !.crashes = MaxRestarts, !.halted = TRUE]
+            THEN /\ refused' = TRUE
                  /\ UNCHANGED <<oldLayout, migrated, supLock, supPc, maxReader, sessions>>
             ELSE IF Bug = "ignore_live_old"
             THEN /\ oldLayout' = "none"
@@ -371,9 +350,8 @@ SupStart ==
                  /\ sessions' = IF sessions < 1 THEN 1 ELSE sessions
                  /\ supLock' = TRUE
                  /\ supPc' = "check"
-                 /\ UNCHANGED supDisk
-            ELSE \* Clean refusal (exit 1) before touching supervise/state; systemd retries once old server stops.
-                 UNCHANGED <<oldLayout, migrated, supLock, supPc, supDisk, maxReader, sessions>>
+                 /\ UNCHANGED refused
+            ELSE UNCHANGED <<oldLayout, migrated, supLock, supPc, refused, maxReader, sessions>>
        ELSE /\ IF oldLayout = "cold" /\ Bug # "skip_migration"
                THEN /\ oldLayout' = "none"
                     /\ migrated' = TRUE
@@ -382,80 +360,53 @@ SupStart ==
                ELSE UNCHANGED <<oldLayout, migrated, maxReader, sessions>>
             /\ supLock' = TRUE
             /\ supPc' = "check"
-            /\ UNCHANGED supDisk
-    /\ UNCHANGED <<placed, tested, cur, prev, hlock, hstate, explicitPick, srv, wroteBreaking, Counts>>
+            /\ UNCHANGED refused
+    /\ UNCHANGED <<placed, tested, cur, prev, hlock, hstate, marked, srv, Counts>>
 
+\* Waits out a handover; honours the stop marker; refuses a `current` it cannot start (unless a child serves, which
+\* is watched on, Supervision.tla SupCheck); then watches, reaps, drains a stale build, or starts `current`.
 SupCheck ==
     /\ supLock
     /\ supPc = "check"
     /\ IF hlock = "ho" \/ hstate.stage # "none"
-       THEN UNCHANGED <<hlock, supLock, supPc, supDisk, explicitPick, srv, maxReader>>
-       ELSE IF supDisk.stopped /\ Bug # "stop_restarts"
+       THEN UNCHANGED <<supLock, supPc, refused, srv, maxReader>>
+       ELSE IF marked /\ Bug # "stop_restarts"
        THEN /\ supLock' = FALSE
             /\ supPc' = "idle"
-            /\ UNCHANGED <<hlock, supDisk, explicitPick, srv, maxReader>>
-       ELSE IF supDisk.halted /\ supDisk.build = cur /\ explicitPick # cur
-       THEN /\ supLock' = FALSE
-            /\ supPc' = "idle"
-            /\ UNCHANGED <<hlock, supDisk, explicitPick, srv, maxReader>>
+            /\ UNCHANGED <<refused, srv, maxReader>>
        ELSE IF cur \notin tested /\ Bug # "serve_untested"
-       THEN /\ supDisk' = [supDisk EXCEPT !.build = cur, !.halted = TRUE]
-            /\ explicitPick' = IF explicitPick = cur THEN 0 ELSE explicitPick
-            /\ supLock' = FALSE
-            /\ supPc' = "idle"
-            /\ UNCHANGED <<hlock, srv, maxReader>>
+       THEN IF srv.state = "serving"
+            THEN UNCHANGED <<supLock, supPc, refused, srv, maxReader>>
+            ELSE /\ refused' = TRUE
+                 /\ supLock' = FALSE
+                 /\ supPc' = "idle"
+                 /\ UNCHANGED <<srv, maxReader>>
        ELSE IF srv.state = "exited"
        THEN /\ supPc' = "reap"
-            /\ UNCHANGED <<hlock, supLock, supDisk, explicitPick, srv, maxReader>>
-       ELSE LET picked == (explicitPick = cur)
-                newShun == IF picked THEN supDisk.shunned \ {cur} ELSE supDisk.shunned
-                newCrashes == IF supDisk.build = cur /\ ~picked THEN supDisk.crashes ELSE 0
-                eligRb == newCrashes >= MaxCrashesBeforeRollback /\ prev # 0 /\ prev \notin newShun
-                mustHalt == newCrashes >= MaxRestarts
-            IN /\ explicitPick' = IF picked THEN 0 ELSE explicitPick
-               /\ IF srv.state = "serving" /\ srv.b = cur
-                  THEN /\ supDisk' = [build |-> cur, crashes |-> newCrashes, shunned |-> newShun,
-                                      halted |-> FALSE, stopped |-> FALSE]
-                       /\ supPc' = "watch"
-                       /\ UNCHANGED <<hlock, supLock, srv, maxReader>>
-                  ELSE IF srv.state = "serving" /\ srv.b # cur
-                  THEN \* Drain stale serving build before spawning `cur`
-                       /\ supDisk' = [build |-> cur, crashes |-> newCrashes, shunned |-> newShun,
-                                      halted |-> FALSE, stopped |-> FALSE]
-                       /\ srv' = IF ~srv.turn
-                                 THEN [state |-> "exited", b |-> srv.b, turn |-> FALSE, code |-> ExitDrain]
-                                 ELSE [srv EXCEPT !.state = "draining"]
-                       /\ supPc' = "watch"
-                       /\ UNCHANGED <<hlock, supLock, maxReader>>
-                  ELSE IF srv.state = "draining"
-                  THEN /\ supDisk' = [build |-> cur, crashes |-> newCrashes, shunned |-> newShun,
-                                      halted |-> FALSE, stopped |-> FALSE]
-                       /\ supPc' = "watch"
-                       /\ UNCHANGED <<hlock, supLock, srv, maxReader>>
-                  ELSE IF eligRb
-                  THEN /\ supDisk' = [build |-> cur, crashes |-> newCrashes, shunned |-> newShun,
-                                      halted |-> FALSE, stopped |-> FALSE]
-                       /\ hlock' = IF Bug = "no_handover_lock" THEN hlock ELSE "sup"
-                       /\ supPc' = "rollback"
-                       /\ UNCHANGED <<supLock, srv, maxReader>>
-                  ELSE IF mustHalt
-                  THEN /\ supDisk' = [build |-> cur, crashes |-> newCrashes, shunned |-> newShun,
-                                      halted |-> TRUE, stopped |-> FALSE]
-                       /\ supLock' = FALSE
-                       /\ supPc' = "idle"
-                       /\ UNCHANGED <<hlock, srv, maxReader>>
-                  ELSE \* Spawn `cur`!
-                       /\ supDisk' = [build |-> cur, crashes |-> newCrashes, shunned |-> newShun,
-                                      halted |-> FALSE, stopped |-> FALSE]
-                       /\ IF CanServe(cur)
-                          THEN /\ srv' = [state |-> "serving", b |-> cur, turn |-> FALSE, code |-> 0]
-                               /\ maxReader' = IF maxReader = 0 THEN 3 ELSE maxReader
-                               /\ supPc' = "watch"
-                          ELSE /\ srv' = [state |-> "exited", b |-> cur, turn |-> FALSE, code |-> ExitCrash]
-                               /\ UNCHANGED maxReader
-                               /\ supPc' = "reap"
-                       /\ UNCHANGED <<hlock, supLock>>
-    /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hstate, sessions, wroteBreaking, Counts>>
+            /\ UNCHANGED <<supLock, refused, srv, maxReader>>
+       ELSE IF srv.state = "serving" /\ srv.b = cur
+       THEN /\ supPc' = "watch"
+            /\ UNCHANGED <<supLock, refused, srv, maxReader>>
+       ELSE IF srv.state = "serving" /\ srv.b # cur
+       THEN \* Drain stale serving build before spawning `cur`
+            /\ srv' = IF ~srv.turn
+                      THEN [state |-> "exited", b |-> srv.b, turn |-> FALSE, code |-> ExitDrain]
+                      ELSE [srv EXCEPT !.state = "draining"]
+            /\ supPc' = "watch"
+            /\ UNCHANGED <<supLock, refused, maxReader>>
+       ELSE IF srv.state = "draining"
+       THEN /\ supPc' = "watch"
+            /\ UNCHANGED <<supLock, refused, srv, maxReader>>
+       ELSE \* Spawn `cur`!
+            /\ IF CanServe(cur)
+               THEN /\ srv' = [state |-> "serving", b |-> cur, turn |-> FALSE, code |-> 0]
+                    /\ maxReader' = IF maxReader = 0 THEN 3 ELSE maxReader
+                    /\ supPc' = "watch"
+               ELSE /\ srv' = [state |-> "exited", b |-> cur, turn |-> FALSE, code |-> ExitCrash]
+                    /\ UNCHANGED maxReader
+                    /\ supPc' = "reap"
+            /\ UNCHANGED <<supLock, refused>>
+    /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate, marked, sessions, Counts>>
 
 SupWatch ==
     /\ supLock
@@ -475,98 +426,34 @@ SupWatch ==
                     ELSE [srv EXCEPT !.state = "draining"]
           /\ supPc' = IF ~srv.turn THEN "reap" ELSE "watch"
     /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
-                   supLock, supDisk, explicitPick, maxReader, sessions, wroteBreaking, Counts>>
+                   supLock, marked, refused, maxReader, sessions, Counts>>
 
+\* Reap: exit 0 marks the stop and ends supervise; 75 checks again at once; any other exit checks again after the
+\* backoff, starting `current` again for as long as it runs (`current` never moves by itself).
 SupReap ==
     /\ supLock
     /\ supPc = "reap"
     /\ srv.state = "exited"
-    /\ LET code == srv.code IN
-       /\ srv' = DownSrv
-       /\ CASE code = ExitStop ->
-                IF Bug = "stop_restarts"
-                THEN /\ supDisk' = [supDisk EXCEPT !.crashes = 0, !.stopped = FALSE]
-                     /\ supPc' = "check"
-                     /\ UNCHANGED <<hlock, supLock>>
-                ELSE /\ supDisk' = [supDisk EXCEPT !.crashes = 0, !.stopped = TRUE, !.halted = FALSE]
-                     /\ supLock' = FALSE
-                     /\ supPc' = "idle"
-                     /\ UNCHANGED hlock
-            [] code = ExitDrain ->
-                IF Bug = "drain_stops"
-                THEN /\ supDisk' = [supDisk EXCEPT !.crashes = 0, !.stopped = TRUE]
-                     /\ supLock' = FALSE
-                     /\ supPc' = "idle"
-                     /\ UNCHANGED hlock
-                ELSE /\ supDisk' = [supDisk EXCEPT !.crashes = 0]
-                     /\ supPc' = "check"
-                     /\ UNCHANGED <<hlock, supLock>>
-            [] OTHER ->
-                LET nextC == supDisk.crashes + 1
-                    eligRb == nextC >= MaxCrashesBeforeRollback /\ prev # 0 /\ prev \notin supDisk.shunned /\
-                              hlock = "none" /\ hstate.stage = "none"
-                    mustHalt == nextC >= MaxRestarts
-                IN IF eligRb
-                   THEN /\ supDisk' = [supDisk EXCEPT !.crashes = nextC]
-                        /\ hlock' = IF Bug = "no_handover_lock" THEN hlock ELSE "sup"
-                        /\ supPc' = "rollback"
-                        /\ UNCHANGED supLock
-                   ELSE IF mustHalt
-                   THEN /\ supDisk' = [supDisk EXCEPT !.crashes = nextC, !.halted = TRUE]
-                        /\ supLock' = FALSE
-                        /\ supPc' = "idle"
-                        /\ UNCHANGED hlock
-                   ELSE /\ supDisk' = [supDisk EXCEPT !.crashes = nextC]
-                        /\ supPc' = "check"
-                        /\ UNCHANGED <<hlock, supLock>>
-    /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hstate,
-                   explicitPick, maxReader, sessions, wroteBreaking, Counts>>
-
-SupRollback ==
-    /\ supLock
-    /\ supPc = "rollback"
-    /\ LET target == prev
-           failed == cur
-           canSwitch == target # 0 /\ target \in tested /\ target \notin supDisk.shunned /\
-                        RollbackFormatOk(target, failed)
-       IN IF canSwitch
-          THEN LET newShun == supDisk.shunned \cup {failed} IN
-               /\ cur' = target
-               /\ prev' = failed
-               /\ supDisk' = [supDisk EXCEPT !.build = target, !.crashes = 0,
-                                             !.shunned = newShun, !.halted = FALSE]
-               /\ hlock' = IF hlock = "sup" THEN "none" ELSE hlock
-               /\ supPc' = "check"
-               /\ UNCHANGED supLock
-          ELSE \* Rollback to `target` refused (e.g. disk store requires reader 5 > Writes(target) = 3, or untested):
-               \* shun `target` so supervisor never spins in `check -> rollback -> check` and never spawns `target`!
-               LET shunAfter == IF Bug = "spin_on_format_refusal" \/ target = 0
-                                THEN supDisk.shunned
-                                ELSE supDisk.shunned \cup {target}
-               IN IF supDisk.crashes >= MaxRestarts
-                  THEN /\ supDisk' = [supDisk EXCEPT !.shunned = shunAfter, !.halted = TRUE]
-                       /\ hlock' = IF hlock = "sup" THEN "none" ELSE hlock
-                       /\ supLock' = FALSE
-                       /\ supPc' = "idle"
-                       /\ UNCHANGED <<cur, prev>>
-                  ELSE /\ supDisk' = [supDisk EXCEPT !.shunned = shunAfter]
-                       /\ hlock' = IF hlock = "sup" THEN "none" ELSE hlock
-                       /\ supPc' = "check"
-                       /\ UNCHANGED <<cur, prev, supLock>>
-    /\ UNCHANGED <<oldLayout, migrated, placed, tested, hstate, explicitPick,
-                   srv, maxReader, sessions, wroteBreaking, Counts>>
+    /\ srv' = DownSrv
+    /\ IF \/ srv.code = ExitStop /\ Bug # "stop_restarts"
+          \/ srv.code = ExitDrain /\ Bug = "drain_stops"
+       THEN /\ marked' = TRUE
+            /\ supLock' = FALSE
+            /\ supPc' = "idle"
+       ELSE /\ supPc' = "check"
+            /\ UNCHANGED <<marked, supLock>>
+    /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
+                   refused, maxReader, sessions, Counts>>
 
 SupDie ==
     /\ supLock
     /\ supDeaths < MaxSupDeaths
     /\ supLock' = FALSE
     /\ supPc' = "idle"
-    /\ hlock' = IF hlock = "sup" THEN "none" ELSE hlock
     /\ srv' = IF srv.state \in {"serving", "draining", "exited"} THEN DownSrv ELSE srv
     /\ supDeaths' = supDeaths + 1
-    /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hstate,
-                   supDisk, explicitPick, maxReader, sessions, wroteBreaking,
-                   handovers, cuts, turns, stops>>
+    /\ UNCHANGED <<oldLayout, migrated, placed, tested, cur, prev, hlock, hstate,
+                   marked, refused, maxReader, sessions, handovers, cuts, turns, stops>>
 
 -----------------------------------------------------------------------------
 (* End-state stuttering & Fairness                                         *)
@@ -577,15 +464,15 @@ Settled ==
     /\ hstate.stage = "none"
     /\ hlock = "none"
     /\ \/ (cur = 0 /\ ~supLock /\ srv.state = "down")
-       \/ (supDisk.stopped /\ ~supLock /\ srv.state = "down")
-       \/ (supDisk.halted /\ ~supLock /\ srv.state = "down")
-       \/ (srv.state = "serving" /\ ~srv.turn /\ srv.b = cur /\ srv.b \notin (StartupBroken \cup LateBroken))
+       \/ (marked /\ ~supLock /\ srv.state = "down")
+       \/ (refused /\ ~supLock /\ srv.state = "down")
+       \/ (srv.state = "serving" /\ ~srv.turn /\ srv.b = cur /\ srv.b \notin Broken)
 
 Done ==
     /\ Settled
     /\ UNCHANGED vars
 
-SupProgress == SupCheck \/ SupWatch \/ SupReap \/ SupRollback
+SupProgress == SupCheck \/ SupWatch \/ SupReap
 HoProgress == HoResumeAcquire \/ HoDrain \/ HoStart
 
 Next ==
@@ -628,11 +515,12 @@ TypeOK ==
     /\ tested \subseteq placed
     /\ cur \in {0} \cup AllowedBuilds
     /\ prev \in {0} \cup AllowedBuilds
-    /\ hlock \in {"none", "ho", "sup"}
+    /\ hlock \in {"none", "ho"}
     /\ hstate.stage \in {"none", "switching", "draining", "starting"}
     /\ supLock \in BOOLEAN
-    /\ supPc \in {"idle", "check", "watch", "reap", "rollback"}
-    /\ supDisk.shunned \subseteq AllowedBuilds
+    /\ supPc \in {"idle", "check", "watch", "reap"}
+    /\ marked \in BOOLEAN
+    /\ refused \in BOOLEAN
     /\ srv.state \in {"down", "serving", "draining", "exited"}
     /\ maxReader \in {0, 3, 5}
     /\ sessions \in Nat
@@ -651,52 +539,46 @@ CurrentAlwaysTested ==
     /\ (cur # 0) => (cur \in tested)
     /\ (srv.state \in {"serving", "draining"}) => (srv.b \in tested /\ srv.b \notin StartupBroken)
 
-\* 4. Handover CLI and supervisor rollback serialize strictly on `<dir>/handover`'s OS flock.
-HandoverLockSerialized ==
-    (supPc = "rollback") => (hlock = "sup" /\ hstate.stage = "none")
-
-\* 5. Neither `cur` nor a running server is ever older than the store's actual reader floor on disk.
+\* 4. Neither `cur` nor a running server is ever older than the store's actual reader floor on disk.
 NeverIncompatibleCurrent ==
     /\ (cur # 0) => (maxReader <= Writes(cur))
     /\ (srv.state \in {"serving", "draining"}) => (maxReader <= Writes(srv.b))
 
-\* 6. Migrated and committed store sessions never vanish across upgrades, drains, crashes or rollbacks.
+\* 5. Migrated and committed store sessions never vanish across upgrades, drains or crashes.
 SessionsNeverLost ==
     (migrated /\ InitOldLayout # "none") => (sessions >= 1)
 
-\* 7. Action property: an open turn on a non-crashing build is never cut by handover or supervision.
+\* 6. Action property: an open turn on a non-crashing build is never cut by handover or supervision.
 OpenTurnPreserved ==
     [][(srv.state \in {"serving", "draining"} /\ srv.turn /\ srv.b \notin LateBroken /\
         supLock' = supLock) =>
        (srv'.turn \/ sessions' > sessions)]_vars
 
-\* 8. Action property: intentional `stop` (exit 0) marks supervision stopped and stays stopped unless an explicit
-\* handover clears it.
+\* 7. Action property: intentional `stop` (exit 0) leaves the stop marker, and while it holds no supervisor starts
+\* unless an explicit handover clears it.
 StopHonored ==
     [][
-        /\ ((srv.state = "exited" /\ srv.code = ExitStop /\ srv'.state = "down" /\ supDeaths' = supDeaths) =>
-            supDisk'.stopped)
-        /\ ((supDisk.stopped /\ ~supLock /\ hlock = "none" /\ hlock' = "none") => ~supLock')
+        /\ ((srv.state = "exited" /\ srv.code = ExitStop /\ srv'.state = "down" /\ supDeaths' = supDeaths) => marked')
+        /\ ((marked /\ ~supLock /\ hlock = "none" /\ hlock' = "none") => ~supLock')
     ]_vars
 
-\* 9. Action property: reaping a `drain` exit (75) never marks supervision stopped.
+\* 8. Action property: reaping a `drain` exit (75) never leaves the stop marker.
 DrainNeverStops ==
     [][(srv.state = "exited" /\ srv.code = ExitDrain /\ srv'.state = "down" /\ supDeaths' = supDeaths) =>
-       ~supDisk'.stopped]_vars
+       ~marked']_vars
 
-\* 10. Liveness: from any cut, crash, old-layout state or broken upgrade, the system settles cleanly (serving a healthy
-\* build, stopped by the user, idle before first selection, or halted cleanly when all compatible builds are exhausted).
-SettlesOrHalts == <>Settled
+\* 9. Liveness: from any cut, crash, old-layout state or broken upgrade, the system settles without spinning: serving a
+\* healthy `current`, stopped by the user, refused, idle before a first `current`; or `current` is broken, and it is
+\* started again after each exit until a handover puts another build in its place (Supervision.tla SupervisorSettles).
+Settles ==
+    <>[](\/ Settled
+         \/ (oldLayout = "none" /\ hstate.stage = "none" /\ hlock = "none" /\ cur \in Broken))
 
-\* 11. Liveness: whenever no breaking format-5 write occurs, no user stop occurs, and at least one slot of `(cur, prev)`
-\* holds a healthy tested build, recovery eventually reaches and keeps a healthy serving build (never falsely halting
-\* because an old server was live or because version-only `formatsRefusal` blocked rolling back from a crashed 5/5 build
-\* that never wrote format 5!).
-HealthyBuild(b) == b # 0 /\ b \in tested /\ b \notin (StartupBroken \cup LateBroken)
+\* 10. Liveness: once `current` stays a healthy tested build and nobody stops the service, it is served (never kept
+\* down because an old server was live when supervision first looked).
+HealthyBuild(b) == b # 0 /\ b \in tested /\ b \notin Broken
 
-WorkingFallbackServes ==
-    ([]~wroteBreaking /\ [](stops = 0) /\
-     [](HealthyBuild(cur) \/ HealthyBuild(prev))) =>
-    <>[](srv.state = "serving" /\ HealthyBuild(srv.b))
+HealthyCurrentServes ==
+    ([](stops = 0) /\ <>[]HealthyBuild(cur)) => <>[](srv.state = "serving" /\ srv.b = cur)
 
 =============================================================================

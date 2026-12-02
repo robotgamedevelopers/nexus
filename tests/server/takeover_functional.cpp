@@ -1,18 +1,15 @@
 // End-to-end multi-process functional tests across all 5 takeover layers (label `functional`):
-//   1. e2e_migration_handover_drain: live old server on ~/.nexus/server.sock refuses supervise without halting ->
+//   1. e2e_migration_handover_drain: live old server on ~/.nexus/server.sock refuses supervise cleanly (exit 1) ->
 //      old server stops -> supervise migrates ~/.nexus -> ~/.nexus/server once and serves Build 1 (3/3) with migrated
 //      session intact -> open turn drained without loss into Build 2 (5/3) -> compatible format-5 write -> downgrade
 //      back to Build 1 (3/3) -> intentional stop honored across supervisor restarts.
-//   2. e2e_post_start_crash_format5_compat_rollback: Build 1 (3/3) -> handover to Build 3a (5/5, crashes after
-//      SERVING before writing format 5) -> supervise inspects disk store via Builds::rollbackTo, rolls back to
-//      Build 1 cleanly, shuns Build 3a, and serves Build 1.
-//   3. e2e_breaking_format5_refuses_rollback_and_halts: Build 1 (3/3) -> handover to Build 3b (5/5) -> writes
-//      breaking reader = 5 to <dir>/store -> repeated post-start crashes -> Builds::rollbackTo refuses rolling back
-//      to Build 1, supervise shuns Build 1 without spinning, and halts cleanly with exit 78 (EX_CONFIG).
+//   2. e2e_crashed_build_starts_again: Build 1 (3/3) -> handover to Build 3 (5/5) -> writes breaking reader = 5 to
+//      <dir>/store -> crashes after SERVING, again and again -> supervise starts Build 3 again after each exit, keeps
+//      running, and `current` stays Build 3: nothing puts Build 1 back (Glenn, 2026-12-01: "i never asked for
+//      rollback").
 
 #include "server/builds.h"
 #include "server/handover.h"
-#include "server/supervise_state.h"
 #include "server/supervision.h"
 #include "store/fs.h"
 #include "store/store.h"
@@ -234,7 +231,6 @@ pid_t spawnProc(const std::string& exe, const std::vector<std::string>& args, co
     }
     envBuf.push_back("HOME=" + home);
     envBuf.push_back("NEXUS_SUPERVISE_BACKOFF_MS=20");
-    envBuf.push_back("NEXUS_SUPERVISE_STABLE_MS=60000");
 
     std::vector<char*> envp;
     for (std::string& e : envBuf) {
@@ -351,7 +347,7 @@ void testE2eMigrationHandoverDrain(const std::string& fakeBin, const fs::path& b
         }
     });
 
-    // `supervise` MUST refuse cleanly (exit 1) without migrating ~/.nexus or halting supervise/state!
+    // `supervise` MUST refuse cleanly (exit 1) without migrating ~/.nexus or writing under supervise/!
     const pid_t refusedSup = spawnProc((sdir / "current/bin/nexus-server").string(),
                                        {"supervise", "--dir", sdir.string()}, home.string());
     const int refusedCode = waitProc(refusedSup);
@@ -397,7 +393,7 @@ void testE2eMigrationHandoverDrain(const std::string& fakeBin, const fs::path& b
     CHECK(waitServingHash(sock, b2));
     CHECK(askSocket(sock, "entries", &reply) && reply == "2");
 
-    // 5. Write rollback-compatible format-5 record on b2 (5/3). Write-downgrading `handover <b1>` while b2 holds
+    // 5. Write a format-5 record build 1 still reads on b2 (5/3). Write-downgrading `handover <b1>` while b2 holds
     //    `<dir>/store` is refused cleanly; after `stop` releases `<dir>/store`, `handover <b1>` inspects disk formats,
     //    switches to b1 (3/3), clears `stopped`, and b1 reads all 3 entries!
     CHECK(askSocket(sock, "write-format5-compat", &reply) && reply == "OK");
@@ -423,51 +419,7 @@ void testE2eMigrationHandoverDrain(const std::string& fakeBin, const fs::path& b
     CHECK(askSocket(sock, "stop", &reply) && reply == "OK");
 }
 
-void testE2ePostStartCrashFormat5CompatRollback(const std::string& fakeBin, const fs::path& base) {
-    const fs::path home = base / "home";
-    const fs::path sdir = home / ".nexus/server";
-    fs::create_directories(sdir);
-    fs::permissions(home, fs::perms(0700));
-    fs::permissions(home / ".nexus", fs::perms(0700));
-    fs::permissions(sdir, fs::perms(0700));
-
-    const std::string b1 = placeFakeBuild(base, sdir, fakeBin, "good", 3, 3, "b1");
-    const std::string b3Crash = placeFakeBuild(base, sdir, fakeBin, "crash-after-serve", 5, 5, "b3-crash");
-    {
-        builds::Builds b(sdir.string(), {});
-        builds::Result r;
-        CHECK(b.makeCurrent(b1, r) == builds::kExitOk);
-    }
-
-    pid_t supPid = spawnProc((sdir / "current/bin/nexus-server").string(),
-                             {"supervise", "--dir", sdir.string()}, home.string());
-    struct Guard {
-        pid_t& p;
-        ~Guard() { killIfRunning(p); }
-    } supGuard{supPid};
-
-    const std::string sock = (sdir / "server.sock").string();
-    CHECK(waitServingHash(sock, b1));
-    std::string reply;
-    CHECK(askSocket(sock, "turn open", &reply) && reply == "OK");
-    CHECK(askSocket(sock, "turn end", &reply) && reply == "OK");
-
-    // Handover to 5/5 `crash-after-serve` build: reaches SERVING, then crashes twice before writing format 5;
-    // SupervisorLoop rolls back to 3/3 `b1` via `Builds::rollbackTo`!
-    const pid_t hoPid = spawnProc((sdir / "current/bin/nexus-server").string(),
-                                  {"handover", b3Crash, "--dir", sdir.string()}, home.string());
-    const int hoRc = waitProc(hoPid);
-    CHECK(hoRc == handover::kExitOk || hoRc == handover::kExitFailed);
-
-    CHECK(waitServingHash(sock, b1, 15000));
-    CHECK(askSocket(sock, "entries", &reply) && reply == "1");
-
-    CHECK(askSocket(sock, "stop", &reply) && reply == "OK");
-    CHECK(waitProc(supPid) == supervision::kExitOk);
-    supPid = -1;
-}
-
-void testE2eBreakingFormat5RefusesRollbackAndHalts(const std::string& fakeBin, const fs::path& base) {
+void testE2eCrashedBuildStartsAgain(const std::string& fakeBin, const fs::path& base) {
     const fs::path home = base / "home";
     const fs::path sdir = home / ".nexus/server";
     fs::create_directories(sdir);
@@ -498,37 +450,37 @@ void testE2eBreakingFormat5RefusesRollbackAndHalts(const std::string& fakeBin, c
     CHECK(waitProc(hoPid) == handover::kExitOk);
     CHECK(waitServingHash(sock, b3));
 
-    // Write breaking format-5 record (`reader = 5`) on b3!
+    // Write a breaking format-5 record (`reader = 5`) on b3: b1 can no longer read the store.
     std::string reply;
     CHECK(askSocket(sock, "write-format5-break", &reply) && reply == "OK");
 
-    // Crash b3 repeatedly until `supervise` exhausts restarts and halts cleanly (`kExitHalted == 78`)!
-    const std::uint64_t t0 = nowMs();
-    int supRc = -1;
-    while (nowMs() - t0 < 30000) {
-        int st = 0;
-        if (::waitpid(supPid, &st, WNOHANG) == supPid) {
-            supRc = WIFEXITED(st) ? WEXITSTATUS(st) : (128 + WTERMSIG(st));
-            supPid = -1;
-            break;
+    // Crash b3 three times: each time supervise starts b3 again, and keeps running.
+    for (int i = 0; i < 3; ++i) {
+        CHECK(askSocket(sock, "crash", &reply) && reply == "OK");
+        // The crashed server stops answering before the supervisor's backoff ends and it starts b3 again.
+        const std::uint64_t t0 = nowMs();
+        std::string l1;
+        while (askSocket(sock, "status", &l1) && nowMs() - t0 < 5000) {
+            sleepMs(10);
         }
-        (void)askSocket(sock, "crash", &reply);
-        sleepMs(35);
+        CHECK(waitServingHash(sock, b3));
+        int st = 0;
+        CHECK(::waitpid(supPid, &st, WNOHANG) == 0);
     }
-    CHECK(supRc == supervision::kExitHalted);
 
-    // Verify `builds/active` remained on `b3` (never switched to unreadable `b1`) and `supervise/state` shunned `b1`!
+    // `builds/active` stayed on b3, b1 is still its previous, and nothing was written under supervise/ but the marker.
     std::string cur, prev;
     builds::Builds b(sdir.string(), {});
     builds::Result br;
     CHECK(b.active(&cur, &prev, br) == builds::kExitOk);
     CHECK(cur == b3);
+    CHECK(prev == b1);
+    CHECK(!fs::exists(sdir / "supervise/state"));
+    CHECK(!fs::exists(sdir / "supervise/picked"));
 
-    std::unique_ptr<store::Fs> pfs = store::make_posix_fs();
-    supervision::SuperviseState sst;
-    CHECK(supervision::loadEffectiveState(*pfs, (sdir / "supervise").string(), &sst).is_ok());
-    CHECK(sst.halted);
-    CHECK(sst.shunned.count(b1) == 1);
+    CHECK(askSocket(sock, "stop", &reply) && reply == "OK");
+    CHECK(waitProc(supPid) == supervision::kExitOk);
+    supPid = -1;
 }
 
 } // namespace
@@ -551,10 +503,8 @@ int main(int argc, char** argv) {
     try {
         if (tc == "e2e_migration_handover_drain") {
             testE2eMigrationHandoverDrain(fakeBin, base);
-        } else if (tc == "e2e_post_start_crash_format5_compat_rollback") {
-            testE2ePostStartCrashFormat5CompatRollback(fakeBin, base);
-        } else if (tc == "e2e_breaking_format5_refuses_rollback_and_halts") {
-            testE2eBreakingFormat5RefusesRollbackAndHalts(fakeBin, base);
+        } else if (tc == "e2e_crashed_build_starts_again") {
+            testE2eCrashedBuildStartsAgain(fakeBin, base);
         } else {
             std::fprintf(stderr, "unknown case: %s\n", tc.c_str());
             return 2;

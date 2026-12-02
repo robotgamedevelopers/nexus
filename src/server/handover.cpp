@@ -140,11 +140,6 @@ public:
         return b.makeCurrent(hash, r, allowUntested);
     }
 
-    int rollback(const std::string& hash, builds::Result& r) override {
-        builds::Builds b(serverDir_, options_);
-        return b.rollbackTo(hash, r);
-    }
-
     bool takesSwap(const std::string& hash) override {
         builds::Manifest m;
         return builds::checkBuild(serverDir_ + "/builds", hash, &m).is_ok() && nexus::server::takesSwap(m.formats);
@@ -1009,7 +1004,7 @@ struct Handover::Run {
                     break;
                 }
                 if (!fault(Fault::InMemoryOnly)) {
-                    (void)supervision::noteHandoverBegin(h.fs_, siblingSuperviseDir(h.handoverDir_));
+                    (void)supervision::noteHandoverStart(h.fs_, siblingSuperviseDir(h.handoverDir_));
                 }
                 ServerSeen seen;
                 const Status ps = h.server_.probe(&seen);
@@ -1020,10 +1015,6 @@ struct Handover::Run {
                 }
                 if (cur == requestedHash && seen.serving && !seen.legacy && seen.build == requestedHash &&
                     !seen.draining) {
-                    if (!fault(Fault::InMemoryOnly)) {
-                        (void)supervision::noteHandoverTarget(h.fs_, siblingSuperviseDir(h.handoverDir_),
-                                                              requestedHash);
-                    }
                     r.out.push_back("already serving " + requestedHash);
                     next = Step::Unlock;
                     break;
@@ -1128,9 +1119,6 @@ struct Handover::Run {
                         if (deferred) {
                             r.out.push_back("deferred: still serving " + rtgt);
                         } else if (didOwn) {
-                            if ((isTo || resumingExplicit) && !fault(Fault::InMemoryOnly)) {
-                                (void)supervision::noteHandoverTarget(h.fs_, siblingSuperviseDir(h.handoverDir_), rtgt);
-                            }
                             r.out.push_back("serving " + rtgt +
                                             (rprev.empty() ? std::string() : " (previous " + rprev + ")"));
                         }
@@ -1277,9 +1265,6 @@ struct Handover::Run {
                     if (seen.serving && !seen.legacy && seen.build == rtgt && !seen.draining) {
                         h.server_.keepStarted();
                         if (didOwn) {
-                            if ((isTo || resumingExplicit) && !fault(Fault::InMemoryOnly)) {
-                                (void)supervision::noteHandoverTarget(h.fs_, siblingSuperviseDir(h.handoverDir_), rtgt);
-                            }
                             r.out.push_back("serving " + rtgt +
                                             (rprev.empty() ? std::string() : " (previous " + rprev + ")"));
                         }
