@@ -212,25 +212,26 @@ _CONVERSATION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def antigravity_grants(account, conversation, server_home=None):
-    """What an Antigravity AI's shell reads and writes of its own harness's data, for its conversation `conversation`
+    """What an Antigravity AI's shell reads of its own harness's data, for its conversation `conversation`
     in the account directory `account` (Emma, 2026-12-02: agy writes an MCP output over about 8 KB to
     <appDataDir>/brain/<conversation>/.system_generated/steps/<N>/output.txt and hands the AI that path, and the
     nexus-worker sub-agents' tool schemas are in <appDataDir>/mcp/nexus_project/*.json; with agy's own file tools off,
-    the AI could read neither). (reads, writes): this conversation's brain directory, written, and the served tools'
-    schemas, read; never brain/ whole, another conversation's directory, agy's login or anything else of the account.
+    the AI could read neither). The reads: the served tools' schemas and this conversation's brain directory, read
+    only (agy writes its overflow files itself; a written directory would let the AI plant a link there that agy then
+    writes through); never brain/ whole, another conversation's directory, agy's login or anything else of the account.
 
     Each only when it exists as a real directory where it should be, reached by no link (the wall grants real paths;
     a link would point the grant elsewhere), and when the data directory is inside the server's harness directory,
     never the person's own ~/.gemini."""
     if not isinstance(conversation, str) or not _CONVERSATION_ID.fullmatch(conversation):
-        return [], []
+        return []
     try:
         harness = Path(server_home or Path.home()).joinpath(*HARNESS_DIR).resolve(strict=True)
         data = Path(account).joinpath(*ANTIGRAVITY_DATA).resolve(strict=True)
     except (OSError, RuntimeError):
-        return [], []
+        return []
     if not data.is_relative_to(harness) or data == harness:
-        return [], []
+        return []
 
     def own(path):
         try:
@@ -239,7 +240,7 @@ def antigravity_grants(account, conversation, server_home=None):
             return []
         return [real] if real == path and real.is_dir() and not path.is_symlink() else []
 
-    return own(data / "mcp" / "nexus_project"), own(data / "brain" / conversation)
+    return [*own(data / "mcp" / "nexus_project"), *own(data / "brain" / conversation)]
 
 
 def conversation_setup(setup, account, conversation):
@@ -247,10 +248,10 @@ def conversation_setup(setup, account, conversation):
     each call: the id is known only once the harness has begun the conversation, and its directory once agy made it."""
     if not conversation:
         return setup
-    reads, writes = antigravity_grants(account, conversation())
-    if not reads and not writes:
+    reads = antigravity_grants(account, conversation())
+    if not reads:
         return setup
-    return {**setup, "reads": [*setup["reads"], *reads], "writes": [*setup.get("writes", []), *writes]}
+    return {**setup, "reads": [*setup["reads"], *reads]}
 
 
 def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir):

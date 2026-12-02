@@ -328,19 +328,19 @@ def _antigravity(tmp):
 class AntigravityGrants(unittest.TestCase):
     """Emma, 2026-12-02: an MCP output over about 8 KB goes to <appDataDir>/brain/<conversation>/.system_generated/
     steps/<N>/output.txt, and the nexus-worker sub-agents' tool schemas are in <appDataDir>/mcp/nexus_project; the wall
-    let the AI read neither. It now writes its own conversation's directory and reads those schemas: nothing more."""
+    let the AI read neither. It now reads its own conversation's directory and those schemas, and writes neither: nothing
+    more."""
 
     def test_the_grant_is_exactly_this_conversations_directory_and_the_served_schemas(self):
         from nexus_rpc.project_tools import antigravity_grants
         with tempfile.TemporaryDirectory() as tmp:
             server, account, data = _antigravity(tmp)
-            reads, writes = antigravity_grants(account, MINE, server)
-            self.assertEqual(reads, [data / "mcp/nexus_project"])
-            self.assertEqual(writes, [data / "brain" / MINE])
+            reads = antigravity_grants(account, MINE, server)
+            self.assertEqual(reads, [data / "mcp/nexus_project", data / "brain" / MINE])
             # Never another conversation, brain/ whole, the data directory, or the login beside it.
             for path in (data / "brain" / THEIRS, data / "brain", data, account, data / "mcp"):
-                self.assertNotIn(path, reads + writes)
-            self.assertEqual(antigravity_grants(account, THEIRS, server)[1], [data / "brain" / THEIRS])
+                self.assertNotIn(path, reads)
+            self.assertEqual(antigravity_grants(account, THEIRS, server)[1], data / "brain" / THEIRS)
 
     def test_an_id_that_is_not_a_conversation_id_grants_nothing(self):
         from nexus_rpc.project_tools import antigravity_grants
@@ -349,7 +349,7 @@ class AntigravityGrants(unittest.TestCase):
             for bad in (None, "", ".", "..", f"../brain/{THEIRS}", f"{MINE}/..", f"{MINE}/../{THEIRS}", "/",
                         MINE.upper(), MINE + "\n", "brain", 7):
                 with self.subTest(bad=bad):
-                    self.assertEqual(antigravity_grants(account, bad, server), ([], []))
+                    self.assertEqual(antigravity_grants(account, bad, server), [])
 
     def test_a_link_or_a_missing_directory_is_never_granted(self):
         from nexus_rpc.project_tools import antigravity_grants
@@ -358,13 +358,14 @@ class AntigravityGrants(unittest.TestCase):
             # A conversation directory that is a link to another's (or to the account) would point the grant there.
             linked = "11111111-2222-4333-8444-555566667777"
             (data / "brain" / linked).symlink_to(data / "brain" / THEIRS)
-            self.assertEqual(antigravity_grants(account, linked, server)[1], [])
+            self.assertEqual(antigravity_grants(account, linked, server), [data / "mcp/nexus_project"])
             # Not made yet by agy: nothing, and the next call looks again.
-            self.assertEqual(antigravity_grants(account, "22222222-2222-4333-8444-555566667777", server)[1], [])
+            self.assertEqual(antigravity_grants(account, "22222222-2222-4333-8444-555566667777", server),
+                             [data / "mcp/nexus_project"])
             # The schemas' directory as a link: not read.
             (data / "mcp/nexus_project").rename(data / "mcp/elsewhere")
             (data / "mcp/nexus_project").symlink_to(data)
-            self.assertEqual(antigravity_grants(account, MINE, server), ([], [data / "brain" / MINE]))
+            self.assertEqual(antigravity_grants(account, MINE, server), [data / "brain" / MINE])
 
     def test_data_outside_the_servers_harness_directory_grants_nothing(self):
         from nexus_rpc.project_tools import antigravity_grants
@@ -372,12 +373,12 @@ class AntigravityGrants(unittest.TestCase):
             server, account, data = _antigravity(tmp)
             # The person's own ~/.gemini, as an account directory: never.
             (server / ".gemini/antigravity-cli/brain" / MINE).mkdir(parents=True)
-            self.assertEqual(antigravity_grants(server, MINE, server), ([], []))
+            self.assertEqual(antigravity_grants(server, MINE, server), [])
             # An account whose .gemini links out of the harness directory: never.
             other = server / ".nexus/server/harness/antigravity/other"
             other.mkdir()
             (other / ".gemini").symlink_to(server / ".gemini")
-            self.assertEqual(antigravity_grants(other, MINE, server), ([], []))
+            self.assertEqual(antigravity_grants(other, MINE, server), [])
 
     def test_the_shell_gets_the_grants_of_the_conversation_named_at_the_call(self):
         from nexus_rpc.project_tools import conversation_setup
@@ -394,8 +395,8 @@ class AntigravityGrants(unittest.TestCase):
                                         conversation_setup(setup, account, lambda: current["id"]))
             reads = [argv[i + 1] for i, a in enumerate(argv) if a == "--read"]
             writes = [argv[i + 1] for i, a in enumerate(argv) if a == "--write"]
-            self.assertEqual(reads, ["/sdk", str(data / "mcp/nexus_project")])
-            self.assertEqual(writes, ["/root", "/scratch", "/grant", str(data / "brain" / MINE), TMP])
+            self.assertEqual(reads, ["/sdk", str(data / "mcp/nexus_project"), str(data / "brain" / MINE)])
+            self.assertEqual(writes, ["/root", "/scratch", "/grant", TMP])
             self.assertEqual(setup["reads"], [Path("/sdk")])
 
     def test_the_driver_names_the_conversation_for_antigravity_only(self):
@@ -407,7 +408,7 @@ class AntigravityGrants(unittest.TestCase):
 
 
 class AntigravityGrantsInTheWall(unittest.IsolatedAsyncioTestCase):
-    async def test_the_wall_reaches_this_conversations_directory_and_no_other(self):
+    async def test_the_wall_reads_this_conversations_directory_writes_none_and_reaches_no_other(self):
         import asyncio
         from nexus_rpc.project_tools import antigravity_grants, shell
 
@@ -417,21 +418,25 @@ class AntigravityGrantsInTheWall(unittest.IsolatedAsyncioTestCase):
             root, scratch = server / "project", server / "scratch"
             root.mkdir()
             scratch.mkdir()
-            reads, writes = antigravity_grants(account, MINE, server)
-            setup = {"path": SYSTEM_PATH, "reads": reads, "env": {}, "writes": writes}
+            setup = {"path": SYSTEM_PATH, "reads": antigravity_grants(account, MINE, server), "env": {}}
             mine = data / "brain" / MINE
             ok = await asyncio.wait_for(shell(wall, root, scratch, f"cat {mine}/.system_generated/steps/7/output.txt "
-                                              f"{data}/mcp/nexus_project/project_shell.json && echo w > {mine}/note",
+                                              f"{data}/mcp/nexus_project/project_shell.json",
                                               setup), 60)
             self.assertFalse(ok["isError"], ok)
             self.assertIn("overflow", ok["content"][0]["text"])
-            self.assertEqual((mine / "note").read_text(), "w\n")
             for command in (f"cat {data}/brain/{THEIRS}/secret.txt", f"ls {data}/brain", f"cat {data}/antigravity-oauth-token",
-                            f"echo x > {data}/mcp/nexus_project/project_shell.json"):
+                            f"echo x > {data}/mcp/nexus_project/project_shell.json", f"echo w > {mine}/note",
+                            f"echo x > {mine}/.system_generated/steps/7/output.txt",
+                            f"ln -s {data}/antigravity-oauth-token {mine}/link"):
                 with self.subTest(command=command):
                     refused = await asyncio.wait_for(shell(wall, root, scratch, command, setup), 60)
                     self.assertTrue(refused["isError"], refused)
             self.assertEqual((data / "mcp/nexus_project/project_shell.json").read_text(), "{}\n")
+            # The conversation's directory is read only: agy writes its own files there, the AI's shell never.
+            self.assertFalse((mine / "note").exists())
+            self.assertFalse((mine / "link").is_symlink())
+            self.assertEqual((mine / ".system_generated/steps/7/output.txt").read_text(), "overflow\n")
 
 
 class SshStandIns(unittest.TestCase):
