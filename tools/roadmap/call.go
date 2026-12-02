@@ -9,7 +9,8 @@ import (
 	"strings"
 )
 
-// The driver supplies document contents. MCP arguments never become file paths or CLI flags.
+// The driver supplies document contents, or paths inside the AI's project: MCP arguments never become CLI flags, and a
+// path is read and written only through the project's os.Root (project), which nothing resolves outside of.
 type request struct {
 	Topic    string
 	Action   string
@@ -17,6 +18,13 @@ type request struct {
 	Page     *string
 	Source   string
 	Evidence map[string]string
+	// DataPath and PagePath name the roadmap data and its page in the AI's project, relative to it, in place of Data and
+	// Page: whole contents as arguments were impractical for a 335 KB roadmap and its 61 KB page (Rowan, 2026-12-02).
+	// render with PagePath writes the page there and answers one line.
+	DataPath string
+	PagePath string
+
+	project string // the AI's project directory, from the driver (mcp-call <project>), never from the request
 }
 
 func (r request) result() (string, error) {
@@ -42,6 +50,9 @@ func (r request) result() (string, error) {
 	}
 	if r.Source == "" {
 		r.Source = "docs/roadmap.sexp"
+	}
+	if r.DataPath != "" || r.PagePath != "" {
+		return r.fromPaths()
 	}
 	rm, err := Decode(r.Source, []byte(r.Data))
 	if err != nil {
@@ -73,7 +84,7 @@ func (r request) result() (string, error) {
 	return "Up to date", nil
 }
 
-func mcpCall(input io.Reader, out, diagnostic io.Writer) int {
+func mcpCall(input io.Reader, out, diagnostic io.Writer, project string) int {
 	const limit = 1024 * 1024
 	data, err := io.ReadAll(io.LimitReader(input, limit+1))
 	if err != nil || len(data) > limit {
@@ -85,6 +96,7 @@ func mcpCall(input io.Reader, out, diagnostic io.Writer) int {
 		fmt.Fprintln(diagnostic, "Invalid roadmap request")
 		return exitRefused
 	}
+	r.project = project
 	result, err := r.result()
 	if err != nil {
 		fmt.Fprintln(diagnostic, err)

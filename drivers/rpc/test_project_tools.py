@@ -650,6 +650,23 @@ class Roadmap(unittest.IsolatedAsyncioTestCase):
                     await writer.wait_closed()
 
 
+    def test_roadmap_paths_go_to_the_helper_with_the_project_as_its_root(self):
+        # Rowan, 2026-12-02: whole contents as arguments were impractical (335 KB data, 61 KB page). The project is the
+        # helper's context, from the driver; the paths are the AI's, read under it (tools/roadmap paths.go).
+        import subprocess
+        from nexus_rpc import roadmap_tool, tool_helper
+        props = roadmap_tool.TOOL["inputSchema"]["properties"]
+        self.assertTrue({"dataPath", "pagePath", "data", "page"} <= props.keys())
+        ok = subprocess.CompletedProcess([], 0, b"OK: wrote ROADMAP.md (3 bytes)\n", b"")
+        args = {"action": "render", "dataPath": "docs/roadmap.sexp", "pagePath": "ROADMAP.md"}
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=ok) as run, mock.patch.object(tool_helper.sys, "stderr"):
+            roadmap_tool.call("/srv/nexus-roadmap", args, "/work/project")
+        self.assertEqual(run.call_args.args[0], ["/srv/nexus-roadmap", "mcp-call", "/work/project"])
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=ok) as run, mock.patch.object(tool_helper.sys, "stderr"):
+            roadmap_tool.call("/srv/nexus-roadmap", {"action": "example"})
+        self.assertEqual(run.call_args.args[0], ["/srv/nexus-roadmap", "mcp-call"])
+
+
 class HelperLog(unittest.TestCase):
     def test_each_helper_call_logs_its_action_and_exit_never_an_argument(self):
         import io

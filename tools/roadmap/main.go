@@ -23,8 +23,12 @@ import (
 var version string
 
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "mcp-call" {
-		os.Exit(mcpCall(os.Stdin, os.Stdout, os.Stderr))
+	if (len(os.Args) == 2 || len(os.Args) == 3) && os.Args[1] == "mcp-call" {
+		project := ""
+		if len(os.Args) == 3 {
+			project = os.Args[2]
+		}
+		os.Exit(mcpCall(os.Stdin, os.Stdout, os.Stderr, project))
 	}
 	os.Exit(run("", os.Args[1:], os.Stdout, os.Stderr))
 }
