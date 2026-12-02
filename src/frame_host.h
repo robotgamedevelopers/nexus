@@ -457,7 +457,7 @@ private:
     sync::SignInNotices signInFeedback_;     // each session's sign-in notice, each with an end (sync/sign_in_notices.h)
     bool signInRunning(sync::SessionId session) const;
     std::map<std::string, PendingClaim> pendingClaims_; // until the offer changes or this link ends
-    // /login after preparation: the selected session/account waiting for verified enrollment.
+    // /select (or the sign-in card) after preparation: the selected session/account waiting for verified enrollment.
     struct PendingLogin {
         std::string account;
         std::optional<std::string> switchFrom;

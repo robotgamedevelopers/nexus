@@ -343,8 +343,9 @@ automatic selections get this choice. Forks can set `fable_fallback_model` in se
 
 ### Signing in to the right Claude account
 
-Type `/login` in an AI’s prompt and press Enter to open the account picker, or `/login <email>` to sign in to that
-account directly. Choose the address you want to use and sign in in the browser. That is all there is to it (Glenn,
+Type `/select` in an AI’s prompt and press Enter to open the account card, or `/select <email>` to go to that account
+directly: one signed out is signed in first, and the conversation moves to it once the login is there. Choose the
+address you want to use and sign in in the browser. That is all there is to it (Glenn,
 2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end.").
 
 The account's email only fills in Claude's login page. The login is kept under the account whose email Claude reports
@@ -365,7 +366,7 @@ rule (SignInAs, LoginIsItsAccounts), and `link_e2e_verified_claude` runs it thro
 ### The server's login switch
 
 The server also takes a sign-in claim that names a session and another of its AI's linked accounts as a switch (the
-window's `/login` signs out first instead, below, "Switching accounts"). The conversation stays on its account until the new sign-in succeeds; then it moves at
+window's `/select` signs in first and then switches, below, "Switching accounts"). The conversation stays on its account until the new sign-in succeeds; then it moves at
 once, its driver ends as soon as no turn is open, and the next one starts on the new account's own login. A sign-in
 that fails, is declined on the page or expires changes nothing: the conversation stays where it was and is told so.
 An account that is signed in already needs no browser: the conversation moves to it at once. Each account's login is
@@ -392,7 +393,7 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 ### Switching accounts
 
-Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/select <email>`, `/login <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
+Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/select <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
 
 Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 
@@ -402,15 +403,20 @@ Each configured account has a credential slot. The AI's roster determines which 
 - **The menu under the tab.** Double-tap the AI’s tab and hold the second press (on iPhone, use the AI’s name). The
   menu opens at once, just below the tab's highlight, its left edge on the highlight's. It lists the AI's
   signed-in accounts, the current one marked, and last **Log in to a new account…**. Keep the finger down,
-  slide onto an account and lift to select it for this conversation. The last row opens the signed-out slots for this AI. Choosing one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
+  slide onto an account and lift to select it for this conversation. The last row opens the `/select` card, every account linked to this AI. Choosing a signed-out one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
   no menu stays open for a tap. Slide mostly sideways instead and the menu closes and the tab moves, as a drag of
   a tab always did. A press on another tab is unchanged: a tap switches to it, a drag moves it. The tab and its
   label look exactly the same throughout.
-- **`/account`** opens the same list as a dialog. Its last row runs `/login`.
-- **`/login`** opens the centered card listing all configured emails for this AI. Choose an email to enroll its slot in the local browser. Once verified, the slot becomes available for switching. The conversation can continue on its current account during enrollment.
-- **`/login <email>`** (or the account's name in `accounts.json`) starts that account's sign-in at once, the same as
-  choosing it on the card. An email that is none of this AI's accounts gets one line naming the ones that are, and the
-  draft stays. Tab completes the email after `/login ` and `/select `.
+- **`/account`** opens the same list as a dialog. Its last row opens the `/select` card.
+- **`/select`** opens the centered card listing every account linked to this AI, signed in or not, the current one
+  marked. Choose a signed-in one and the conversation switches to it; choose a signed-out one and its sign-in opens in
+  the local browser, and the conversation switches to it once the login is verified. The conversation continues on its
+  current account while the sign-in runs.
+- **`/select <email>`** (or the account's name in `accounts.json`) does the same at once, as choosing it on the card.
+  It works with the sign-in card up and out of credits. An email that is none of this AI's accounts gets one line
+  naming the ones that are, and the draft stays. Tab completes the email after `/select `.
+- **`/login`** is gone (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the
+  same thing exactly"): typed, it is never sent, and one line says "Use /select <email>.", as `/switch` does.
 - **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/select` to change slots.
 
 The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.

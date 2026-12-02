@@ -390,7 +390,7 @@ if(NEXUS_WINDOW)
     set_tests_properties(keyboard_frames_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # Switching an AI's account (src/account_menu.h): the menu a press on the active AI's tab opens under its highlight,
-    # its gesture, layout and still frames, and the /account, /login and /logout commands, over the real frame code, a
+    # its gesture, layout and still frames, and the /account, /select and /logout commands, over the real frame code, a
     # kit with no window and a fake link. The system's fonts, made-up time.
     add_executable(nexus_account_menu_tests test_account_menu.cpp)
     target_compile_options(nexus_account_menu_tests PRIVATE ${NEXUS_WARNINGS})
