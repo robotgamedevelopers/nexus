@@ -469,10 +469,10 @@ struct View {
     // The share of the policy's prompt width the prompt box and the transcript's column take, applied at the next
     // frame's start: 1 on a desktop, style::kRegularWidthColumn on an iPad (main_ios.cpp).
     float columnScale = 1;
-    // The AI's replies take the column's whole width rather than the policy's reply_width, applied at the next frame's
-    // start: false on a desktop and an iPad, true on a compact width (an iPhone, main_ios.cpp), where the policy's share
-    // wraps a reply at about half the screen.
-    bool fullWidthReplies = false;
+    // The AI's replies and the person's messages take the column's whole width rather than the policy's reply_width and
+    // person_bubble_max_percent (two thirds each), applied at the next frame's start: false on a desktop, true on an
+    // iPad and an iPhone (main_ios.cpp, ui_flags.mobile_full_width_replies), where two thirds wraps text short.
+    bool fullWidthMessages = false;
     // The dialogs typed into (the server, a secret) stand at the window's top rather than its centre: true on iOS and
     // iPadOS (main_ios.cpp), where the on-screen keyboard covers the window's lower part and a modal is placed over
     // the whole window.

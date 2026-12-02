@@ -3460,10 +3460,18 @@ void longInlineCommandWrapsInTheReply() {
     }
 }
 
+// A person's message, sent or held, is right aligned and wraps at two thirds of the conversation's width on a desktop
+// (ui_style.person_bubble_max_percent), whatever the window's width: no cap of half the window (Glenn, 2026-12-02: "The
+// human text bubble is limited to 50%", of a cap he never asked for). On an iPad and an iPhone (View::fullWidthMessages)
+// it takes the conversation's whole width (Glenn, 2026-12-02: "Both limits collapse when we are on smaller platforms like
+// ipad and phone.").
 void personBubblesWrapFromTheRight() {
-    for (const float viewport : {1000.0f, 1600.0f}) {
+    for (const bool mobile : {false, true})
+    for (const float viewport : {1000.0f, 1600.0f, 2560.0f}) {
         Harness h;
         h.extent = h.view.extent = {viewport, 1400};
+        h.view.fullWidthMessages = mobile;
+        const float share = mobile ? 1.f : 2.f / 3.f;
         std::string text;
         for (int i = 0; i < 30; ++i) text += "A message long enough to wrap across several lines. ";
         h.model.append(0, {EntryKind::Person, text});
@@ -3474,7 +3482,11 @@ void personBubblesWrapFromTheRight() {
         const auto row = h.bounds(entries.front());
         const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries.front()));
         CHECK(near(bubble.right, row.right));
-        CHECK(near(bubble.right - bubble.left, std::min(viewport / 2, (row.right - row.left) * 2 / 3)));
+        CHECK(near(bubble.right - bubble.left, (row.right - row.left) * share));
+        CHECK(bubble.right - bubble.left > viewport * 0.6f);
+        if (!near(bubble.right - bubble.left, (row.right - row.left) * share))
+            std::fprintf(stderr, "person bubble %g of row %g in a %g window (mobile %d)\n", bubble.right - bubble.left,
+                row.right - row.left, viewport, int(mobile));
         CHECK(bubble.bottom - bubble.top > h.look.ui.line_pitch * 2);
         h.model.set_draft(0, text);
         h.model.hold_draft(0);
@@ -3482,7 +3494,7 @@ void personBubblesWrapFromTheRight() {
         const auto heldRow = h.bounds(h.entries().back());
         const auto held = h.bounds(prLayoutNodeFirstChild(h.tree, h.entries().back()));
         CHECK(near(held.right, heldRow.right));
-        CHECK(near(held.right - held.left, std::min(viewport / 2, (heldRow.right - heldRow.left) * 2 / 3)));
+        CHECK(near(held.right - held.left, (heldRow.right - heldRow.left) * share));
     }
 }
 
@@ -3825,7 +3837,7 @@ void sentBubblesBalanceShortWraps() {
         if (entries.size() != 2) continue;
         const auto person = bubbleWrap(h, entries[0]);
         const auto ai = bubbleWrap(h, entries[1]);
-        const float cap = std::min(viewport / 2, person.row * 2 / 3);
+        const float cap = person.row * 2 / 3;
         std::printf("n=%d person lines=%d bubble=%.1f cap=%.1f widest=%.1f last=%.1f ai lines=%d bubble=%.1f row=%.1f\n",
             n, person.lines, person.bubble, cap, person.widest, person.last, ai.lines, ai.bubble, ai.row);
         CHECK(near(person.bubbleRight, person.rowRight));
@@ -3850,7 +3862,7 @@ void sentBubblesBalanceShortWraps() {
     one.frame();
     one.frame();
     const auto hi = bubbleWrap(one, one.entries().front());
-    const float hiCap = std::min(viewport / 2, hi.row * 2 / 3);
+    const float hiCap = hi.row * 2 / 3;
     std::printf("hi lines=%d bubble=%.1f cap=%.1f\n", hi.lines, hi.bubble, hiCap);
     CHECK(hi.lines == 1);
     CHECK(hi.bubble < hiCap - 24);
@@ -3858,14 +3870,14 @@ void sentBubblesBalanceShortWraps() {
     Harness held;
     held.extent = held.view.extent = {viewport, 800};
     std::string shortText;
-    for (int i = 0; i < 2; ++i) shortText += unit;
+    for (int i = 0; i < 3; ++i) shortText += unit;
     shortText += "zz";
     held.model.set_draft(0, shortText);
     held.model.hold_draft(0);
     held.frame();
     held.frame();
     const auto waiting = bubbleWrap(held, held.entries().back());
-    const float heldCap = std::min(viewport / 2, waiting.row * 2 / 3);
+    const float heldCap = waiting.row * 2 / 3;
     std::printf("held lines=%d bubble=%.1f cap=%.1f\n", waiting.lines, waiting.bubble, heldCap);
     CHECK(waiting.lines == 2);
     CHECK(waiting.bubble < heldCap - 24);
@@ -3879,7 +3891,7 @@ void sentBalanceMeasuresOnce() {
     Harness h;
     h.extent = h.view.extent = {1200, 2000};
     std::string text;
-    for (int i = 0; i < 2; ++i) text += "alpha bravo charlie delta ";
+    for (int i = 0; i < 3; ++i) text += "alpha bravo charlie delta ";
     text += "zz";
     for (int i = 0; i < 6; ++i) h.model.append(0, {EntryKind::Person, text + " " + std::to_string(i)});
     h.frame();
@@ -3890,7 +3902,8 @@ void sentBalanceMeasuresOnce() {
     std::fprintf(stderr, "balance layouts: first frames %zu, four more frames %zu\n", first, again - first);
     CHECK(first > 0);
     CHECK(again == first);
-    h.extent = h.view.extent = {1000, 2000};
+    // A width the harness's first frame (at its default 1000) has not already measured.
+    h.extent = h.view.extent = {900, 2000};
     h.frame();
     h.frame();
     const auto resized = h.view.typesetLayouts;
@@ -3939,7 +3952,7 @@ void warningsUseReplyWidthFromTheLeft() {
     for (int i = 0; i < 20; ++i) text += warning;
     h.model.append(0, {EntryKind::Notice, text});
     for (bool mobile : {false, true}) {
-        h.view.fullWidthReplies = mobile;
+        h.view.fullWidthMessages = mobile;
         h.frame(); h.frame();
         const auto entry = h.entries().front();
         const auto row = h.bounds(entry);
@@ -9431,13 +9444,13 @@ void regularWidthNarrowsThePromptAndTheColumn() {
             narrow.right, column.left, column.right, narrowColumn.left, narrowColumn.right);
 }
 
-// An AI reply's paragraphs and its bullets wrap at transcript_style.reply_measure (default 75 characters),
-// the same width. A paragraph that still runs near the column, or a bullet that still wraps at reply_width, fails.
+// An AI reply's paragraphs and its bullets wrap at transcript_style.reply_measure (default 160 characters, so that on
+// a desktop two thirds binds first: desktopRepliesWrapAtTwoThirds), the same width. Set to 75 here, where it binds. A paragraph that still runs near the column, or a bullet that still wraps at reply_width, fails.
 void replyParagraphsAndBulletsShareTheMeasure() {
-    CHECK(TranscriptStyle{}.replyMeasure == 75.f);
+    CHECK(TranscriptStyle{}.replyMeasure == 160.f);
     TranscriptStyle style;
     std::string why;
-    CHECK(readTranscriptStyleJson("{}", style, why) && style.replyMeasure == 75.f);
+    CHECK(readTranscriptStyleJson("{}", style, why) && style.replyMeasure == 160.f);
     CHECK(readTranscriptStyleJson(R"({"reply_measure":40})", style, why) && style.replyMeasure == 40.f);
     why.clear();
     CHECK(!readTranscriptStyleJson(R"({"reply_measure":0})", style, why));
@@ -9468,6 +9481,7 @@ void replyParagraphsAndBulletsShareTheMeasure() {
 
     Harness h;
     h.extent = h.view.extent = {2400, 1600};
+    h.view.windowApp.transcriptStyle.replyMeasure = 75.f;
     h.model.append(0, {EntryKind::AI, source});
     h.frame();
     h.frame();
@@ -9499,7 +9513,7 @@ void replyParagraphsAndBulletsShareTheMeasure() {
     CHECK(para40 < para - 200.f && bull40 < bull - 200.f);
 }
 
-// The measure is the prose's alone. A fenced code block in the same reply keeps the reply's whole width (reply_width),
+// The measure (75 characters here, where it binds) is the prose's alone. A fenced code block in the same reply keeps the reply's whole width (reply_width),
 // as it had before the measure, and wraps there; a reply that is one plain paragraph (no Markdown, drawn as one label)
 // takes the measure as a Markdown paragraph does. Red when the measure narrows the code or misses the plain reply.
 void replyMeasureLeavesCodeWholeAndTakesPlainReplies() {
@@ -9524,6 +9538,7 @@ void replyMeasureLeavesCodeWholeAndTakesPlainReplies() {
     };
     Harness h;
     h.extent = h.view.extent = {2400, 1600};
+    h.view.windowApp.transcriptStyle.replyMeasure = 75.f;
     h.model.append(0, {EntryKind::AI, prose + "\n\n```\n" + code + "\n```"});
     h.frame();
     h.frame();
@@ -9545,6 +9560,7 @@ void replyMeasureLeavesCodeWholeAndTakesPlainReplies() {
 
     Harness one;
     one.extent = one.view.extent = {2400, 1600};
+    one.view.windowApp.transcriptStyle.replyMeasure = 75.f;
     plain.pop_back();   // no trailing space: the source is the one plain paragraph, drawn as one label
     one.model.append(0, {EntryKind::AI, plain});
     one.frame();
@@ -9623,7 +9639,56 @@ void replyOrphansInTheWindow() {
     }
 }
 
-// An iPhone's compact width (View::fullWidthReplies): an AI's reply takes the transcript column's whole width, where
+// On a desktop an AI reply's prose wraps at two thirds of the conversation's width (transcript_style.reply_width), at
+// every common window width up to a 6K display's full screen: the measure (transcript_style.reply_measure) never binds
+// first and holds a reply to under half the window (Glenn, 2026-12-02: "It seems you have set the AI to have a 50% width
+// limit on text, but it's supposed to be 2/3rds"). On an iPad and an iPhone (View::fullWidthMessages) it takes the
+// column's whole width.
+void desktopRepliesWrapAtTwoThirds() {
+    struct Case { bool mobile; float viewport; };
+    // Desktop windows from the shipped default to a 6K display's full screen; an iPhone, and an iPad's widths.
+    for (const auto [mobile, viewport] : {Case{false, 1000.f}, Case{false, 1600.f}, Case{false, 2560.f}, Case{false, 3008.f},
+             Case{true, 402.f}, Case{true, 1024.f}, Case{true, 1366.f}}) {
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        h.view.fullWidthMessages = mobile;
+        std::string reply;
+        for (int i = 0; i < 12; ++i) reply += "The nightly went red in the link walk when the window reconnected early. ";
+        h.model.append(0, {EntryKind::AI, reply});
+        h.frame();
+        h.frame();
+        const auto entries = h.entries();
+        CHECK(!entries.empty());
+        if (entries.empty()) continue;
+        float left = 1e9f, right = -1e9f;
+        std::vector<PrLayoutNode> stack{entries.back()};
+        while (!stack.empty()) {
+            const auto node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const auto raw = prLayoutNodeText(h.tree, node);
+                PrLayoutRect lines[64]{};
+                const auto n = prLayoutNodeTextRangeBoxes(h.tree, node, 0, uint32_t(raw.size), PrLayoutCoordinates_Viewport, lines, 64);
+                for (uint32_t i = 0; i < n && i < 64; ++i) {
+                    left = std::min(left, prLayoutUnitToPx(lines[i].left));
+                    right = std::max(right, prLayoutUnitToPx(lines[i].right));
+                }
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
+        const PrRect column = h.bounds(h.view.items[h.active().id].column);
+        const float text = right - left, share = text / (column.right - column.left);
+        // Two thirds of the column less the panel's padding, and a word's slack at a line's end; on a phone the padding and
+        // that slack are a larger part of the column, and two thirds would still leave it under 0.67.
+        const bool ok = mobile ? share > 0.75f : share > 0.58f && share < 2.f / 3.f + 0.01f;
+        CHECK(ok);
+        if (!ok) std::fprintf(stderr, "reply text %g of column %g (%g) in a %g window (mobile %d)\n", text,
+            column.right - column.left, share, viewport, int(mobile));
+    }
+}
+
+// An iPhone's compact width (View::fullWidthMessages): an AI's reply takes the transcript column's whole width, where
 // the policy's reply_width (two thirds by default) wraps it at about half the screen. The column holds the panel's
 // padding, so the whole width is the panel's inside: a reply half as wide again, and most of the column.
 void compactWidthRepliesTakeTheWholeColumn() {
@@ -9665,7 +9730,7 @@ void compactWidthRepliesTakeTheWholeColumn() {
     float text = 0, column = 0;
     widths(&text, &column);
     CHECK(column > 100 && text < column * 0.7f);
-    h.view.fullWidthReplies = true;
+    h.view.fullWidthMessages = true;
     h.frame();
     h.frame();
     float fullText = 0, fullColumn = 0;
@@ -10453,7 +10518,7 @@ void profileKnobsReachTheWindow() {
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--stella-shot") return stellaShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); desktopRepliesWrapAtTwoThirds(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
@@ -11122,6 +11187,7 @@ int main(int argc, char** argv) {
     dashboardKeepsRosterDiagnosticsOffscreen();
     regularWidthNarrowsThePromptAndTheColumn();
     compactWidthRepliesTakeTheWholeColumn();
+    desktopRepliesWrapAtTwoThirds();
     aFailedLinkShowsOnTheDashboard();
     typingFillsTheActiveDraft();
     enterHoldsAndEmptyEnterSendsExactlyTheText();
