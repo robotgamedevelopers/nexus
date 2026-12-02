@@ -57,6 +57,27 @@ int main() {
     CHECK(plan("Enter", "", 2, true, true) == Delivery::Release);
     CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold);
     CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::Release);
+    // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages
+    // ready to send, and I have sent them, but the AI has not actually processed them yet."): over every prompt key,
+    // draft, queue, working or idle, and held or not, the client plans the take only for an empty Enter while the AI
+    // works with prompts the server holds and nothing held, and never a stop; and the server takes only with a turn
+    // open and prompts queued. Plant: drop `queued > 0` from window.star's take, or the server's, and this fails.
+    for (const char* key : {"Enter", "Command+Enter"})
+        for (const std::string text : {"", "  \n", "more"})
+            for (std::size_t queued : {std::size_t{0}, std::size_t{1}, std::size_t{3}})
+                for (bool busy : {false, true})
+                    for (bool held : {false, true}) {
+                        const Delivery d = plan(key, text, queued, busy, held);
+                        const bool sent = std::string(key) == "Enter" && text.find_first_not_of(" \n") == std::string::npos &&
+                            queued > 0 && busy && !held;
+                        CHECK((d == Delivery::TakeQueue) == sent);
+                        CHECK(d != Delivery::Stop);
+                    }
+    for (bool open : {false, true})
+        for (std::size_t queued : {std::size_t{0}, std::size_t{1}, std::size_t{3}}) {
+            join.clear();
+            CHECK(nexus::policy::takeQueue(server, {}, open, queued, join, why) == (open && queued > 0));
+        }
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
