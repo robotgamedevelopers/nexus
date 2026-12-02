@@ -95,6 +95,17 @@ void FrameHost::keepTerminals() {
 #endif
 }
 
+void FrameHost::keepComposers() {
+    if (!keep || model == nullptr)
+        return;
+    auto changes = composers.step(*model);
+    if (changes.empty() || composerStore == nullptr || !keptServer(host))
+        return;
+    std::string error;
+    if (!saveComposerChange(*composerStore, ComposerChange{host, std::move(changes)}, &error))
+        std::fprintf(stderr, "nexus: %s\n", error.c_str());
+}
+
 void FrameHost::personSelected() {
     strip.personSelected();
     layout.personSelected();
@@ -179,6 +190,8 @@ void FrameHost::takeAIs(const sync::Sessions& state) {
             std::fprintf(stderr, "nexus: %s\n", error.c_str());
         }
     }
+    // The held messages and drafts saved for the AIs whose tabs arrived, given back the frame they arrive.
+    keepComposers();
     const bool ais = strip.hasAIs();
     if (ais) {
         view->notice.clear();
@@ -1815,6 +1828,7 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
     {
         HitchScope scope(hitch, Phase::Keep);
         keepTerminals();
+        keepComposers();
     }
     view->time = time;
     {

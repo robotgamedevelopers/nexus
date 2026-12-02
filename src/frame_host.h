@@ -315,6 +315,12 @@ struct FrameHost {
     // the host cannot key a draft: tab_order.h KeptChange, keptServer).
     sync::AIStrip strip;
     const KeptDraftsStore* keptStore = nullptr;
+    // Every AI tab's held message and draft, kept across launches (tab_order.h ComposerKeeper): given back as each AI's
+    // tab arrives, and each change saved in `composerStore` for this window's server, `host` (with `keep`, and unless
+    // its file did not read or the host cannot key an entry).
+    ComposerKeeper composers;
+    const ComposerStore* composerStore = nullptr;
+    void keepComposers();
     // A tab chosen by the person (view.h selected): the saved selection no longer waits for the AIs.
     void personSelected();
 
