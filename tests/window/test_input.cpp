@@ -3528,9 +3528,9 @@ bool evenLines(const std::vector<PrRect>& lines) {
     return lines.back().right - lines.back().left >= 0.8f * longest;
 }
 
-// A sent bubble of several paragraphs is balanced over all its lines at once: one width for the bubble, the narrowest
-// that gives no paragraph a line more than the widest bubble does, so a paragraph that wraps comes out as near-equal
-// lines rather than a full line and a short tail (Glenn, 2026-12-02: "It's the long last line not being balanced into
+// A sent bubble of several paragraphs is balanced over all its lines at once: one width for the bubble, the one that
+// balances all its lines best, so a paragraph that wraps comes out as near-equal lines rather than a full line and a
+// short tail (Glenn, 2026-12-02: "It's the long last line not being balanced into
 // two closer sized lines.", "Basically, the idea is to present the most aesthetically pleasing wrap", "considering all
 // lines"). His bubble was three queued prompts merged by the empty-Enter take-queue (the nudge): the merged text is
 // balanced afresh at that merge, as a fresh bubble of the same text would be, never at a width of the three before it.
@@ -3603,31 +3603,36 @@ void sentParagraphsBalanceTogether() {
 const std::string kSecondParagraph =
     "A second paragraph that wraps as well, so the one width of the bubble is chosen over the lines of both of them together.";
 
-// The worst tail of the wrapped paragraphs of `entry`: the least, over each of `paragraphs` that wraps, of its last
-// line's width over its longest line's. 1 when none wraps.
-float worstTail(const Harness& h, PrLayoutNode entry, const std::vector<std::string>& paragraphs) {
-    float worst = 1;
+// Balanced over all the bubble's lines (Glenn, 2026-12-02: "what width balances all paras best", "considering all
+// lines", "Just balance the text out nicely. the end!"): against the widest line of the bubble, each line of a
+// paragraph that wraps is near it (0.8 of it) and no paragraph ends in a short tail (its last line at least 0.6 of it).
+// Judged on the lines as drawn, in the platform's face, whatever count of lines that takes.
+bool balancedOverAllLines(const Harness& h, PrLayoutNode entry, const std::vector<std::string>& paragraphs) {
+    std::vector<std::vector<PrRect>> wrapped;
+    float widest = 0;
     for (const auto& paragraph : paragraphs) {
-        const auto lines = textLines(h, entry, paragraph);
-        if (lines.size() < 2) continue;
-        float longest = 0;
-        for (const auto& line : lines) longest = std::max(longest, line.right - line.left);
-        worst = std::min(worst, (lines.back().right - lines.back().left) / longest);
-        std::printf("  paragraph of %zu lines:", lines.size());
-        for (const auto& line : lines) std::printf(" %.1f", line.right - line.left);
-        std::printf("\n");
+        auto lines = textLines(h, entry, paragraph);
+        if (lines.empty()) return false;
+        for (const auto& line : lines) widest = std::max(widest, line.right - line.left);
+        if (lines.size() > 1) wrapped.push_back(std::move(lines));
     }
-    return worst;
+    bool balanced = !wrapped.empty();
+    for (const auto& lines : wrapped) {
+        std::printf("  paragraph of %zu lines:", lines.size());
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            const float share = (lines[i].right - lines[i].left) / widest;
+            std::printf(" %.2f", share);
+            if (share < (i + 1 == lines.size() ? 0.6f : 0.8f)) balanced = false;
+        }
+        std::printf(" of %.1f\n", widest);
+    }
+    return balanced;
 }
 
-// Two paragraphs that both wrap share the bubble's one width, the width that balances all paragraphs best (Glenn,
-// 2026-12-02: "what width balances all paras best", "you should wholistically balance the whole thing"). Every wrap
-// one width can give these at 1200 without a line more, as the measure found them (2026-12-02; first paragraph |
-// second): 527.6 14.2 | 530.5 490.3 347.0, then 527.6 14.2 | 486.9 490.3 390.7, 435.9 105.9 | 486.9 490.3 390.7,
-// 435.9 105.9 | 486.9 434.3 446.7, and 435.9 105.9 | 453.2 467.9 446.7. A width under the last gives the second
-// paragraph a fourth line. So the first paragraph's tail is a quarter of its line at best: a wider width leaves it
-// shorter, never longer. The best of these is the last, and the check is that the bubble takes it: no paragraph gains
-// a line, the second comes out even, and the first keeps that tail (0.24 of its line as drawn) and no worse.
+// Two paragraphs that both wrap share the bubble's one width, the width that balances all their lines best: a short
+// first paragraph just past the widest bubble, split near its middle, and a longer second that takes as many lines as
+// that width gives it. Before 2026-12-02 the measure kept each paragraph's line count at the cap, which left the
+// first paragraph a tail of a quarter of its line (0.24 with SF, 0.21 with DejaVu).
 void sentWrappedParagraphsBalanceTogether() {
     constexpr float viewport = 1200;
     const std::string first = justPastTheWidest(viewport);
@@ -3640,12 +3645,8 @@ void sentWrappedParagraphsBalanceTogether() {
     const auto entries = h.entries();
     CHECK(entries.size() == 1);
     if (entries.size() != 1) return;
-    const float worst = worstTail(h, entries[0], {first, kSecondParagraph});
-    std::printf("two wrapped paragraphs at %.0f: worst tail %.2f\n", viewport, worst);
-    CHECK(textLines(h, entries[0], first).size() == 2);
-    CHECK(textLines(h, entries[0], kSecondParagraph).size() == 3);
-    CHECK(evenLines(textLines(h, entries[0], kSecondParagraph)));
-    CHECK(worst >= 0.23f);
+    std::printf("two wrapped paragraphs at %.0f:\n", viewport);
+    CHECK(balancedOverAllLines(h, entries[0], {first, kSecondParagraph}));
     const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
     CHECK(near(bubble.right, h.bounds(entries[0]).right));
 }
@@ -3726,8 +3727,10 @@ BubbleWrap bubbleWrap(const Harness& h, PrLayoutNode entry) {
     return w;
 }
 
-// A sent bubble of up to 4 lines takes the narrowest width that keeps that line count. A longer one keeps the cap.
-// An AI reply of the same words stays at the reply width. The counts 2, 3, 4 and 5+ all occur for n from 1 to 16 at 1200.
+// A sent bubble that wraps to up to 4 lines at the cap is balanced: the width whose lines are the most even, as many
+// lines as that takes, with no stub (its last line most of the widest) and inside the cap. One that wraps to five or
+// more at the cap keeps the cap. An AI reply of the same words stays at the reply width. Both kinds occur for n from 1
+// to 16 at 1200.
 void sentBubblesBalanceShortWraps() {
     constexpr float viewport = 1200.f;
     bool seen[6]{};
@@ -3752,22 +3755,20 @@ void sentBubblesBalanceShortWraps() {
             n, person.lines, person.bubble, cap, person.widest, person.last, ai.lines, ai.bubble, ai.row);
         CHECK(near(person.bubbleRight, person.rowRight));
         CHECK(std::abs(ai.bubble - ai.row * 2.f / 3.f) < 1.f);
-        // Balancing never changes the line count, so person.lines is the count at the cap. Which n gives which count
-        // depends on the face (the regular weight is narrower than the bold this test was first written for), so the
-        // checks go by the count: two to four lines balanced (no stub: the last line most of the widest, the bubble
-        // inside the cap), five and more on the cap, one line its own width.
-        if (person.lines >= 2 && person.lines <= 4) {
-            seen[person.lines] = true;
+        // Which n gives which count depends on the face, so the checks go by what is drawn: a bubble on the cap holds
+        // five lines or more (it was not balanced); any other that wraps is balanced (no stub: the last line most of
+        // the widest, the bubble inside the cap); one line is its own width.
+        if (person.lines >= 2 && near(person.bubble, cap)) {
+            seen[0] = true;
+            CHECK(person.lines >= 5);
+        } else if (person.lines >= 2) {
+            seen[1] = true;
             CHECK(person.bubble <= cap + 1.f);
             CHECK(person.last >= person.widest * 0.6f);
         }
-        if (person.lines >= 5) {
-            seen[5] = true;
-            CHECK(near(person.bubble, cap));
-        }
         if (n == 1) CHECK(person.lines == 1 && person.bubble < cap - 24);
     }
-    CHECK(seen[2] && seen[3] && seen[4] && seen[5]);
+    CHECK(seen[0] && seen[1]);
     Harness one;
     one.extent = one.view.extent = {viewport, 800};
     one.model.append(0, {EntryKind::Person, "Hi"});

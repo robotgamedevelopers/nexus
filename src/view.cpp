@@ -2394,9 +2394,9 @@ struct Builder {
         return widest - 2 * look.ui.bubble_padding_x * k();
     }
 
-    // The border-box max-width of a sent bubble, CSS text-wrap: balance over all its lines at once: the one width that
-    // balances all its paragraphs best, among those that give no paragraph a line more (Glenn, 2026-12-02: "what width
-    // balances all paras best", "the most aesthetically pleasing wrap", "considering all lines"). It applies when some
+    // The border-box max-width of a sent bubble, balanced over all its lines at once: the one width that balances all
+    // its paragraphs best (Glenn, 2026-12-02: "what width balances all paras best", "the most aesthetically pleasing
+    // wrap", "considering all lines", "Just balance the text out nicely. the end!"). It applies when some
     // paragraph (the text between line feeds) wraps and none wraps to more than four lines. Zero keeps today's cap: no
     // paragraph wraps, one wraps to five or more, a quote (its bar indents the text), or a word already wider than the
     // cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
@@ -2461,29 +2461,34 @@ struct Builder {
         }
         if (longest > innerCap + 0.5f) return 0;
         // The wraps the text can take at one width, widest first: a wrap changes only when the width drops below its
-        // widest line, so each step sets the text half a pixel under the last wrap's widest line, until a line is added or a
-        // word would split. Each wrap is costed at its own width (its widest line), over every line of every paragraph
-        // that wraps: the room each line leaves, squared, the last line's three times over, since a short tail is what
-        // looks worst. One-line paragraphs cost nothing. The cheapest wins; a tie goes to the narrower.
+        // widest line, so each step sets the text half a pixel under the last wrap's widest line, down to half the cap
+        // or a word that would split. A narrower width may give a paragraph more lines: that is fine when the whole
+        // reads better (Glenn, 2026-12-02: "Just balance the text out nicely. the end!"). Each wrap is costed at its
+        // own width (its widest line), over every line of every paragraph that wraps: the room each line leaves as a
+        // share of that width, squared, the last line's three times over, since a short tail is what looks worst. A
+        // line more is a term more, so a narrower wrap wins only when it is more even. One-line paragraphs cost nothing.
+        // The cheapest wins; a tie goes to the wider, the fewer lines.
         float best = innerCap, bestCost = std::numeric_limits<float>::max();
         float width = innerCap;
-        for (int step = 0; step < 64 && width >= longest - 0.5f; ++step) {
-            if (linesAt(width) != lines) break;
+        const float narrowest = std::max(longest - 0.5f, innerCap / 2);
+        for (int step = 0; step < 64 && width >= narrowest; ++step) {
+            const uint32_t count = linesAt(width);
             float widest = 0;
-            for (uint32_t i = 0; i < lines; ++i) widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            for (uint32_t i = 0; i < count; ++i) widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            if (!(widest > 0)) break;
             float cost = 0;
-            for (uint32_t i = 0, first = 0; i < lines; ++i) {
+            for (uint32_t i = 0, first = 0; i < count; ++i) {
                 const auto line = prTextLayoutLine(tabLayout.get(), i);
                 const bool last = line.end == 0 || line.end >= text.size() || text[line.end - 1] == '\n';
                 if (!last) continue;
                 if (i > first)
                     for (uint32_t j = first; j <= i; ++j) {
-                        const float room = widest - prTextLayoutLine(tabLayout.get(), j).width;
+                        const float room = (widest - prTextLayoutLine(tabLayout.get(), j).width) / widest;
                         cost += room * room * (j == i ? 3 : 1);
                     }
                 first = i + 1;
             }
-            if (cost <= bestCost) { bestCost = cost; best = widest; }
+            if (cost < bestCost) { bestCost = cost; best = widest; }
             width = std::min(width, widest) - 0.5f;
         }
         // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
