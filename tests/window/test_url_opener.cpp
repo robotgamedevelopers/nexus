@@ -145,10 +145,20 @@ void until(F done) {
 
 void done() {
     auto seen = std::make_shared<std::atomic<int>>(0);
+    // Slow to let go (its copy in the thread is the last to go): a close that left the thread, rather than joined it,
+    // returns while the thread still holds it.
+    struct Slow {
+        std::shared_ptr<std::atomic<int>> seen;
+        Slow(std::shared_ptr<std::atomic<int>> s) : seen(std::move(s)) {}
+        Slow(const Slow&) = default;
+        ~Slow() {
+            for (int i = 0; i < 20000; ++i) std::this_thread::yield();
+        }
+    };
     TestClock time;
     time.frozen = true;     // a close that waited on the clock would never end
     {
-        UrlOpener urls([seen](const std::string&, OpenerCall&) { ++*seen; }, time.clock());
+        UrlOpener urls([slow = Slow(seen)](const std::string&, OpenerCall&) { ++*slow.seen; }, time.clock());
         urls.open("https://a.example/done");
         until([&] { return urls.opened() == 1; });
     }
