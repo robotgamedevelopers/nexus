@@ -1498,7 +1498,7 @@ rlim_t addressSpace() {
     while (std::fgets(line, sizeof line, f) != nullptr)
         if (std::strncmp(line, "VmSize:", 7) == 0) kib = std::strtoull(line + 7, nullptr, 10);
     std::fclose(f);
-    return kib * 1024 + 256ull * 1024 * 1024;
+    return kib * 1024 + kEvaluatorMemory;
 }
 #endif
 
