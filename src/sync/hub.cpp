@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <deque>
+#include <functional>
 #include <memory>
 
 #include "sync/client.h"
@@ -801,7 +803,12 @@ bool Hub::giveNotes(SessionId id) {
     bool any = false;
     givingNotes_ = true;
     for (std::size_t i = 0; i < notes.size(); ++i) {
-        const std::string key = "note-" + std::to_string(goalClock_()) + "-" + std::to_string(id) + "-" + std::to_string(i);
+        // The note's own text is in its key: two notes given at the same millisecond (a restart inside one tick) are
+        // two messages, never one receipt read as already delivered.
+        char text[17];
+        std::snprintf(text, sizeof text, "%016llx", static_cast<unsigned long long>(std::hash<std::string>{}(notes[i])));
+        const std::string key = "note-" + std::to_string(goalClock_()) + "-" + std::to_string(id) + "-" +
+            std::to_string(i) + "-" + text;
         const std::string prompt = "Nexus friend status (from Nexus itself; no reply is needed)\n\n" + notes[i];
         std::string why;
         if (deliverBus(to, key, "friends", notes[i], prompt, &why, id, true)) any = true;
