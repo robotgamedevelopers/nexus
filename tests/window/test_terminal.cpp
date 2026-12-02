@@ -168,6 +168,16 @@ void aShellRunsAndItsTabClosesWhenItExits() {
     h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     h.key(PrAppKey('C'), PrAppKeyCode_KeyC, PrAppModifierFlag_Control);
     CHECK(h.model.tab_count() == 2);
+    // The shell's prompt after the interrupt, on a line below the echoed ^C. A shell that reads `exit` before it takes
+    // its SIGINT drops it with the interrupted line ("$ ^Cexit", then a fresh prompt), so `exit` waits for that prompt.
+    const bool dropped = h.until([&] {
+        const std::string screen = h.terminals->text(id);
+        const std::size_t at = screen.rfind("^C");
+        return at != std::string::npos && screen.find("\n$", at) != std::string::npos;
+    });
+    if (!dropped)
+        std::fprintf(stderr, "  screen after Control-C:\n%s\n", h.terminals->text(id).c_str());
+    CHECK(dropped);
     h.typeLine("exit");
     const bool closed = h.until([&] { return h.model.tab_count() == 1; });
     if (!closed)
@@ -194,8 +204,18 @@ void aPreparedPromptIsVisibleOnTheOpenFrame() {
         h.terminals->directory = dir.string();
         h.terminals->keepShellReady = true;
         for (int tab = 0; tab < 2; ++tab) {
+            // The prepared shell, held by the window with its prompt on its screen: Command-T before then opens a shell
+            // that is still starting, or one whose prompt has not reached its screen yet, which is not this case.
             std::string pid;
-            CHECK(h.until([&] { return bool(std::ifstream(marker) >> pid); }));
+            const bool prepared = h.until([&] {
+                if (pid.empty() && !(std::ifstream(marker) >> pid))
+                    pid.clear();
+                return !pid.empty() && h.terminals->spareText().find("ready-" + pid + ">") != std::string::npos;
+            });
+            if (!prepared)
+                std::fprintf(stderr, "Open %d, shell %s, prepared screen %.200s\n", tab, pid.c_str(),
+                    h.terminals->spareText().c_str());
+            CHECK(prepared);
             std::filesystem::remove(marker);
             h.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand);
             const auto id = h.model.tab(h.model.active()).id;

@@ -88,6 +88,11 @@ on real time) pass only when the test reports that frame as a hitch in every run
 In CI the frame budget runs after the other functional tests, alone, under `nova-reserve run --exclusive` when every
 slot on the host is free within 20 s, and shared otherwise.
 
+The budget is kept by a Release build, as the app ships: the nightly's frame-budget job builds Release, and the Debug
+jobs leave the test out. Unoptimised, every frame's work takes four to six times as long, evenly across the cases (on
+the studio, 2026-12-02: `sign_in`'s first frame 2.18 ms in Release and 10 ms in Debug, `text_scale`'s 2.17 and 12 ms),
+so a Debug run fails on its first frames and says it is a Debug build.
+
 ## What it found, and the fixes
 
 Every hitch below failed the test before its fix.
