@@ -1054,6 +1054,9 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         field({"email", 5}, signInAccount.email);
         field({"provider", 8}, signInAccount.provider);
         field({"ai", 2}, signInAccount.aiName);
+        // The product a person knows the harness by (accounts/product_names.h), for the card's "Please sign in to
+        // Claude" (docs/accounts.md, "An AI's name").
+        field({"product", 7}, std::string(accounts::productName(signInAccount.provider)));
         prJsonWriterEndObject(json.get());
         const auto text = prJsonWriterText(json.get());
         context.append(text.data, text.size);

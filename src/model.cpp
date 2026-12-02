@@ -414,12 +414,26 @@ bool Model::add_ai(AIInfo f) {
     const bool empty = tabs_.empty();
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(at),
                  Tab{id, std::move(f.name), std::move(f.model), {}, {}, {}, TabKind::AI, {}, group});
+    tabs_[at].harness = std::move(f.harness);
+    tabs_[at].title = std::move(f.title);
     if (empty) {
         history_.push_back(id);
     } else if (active_ >= at) {
         ++active_;
     }
     return true;
+}
+
+bool Model::label_primary(std::string_view harness, std::string_view title) {
+    for (Tab& t : tabs_) {
+        if (t.primaryChat()) {
+            if (t.harness == harness && t.title == title) return false;
+            t.harness = harness;
+            t.title = title;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool Model::remove_ai(std::size_t i) {

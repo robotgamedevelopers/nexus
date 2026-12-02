@@ -36,6 +36,42 @@ should not lock down so that every AI added by default is completely broken").
   needed (one there still names the harness and directory, as before). Until it is signed in, its tab shows the
   sign-in card.
 
+### An AI's name
+
+An AI that has a name of its own is called by it, exactly as given: Rowan stays Rowan. An AI with none is called by the
+product a person knows its harness by (owner, 2026-12-01: "Claude", "ChatGPT", "Gemini", "Grok", "Muse"):
+
+| harness | name |
+|---|---|
+| `claude` | Claude |
+| `codex` | ChatGPT |
+| `antigravity` | Gemini |
+| `grok` | Grok |
+| `muse` | Muse |
+
+The table is `kProducts` in `src/accounts/product_names.h`, the one place nexus keeps it; a sixth harness is one line
+there. The sign-in card uses it too: "Please sign in to ChatGPT", not "codex" (your own word for a provider in
+nova-config's directory still wins).
+
+- **A fresh install's tab.** The one tab setup makes, the primary conversation, is called the name its AI gave setup
+  (`--name`, [setup](setup.md)), else its harness's product: "Claude" on a Claude install, "ChatGPT" on Codex. It was
+  "Chat" before 2026-12-01. The installing AI is asked, and answers from what it knows about itself or asks you.
+- **An AI added with no name** is called by its product, and a second of the same product `Claude-2`, whose tab shows
+  "Claude 2" (then `-3`, the first number free). With a primary conversation on Claude, the first Claude added is
+  `Claude-2`, as that tab is "Claude". A name that differs from another AI's only in case counts as taken, since a
+  Mac's disk would give both one folder. Choosing an account when adding it also links it to the new AI.
+- **The name is not the text.** The name (`Claude-2`) is what the AI's folder (`~/NexusWorkspaces/Claude-2`), its bus
+  name and every file use; only the tab shows "Claude 2", so a space never reaches a path or an argument. The primary
+  conversation's name is display only: its folder is setup's workspace and it keeps its identity (`@primary`) however
+  it is named.
+- **Renaming.** The primary conversation: edit or add the drivers file's `primary-name <name>` line
+  (`~/.nexus/server/drivers`; a name as an AI's: 1 to 64 letters, digits, `-`, `_` or `.`), then restart the server
+  (`nexus-server handover` to the current build). The same tab and conversation take the new name; with the line
+  removed it is the product again. An AI in ais.json: its renaming is described under [ais.json](#aisjson) below
+  (one-step rename is `ai-rename` on the roadmap).
+- **Nothing on disk is renamed.** An install from before keeps every name it has; only the primary conversation's tab
+  and the default for a new unnamed AI changed.
+
 ### Is each AI ready?
 
 nexus-server checks every AI in ais.json at its start, at every reload or restore (what changed shows "checking" at
