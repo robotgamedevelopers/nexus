@@ -102,9 +102,8 @@ void test('each child agent carries its task\'s own description, for nexus_bus_s
     await settle();
     const said = host.take().flatMap((m) => m.kind === 'child-agents' ? [m.labels ?? []] : []);
     assert.equal(said.length, 2);
-    assert.equal(said[0]?.[0]?.length, 120);
-    assert.ok(!said[0]?.[0]?.includes('\n'));
-    assert.deepEqual(said[1]?.[1], '');
+    assert.deepEqual(said.map((labels) => labels.map((label) => label.length)), [[120], [120, 0]]);
+    assert.ok(!said.flat().some((label) => label.includes('\n')));
 });
 
 void test('child agents: an ambient task, a late notification of an older run, and a new harness', async () => {
@@ -1510,12 +1509,12 @@ void test('nexus_bus_status delivery asks where a sent message is, by the id its
     for (const id of ['1796003958742-0', 'nx-3-' + 'a'.repeat(32) + ' who', 'nx-0-' + 'a'.repeat(32)])
         assert.equal(idSchema.safeParse(id).success, false, id);
     const sent = 'nx-3-' + 'a'.repeat(32);
-    const answer = await status.handler({action: 'delivery', id: sent}, {});
+    const answer = await status.handler({name: undefined, text: undefined, taking: undefined, action: 'delivery', id: sent}, {});
     assert.deepEqual(asked, ['delivery ' + sent]);
     assert.deepEqual(answer.content, [{type: 'text', text: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.'}]);
     assert.ok(!answer.isError);
-    assert.ok((await status.handler({action: 'delivery', id: undefined}, {})).isError);
-    assert.ok((await status.handler({action: 'who', id: sent}, {})).isError);
+    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, action: 'delivery', id: undefined}, {})).isError);
+    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, action: 'who', id: sent}, {})).isError);
     assert.deepEqual(asked, ['delivery ' + sent]);
 });
 
@@ -1525,12 +1524,13 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
         asked.push(action);
         return Promise.resolve({receipt: 'ok', error: ''});
     });
-    assert.ok(!(await status.handler({action: 'who', name: 'ada'}, {})).isError);
-    assert.ok(!(await status.handler({action: 'status', text: 'Fixing the CI'}, {})).isError);
-    assert.ok(!(await status.handler({action: 'status', taking: 'busy'}, {})).isError);
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined};
+    assert.ok(!(await status.handler({...none, action: 'who', name: 'ada'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'status', text: 'Fixing the CI'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'status', taking: 'busy'}, {})).isError);
     assert.deepEqual(asked, ['who ada', 'status text Fixing the CI', 'status busy']);
-    for (const bad of [{action: 'pending', name: 'ada'}, {action: 'status'}, {action: 'status', text: 'x', taking: 'open'},
-        {action: 'who', text: 'x'}] as const)
+    for (const bad of [{...none, action: 'pending', name: 'ada'}, {...none, action: 'status'},
+        {...none, action: 'status', text: 'x', taking: 'open'}, {...none, action: 'who', text: 'x'}] as const)
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
     assert.equal(asked.length, 3);
     assert.ok(status.description.includes('pips'));
