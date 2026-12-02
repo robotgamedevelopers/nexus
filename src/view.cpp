@@ -2433,8 +2433,9 @@ struct Builder {
     // A face of `family` like `like` (its size and locale) at `weight`, italic or upright, made once (View::madeFaces).
     // Italic is the family's own italic face where the font set has one, else the slant Prax gives every italic role
     // (PrFontStyleFlag_SynthesizeStyle): the same match a reply's emphasis (PrKitTextRole_BodyItalic) gets.
-    PrTextFont* madeFace(const PrTextFont* like, const PrFontFamily* family, float weight, bool italic) {
+    PrTextFont* madeFace(const PrTextFont* like, const PrFontFamily* family, float weight, bool italic, float size = 0) {
         auto face = prTextFontStyle(like);
+        if (size > 0) face.size = size;
         face.weight = weight;
         face.slope = italic ? PrFontSlope_Italic : PrFontSlope_Normal;
         std::erase_if(view.madeFaces, [&](const View::MadeFace& f) { return prTextFontSet(f.font.get()) != kit->theme.fonts; });
@@ -2458,6 +2459,22 @@ struct Builder {
         font.font = madeFace(font.font, &kit->theme.ui, weight, italic);
         group = prLayoutFontStyleIntern(tree, &font);
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // A span's markers out of sight in the prompt (kPromptHidden): still characters of its text, so the caret, a
+    // selection and the bytes sent keep them, but set so small they take no room on the line (a hundredth of a point)
+    // and no part of its height (no line height of their own), and drawn in no ink.
+    void hiddenLook(PrLayoutNode box) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, box));
+        auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
+        if (!font.font) return;
+        font.font = madeFace(font.font, &kit->theme.ui, look.ui.normal_weight, false, 0.01f);
+        font.lineHeight = prLayoutLineHeightPx(0);
+        record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
+        auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+        colors.color = PrColor16{};
+        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+        prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &record));
     }
 
     // Inline code's look, in a bubble and in the prompt alike: the monospace family a little larger than the Mono role
@@ -4070,7 +4087,8 @@ struct Builder {
     // faces of the person's Markdown as the bubble draws them (Glenn, 2026-12-01: "the idea is that markdown renders as
     // it's typed").
     enum PromptStyle : PrTextEditStyle {
-        kPromptText, kPromptQuote, kPromptEmphasis, kPromptStrong, kPromptStrongEmphasis, kPromptCode, kPromptStyles
+        kPromptText, kPromptQuote, kPromptEmphasis, kPromptStrong, kPromptStrongEmphasis, kPromptCode, kPromptHidden,
+        kPromptStyles
     };
     static PrTextEditStyle promptStyleOf(const ChatSourceRun& run) {
         if (run.inlineCode) return kPromptCode;
@@ -4082,30 +4100,74 @@ struct Builder {
     // While the prompt holds a quote or Markdown that sets a face, its text lives in a buffer of the view's own whose
     // style runs mark each quote's lines (kPromptQuote, the regular weight, so the quote takes the weight quoteLook gives
     // it) and each run of emphasis, strong text and inline code by the bubble's parse (chatSourceRuns), a quote's
-    // lines over any Markdown in them. Their markers stay text of the prompt's own style, dimmed by promptMarkdown, so
-    // the caret and the selection step over every character sent. The buffer follows what shows (a change of the shown
+    // lines over any Markdown in them. Their markers stay characters of the text, hidden (kPromptHidden) or, while
+    // the person edits there, dimmed by promptMarkdown, so the caret and the selection step over every character
+    // sent. The buffer follows what shows (a change of the shown
     // text replaces it); with none of them there is none, and the area edits the value. While an input method composes,
     // the form and the runs stay as they are: its marked text is in the edit, not yet in what shows.
     // The style runs the prompt's buffer holds for `text` as it shows (PromptStyle, starts in order, the first at 0),
     // or none when nothing in it takes a face or a quote's style.
+    // The prompt's Markdown as the bubble parses it (chatSourceRuns) and its inline spans (chatInlineSpans), parsed
+    // again only when the text changes: a caret move or a selection reads what is kept (View::promptParses counts).
+    void promptParse(std::string_view text) {
+        if (text == view.promptMarkdownText && view.promptParsed) return;
+        view.promptMarkdownText = text;
+        view.promptRuns = chatSourceRuns(text, true);
+        view.promptSpans = chatInlineSpans(view.promptRuns, text);
+        view.promptParsed = true;
+        ++view.promptParses;
+    }
+
+    static constexpr size_t kPromptStyledSpans = 64;
     std::vector<PrTextEditStyleRun> promptStyleRuns(std::string_view text) {
         const auto& shown = view.promptShown;
         const bool quotes = !shown.quotes.empty() && shown.text == text;
         bool faces = false;
         if (look.transcriptStyle.markdown) {
-            if (text != view.promptMarkdownText) {
-                view.promptMarkdownText = text;
-                view.promptRuns = chatSourceRuns(text, true);
-            }
-            faces = std::any_of(view.promptRuns.begin(), view.promptRuns.end(),
-                                [](const ChatSourceRun& run) { return promptStyleOf(run) != kPromptText; });
+            promptParse(text);
+            faces = !view.promptSpans.empty();
         }
         if (!quotes && !faces) return {};
         std::vector<PrTextEditStyle> at(text.size(), kPromptText);
-        if (faces)
-            for (const auto& run : view.promptRuns)
+        view.promptStyledTo = 0;
+        if (faces) {
+            // The first kPromptStyledSpans spans take their faces; any after them show as typed, their markers dimmed
+            // and code on its fill (promptMarkdown), as before this rendering. Each face is a text leaf of its own,
+            // and the edit's line lookups walk every leaf, so a frame's cost grows with the square of their number:
+            // measured (`--prompt-markdown-cost`), 75 spans cost 0.6 ms a frame and 1.3 ms a caret move, 1,500 spans
+            // (a 32 KiB draft full of them) 310 ms and 940 ms; bounded, that draft costs 7.7 ms and 24 ms (6.9 ms and
+            // 5.7 ms with no faces at all, the highlights' share). A message has a handful.
+            const auto spans = std::min(view.promptSpans.size(), kPromptStyledSpans);
+            if (spans) view.promptStyledTo = view.promptSpans[spans - 1].to;
+            for (const auto& run : view.promptRuns) {
+                if (run.start >= view.promptStyledTo) break;
                 std::fill(at.begin() + std::ptrdiff_t(std::min(run.start, at.size())),
                           at.begin() + std::ptrdiff_t(std::min(run.end, at.size())), promptStyleOf(run));
+            }
+            // A span's markers are out of sight unless the person is editing there (Glenn, 2026-12-01: "I thought you
+            // would just remove or hide the extra characters and just render the markdown" and "yes, the markers
+            // coming back when I edited there is what I had in mind"): while the prompt has the focus and its caret
+            // is in the span or on either edge of it, or a selection overlaps it, they show, dimmed (promptMarkdown).
+            // The edge the caret stands on because the person just typed the closing marker is the exception: the
+            // span renders as the marker completes it, until the caret moves.
+            const bool focused = view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
+            const auto selection = focused ? prUiTextEditSelection(ui, view.prompt) : PrUiTextSelection{};
+            const size_t from = std::min(selection.anchor, selection.caret), to = std::max(selection.anchor, selection.caret);
+            for (size_t s = 0; s < spans; ++s) {
+                const auto& span = view.promptSpans[s];
+                bool editing = false;
+                if (focused) {
+                    if (from != to) editing = from < span.to && to > span.from;
+                    else editing = selection.caret >= span.from && selection.caret <= span.to &&
+                        !(view.promptSettled && *view.promptSettled == selection.caret &&
+                          (selection.caret == span.from || selection.caret == span.to));
+                }
+                if (editing) continue;
+                for (const auto& [markFrom, markTo] : span.markers)
+                    std::fill(at.begin() + std::ptrdiff_t(std::min(markFrom, at.size())),
+                              at.begin() + std::ptrdiff_t(std::min(markTo, at.size())), PrTextEditStyle(kPromptHidden));
+            }
+        }
         if (quotes)
             for (const auto& q : shown.quotes)
                 if (q.lineTo > q.lineFrom)
@@ -4162,8 +4224,9 @@ struct Builder {
         area.buffer = buffer;
     }
 
-    // An edit of the prompt's text in this round (a paste, or a key no other round follows) whose text the next round
-    // styles otherwise: one more round in this frame, so that no frame shows the text in the faces it had before.
+    // A round whose text, caret or selection asks for other style runs than the buffer holds (a paste, a key no other
+    // round follows, a caret moving into or out of a span, which shows or hides its markers): one more round in this
+    // frame, so that no frame shows the text in the faces or with the markers it had before.
     // The frame runs another round when a node read this round lays out at another extent (prUiExtent): a point of
     // a fresh key, in no flow and drawing nothing, is read before its first layout.
     void promptRestyleRound(PrLayoutNode box, std::string_view text) {
@@ -4253,15 +4316,15 @@ struct Builder {
 
     // The prompt's Markdown as the person's bubble will read it once it is sent: the bubble's parse (parseChatMarkdown,
     // placed in the text by chatSourceRuns) and the bubble's inks. Its links show in the link ink
-    // (transcript_style.link_ink), its inline code in the code ink, and the markup the bubble does not show (emphasis's
-    // `*` and `_`, code's backticks, a heading's `#`, a list's marker, a quote's `>`, a fence) dimmed, never hidden:
-    // the text is the text sent. A marker that does not pair yet is text, and stays as it is. Here only highlights:
-    // their colors change no layout, and the text, the caret, the selection and an input method's composition stay the
-    // edit's. The faces (emphasis's italic, strong, inline code's monospace on the code fill) are the style runs of the
-    // prompt's own buffer (promptStyledBuffer); while an input method composes before the buffer is made, inline code
-    // takes the code fill here. A heading's size, a list's bullet, a fence's block and a table's grid are not drawn
-    // in the prompt: their markers show dimmed. A press in the prompt places the caret, so a link there opens nothing.
-    // The text is parsed again only when it changes, as the area shows it (with any marked text in it).
+    // (transcript_style.link_ink) with their source in sight, its inline code in the code ink, and the markers of a span
+    // being edited (the caret in it or on its edge, or a selection over it) dimmed; every other span's markers are
+    // hidden by its style run (promptStyleRuns), and stay characters of the text sent. A marker that does not pair yet
+    // is text, and stays as it is. Here only highlights: their colors change no layout, and the text, the caret, the
+    // selection and an input method's composition stay the edit's. The faces (emphasis's italic, strong, inline code's
+    // monospace on the code fill, a hidden marker) are the style runs of the prompt's own buffer (promptStyledBuffer);
+    // while an input method composes before the buffer is made, inline code takes the code fill here. Headings, lists,
+    // code blocks, rules and tables are not drawn in the prompt: their markers show dimmed. A press in the prompt
+    // places the caret, so a link there opens nothing. The text is parsed again only when it changes (promptParse).
     void promptMarkdown(PrLayoutNode edit, PrColor selectionFill) {
         const auto& style = look.transcriptStyle;
         if (model.tab(model.active()).draft.empty()) return;
@@ -4274,10 +4337,7 @@ struct Builder {
         const auto& quoted = view.promptShown;
         const bool quotes = showsPrompt(shown, quoted.text) && !quoted.quotes.empty();
         if (!style.markdown && !quotes) return;
-        if (style.markdown && shown != view.promptMarkdownText) {
-            view.promptMarkdownText = shown;
-            view.promptRuns = chatSourceRuns(shown, true);
-        }
+        if (style.markdown) promptParse(shown);
         std::vector<PrLayoutHighlight> highlights;
         const auto add = [&](size_t start, size_t end, PrColor16 color, PrColor16 background = {}) {
             PrLayoutHighlight h{};
@@ -4306,7 +4366,7 @@ struct Builder {
                 if (!run.href.empty()) add(run.start, run.end, link);
                 else if (run.inlineCode)
                     add(run.start, run.end, style.codeInk ? prColor16FromColor(rgb(*style.codeInk)) : PrColor16{},
-                        style.codeBackground && !view.promptBuffer ? prColor16FromColor(rgb(style.codeFill)) : PrColor16{});
+                        style.codeBackground && (!view.promptBuffer || run.start >= view.promptStyledTo) ?prColor16FromColor(rgb(style.codeFill)) : PrColor16{});
             }
             markupBetween(at, shown.size());
         }
@@ -4442,7 +4502,8 @@ struct Builder {
             {PrKitTextRole_BodyItalic, PrKitTone_Secondary},        // the faces of the person's Markdown (PromptStyle)
             {PrKitTextRole_Strong, PrKitTone_Secondary},
             {PrKitTextRole_Strong, PrKitTone_Secondary},
-            {PrKitTextRole_Mono, PrKitTone_Secondary}};
+            {PrKitTextRole_Mono, PrKitTone_Secondary},
+            {PrKitTextRole_Body, PrKitTone_Secondary}};      // kPromptHidden: a span's markers out of sight
         area.styles = promptText;
         area.styleCount = kPromptStyles;
         const bool hadBuffer = view.promptBuffer != nullptr;
@@ -4524,6 +4585,7 @@ struct Builder {
                         prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &frame));
                     }
                     if (styleHere == kPromptCode) inlineCodeLook(box);
+                    else if (styleHere == kPromptHidden) hiddenLook(box);
                     else promptFace(box, styleHere);
                     if (quoteText) quoteLinePitch(box);
                     offset += size;
@@ -4595,7 +4657,7 @@ struct Builder {
                 prUiTextEditSetSelection(ui, edit, PrUiTextSelection{caret, caret});
             view.promptAnchorBefore = view.promptCaretBefore = caret;
             edited = true;
-            promptRestyleRound(box, now.text);
+            view.promptSettled = caret;
         }
         // The caret and the ends of a selection step over a quote as over one character, and a selection holds a
         // quote whole or not at all: an end a move left inside one goes to its far side (snapPromptOffset).
@@ -4608,7 +4670,10 @@ struct Builder {
                 prUiTextEditSetSelection(ui, edit, PrUiTextSelection{anchor, caret});
             view.promptAnchorBefore = anchor;
             view.promptCaretBefore = caret;
+            if (view.promptSettled && (anchor != caret || caret != *view.promptSettled)) view.promptSettled.reset();
         }
+        // The faces and the markers in sight follow this round's edit and caret in the same frame (promptRestyleRound).
+        if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) promptRestyleRound(box, promptShownOf(view, model.tab(active).draft).text);
         if (value != kPrLayoutNodeNone)
             ink(value, look.prompt.ink, false, std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.textPeak));
         promptMarkdown(edit, selectionFill);

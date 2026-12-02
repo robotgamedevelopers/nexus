@@ -992,15 +992,22 @@ The scanner takes `scanner_pause` seconds before collapsing, uses `scanner_ease`
 
 Set `prompt_style.caret_gap` to the trailing space in points between typed text and the prompt cursor. The keyboard profile uses 2 points.
 
-Markdown renders in the prompt as it is typed, as the person's bubble will draw it once sent: `*emphasis*` and
-`_emphasis_` in italic at the prompt's own weight (bold italic in the bold prompt, and so in the person's bold bubble),
-`**strong**`, `***strong emphasis***` in bold italic (in an AI's reply too), inline code in the bubble's monospace face
-on `transcript_style.code_fill`, and links in `transcript_style.link_ink`, from the frame the closing marker is typed.
-The markers stay where they were typed, dimmed by `ui_style.prompt_markup_opacity`: they are part of the text sent, so
-the caret and a selection step over each one, and a marker that does not pair yet is plain text. Italic is the UI
-family's own italic face where the system has one (the macOS system font does), else Prax's slant, as every reply's
-emphasis. Not drawn in the prompt yet, their markers dimmed: a heading's size, a list's bullet, a fenced block's fill,
-a rule and a table's grid. Strikethrough is drawn nowhere: `~~` is plain text in the bubbles and the prompt alike.
+The basic inline styles render in the prompt as they are typed, as the person's bubble will draw them once sent:
+`*emphasis*` and `_emphasis_` in italic at the prompt's own weight (bold italic in the bold prompt, and so in the
+person's bold bubble), `**strong**` in bold, `***strong emphasis***` in bold italic (in an AI's reply too), and inline
+code in the bubble's monospace face on `transcript_style.code_fill`, from the frame the closing marker is typed. A
+finished span's markers are hidden; they come back, dimmed by `ui_style.prompt_markup_opacity`, while the caret is
+in the span or on either edge of it, or a selection overlaps it (the caret that just typed the closing marker leaves
+them hidden until it moves). The markers stay part of the text sent, so the bytes sent, a copy, the caret and a
+selection are unchanged, and a marker that does not pair yet is plain text. Only the bubble's own parse makes a span,
+so `*.cpp and *.h` and `snake_case_name` hide nothing. Links keep `transcript_style.link_ink` with their source in
+sight. Italic is the UI family's own italic face where the system has one (the macOS system font does), else Prax's
+slant, as every reply's emphasis. The parse runs once per change of the text, never per caret move: about 0.7 ms at
+the prompt's 32 KiB limit (larger pastes become attachments). The first 64 spans take their faces and any after them
+show as typed, markers dimmed, so a draft full of Markdown stays as quick to edit as plain text. Quotes, pasted images
+and large pastes show as before.
+Headings, lists, code blocks, rules and tables are not drawn in the prompt; their markers show dimmed.
+Strikethrough is drawn nowhere: `~~` is plain text in the bubbles and the prompt alike.
 
 The window policy can return a `sounds` object with `tab` and `confirm` cues. Each has `from_hz`, `to_hz`, `duration_ms`, and `gain` (0–1). Omit a cue or set its gain to zero to silence it.
 

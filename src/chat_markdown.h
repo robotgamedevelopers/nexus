@@ -76,6 +76,18 @@ std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::s
 std::vector<ChatSourceRun> chatSourceRuns(std::string_view source, bool preserveBreaks);
 std::vector<ChatLink> chatLinks(const ChatMarkdown& paragraphs, std::string_view source);
 
+// A span of emphasis, strong or inline code as the bubble's parse makes it (chatSourceRuns), in its source: [from, to)
+// from its opening marker to its closing one, and its markers, the bytes in it the bubble does not show (`*`, `_`,
+// backticks), in order. Only the parse makes a span, by its own flanking rules, so `*.cpp and *.h` and
+// `snake_case_name` hold none and `2*3*4` holds one, as the bubble draws them. Spans that touch are one (nesting:
+// `**bold _in_ it**`). A link's brackets and destination, a heading's `#`, a list's marker and an escape's backslash are
+// no span's markers.
+struct ChatInlineSpan {
+    size_t from, to;
+    std::vector<std::pair<size_t, size_t>> markers;
+};
+std::vector<ChatInlineSpan> chatInlineSpans(const std::vector<ChatSourceRun>& runs, std::string_view source);
+
 // Cache only recently displayed source. Queued messages and growing replies can change between frames.
 class ChatMarkdownCache {
 public:

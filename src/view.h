@@ -364,6 +364,13 @@ struct View {
     // The prompt's Markdown placed in its text (chatSourceRuns), parsed again only when the text the prompt shows changes.
     std::string promptMarkdownText;
     std::vector<ChatSourceRun> promptRuns;
+    std::vector<ChatInlineSpan> promptSpans;   // its spans of emphasis, strong and code (chatInlineSpans)
+    std::size_t promptStyledTo = 0;     // the end of the last span the prompt draws in its faces (promptStyleRuns)
+    bool promptParsed = false;
+    std::uint64_t promptParses = 0;            // how many times it was parsed: once for each text it showed
+    // The caret the person's last edit left, while it stays there: a span whose closing marker that edit typed renders
+    // at once, though the caret stands on its edge.
+    std::optional<std::uint32_t> promptSettled;
     // The draft as the prompt shows it, its quotes rendered and each one unit (prompt_quotes.h), made again only when
     // the draft changes (promptShownOf); the caret the prompt takes after an edit that changed more than the area did
     // (a quote removed whole), in what shows; and the selection the prompt had at the end of the last round, which a
