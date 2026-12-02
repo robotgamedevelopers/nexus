@@ -1183,79 +1183,130 @@ void attentionReportsViewsAndNotifies() {
     CHECK(views().back() == 0);
 }
 
-// An empty Enter that interrupts a working AI (view->takeQueue) sounds the nudge, a sound of its own (sounds.nudge;
-// Glenn, 2026-12-01: "a new sound, slightly louder that is more appropriate for sort of nudging a busy AI"), and the
-// prompt the take opens the next turn with makes no send blip after it. A prompt sent as ever still blips, and a take
-// the server applies without opening a turn (nothing was queued by then) leaves the next prompt its blip.
-void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
-    Window w("ada");
-    auto& sounds = w.view.windowApp.surface;
-    sounds.sendChirp = Chirp{520, 690, 65, 0.045f};
-    sounds.nudgeChirp = Chirp{660, 990, 220, 0.053f, false, 2};
+// One sound per person action, by which sound it is (Glenn, 2026-12-02: "I'm hearing sort of a double sound when i send
+// a queued bubble", and "the nudge is only when i go enter with empty prompt and nothing queued"). A queued bubble that
+// goes, whether an empty Enter takes the queue (view->takeQueue) or the turn's end takes it by itself, makes the send
+// blip once, when its prompt shows, and never the nudge: one queued prompt, three merged into one bubble, and a server
+// state that comes over several polls (the take applied before its entry lands) alike. The nudge is the view's, for an
+// empty Enter with nothing queued (test_input.cpp emptyEnterWhileWorkingTakesTheQueue).
+struct SoundWindow {
+    Window w{"ada"};
     std::vector<std::string> played;
-    w.view.playChirp = [&](const Chirp& cue) {
-        played.push_back(&cue == &sounds.nudgeChirp ? "nudge" : &cue == &sounds.sendChirp ? "send" : "other");
-    };
     std::size_t persons = 0;
-    const auto publish = [&](std::uint64_t next) {
+    std::vector<std::string> queue;
+
+    SoundWindow() {
+        auto& sounds = w.view.windowApp.surface;
+        sounds.sendChirp = Chirp{520, 690, 65, 0.045f};
+        sounds.nudgeChirp = Chirp{660, 990, 220, 0.053f, false, 2};
+        w.view.playChirp = [this](const Chirp& cue) {
+            auto& s = w.view.windowApp.surface;
+            played.push_back(&cue == &s.nudgeChirp ? "nudge" : &cue == &s.sendChirp ? "send" : "other");
+        };
+        publish(1);
+        CHECK(w.model.tab_count() != 0 && w.model.tab(w.model.active()).name == "ada");
+        played.clear();
+    }
+
+    // The server's state as the link hands it to the window: ada's session, `persons` sent entries, the queue.
+    void publish(std::uint64_t next) {
         auto session = std::make_shared<sync::SessionView>();
         session->id = 7;
         session->info.aiName = "ada";
+        session->activity = sync::Activity::Working;
         for (std::size_t i = 0; i < persons; ++i)
             session->entries.push_back(std::make_shared<const sync::SessionEntry>(
                 sync::SessionEntry{EntryKind::Person, "p" + std::to_string(i)}));
+        session->queue = queue;
         w.link.state.phase = sync::LinkPhase::Connected;
         w.link.state.sessions = sync::Sessions({session});
         w.link.state.sessions.setAIs({sync::ServerAI{"ada"}});
         w.link.state.sessions.setNextAction(next);
         w.link.changed = true;
         w.host.pollLink();
-    };
-    publish(w.link.sent.size() + 1);
-    CHECK(w.model.tab_count() != 0 && w.model.tab(w.model.active()).name == "ada");
-    played.clear();
-    // A prompt sent as ever shows: the send blip.
-    persons = 1;
-    publish(w.link.sent.size() + 1);
-    CHECK((played == std::vector<std::string>{"send"}));
-    // The scanner (View::scanners, as the round keeps it while ada works): a send does not flash it.
-    const auto tab = w.model.tab(w.model.active()).id;
-    w.view.time = 5;
-    w.view.scanners[tab].started = 1;
-    w.view.scanners[tab].spans = {{0, 3}};
-    CHECK(w.view.scanners[tab].nudged == -100);
-    // The empty Enter's take-queue: the nudge at once, and the take sent for ada's session.
-    played.clear();
-    w.view.takeQueue();
-    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::TakeQueue &&
-          w.link.sent.back().session == 7);
-    CHECK((played == std::vector<std::string>{"nudge"}));
-    const std::uint64_t take = w.link.sent.size();
-    // and flashes ada's scanner now, its sweep from the left (the round draws it: scanner_glow.h ScannerNudge).
-    CHECK(w.view.scanners[tab].nudged == 5 && w.view.scanners[tab].spans.empty() && w.view.scanners[tab].started == 1);
-    // A state from before the server applied the take changes nothing; the one it opened the next turn in, with the
-    // queued prompts as its prompt, makes no blip after the nudge.
-    publish(take);
-    persons = 2;
-    publish(take + 1);
-    CHECK((played == std::vector<std::string>{"nudge"}));
-    // The next prompt sent blips again.
-    persons = 3;
-    publish(take + 1);
-    CHECK((played == std::vector<std::string>{"nudge", "send"}));
-    CHECK(w.view.scanners[tab].nudged == 5);      // the send moved nothing of the scanner's
-    // A take the server applied without a turn to open (its queue gone by then) keeps no mark for a later prompt.
-    played.clear();
-    w.view.takeQueue();
-    const std::uint64_t idle = w.link.sent.size();
-    publish(idle + 1);
-    persons = 4;
-    publish(idle + 1);
-    CHECK((played == std::vector<std::string>{"nudge", "send"}));
+    }
+    std::uint64_t applied() const { return w.link.sent.size() + 1; }
+};
+
+void queuedBubbleSentByTheEmptyEnterSoundsOneSend() {
+    for (const std::size_t queued : {std::size_t{1}, std::size_t{3}}) {
+        // In one state: the take applied, the queue gone and the merged prompt shown together (a driver that steers).
+        SoundWindow s;
+        s.persons = 1;
+        s.publish(s.applied());
+        s.played.clear();
+        s.queue.assign(queued, "q");
+        s.publish(s.applied());
+        CHECK(s.played.empty());                    // queueing is no send
+        s.w.view.takeQueue();
+        CHECK(!s.w.link.sent.empty() && s.w.link.sent.back().kind == sync::ActionKind::TakeQueue &&
+              s.w.link.sent.back().session == 7);
+        s.queue.clear();
+        s.persons = 2;                              // the queued prompts, merged: one bubble
+        s.publish(s.applied());
+        std::printf("take of %zu queued, one state: played %zu:", queued, s.played.size());
+        for (const auto& p : s.played) std::printf(" %s", p.c_str());
+        std::printf("\n");
+        CHECK((s.played == std::vector<std::string>{"send"}));
+
+        // Over several polls: the take applied first (a driver that does not steer stops the turn, and the prompt
+        // goes at its end), then the queue leaves, then the merged prompt lands.
+        SoundWindow t;
+        t.queue.assign(queued, "q");
+        t.publish(t.applied());
+        t.w.view.takeQueue();
+        const std::uint64_t take = t.w.link.sent.size();
+        t.publish(take);                            // not applied yet
+        t.publish(take + 1);                        // applied: the turn stopping
+        t.queue.clear();
+        t.publish(take + 1);
+        t.persons = 1;
+        t.publish(take + 1);
+        t.publish(take + 1);                        // the same state again
+        std::printf("take of %zu queued, several polls: played %zu:", queued, t.played.size());
+        for (const auto& p : t.played) std::printf(" %s", p.c_str());
+        std::printf("\n");
+        CHECK((t.played == std::vector<std::string>{"send"}));
+    }
+}
+
+void queuedBubbleSentAtTheTurnsEndSoundsOneSend() {
+    // No Enter: the turn ends and the server takes the queued prompt itself, in one state.
+    SoundWindow s;
+    s.queue = {"q1"};
+    s.publish(s.applied());
+    s.queue.clear();
+    s.persons = 1;
+    s.publish(s.applied());
+    CHECK((s.played == std::vector<std::string>{"send"}));
+    // and the next queued prompt at the next turn's end, over several polls (the queue first, then the entry).
+    s.played.clear();
+    s.queue = {"q2"};
+    s.publish(s.applied());
+    s.queue.clear();
+    s.publish(s.applied());
+    s.persons = 2;
+    s.publish(s.applied());
+    s.publish(s.applied());
+    CHECK((s.played == std::vector<std::string>{"send"}));
+    // An empty Enter's take sent just before the turn's end took the queue itself: still one send, never the nudge.
+    s.played.clear();
+    s.queue = {"q3"};
+    s.publish(s.applied());
+    s.w.view.takeQueue();
+    const std::uint64_t take = s.w.link.sent.size();
+    s.queue.clear();
+    s.persons = 3;
+    s.publish(take);                                // the turn's end took it before the take arrived
+    s.publish(take + 1);                            // the take, applied, found nothing
+    s.persons = 4;
+    s.publish(take + 1);                            // the next prompt the person sends blips as ever
+    CHECK((s.played == std::vector<std::string>{"send", "send"}));
 }
 
 int main() {
-    emptyEnterInterruptNudgesInPlaceOfTheSendBlip();
+    queuedBubbleSentByTheEmptyEnterSoundsOneSend();
+    queuedBubbleSentAtTheTurnsEndSoundsOneSend();
     attentionReportsViewsAndNotifies();
     dismissedAIRemainsLocal();
     lockedHostDropsInput();

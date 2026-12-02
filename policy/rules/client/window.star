@@ -1039,9 +1039,13 @@ def handle(event, state, config):
             return [{"op": "notice", "text": _command_problem(words)}]
         # An empty Enter while the AI works with prompts queued, and nothing held to release: stop what it is doing and
         # read the queue (Glenn, 2026-11-30). The server stops the turn and opens the next with every queued prompt.
+        # With nothing queued it is the nudge (Glenn, 2026-12-02: "the nudge is only when i go enter with empty prompt
+        # and nothing queued"): its own sound, the beep-boop, and the scanner's flash; nothing is sent.
         if (state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False) and
-                state.get("busy", False) and state.get("queued", 0) > 0):
-            return [{"op": "take_queue"}]
+                state.get("busy", False)):
+            if state.get("queued", 0) > 0:
+                return [{"op": "take_queue"}]
+            return [{"op": "nudge"}]
         if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):
                 return [{"op": "release"}]
