@@ -1,6 +1,13 @@
 # The tests of the window's code. Those of its logic need NEXUS_WINDOW_LOGIC (CMakeLists.txt: it starts processes
 # through Prax's lib/process); the hitch detector's, the settings files' and the board scroller's build everywhere, native
 # Windows included; those that draw or set text need NEXUS_WINDOW.
+# Reply paragraphs do not leave one short word on the last line (src/reply_orphan.h). Pure logic, no window.
+add_executable(nexus_reply_orphan_tests test_reply_orphan.cpp)
+target_include_directories(nexus_reply_orphan_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(nexus_reply_orphan_tests PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME reply_orphan_unit COMMAND nexus_reply_orphan_tests)
+set_tests_properties(reply_orphan_unit PROPERTIES LABELS unit)
+
 if(NEXUS_WINDOW_LOGIC)
     # The window's unit tests: pure logic only (no OS, no clock, no window, no network).
     add_executable(nexus_window_tests test_window.cpp)
