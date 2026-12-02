@@ -14,6 +14,7 @@ import tempfile
 
 from . import broker_tools, bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, sprint_tool, toolkit
 from .account_runtime import nova_reserve_dir, nova_stand_ins
+from .tool_link import with_note
 from .antigravity_account import write_project_agents
 from .git_grant import SOCKET_ROOT
 from .grok_account import WORKER as GROK_WORKER
@@ -272,6 +273,10 @@ def shell_command(wall, root, scratch, command, setup=None):
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]
+    # The machine's /tmp, as it resolves (/private/tmp on macOS): written, as AGENTS.md has it (the work dir and tmp),
+    # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
+    tmp = str(Path("/tmp").resolve())
+    argv += ["--write", tmp, "--deny-sockets", tmp]
     for name in ["TMPDIR", "TMPPREFIX", *setup["env"]]:
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
@@ -431,7 +436,7 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None):
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -519,7 +524,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                 else:
                     reply["error"] = {"code": -32601, "message": "Unknown project tool or method"}
                 if "error" not in reply:
-                    reply["result"] = result
+                    # The first result after the connection came back says so (tool_link).
+                    reply["result"] = with_note(result, link) if method == "tools/call" else result
             except (KeyError, TypeError, OSError, ValueError, TimeoutError):
                 reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
             return reply
@@ -529,8 +535,14 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
             clients.add(task)
             try:
                 await answer_each(reader, writer, respond)
-            except (ConnectionError, ValueError):
-                pass
+            except ConnectionError:
+                pass    # the harness's end went away; a forfeit says so itself (tool_link)
+            except Exception as error:  # the Nexus side ends the connection: never silently (tool_link)
+                if link is not None:
+                    await link.dropped(f"{type(error).__name__}: {str(error)[:200]}")
+                else:
+                    print(f"nexus_project: the tool connection ended: {type(error).__name__}: {str(error)[:200]}",
+                          file=sys.stderr, flush=True)
             finally:
                 clients.discard(task)
                 writer.close()

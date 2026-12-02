@@ -163,3 +163,19 @@ func TestDarwinDenyWinsOverEveryGrant(t *testing.T) {
 	assert.Contains(t, params, "WRITE0="+job)
 	assert.Len(t, w.denies, 2, "the link and what it resolves to, once each")
 }
+
+// TestDenySocketsKeepsTheWriteAndClosesItsSockets: --deny-sockets takes back only the unix sockets of a --write, last,
+// so a shared directory (project_shell's /tmp, where tmux's and the ssh agent's sockets are) is written but none of its
+// sockets is reached; its files stay readable and writable.
+func TestDenySocketsKeepsTheWriteAndClosesItsSockets(t *testing.T) {
+	job := t.TempDir()
+	job, _ = filepath.EvalSymlinks(job)
+	w, bad := build(spec{writes: []string{job}, denySockets: []string{job}, argv: []string{"/bin/sh"}}, "darwin")
+	require.Empty(t, bad)
+	text, params, err := darwinProfile(w)
+	require.NoError(t, err)
+	got := strings.Split(strings.TrimSpace(text), "\n")
+	assert.Equal(t, `(deny network-outbound (subpath (param "NOSOCK0")))`, got[len(got)-1], "last, so it wins over the --write's")
+	assert.Contains(t, got, `(allow file-read* file-write* (subpath (param "WRITE0")))`)
+	assert.Contains(t, params, "NOSOCK0="+job)
+}

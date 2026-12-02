@@ -1,5 +1,6 @@
 #include "server/bus_inbox.h"
 #include "server/home.h"
+#include "sync/bus_peer.h"
 
 #include <chrono>
 #include <cstdio>
@@ -153,12 +154,9 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
             return BusAccept::Admit;
         }
     }
-    std::string prompt = "Message from " + message.from + " on the message bus (id " + message.id + ")";
-    if (!message.replyTo.empty()) prompt += "\nIn reply to: " + message.replyTo;
-    if (!message.subject.empty()) prompt += "\nSubject: " + message.subject;
-    prompt += "\n\n";
-    if (mail.body.size() > kBusInlineBytes) prompt += "Text attachment: ";
-    prompt += prepared.body.promptBody;
+    // Its header says when it was sent (its stream id's time), not only that it arrived (sync/bus_peer.h).
+    const std::string prompt = sync::busInboxPrompt(message.from, message.id, message.replyTo, message.subject,
+        (mail.body.size() > kBusInlineBytes ? "Text attachment: " : "") + prepared.body.promptBody);
 
     std::string why;
     if (!hub.receiveBus(recipient, message.id, message.from, prepared.body.displayBody, prompt, &why))

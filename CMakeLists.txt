@@ -185,7 +185,7 @@ if(NEXUS_WINDOW AND NOT APPLE AND NOT WIN32)
         "macOS's (src/platform_mac.mm): Prax's lib/app has no backend here")
 endif()
 
-# The link between the window and nexus-server: mosh's transport (cmake/mosh.cmake), which needs protobuf. OFF builds
+# The link between the window and nexus-server: mosh's transport (cmake/mosh.cmake). OFF builds
 # without nexus-server and without the window's --server; the model checks need neither. It uses the window's logic, so
 # it is on by default where that is.
 # On Windows only the window (the UI overlay) is native: nexus-server and the mosh link run as the Linux build inside
@@ -198,7 +198,7 @@ if(WIN32)
 else()
     set(nexus_link_default ${NEXUS_WINDOW_LOGIC})
 endif()
-option(NEXUS_LINK "Build nexus-server and the window's --server over mosh's transport (needs protobuf)"
+option(NEXUS_LINK "Build nexus-server and the window's --server over mosh's transport"
     ${nexus_link_default})
 # The client lock's stand-in authenticator (src/lock_test_authenticator.cpp), for running the window where no one can
 # authenticate. A build with it unlocks with no real check: never on, never shipped (docs/security.md).
@@ -349,6 +349,9 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_signin_runner PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_signin_runner PUBLIC nexus_sync PRIVATE nexus_durable)
     configure_file(src/server/nexus-claude-auth ${CMAKE_CURRENT_BINARY_DIR}/nexus-claude-auth COPYONLY)
+    # The server runs only this build's helper: a placed build whose bin/nexus-claude-auth differs (one copied from
+    # another build) is refused, never run (Server::helperOfThisBuild).
+    file(SHA256 ${CMAKE_CURRENT_SOURCE_DIR}/src/server/nexus-claude-auth NEXUS_CLAUDE_AUTH_SHA256)
     add_custom_target(nexus-claude-auth)
     add_library(nexus_signin_open STATIC src/server/signin_open.cpp)
     target_include_directories(nexus_signin_open PUBLIC src)
@@ -552,6 +555,7 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers)
     add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
+    target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
@@ -627,7 +631,8 @@ if(NEXUS_LINK)
     # only as link_e2e's dependency.
     add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/flush_gate.cpp)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
-    target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1)
+    target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1
+        NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)

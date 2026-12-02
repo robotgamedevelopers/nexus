@@ -1871,7 +1871,9 @@ export class Driver {
 
 /** How to give the account a new subscription login (account.ts). */
 function tokenFix(args: Arguments): string {
-    if (args.verified) return `Sign in again to ${args.account} in Nexus with ${args.verified.email}.`;
+    // A verified login is renewed by the server: a refused token is renewed at once, and the turn can be sent again.
+    if (args.verified) return `Send it again: nexus renews ${args.account}'s login and starts Claude on the new token. `
+        + `If nexus asks for a sign-in, sign in to ${args.account} with ${args.verified.email}.`;
     const account = args.account;
     const dir = `~/.nexus/server/accounts/${account}`;
     return `make a new token with \`CLAUDE_CONFIG_DIR=${dir} claude setup-token\` on the subscription account, and save it, `

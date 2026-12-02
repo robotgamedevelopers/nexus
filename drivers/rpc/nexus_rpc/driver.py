@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
 from .backends import BACKENDS, IDLE, PROMPTS, Failure, own_work, turn_quota, usage_limit
+from .tool_link import RECONNECT, ToolLink
 
 LIMIT = 1 << 20
 # The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
@@ -146,6 +147,7 @@ class Rpc:
         self.interrupt = None
         self.events = deque()
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
+        self.link = None        # the AI's connection to its Nexus tools, for a harness that reconnects it (tool_link)
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -192,6 +194,15 @@ class Rpc:
                 continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(DECIDE):
                 continue    # the answer to one of our approval/decide commands: the outcome comes as events
+            if self.link is not None and msg.get("method") == "mcpServer/forfeited" and "id" not in msg:
+                # The harness ended the connection to the AI's tools: tell it to reconnect (tool_link).
+                params = msg.get("params")
+                await self.link.forfeited(params if isinstance(params, dict) else {})
+                continue
+            if (self.link is not None and "method" not in msg and isinstance(msg.get("id"), str)
+                    and msg["id"].startswith(RECONNECT)):
+                await self.link.answered(msg)
+                continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
                     self.steered(int(msg["id"][len(STEER):]), "error" not in msg)
@@ -279,6 +290,7 @@ class Turn:
         self.host = None
         self.resources = None
         self.parked = False     # the host is parked (PARKS): kept with nothing on it, neither busy nor counted
+        self.tool_link = None   # the kept host's connection to the Nexus tools (tool_link.ToolLink)
         self.wake = False       # this turn opened for the driver's own wake
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
@@ -519,6 +531,10 @@ class Turn:
             # Signed out while parked: the host goes, and the turn starts as any does (and fails no-credential).
             await self.release()
         kept = self.host
+        if kept and self.tool_link is not None and self.tool_link.replace():
+            # Its tools could not be reconnected: this turn runs on a new host, with a new connection (tool_link).
+            await self.release()
+            kept = self.host
         resources = self.resources if kept else AsyncExitStack()
         proc, rpc = kept if kept else (None, None)
         receipt = None
@@ -537,6 +553,7 @@ class Turn:
             if receipt is None:
                 raise Failure("The named account needs a provider sign-in.", "no-credential")
             options = {}
+            self.tool_link = None
             if self.harness == "codex":
                 options = {"keep_out": self.keep_out, "limited": bool(self.limit)}
                 if getattr(self, "no_sandbox", False):
@@ -582,12 +599,14 @@ class Turn:
             nova = getattr(self, "nova", None)
             if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova:
                 from .project_tools import project_tools
+                self.tool_link = ToolLink(self.harness)
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
-                    git_grant=grant if project else None, broker=broker, resume=self.args.resume))
+                    git_grant=grant if project else None, broker=broker, resume=self.args.resume,
+                    link=self.tool_link))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -639,6 +658,10 @@ class Turn:
                 limit=RPC_LINE_LIMIT,
             )
             rpc = Rpc(proc)
+            if self.tool_link is not None and self.harness == "muse":
+                # Muse reconnects a forfeited MCP server only when told (tool_link): the driver tells it.
+                rpc.link = self.tool_link
+                self.tool_link.attach(rpc.write)
             self.host, self.resources = (proc, rpc), resources
             await BACKENDS[self.harness](rpc, self)
             outcome = "ok"

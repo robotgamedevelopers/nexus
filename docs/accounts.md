@@ -712,7 +712,7 @@ Adding a required Claude email to a legacy login requires a browser sign-in to e
 
 | provider | what is stored | how long it lasts | renewed by | what nexus does | sources |
 |---|---|---|---|---|---|
-| `claude` with `email` | `verified-claude.json` with the verified address and private OAuth grant | the grant declares its access expiry | Claude CLI uses the private refresh grant | checks the email before use and requests renewal when the access token is near expiry | [Verified Claude sign-in](secrets.md#verified-claude-sign-in) |
+| `claude` with `email` | `verified-claude.json` with the verified address and private OAuth grant | the grant declares its access expiry | the server, with the CLI's own refresh request (rotating refresh tokens) | checks the email before use; renews at half the access token's life while the account is in use, journalled and saved before use, presenting a refresh token at most twice (one resend after an unknown outcome) and never after its successor is saved | [Verified Claude sign-in](secrets.md#verified-claude-sign-in), [renewal](secrets.md#renewing-a-claude-login) |
 | `claude` without `email` | `oauth-token`: the token `claude setup-token` prints, for the account's Claude subscription | one year from when it was made | nothing: it has no refresh token; a person runs `claude setup-token` again | built: counts the year from the file's time, tells the account's sessions 30, 7 and 1 days ahead, and on the day asks for a new one in the window, saying why | code.claude.com/docs/en/authentication ("Generate a long-lived token": one year, no refresh); code.claude.com/docs/en/errors ("OAuth token has expired", "OAuth token revoked") |
 | `codex` | ChatGPT browser grant in the account’s private Codex home | managed by the Codex CLI | Codex | Nexus enrolls the named account through the normal ChatGPT browser flow and verifies its subscription on every turn | [Codex adapter](../drivers/rpc/README.md) |
 | `antigravity` | Google browser grant in the named account’s private harness home | managed by the vendor CLI | Antigravity's `agy` | From any window on any machine: Nexus opens Google's page, takes the code Google shows in that tab's masked field and hands it once to the waiting `agy`; verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md), [Sign-in](secrets.md#browser-sign-in-for-codex-antigravity-grok-and-muse) |
@@ -838,6 +838,11 @@ in light blue. Up to 4096 UTF-8 bytes appear inline. For a longer body,
 the chat shows the filename and byte count, and the AI receives a path to the complete
 `message.txt` in its workspace's `incoming/` directory. Delivery continues with all windows
 closed. Reconnecting or replaying an acknowledged message preserves its original bubble.
+
+The AI is given each message under a header that names its sender, its id, the time it was sent (`Sent:
+2026-12-01T14:03:07Z`, in UTC), what it replies to and its subject. The send time is the hub's clock when a Nexus AI
+sent it, and the time in the stream id (`1796003830024-0`) when it came over the message bus: a message that waited
+reads as old, whenever it arrives.
 
 ### AIs outside Nexus
 

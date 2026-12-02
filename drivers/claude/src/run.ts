@@ -7,7 +7,7 @@ import { isAccount, openConfigDir, readAccount, type Account, type AccountRefusa
 import { Driver, newSessionId, parseArguments, type Arguments, type Harness, type HarnessStart, type Host } from './driver.js';
 import { openMemoryDir } from './memory.js';
 import { encode, kProtocolVersion, type DriverMessage } from './protocol.js';
-import { verifiedAccess } from './verified.js';
+import { verifiedAccess, verifiedAccessWaiting } from './verified.js';
 import { kDataRoots, limitRefusal } from './wall.js';
 
 /** Where the driver runs, for a limited AI's checks: HOME, the platform, and how a path resolves. */
@@ -181,7 +181,7 @@ export function runProcess(startHarness: (start: HarnessStart, account: Account)
     const host: Host = {
         ...(verified && account ? {
             async refreshCredential() {
-                const access = await verifiedAccess(verified, account.dir);
+                const access = await verifiedAccessWaiting(() => verifiedAccess(verified, account.dir));
                 if (typeof access === 'string') return access;
                 account.token = access.token;
                 return access.token === launchedToken ? 'same' as const : 'changed' as const;

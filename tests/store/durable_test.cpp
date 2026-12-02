@@ -11,6 +11,7 @@
 #include "store/fs.h"
 #include "store/journal.h"
 #include "sync/actions.h"
+#include "sync/bus_peer.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
 
@@ -753,6 +754,43 @@ void test_native_bus() {
     CHECK(ds.find(1) && ds.find(1)->busPrompts.empty());
 }
 
+// Every delivered message's header says when it was sent, not only that it arrived (Emma, 2026-12-01: hours-old
+// queued assignments arrived after live "stop" replies and looked fresh): a native send at the hub's clock, a message
+// from the message bus at the time its stream id carries.
+void test_bus_sent_time() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+    } driver;
+    MemoryStore store;
+    accounts::Registry registry;
+    for (const auto* name : {"ada", "bo"}) registry.ais.push_back({name, {}, {}, {}});
+    Hub hub(store, Limits{}, &driver);
+    hub.useAccounts(registry, nullptr);
+    hub.goalsWith([] { return std::uint64_t(1764590587123); });
+    std::string why;
+    CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+    const auto id = hub.sendBus(1, std::string(32, 'd'), "bo", "Plan", "Stop the build.", {}, why);
+    CHECK(!id.empty() && why.empty());
+    const auto* bo = store.find(2);
+    CHECK(bo && bo->busPrompts.size() == 1);
+    if (bo && !bo->busPrompts.empty())
+        CHECK(bo->busPrompts.begin()->second == "Nexus message from ada (id " + id + ")\nSent: 2025-12-01T12:03:07Z"
+              "\nSubject: Plan\n\nStop the build.");
+    CHECK(busInboxPrompt("cy", "1796003830024-0", "1796003800000-0", "Re", "Done.") ==
+          "Message from cy on the message bus (id 1796003830024-0)\nSent: 2026-11-30T01:57:10Z\n"
+          "In reply to: 1796003800000-0\nSubject: Re\n\nDone.");
+    CHECK(busSentLine(0) == "Sent: at a time not known");
+    CHECK(busInboxPrompt("cy", "x", "", "", "Hi.") ==
+          "Message from cy on the message bus (id x)\nSent: at a time not known\n\nHi.");
+}
+
 // A native send to a name that is not an AI of this Nexus (docs/accounts.md "AIs outside Nexus"): one in the sending
 // AI's bus roster is handed to the server to send on the message bus (*relay), with its words unchanged; one in neither
 // list is refused, saying why and what to do; nexus/<name> is the Nexus AI <name>; no other name holds '/'. A relay's
@@ -955,7 +993,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect},
-                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus},
+                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time},
                          {"native_bus_outside", test_native_bus_outside},
                          {"close", test_close}, {"close_batch", test_close_batch}};
 

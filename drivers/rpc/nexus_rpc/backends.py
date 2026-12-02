@@ -1002,6 +1002,8 @@ async def muse(rpc, turn):
     )
     sid = turn.session(result["session"]["sessionId"])
     serve_project_methods(rpc, turn, sid)
+    if getattr(turn, "tool_link", None) is not None:
+        turn.tool_link.session = sid    # a drop on the driver's side reconnects this session's server (tool_link)
     mode = result["session"].get("approvalMode")
     if not isinstance(mode, dict) or mode.get("mode") != MUSE_APPROVAL:
         # A conversation started before keeps the mode it started with: select this one again.

@@ -24,6 +24,11 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         not exist. macOS: denied in the profile. Linux cannot take a
                         directory out of a grant, so a --deny inside any grant or
                         system root refuses the start (exit 125). Repeatable.
+  --deny-sockets <dir>  no unix socket inside it is reachable, even inside a --write;
+                        its files keep their grant. For a directory others share, such
+                        as /tmp, where tmux's and the ssh agent's sockets are. It need
+                        not exist. Linux reaches no unix socket anyway: nothing to add.
+                        Repeatable.
   --net-deny            the network is closed, or the wall refuses to start. Linux: no
                         socket but netlink-route (no TCP, UDP or raw); DNS works only
                         from /etc/hosts. macOS: no outbound IP and no DNS socket.
@@ -42,7 +47,7 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
 
-  nova-sandbox [--read <dir>]... [--write <dir>]... [--deny <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
+  nova-sandbox [--read <dir>]... [--write <dir>]... [--deny <dir>]... [--deny-sockets <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
   nova-sandbox check
   nova-sandbox probe
   nova-sandbox help [<verb>]
@@ -293,10 +298,10 @@ func parseArgs(args []string) (s spec, bad []refusal) {
 			s.gpu = true
 			continue
 		}
-		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--deny": &s.denies, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
+		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--deny": &s.denies, "--deny-sockets": &s.denySockets, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
 		switch {
 		case dst == nil:
-			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --net-deny --net-allow --gpu --env", a))
+			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --deny-sockets --net-deny --net-allow --gpu --env", a))
 		case i+1 >= len(args):
 			bad = append(bad, refuse("bad_flag", "%s wants a value", a))
 		case strings.HasPrefix(args[i+1], "--"):

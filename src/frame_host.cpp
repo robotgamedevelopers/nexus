@@ -831,10 +831,23 @@ void LinkSecrets::cancel() {
 const sync::ServerAI* FrameHost::activeAccountRoster() const {
     if (!model->tab_count() || model->tab(model->active()).kind != TabKind::AI)
         return nullptr;
-    const auto& name = model->tab(model->active()).name;
+    const auto& tab = model->tab(model->active());
     const auto& ais = accountState_.ais();
-    const auto it = std::find_if(ais.begin(), ais.end(), [&](const auto& f) { return f.name == name; });
-    return it == ais.end() || it->accounts.empty() ? nullptr : &*it;
+    const auto it = std::find_if(ais.begin(), ais.end(), [&](const auto& f) { return f.name == tab.name; });
+    if (it != ais.end() && !it->accounts.empty()) return &*it;
+    return tab.primaryChat() ? primaryRoster(accountState_.find(mirror.session(tab.id))) : nullptr;
+}
+
+// The primary conversation is no AI of the server's list: a fresh install has none, since setup makes the primary
+// conversation alone. Its roster is the one account its session is on, which the server sends with the session
+// (activeChoice reads the same). Without it the sign-in card had no account to list and was never drawn, and the
+// card's own Enter found no roster to sign in from.
+const sync::ServerAI* FrameHost::primaryRoster(const sync::SessionView* session) const {
+    if (!session || !session->info.primaryAccount || session->info.primaryAccount->name != session->info.account)
+        return nullptr;
+    primaryRoster_.name = kPrimaryChat;
+    primaryRoster_.accounts.assign(1, *session->info.primaryAccount);
+    return &primaryRoster_;
 }
 
 const sync::AccountChoice* FrameHost::activeChoice() const {
@@ -1023,7 +1036,8 @@ const sync::ServerAI* FrameHost::rosterOf(sync::SessionId id) const {
     const auto& ais = accountState_.ais();
     const auto it = std::find_if(ais.begin(), ais.end(),
                                  [&](const auto& f) { return f.name == session->info.aiName; });
-    return it == ais.end() || it->accounts.empty() ? nullptr : &*it;
+    if (it != ais.end() && !it->accounts.empty()) return &*it;
+    return session->info.aiName == kPrimaryChat ? primaryRoster(session) : nullptr;
 }
 
 // Claim enrollment for the selected account, or request the server's saved-account switch from /account.

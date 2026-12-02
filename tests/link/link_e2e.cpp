@@ -39,6 +39,11 @@
 //       flow let go of when its window's link ends and taken over by the other, the forwarded callback replayed, the
 //       token in a1's file, `config sign-in`, and every file and the other window's states searched for the values;
 //       `leaky`, with nexus-server-leaky: the search must find the leak that build writes to server.log
+//   link_e2e <nexus-server> <dir> helper-signin <python> <fixture> <codex|grok|muse|antigravity> <fake vendor>
+//       an account of that harness signed in through the real server, link and sign-in helper (enroll.py), with only
+//       the vendor's CLI fake (fake_vendor.cpp): on the helper's local page (codex, grok, muse), approved once the page
+//       offers the vendor's link, or by a code pasted in the window (antigravity); the login only in the account's
+//       harness home, `config sign-in`, a fresh server taking it with no flow, and /logout removing it
 //   link_e2e <nexus-server> <dir> takeover
 //       the window's own link thread connected to a server the test started; the server stops cleanly (ending its link
 //       session), a stopped server stays stopped across reconnect attempts while an action is queued, and once the
@@ -1629,18 +1634,58 @@ std::string control(const std::string& dir, const std::string& request) {
     return line;
 }
 
-// A private account enrolled on demand through the real server, link and local sign-in page. Only the provider
-// executable is synthetic. A fresh server on the same HOME recognizes the receipt without starting a second flow.
-int privateSignIn(const std::string& binary, const std::string& dir, const std::string& python,
-                  const std::string& fixture) {
+// ---- helper sign-in: each harness nexus signs in through its sign-in helper, end to end, with only the vendor faked ----
+
+std::vector<std::string> filesHolding(const std::string& root, const std::string& value);
+
+// What each harness's FAKE vendor CLI (tests/link/fake_vendor.cpp) does, and where its module keeps the login.
+struct HelperHarness {
+    std::string provider;
+    std::string grant;      // the login, under the account's harness home (the module's grant_stamp)
+    std::string value;      // a value of that login the fake writes and nothing else holds
+    std::string host;       // the vendor's sign-in host the fake prints (enroll.PROVIDERS)
+    std::string code;       // the device code the fake prints, when its flow shows one
+};
+
+const std::vector<HelperHarness> kHelperHarnesses = {
+    {"codex", ".codex/auth.json", "fixture-codex-access-Tq4m", "auth.openai.com", ""},
+    {"grok", ".grok/auth.json", "fixture-grok-key-Wd7p", "accounts.x.ai", "FXTR-0001"},
+    {"muse", ".config/muse/auth.json", "fixture-muse-access-Hn2v", "auth.meta.com", ""},
+    {"antigravity", ".gemini/antigravity-cli/antigravity-oauth-token", "fixture-agy-access-Lc9x",
+     "accounts.google.com", ""},
+};
+// The code the fake Antigravity takes, as the person would paste it from Google's page.
+const char* const kAgyPastedCode = "fixture-paste-code-Rb3k";
+
+// An account enrolled on demand through the real server, its link and the real sign-in helper (enroll.py, through the
+// fixture tests/link/private_signin.py), with only the vendor's CLI fake (tests/link/fake_vendor.cpp, invoked exactly
+// as the harness's module invokes the real one). Codex, Grok and Muse sign in on the helper's local page, which the
+// fixture opens as the person's browser would and approves as the vendor would once the page offers the vendor's
+// link; Antigravity signs in by a pasted code (sync/signin.h signsInByPastedCode): the window holding the flow is given
+// Google's URL, the fake asks for the code, and the window sends it over the link. Then: the login is in the account's
+// own harness home and nowhere else under the run's directory (server.log, the store and the config included);
+// `config sign-in` answers signed in; a fresh server on the same HOME takes it as signed in with no flow; and the
+// window's SignOut (/logout) removes it and its receipt.
+int helperSignIn(const std::string& binary, const std::string& dir, const std::string& python,
+                 const std::string& fixture, const std::string& provider, const std::string& fakeVendor) {
+    const auto harness = std::find_if(kHelperHarnesses.begin(), kHelperHarnesses.end(),
+                                      [&](const HelperHarness& h) { return h.provider == provider; });
+    if (harness == kHelperHarnesses.end()) {
+        std::fprintf(stderr, "link_e2e: no helper harness %s\n", provider.c_str());
+        return 2;
+    }
+    const bool pasted = sync::signsInByPastedCode(provider);
     Server server(binary, dir);
     const std::string home = dir + "/home";
     const std::string config = dir + "/nexus-config";
     std::filesystem::create_directories(home);
     std::filesystem::create_directories(config);
     const std::string account = "fixture-account";
+    const std::string harnessHome = home + "/.nexus/server/harness/" + provider + "/" + account;
+    const std::string grant = harnessHome + "/" + harness->grant;
+    const std::string receipt = harnessHome + "/.nexus-enrolled";
     accounts::Registry registry;
-    accounts::Account a{account, "codex"};
+    accounts::Account a{account, provider};
     a.signInOnUse = true;
     a.email = "member@example.test";
     a.label = "work";
@@ -1652,24 +1697,10 @@ int privateSignIn(const std::string& binary, const std::string& dir, const std::
     // Keep the drivers command's words free of spaces even if the source tree or interpreter path contains them.
     std::filesystem::create_symlink(python, dir + "/python");
     std::filesystem::create_symlink(fixture, dir + "/enroll.py");
-    // The words the enroller gives Codex (drivers/rpc/nexus_rpc/codex_account.py login_command): its ordinary browser
-    // login, ChatGPT only, the login kept in a file. Device auth was dropped for the browser login (f484b8b8); a fake
-    // that still asked for it exited 1 before writing anything, and the sign-in never finished.
-    const std::string provider = dir + "/fake-codex";
-    CHECK(writeFile(provider, R"(#!/bin/sh
-set -eu
-test "$#" = 5
-test "$1" = login
-test "$2" = -c
-test "$3" = 'forced_login_method="chatgpt"'
-test "$4" = -c
-test "$5" = 'cli_auth_credentials_store="file"'
-umask 077
-printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-refresh"}}' > "$CODEX_HOME/auth.json"
-)"));
-    CHECK(::chmod(provider.c_str(), 0700) == 0);
-    CHECK(writeFile(dir + "/drivers", "ai fixture-ai codex " + aiDir(dir) + "\nsignin codex " + dir + "/python -IB " + dir + "/enroll.py codex --binary " +
-                    provider + "\n"));
+    const std::string vendor = dir + "/fake-" + provider;
+    std::filesystem::create_symlink(fakeVendor, vendor);
+    CHECK(writeFile(dir + "/drivers", "ai fixture-ai " + provider + " " + aiDir(dir) + "\nsignin " + provider + " " +
+                    dir + "/python -IB " + dir + "/enroll.py " + provider + " --binary " + vendor + "\n"));
     for (int start = 0; start < 2; ++start) {
         const pid_t pid = startServe(binary, dir);
         CHECK(pid > 0 && waitFor([&] { return answering(dir); }, kStallSeconds));
@@ -1696,6 +1727,7 @@ printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"synthetic-id","acces
         CHECK(until([&] { return needsSignIn() == (start == 0); }));
         const auto request = [&] { return control(dir, "config sign-in " + account); };
         if (start == 0) {
+            CHECK(!std::filesystem::exists(grant) && !std::filesystem::exists(receipt));
             sync::Action ensure;
             ensure.kind = sync::ActionKind::Ensure;
             ensure.aiName = "fixture-ai";
@@ -1708,11 +1740,14 @@ printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"synthetic-id","acces
                 return 1;
             }
             CHECK(w.session->state().offers().empty());
-            // Exactly the action sent when the person activates the selected AI's Sign in card or presses Enter.
+            // Exactly the action sent when the person activates the selected AI's Sign in card or presses Enter; a
+            // window that takes a pasted code says so (frame_host.cpp).
             const std::string claim = "fixtureWindowOpener1";
+            const sync::SessionId session = w.session->state().sessions().front()->id;
             auto gesture = signInAction(sync::ActionKind::SignInClaim, 0, claim);
-            gesture.session = w.session->state().sessions().front()->id;
+            gesture.session = session;
             gesture.account = account;
+            gesture.pastesCode = true;
             w.session->add(gesture);
             if (!until([&] {
                 const auto& offers = w.session->state().offers();
@@ -1723,21 +1758,86 @@ printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"synthetic-id","acces
             }
             const auto* claimed = &w.session->state().offers().front();
             const auto flowId = claimed->id;
-            CHECK(claimed->account == account && claimed->provider == "codex");
+            CHECK(claimed->account == account && claimed->provider == provider);
             const std::string url = claimed->url.bytes();
             sync::SignInTarget target;
-            if (!sync::parseSignInUrl("codex", url, &target)) {
+            if (!sync::parseSignInUrl(provider, url, &target)) {
                 CHECK(false);
                 return 1;
             }
             w.session->add(signInAction(sync::ActionKind::SignInOpened, flowId, claim));
-            const auto page = runCommand(Command{python, {"-IB", fixture, "visit", url}, "visit test sign-in page"}, 20);
-            CHECK(page.end == CommandResult::End::Exited && page.code == 0);
-            CHECK(until([&] { return w.session->state().offers().empty(); }));
-            CHECK(readFile(home + "/.nexus/server/harness/codex/" + account + "/.nexus-enrolled") == "codex\n");
+            if (pasted) {
+                // The vendor's own page, as the fake printed it, for the window to open where it runs; then the code
+                // Google's page showed, pasted in the window, once the helper asks for it.
+                CHECK(url.rfind("https://" + harness->host + "/", 0) == 0);
+                CHECK(until([&] {
+                    const auto& offers = w.session->state().offers();
+                    return offers.size() == 1 && offers.front().codeWanted;
+                }));
+                auto paste = signInAction(sync::ActionKind::SignInCode, flowId, claim, kAgyPastedCode);
+                paste.session = session;
+                paste.account = account;
+                w.session->add(paste);
+            } else {
+                // The helper's local page, which the fixture opens as the browser would.
+                CHECK(sync::isLocalSignInPage(url));
+                const auto page = runCommand(Command{python, {"-IB", fixture, "visit", url, harnessHome,
+                                                              harness->host, harness->code},
+                                                     "visit test sign-in page"}, 60);
+                if (page.end != CommandResult::End::Exited || page.code != 0) {
+                    std::fprintf(stderr, "%s", page.err.c_str());
+                    CHECK(false);
+                    return 1;   // the flow broke: nothing after it can hold
+                }
+            }
+            // The flow ends with the account signed in; one that does not end is a broken flow, and nothing after it
+            // can hold.
+            if (!until([&] { return w.session->state().offers().empty() && needsSignIn() == false; })) {
+                CHECK(false);
+                return 1;
+            }
+            CHECK(readFile(receipt) == provider + "\n");
+            // The login is the account's own: its file in the harness home, private, and the value nowhere else
+            // under the run's directory; nothing of the enrollment left beside it.
+            struct stat st{};
+            CHECK(::stat(grant.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+            const std::string own = "home/.nexus/server/harness/" + provider + "/" + account + "/";
+            const auto holders = filesHolding(dir, harness->value);
+            CHECK(std::find(holders.begin(), holders.end(), own + harness->grant) != holders.end());
+            for (const std::string& where : holders) {
+                if (where.rfind(own, 0) != 0) {
+                    std::fprintf(stderr, "link_e2e: %s's login reached %s\n", provider.c_str(), where.c_str());
+                    CHECK(false);
+                }
+            }
+            std::error_code ec;
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(harnessHome, ec)) {
+                const std::string name = entry.path().filename().string();
+                CHECK(name.rfind(".signin-", 0) != 0 && name.rfind("fake-vendor-", 0) != 0 &&
+                      name != ".nexus-enrollment-pending");
+            }
+            CHECK(!ec);
         }
+        // Signed in, by the server's own word, and with no flow: the second start takes it from the login alone.
         CHECK(until([&] { return needsSignIn() == false && w.session->state().offers().empty(); }));
         CHECK(request() == "OK signed in");
+        if (start == 1) {
+            // /logout: the window's SignOut for the session's account removes the login and its receipt.
+            const auto notice = [&](const std::string& text) {
+                for (const auto& entry : w.session->state().sessions().front()->entries)
+                    if (entry->kind == EntryKind::Notice && entry->text == text) return true;
+                return false;
+            };
+            CHECK(until([&] { return w.session->state().sessions().size() == 1; }));
+            sync::Action logout;
+            logout.kind = sync::ActionKind::SignOut;
+            logout.session = w.session->state().sessions().front()->id;
+            logout.account = account;
+            w.session->add(logout);
+            CHECK(until([&] { return needsSignIn() == true && notice("Signed out of " + account + " in Nexus."); }));
+            CHECK(!std::filesystem::exists(grant) && !std::filesystem::exists(receipt));
+            CHECK(filesHolding(dir, harness->value).empty());
+        }
         w.session->shutdown();
         CHECK(until([&] { return w.session->shutdownDone(); }));
         const auto stopped = runCommand(Command{binary, {"stop", "--dir", dir}, "stop test server"}, 10);
@@ -1745,6 +1845,7 @@ printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"synthetic-id","acces
         int status = 0;
         CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
+    std::printf("%s sign-in: %s\n", provider.c_str(), failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }
 
@@ -1882,13 +1983,15 @@ int verifiedClaude(const std::string& binary, const std::string& dir, const std:
 // The access token the FAKE claude grants the identity <name>@example.test (tests/server/fake_claude.cpp).
 std::string tokenOf(const std::string& name) { return "fixture-access-" + name; }
 
-// Every file under `root` holding `value`, as paths relative to `root`.
+// Every file under `root` holding `value`, as paths relative to `root`: files themselves, never what a link names (a
+// run links the fake programs it starts, whose code holds the values they write).
 std::vector<std::string> filesHolding(const std::string& root, const std::string& value) {
     std::vector<std::string> out;
     std::error_code ec;
     for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
          !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
-        if (it->is_regular_file(ec) && readFile(it->path().string()).find(value) != std::string::npos) {
+        if (!it->is_symlink(ec) && it->is_regular_file(ec) &&
+            readFile(it->path().string()).find(value) != std::string::npos) {
             out.push_back(std::filesystem::relative(it->path(), root).string());
         }
     }
@@ -2893,8 +2996,8 @@ int main(int argc, char** argv) {
     if (argc == 5 && std::strcmp(argv[3], "verified-claude") == 0) {
         return verifiedClaude(argv[1], argv[2], argv[4]);
     }
-    if (argc == 6 && std::strcmp(argv[3], "private-signin") == 0) {
-        return privateSignIn(argv[1], argv[2], argv[4], argv[5]);
+    if (argc == 8 && std::strcmp(argv[3], "helper-signin") == 0) {
+        return helperSignIn(argv[1], argv[2], argv[4], argv[5], argv[6], argv[7]);
     }
     if (argc == 6 && std::strcmp(argv[3], "account-switch") == 0) {
         return accountSwitch(argv[1], argv[2], argv[4], argv[5]);
@@ -2914,7 +3017,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "usage: link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver> | outage | "
                          "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> |\n"
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
-                         "signin <fake claude> [leaky] | private-signin <python> <fixture> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
+                         "signin <fake claude> [leaky] | helper-signin <python> <fixture> <provider> <fake vendor> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
                          "       install_swap <nexus-fake-driver> | install_stale_supervisor <nexus-fake-driver> |\n"
                          "       install_interrupt <nexus-fake-driver>\n"
                          "       link_e2e <nexus-server> stop <dir>...\n");

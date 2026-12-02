@@ -126,6 +126,9 @@ session-life         pr       ^tlc_session_life_                             -  
 # FrameHost, so it runs in the nightly's model-window).
 account-models       pr       ^tlc_(enroll_journal|window_login)_            -    ^tlc_window_login_spec_full$
 window-login-full    nightly  ^tlc_window_login_spec_full$                   -    -
+# A verified Claude login's renewal (models/Renewal.tla): its spec, eleven reversed witnesses and the helper's walks
+# (tests/server/renewal_walk.py, Python: no build) with its fault.
+renewal              pr       ^tlc_renewal_                                  -    -
 # The rest: every model test no shard above names. Its skip is one alternative per family of shards above; a
 # new family adds its prefix there.
 # The install traces (128 tests, about 115 s of TLC), then the window's traces, take-queue, steering and queue checks
@@ -135,7 +138,7 @@ window-login-full    nightly  ^tlc_window_login_spec_full$                   -  
 window-install       pr       ^tlc_install(_|$)                             -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_)
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,

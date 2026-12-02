@@ -203,6 +203,29 @@ A window or server from before Hello states only its format; the other end reads
 
 The actions (window to server) are unframed in formats 1 and 2 and framed from 3, under the same link format number.
 
+### Under every format: mosh's Instruction
+
+Each diff crosses the link inside mosh's one message, `Instruction` (mosh-1.4.0 `transportinstruction.proto`: the
+protocol version, four sequence numbers, the diff and some chaff), in protobuf's wire format. nexus writes and reads
+that message with its own code (`src/link/instruction`), not protobuf's library: the same bytes protobuf wrote, so
+a window and a server from before and after the change link to each other, and a server swapped under a linked window
+keeps it. It takes and refuses what protobuf takes and refuses, and never reads past its input. Nothing about the
+link's formats, its Hello or its versions changed with it, and it has no version of its own: the message is mosh's,
+and mosh's `protocol_version` (2) is what it carries.
+
+What an AI living in nexus sees: nothing new on the link. What it no longer meets: a nexus that will not start after
+a `brew upgrade`. Nexus.app loaded protobuf and about 80 of abseil's libraries from Homebrew at run time, so an upgrade
+or removal of either stopped an installed nexus; it now loads only the system's libraries, and CI refuses a build that
+loads anything else (`.github/system-libraries.sh`). The build no longer takes its minimum macOS from Homebrew's
+protobuf either (which raised it to the building Mac's: 27.0 on a Mac running macOS 27): it is 26.0, as `CMakeLists.txt` sets.
+
+`tests/link/fixtures/instruction/corpus.txt` holds the proof, as bytes protobuf 36.2 itself wrote and answered
+(`make_corpus.cpp` beside it says how): mosh's messages and edge values encoded, and inputs it never writes (unknown
+fields of every wire type, groups nested to protobuf's limit of 100 and past it, wrong wire types, duplicates,
+non-minimal and overlong varints and lengths, every prefix, mutations and noise from fixed seeds), each taken to the
+same fields and written back to the same bytes, or refused. `instruction_unit` holds the codec to it, and runs
+protobuf's bytes through mosh's own fragmenter, compressor and reassembly in both directions.
+
 ### State files
 
 `nexus --state FILE` and the tests' fixtures keep a state as the line `nexus-state <format>`, then the state's
