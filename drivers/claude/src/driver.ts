@@ -1983,9 +1983,13 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
         case 'rate_limit': {
             // Older SDKs only give the scope in the provider's typed error message.
             const fable = /\bfable(?:['’]s)?(?: usage| weekly| credit)? limits?\b|\bout of fable\b|\blimit (?:reached )?for (?:claude[- ])?fable\b/i.test(said);
+            // "You're out of usage credits. Switch to another model to continue." (Claude, 2026-12-02, on an account
+            // with credits left on other models): the credits of the model in use ran out, not the account's. Another
+            // model goes on, so it is a model limit (Glenn, 2026-12-02: "YOU ARE THE SAME ACCOUNT").
+            const otherModel = /\bswitch to (?:another|a different) model\b/i.test(said);
             const accountQuota = /\b(?:weekly|session|subscription|five[- ]hour|5[- ]hour|usage) limit\b|\bout of (?:subscription |usage )?credits\b/i.test(said);
             return { cause: `Claude reported a rate limit (${detail})`, rateLimited: true,
-                code: fable ? 'model-limit' : accountQuota ? 'usage-limit' : 'harness',
+                code: fable || otherModel ? 'model-limit' : accountQuota ? 'usage-limit' : 'harness',
                 fix: 'check the reported limit and reset time' };
         }
         case 'model_not_found':

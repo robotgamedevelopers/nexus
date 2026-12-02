@@ -632,6 +632,11 @@ private:
     bool driverLimited_ = false;        // whether it was started limited
     std::vector<std::string> driverKeepsOut_;   // and, limited, the directories it was told to keep out
     std::string driverModel_;           // the model and effort it was told (empty: the harness's default)
+    // The usage windows the alive driver read out on its turns (driver::Quota: minutes and model to percent used). A
+    // usage-limit error while Fable alone is used up (its weekly window at 100, the account's weekly window read and
+    // under 100, the short one not at 100) is Fable's own limit, a model limit (Glenn, 2026-12-02: the session "is
+    // still out of credits" after a /model to Opus, on an account that had credits). Reset at each driver's start.
+    std::map<std::pair<unsigned, std::string>, unsigned> driverQuota_;
     std::string driverEffort_;
     bool driverAdmin_ = false;          // whether it was started with no sandbox (--no-sandbox)
     bool retiring_ = false;             // it is being ended for a change of account or place (or a setting put back)

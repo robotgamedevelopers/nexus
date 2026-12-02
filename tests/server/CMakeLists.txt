@@ -138,6 +138,7 @@ if(NOT WIN32)
     target_link_libraries(drivers_functional PRIVATE nexus_drivers nexus_durable)
     target_compile_options(drivers_functional PRIVATE ${warnings})
     target_include_directories(drivers_functional PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+    target_compile_definitions(drivers_functional PRIVATE NEXUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     add_dependencies(drivers_functional nexus_fake_driver)
 endif()
 
@@ -146,7 +147,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held
+              holds_work wake busy interrupted recover recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -288,7 +289,7 @@ endif()
 if(NOT WIN32)
     foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
-                 stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model limit_unsupported no_account
+                 stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model fable_auto_opus fable_reading_opus limit_unsupported no_account
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
                  ai_back_limited_queue ai_back_moved ai_back_account no_registry no_registry_listed
                  instance_dir image_scope instance_elsewhere instance_moved
@@ -1297,14 +1298,14 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # transcript while out, the bubble kept once answered, a turn the person did not type opened before the reset time, a
 # limit with no time writing over the known reset time (lost), a switch of account keeping the old account's credits
 # and hold (switch), a lookup's result given to the account the session is on by then (stale), no bubble drawn from
-# what is known (blind: the window before the check), and an "out" answer kept past its reset time (reset).
-# Seeds whose walks reach every part (the walk fails one that does not: seed 3 never switches to an account with no
-# lookup whose "out" is past the reuse time).
-foreach(seed 1 2 4 5)
+# what is known (blind: the window before the check), an "out" answer kept past its reset time (reset), Fable's own
+# limit taken as the account's (modelout), and a /model to another model that kept the model limit's hold (modelkept).
+# Seeds whose walks reach every part, the model limit's too (the walk fails one that does not).
+foreach(seed 1 10 19 30)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent lost switch red stale blind reset)
+foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()

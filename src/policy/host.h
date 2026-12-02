@@ -74,6 +74,12 @@ int textZoom(Host& host, const std::string& path, int current, int delta, int lo
 // Returns an empty string when the bundle disables the fallback or returns an invalid model.
 std::string modelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
     const std::string& account, const std::string& model);
+// Whether a model limit switches the session to modelAfterLimit's model by itself, the interrupted work going on there
+// at once (decide("switch_model_after_limit"), same context; stock: config.json fable_fallback_auto, true: Glenn,
+// 2026-12-02, "If you are out of fable on Claude, please automatically switch to opus."). False: the person's choice
+// is offered, as before. A policy that fails or answers anything but a bool reads false.
+bool switchModelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
+    const std::string& account, const std::string& model);
 std::string accountCommand(Host& host, const std::string& path, const std::string& current,
     const std::vector<std::string>& linked, const std::string& command, std::string& why);
 std::string accountAfterLimit(Host& host, const std::string& path, const std::string& current,

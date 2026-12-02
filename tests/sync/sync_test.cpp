@@ -1455,9 +1455,12 @@ void hub_model_limit_choice() {
         Actions actions(1);
         actions.add(select);
         select = Actions::parse(actions.init_diff()).at(0);
-        for (const auto kind : {ActionKind::SetAccount, ActionKind::SetModel}) {
+        // An account change, or the same model again, waits for the choice (a /model to another model is the
+        // person's choice: hub_model_switch_ends_the_hold).
+        for (const auto& [kind, text] : {std::pair{ActionKind::SetAccount, "other"}, std::pair{ActionKind::SetModel,
+                                                                                          "fable"}}) {
             std::string why;
-            CHECK(!hub.apply(act(kind, 1, "other"), &why));
+            CHECK(!hub.apply(act(kind, 1, text), &why));
             CHECK(why.find("pending model-limit choice") != std::string::npos);
         }
         auto stale = select;
@@ -1495,6 +1498,86 @@ void hub_model_limit_choice() {
         CHECK(!restarted.apply(select));
         CHECK(store.find(1)->transcript.size() == 1);
     }
+}
+
+// The server's switch at a Fable limit (Glenn, 2026-12-02: "If you are out of fable on Claude, please automatically
+// switch to opus." and "(and put up a notification)"; Hub::switchModelAfterLimit, OutOfCredits.tla AutoSwitch): the
+// session goes to Opus on the same account at the same effort, the interrupted work goes on there (the hold ends, the
+// continuation stays), the transcript says so, an unseen session raises a notification, and nothing of the account
+// changes: no account marked out, no move. A session with no hold, or not on Claude, is left as it is.
+void hub_model_limit_auto_switch() {
+    MemoryStore store;
+    DriverState paused;
+    paused.nextTurn = 4;
+    paused.modelLimitPending = true;
+    paused.continuationPrompt = "continue my work";
+    paused.exhaustedAccounts = {"one"};
+    CHECK(store.commit(1, {infoChange({"ada", "claude", "one", "fable", "medium"}),
+        SessionChange{nullptr, {}, paused}}, {}, 0, nullptr));
+    RecordingResponder r;
+    Hub hub(store, Limits{}, &r);
+    accounts::Registry registry;
+    registry.accounts = {{"one", "claude"}, {"two", "claude"}};
+    registry.ais = {{"ada", {"one", "two"}, "one"}};
+    hub.useAccounts(registry, nullptr);
+    hub.reportSignedIn("one", true);
+    hub.reportSignedIn("two", true);
+    const std::string words = hub.switchModelAfterLimit(1);
+    CHECK(words == "Switched to Opus (medium): out of Fable credits");
+    const auto* result = store.find(1);
+    CHECK(result->info.model == "opus" && result->info.effort == "medium" && result->info.account == "one");
+    CHECK(!result->driver.modelLimitPending && result->driver.continuationPrompt == "continue my work");
+    CHECK(result->driver.exhaustedAccounts.empty());
+    CHECK(!result->transcript.empty() && result->transcript.back()->kind == EntryKind::Notice &&
+          result->transcript.back()->text == words);
+    CHECK(r.configuredTo.size() == 1 && r.configuredTo[0].second.model == "opus");
+    // The notification: no window views the session, so it is marked, with the switch's words.
+    const AttentionMark mark = hub.attention().mark(1);
+    CHECK(mark.level == AttentionLevel::NeedsYou && mark.text == "Ada switched to Opus: out of Fable credits");
+    // Nothing of the account: not known out, no "Out of credits".
+    CHECK(hub.creditChecks().known("one").verdict != CreditVerdict::Out);
+    CHECK(!hub.state().find(1)->credits.out);
+    // Done once: no hold now, so nothing more.
+    CHECK(hub.switchModelAfterLimit(1).empty() && r.configuredTo.size() == 1);
+    // A session on another harness is left to its choice.
+    MemoryStore other;
+    CHECK(other.commit(1, {infoChange({"bo", "codex", "c", "gpt", ""}), SessionChange{nullptr, {}, paused}}, {}, 0,
+        nullptr));
+    Hub codex(other);
+    CHECK(codex.switchModelAfterLimit(1).empty() && other.find(1)->driver.modelLimitPending);
+}
+
+// The person's /model while a model limit holds the work (Glenn, 2026-12-02; Hub::set, OutOfCredits.tla SwitchModel):
+// to another model, the hold ends at once, the work goes on on the new model, and the switch is said; /effort alone,
+// or the same model again, leaves the hold. A /model with no hold still prints nothing (Glenn, 2026-11-30: "I don't
+// want the model change stuff printing").
+void hub_model_switch_ends_the_hold() {
+    MemoryStore store;
+    DriverState paused;
+    paused.nextTurn = 4;
+    paused.modelLimitPending = true;
+    paused.continuationPrompt = "continue my work";
+    paused.exhaustedAccounts = {"one"};
+    CHECK(store.commit(1, {infoChange({"ada", "claude", "one", "fable", "medium"}),
+        SessionChange{nullptr, {}, paused}}, {}, 0, nullptr));
+    RecordingResponder r;
+    Hub hub(store, Limits{}, &r);
+    std::string why;
+    CHECK(hub.apply(act(ActionKind::SetEffort, 1, "high"), &why));
+    CHECK(store.find(1)->driver.modelLimitPending && store.find(1)->info.effort == "high");
+    CHECK(!hub.apply(act(ActionKind::SetModel, 1, "fable"), &why));
+    CHECK(store.find(1)->driver.modelLimitPending);
+    const std::size_t before = store.find(1)->transcript.size();
+    auto pick = act(ActionKind::SetModel, 1, "opus");
+    CHECK(hub.apply(pick, &why));
+    const auto* result = store.find(1);
+    CHECK(result->info.model == "opus" && !result->driver.modelLimitPending);
+    CHECK(result->driver.continuationPrompt == "continue my work" && result->driver.exhaustedAccounts.empty());
+    CHECK(result->transcript.size() == before + 1 && result->transcript.back()->text.starts_with("Switched to Opus"));
+    CHECK(!r.configuredTo.empty() && r.configuredTo.back().second.model == "opus");
+    // No hold: a /model prints nothing.
+    CHECK(hub.apply(act(ActionKind::SetModel, 1, "sonnet"), &why));
+    CHECK(store.find(1)->info.model == "sonnet" && store.find(1)->transcript.size() == before + 1);
 }
 
 void hub_stop_reaches_the_responder_once() {
@@ -3760,6 +3843,8 @@ const Case kCases[] = {
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out},
     {"model_command_forms", model_command_forms},
     {"hub_model_limit_choice", hub_model_limit_choice},
+    {"hub_model_limit_auto_switch", hub_model_limit_auto_switch},
+    {"hub_model_switch_ends_the_hold", hub_model_switch_ends_the_hold},
     {"hub_stop_reaches_the_responder_once", hub_stop_reaches_the_responder_once},
     {"hub_stop_without_responder_changes_nothing", hub_stop_without_responder_changes_nothing},
     {"hub_queue_goes_to_the_responder", hub_queue_goes_to_the_responder},

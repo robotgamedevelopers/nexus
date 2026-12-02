@@ -178,6 +178,18 @@ Hub::Hub(SessionStore& store, Limits limits, Responder* responder, std::function
 
 namespace {
 
+// "Opus (medium)": a model alias as a person reads it, with the effort when one is set.
+std::string modelWords(const std::string& model, const std::string& effort) {
+    std::string name = model;
+    if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+    return effort.empty() ? name : name + " (" + effort + ")";
+}
+
+// The model whose limit was hit, as the person reads it: Claude's default is Fable.
+std::string limitedModelWords(const std::string& model) {
+    return model.empty() ? std::string("Fable") : modelWords(model, {});
+}
+
 EntryRef entry(EntryKind kind, std::string text) {
     return std::make_shared<const SessionEntry>(SessionEntry{kind, std::move(text), true});
 }
@@ -1302,7 +1314,12 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
             std::to_string(limits_.setting) + " printable characters.";
     }
     if (effort && (effort->size() > limits_.setting || !printable(*effort))) refused = "Invalid effort identifier.";
-    if (session->driver.modelLimitPending &&
+    // A /model to another model while a model limit holds the work is the person's choice of model: the hold ends and
+    // the work goes on on the new model (Glenn, 2026-12-02; OutOfCredits.tla SwitchModel). The same model again, or an
+    // account change, still waits for the choice; an effort change alone leaves the hold.
+    const bool modelChoice = session->driver.modelLimitPending && action.kind == ActionKind::SetModel &&
+        action.text != session->info.model;
+    if (session->driver.modelLimitPending && !modelChoice &&
             (action.kind == ActionKind::SetAccount || action.kind == ActionKind::SetModel))
         return counted(action, "Resolve the pending model-limit choice or stop the interrupted work before changing its account or model.", why, client);
     SessionInfo info = session->info;
@@ -1358,6 +1375,16 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         changes.push_back(infoChange(info));
         if (!session->info.account.empty() && !info.account.empty() && session->info.account != info.account) {
             changes.push_back(SessionChange{switchNotice(info.account), {}});
+        }
+        if (modelChoice) {
+            // Away from the model whose limit was hit, the switch is said (Glenn, 2026-12-02: he "saw no notification
+            // that i had switched model"); other model changes still print nothing (Glenn, 2026-11-30).
+            DriverState driver = session->driver;
+            std::erase(driver.exhaustedAccounts, info.account);
+            driver.modelLimitPending = false;
+            changes.push_back(SessionChange{entry(EntryKind::Notice, "Switched to " +
+                modelWords(info.model, info.effort)), {}});
+            changes.push_back(SessionChange{nullptr, {}, std::move(driver)});
         }
     }
     // A typed /model or /effort that takes prints nothing in the transcript, a change or a no-op (Glenn, 2026-11-30: "I
@@ -3285,6 +3312,35 @@ void Hub::offerLimitChoice(SessionId id, const DriverState& driver, SessionInfo&
     auto model = policy::modelAfterLimit(application_, bundlePath_(), info.aiName, info.account, info.model);
     if (!model.empty() && model != info.model && model.size() <= limits_.setting && printable(model))
         info.limitModel = std::move(model);
+}
+
+std::string Hub::switchModelAfterLimit(SessionId id) {
+    const auto* session = store_.find(id);
+    if (!session || !session->driver.modelLimitPending || session->info.harness != "claude") return {};
+    SessionInfo info = session->info;
+    if (!policy::switchModelAfterLimit(application_, bundlePath_(), info.aiName, info.account, info.model)) return {};
+    DriverState driver = session->driver;
+    SessionInfo offer = info;
+    offerLimitChoice(id, driver, offer);
+    if (offer.limitModel.empty() || offer.limitModel == info.model) return {};
+    const std::string was = limitedModelWords(info.model);
+    info.model = offer.limitModel;
+    std::erase(driver.exhaustedAccounts, info.account);
+    driver.modelLimitPending = false;
+    const std::string words = "Switched to " + modelWords(info.model, info.effort) + ": out of " + was + " credits";
+    std::string name = info.aiName;
+    if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+    const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Notice, words), {}}, infoChange(info),
+        SessionChange{nullptr, {}, std::move(driver)}};
+    if (!store_.commit(id, changes, std::string(), 0, nullptr)) return {};
+    // The notification (Glenn, 2026-12-02: "(and put up a notification)"), by the attention path every window's
+    // notifications follow, with its flags (notifications, quiet AIs, interval): posted only while no window views the
+    // session; the notice above is what a viewing window shows.
+    attentionEvent(id, AttentionReason::Failed, name + " switched to " + modelWords(info.model, {}) + ": out of " + was +
+        " credits");
+    refresh(id);
+    if (responder_) responder_->configured(id, info);
+    return words;
 }
 
 bool Hub::resolveLimit(const Action& action, std::string* why, const std::string& client) {

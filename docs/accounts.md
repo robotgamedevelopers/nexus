@@ -336,12 +336,22 @@ before continuing. The continuation runs before queued prompts. Nexus tries each
 once for that request and reports when the list is exhausted. An ordinary throttle or failed connection
 does not establish that an account is out of credits.
 
-When Claude reports a **Fable-only** limit, Nexus pauses the turn. If both alternatives are available,
-the AI tab asks **“Out of Fable. Switch to another account or drop to Opus?”** Choose the account
-option to keep the model or the model option to keep the account. Each button shows its keyboard
-shortcut. The server checks the choice again and continues the unfinished work. Both named and
-automatic selections get this choice. Forks can set `fable_fallback_model` in server policy and
-`limit_choice_keys` in client policy.
+When Claude reports a **Fable-only** limit, the account is not out of credits: only Fable is. Claude says it as
+"You're out of usage credits. Switch to another model to continue.", or its usage reading shows Fable's week used up
+while the account's week and five-hour window are not. Nexus never marks the account out, pins it or moves the
+session for it, and shows no "Out of credits" bubble. By default it switches the session to Opus on the same account
+at the same effort and the unfinished work goes on there at once (Glenn, 2026-12-02: "If you are out of fable on
+Claude, please automatically switch to opus." and "(and put up a notification)"). The transcript says **"Switched to
+Opus (medium): out of Fable credits"**, and a session no window shows raises a notification, under the notification
+settings of `config.json`.
+
+With `fable_fallback_auto` set false in server policy, Nexus pauses the turn instead. If both alternatives are
+available, the AI tab asks **“Out of Fable. Switch to another account or drop to Opus?”** Choose the account option to
+keep the model or the model option to keep the account. Each button shows its keyboard shortcut. The server checks the
+choice again and continues the unfinished work. A `/model` to another model is that choice too: the pause ends and the
+work goes on on that model, and the transcript says the switch; `/effort` alone leaves the pause. Both named and
+automatic selections get this choice. Forks can set `fable_fallback_model` and `fable_fallback_auto` in server policy
+and `limit_choice_keys` in client policy.
 
 ### Signing in to the right Claude account
 

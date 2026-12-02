@@ -540,6 +540,14 @@ public:
     // What is known of the account follows, for the sessions a person switched to it and for the server's own choice
     // of account at a limit, which never moves a session to an account known to be out (nextSubscription).
     bool reportLimit(const std::string& account, std::uint64_t resetAt);
+    // A model limit held session `id`'s interrupted work for a choice (DriverState::modelLimitPending): when the server
+    // policy says so (switch_model_after_limit, stock true for Claude out of Fable: Glenn, 2026-12-02), the session
+    // moves to model_after_limit's model on the same account at the same effort, the work goes on there, the
+    // transcript says "Switched to Opus (medium): out of Fable credits" and an unseen session raises a notification.
+    // No account is marked out, pinned or rotated (OutOfCredits.tla ModelLimit, AutoSwitch). Returns the switch's
+    // words, empty when nothing was switched (the policy said no, no model is offered, or the commit failed: the
+    // choice stays offered).
+    std::string switchModelAfterLimit(SessionId id);
     bool reportAnswered(SessionId id, const std::string& account);
     // The reset times that have arrived: the bubbles shown from an answer they belonged to go (Glenn, 2026-12-01: "the
     // exception being I think if the account reset time has arrived!"). The server calls it each pass; the time is the
