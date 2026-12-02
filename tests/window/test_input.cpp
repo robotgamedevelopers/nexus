@@ -5176,7 +5176,10 @@ void quoteLinesAreSpacedAsBodyText() {
     int seen = 0;
     for (const auto leaf : all) {
         const auto t = prLayoutNodeText(h.tree, leaf);
-        if (std::string_view(t.data, t.size) != words) continue;
+        // The quoted words, or their opening when an orphan break draws the AI's quote as two leaves (its first holds
+        // every line but the last, more than enough to measure the pitch).
+        const std::string_view text(t.data, t.size);
+        if (text.size() < words.size() / 2 || !std::string_view(words).starts_with(text)) continue;
         ++seen;
         const auto pitch = linePitch(h, leaf), want = fontSizeOf(h, leaf) * h.look.ui.quote_line_pitch;
         if (!near(pitch, want)) std::fprintf(stderr, "  a quote's line pitch is %g, quote_line_pitch makes it %g\n", double(pitch), double(want));
