@@ -552,7 +552,7 @@ if(NEXUS_LINK)
     add_library(nexus_bus STATIC src/server/bus_listener.cpp src/server/bus_attachment.cpp
         src/server/bus_grants.cpp src/server/bus_inbox.cpp src/server/bus_sprint.cpp)
     target_compile_options(nexus_bus PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers)
+    target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers nexus_launch_mode)
     add_library(nexus_server STATIC src/server/server.cpp src/server/flush_gate.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")

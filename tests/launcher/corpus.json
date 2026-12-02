@@ -838,18 +838,32 @@
     {
       "name": "a command the launcher does not know",
       "like": "primary claude: the plain AI, no seed and no nova tools",
+      "covers": [
+        "unknown_command: a stand-in hello and the error naming the line, then the usage and exit 2"
+      ],
       "setup": {},
       "argv": [
         "start",
         "claude",
         "{probe}"
       ],
+      "engine_difference": "the launcher names itself: the native one its build, the reference \"the Python launcher (nexus_policy)\"",
       "usage": true,
       "expect": {
         "status": 2,
-        "stdout": "",
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"claude\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: the Python launcher (nexus_policy) has no launcher command 'start', so the drivers file line that starts `start claude {root}/bin/probe` cannot start its AI here: it was written for a launcher that has the command\", \"fix\": \"Point the line at the launcher of the build that wrote it, or change its command to one this launcher has (docs/launcher.md, \\\"Commands\\\").\"}\n",
         "stderr": "",
         "driver": null
+      },
+      "native": {
+        "spans": [
+          {
+            "stream": "stdout",
+            "at": 143,
+            "reference": "the Python launcher (nexus_policy)",
+            "native": "build corpus"
+          }
+        ]
       }
     },
     {
@@ -9236,7 +9250,7 @@
       ],
       "setup": {
         "files": {
-          "profile/policy.star": "def driver_start(context, config):\n    checks = [\n        7 // 2 == 3 and -7 // 2 == -4,\n        7 % -3 == -2 and -7 % 3 == 2,\n        (1 << 70) > (1 << 69),\n        (1 << 70) // (1 << 68) == 4,\n        int(\"ff\", 16) == 255,\n        int(\"42\") == 42 and int(4.9) == 4 and int(-4.9) == -4,\n        float(\"1e3\") == 1000.0,\n        0.1 + 0.2 != 0.3,\n        str(1.5) == \"1.5\",\n        str(10 / 4) == \"2.5\",\n        type(1) == \"int\" and type(1.0) == \"float\",\n        abs(-3) == 3,\n        max(1, 5, 3) == 5 and min([4, 2]) == 2,\n        1 < 2.5 and 2.0 == 2,\n        bool(0) == False and bool(0.0) == False and bool(1) == True,\n        hash(\"a\") == hash(\"a\"),\n        str(-0) == \"0\",\n        8 & 12 == 8 and 8 | 1 == 9 and 6 ^ 3 == 5 and ~0 == -1,\n        -(1 << 64) < 0,\n        str(1 << 64) == \"18446744073709551616\",\n        int(\"-12\") == -12,\n        7 / 7 == 1.0,\n    ]\n    failed = [str(i) for i, ok in enumerate(checks) if not ok]\n    if failed:\n        return {\"model\": \"f\" + \"-\".join(failed)}\n    return {\"effort\": \"high\"}\n"
+          "profile/policy.star": "def driver_start(context, config):\n    checks = [\n        7 // 2 == 3 and -7 // 2 == -4,\n        7 % -3 == -2 and -7 % 3 == 2,\n        (1 << 70) > (1 << 69),\n        (1 << 70) // (1 << 68) == 4,\n        int(\"ff\", 16) == 255,\n        int(\"42\") == 42 and int(4.9) == 4 and int(-4.9) == -4,\n        float(\"1e3\") == 1000.0,\n        0.1 + 0.2 != 0.3,\n        str(1.5) == \"1.5\",\n        str(10 / 4) == \"2.5\",\n        type(1) == \"int\" and type(1.0) == \"float\",\n        abs(-3) == 3,\n        max(1, 5, 3) == 5 and min([4, 2]) == 2,\n        1 < 2.5 and 2.0 == 2,\n        bool(0) == False and bool(0.0) == False and bool(1) == True,\n        hash == None,\n        str(-0) == \"0\",\n        8 & 12 == 8 and 8 | 1 == 9 and 6 ^ 3 == 5 and ~0 == -1,\n        -(1 << 64) < 0,\n        str(1 << 64) == \"18446744073709551616\",\n        int(\"-12\") == -12,\n        7 / 7 == 1.0,\n    ]\n    failed = [str(i) for i, ok in enumerate(checks) if not ok]\n    if failed:\n        return {\"model\": \"f\" + \"-\".join(failed)}\n    return {\"effort\": \"high\"}\n"
         }
       },
       "argv": null,
@@ -9600,6 +9614,612 @@
       "expect": {
         "status": 0,
         "stdout": "{\"model\": \"f7\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on dict.popitem",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: dict.popitem: which item it takes"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    d = {\"b\": 1, \"a\": 2}\n    k = d.popitem()\n    return {\"model\": \"v\" + e(k[0] + str(k[1]) + str(len(d)))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"vb11\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on %e",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: the %e conversion"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(\"%e\" % 1.5)}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v1.500000e-43-00\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on %f",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: the %f conversion"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(\"%f\" % 1.5)}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v1.500000\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on %g",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: the %g conversion"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(\"%g\" % 0.0001)}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v0.0001\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on %x",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: the %x conversion"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(\"%x\" % 255)}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"vff\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on %o",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: the %o conversion"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(\"%o\" % 8)}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v10\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on int() of a string with _",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: int() of digits parted by _"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(int(\"1_000\"))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v1000\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on int() of a string with spaces",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: int() of digits with spaces around them"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(int(\" 12 \"))}\n"
+        }
+      },
+      "argv": null,
+      "engine_diagnostic": true,
+      "expect": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "Nexus driver policy: Traceback (most recent call last):   in driver_start at policy.star:12:17   in int at policy.star:10:30 Error: invalid base-10 literal: \" 12 \"\n",
+        "driver": null
+      },
+      "native": {
+        "spans": [
+          {
+            "stream": "stderr",
+            "at": 58,
+            "reference": "in driver_start at policy.star:12:17   in int at policy.star:10:30 Error: invalid base-10 literal: \" 12 \"",
+            "native": "* policy.star:12, in <module>       _nexus_answer = driver_start(_nexus_context, _nexus_config)   * policy.star:10, in driver_start       return {\"model\": \"v\" + e(int(\" 12 \"))} error: Cannot parse ` 12 ` as an integer in base 10   --> policy.star:10:30    | 10 |     return {\"model\": \"v\" + e(int(\" 12 \"))}    |                              ^^^^^^^^^^^    |"
+          }
+        ]
+      }
+    },
+    {
+      "name": "check: the engines on int() of non-ASCII digits",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: int() of Arabic-Indic digits"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(int(chr(0x661) + chr(0x662)))}\n"
+        }
+      },
+      "argv": null,
+      "engine_diagnostic": true,
+      "expect": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "Nexus driver policy: Traceback (most recent call last):   in driver_start at policy.star:12:17   in int at policy.star:10:30 Error: int() of text that is not ASCII: '١٢'\n",
+        "driver": null
+      },
+      "native": {
+        "spans": [
+          {
+            "stream": "stderr",
+            "at": 58,
+            "reference": "in driver_start at policy.star:12:17   in int at policy.star:10:30 Error: int() of text that is not ASCII: '١٢'",
+            "native": "* policy.star:12, in <module>       _nexus_answer = driver_start(_nexus_context, _nexus_config)   * policy.star:10, in driver_start       return {\"model\": \"v\" + e(int(chr(0x661) + chr(0x662)))} error: Cannot parse `١٢` as an integer in base 10   --> policy.star:10:30    | 10 |     return {\"model\": \"v\" + e(int(chr(0x661) + chr(0x662)))}    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^    |"
+          }
+        ]
+      }
+    },
+    {
+      "name": "check: the engines on split() on \\x1c to \\x1f",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: split() with no separator on the information separators"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(len((\"a\" + chr(0x1c) + \"b\" + chr(0x1f) + \"c\").split()))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v1\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on strip() of \\x1c to \\x1f",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: strip() with no argument on the information separators"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(len((chr(0x1c) + \"a\" + chr(0x1f)).strip()))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v3\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on split() on a non-breaking space",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: split() with no separator on U+00A0"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(len((\"a\" + chr(0xa0) + \"b\").split()))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v2\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on strip() of a non-breaking space",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: strip() with no argument on U+00A0"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(len((chr(0xa0) + \"a\" + chr(0xa0)).strip()))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v1\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on title() of non-ASCII",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: title() on letters past ASCII"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e((chr(0xe9) + \"a \" + chr(0x1c6) + \"b\").title())}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v-201-a-32--452-b\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on capitalize() of non-ASCII",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: capitalize() on letters past ASCII"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e((chr(0xdf) + \"X\").capitalize())}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"vSSx\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on isdigit() of non-ASCII",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: isdigit() on digits past ASCII"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(str(chr(0x661).isdigit()) + str(chr(0xb2).isdigit()))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"vTrueTrue\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on hash() of non-ASCII",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: hash() of text past ASCII"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(hash(chr(0xe9) + chr(0x4e2d)))}\n"
+        }
+      },
+      "argv": null,
+      "engine_diagnostic": true,
+      "expect": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "Nexus driver policy: Traceback (most recent call last):   in driver_start at policy.star:12:17 Error: 'NoneType' object is not callable\n",
+        "driver": null
+      },
+      "native": {
+        "spans": [
+          {
+            "stream": "stderr",
+            "at": 58,
+            "reference": "in driver_start at policy.star:12:17 Error: 'NoneType' object is not callable",
+            "native": "* policy.star:12, in <module>       _nexus_answer = driver_start(_nexus_context, _nexus_config)   * policy.star:10, in driver_start       return {\"model\": \"v\" + e(hash(chr(0xe9) + chr(0x4e2d)))} error: Operation `call()` not supported on type `NoneType`   --> policy.star:10:30    | 10 |     return {\"model\": \"v\" + e(hash(chr(0xe9) + chr(0x4e2d)))}    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^    |"
+          }
+        ]
+      }
+    },
+    {
+      "name": "check: the engines on hash() of ASCII",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: hash() of ASCII text"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(hash(\"nexus\"))}\n"
+        }
+      },
+      "argv": null,
+      "engine_diagnostic": true,
+      "expect": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "Nexus driver policy: Traceback (most recent call last):   in driver_start at policy.star:12:17 Error: 'NoneType' object is not callable\n",
+        "driver": null
+      },
+      "native": {
+        "spans": [
+          {
+            "stream": "stderr",
+            "at": 58,
+            "reference": "in driver_start at policy.star:12:17 Error: 'NoneType' object is not callable",
+            "native": "* policy.star:12, in <module>       _nexus_answer = driver_start(_nexus_context, _nexus_config)   * policy.star:10, in driver_start       return {\"model\": \"v\" + e(hash(\"nexus\"))} error: Operation `call()` not supported on type `NoneType`   --> policy.star:10:30    | 10 |     return {\"model\": \"v\" + e(hash(\"nexus\"))}    |                              ^^^^^^^^^^^^^    |"
+          }
+        ]
+      }
+    },
+    {
+      "name": "check: the engines on sorted with equal keys",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: sorted() keeps equal keys in their order"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(\"-\".join(sorted([\"b1\", \"a2\", \"b0\", \"a1\"], key = lambda s: s[0])))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"va2-45-a1-45-b1-45-b0\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on sorted with equal keys, reversed",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: sorted(reverse = True) keeps equal keys in their order"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(\"-\".join(sorted([\"b1\", \"a2\", \"b0\", \"a1\"], key = lambda s: s[0], reverse = True)))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"vb1-45-b0-45-a2-45-a1\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on split() by code point",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: split() with no separator, the whitespace set by code point"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\nP = [0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + \"\".join([\"1\" if len((\"a\" + chr(p) + \"b\").split()) == 2 else \"0\" for p in P])}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v11111000011110111111111110111110\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on strip() by code point",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: strip() with no argument, the whitespace set by code point"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\nP = [0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + \"\".join([\"1\" if len((chr(p) + \"a\" + chr(p)).strip()) == 1 else \"0\" for p in P])}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v11111000011110111111111110111110\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on isspace() by code point",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: isspace(), by code point"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\nP = [0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + \"\".join([\"1\" if chr(p).isspace() else \"0\" for p in P])}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v11111000011110111111111110111110\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on splitlines() by code point",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: splitlines(), the line breaks by code point"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\nP = [0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + \"\".join([\"1\" if len((\"a\" + chr(p) + \"b\").splitlines()) == 2 else \"0\" for p in P])}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v01001000000000000000000000000000\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on split() with maxsplit",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: split(None, 1) keeps the rest's spaces"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\nP = [0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(\"-\".join(\" a  b  c \".split(None, 1)))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"va-45-b-32--32-c-32-\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on capitalize() past ASCII",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: capitalize() on ligatures and digraphs"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\nP = [0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e((chr(0x1c6) + \"X\").capitalize() + (chr(0xfb01) + \"X\").capitalize())}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v-452-xFIx\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on lower() past ASCII",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: lower() of a final sigma and a dotted I"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\nP = [0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e((chr(0x391) + chr(0x3a3)).lower() + chr(0x130).lower())}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"v-945--962-i-775-\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "check: the engines on float() of non-ASCII digits",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: float() of Arabic-Indic digits"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\nP = [0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]\n\ndef driver_start(context, config):\n    return {\"model\": \"v\" + e(float(chr(0x661) + \".\" + chr(0x662)))}\n"
+        }
+      },
+      "argv": null,
+      "engine_diagnostic": true,
+      "expect": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "Nexus driver policy: Traceback (most recent call last):   in driver_start at policy.star:14:17   in float at policy.star:12:30 Error: float() of text that is not ASCII: '١.٢'\n",
+        "driver": null
+      },
+      "native": {
+        "spans": [
+          {
+            "stream": "stderr",
+            "at": 58,
+            "reference": "in driver_start at policy.star:14:17   in float at policy.star:12:30 Error: float() of text that is not ASCII: '١.٢'",
+            "native": "* policy.star:14, in <module>       _nexus_answer = driver_start(_nexus_context, _nexus_config)   * policy.star:12, in driver_start       return {\"model\": \"v\" + e(float(chr(0x661) + \".\" + chr(0x662)))} error: \"١.٢\" is not a valid number: invalid float literal   --> policy.star:12:30    | 12 |     return {\"model\": \"v\" + e(float(chr(0x661) + \".\" + chr(0x662)))}    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^    |"
+          }
+        ]
+      }
+    },
+    {
+      "name": "check: the engines on splitlines() of CR LF, with and without the ends",
+      "like": "check: the example profile",
+      "covers": [
+        "engine semantics: splitlines() at \\r\\n, \\r and \\n, keepends both ways"
+      ],
+      "setup": {
+        "files": {
+          "profile/policy.star": "def e(v):\n    s = str(v)\n    o = \"\"\n    for i in range(len(s)):\n        c = s[i]\n        o += c if c in \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.\" else \"-\" + str(ord(c)) + \"-\"\n    return o\n\nP = [0x9, 0xa, 0xb, 0xc, 0xd, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]\n\ndef driver_start(context, config):\n    t = \"a\" + chr(13) + chr(10) + \"b\" + chr(13) + \"c\" + chr(10) + chr(10) + \"d\" + chr(10)\n    return {\"model\": \"v\" + e(\"-\".join(t.splitlines())) + \".\" + e(len(t.splitlines(True)[0])) + e(len(t.splitlines(True)[2]))}\n"
+        }
+      },
+      "argv": null,
+      "expect": {
+        "status": 0,
+        "stdout": "{\"model\": \"va-45-b-45-c-45--45-d.32\"}\n",
         "stderr": "",
         "driver": null
       }

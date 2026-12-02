@@ -75,16 +75,15 @@ One robust way to put a new server and client in place, built on the takeover la
 | 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
 | 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
 | No package manager's library at run time: mosh's one protobuf message (Instruction) written by nexus, byte for byte protobuf's wire format, so protobuf and abseil leave the build on every platform; Nexus.app loaded 80 Homebrew dylibs, so a brew upgrade could stop an installed nexus; CI refuses a build that loads a library outside the system's | ✅ |
-| 12. Dependencies L0, each AI's driver chosen: `ai-uses <ai> <line>` picks a named driver line per AI, read at each start, never cutting a turn or a kept host, never touching another AI; the base every driver move stands on | ❌ |
-| 13. Dependencies L1, the launcher in C++: identity, profile driver_start on the embedded Starlark engine, the instructions and the bus roster; Python leaves the Claude path | ❌ |
-| 14. Dependencies L2, the RPC core: JSON-RPC over a child's stdio in the server's poll loop, its framing, ids and scrubbed environment | ❌ |
-| 15. Dependencies L3, Codex native, behind L0's choice: start, resume, prompt, steer, stop, child agents, programs, quota, usage; its walks twinned in C++ | ❌ |
-| 16. Dependencies L4, ACP native for Grok and Antigravity, with the served project tools and the sandbox folded in | ❌ |
-| 17. Dependencies L5, Muse native: its session protocol, roster and MCP; the Python driver is gone after this | ❌ |
-| 18. Dependencies L6, non-Claude sign-in native: enrollment for Codex, Grok, Antigravity and Muse | ❌ |
-| 19. Dependencies L7, the Claude sign-in helper as a mode of the program; Python gone entirely | ❌ |
-| 20. Dependencies L8, Claude native (last), in four parts behind L0's choice: transport, the wall, tools, around the process; Node gone | ❌ |
-| complete | 20% |
+| 12. Dependencies L1, the launcher in C++: identity, profile driver_start on the embedded Starlark engine, the instructions and the bus roster; Python leaves the Claude path | ❌ |
+| 13. Dependencies L2, the RPC core: JSON-RPC over a child's stdio in the server's poll loop, its framing, ids and scrubbed environment | ❌ |
+| 14. Dependencies L3, Codex native: start, resume, prompt, steer, stop, child agents, programs, quota, usage; its walks twinned in C++ | ❌ |
+| 15. Dependencies L4, ACP native for Grok and Antigravity, with the served project tools and the sandbox folded in | ❌ |
+| 16. Dependencies L5, Muse native: its session protocol, roster and MCP; the Python driver is gone after this | ❌ |
+| 17. Dependencies L6, non-Claude sign-in native: enrollment for Codex, Grok, Antigravity and Muse | ❌ |
+| 18. Dependencies L7, the Claude sign-in helper as a mode of the program; Python gone entirely | ❌ |
+| 19. Dependencies L8, Claude native (last), in four parts: transport, the wall, tools, around the process; Node gone | ❌ |
+| complete | 21% |
 
 [Source data](roadmap.sexp)
 

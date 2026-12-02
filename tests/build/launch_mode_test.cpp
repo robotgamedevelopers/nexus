@@ -79,6 +79,57 @@ int main() {
     CHECK((seen({app}) == std::vector<std::string>{app}));
     CHECK((seen({app, "ui", "show", "ui_style.body_size"}) == std::vector<std::string>{app, "show", "ui_style.body_size"}));
 
+    // The AI launcher's line (launcherWords): every form the program starts the launcher from, written out by hand
+    // from nexus_main.cpp and nexusServerMain (the server word taken once by the mode, once more by the server), and
+    // the forms it does not. The words before the launcher are wrappers; `at` is where the launcher's program is.
+    struct Line {
+        std::vector<std::string> argv;
+        std::size_t at;
+        std::size_t words;
+    };
+    const std::string mac = "/Applications/Nexus.app/Contents/MacOS/Nexus";
+    const Line lines[] = {
+        {{"/s/current/bin/nexus-server", "launch", "ai-driver"}, 0, 2},
+        {{"/s/current/bin/nexus-server", "server", "launch", "ai-driver"}, 0, 3},
+        {{"/s/current/bin/nexus", "server", "launch", "primary-driver"}, 0, 3},
+        {{mac, "server", "launch", "ai-driver"}, 0, 3},
+        {{mac, "server", "server", "launch", "ai-driver"}, 0, 4},
+        {{"nexus-server", "launch"}, 0, 2},
+        {{"/w/with-push-guard", "/s/current/bin/nexus-server", "launch", "ai-driver"}, 1, 2},
+        {{"/w/with-push-guard", mac, "server", "launch"}, 1, 3},
+        // Not the launcher: the window under another name takes `launch` for nothing of its own; nexus-server takes the
+        // server word once; a helper's name is the helper whatever follows; a verb other than launch.
+        {{"/s/current/bin/nexus", "launch", "ai-driver"}, 0, 0},
+        {{mac, "launch", "ai-driver"}, 0, 0},
+        {{"/s/current/bin/nexus-server", "server", "server", "launch"}, 0, 0},
+        {{"/b/nexus-signin-open", "server", "launch"}, 0, 0},
+        {{"/usr/bin/open", "server", "launch"}, 0, 0},
+        {{"/b/nexus-link-relay", "server", "launch"}, 0, 0},
+        {{"/s/current/bin/nexus-server", "serve", "launch"}, 0, 0},
+        {{"/s/current/bin/nexus", "server", "serve"}, 0, 0},
+        {{"/s/venv/bin/python", "-I", "-m", "nexus_policy", "ai-driver"}, 0, 0},
+        {{"/s/current/bin/nexus-server"}, 0, 0},
+        {{"/s/current/bin/nexus", "server"}, 0, 0},
+    };
+    for (const Line& l : lines) {
+        const std::size_t got = launcherWords(l.argv, l.at);
+        if (got != l.words) {
+            std::fprintf(stderr, "launcherWords(%s ..., %zu) = %zu, wanted %zu\n", l.argv[l.at].c_str(), l.at, got,
+                         l.words);
+            ++failures;
+        }
+        // The same answer from the program's own steps: the mode by name and first word, its arguments, and the
+        // server's own server word, then `launch` as the server's verb.
+        std::vector<std::string> rest(l.argv.begin() + static_cast<std::ptrdiff_t>(l.at), l.argv.end());
+        const Launch mode = launchModeOf(rest[0], rest.size() > 1 ? rest[1] : std::string());
+        std::vector<std::string> server = seen(rest);
+        if (server.size() >= 2 && server[1] == kServerModeWord) server.erase(server.begin() + 1);
+        const bool runs = mode.mode == LaunchMode::Server && server.size() >= 2 && server[1] == kLauncherWord;
+        CHECK(runs == (l.words != 0));
+    }
+    // Past the end, nothing.
+    CHECK(launcherWords({"/s/current/bin/nexus-server", "launch"}, 2) == 0);
+
     if (failures != 0) {
         std::fprintf(stderr, "launch_mode_test: %d failed\n", failures);
         return 1;

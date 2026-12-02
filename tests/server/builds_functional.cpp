@@ -592,68 +592,6 @@ void refusals() {
     CHECK(run({"nonsense"}).exit == kExitUsage);
 }
 
-// The drivers file against a switch: a build without the one program's launcher (one that states no launcher format)
-// is never made current, rolled back to or checked for install while the file starts an AI through `launch`; the
-// handover's own rollback returns to the build that was serving all the same.
-void driversFile() {
-    fresh();
-    std::string older;
-    {
-        std::istringstream in(thisBuildFormats());
-        for (std::string line; std::getline(in, line);)
-            if (line.rfind(std::string("format ") + kLauncherFormat + " ", 0) != 0) older += line + "\n";
-    }
-    CHECK(older != thisBuildFormats());
-    const fs::path a = makeTree("old", "program old", "driver old", older);
-    const fs::path b = makeTree("new", "program new", "driver new");
-    const std::string ha = placeCurrent(a, "old");
-    const std::string hb = placeCurrent(b, "new");
-    CHECK(pointer() == std::make_pair(hb, ha));
-    const std::string drivers = serverDir + "/drivers";
-    writeFile(drivers, "primary claude main /w\n"
-                       "primary-driver claude [\"" + serverDir + "/current/bin/nexus-server\", \"launch\", "
-                       "\"primary-driver\", \"claude\", \"/n\", \"/m.js\"]\n");
-    Out o = run({"back"});
-    CHECK(o.exit == kExitRefused && has(o.err, ha) && has(o.err, drivers + " line 2 starts") &&
-          has(o.err, "nexus_policy"));
-    CHECK(pointer() == std::make_pair(hb, ha));
-    o = run({"current", ha});
-    CHECK(o.exit == kExitRefused && has(o.err, drivers + " line 2"));
-    CHECK(pointer() == std::make_pair(hb, ha));
-    {
-        Builds builds(serverDir, plain());
-        Result r;
-        CHECK(builds.checkSwitch(ha, r) == kExitRefused && has(joined(r.err), drivers + " line 2"));
-    }
-    // A file that cannot be read is never taken for one with no such line.
-    fs::permissions(drivers, fs::perms::none);
-    if (::access(drivers.c_str(), R_OK) != 0) {
-        o = run({"back"});
-        CHECK(o.exit == kExitFailed && has(o.err, "cannot read " + drivers));
-        CHECK(pointer() == std::make_pair(hb, ha));
-    }
-    fs::permissions(drivers, fs::perms::owner_read | fs::perms::owner_write);
-    // The handover's rollback (the build it replaced failed to serve) is not stopped by the file.
-    {
-        Builds builds(serverDir, plain());
-        Result r;
-        CHECK(builds.rollbackTo(ha, r) == kExitOk);
-        CHECK(pointer() == std::make_pair(ha, hb));
-        Result again;
-        CHECK(builds.makeCurrent(hb, again) == kExitOk);
-    }
-    // The Python launcher's lines, or no file: every build starts them.
-    writeFile(drivers, "driver claude " + serverDir + "/venv/bin/python -I -m nexus_policy ai-driver /p {ai} "
-                       "{harness} /n /m.js\n");
-    o = run({"back"});
-    CHECK(o.exit == kExitOk);
-    CHECK(pointer() == std::make_pair(ha, hb));
-    fs::remove(drivers);
-    CHECK(run({"current", hb}).exit == kExitOk);
-    CHECK(run({"back"}).exit == kExitOk);
-    allWhole();
-}
-
 // A build a running server holds is never removed: prune keeps it, remove refuses it; once it is let go, it goes.
 void pruneInUse() {
     fresh();
@@ -849,8 +787,7 @@ int main(int argc, char** argv) {
         {"place_and_switch", placeAndSwitch}, {"crash_place", crashPlace}, {"crash_switch", crashSwitch},
         {"crash_prune", crashPrune}, {"two_places", twoPlaces}, {"two_switches", twoSwitches},
         {"refusals", refusals}, {"prune_in_use", pruneInUse}, {"disk_full", diskFull},
-        {"unkept_locks", unkeptLocks}, {"hold", holdCase}, {"help", helpCase}, {"one_program", oneProgram},
-        {"drivers_file", driversFile}};
+        {"unkept_locks", unkeptLocks}, {"hold", holdCase}, {"help", helpCase}, {"one_program", oneProgram}};
     for (const auto& [name, fn] : cases) {
         if (name == c) {
             fn();

@@ -54,4 +54,15 @@ char** modeArguments(const Launch& launch, int argc, char** argv, int* count) {
     return argv + 1;
 }
 
+std::size_t launcherWords(const std::vector<std::string>& argv, std::size_t at) {
+    if (at >= argv.size()) return 0;
+    const auto word = [&](std::size_t i) { return i < argv.size() ? std::string_view(argv[i]) : std::string_view(); };
+    const Launch launch = launchModeOf(argv[at], word(at + 1));
+    if (launch.mode != LaunchMode::Server) return 0;
+    // What nexusServerMain gets as its argv[1], and the server word it takes off once more.
+    std::size_t i = at + 1 + static_cast<std::size_t>(launch.skip);
+    if (word(i) == kServerModeWord) ++i;
+    return word(i) == kLauncherWord ? i + 1 - at : 0;
+}
+
 } // namespace nexus

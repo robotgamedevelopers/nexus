@@ -54,8 +54,9 @@ type Case struct {
 	// with its faults (tests/server launcher_faults, --faults) takes it from NEXUS_LAUNCHER_FAULT, the reference from
 	// tests/launcher/faults.py.
 	Fault string `json:"fault,omitempty"`
-	// A command line neither launcher takes: exit 2 and nothing on standard output, each in its own words on standard
-	// error (Python's argparse words its usage by its version), which is not compared.
+	// A command line neither launcher takes: exit 2, each in its own words on standard error (Python's argparse words
+	// its usage by its version), which is not compared. Standard output is the case's (Expect): nothing, or for a
+	// command the launcher does not have, the stand-in hello and the error naming the line.
 	Usage bool `json:"usage,omitempty"`
 	// Record the stand-ins' files one by one, not by their digest.
 	ShowStandIns bool `json:"show_stand_ins,omitempty"`

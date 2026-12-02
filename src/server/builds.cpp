@@ -1020,36 +1020,6 @@ struct Builds::Run {
         return finish(Status::ok());
     }
 
-    // The drivers file against the target (build_manifest.h launcherRefusal): refused when the target cannot start a
-    // line of it. No file has nothing to check; a file that cannot be read fails, naming it.
-    Status launcherCheck(const Manifest& m, const std::string& target) {
-        if (fault(Fault::BlindLauncher)) return Status::ok();
-        const std::string path = b.serverDir_ + "/drivers";
-        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) {
-            if (errno == ENOENT) return Status::ok();
-            return Status::failed("cannot read " + path + " (" + std::strerror(errno) + "), so it is not known which "
-                                  "builds start its drivers: make it readable, then run this again");
-        }
-        std::string text;
-        char buf[65536];
-        for (;;) {
-            const ssize_t n = ::read(fd, buf, sizeof buf);
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0) {
-                const int e = errno;
-                ::close(fd);
-                return Status::failed("cannot read " + path + " (" + std::strerror(e) + "), so it is not known "
-                                      "which builds start its drivers: make it readable, then run this again");
-            }
-            if (n == 0) break;
-            text.append(buf, static_cast<std::size_t>(n));
-        }
-        ::close(fd);
-        const std::string refusal = launcherRefusal(m.formats, target, path, text);
-        return refusal.empty() ? Status::ok() : Status::refused(refusal);
-    }
-
     // The stable link <server dir>/current -> builds/active/current, made once (by a new link renamed over it).
     Status stableLink() {
         const std::string want = std::string(kBuildsDir) + "/" + kActive + "/current";
@@ -1209,13 +1179,6 @@ struct Builds::Run {
                         return finish(Status::refused(diskRef));
                     }
                 }
-            }
-        }
-        // The drivers file: never for the handover's own rollback, which returns to the build that was serving.
-        if (!waitStoreRelease) {
-            s = launcherCheck(m, target);
-            if (!s.is_ok()) {
-                return finish(s);
             }
         }
         s = stableLink();
@@ -1645,10 +1608,6 @@ struct Builds::Run {
                 }
             }
         }
-        s = launcherCheck(m, target);
-        if (!s.is_ok()) {
-            return end(s);
-        }
         const std::string link = b.serverDir_ + "/" + kStable;
         struct stat st;
         if (::lstat(link.c_str(), &st) == 0 && !S_ISLNK(st.st_mode)) {
@@ -1773,9 +1732,6 @@ std::string thisBuildFormats() {
         {kSwapFormatName, kSwapRecordVersion, kSwapRecordVersion},
         // Its supervisor keeps a swapped server (server/swap_format.h): install swaps only under such a supervisor.
         {kSuperviseSwapFormatName, kSuperviseSwapVersion, kSuperviseSwapVersion},
-        // The drivers file's lines it starts (build_manifest.h kLauncherFormat): a switch to a build that cannot start
-        // a line of it is refused.
-        {kLauncherFormat, kLauncherVersion, kLauncherVersion},
     };
     return formatsText(f);
 }

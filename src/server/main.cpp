@@ -165,7 +165,7 @@ int nexusServerMain(int argc, char** argv) {
     }
     // The AI launcher (launcher.h) runs before anything else here: it execs the driver, which inherits this process's
     // limits as the Python launcher's driver did, so the core-file setting below stays the server's own.
-    if (argc >= 2 && std::string(argv[1]) == "launch")
+    if (argc >= 2 && std::string(argv[1]) == nexus::kLauncherWord)
         return nexus::server::launchMain(argc, argv);
     // No core file holds a secret this process wrote (no_core.h).
     if (!nexus::noCoreDumps()) {

@@ -213,36 +213,6 @@ void formats() {
     CHECK(has(formatsRefusal(tgt, kH2, cur, kH1), "states no config"));
     // A current that states nothing has nothing to check.
     CHECK(formatsRefusal(tgt, kH2, Formats{}, kH1).empty());
-
-    // The drivers file against a switch: this build starts the one program's launcher; a build that states no
-    // launcher format (every build before it) starts the Python launcher's lines only.
-    CHECK(findFormat(f, kLauncherFormat) != nullptr && findFormat(f, kLauncherFormat)->writes == kLauncherVersion);
-    const std::string drivers =
-        "# a comment naming /x/nexus-server launch\n"
-        "primary claude main /w\n"
-        "primary-driver claude [\"/s/current/bin/nexus-server\",\"launch\",\"primary-driver\",\"claude\",\"/n\"]\n"
-        "driver claude /s/current/bin/nexus-server launch ai-driver /p {ai} {harness} /n /m.js\n"
-        "driver codex /s/venv/bin/python -I -m nexus_policy ai-driver /p {ai} {harness} /x\n"
-        "driver gemini\t/bin/nexus  server launch ai-driver /p {ai} {harness} /x\n"
-        "driver grok /bin/nexus launch /x\n"
-        "driver muse /bin/launch /x/nexus-server\n";
-    const std::vector<LauncherLine> needs = launcherNeeds(drivers);
-    CHECK(needs.size() == 3);
-    CHECK(needs.size() == 3 && needs[0].number == 3 && needs[1].number == 4 && needs[2].number == 6);
-    for (const LauncherLine& l : needs) CHECK(l.needs == 2);
-    CHECK(launcherRefusal(f, kH2, "/s/drivers", drivers).empty());
-    Formats older;
-    CHECK(readFormats("format store-record 4 4\n", &older, &why));
-    r = launcherRefusal(older, kH2, "/s/drivers", drivers);
-    CHECK(has(r, kH2) && has(r, "/s/drivers lines 3, 4, 6") && has(r, "launcher format 1") &&
-          has(r, "-I -m nexus_policy") && has(r, "Switching"));
-    CHECK(has(launcherRefusal(older, kH2, "/s/drivers", "driver claude /s/nexus-server launch x\n"), "line 1 starts"));
-    CHECK(readFormats("format store-record 4 4\nformat launcher 1 1\n", &older, &why));
-    CHECK(!launcherRefusal(older, kH2, "/s/drivers", drivers).empty());
-    // A file of the Python launcher's lines alone, or none, needs nothing.
-    CHECK(launcherRefusal(older, kH2, "/s/drivers",
-                         "driver claude /s/venv/bin/python -I -m nexus_policy ai-driver /p {ai} {harness} /n\n").empty());
-    CHECK(launcherRefusal(older, kH2, "/s/drivers", "").empty());
 }
 
 void names() {

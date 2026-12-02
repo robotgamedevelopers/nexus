@@ -46,7 +46,7 @@ if(NEXUS_SERVER_PARTS)
     # BusGrants uses an injected registry runner in this headless walk, including on the model-only CI build.
     add_executable(bus_delivery_trace bus_delivery_trace.cpp bus_peer_trace.cpp ${PROJECT_SOURCE_DIR}/src/server/bus_grants.cpp
         ${PROJECT_SOURCE_DIR}/src/server/bus_attachment.cpp ${PROJECT_SOURCE_DIR}/src/server/sha256.cpp)
-    target_link_libraries(bus_delivery_trace PRIVATE nexus_durable nexus_supervisor)
+    target_link_libraries(bus_delivery_trace PRIVATE nexus_durable nexus_supervisor nexus_launch_mode)
     target_compile_options(bus_delivery_trace PRIVATE ${warnings})
     add_dependencies(model_checks bus_delivery_trace)
 

@@ -38,6 +38,27 @@ that failed ([driver-protocol.md](driver-protocol.md#checking-that-a-driver-can-
 either launcher refuses exits 2. Each launcher words its usage in its own way, and `-h` prints the launcher's own
 help.
 
+A command the launcher does not have (a drivers file line written for another build's launcher) fails its AI loudly,
+as a start's failure does: a stand-in `hello` and one `error` line naming the line and the launcher (the native
+launcher its build, `build <hash>`; the reference "the Python launcher"), then the usage on standard error and exit 2.
+
+## The launcher's line
+
+The program starts its launcher from any of these, and nothing else (`src/launch_mode.h` `launcherWords`, the one
+recogniser, which the bus roster asks):
+
+```text
+<dir>/current/bin/nexus-server launch ...                 (the name nexus-server)
+<dir>/current/bin/nexus-server server launch ...
+<path>/nexus server launch ...                             (any name that is not a helper's:
+/Applications/Nexus.app/Contents/MacOS/Nexus server launch ...       nexus-signin-open, nexus-link-relay, a browser's)
+<path>/nexus server server launch ...
+```
+
+A drivers file line may put absolute wrapper programs before it, each of which execs the rest. A plain line splits at
+spaces and tabs; a `primary-driver` or `signin` line may instead be a JSON array, as setup writes it
+(`["<dir>/current/bin/nexus-server", "launch", "primary-driver", "claude", ...]`).
+
 ## Switching a drivers file line, and back
 
 An existing drivers file keeps working unchanged: nothing reads a line's launcher except to run it, and the
@@ -49,23 +70,43 @@ words:
 <dir>/venv/bin/python -I -m nexus_policy      ->      <dir>/current/bin/nexus-server launch
 ```
 
-To move it back, make the reverse change. The rest of the line stays as it is. Each line moves alone. With layer L0's
-per-AI driver choice (`ai-uses <ai> <line>`), one AI can try the native launcher on a named line while the
-others keep theirs.
+In a JSON line, the first word `"<dir>/venv/bin/python", "-I", "-m", "nexus_policy"` becomes
+`"<dir>/current/bin/nexus-server", "launch"`. To move it back, make the reverse change. The rest of the line stays as
+it is. Each line moves alone.
 
-**What a deploy of this build changes on a server whose drivers file was written before it:** nothing that runs.
-`install` places the new program, the drivers file is not rewritten, and every line keeps starting its driver through
-the Python launcher in `<dir>/venv`, which is still installed. The only difference is that the bus roster now also
-recognises the native launcher's lines. A line moves only when someone edits it as shown above. Each moved line
-stops one Python process at each driver start (the driver itself still runs on Python for the RPC harnesses).
+**What a deploy of this build changes on a server whose drivers file was written before it.** `install` places the new
+program, the drivers file is never rewritten (setup writes it only when there is none; an upgrade never runs setup's
+config step over one), and every line keeps starting its driver through the Python launcher in `<dir>/venv`, which is
+still installed. Rolling back, by `builds back` or by install's own rollback, works as before: an existing install
+has no native line unless someone wrote one. What changes for the Python lines, as the reference itself was changed
+to say what the native launcher says:
 
-**A build older than the native launcher cannot start a line that names it.** Each build states the launcher format it
-starts (`docs/builds.md`, "The launcher format"): 1, the Python launcher's lines, for every build before this one (they
-state none); 2 also starts `nexus-server launch` and `nexus server launch`. `builds current`, `builds back` and
-install's check read `<dir>/drivers` and refuse a build that cannot start one of its lines, naming the lines and this
-section; they would otherwise stop every AI on those lines. To go back to such a build, move those lines back to the
-Python launcher first, then switch. The handover's own rollback, when a new build fails to start, returns to the build
-that was serving a moment before and is not checked. `models/migration/DriversFormat.tla` models the rule.
+- A start's failure says "Check the server profile with the launcher's check command and retry." (a primary's,
+  "Check the primary driver command in the server configuration and retry."), naming no program.
+- A failure the reference used to end in a Python traceback (an exception outside the start's own refusals) is now
+  the stand-in `hello` and one `error` line, as every other failure.
+- Some refusals are worded by the launcher, not by Python: a registry answer that is not JSON ("nova-config could not
+  read the AI registry"), a profile file that is not UTF-8 ("<file> is not UTF-8 text"), a file that is not JSON
+  ("<file> is not valid JSON"), and the 3-second timeout ("policy.star did not answer within 3 seconds").
+- A profile JSON file (`config.json`, `identities.json`, `work-routes.json`) nested 901 levels deep or more is refused
+  as "not valid JSON"; Python's reader took up to its recursion limit (about 990). The engine already refused a config
+  past 256 levels.
+- A command the launcher does not have is the stand-in `hello` and an `error` line (above), not the usage alone.
+- With `LC_ALL` unset and a C or POSIX `LC_CTYPE`, the driver gets `LC_CTYPE=C.UTF-8` under every Python (below). On a
+  Mac under Python 3.12, the version setup installs, it used to keep `LC_CTYPE=POSIX`.
+- `hash()` in `policy.star` is refused (below): its value changed at each start.
+
+The bus roster also recognises the native launcher's lines. A line moves only when someone edits it as shown above.
+Each moved line stops one Python process at each driver start (the driver itself still runs on Python for the RPC
+harnesses).
+
+**A build older than the native launcher does not have it.** Native lines come only from setup on a server with no
+drivers file (a fresh install, which has no older build to go back to) or from a deliberate edit. A server moved back
+to a build from before this one by hand, with a native line in its drivers file, answers that line with its own usage
+and exit 2, and no hello: that build's server ends the AI's start with "<ai>'s driver exited with status 2.", and after
+its failed starts in a row the notice "nexus stopped starting <ai>'s driver after ... failed starts in a row", naming
+the command; the other AIs are untouched. Move such a line back to the Python launcher as above. From this build on, a
+command the launcher does not have says so in the AI's conversation (above).
 
 ## The driver's environment
 
@@ -73,9 +114,9 @@ The native launcher gives the driver what the reference's Python gave it, as wel
 
 - SIGPIPE and SIGXFSZ ignored, as CPython ignores them at startup and its `execv` keeps them.
 - With `LC_ALL` unset or empty and a C or POSIX `LC_CTYPE`, the environment's `LC_CTYPE` set to `C.UTF-8` (or
-  `C.utf8`, or `UTF-8`, whichever the system has). This is CPython's own locale coercion (PEP 538), as the Python the
-  corpus is recorded with (3.15) does it. On macOS, Python 3.11 and 3.13 leave an `LC_CTYPE` of `POSIX` as it is: the
-  corpus case "primary with LC_CTYPE POSIX and LANG set" fails under them, and no other case does.
+  `C.utf8`, or `UTF-8`, whichever the system has). This is CPython's own locale coercion (PEP 538) as 3.15 does it.
+  Python 3.12 and before coerce `C` alone, and macOS names its locale `POSIX`, so the reference now does it itself
+  (`nexus_policy.py` `coerce_c_locale`): the driver's locale no longer depends on the Python that runs the launcher.
 - `PATH` with the stand-ins directory first, `NEXUS_NOVA_STAND_INS`, and `CLAUDE_ENV_FILE` when it is not already
   set (nova_steer.py). `NEXUS_WORK_ROUTES` is removed, and set again from `work-routes.json` for a Claude or
   Antigravity AI.
@@ -86,7 +127,7 @@ The native launcher gives the driver what the reference's Python gave it, as wel
 
 ## The corpus
 
-`tests/launcher/corpus.json` holds 363 cases, `faults.json` 12 (below), and `corpus-darwin.json` and `faults-darwin.json`
+`tests/launcher/corpus.json` holds 392 cases, `faults.json` 12 (below), and `corpus-darwin.json` and `faults-darwin.json`
 the 4 a Mac alone has. Each case runs in a fresh directory of its own: a profile, a fake
 `nova-config` registry on the `PATH`, an AI's home as a real git checkout, a server home, a temporary directory,
 and a probe in place of the driver. The probe writes down how it was started: its argv, environment, the text on
@@ -115,8 +156,9 @@ engine's language, `check`, `identity`, `driver`, `bus-roster` and `bus-grants`,
 command lines either launcher refuses. They cover every branch of nexus_policy.py, ai_identity.py and nova_steer.py
 that a start, check or roster can reach; each case lists the branch it covers. `ctest -R
 server_functional_launcher` runs the native launcher on every file for its system. The server-policy CI job (Linux)
-runs the reference on `corpus.json` and `faults.json`, and the python-macos job on all four. The reference was also
-checked against the corpus with Python 3.11.18, 3.13.7 and 3.15.2 on macOS (above, the one case where they differ).
+runs the reference on `corpus.json` and `faults.json`, and the python-macos job on all four, each on Python 3.12 as setup
+installs it (`uv venv --python 3.12`). On 3.12 the corpus found two differences from 3.14 and 3.15, each fixed in the
+reference: a Mac's `LC_CTYPE=POSIX` was not coerced (above), and `hash()` of text changed at every start (below).
 
 ### Faults
 
@@ -163,10 +205,30 @@ The corpus found these differences:
     categories L and N (`café.md`, `日記`, `½`), never a mark (`कि`). The tables are each engine's Unicode version.
   - `json.encode_indent` and `json.indent` exist and lay a value out as the reference does: one item to a line, an
     object's keys sorted, a tab by default, `prefix` and `indent` taken by name.
+- **Brought to the native engine's behaviour in the reference** (`nexus_policy.py` `align_engine`; each has a case,
+  "check: the engines on ..."). The pure-Python engine answers these by CPython's own rules, and starlark-rust's
+  string methods cannot be changed from the host, so the reference takes Unicode's and the Starlark spec's rule, in
+  its evaluator's process only:
+  - `split`, `rsplit`, `strip`, `lstrip`, `rstrip` and `isspace` with no argument: U+001C to U+001F are text, not
+    whitespace (CPython's `str.isspace` takes them; Unicode's White_Space does not). Every other code point the
+    corpus tries (tab to carriage return, space, U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029,
+    U+202F, U+205F, U+3000; and U+180E, U+200B, U+FEFF, which neither takes) was already the same.
+  - `splitlines`: lines end at `\n`, `\r\n` and `\r` alone (CPython's also at `\v`, `\f`, U+001C to U+001E,
+    U+0085, U+2028 and U+2029).
+  - `capitalize`: the first character upper case (`"ßx"` is `"SSx"`, CPython's title case gave `"Ssx"`).
+  - `sorted(..., reverse = True)` keeps equal keys in their order, as the spec says (the pure-Python engine sorted
+    and then reversed the whole list).
+- **Refused in both:**
+  - `hash()`, bound to None as `print` is. The reference's `hash` of text was CPython's, which takes a new seed
+    at every start: a policy deciding by it could choose another model at each start.
+  - `int()` and `float()` of text that is not ASCII (`int("١٢")`): CPython read every script's digits,
+    starlark-rust reads ASCII alone.
 - **The same, checked:** strings, numbers, big integers, collections, comprehensions, functions with defaults and
   `*args`/`**kwargs`, closures, lambdas, `set`, `json.encode`/`decode`, the frozen context and config, `print`
   bound to None, `load` refused, a name bound twice, `driver_start` defined twice, CRLF line endings, NaN in the
-  config, and the old names (`context["friend"]`, `"friends"`).
+  config, the old names (`context["friend"]`, `"friends"`), `dict.popitem` (the first item), `%e`, `%f`, `%g`,
+  `%x` and `%o`, `int("1_000")`, `int(" 12 ")` refused, `title`, `isdigit`, `lower` past ASCII, `split(None, 1)`,
+  and `sorted` with equal keys.
 - **Still different, marked in the corpus** (`engine_difference`; the status is the same, only the text differs):
   - A float's text. The reference writes Java's form; starlark-rust writes its own:
 
@@ -181,6 +243,8 @@ The corpus found these differences:
     `policy.star.add` and `len`.
   - A lone surrogate in `config.json`'s text (`"a\ud800b"`): the reference keeps it, and the native launcher's JSON
     reader gives the engine U+FFFD in its place ("check: a config text with a lone surrogate").
+  - A command the launcher does not have names the launcher: the native one `build <hash>`, the reference "the Python
+    launcher (nexus_policy)" ("a command the launcher does not know").
 
   A profile that writes a float or a function into a model name, or compares a config text holding a lone surrogate,
   could get another model from each launcher. The shipped profiles do none of these.
@@ -189,9 +253,10 @@ The corpus found these differences:
   text, the reference's words and the native's). Everything outside the spans is the reference's answer, and the
   driver's start, files and registry calls must be the reference's whole. A span is one line; a diagnostic's span lies
   inside the error's cause, after `Nexus driver policy: `.
-- **The engines' error words** (`engine_diagnostic`, 33 cases): a syntax error, an undefined name, a failure the
+- **The engines' error words** (`engine_diagnostic`, 38 cases): a syntax error, an undefined name, a failure the
   policy raises, a frozen value changed, `while`, type annotations, f-strings, `struct`, tabs, a byte order mark in
-  `policy.star`, the tracebacks of recursion and of `json.decode`'s refusals (whose own words are the same), and the
+  `policy.star`, `int(" 12 ")`, `int()` and `float()` of text past ASCII, a call of `hash`, the tracebacks of
+  recursion and of `json.decode`'s refusals (whose own words are the same), and the
   budgets. Both launchers refuse each of these, with the same status, the same stand-in hello, the same `fix`, and the
   same `Nexus driver policy: ` prefix. Only the engine's words after the prefix differ. The budgets are counted in each
   engine's own units: 50,000 steps and 2 MiB of allocations in the reference, 50,000 ticks and a 2 MiB heap in the

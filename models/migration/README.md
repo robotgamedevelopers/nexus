@@ -104,33 +104,6 @@ Accepted (`tlc_migration_trace_seed_1..4`, 300 steps each):
 Rejected (`tlc_migration_trace_<fault>_rejected`): all nine code faults (`no-lock`, `ignore-live-old`, `clobber-new`,
 `no-sync`, `no-plan`, `leave-old`, `blind-back`, `multihop`, `refuse-unknown-change`).
 
-## DriversFormat.tla: the drivers file against a switch
-
-A build starts the lines of `<serverDir>/drivers` up to the `launcher` format it states (`src/server/build_manifest.h`
-`kLauncherFormat`): 1, and every build before the one program's launcher, which states none, starts the Python
-launcher's lines; 2 also starts `nexus-server launch` (docs/launcher.md). `builds current`, `builds back` and install's
-check refuse a build that cannot start every line of the file (`src/server/builds.cpp` `Run::launcherCheck`). Variables
-`cur`, `prev` (the pointer), `drivers` (the newest format a line of the file needs) and `ops`; actions `Current(b)`
-(current, and install's check then current), `Back`, `Write(n)` (setup writes the file for the build current; the
-person moves lines back to the Python launcher). Invariant `CurStartsDrivers`: the build current starts every line, so
-no switch stops an AI. Instance `DriversFormat.cfg` (two builds, 25 states, `tlc_migration_drivers`); reversed witness
-`MDriversBlind` (a switch that does not read the file) violates `CurStartsDrivers`
-(`tlc_migration_witness_drivers_blind`).
-
-Not modelled: the handover's own rollback (`Builds::rollbackTo`), which returns to the build that was serving and is
-not checked; a person writing a `launch` line by hand under a build that cannot start it.
-
-Bound to the code by `DriversFormatTrace.tla`: `tests/server/drivers_walk.cpp` (`drivers_walk <seed> <steps> [--fault
-blind] <out.tla>`) places two real builds (one stating no launcher format, and this one), then takes random steps
-through the real verbs (`builds current`, install's `checkSwitch` then `current`, `builds back`) and writes of the
-drivers file (the Python launcher's lines, a native line, a JSON primary line, a comment, no file), and records after
-each what the disk holds: the pointer, and what the file needs by `launcherNeeds`. A switch the code refused is a
-`refused_*` record, which the model must refuse too. Accepted: `tlc_migration_drivers_trace_seed_1..3` (300 steps
-each; seed 1: 49 current, 20 install, 30 back, 110 refused switches, 66 writes). Rejected:
-`tlc_migration_drivers_trace_blind_rejected` (`Fault::BlindLauncher`, a switch that does not read the file; the walk
-refuses to finish unless it made a switch the model refuses, and TLC stops at its first). `builds_functional_drivers_file`
-exercises each refusal's words and the unreadable file.
-
 ## Running
 
 `ctest -L model -R '^tlc_migration'` (per commit) and `ctest -L model_nightly -R '^tlc_migration'` (nightly), through

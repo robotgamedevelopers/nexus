@@ -1,5 +1,7 @@
 #include "server/bus_grants.h"
 
+#include "launch_mode.h"
+
 #include "sync/bus_peer.h"
 
 #include <algorithm>
@@ -14,11 +16,12 @@ namespace {
 
 // Only the bundled identity profile's documented launcher opts its AIs into this integration.
 // The executable/profile pair belongs to the fork. No registry program or profile comes from a message.
-// The launcher is either of two (docs/launcher.md): the one program's own (/nexus-server launch ai-driver ...,
-// or /nexus server launch ai-driver ...), or the Python reference (/policy -I -m nexus_policy ai-driver ...).
-// A launcher may run under absolute wrapper programs that each exec the rest (with-rowan-github
-// with-push-guard /policy -I -m nexus_policy ai-driver ...): the launcher is the last absolute word
-// before "-I", "launch" or "server", and every word before it must be an absolute path.
+// The launcher is either of two (docs/launcher.md): the one program's own, in every form the program itself starts
+// it (launch_mode.h launcherWords: /nexus-server launch ai-driver ..., /nexus-server server launch ...,
+// /<any name> server launch ..., /<any name> server server launch ...), or the Python reference (/policy -I -m
+// nexus_policy ai-driver ...). A launcher may run under absolute wrapper programs that each exec the rest
+// (with-rowan-github with-push-guard /policy -I -m nexus_policy ai-driver ...): the launcher is the first absolute
+// word that starts one, and every word before it must be an absolute path.
 struct Launcher {
     std::size_t at = 0;     // the launcher's program
     std::size_t words = 0;  // the words that name the launcher, its command next; 0 when there is none
@@ -26,13 +29,11 @@ struct Launcher {
 
 Launcher launcherIn(const std::vector<std::string>& argv) {
     const auto absolute = [](const std::string& word) { return !word.empty() && word.front() == '/'; };
-    std::size_t at = 0;
-    while (at + 1 < argv.size() && absolute(argv[at]) && absolute(argv[at + 1])) ++at;
-    if (at >= argv.size() || !absolute(argv[at])) return {};
     const auto is = [&](std::size_t i, std::string_view word) { return i < argv.size() && argv[i] == word; };
-    if (is(at + 1, "-I") && is(at + 2, "-m") && is(at + 3, "nexus_policy")) return {at, 4};
-    if (is(at + 1, "launch")) return {at, 2};
-    if (is(at + 1, "server") && is(at + 2, "launch")) return {at, 3};
+    for (std::size_t at = 0; at < argv.size() && absolute(argv[at]); ++at) {
+        if (is(at + 1, "-I") && is(at + 2, "-m") && is(at + 3, "nexus_policy")) return {at, 4};
+        if (const std::size_t words = launcherWords(argv, at); words != 0) return {at, words};
+    }
     return {};
 }
 

@@ -214,10 +214,11 @@ func runAll(env environment, cases []*Case, l launcher, base string) []result {
 			defer func() { <-slots }()
 			obs, err := run(env, c, l, filepath.Join(base, strconv.Itoa(i)))
 			if err == nil && c.Usage {
-				// Each launcher's usage text is its own: exit 2, nothing on standard output, something said.
-				if obs.Status != 2 || obs.Stdout != "" || obs.Stderr == "" {
-					err = fmt.Errorf("a command line the launcher must refuse with its usage (exit 2, nothing on "+
-						"standard output, a line on standard error) gave exit %d, %q, %q", obs.Status, obs.Stdout, obs.Stderr)
+				// Each launcher's usage text is its own: exit 2, something said. Standard output is compared as any
+				// case's is: nothing, or for a command the launcher does not have, the stand-in hello and its error.
+				if obs.Status != 2 || obs.Stderr == "" {
+					err = fmt.Errorf("a command line the launcher must refuse with its usage (exit 2, a line on "+
+						"standard error) gave exit %d, %q, %q", obs.Status, obs.Stdout, obs.Stderr)
 				}
 				obs.Stderr = ""
 			}

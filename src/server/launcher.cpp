@@ -454,7 +454,55 @@ int parseCommand(const Parser& p, const std::vector<std::string>& in, Args& args
     return -1;
 }
 
-int parse(int argc, char** argv, Args& args) {
+// Which build this launcher is, for a refusal: `build <name>` when the program is `.../builds/<name>/bin/<program>`
+// (the server's own layout, through its `current` link: the directory resolved, never the program's own name, which
+// may be a link to the one program), else the program's path.
+std::string thisBuild(const char* program) {
+    std::string path = program == nullptr ? std::string() : program;
+    const size_t slash = path.rfind('/');
+    if (slash != std::string::npos && slash > 0) {
+        if (char* real = ::realpath(path.substr(0, slash).c_str(), nullptr)) {
+            path = std::string(real) + path.substr(slash);
+            std::free(real);
+        }
+    }
+    const size_t bin = path.rfind("/bin/");
+    if (bin != std::string::npos && path.find('/', bin + 5) == std::string::npos) {
+        const size_t name = path.rfind('/', bin - 1);
+        const size_t builds = name == std::string::npos || name == 0 ? std::string::npos : path.rfind('/', name - 1);
+        if (builds != std::string::npos && path.compare(builds + 1, name - builds - 1, "builds") == 0)
+            return "build " + path.substr(name + 1, bin - name - 1);
+    }
+    return "the nexus-server at " + path;
+}
+
+// A command this launcher does not have: a drivers file line written for another build's launcher (docs/launcher.md,
+// "Commands"). The AI on it fails loudly, as a start's failure does: a stand-in hello and one error line naming the line
+// and this build, on standard output; then the usage on standard error and exit 2, as for any refused command line.
+// The reference says the same in its own words for the build (policy/nexus_policy.py unknown_command).
+int unknownCommand(const char* program, const std::vector<std::string>& line) {
+    Json hello = Json::object();
+    hello.set("kind", Json::string("hello"));
+    hello.set("protocol", Json::integer(1));
+    hello.set("harness", Json::string("claude"));
+    hello.set("features", Json::array({Json::string("limit")}));
+    printLine(STDOUT_FILENO, launcher::dumpJson(hello));
+    std::string words;
+    for (const std::string& w : line) words += (words.empty() ? "" : " ") + w;
+    const std::string cause = kPrefix + launcher::prefix(launcher::oneLine(
+        thisBuild(program) + " has no launcher command " + repr(line[0]) + ", so the drivers file line that starts `" +
+        words + "` cannot start its AI here: it was written for a launcher that has the command"), 500);
+    Json error = Json::object();
+    error.set("kind", Json::string("error"));
+    error.set("code", Json::string("other"));
+    error.set("cause", Json::string(cause));
+    error.set("fix", Json::string("Point the line at the launcher of the build that wrote it, or change its command to "
+                                  "one this launcher has (docs/launcher.md, \"Commands\")."));
+    printLine(STDOUT_FILENO, launcher::dumpJson(error));
+    return usageError("argument command: invalid choice: " + repr(line[0]));
+}
+
+int parse(const char* program, int argc, char** argv, Args& args) {
     std::vector<std::string> in(argv, argv + argc);
     size_t i = 0;
     // The top level takes -h and the command.
@@ -469,7 +517,7 @@ int parse(int argc, char** argv, Args& args) {
     if (i >= in.size()) return usageError("the following arguments are required: command");
     args.command = in[i];
     const Parser* p = parserFor(args.command);
-    if (p == nullptr) return usageError("argument command: invalid choice: " + repr(args.command));
+    if (p == nullptr) return unknownCommand(program, std::vector<std::string>(in.begin() + static_cast<long>(i), in.end()));
     return parseCommand(*p, std::vector<std::string>(in.begin() + static_cast<long>(i) + 1, in.end()), args);
 }
 
@@ -1860,7 +1908,7 @@ int launchMain(int argc, char** argv) {
     (void)fault("");  // the fault this start takes, read now (a test build's alone)
     startAsPythonDoes();
     Run run;
-    if (const int status = parse(argc - 2, argv + 2, run.args); status >= 0) return status;
+    if (const int status = parse(argv[0], argc - 2, argv + 2, run.args); status >= 0) return status;
     if (run.args.command == "friend-driver") {
         printLine(STDERR_FILENO,
                   kNotice + "the drivers file says `nexus_policy friend-driver`; it is `ai-driver` now");

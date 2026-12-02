@@ -176,6 +176,12 @@ jobs:
       # (.github/python-vendor-tests.txt) the nightly python-native job's.
       # The project tools' MCP tests run the roadmap, Cairn and reservation helpers, built here from tools/ as
       # CMakeLists.txt builds them for nexus-server, with the fleet's Go (on the PATH or in ~/sdk/bin).
+      # uv, as setup uses it (src/server/setup.cpp): the launcher corpus's reference runs on Python 3.12, the version
+      # setup installs (`uv venv --python 3.12`), whatever the runner's own python3 is.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.8"
+          enable-cache: "false"
       - name: Exercise the installed Starlark host and driver launcher
         shell: bash
         run: |
@@ -206,8 +212,12 @@ jobs:
           # (server_functional_launcher_corpus, server_functional_launcher_faults).
           (cd tests/launcher && CGO_ENABLED=1 GOTOOLCHAIN=local "$go" vet ./... &&
             CGO_ENABLED=1 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/launcher-corpus" .)
+          # On 3.12, as setup makes the server's environment: uv venv --python 3.12, then uv pip install.
+          uv venv -q --python 3.12 "$runtime/venv312"
+          uv pip install -q --python "$runtime/venv312/bin/python" ./policy ./drivers/rpc
+          "$runtime/venv312/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
           for corpus in corpus faults; do
-            "$runtime/launcher-corpus" check --corpus "tests/launcher/$corpus.json" --python "$runtime/venv/bin/python"
+            "$runtime/launcher-corpus" check --corpus "tests/launcher/$corpus.json" --python "$runtime/venv312/bin/python"
           done
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
 
@@ -220,6 +230,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # uv, as setup uses it (src/server/setup.cpp): the launcher corpus's reference runs on Python 3.12, the version
+      # setup installs (`uv venv --python 3.12`), whatever the runner's own python3 is.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.8"
+          enable-cache: "false"
       - name: The Mac's Python tests
         shell: bash
         run: |
@@ -236,8 +252,12 @@ jobs:
           # The AI launcher's shared corpus on a Mac (docs/launcher.md "The corpus"): the reference answers every case,
           # the Mac's own among them, as the one program's launcher does in the macOS build job's ctest.
           (cd tests/launcher && CGO_ENABLED=1 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/launcher-corpus" .)
+          # On 3.12, as setup makes the server's environment: uv venv --python 3.12, then uv pip install.
+          uv venv -q --python 3.12 "$runtime/venv312"
+          uv pip install -q --python "$runtime/venv312/bin/python" ./policy ./drivers/rpc
+          "$runtime/venv312/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
           for corpus in corpus faults corpus-darwin faults-darwin; do
-            "$runtime/launcher-corpus" check --corpus "tests/launcher/$corpus.json" --python "$runtime/venv/bin/python"
+            "$runtime/launcher-corpus" check --corpus "tests/launcher/$corpus.json" --python "$runtime/venv312/bin/python"
           done
 
 

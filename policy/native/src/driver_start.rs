@@ -581,6 +581,9 @@ pub fn driver_start(source: &str, context: &str, config: &str) -> Result<String>
     let mut builder = GlobalsBuilder::extended_by(&[LibraryExtension::SetType]);
     builder.namespace("json", json_members);
     builder.set("print", NoneType);
+    // hash() as the reference has it: None (nexus_policy.py evaluate), so a policy never decides by a value that changed
+    // at every start there.
+    builder.set("hash", NoneType);
     let globals = builder.build();
     Module::with_temp_heap(|module| -> Result<String> {
         module.set("_nexus_context", module.heap().access_owned_frozen_value(&data.get("context")?));
@@ -810,9 +813,9 @@ pub unsafe extern "C" fn nexus_star_driver_start_v1(
 
 /// Whether a home file's path part is made of word characters, `.` and `-` alone (the reference's
 /// `re.fullmatch(r"[\w.-]+", part)` on a str, policy/ai_identity.py resolve): Python's `\w` is a letter (L*), a number
-/// (N*) or `_`; this takes `char::is_alphanumeric` (Alphabetic and N*), which holds every one of those and a few more
-/// (the marks Unicode counts as Alphabetic, such as a vowel sign; docs/launcher.md, "Where the engines differ"), so a
-/// name the reference starts is never refused. 1 when it is, 0 when not (or not UTF-8, or empty).
+/// (N*) or `_`; this takes `[\p{L}\p{N}_.-]` (home_part below), the same letters and numbers and never a mark, not
+/// `char::is_alphanumeric`, which also takes the marks Unicode counts as Alphabetic (a vowel sign such as U+093F). 1
+/// when it is, 0 when not (or not UTF-8, or empty).
 ///
 /// # Safety
 /// `part` is a NUL-terminated string.
@@ -875,6 +878,13 @@ mod tests {
         assert!(run("print(\"x\")\ndef driver_start(c, k):\n    return {}\n", "{}", "{}").is_err());
         // Named, never called: as in starlark-python, where print is None.
         assert!(run("def driver_start(c, k):\n    return {} if print == None else {\"x\": 1}\n", "{}", "{}").is_ok());
+    }
+
+    #[test]
+    fn hash_cannot_be_called() {
+        // The reference's hash() of text changed at every start: None in both, as print is.
+        assert!(run("def driver_start(c, k):\n    return {\"model\": str(hash(\"a\"))}\n", "{}", "{}").is_err());
+        assert!(run("def driver_start(c, k):\n    return {} if hash == None else {\"x\": 1}\n", "{}", "{}").is_ok());
     }
 
     #[test]

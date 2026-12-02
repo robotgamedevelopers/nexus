@@ -634,7 +634,7 @@ if(NOT WIN32)
     target_link_libraries(builds_functional PRIVATE nexus_builds)
     target_compile_options(builds_functional PRIVATE ${warnings})
     foreach(case place_and_switch crash_place crash_switch crash_prune two_places two_switches refusals
-                 prune_in_use disk_full unkept_locks hold help one_program drivers_file)
+                 prune_in_use disk_full unkept_locks hold help one_program)
         add_test(NAME builds_functional_${case} COMMAND builds_functional ${case}
                  ${CMAKE_CURRENT_BINARY_DIR}/builds-${case})
         set_tests_properties(builds_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
@@ -1111,16 +1111,11 @@ if(NOT WIN32)
     target_link_libraries(migration_walk PRIVATE nexus_builds Threads::Threads)
     target_compile_options(migration_walk PRIVATE ${warnings})
     add_dependencies(model_checks migration_walk migration_test)
-    # DriversFormat.tla's walk: the real switches and the drivers file (tests/server/drivers_walk.cpp).
-    add_executable(drivers_walk drivers_walk.cpp)
-    target_link_libraries(drivers_walk PRIVATE nexus_builds)
-    target_compile_options(drivers_walk PRIVATE ${warnings})
-    add_dependencies(model_checks drivers_walk)
 
     set(migration_models "${PROJECT_SOURCE_DIR}/models/migration")
     set(migration_tlc "${PROJECT_SOURCE_DIR}/tests/store/tlc.cmake")
     function(migration_tlc_test name cfg module expect)
-        cmake_parse_arguments(T "NIGHTLY" "PROPERTY;WORKERS;CAP;WALKER;WALK_OUT" "WALK" ${ARGN})
+        cmake_parse_arguments(T "NIGHTLY" "PROPERTY;WORKERS;CAP" "WALK" ${ARGN})
         if(NOT T_WORKERS)
             set(T_WORKERS 2)
         endif()
@@ -1139,11 +1134,8 @@ if(NOT WIN32)
         endif()
         if(T_WALK)
             string(REPLACE ";" "," walk_args "${T_WALK}")
-            if(NOT T_WALKER)
-                set(T_WALKER migration_walk)
-                set(T_WALK_OUT MigrationTraceData.tla)
-            endif()
-            list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALKER}> -DWALK_ARGS=${walk_args} -DWALK_OUT=${T_WALK_OUT})
+            list(APPEND defs -DWALK=$<TARGET_FILE:migration_walk> -DWALK_ARGS=${walk_args}
+                 -DWALK_OUT=MigrationTraceData.tla)
         endif()
         add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${migration_tlc})
         nexus_tlc_processors(${T_WORKERS} processors)
@@ -1177,21 +1169,6 @@ if(NOT WIN32)
                        invariant PROPERTY RollbackReadable)
     migration_tlc_test(tlc_migration_witness_stuck_lock_file witnesses/MStuckLockFile.cfg Migration temporal
                        PROPERTY CutAnywhereResumes)
-
-    # The drivers file against a switch (DriversFormat.tla): 25 states, <1 s; and its reversed witness, a switch that
-    # does not read the file.
-    migration_tlc_test(tlc_migration_drivers DriversFormat.cfg DriversFormat pass WORKERS 1)
-    migration_tlc_test(tlc_migration_witness_drivers_blind witnesses/MDriversBlind.cfg DriversFormat invariant
-                       PROPERTY CurStartsDrivers WORKERS 1)
-    # Its trace binding: drivers_walk's real switches and drivers files, each trace a behaviour of DriversFormat.tla
-    # (300 steps, three seeds); and the blind walk (Fault::BlindLauncher), which no behaviour reaches the end of.
-    foreach(seed 1 2 3)
-        migration_tlc_test(tlc_migration_drivers_trace_seed_${seed} DriversFormatTrace.cfg DriversFormatTrace invariant
-                           PROPERTY TraceUnfinished WORKERS 1 WALKER drivers_walk WALK_OUT DriversFormatTraceData.tla
-                           WALK ${seed} 300)
-    endforeach()
-    migration_tlc_test(tlc_migration_drivers_trace_blind_rejected DriversFormatTrace.cfg DriversFormatTrace pass
-                       WORKERS 1 WALKER drivers_walk WALK_OUT DriversFormatTraceData.tla WALK 1 300 --fault blind)
 
     # Trace binding: walks on real POSIX files and locks checked against Migration.tla (seed 1: live old server on
     # server.sock; seed 2: live old process holding store flock; seed 3: cold migration + switches/rollbacks; seed 4:
