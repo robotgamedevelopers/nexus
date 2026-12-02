@@ -17,11 +17,22 @@ So the server follows each driver's process tree, not only its group (`src/serve
 
 When the driver ends (`Drivers::endTree`), the server:
 
-1. Sends SIGTERM to every tracked process and to every group one of them leads.
-2. After `Timing::termGrace`, sends SIGKILL to whatever still runs (`Drivers::sweep`). The server counts as alive until
-   the sweep is done, so a stopping server waits for it.
-3. Logs one line per driver: `driver P ended: 3 processes: zsh (2), sleep it started ended with it (SIGTERM, then
-   SIGKILL after N ms)`, or `no process it started was still running`.
+1. Ends the driver's own group, as before.
+2. Sends SIGTERM to the group of each background job (`planEnd`). A job is a process seen, when first seen, leading a
+   group of its own with its parent the driver or in the driver's group: the harness's shells and Monitors. Nothing
+   else in the tree is signalled.
+3. Never signals nexus's own program (`nexus`, `Nexus`, `nexus-server`) or anything below it. An AI that runs
+   `nexus install --interrupt` or a stop from its shell is ending its own driver, and its installer must outlive it. A
+   job group that holds one is ended member by member around it.
+4. Never signals a program that left its job's group (`setsid`): a daemon, an ssh ControlMaster, a build server that
+   other AIs may share. A `nohup` program stays in its job's group and ends with it.
+5. After `Timing::termGrace`, sends SIGKILL to what it signalled that still runs, by pid and start time
+   (`Drivers::sweep`). The server counts as alive until the sweep is done, so a stopping server waits for it.
+6. Logs one line per driver: `driver P ended: 3 processes: zsh (2), sleep of its background jobs ended with it
+   (SIGTERM, then SIGKILL after N ms)`, or `no background job it started was still running`.
+
+The model's `Spared` invariant states rules 3 and 4; the witness `WDriverEndWholeTree.cfg` puts back the end of the
+whole tree and shows the installer killed.
 
 If any of those processes were background jobs, the window gets a notice. The AI's next prompt also begins with one
 line saying what was ended, so it can start again whatever it still needs.
@@ -47,6 +58,14 @@ The Claude driver counts a background task from the SDK's `task_started` to its 
 that field for `local_agent` and `local_bash` tasks only (`@anthropic-ai/claude-agent-sdk` 0.3.322, `sdk.d.ts`
 `SDKTaskStartedMessage`, line 6520), so a Monitor was never counted and a quiet point could cut it. It now counts any
 task other than a shell that comes without the field. An `ambient` task never counts.
+
+The SDK's `background_tasks_changed` (`SDKBackgroundTasksChangedMessage`) is the authority on what runs. It carries
+every live background task, and the driver replaces its set with it. A task whose `task_notification` was missed
+leaves the count when the level leaves it out, so it never holds the AI working or a drain open. A task in the level
+whose `task_started` was missed is counted.
+
+The drain stays bounded as it was. After `kDrainMs` (10 minutes) it is withdrawn and the server serves on; work is
+never cut to finish a handover (`models/Handover.tla` `NeverCutsWork`). Only `--interrupt` ends running work.
 
 An install that had to stop work after the grace (`--interrupt`) now says so. It no longer prints the quiet-point line.
 

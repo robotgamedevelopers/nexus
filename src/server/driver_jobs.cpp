@@ -14,7 +14,10 @@ Tracked track(const Tracked& before, const std::vector<ProcRow>& table, pid_t ro
     std::map<pid_t, ProcRow> kept;
     for (const ProcRow& b : before) {
         const auto it = rows.find(b.pid);
-        if (it != rows.end() && it->second->start == b.start && b.pid != root) kept[b.pid] = *it->second;
+        if (it != rows.end() && it->second->start == b.start && b.pid != root) {
+            kept[b.pid] = *it->second;
+            kept[b.pid].job = b.job;
+        }
     }
     // Descendants of the driver, or of a process already followed (an orphan's own children), to a fixed point.
     std::set<pid_t> parents{root};
@@ -24,6 +27,10 @@ Tracked track(const Tracked& before, const std::vector<ProcRow>& table, pid_t ro
         for (const ProcRow& r : table) {
             if (r.pid == root || r.pid <= 1 || kept.contains(r.pid) || !parents.contains(r.ppid)) continue;
             kept[r.pid] = r;
+            // A job: a group of its own, its parent the driver or in the driver's group (the harness).
+            const auto parent = rows.find(r.ppid);
+            kept[r.pid].job = r.pgid == r.pid && r.pgid != root &&
+                (r.ppid == root || (parent != rows.end() && parent->second->pgid == root));
             parents.insert(r.pid);
             grew = true;
         }
@@ -33,14 +40,41 @@ Tracked track(const Tracked& before, const std::vector<ProcRow>& table, pid_t ro
     return out;
 }
 
+bool nexusProgram(const ProcRow& r) {
+    return r.name == "nexus" || r.name == "Nexus" || r.name.starts_with("nexus-server");
+}
+
 EndPlan planEnd(const Tracked& tracked, pid_t root) {
+    // Spared: nexus's own programs, and every process below one (the server an install starts), to a fixed point.
+    std::set<pid_t> spared;
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const ProcRow& r : tracked)
+            if (!spared.contains(r.pid) && (nexusProgram(r) || spared.contains(r.ppid)) && spared.insert(r.pid).second)
+                grew = true;
+    }
     EndPlan plan;
-    for (const ProcRow& r : tracked) {
-        plan.pids.push_back(r.pid);
-        // A group is signalled only through a leader seen here: never a group nexus did not see this driver start.
-        if (r.pgid == r.pid && r.pgid != root && r.pgid > 1) plan.groups.push_back(r.pgid);
+    for (const ProcRow& lead : tracked) {
+        // A group is signalled only through a job's leader seen here: never a group nexus did not see the harness start.
+        if (!lead.job || lead.pgid != lead.pid || lead.pgid == root || lead.pgid <= 1) continue;
+        bool holdsSpared = false;
+        for (const ProcRow& r : tracked) holdsSpared = holdsSpared || (r.pgid == lead.pgid && spared.contains(r.pid));
+        if (!holdsSpared) plan.groups.push_back(lead.pgid);
+        for (const ProcRow& r : tracked) {
+            if (r.pgid != lead.pgid || spared.contains(r.pid)) continue;
+            if (holdsSpared) plan.pids.push_back(r.pid);
+            plan.targets.push_back(r);
+        }
     }
     return plan;
+}
+
+Tracked stillRunning(const Tracked& targets, const std::vector<ProcRow>& table) {
+    Tracked out;
+    for (const ProcRow& t : targets)
+        for (const ProcRow& r : table)
+            if (r.pid == t.pid && r.start == t.start) out.push_back(r);
+    return out;
 }
 
 std::string describeEnded(const Tracked& ended) {

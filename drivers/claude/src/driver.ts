@@ -1577,6 +1577,29 @@ export class Driver {
                         if (this.background.delete(m.task_id) && m.status !== 'stopped') this.queued = true;
                     }
                     if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) this.nested.delete(m.task_id);
+                } else if (m.subtype === 'background_tasks_changed') {
+                    // The SDK's level: every live background task, to replace our set with (sdk.d.ts
+                    // SDKBackgroundTasksChangedMessage), so a missed task_notification never holds the AI working or a
+                    // drain open (cold review 2026-12-02: a Monitor that never ends). A background task we count that
+                    // the level leaves out has ended; one in it we never saw start is counted. A foreground agent is
+                    // not in the level and is left as it is. Ambient tasks are no activity.
+                    const level = new Map(m.tasks.filter((t) => t.ambient !== true).map((t) => [t.task_id, t]));
+                    for (const id of [...this.children.keys()]) {
+                        const command = this.described.get(id)?.startsWith('c') ?? false;
+                        if (level.has(id) || !(command || this.background.has(id))) continue;
+                        this.children.delete(id);
+                        this.described.delete(id);
+                        this.background.delete(id);
+                        this.nested.delete(id);
+                    }
+                    for (const [id, t] of level) {
+                        if (this.children.has(id)) continue;
+                        const agent = t.task_type === 'local_agent' || Boolean(t.subagent_type);
+                        this.foreground.delete(id);
+                        this.children.set(id, t.run_id);
+                        this.described.set(id, (agent ? 'a' : 'c') + oneLine(t.description));
+                        if (t.parent_task_id) this.nested.add(id); else this.background.add(id);
+                    }
                 }
                 // Rising before falling: the server never reads a count of zero ahead of the busy that follows it.
                 this.syncBusy();

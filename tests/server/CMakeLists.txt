@@ -1558,9 +1558,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # The end of a driver and everything it started, and the quiet point's view of its background work
-# (models/DriverEnd.tla): the model, two reversed witnesses, and driver_end_walk's traces of the server's own code
-# (driver_jobs.h track, planEnd, holdsWork; drain.h drainVerdict) checked against DriverEndTrace.tla, with the two
-# faulty walks (the end of the driver's group only; a quiet point blind to background tasks) rejected (a deadlock).
+# (models/DriverEnd.tla): the model, three reversed witnesses, and driver_end_walk's traces of the server's own code
+# (driver_jobs.h track, planEnd, holdsWork; drain.h drainVerdict) checked against DriverEndTrace.tla, with the
+# three faulty walks (the end of the driver's group only; a quiet point blind to background tasks; the whole tree ended,
+# an install the AI ran with it) rejected (a deadlock).
 add_executable(driver_end_walk driver_end_walk.cpp)
 target_link_libraries(driver_end_walk PRIVATE nexus_handover nexus_supervisor)
 target_compile_options(driver_end_walk PRIVATE ${warnings})
@@ -1568,12 +1569,13 @@ add_dependencies(model_checks driver_end_walk)
 tlc_test(tlc_driver_end DriverEnd DriverEnd.cfg pass)
 tlc_test(tlc_driver_end_witness_group_only DriverEnd witnesses/WDriverEndGroupOnly.cfg invariant PROPERTY NoGhost)
 tlc_test(tlc_driver_end_witness_quiet DriverEnd witnesses/WDriverEndQuiet.cfg invariant PROPERTY QuietMeansNoJobs)
+tlc_test(tlc_driver_end_witness_whole_tree DriverEnd witnesses/WDriverEndWholeTree.cfg invariant PROPERTY Spared)
 foreach(seed 1 2 3 4 5 6)
     tlc_test(tlc_driver_end_trace_seed_${seed} DriverEndTrace DriverEndTrace.cfg pass
              SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED ${seed} STEPS 300)
 endforeach()
-# Seed 1 is the first whose faulty walk leaves the model (both faults).
-foreach(fault group quiet)
+# Seed 1 is the first whose faulty walk leaves the model (every fault).
+foreach(fault group quiet whole)
     tlc_test(tlc_driver_end_trace_faulty_${fault}_rejected DriverEndTrace DriverEndTrace.cfg deadlock
              SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()

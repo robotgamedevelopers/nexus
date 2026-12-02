@@ -36,6 +36,9 @@ struct ProcRow {
     pid_t pgid = 0;
     std::uint64_t start = 0;
     std::string name;
+    // A background job: when first seen, it led a group of its own and its parent was in the driver's group (the
+    // harness's shells and monitors, as Claude Code starts them). Kept while the process lives (track).
+    bool job = false;
     bool operator==(const ProcRow&) const = default;
 };
 
@@ -47,14 +50,24 @@ using Tracked = std::vector<ProcRow>;
 // `root` itself is never in it. Ordered by pid.
 Tracked track(const Tracked& before, const std::vector<ProcRow>& table, pid_t root);
 
-// What ends the tree: each process by its pid, and each group one of them leads, other than the driver's (`root`'s:
-// Drivers signals that group as before), so that a member started since the last look goes with its leader.
+// What a driver's end ends, beyond the driver's own group (Drivers signals that as before): the group of each
+// background job, so that a member started since the last look goes with its leader; nothing else of the tree. A
+// program that left its job's group (setsid: a daemon, an ssh ControlMaster, a build server another AI may use) is not
+// ended, and neither is nexus's own program (an install, a stop, a handover the AI ran) nor anything below one: a
+// group holding one is ended member by member around it (models/DriverEnd.tla Spared). `targets`: the processes hit.
 struct EndPlan {
     std::vector<pid_t> pids;
     std::vector<pid_t> groups;
+    Tracked targets{};
     bool operator==(const EndPlan&) const = default;
 };
 EndPlan planEnd(const Tracked& tracked, pid_t root);
+
+// nexus's own program (nexus, Nexus, nexus-server), which a driver's end never signals.
+bool nexusProgram(const ProcRow& r);
+
+// Of `targets`, the ones still running (the same pid and start) in `table`.
+Tracked stillRunning(const Tracked& targets, const std::vector<ProcRow>& table);
 
 // One line for the log and the session: how many processes were ended, and their names, most frequent first
 // ("3 processes: zsh (2), sleep"). Empty for none.

@@ -13,24 +13,24 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, DriverEndTraceData
 
-CONSTANTS Procs, Jobs, Bug
+CONSTANTS Procs, Jobs, Inst, Det, Bug
 
-VARIABLES drv, started, live, attached, seen, turn, srv, cut, l
+VARIABLES drv, started, live, attached, seen, turn, srv, cut, hit, l
 
 S == INSTANCE DriverEnd
 
-specVars == <<drv, started, live, attached, seen, turn, srv, cut>>
-traceVars == <<drv, started, live, attached, seen, turn, srv, cut, l>>
+specVars == <<drv, started, live, attached, seen, turn, srv, cut, hit>>
+traceVars == <<drv, started, live, attached, seen, turn, srv, cut, hit, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
     /\ drv = r.drv /\ started = r.started /\ live = r.live /\ attached = r.attached /\ seen = r.seen
-    /\ turn = r.turn /\ srv = r.srv /\ cut = r.cut
+    /\ turn = r.turn /\ srv = r.srv /\ cut = r.cut /\ hit = r.hit
 
 Becomes(k) ==
     LET r == Trace[k] IN
     /\ drv' = r.drv /\ started' = r.started /\ live' = r.live /\ attached' = r.attached /\ seen' = r.seen
-    /\ turn' = r.turn /\ srv' = r.srv /\ cut' = r.cut
+    /\ turn' = r.turn /\ srv' = r.srv /\ cut' = r.cut /\ hit' = r.hit
 
 TraceMatches == Is(l)
 
@@ -50,5 +50,6 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 TypeOK == S!TypeOK
 NoGhost == S!NoGhost
 QuietMeansNoJobs == S!QuietMeansNoJobs
+Spared == S!Spared
 
 =============================================================================

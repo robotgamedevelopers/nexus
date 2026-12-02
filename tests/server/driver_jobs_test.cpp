@@ -72,13 +72,26 @@ void pure() {
     table = {{100, 50, 100, 1, "node"}, {102, 1, 102, 3, "zsh"}, {103, 1, 103, 99, "reused"}};
     t = track(t, table, 100);
     CHECK(t.size() == 1 && has(t, 102));
-    // The plan: each pid, each group a followed process leads, never the driver's own group.
-    const Tracked full{{101, 100, 100, 2, "claude"}, {102, 1, 102, 3, "zsh"}, {103, 102, 102, 4, "sleep"}};
+    // The plan: the group of each background job the harness started, nothing else of the tree. The harness (101)
+    // started two shells (102, 107), each leading its own group. In 102's group: a sleep (103), and an install the AI
+    // ran (104, nexus-server), which started the new server (105, a group of its own). 102 also started a daemon that
+    // left its group (106, setsid: an ssh ControlMaster, a build server). 107 runs a tail (108).
+    const std::vector<ProcRow> tree{{100, 50, 100, 1, "node"}, {101, 100, 100, 2, "claude"}, {102, 101, 102, 3, "zsh"},
+        {103, 102, 102, 4, "sleep"}, {104, 102, 102, 5, "nexus-server"}, {105, 104, 105, 6, "nexus-server"},
+        {106, 102, 106, 7, "ssh"}, {107, 101, 107, 8, "zsh"}, {108, 107, 107, 9, "tail"}};
+    const Tracked full = track({}, tree, 100);
+    CHECK(full.size() == 8);
+    for (const ProcRow& r : full) CHECK(r.job == (r.pid == 102 || r.pid == 107));
     const EndPlan plan = planEnd(full, 100);
-    CHECK((plan.pids == std::vector<pid_t>{101, 102, 103}));
-    CHECK((plan.groups == std::vector<pid_t>{102}));
+    // 102's group holds the install: its other members one by one; 107's whole group; never 104, 105, 106 or 101.
+    CHECK((plan.groups == std::vector<pid_t>{107}));
+    CHECK((plan.pids == std::vector<pid_t>{102, 103}));
+    CHECK(describeEnded(plan.targets) == "4 processes: zsh (2), sleep, tail");
+    // Still running, by pid and start: a reused pid is not the one hit.
+    const Tracked left = stillRunning(plan.targets, {{102, 1, 102, 3, "zsh"}, {103, 1, 103, 99, "reused"}});
+    CHECK(left.size() == 1 && left[0].pid == 102);
+    CHECK(nexusProgram(ProcRow{1, 0, 1, 0, "Nexus"}) && !nexusProgram(ProcRow{1, 0, 1, 0, "nexus-sandbox"}));
     CHECK(describeEnded({}).empty());
-    CHECK(describeEnded(full) == "3 processes: claude, sleep, zsh");
     CHECK(describeEnded({{1, 0, 1, 0, "zsh"}, {2, 0, 2, 0, "zsh"}, {3, 0, 3, 0, "sleep"}}) ==
           "3 processes: zsh (2), sleep");
     // Work a quiet point waits for: a background task counts like an open turn.
@@ -326,14 +339,41 @@ void endsEverythingItStarted() {
     CHECK(!g.drivers->alive());
     CHECK(g.host.onlyOthers());
     CHECK(g.host.procs.contains(200));   // never another tree's
-    CHECK(contains(g.host.signals, "group 102 15") && contains(g.host.signals, "pid 103 9"));
+    CHECK(contains(g.host.signals, "group 102 15") && contains(g.host.signals, "group 102 9"));
     CHECK(!contains(g.host.signals, "group 200") && !contains(g.host.signals, "pid 200"));
     // One line in the log for the driver, naming what ended; one notice in the session.
-    CHECK(contains(g.logged, "driver 100 ended: 2 processes: sleep, zsh it started ended with it"));
+    CHECK(contains(g.logged, "driver 100 ended: 2 processes: sleep, zsh of its background jobs ended with it"));
     CHECK(contains(g.logged, "1 process: sleep still running after the grace: SIGKILL"));
-    CHECK(contains(g.notices(), "nexus ended the background work ada's driver had started, with the driver (1 process: zsh)"));
+    CHECK(contains(g.notices(), "nexus ended the background work ada's driver had started, with the driver (2 processes: sleep, zsh)"));
     // The AI's next send is told, once.
-    CHECK(g.drivers->supervisor(g.id)->endedJobs() == "1 process: zsh");
+    CHECK(g.drivers->supervisor(g.id)->endedJobs() == "2 processes: sleep, zsh");
+}
+
+// An install the AI ran from its shell, and the server it started, outlive the driver's end; so does a daemon that
+// left the shell's group. The shell and its other members end (cold review of #632, 2026-12-02: an AI's own
+// `install --interrupt` was killed with its driver, leaving the handover lock behind).
+void sparesNexusAndDaemons() {
+    Rig g;
+    g.send("upgrade nexus");
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+    g.host.procs[101] = FakeHost::Proc{kDriver, kDriver, 2, "claude"};
+    g.host.procs[102] = FakeHost::Proc{101, 102, 3, "zsh"};
+    g.host.procs[103] = FakeHost::Proc{102, 102, 4, "sleep"};
+    g.host.procs[104] = FakeHost::Proc{102, 102, 5, "nexus-server"};
+    g.host.procs[105] = FakeHost::Proc{104, 105, 6, "nexus-server"};
+    g.host.procs[106] = FakeHost::Proc{102, 106, 7, "ssh"};
+    g.now += kJobRefreshMs;
+    g.serve();
+    CHECK(g.drivers->shutdown(g.now));
+    for (int i = 0; i < 4 && g.drivers->alive() && !g.host.inOpen; ++i) g.serve();
+    g.now += kGrace;
+    g.serve();
+    CHECK(!g.drivers->alive());
+    CHECK(!g.host.procs.contains(102) && !g.host.procs.contains(103));
+    CHECK(g.host.procs.contains(104) && g.host.procs.contains(105) && g.host.procs.contains(106));
+    CHECK(!contains(g.host.signals, "group 102") && contains(g.host.signals, "pid 102 15"));
+    for (const char* spared : {"104", "105", "106"}) CHECK(!contains(g.host.signals, std::string(" ") + spared + " "));
 }
 
 void anIdleDriverWithNoJobsSaysSo() {
@@ -349,7 +389,7 @@ void anIdleDriverWithNoJobsSaysSo() {
     CHECK(g.drivers->shutdown(g.now));
     for (int i = 0; i < 4 && g.drivers->alive(); ++i) g.serve();
     CHECK(!g.drivers->alive());
-    CHECK(contains(g.logged, "driver 100 ended: no process it started was still running"));
+    CHECK(contains(g.logged, "driver 100 ended: no background job it started was still running"));
     CHECK(g.notices().empty() || !contains(g.notices(), "nexus ended the background work"));
 }
 
@@ -423,6 +463,7 @@ void memoryIsTheSameAcrossRestarts() {
 int main() {
     pure();
     endsEverythingItStarted();
+    sparesNexusAndDaemons();
     anIdleDriverWithNoJobsSaysSo();
     memoryIsTheSameAcrossRestarts();
     if (failures != 0) {

@@ -426,7 +426,7 @@ Drivers::~Drivers() {
         }
         // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla).
         lookAtTrees(t.proc.get());
-        sweeps_.push_back(Sweep{id, t.proc->tracked, 0});
+        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0});
         host_->killGroup(t.proc->pid, SIGKILL);
         host_->reap(t.proc->pid);
     }
@@ -448,20 +448,17 @@ void Drivers::lookAtTrees(Process* only) {
 void Drivers::endTree(sync::SessionId id, Slot& t, Output& out, Millis now) {
     Process& p = *t.proc;
     lookAtTrees(&p);
+    // The harness's background jobs (its shells, monitors and what runs in their groups), nothing else of the tree; never
+    // nexus's own program (an install the AI ran) nor what it started (planEnd; models/DriverEnd.tla Spared).
     const EndPlan plan = planEnd(p.tracked, p.pid);
     for (pid_t g : plan.groups) host_->killGroup(g, SIGTERM);
     for (pid_t pid : plan.pids) host_->killOne(pid, SIGTERM);
-    // The AI's background jobs: a group of its own, led by a process the driver did not start itself (the harness's
-    // shells, monitors and the programs they run; never the harness, nor the driver's own group).
-    Tracked jobs;
-    for (const ProcRow& r : p.tracked)
-        if (r.pid == r.pgid && r.pgid != p.pid && r.ppid != p.pid) jobs.push_back(r);
-    log(id, "driver " + std::to_string(p.pid) + " ended: " + (p.tracked.empty() ? std::string("no process it started was "
-        "still running") : describeEnded(p.tracked) + " it started ended with it (SIGTERM, then SIGKILL after " +
-        std::to_string(options_.timing.termGrace) + " ms)"));
-    if (!p.tracked.empty()) sweeps_.push_back(Sweep{id, p.tracked, now + options_.timing.termGrace});
-    if (jobs.empty()) return;
-    const std::string what = describeEnded(jobs);
+    log(id, "driver " + std::to_string(p.pid) + " ended: " + (plan.targets.empty() ? std::string("no background job it "
+        "started was still running") : describeEnded(plan.targets) + " of its background jobs ended with it (SIGTERM, "
+        "then SIGKILL after " + std::to_string(options_.timing.termGrace) + " ms)"));
+    if (plan.targets.empty()) return;
+    sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
+    const std::string what = describeEnded(plan.targets);
     t.sup.noteEndedJobs(what);
     Effect notice;
     notice.what = Effect::What::Notice;
@@ -483,11 +480,15 @@ void Drivers::sweep(Millis now, bool all) {
             table = host_->processes();
             read = true;
         }
-        // What still runs of it (no root: the driver is gone, and its pid may name another process now).
-        const Tracked left = track(it->tracked, table, -1);
-        const EndPlan plan = planEnd(left, -1);
-        for (pid_t g : plan.groups) host_->killGroup(g, SIGKILL);
-        for (pid_t pid : plan.pids) host_->killOne(pid, SIGKILL);
+        // What still runs of what the end signalled (by pid and start: the driver is gone, and a pid may name another
+        // process now); a group only while a member it hit still runs in it.
+        const Tracked left = stillRunning(it->plan.targets, table);
+        for (pid_t g : it->plan.groups)
+            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pgid == g; }))
+                host_->killGroup(g, SIGKILL);
+        for (pid_t pid : it->plan.pids)
+            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pid == pid; }))
+                host_->killOne(pid, SIGKILL);
         if (!left.empty()) log(it->id, describeEnded(left) + " still running after the grace: SIGKILL");
         it = sweeps_.erase(it);
     }

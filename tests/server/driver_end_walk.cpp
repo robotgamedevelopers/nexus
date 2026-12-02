@@ -3,13 +3,17 @@
 // drainVerdict, called as Drivers::lookAtTrees, endTree, sweep and Server::run call them), written as
 // DriverEndTraceData.tla for TLC to check against models/DriverEnd.tla.
 //
-//   driver_end_walk <seed> <steps> <out.tla> [--faulty-group | --faulty-quiet]
+//   driver_end_walk <seed> <steps> <out.tla> [--faulty-group | --faulty-quiet | --faulty-whole]
 //
 // --faulty-group ends a driver as the code did before 2026-12-02 (its process group only, nothing followed);
-// --faulty-quiet is a quiet point blind to background tasks. Each must be rejected.
+// --faulty-quiet is a quiet point blind to background tasks; --faulty-whole ends every process seen, as the code did
+// before the cold review of 2026-12-02 (an install the AI ran was killed with it). Each must be rejected.
 //
 // Processes: the driver is 100 (its own group); the harness, model process 3, is 103 in the driver's group; the jobs,
-// model processes 1 and 2, are 101 and 102, each leading a group of its own. No time, no OS.
+// model processes 1 and 2, are 101 and 102, each leading a group of its own. Under an attached job, model process 4
+// (Inst) is 104, nexus's own program in the job's group (`nexus install --interrupt` run from its shell), and model
+// process 5 (Det) is 105, a daemon in a group of its own (setsid). A job is orphaned or ends by itself here only while
+// nothing runs under it (a behaviour the model allows; the walk keeps to it). No time, no OS.
 
 #include <sys/types.h>
 
@@ -47,6 +51,17 @@ pid_t pidOf(int p) { return 100 + p; }
 int modelOf(pid_t pid) { return pid - 100; }
 bool isJob(int p) { return p == 1 || p == 2; }
 
+// The plan before the cold review of 2026-12-02: every process seen, and every group one of them leads.
+EndPlan wholeTree(const Tracked& tracked, pid_t root) {
+    EndPlan plan;
+    for (const ProcRow& r : tracked) {
+        plan.pids.push_back(r.pid);
+        if (r.pgid == r.pid && r.pgid != root && r.pgid > 1) plan.groups.push_back(r.pgid);
+        plan.targets.push_back(r);
+    }
+    return plan;
+}
+
 const char* flag(bool b) { return b ? "TRUE" : "FALSE"; }
 
 std::string set(const std::set<int>& s) {
@@ -62,15 +77,17 @@ std::string set(const std::set<int>& s) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    bool faultyGroup = false, faultyQuiet = false;
+    bool faultyGroup = false, faultyQuiet = false, faultyWhole = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-group") == 0) faultyGroup = true;
         else if (std::strcmp(argv[i], "--faulty-quiet") == 0) faultyQuiet = true;
+        else if (std::strcmp(argv[i], "--faulty-whole") == 0) faultyWhole = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
-        std::fprintf(stderr, "usage: driver_end_walk <seed> <steps> <out.tla> [--faulty-group | --faulty-quiet]\n");
+        std::fprintf(stderr,
+                     "usage: driver_end_walk <seed> <steps> <out.tla> [--faulty-group | --faulty-quiet | --faulty-whole]\n");
         return 2;
     }
     Rng rng{std::strtoull(args[0], nullptr, 10) * 2654435761u + 1};
@@ -85,6 +102,8 @@ int main(int argc, char** argv) {
     std::set<int> ignores;
     std::set<int> started;
     Tracked tracked;
+    EndPlan plan;  // the end's plan, held for the sweep (Drivers::Sweep)
+    bool hit = false;
     std::string drv = "running";
     bool turn = false;
     std::string srv = "serving";
@@ -112,6 +131,11 @@ int main(int argc, char** argv) {
         }
         return s;
     };
+    // Something still runs under `pid` (an install or a daemon it started).
+    const auto parent = [&](pid_t pid) {
+        for (const auto& [p, r] : table) if (r.ppid == pid) return true;
+        return false;
+    };
     const auto seen = [&] {
         std::set<int> s;
         for (const ProcRow& r : tracked) s.insert(modelOf(r.pid));
@@ -121,15 +145,16 @@ int main(int argc, char** argv) {
         std::ostringstream r;
         r << "[drv |-> \"" << drv << "\", started |-> " << set(started) << ", live |-> " << set(live())
           << ", attached |-> " << set(attached()) << ", seen |-> " << set(seen()) << ", turn |-> " << flag(turn)
-          << ", srv |-> \"" << srv << "\", cut |-> " << flag(cut) << "]";
+          << ", srv |-> \"" << srv << "\", cut |-> " << flag(cut) << ", hit |-> " << flag(hit) << "]";
         return r.str();
     };
     // A signal as the host carries it: a group, or one pid; SIGTERM passes over a job that ignores it.
     const auto signal = [&](const EndPlan& plan, bool kill) {
-        std::set<pid_t> hit(plan.pids.begin(), plan.pids.end());
+        std::set<pid_t> to(plan.pids.begin(), plan.pids.end());
         for (pid_t g : plan.groups)
-            for (const auto& [pid, r] : table) if (r.pgid == g) hit.insert(pid);
-        for (pid_t pid : hit)
+            for (const auto& [pid, r] : table) if (r.pgid == g) to.insert(pid);
+        for (pid_t pid : to) hit = hit || (table.contains(pid) && (modelOf(pid) == 4 || modelOf(pid) == 5));
+        for (pid_t pid : to)
             if (pid != kDriver && table.contains(pid) && (kill || !ignores.contains(modelOf(pid)))) table.erase(pid);
     };
     // The driver ends (Drivers::collect, endTree): `look` first when nexus ends it (CloseInput), then its group ends and
@@ -142,19 +167,26 @@ int main(int argc, char** argv) {
             tracked.clear();
         } else {
             tracked = track(tracked, rows(), kDriver);
-            signal(planEnd(tracked, kDriver), false);
+            plan = faultyWhole ? wholeTree(tracked, kDriver) : planEnd(tracked, kDriver);
+            signal(plan, false);
+            tracked = plan.targets;  // what the sweep holds (models/DriverEnd.tla Ending: seen' = the targets)
         }
         drv = "ending";
         turn = false;
     };
 
     std::vector<std::string> trace{record()};
-    int ends = 0, drains = 0, sweeps = 0, orphans = 0;
+    int ends = 0, drains = 0, sweeps = 0, orphans = 0, spawned = 0;
     int lives = 1;
     for (long k = 0; k < steps; ++k) {
         if (drv == "gone") {
             // The next driver for the session (the next prompt; after a drain, under the next server).
-            table = {{kDriver, ProcRow{kDriver, 50, kDriver, ++clock, "driver"}}};
+            // What the end spared (an install, a daemon) runs on, its parent init, in a group no job here takes (a pid
+            // is never reused while it names a group).
+            std::map<pid_t, ProcRow> next{{kDriver, ProcRow{kDriver, 50, kDriver, ++clock, "driver"}}};
+            for (const auto& [pid, r] : table)
+                if (pid != kDriver) next[pid] = ProcRow{pid, 1, 1000 + pid, r.start, r.name};
+            table = next;
             started.clear();
             ignores.clear();
             tracked.clear();
@@ -168,9 +200,15 @@ int main(int argc, char** argv) {
         const unsigned r = rng.below(20);
         if (drv == "ending") {
             if (r < 4) {
-                // The grace has passed: Drivers::sweep, with no root.
-                const Tracked left = track(tracked, rows(), -1);
-                signal(planEnd(left, -1), true);
+                // The grace has passed: Drivers::sweep, SIGKILL for what the end hit that still runs.
+                const Tracked left = stillRunning(plan.targets, rows());
+                EndPlan kill;
+                for (pid_t g : plan.groups)
+                    for (const ProcRow& r : left) if (r.pgid == g) kill.groups.push_back(g);
+                for (pid_t pid : plan.pids)
+                    for (const ProcRow& r : left) if (r.pid == pid) kill.pids.push_back(pid);
+                signal(kill, true);
+                plan = {};
                 tracked.clear();
                 drv = "gone";
                 ++sweeps;
@@ -184,7 +222,7 @@ int main(int argc, char** argv) {
             trace.push_back(record());
             continue;
         }
-        if (r < 5) {
+        if (r < 3) {
             // A process starts: the harness in the driver's group, a job in a group of its own under the harness (or
             // under the driver, before the harness runs), some ignoring SIGTERM.
             const int p = 1 + static_cast<int>(rng.below(3));
@@ -195,18 +233,31 @@ int main(int argc, char** argv) {
                 table[pid] = ProcRow{pid, parent, isJob(p) ? pid : kDriver, ++clock, isJob(p) ? "zsh" : "claude"};
                 if (isJob(p) && rng.below(2) == 0) ignores.insert(p);
             }
+        } else if (r < 5) {
+            // Under an attached job: the AI runs nexus's own program from its shell (in the job's group), or starts a
+            // daemon that leaves the group (setsid).
+            const int q = 4 + static_cast<int>(rng.below(2));
+            std::vector<int> under;
+            for (int j : attached()) if (isJob(j)) under.push_back(j);
+            if (!started.contains(q) && !under.empty()) {
+                started.insert(q);
+                const pid_t pid = pidOf(q), job = pidOf(under[rng.below(static_cast<unsigned>(under.size()))]);
+                table[pid] = ProcRow{pid, job, q == 4 ? job : pid, ++clock, q == 4 ? "nexus" : "ssh"};
+                ++spawned;
+            }
         } else if (r < 7) {
             // A job is orphaned: its harness replaced (assumed seen first: models/DriverEnd.tla Orphan).
             const int p = 1 + static_cast<int>(rng.below(2));
             const std::set<int> a = attached(), s = seen();
-            if (a.contains(p) && s.contains(p)) {
+            if (a.contains(p) && s.contains(p) && !parent(pidOf(p))) {
                 table[pidOf(p)].ppid = 1;
                 ++orphans;
             }
         } else if (r < 9) {
-            // A job ends by itself (the harness ends only with the driver: it is in the driver's group).
+            // A job ends by itself (the harness ends only with the driver: it is in the driver's group); so do an
+            // install and a daemon.
             std::vector<int> v;
-            for (int p : live()) if (isJob(p)) v.push_back(p);
+            for (int p : live()) if ((isJob(p) && !parent(pidOf(p))) || p == 4 || p == 5) v.push_back(p);
             if (!v.empty()) table.erase(pidOf(v[rng.below(static_cast<unsigned>(v.size()))]));
         } else if (r < 12) {
             // A look (Drivers::serve every kJobRefreshMs).
@@ -244,11 +295,11 @@ int main(int argc, char** argv) {
     std::ofstream out(args[2]);
     out << "---------------------------- MODULE DriverEndTraceData ----------------------------\n"
         << "\\* Written by tests/server/driver_end_walk " << args[0] << " " << args[1]
-        << (faultyGroup ? " --faulty-group" : faultyQuiet ? " --faulty-quiet" : "") << "\n"
+        << (faultyGroup ? " --faulty-group" : faultyQuiet ? " --faulty-quiet" : faultyWhole ? " --faulty-whole" : "") << "\n"
         << "Trace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "    " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n=============================================================================\n";
-    std::printf("driver_end_walk: %zu steps, %d drivers, %d ends, %d sweeps, %d drains, %d orphans\n", trace.size(),
-                lives, ends, sweeps, drains, orphans);
+    std::printf("driver_end_walk: %zu steps, %d drivers, %d ends, %d sweeps, %d drains, %d orphans, %d spared starts\n",
+                trace.size(), lives, ends, sweeps, drains, orphans, spawned);
     return out ? 0 : 1;
 }

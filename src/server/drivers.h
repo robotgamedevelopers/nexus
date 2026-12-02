@@ -388,7 +388,7 @@ private:
     // before it exits.
     struct Sweep {
         sync::SessionId id = 0;
-        Tracked tracked;
+        EndPlan plan;   // what the end signalled (planEnd): its targets are what the sweep may end
         Millis deadline = 0;
     };
     std::vector<Sweep> sweeps_;
