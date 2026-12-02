@@ -4474,7 +4474,12 @@ struct Builder {
             const auto draft = tab.draft;
             if (!tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id))) {
                 model.set_draft(active, tab.held);
-                if (view.submit) view.submit(active, true);
+                // A send, as its key says ("Send queue"): to a working AI it goes into the turn now, as Enter's send
+                // does, and waits in the server's queue only behind prompts already queued there, so the order holds.
+                // As a queue action it waited there unseen (a queued prompt is drawn as a sent one), and the next empty
+                // Enter took it in place of the nudge (Glenn, 2026-12-02: "It seems I now need to do TWO enters before
+                // I get the nudge.").
+                if (view.submit) view.submit(active, !tab.queue.empty());
                 else model.send(active);
                 if (tab.draft.empty()) {
                     if (look.transcriptStyle.personFlashPeak > 1)

@@ -1870,7 +1870,11 @@ void emptyEnterNudgeFlashesTheScanner() {
         CHECK(at.size() == agents);
         if (at.size() != agents) continue;
         for (double v : at) CHECK(v == at[0]);
-        CHECK(at[0] > brightest * 0.9);                       // the flash: every lamp near the head's full light
+        // The flash: every lamp near the head's full light, less the one frame of its fade since the press (with the
+        // shipped 0.3 s fade, eased out, about a tenth of it; ScannerNudge::left).
+        const double since = h.time - nudged, rest = 1 - since / fade;
+        CHECK(since > 0 && since < fade);
+        CHECK(at[0] > brightest * rest * rest * 0.95);
         double last = at[0], unlit = -1;
         bool sawDark = false;
         while (h.time + 1.0 / 60 < nudged + fade + dark) {
@@ -4335,10 +4339,10 @@ void primaryChatUsesTheOrdinaryComposer() {
     h.type("Where shall we start?");
     h.enter();          // held in the window (hold_on_enter): nothing reaches the server yet
     CHECK(link.sent.empty() && h.active().held == "Where shall we start?");
-    h.enter();          // released: the held message goes to the server in order (view.cpp Release: a Queue action)
+    h.enter();          // released: the held message is sent (view.cpp Release: a Send, with nothing queued before it)
     CHECK(link.sent.size() == 1);
     if (link.sent.size() != 1) return;
-    CHECK(link.sent.front().kind == sync::ActionKind::Queue && link.sent.front().session == 41 &&
+    CHECK(link.sent.front().kind == sync::ActionKind::Send && link.sent.front().session == 41 &&
         link.sent.front().text == "Where shall we start?");
 
     auto question = std::make_shared<const sync::SessionEntry>(
@@ -4381,6 +4385,83 @@ void imageNodes(const Harness& h, PrLayoutNode node, std::vector<PrLayoutNode>& 
         out.push_back(node);
     for (PrLayoutNode n = prLayoutNodeFirstChild(h.tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
         imageNodes(h, n, out);
+}
+
+// A bubble sent while the AI works, then one empty Enter: the nudge, its sound and the scanner's flash, at the first
+// press (Glenn, 2026-12-02: "It seems I now need to do TWO enters before I get the nudge."). Through the frame host and
+// the link, with the shipped keys: Enter holds the typed line, the empty Enter sends it ("Send queue"), and the server
+// shows it in the turn, nothing waiting in its queue. When the release went as a queue action, the server kept it in
+// its queue until the turn's end, drawn as a sent bubble, and the next empty Enter was a take of it (a send: no nudge
+// sound, no flash), so only the second nudged. A release with prompts already queued on the server goes behind them,
+// so the order holds, and the empty Enter after it takes the queue, as ever. Plant: view.cpp Release's
+// submit(active, true) makes the first empty Enter a take, and this fails.
+void sentWhileWorkingThenOneEmptyEnterNudges() {
+    for (const bool alreadyQueued : {false, true}) {
+        Harness h(std::vector<AIInfo>{});
+        test::FakeLink link;
+        FrameHost host;
+        host.model = &h.model;
+        host.view = &h.view;
+        host.connect(&link, "test");
+        std::vector<std::string> played;
+        h.view.playChirp = [&](const Chirp& cue) {
+            const auto& s = h.view.windowApp.surface;
+            played.push_back(&cue == &s.nudgeChirp ? "nudge" : &cue == &s.sendChirp ? "send" :
+                &cue == &s.holdChirp ? "hold" : "other");
+        };
+        std::vector<sync::EntryRef> entries;
+        std::vector<std::string> queue;
+        if (alreadyQueued) queue.push_back("queued before");
+        const auto publish = [&](sync::Activity activity) {
+            auto session = std::make_shared<sync::SessionView>();
+            session->id = 7;
+            session->info.aiName = "ada";
+            session->activity = activity;
+            session->entries = entries;
+            session->queue = queue;
+            link.state.phase = sync::LinkPhase::Connected;
+            link.state.sessions = sync::Sessions({session});
+            link.state.sessions.setAIs({sync::ServerAI{"ada"}});
+            link.changed = true;
+            host.pollLink();
+            h.frame();
+            h.frame();
+        };
+        publish(sync::Activity::Working);
+        CHECK(h.model.tab_count() == 1);
+        if (h.model.tab_count() != 1) continue;
+        CHECK(h.view.prompt != kPrLayoutNodeNone && prUiFocus(h.ui) == h.view.prompt);
+        for (int i = 0; i < 60; ++i) h.frame();          // ada at work, the scanner sweeping
+        const auto tab = h.active().id;
+        CHECK(h.view.scanners.count(tab) == 1 && h.view.scanners[tab].nudged == -100);
+        link.sent.clear();
+        played.clear();
+        h.type("look at this");
+        h.enter();                                        // held
+        h.enter();                                        // sent
+        CHECK(h.active().held.empty() && h.active().draft.empty());
+        CHECK(link.sent.size() == 1);
+        if (link.sent.size() != 1) continue;
+        CHECK(link.sent[0].text == "look at this");
+        CHECK(link.sent[0].kind == (alreadyQueued ? sync::ActionKind::Queue : sync::ActionKind::Send));
+        // The server's next state, as nexus-mock's answers (tests/mock): a queue action while the AI works waits in
+        // the queue until the turn's end; a send goes into the turn.
+        if (link.sent[0].kind == sync::ActionKind::Queue) queue.push_back("look at this");
+        else entries.push_back(std::make_shared<const sync::SessionEntry>(
+            sync::SessionEntry{EntryKind::Person, "look at this", true}));
+        publish(sync::Activity::Working);
+        for (int i = 0; i < 30; ++i) h.frame();
+        played.clear();
+        h.enter();                                        // the one empty Enter
+        if (!alreadyQueued) {
+            CHECK((played == std::vector<std::string>{"nudge"}));
+            CHECK(h.view.scanners[tab].nudged > 1000);    // the flash, at this press's frame
+            CHECK(link.sent.size() == 1);                 // and nothing sent
+        } else {
+            CHECK(played.empty() && h.view.scanners[tab].nudged == -100);
+            CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::TakeQueue);
+        }
+    }
 }
 
 // An image an AI's reply names by its path shows in the transcript as the server sent it (docs/policy.md "Images in
@@ -10753,7 +10834,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
-    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); sentWhileWorkingThenOneEmptyEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--scanner-blip-shot") return scannerBlipShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--glow") {
         scannerLampsGlowWithTheirLight();
@@ -11463,6 +11544,7 @@ int main(int argc, char** argv) {
     longUnbrokenTextWraps();
     noAIsShowsTheNotice();
     primaryChatUsesTheOrdinaryComposer();
+    sentWhileWorkingThenOneEmptyEnterNudges();
     replyImagesShowThroughTheServer();
     longTranscriptDeclaresWhatIsInSight();
     promptCutKeepsWholeCharacters();
