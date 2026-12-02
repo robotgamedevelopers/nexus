@@ -96,7 +96,9 @@ PATH, and the relay starts the server (`nexus-server new`) when none answers.
 ## 4. Open nexus
 
 Run `build\Release\nexus.exe`. It starts hidden; **Alt and the key left of 1** (Alt-\`) shows and hides the overlay
-(on a PC keyboard Alt takes the place of the Mac's Command key, `src/style.h`). `nexus.exe --windowed` opens a normal
+(on a PC keyboard Alt takes the place of the Mac's Command key, `src/style.h`). The help sheet (`/help`, or Alt+Shift+/) names
+every key as a PC keyboard prints it: Alt, Ctrl, Shift, Enter, Esc, Backspace, Del, PgUp and PgDn, joined by "+"
+(`docs/ui-configuration.md`, "The help sheet"). `nexus.exe --windowed` opens a normal
 window instead. The window has no console: its errors go to `%USERPROFILE%\.nexus\client\nexus.log`, which can be
 read while the window runs (`Get-Content -Wait`). If the relay is not installed in WSL2, that log says
 `nexus-link-relay: not found` and names the fix.
