@@ -109,9 +109,13 @@ FetchContent_Declare(prax
     # 25323d7b): a window made hidden commits a first libdecor state at its size before it hides, because libdecor
     # 0.2.2 sets a 0x0 window geometry on a frame not yet committed, which wlroots compositors (sway) answer by dropping
     # the client at the overlay's first show; mutter ignored it. Tested live on GNOME 46 and sway 1.9, Ubuntu 24.04,
-    # scales 1, 1.25 and 2. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/25323d7ba0412d3ba97912fdf5c34b161bdd0a9a
-    URL_HASH SHA256=28af165dc023d2ec317dbab14804f32bc939cb3462b70be32d50ea7870b83389
+    # scales 1, 1.25 and 2. And a fourth (the fork's wayland-layer-shell-overlay, 2fdca7b8): where the compositor has
+    # wlr-layer-shell (sway, river, labwc, Hyprland, KDE), an Overlay window is a layer surface of the overlay layer,
+    # over the whole output, bars and panels included, taking the keyboard once focused; GNOME keeps the fullscreen
+    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. Prax is not patched here: the pin is a
+    # commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/2fdca7b8ba12a2d34aa25263464a72a3e7a0ca03
+    URL_HASH SHA256=6172cff5d415c639bf7e5559352616468d65c9aa2b44a0f8f81f1d09aec681bc
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
@@ -728,7 +732,9 @@ if(NEXUS_PROGRAM_CLIENT)
         # The Linux window: a Wayland client over Prax's Wayland backend (src/platform_linux.cpp). The same program is
         # the server (`nexus server ...`, nexus-server), as on macOS.
         add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp
-            src/overlay_toggle.cpp)
+            src/overlay_toggle.cpp src/hotkey_portal.cpp src/dbus_linux.cpp)
+        # dbus_linux.cpp loads libsystemd's sd-bus at run time (no build dependency): dlopen is in libdl on older glibc.
+        target_link_libraries(nexus PRIVATE ${CMAKE_DL_LIBS})
     else()
         add_executable(nexus WIN32 src/nexus_main.cpp src/main.cpp src/platform_win.cpp src/lock_win.cpp)
         # The window's link on Windows: nexus-link-relay inside WSL2, over wsl.exe (src/relay/relay_port.h).

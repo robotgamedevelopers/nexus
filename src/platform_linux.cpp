@@ -1,7 +1,9 @@
 // The Linux part of platform.h. nexus on Linux is a Wayland client (AGENTS.md, "Platform targets"), and a Wayland
 // client neither places nor sizes its own surface: the compositor does. So there is nothing here that reaches under
-// Prax, as platform_mac.mm and platform_win.cpp do. The overlay covers its screen by the fullscreen state, which
-// main.cpp asks Prax for (prAppWindowSetState).
+// Prax, as platform_mac.mm and platform_win.cpp do. Where the compositor has wlr-layer-shell (sway, Hyprland, KDE,
+// river, labwc), Prax makes the overlay a surface of the overlay layer, which covers the whole output, bars and panels
+// included, above every window; elsewhere (GNOME) it covers its screen by the fullscreen state, which main.cpp asks
+// Prax for (prAppWindowSetState).
 
 #include "platform.h"
 
@@ -19,8 +21,8 @@ void showLaunchError(const std::string&) {}
 // The keyboard is the compositor's to give and to take: a Wayland client can do neither.
 void protectOverlayFocus(const PrSurface&, bool, bool) {}
 
-// True for a Wayland surface: the compositor gives a fullscreen surface its whole output, panels included, and main.cpp
-// has asked for that state. False for any other surface, which nexus on Linux never has.
+// True for a Wayland surface: the compositor gives an overlay-layer surface or a fullscreen one its whole output, panels
+// included. False for any other surface, which nexus on Linux never has.
 bool coverScreen(const PrSurface& surface) {
     return surface.kind == PrSurfaceKind_Wayland && surface.handle != nullptr;
 }
