@@ -1,4 +1,5 @@
-// The help sheet (/help, the policy's help_keys): a full-window overlay over the whole page, the slash commands and the
+// The help sheet (/help, the policy's help_keys): a popup card over the darkened window (it began as a full-window
+// overlay; Glenn, 2026-12-02: "Maybe just fit it in as a popup over the overlay?"), the slash commands and the
 // keyboard side by side, each grouped by function (Glenn, 2026-12-01: "I suggest a full screen popup over the whole
 // page, with cancel on ESC to leave it. And separate out a nice display of the slash commands and the keyboard
 // commands, grouped nicely by function if possible."). The client policy's help event (policy/rules/client/window.star
@@ -68,11 +69,13 @@ struct HelpColors {
 
 struct HelpSheet {
     std::string title, intro;
-    bool banner = true;                     // the Nexus banner in place of the title (help.banner)
+    bool banner = false;                    // the Nexus banner in place of the title (help.banner)
+    float dim = 0.5f;                       // how dark the window goes behind the popup, the strip included (help.dim)
     std::vector<std::string> closeKeys;
     std::string closeText;
     std::vector<HelpSection> sections;
     std::vector<std::string> ungrouped;     // row ids no group names (shown in a last group of their section)
+    std::vector<std::string> unlisted;      // chords bound but left off the sheet (help.unlisted: a key anyone would guess)
     HelpLayoutStyle layout;
     HelpColors colors;
 };
@@ -109,6 +112,9 @@ struct HelpMeasure {
     std::vector<float> keyWidth;     // by section: the key column, wide enough for nearly every row (a rare wider
                                      // row's keys wrap within it)
     std::vector<float> textWidth;    // by section
+    // The same by section, by group: each group's own key column and widest description. A group lines its rows up
+    // on its own key column, so one long key (/model <model> <effort>) widens only its group, not every column.
+    std::vector<std::vector<float>> groupKeyWidth, groupTextWidth;
     PrVec2 banner{};                 // the banner image's size in texels: none (0) when it is off or did not open
 };
 
@@ -140,6 +146,7 @@ struct HelpPlan {
     HelpType type;
     float margin = 0, columnGap = 0, keyGap = 0;
     std::vector<float> keyColumn;    // by section: the key cell's width; every description in it starts this far in
+    std::vector<std::vector<float>> groupKeyColumn;  // by section, by group, when measured by group: in place of keyColumn
     float column = 0;                // a column's width
     int columns = 1;                 // across the sheet
     float left = 0;                  // the sheet's one left edge, in the window

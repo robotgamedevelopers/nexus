@@ -73,7 +73,7 @@ inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster
     return rows;
 }
 
-// The account a person typed after /login, /switch or /select: a row whose shown text (its email, else its label, else
+// The account a person typed after /login or /select: a row whose shown text (its email, else its label, else
 // its name) is `typed` in any case, or whose name on the server is `typed`. None unless exactly one account matches.
 inline std::optional<std::string> accountNamed(const std::vector<AccountMenuRow>& rows, std::string_view typed) {
     const auto lower = [](std::string_view s) {

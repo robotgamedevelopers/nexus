@@ -314,7 +314,7 @@ Tabs
 ## Session goals and help (2026-11-27)
 
 - `/goal <text>` sends immediately and repeats every five minutes in this session, for every harness. `/goal` reports
-  it; `/goal clear`, `/goal off` and Command–Delete stop future reminders. Command–Delete also clears the composer and held message.
+  it; `/goal clear` and Command–Delete stop future reminders. Command–Delete also clears the composer and held message.
 - The server persists and schedules goals, including on headless Linux and while the client is disconnected. Missed
   intervals never cause catch-up bursts, and an identical waiting goal is not duplicated. New sessions inherit no goal.
 - The active goal shows as its own text alone, bold and white, centred at the top of the output area inside it with the
@@ -334,10 +334,41 @@ Tabs
   a full screen popup over the whole page, with cancel on ESC to leave it. And separate out a nice display of the slash
   commands and the keyboard commands, grouped nicely by function if possible.", "If it doesn't fit on one page, make it
   scrollable.", "Make it dynamically laid out (different screen sizes...)" and "Make it very clear and easy to read and
-  scan"): over the whole page, tabs included, opened by `/help` or Command-? and closed by Escape or Command-? with the
-  draft untouched; modal; the slash commands and the keyboard in groups by function, one short row each, keys drawn as
-  keys; laid out for the window's size and scrolled when it does not fit. It is made from the live command table and
+  scan"): opened by `/help` or Command-?, the draft untouched; the slash commands and the keyboard in groups by
+  function, one short row each, keys drawn as keys; laid out for the window's size and scrolled when it does not fit.
+  It is a compact popup, no logo (owner, 2026-12-02: "Can we make the help dialog more compact. Maybe even cut out the
+  logo at the top.", "Maybe just fit it in as a popup over the overlay?", "make sure it's modal, esc to cancel, and it
+  does 50% darken the rest of the app.", "fully model. nothing until you esc.", "so greys out everything, even tabs"):
+  a card in the window's middle sized to what it holds, scrolling inside when the window is too small; the whole
+  window behind it, tab strip included, darkened by `help.dim` (0.5); fully modal: only Escape closes it, and no other
+  key or click (the help key, a click outside the card) does anything but scroll it. It is made from the live command table and
   bindings, and its groups are config (`docs/ui-configuration.md`, "The help sheet"; `help_overlay_unit`).
+- Keys are shown as the keyboard prints them (owner, 2026-12-02: "When you are on a mac, you should show keys as on a
+  mac.", "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is on the left on my mac
+  keyboard mate"): on a Mac a modifier by its key's symbol (⌘ ⇧ ⌥ ⌃) and every other key by the word on its keycap
+  (`⌘ return`, `⇧ return`, `⌘ delete`, `⌘ esc`), never a menu glyph (↩ ⌫ ⌦ ⎋ ⇥), one `delete` for Backspace and
+  forward delete; on Linux and Windows the words those keyboards print. Every character the sheet draws has a glyph in
+  the window's fonts, drawn as text (`help_overlay_unit` `everyCharacterDraws`). The sheet is made from what is bound
+  and from the command table, so a key or command a person changes shows changed, and one with no key is not shown.
+- Nexus is configured by talking with your AI; slash commands and keys are for using it (owner, 2026-12-02: "I want to
+  make the way we configure nexus to be TALKING WITH YOUR AI", "using nexus via slash and hotkeys is great", "but we
+  don't configure it that way, TALKING WITH YOUR AI is the UI", "Secrets are handled by talking with you. That's
+  configuration.", "Same with fleet."). The help sheet lists what a person uses; nothing is added to it, or to the
+  command table, for something that is configuration (`/account` and `/secrets` work typed and are unlisted). Handling
+  secrets by talking never puts a secret's value in the chat: a secret is entered only in the vault's own field.
+  One listed form a command (`/select <email>`, `/login <email>`, `/model <model> <effort>` with the effort optional,
+  `/goal clear`; owner: "Standardize on /select <account>", "remove switch", "Use /select <email>", "don't duplicate
+  /goal off/clear -- /goal clear", "make sure to document /model <model> <effort>"). The sheet lists no window
+  commands (`/help`, `/restart`, `/close`, `/quit` work typed; owner: "these are just ESC"); the one row that closes
+  anything is ⌘W "Close terminal" ("there is no close tab!", "only the fucking terminal"). The groups are
+  Essentials (the overlay key, esc, help), AI, Sound, Prompt, Tabs, Conversation and Model and account, in one section
+  with no heading, balanced into three columns ("So maybe \"Prompt\" and \"AI\" is better.", "Yeah the balance is
+  challenging"); the output's rows are ⌘H (in AI), double-click and click-drag (in Prompt) ("cmd-H and double
+  click are the only real things to do in output window mate", "and click drag."); the output selection and copy
+  keys stay bound, off the sheet.
+- Fixed text is short, always (owner, 2026-12-02: "Please simplify text.", "SHORT ALWAYS"): verb and object, no
+  articles, no possessives, no trailing explanation ("Choose model", "Switch model", "Compact conversation", "Close
+  terminal"), on the help sheet and in every fixed line Nexus shows.
 - An account switch is shown (Glenn, 2026-11-30, changing the rule above for this one case: "If you auto switch to another account, show it to me", "light blue, bold white text", "Switched to <account email>"): every switch of a session's account, automatic or the person's, is one light blue bubble in the transcript, left-aligned, its one line "Switched to <email>" in bold white (the account's name where no email is configured), in hide mode too; the shipped profile no longer hides "Switched to " (`switchLine` in `src/model.h`, `kSwitchFill` in `src/credits_bubble.h`; `window_input` `switchNoticeBubble`). It is an event and stays where it happened; the "Out of credits" bubble is the session's state at the transcript's foot and goes when the account changes.
 - A run of account switches is one bubble, the latest (Glenn, 2026-12-01, changing "stays where it happened" for a run: "When i switch accounts, can you make them just a status notification that replaces the previous one, not stacking like this?"): a switch replaces the switch shown just above it when nothing is shown between them. A switch the person then works after stays in the history ("obviously, if I actually type some stuff and engage with the AI and the AI works then yes, sure stick it in the history. good."). It is the window's layout alone: every switch is still an entry in the transcript (`itemsOf` in `src/view.cpp`; `window_input` `switchRunIsOneBubble`).
 - A sign-in keeps its login under the account it is, and its card carries no status text (Glenn, 2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end.", "Stop with the silly cross-account shit.", "Stop showing me status text in the popup"; docs/accounts.md "Signing in to the right Claude account"; `models/LoginSwitch.tla` SignInAs). A Claude sign-in opened while another of the AI's accounts is signed in asks Claude's page for the account first, because Claude's authorize page otherwise takes the browser's own Claude session without a word ("it's a footgun"; `claudeChooseAccountUrl`, `FrameHost::chooseAccountFirst`).

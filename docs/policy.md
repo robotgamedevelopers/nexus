@@ -153,8 +153,8 @@ style, never bigger; a long email is cut with "…", never wrapped.
 
 `/account` and `/login` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
 argument is `account`, `login` or `logout`, with or without words after them. The window's `ui` carries
-`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/login `, `/switch ` and
-`/select `.
+`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/select ` and
+`/login `.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -219,7 +219,7 @@ The legacy `lock` event and `lock_idle_minutes` value are retained for compatibi
 component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
-Type `/help` in an AI tab, or press Command-? on any tab, to open the help sheet: a full-window overlay over the whole page, tabs included, that Escape (or Command-? again) closes with the draft untouched. It works while signed out. It shows the slash commands and the keyboard side by side (stacked when the window is narrow), each in groups by function, one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
+Type `/help` in an AI tab, or press Command-? on any tab, to open the help sheet: a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keys in groups by function, flowing down balanced columns (one when the window is narrow), one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
 
 `/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
 handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
@@ -697,8 +697,8 @@ any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/clien
 window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
-A window row is never sent, in any state (Glenn, 2026-12-01: `/switch glenn.fiedler@gmail.com` went to the AI). The
-account commands (`/select`, `/switch`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
+A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
+account commands (`/select`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
 is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
 command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
@@ -709,7 +709,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 |:--|:--|
 | `/help <anything>` | opens help |
 | `/account <anything>` | opens the account dialog |
-| `/switch <email>`, `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
+| `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
 | `/login <email>` | starts that account's sign-in, as choosing it on the card does; none of this AI's: the same line |
 | `/logout <anything>` | one line: it takes nothing after it |
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
@@ -718,6 +718,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/stop <anything>` | stops |
 | `/close <anything>` | one line: type `/close` alone, it asks first |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
+| `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /select <email>.", never sent |
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
@@ -725,11 +726,11 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/info` | server | no | answers | answers |
 | `/usage` | server | no | answers what is known | answers what is known |
 | `/account` | window | no | opens its dialog | opens its dialog |
-| `/select`, `/switch` | window | no | dialog, or switches to the email given | dialog, or switches |
+| `/select`, `/select <email>` | window | no | dialog, or switches to the email given | dialog, or switches |
 | `/login`, `/login <email>` | window | no | opens its card, or signs in to the account given | opens its card, or signs in |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
-| `/goal`, `/goal clear`, `/goal off` | server | no | answers, stops | answers, stops |
+| `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
 | `/goal <text>` | server | no (its text is a prompt) | sets the goal; the text goes as the person's prompt | refused with the reason: sign in first |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |

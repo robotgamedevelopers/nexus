@@ -110,7 +110,7 @@ outline in the prompt caret's orange lamp (its pulse, glow and HDR headroom). It
 (the box's fill, the panel's fill when unset), and `goal_max_width_fraction` and `goal_max_height_fraction` (each
 0.3333 of the output area; a longer goal wraps inside the width and, past the height, ends with "…"). The older
 `goal_label`, `goal_gap`, `goal_max_height_percent` and `goal_min_height` are still read and no longer used.
-Both `/goal clear` and `/goal off` stop it; Command–Delete also clears the composer. See [goals](goals.md).
+`/goal clear` stops it; Command–Delete also clears the composer. See [goals](goals.md).
 
 ## Clock
 
@@ -387,7 +387,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `disconnected_label` | `"Disconnected"`: the card over every dashboard and AI tab while the server is lost (terminal tabs show none) |
 | `prompt_failure` | `"Prompt application: {reason}"` |
 | `prompt_limit` | `"draft exceeds the prompt limit"` |
-| `connect_sign_out` | `"Connect to the Nexus server to sign out."` |
+| `connect_sign_out` | `"Connect to the nexus server to sign out."` |
 | `enable_sign_out` | `"Enable the sign_out operation in the client prompt policy to use /logout."` |
 | `combined_message_limit` | `"The combined message exceeds 32 KB. Shorten the current line before adding it."` |
 | `logout_needs_sign_in` | `"{ai} will ask you to sign in."` |
@@ -400,7 +400,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `browser_logout_title` | `"Sign out in your browser"` |
 | `sign_out_title` | `"Sign out"` |
 | `browser_logout_instruction` | `"Sign out of Claude in the browser page that opened. Then return here to continue with the selected account."` |
-| `browser_logout_hint` | `"If the browser already shows a sign-in page, continue. Nexus waits for your confirmation."` |
+| `browser_logout_hint` | `"If the browser already shows a sign-in page, continue. nexus waits for your confirmation."` |
 | `browser_open` | `"Open Claude"` |
 | `cancel` | `"Cancel"` |
 | `browser_logout_continue` | `"I’ve signed out — Continue"` |
@@ -416,8 +416,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `renderer_unavailable` | `"The native renderer for this tab is unavailable. Check its registration."` |
 | `change_server` | `"Change server"` |
 | `open_ai_account` | `"Open an AI's tab to choose its account."` |
-| `connect_choose_account` | `"Connect to the Nexus server to choose an account."` |
-| `connect_sign_in` | `"Connect to the Nexus server to sign in."` |
+| `connect_choose_account` | `"Connect to the nexus server to choose an account."` |
+| `connect_sign_in` | `"Connect to the nexus server to sign in."` |
 | `cut_prompt` | `"{omitted} of {given} bytes were left out: the prompt holds 32 KB."` |
 | `clipboard_file_failed` | `"Could not read {file} from the clipboard."` |
 | `clipboard_failed` | `"Could not read the clipboard."` |
@@ -449,29 +449,86 @@ locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 ## The help sheet
 
 `/help`, or Command-? on any tab (`help_keys`, default `["Command+Shift+?", "Command+Shift+/"]`: macOS reports the key
-as "?"), opens a full-window sheet over the whole page; Escape or the same key closes it, the draft untouched. It shows
-the slash commands and the keyboard, each in groups, made from the live command table and key bindings
+as "?"), opens a popup card in the window's middle; only Escape closes it, the draft untouched. While it is open it
+is fully modal: no other key or click (the help key, a click outside the card) does anything but scroll it, and the
+whole window behind it, the tab strip included, is darkened by `help.dim` (Glenn, 2026-12-02: "fully model. nothing
+until you esc.", "so greys out everything, even tabs"). It shows
+the slash commands and the keys in groups, made from the live command table and key bindings
 (`policy/rules/client/window.star`, `_help_sheet`). It lays itself out for the window: as many columns as fit, measured
-from the widest key and description, the two sections side by side from two columns and stacked below that, the type
-scaled with the window; a resize lays it out again at once. It scrolls when it does not fit.
+from each group's widest key and description, its groups flowing down them in order, one column below that, the type
+scaled with the window; a resize lays it out again at once. The card is as wide and tall as what it holds, the margin
+inside it and the same again around it; it scrolls inside when it does not fit.
 
 Everything it shows is config under `help`, read the next time it opens, with no rebuild:
 
 | Key | Default | What it sets |
 |---|---|---|
-| `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"section": "commands" or "keys", "title": ..., "items": [row ids]}`. A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...). Rows no group names show in a last group, `more_title`. |
-| `help.sections` | Slash commands, Keyboard | Each section's `id` and `title`, in order. |
-| `help.banner` | `true` | The Nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
+| `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"title": ..., "items": [row ids], "section": id}` (`section` optional: the first section). A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...), and a group may mix them. Rows no group names show in a last group, `more_title`. |
+| `help.sections` | one, untitled | Each section's `id` and `title`, in order; a section with an empty title draws no heading. |
+| `help.dim` | `0.5` | How dark the window goes behind the popup, 0 (none) to 1 (black). |
+| `help.banner` | `false` | The Nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
 | `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
 | `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
-| `help.key_names` | | How a key is drawn (`{"Command": "⌘", "Enter": "↩", ...}`). |
-| `help_keys` | Command-? | The keys that open and close it; `[]` unbinds them. |
+| `help.key_names` | | How a key is drawn (`{"Command": "⌘", "Enter": "return", ...}`). |
+| `help_keys` | Command-? | The keys that open it (only Escape closes it); `[]` unbinds them. |
+
+What the sheet lists, and how it names keys:
+
+- **What a person uses.** Slash commands and keys are for using Nexus; configuring it is done by talking with your AI
+  (Glenn, 2026-12-02: "I want to make the way we configure nexus to be TALKING WITH YOUR AI", "using nexus via slash
+  and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is the UI"; "Secrets are handled by
+  talking with you. That's configuration." "Same with fleet."). `/account` and `/secrets` work when typed and are not
+  listed (`_UNLISTED_COMMANDS`). A secret is still entered only in the vault's own field, never in the chat. One row a
+  command, its argument shown: `/model <model> <effort>` (the effort optional: `/model fable high` or `/model fable`;
+  Glenn, 2026-12-02: "since that will be common path"), `/select <email>`, `/login <email>`. `/switch` is gone: typed,
+  it answers "Use /select <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
+  left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
+  anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
+  terminal", "cmd-w").
+- **Seven groups in one section, no section heading** (Glenn, 2026-12-02: "OK so maybe essentials are just window
+  things then. hotkey and ESC and show help.", "So maybe \"Prompt\" and \"AI\" is better.", "Yeah the balance is
+  challenging"). Essentials: `` ⌘` `` show or hide nexus, esc, ⌘⇧? show help. AI: ⌘M, ⌘E, ⌘ esc stop, ⌘H hide or show
+  AI chatter, ↑↓ switch account while it is bound. Sound: `/quiet`, `/loud`. Prompt: return, ⌘ return, ⇧ return,
+  ⌘ delete, double-click quotes a paragraph in the prompt, click-drag selects text (across paragraphs; ⌘C copies it).
+  Tabs. Conversation and Model and account (the slash commands). In that order they flow into three columns of nearly
+  one height at the default size (`max_columns` 3): Essentials, AI and Sound; Prompt and Tabs; Conversation and Model
+  and account. Each group lines its rows up on its own key column, so one long key widens only its group. The output
+  selection keys (`output_selection_keys`) and `copy_message_keys` stay bound and are left off (`help.unlisted`).
+- **Keys as the keyboard prints them** (Glenn, 2026-12-02: "When you are on a mac, you should show keys as on a mac.",
+  "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is on the left on my mac keyboard
+  mate"). On a Mac a modifier is its key's symbol (⌘ ⇧ ⌥ ⌃) and any other key the word on its keycap: `⌘ return`,
+  `⇧ return`, `⌘ delete`, `⌘ esc`; never a menu glyph (↩ ⌫ ⌦ ⎋ ⇥). A Mac's delete key is Backspace and forward
+  delete has no key of its own, so a row bound to both shows one `delete`. A key with no name in the table shows its
+  own name (`F5`, `Insert`), never a blank. The intro says which keys send in this mode (`⌘ return sends, return
+  holds.` with `hold_on_enter`; `return sends.` without).
+- **Made from what is bound.** Every key row reads the same config the window binds from: `ui_keys`, `overlay_hotkey`
+  (its code shown as the key it types: `KeyK` reads `K`), `window_keys`, and the maps above. A row with no key bound
+  is not shown. Every command row comes from the command table (`_COMMANDS` and `_COMMAND_HELP`); a command taken out
+  of the table leaves the sheet with it, and one added with no line shows bare, which the help test refuses.
+- **Every character draws.** `help_overlay_unit` (`everyCharacterDraws`) sets every string the sheet holds, in both
+  send modes and with every key a person may bind, in the fonts the window uses, and fails on a character with no glyph
+  or one that only a colour emoji face draws.
+
+`window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
+`tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `close_tab` (closes the front tab where its group can be closed: a
+terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `stop`.
+
+```
+{"Command+1": "tab_1", ..., "Command+0": "tab_10", "Command+=": "zoom_in", "Command+Shift++": "zoom_in",
+ "Command+-": "zoom_out", "Command+T": "open_terminal", "Command+W": "close_tab", "Command+Escape": "stop"}
+```
+
+Not configurable today, and listed as fixed: the prompt's own editing keys (Shift-Return for a new line, Option-arrows,
+Option-delete, Up and Down, Command-C/X/V: Prax's text editing), Tab completing a model, effort or email,
+double-click to quote, and Command-Q (macOS's own Quit, which Nexus turns into hide). Slash commands are renamed,
+added or taken out by editing the rules (`_COMMANDS`, `_COMMAND_HELP` in `policy/rules/client/window.star`), not by a
+setting; `command_help` adds or rewords a line.
 
 For example, to put the find keys first:
 
 ```
-Nexus ui set help.groups '[{"section":"keys","title":"Find","items":["find_open","find_next","find_previous"]}]'
+Nexus ui set help.groups '[{"title":"Find","items":["find_open","find_next","find_previous"]}]'
 ```
 
 `help.groups` replaces the whole list: the rows of groups not named fall into the last group, `More`. The shipped
@@ -479,8 +536,8 @@ list to start from is `_HELP_GROUPS` in `policy/rules/client/window.star`; `Nexu
 
 ## Reading the transcript
 
-These keys are client policy (`policy/rules/client/window.star`, defaults in `policy/rules/config.json`), and `/help`
-lists them. Every one uses Command, as the overlay's keys do.
+These keys are client policy (`policy/rules/client/window.star`, defaults in `policy/rules/config.json`); `/help`
+leaves them off (above). Every one uses Command, as the overlay's keys do.
 
 | Config | Shipped keys | What it does |
 |---|---|---|
@@ -587,8 +644,9 @@ usable, and new replies paint when they arrive. `dashboard_background_updates: f
 The dashboard page owns its polling cadence; no additional poll is triggered by selection. Hidden updates do not
 request window frames. Security lock screens retain their protected reveal.
 
-Command-R on a dashboard tab reloads its page, as a browser's reload does (`reload_dashboard_keys` in the client's
-config, default `["Command+R"]`; `[]` unbinds it; `/help` lists it). The board navigates to its address again, so the
+A key a person binds with `reload_dashboard_keys` in the client's config reloads a dashboard tab's page, as a
+browser's reload does. None is bound by default (Glenn, 2026-12-02: "Remove the \"reload this dashboard' it's not
+really necessary."): a page that failed to load tries again on its own every 10 seconds; bound, `/help` lists it. The board navigates to its address again, so the
 document and every script and sheet it loads (index.html, app.js) are fetched from the server afresh: the board keeps
 no HTTP cache, and a new document starts with no modules, so a new build of the page shows. Its local storage (folds,
 the scroll) is kept. The page on screen stays until the new one has loaded and settled, then the new one replaces it in

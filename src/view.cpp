@@ -5370,7 +5370,8 @@ struct Builder {
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {
-            view.help.layer = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+            view.help.layer = view.help.card = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+            view.help.dimDrawn = 0;
             helpBannerWarm(window);
         }
     }
@@ -5480,7 +5481,7 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
-        // What /login, /switch and /select take after them, as the /login card shows it: Tab completes it (window.star).
+        // What /select and /login take after them, as the /login card shows it: Tab completes it (window.star).
         if (active && active->kind == TabKind::AI && view.accountLoginRows) {
             const auto rows = view.accountLoginRows(false);
             if (!rows.empty()) {
@@ -5705,10 +5706,9 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    // /switch is /select by another name (Glenn, 2026-11-30: "switching did not work").
-                    if (key.type == "select" && command != "/select" && command != "/switch") break;
+                    if (key.type == "select" && command != "/select") break;
                     if (!address.empty() && (key.type == "select" || command == "/login")) {
-                        // /switch <account> switches to it; /login <account> starts its sign-in, the one the /login
+                        // /select <account> switches to it; /login <account> starts its sign-in, the one the /login
                         // card's row starts (FrameHost::startLogin), and the card shows it as the one signing in.
                         auto& act = key.type == "select" ? view.selectAccount : view.loginAccount;
                         if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
@@ -5979,6 +5979,28 @@ struct Builder {
                 help.plannedExtent.y == view.extent.y && help.plannedK == scale)
             return;
         const auto& s = help.sheet.layout;
+        // The whole sheet fits the window when it can (at 2560x1440 Sound and Window had fallen below the fold): while
+        // the plan is taller than the window the type shrinks to fit, never below min_scale of the reference type (the
+        // text scale included); past that the sheet scrolls.
+        const float floor =
+            std::min(1.0f, s.minScale / std::max(0.01f, helpType(s, view.extent, scale).scale * scale));
+        float fit = 1;
+        for (int step = 0; step < 4; ++step) {
+            planHelpAt(scale * fit);
+            // The card stands a margin in from the window's top and bottom.
+            const float room = view.extent.y - 2 * help.plan.margin;
+            if (help.plan.height <= room + 0.5f || fit <= floor + 0.001f) break;
+            fit = std::max(floor, fit * (room / help.plan.height) * 0.995f);
+        }
+        help.plannedExtent = view.extent;
+        help.plannedK = scale;
+        help.plannedGeneration = help.sheetGeneration;
+    }
+
+    // Measure the sheet and plan it at one text scale (planHelpSheet chooses the scale).
+    void planHelpAt(float scale) {
+        auto& help = view.help;
+        const auto& s = help.sheet.layout;
         const HelpType type = helpType(s, view.extent, scale);
         const float em = type.em;
         HelpMeasure measured;
@@ -6009,6 +6031,29 @@ struct Builder {
             const float title = helpWidth(help.sheet.sections[i].title, type.section, s.sectionWeight);
             measured.textWidth[i] = std::max(measured.textWidth[i], title - measured.keyWidth[i] - s.keyGap * em);
         }
+        // Each group's own key column and widest description (its heading spans its column too).
+        for (const auto& section : help.sheet.sections) {
+            measured.groupKeyWidth.emplace_back();
+            measured.groupTextWidth.emplace_back();
+            for (const auto& group : section.groups) {
+                float texts = 0, pills = 0;
+                std::vector<float> cells;
+                for (const auto& row : group.rows) {
+                    float cell = 0;
+                    for (std::size_t i = 0; i < row.keys.size(); ++i) {
+                        const float pill = helpWidth(row.keys[i], type.key, s.keyWeight) + 2 * s.pillPaddingX * em;
+                        pills = std::max(pills, pill);
+                        cell += pill + (i > 0 ? s.pillGap * em : 0);
+                    }
+                    cells.push_back(cell);
+                    texts = std::max(texts, helpWidth(row.text, type.text, s.textWeight));
+                }
+                const float keys = std::max(helpKeyColumn(std::move(cells)), pills);
+                const float heading = helpWidth(group.title, type.heading, s.headingWeight);
+                measured.groupKeyWidth.back().push_back(keys);
+                measured.groupTextWidth.back().push_back(std::max(texts, heading - keys - s.keyGap * em));
+            }
+        }
         if (help.sheet.banner)
             if (const PrTextureSource* banner = helpBannerSource(view)) {
                 const auto extent = prTextureSourceDesc(banner)->extent;
@@ -6016,9 +6061,6 @@ struct Builder {
             }
         help.measured = measured;
         help.plan = planHelp(help.sheet, measured, view.extent, scale);
-        help.plannedExtent = view.extent;
-        help.plannedK = scale;
-        help.plannedGeneration = help.sheetGeneration;
     }
 
     // One key, drawn as the transcript draws code: its text on the key fill, in a rounded box.
@@ -6096,14 +6138,17 @@ struct Builder {
             flex.direction = PrLayoutFlexDirection_Column;
             flex.shrink = 0;
         });
-        const auto head = helpBox(box, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
-            b.margin[PrRectSide_Bottom] = px(s.sectionGap * em);
-            b.border[PrRectSide_Bottom] = prLayoutUnitFromPx(1);
-            d.borderStyle[PrRectSide_Bottom] = PrDrawBorderStyle_Solid;
-            d.borderColor[PrRectSide_Bottom] = prColor16FromColor(c.rule);
-            flex.direction = PrLayoutFlexDirection_Column;
-        });
-        helpLabel(head, section.title, plan.type.section, s.sectionWeight, c.section, true);
+        // A section with no title has no heading and no rule (the shipped sheet's one section).
+        if (!section.title.empty()) {
+            const auto head = helpBox(box, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+                b.margin[PrRectSide_Bottom] = px(s.sectionGap * em);
+                b.border[PrRectSide_Bottom] = prLayoutUnitFromPx(1);
+                d.borderStyle[PrRectSide_Bottom] = PrDrawBorderStyle_Solid;
+                d.borderColor[PrRectSide_Bottom] = prColor16FromColor(c.rule);
+                flex.direction = PrLayoutFlexDirection_Column;
+            });
+            helpLabel(head, section.title, plan.type.section, s.sectionWeight, c.section, true);
+        }
         const auto row = helpBox(box, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             flex.direction = PrLayoutFlexDirection_Row;
             flex.alignItems = PrLayoutAlignment_FlexStart;
@@ -6118,7 +6163,10 @@ struct Builder {
                 flex.shrink = 0;
             });
             for (std::size_t g = 0; g < section.groups.size(); ++g)
-                if (g < where.size() && where[g] == column) helpGroup(col, section.groups[g], plan.keyColumn[index]);
+                if (g < where.size() && where[g] == column) {
+                    const auto& groups = index < plan.groupKeyColumn.size() ? plan.groupKeyColumn[index] : std::vector<float>{};
+                    helpGroup(col, section.groups[g], g < groups.size() ? groups[g] : plan.keyColumn[index]);
+                }
         }
     }
 
@@ -6227,6 +6275,9 @@ struct Builder {
         const auto& c = sheet.colors;
         const auto& plan = help.plan;
         const float em = plan.type.em;
+        // The whole window, the strip included, darkened by help.dim behind the card (Glenn, 2026-12-02: "it does 50%
+        // darken the rest of the app", "so greys out everything, even tabs"). It takes no input of its own: while the
+        // popup is open every input is helpInput's.
         const auto layer = helpBox(window, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
             b.position = PrLayoutPosition_Fixed;
             b.inset[PrRectSide_Left] = px(0);
@@ -6236,27 +6287,44 @@ struct Builder {
             b.height = px(view.extent.y);
             b.overflowX = b.overflowY = PrLayoutOverflow_Hidden;
             flex.direction = PrLayoutFlexDirection_Column;
-            d.background = prColor16FromColor(c.background);
+            flex.alignItems = PrLayoutAlignment_Center;
+            flex.justifyContent = PrLayoutAlignment_Center;
+            d.background = prColor16FromColor(faded(rgb(0), help.dimDrawn = sheet.dim));
         }, 100);
         help.layer = layer;
-        popupShown("help", layer);
-        const auto scroller = helpBox(layer, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+        // The popup: a card in the window's middle, as wide and tall as what it holds, the margin inside it and the
+        // same again around it; taller than the window allows, it scrolls inside (Glenn, 2026-12-02: "Maybe just fit
+        // it in as a popup over the overlay?"). The popups' corner (message_card.radius).
+        const float cardWidth = std::min(plan.width + 2 * plan.margin, view.extent.x - 2 * plan.margin);
+        const auto card = helpBox(layer, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+            b.width = px(std::max(1.0f, cardWidth));
+            b.maxHeight = px(std::max(1.0f, view.extent.y - 2 * plan.margin));
+            b.overflowX = b.overflowY = PrLayoutOverflow_Hidden;
+            flex.direction = PrLayoutFlexDirection_Column;
+            flex.shrink = 0;
+            d.background = prColor16FromColor(c.background);
+            radius(d, look.messageCard.radius * k());
+            // Its edge in the sheet's rule colour, so the card stands off the darkened page.
+            d.outlineStyle = PrDrawBorderStyle_Solid;
+            d.outlineColor = prColor16FromColor(c.rule);
+            d.outlineWidth = prLayoutUnitFromPx(std::max(1.0f, k()));
+            d.outlineOffset = prLayoutUnitFromPx(-std::max(1.0f, k()));
+        });
+        help.card = card;
+        popupShown("help", card);
+        const auto scroller = helpBox(card, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             b.width = prLayoutLengthPercent(100);
-            b.height = prLayoutLengthPercent(100);
             b.minHeight = px(0);
             b.overflowX = PrLayoutOverflow_Hidden;
             b.overflowY = PrLayoutOverflow_Scroll;
             b.scrollbarWidth = kNoScrollbars;
             flex.direction = PrLayoutFlexDirection_Column;
+            flex.shrink = 1;
         });
         help.scroller = scroller;
-        // Centred down a window it fits in; from the margin in one it overflows.
-        const float body = plan.height - 2 * plan.margin;
-        const float top = body < view.extent.y - 2 * plan.margin ? std::floor((view.extent.y - body) / 2) : plan.margin;
         const auto content = helpBox(scroller, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
-            b.width = px(plan.width);
-            b.margin[PrRectSide_Left] = px(plan.left);
-            padding(b, top, 0, plan.margin, 0);
+            b.width = px(std::max(1.0f, cardWidth));
+            padding(b, plan.margin, plan.margin, plan.margin, plan.margin);
             flex.direction = PrLayoutFlexDirection_Column;
             flex.shrink = 0;
         });
@@ -7002,10 +7070,9 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
         const bool dismiss = uiChord(view.windowApp.surface.keys.dismiss.empty() ? std::string_view("Escape")
                                          : std::string_view(view.windowApp.surface.keys.dismiss), dismissKey, dismissModifiers) &&
                              key == dismissKey && modifiers == dismissModifiers;
-        bool helpKey = false;
-        for (const auto& binding : view.windowApp.shortcuts)
-            helpKey = helpKey || (binding.command == WindowCommand::Help && binding.key == key && binding.modifiers == modifiers);
-        if (dismiss || helpKey) {
+        // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, any other key
+        // and any click do nothing but scroll it.
+        if (dismiss) {
             closeHelp(view);
             if (ui != nullptr) prUiRequestFrame(ui);
             return true;

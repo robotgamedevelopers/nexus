@@ -172,8 +172,20 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why) 
         }
         out.banner = kind == PrJsonKind_True;
     }
+    if (const auto at = member(d, 0, "dim"); at != kPrJsonMissing) {
+        const double v = prJsonNumber(d, at, std::numeric_limits<double>::quiet_NaN());
+        if (prJsonKind(d, at) != PrJsonKind_Number || !std::isfinite(v) || v < 0 || v > 1) {
+            why = "help.dim must be a number from 0 to 1";
+            return false;
+        }
+        out.dim = float(v);
+    }
     if (!readStrings(d, member(d, 0, "ungrouped"), out.ungrouped)) {
         why = "help: ungrouped is a list of row ids";
+        return false;
+    }
+    if (!readStrings(d, member(d, 0, "unlisted"), out.unlisted)) {
+        why = "help: unlisted is a list of chords";
         return false;
     }
     if (const auto l = member(d, 0, "layout"); l != kPrJsonMissing) {
@@ -368,7 +380,22 @@ HelpPlan planHelp(const HelpSheet& sheet, const HelpMeasure& measured, PrVec2 ex
         plan.keyColumn[i] = std::ceil(measured.keyWidth[i]);
         plan.column = std::max(plan.column, std::ceil(plan.keyColumn[i] + plan.keyGap + measured.textWidth[i]));
     }
-    const float room = std::max(1.0f, extent.x - 2 * plan.margin);
+    // Measured by group, each group has its own key column, and a column is as wide as its widest group needs.
+    const bool byGroup = measured.groupKeyWidth.size() == sections && measured.groupTextWidth.size() == sections;
+    if (byGroup) {
+        plan.column = 0;
+        plan.groupKeyColumn.assign(sections, {});
+        for (std::size_t i = 0; i < sections; ++i) {
+            const auto& keys = measured.groupKeyWidth[i];
+            const auto& texts = measured.groupTextWidth[i];
+            for (std::size_t g = 0; g < keys.size() && g < texts.size(); ++g) {
+                plan.groupKeyColumn[i].push_back(std::ceil(keys[g]));
+                plan.column = std::max(plan.column, std::ceil(keys[g] + plan.keyGap + texts[g]));
+            }
+        }
+    }
+    // A popup card: the margin inside it, and the same again between it and the window's edge.
+    const float room = std::max(1.0f, extent.x - 4 * plan.margin);
     const int most = std::max(1, int(s.maxColumns));
     plan.columns = std::clamp(int(std::floor((room + plan.columnGap) / (plan.column + plan.columnGap))), 1, most);
     const float groupGap = s.groupGap * em;
@@ -388,16 +415,23 @@ HelpPlan planHelp(const HelpSheet& sheet, const HelpMeasure& measured, PrVec2 ex
     if (sheet.banner) plan.banner = helpBanner(s, measured.banner, extent, em, content, sheetLeft);
     const float top = plan.banner.shown ? plan.banner.height + s.bannerGap * em : t.line(t.title, s);
     const float header = top + t.line(t.intro, s) + s.introGap * em;
-    const float sectionHead = t.line(t.section, s) + s.sectionGap * em;
+    // A section with no title draws no heading (the shipped sheet: one section, its groups flowing down the columns).
+    const auto sectionHead = [&](std::size_t i) {
+        return sheet.sections[i].title.empty() ? 0.0f : t.line(t.section, s) + s.sectionGap * em;
+    };
+    float tallestHead = 0;
+    for (std::size_t i = 0; i < sections; ++i) tallestHead = std::max(tallestHead, sectionHead(i));
     if (plan.columns < 2 || int(sections) > plan.columns || sections == 0) {
         // Narrow: one column, the sections one under the other.
         plan.stacked = true;
         plan.columns = 1;
         plan.column = std::min(plan.column, room);
-        for (auto& key : plan.keyColumn) key = std::min(key, plan.column * 0.45f);
+        for (auto& key : plan.keyColumn) key = std::min(key, plan.column * 0.55f);
+        for (auto& group : plan.groupKeyColumn)
+            for (auto& key : group) key = std::min(key, plan.column * 0.55f);
         float height = header;
         for (std::size_t i = 0; i < sections; ++i) {
-            height += sectionHead + partition(heights[i], 1, groupGap, plan.groupColumn[i]);
+            height += sectionHead(i) + partition(heights[i], 1, groupGap, plan.groupColumn[i]);
             if (i + 1 < sections) height += 2 * groupGap;
         }
         plan.height = height + 2 * plan.margin;
@@ -427,7 +461,7 @@ HelpPlan planHelp(const HelpSheet& sheet, const HelpMeasure& measured, PrVec2 ex
         walk(0, plan.columns);
         plan.sectionColumns = best;
         for (std::size_t i = 0; i < sections; ++i) partition(heights[i], best[i], groupGap, plan.groupColumn[i]);
-        plan.height = header + sectionHead + bestHeight + 2 * plan.margin;
+        plan.height = header + tallestHead + bestHeight + 2 * plan.margin;
     }
     plan.width = float(plan.columns) * plan.column + float(plan.columns - 1) * plan.columnGap;
     plan.left = std::max(plan.margin, std::floor((extent.x - plan.width) / 2));
