@@ -658,7 +658,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                 elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
                     result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
                 elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
-                    result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
+                    result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}),
+                                                       str(root) if root else None)
                 elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
                       and (params["name"] != "nexus_sandbox" or sandbox)):
                     result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),

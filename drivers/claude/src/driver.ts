@@ -471,7 +471,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(fleetConfig ? [configTool(fleetConfig)] : []),
             ...(sprint ? [sprintTool(sprint)] : []),
             ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
-            ...(roadmap ? [roadmapTool(roadmap)] : []),
+            ...(roadmap ? [roadmapTool(roadmap, () => reserve?.()?.project)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(
                 kSecretToolName,
