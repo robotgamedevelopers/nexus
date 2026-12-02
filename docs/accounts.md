@@ -371,7 +371,7 @@ Each configured account has a credential slot. The AI's roster determines which 
 - **`/login`** opens the centered card listing all configured emails for this AI. Choose an email to enroll its slot in the local browser. Once verified, the slot becomes available for switching. The conversation can continue on its current account during enrollment.
 - **`/login <email>`** (or the account's name in `accounts.json`) starts that account's sign-in at once, the same as
   choosing it on the card. An email that is none of this AI's accounts gets one line naming the ones that are, and the
-  draft stays. Tab completes the email after `/login ` and `/switch `.
+  draft stays. Tab completes the email after `/login ` and `/select `.
 - **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/select` to change slots.
 
 The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.

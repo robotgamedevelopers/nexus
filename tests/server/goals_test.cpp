@@ -152,7 +152,7 @@ void checks() {
     CHECK(help.delivery == policy::Delivery::Help);
     const std::string all = client.decide({}, "app.help", "{}", why);
     CHECK(why.empty());
-    for (const auto* word : {"/goal <text>", "/goal off", "/login", "/info", "Command+Escape", "Command+Delete",
+    for (const auto* word : {"/goal <text>", "/goal clear", "/login", "/info", "Command+Escape", "Command+Delete",
                            "Shift+Enter", "PageUp", "Command+Shift+ArrowLeft", "Command+Enter"})
         CHECK(all.find(word) != std::string::npos);
 }

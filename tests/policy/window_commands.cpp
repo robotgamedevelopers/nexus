@@ -8,7 +8,7 @@
 // no network.
 //
 // Plants: put back the generic was-not-sent line in prompt_key (the sweep and the
-// trailing-word cases go red); delete the window-command answer in prompt_key (the /switch and /logout cases send);
+// trailing-word cases go red); delete the window-command answer in prompt_key (the /select and /logout cases send);
 // put back /usage's "Use /usage on its own." (the server case goes red).
 #include "policy/application.h"
 #include "policy/host.h"
@@ -80,12 +80,12 @@ std::vector<std::string> commands(nexus::policy::Host& host) {
 int main() {
     using nexus::policy::Delivery;
     nexus::policy::Host host("client");
-    const std::vector<std::string> window{"/help", "/account", "/select", "/switch", "/login", "/logout", "/quiet",
+    const std::vector<std::string> window{"/help", "/account", "/select", "/login", "/logout", "/quiet",
                                           "/loud", "/secrets", "/stop", "/close", "/restart", "/quit"};
     for (const char* key : {"Enter", "Command+Enter"}) {
         // The account commands reach prompt_key only when their keys are not bound (a picker is open): never a
         // prompt, one short line, no noise.
-        for (const char* text : {"/switch glenn@example.test", "/switch", "/select a@example.test", "/select", "/account",
+        for (const char* text : {"/select a@example.test", "/select", "/account",
                                  "/login", "/account extra", "/login glenn@example.test"}) {
             const auto p = plan(host, key, text);
             CHECK(!sent(p) && p.delivery == Delivery::None && !p.text);
@@ -100,6 +100,12 @@ int main() {
             else CHECK(p.delivery == Delivery::None && p.notices.size() == 1 && p.notices.front().size() < 120 &&
                        p.notices.front().find(name) != std::string::npos);  // one short line naming the command
         }
+    }
+    // /switch is gone (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>"):
+    // typed, it is never sent, and one line says what to type instead.
+    for (const char* text : {"/switch", "/switch glenn@example.test"}) {
+        const auto p = plan(host, "Enter", text);
+        CHECK(!sent(p) && p.notices.size() == 1 && p.notices.front() == "Use /select <email>.");
     }
     // /quiet on mutes, /quiet off and /loud unmute.
     CHECK(plan(host, "Enter", "/quiet on").delivery == Delivery::Quiet);

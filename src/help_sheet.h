@@ -73,6 +73,7 @@ struct HelpSheet {
     std::string closeText;
     std::vector<HelpSection> sections;
     std::vector<std::string> ungrouped;     // row ids no group names (shown in a last group of their section)
+    std::vector<std::string> unlisted;      // chords bound but left off the sheet (help.unlisted: a key anyone would guess)
     HelpLayoutStyle layout;
     HelpColors colors;
 };

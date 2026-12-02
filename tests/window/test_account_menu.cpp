@@ -715,17 +715,17 @@ void selectChoosesTheSessionSlot() {
 }
 
 // Out of credits on a1, every way of choosing another account still sends the switch (Glenn, 2026-11-30: "I really need
-// the ability to switch accounts while out of credits." and, of /switch, "switching did not work"): /switch and /select
-// with an email, /switch and /select alone (the keyboard list), and Up/Down on an empty prompt. The server then clears
+// the ability to switch accounts while out of credits." and "switching did not work"): /select
+// with an email, /select alone (the keyboard list), and Up/Down on an empty prompt. The server then clears
 // the credits and takes the queued prompts on the new account (Supervisor::setAccount, supervisor_unit_credits_switch).
-// Plant: drop "/switch" from the policy's command words, or from AccountMenu's match in view.cpp.
+// Plant: drop "/select" from the policy's command words, or from AccountMenu's match in view.cpp.
 void switchWorksOutOfCredits() {
     auto outOfCredits = [](Window& w) {
         w.credits = sync::Credits{true, 1764720000, "person@home.test"};
         w.publish();
         w.frame();
     };
-    for (const char* verb : {"/switch", "/select"}) {
+    for (const char* verb : {"/select"}) {
         Window direct;
         outOfCredits(direct);
         direct.command(std::string(verb) + " " + kLong);
@@ -762,7 +762,7 @@ void switchWorksOutOfCredits() {
 // /login <email> or /login <name> starts that account's sign-in at once, the one the /login card's row starts, and the
 // card is that account's; nothing goes to the AI and no notice says it was a command (Glenn, 2026-12-01, of the generic
 // line a typed "/login <email>" got: "Please do not show me noise like this"). An account that is not this AI's gets one short line naming the ones that are, and the draft
-// stays; the line goes on the next key. Tab completes the email after /login and /switch. Plants: bind /login only
+// stays; the line goes on the next key. Tab completes the email after /login and /select. Plants: bind /login only
 // alone (window.star), or drop "/login" from AccountMenu's argument path (view.cpp): no claim is sent; drop the
 // problem's clear in FrameHost::event: the line sticks.
 void loginWithAnAccountStartsItsSignIn() {
@@ -791,7 +791,7 @@ void loginWithAnAccountStartsItsSignIn() {
     unknown.frame();
     CHECK(unknown.view.problem.empty());
 
-    for (const char* verb : {"/login ", "/switch "}) {
+    for (const char* verb : {"/login ", "/select "}) {
         Window tab;
         tab.model.set_draft(tab.model.active(), std::string(verb) + "sp");
         tab.view.prompted = ~std::size_t(0);
@@ -812,7 +812,7 @@ void loginWithAnAccountStartsItsSignIn() {
 // the generic was-not-sent answer in window.star prompt_key, or bind /account only alone.
 void windowCommandsTakeAWordAfterThem() {
     using D = AccountMenuView::Dialog;
-    for (const char* text : {"/help me", "/account x", "/select x", "/switch x", "/login x", "/logout x", "/quiet x",
+    for (const char* text : {"/help me", "/account x", "/select x", "/login x", "/logout x", "/quiet x",
                              "/quiet on", "/loud x", "/secrets a b c", "/stop now", "/close x", "/restart x", "/quit x"}) {
         Window w;
         int quits = 0, restarts = 0;
@@ -877,9 +877,7 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
         {"/secrets set TOKEN", Does::Secrets},
         {"/account", Does::Dialog, D::Account},
         {"/select", Does::Dialog, D::Select},
-        {"/switch", Does::Dialog, D::Select},
         {"/select EMAIL", Does::Switch},     // EMAIL: the other account, a1 out of credits on a2, a2 signed out of a1
-        {"/switch EMAIL", Does::Switch},
         {"/login", Does::Dialog, D::Login},
         {"/logout", Does::Dialog, D::Logout},
         {"/quiet", Does::Quiet},

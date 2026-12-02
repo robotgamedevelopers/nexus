@@ -70,7 +70,9 @@ def _command(state):
         text = state["text"].strip()[len(cmd):].strip()
         if not text:
             return [{"op": "goal"}]
-        return [{"op": "goal", "text": "" if text in ["off", "clear"] else text}]
+        # "/goal clear" (Glenn, 2026-12-02: "don't duplicate /goal off/clear -- /goal clear"). "off" is no longer a form
+        # anyone is shown; it still clears, unlisted, for a window from before that sends it for Command-Delete.
+        return [{"op": "goal", "text": "" if text in ["clear", "off"] else text}]
     if cmd in ["/clear", "/compact"]:
         if len(words) == 1:
             return [{"op": "clear_context" if cmd == "/clear" else "compact_context"}]

@@ -6666,6 +6666,11 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     link.sent.clear();
     publish(87, "second", "opus");
     CHECK(h.hasText(h.window(), "Out of Fable. Switch to another account or drop to Opus?"));
+    // The offer names its own keys as the keyboard prints them, so the help sheet need not (Glenn, 2026-12-02: "i have no
+    // idea about the at a limit ones"). Plant: the chord's config spelling, "(Command+Shift+O)".
+#if defined(__APPLE__)
+    CHECK(h.hasText(h.window(), "Use Opus  ⌘⇧O") && h.view.windowApp.limitAccountLabel == "Switch to second  ⌘⇧A");
+#endif
     CHECK(h.view.promptBox == kPrLayoutNodeNone && h.active().draft == "unsent draft");
     h.enter();
     CHECK(link.sent.empty());
@@ -7740,7 +7745,7 @@ void helpIsASheet() {
     CHECK(rows >= 40);
     const std::string help = helpText(sheet);
     for (const char* word : {"/goal <text>", "/login", "/restart", "Command+Escape", "Shift+Enter", "PageUp",
-                             "Command+Shift+ArrowLeft", "double-click", "Quote it in your prompt"})
+                             "Command+Shift+ArrowLeft", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
     CHECK(h.view.help.layer != kPrLayoutNodeNone);
     CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "Editing the prompt"));
@@ -7797,12 +7802,29 @@ void sprintTabIsFirstAndCommandOne() {
     CHECK(h.active().kind == TabKind::Dashboard);
 }
 
-// Command-R on a dashboard tab reloads its page (the policy's reload_dashboard; Glenn, 2026-11-30: "add this
-// functionality for any dashboard with cmd-r"), once per press. On an AI's tab and a terminal's it is not bound: no
-// reload, the AI's draft as it was, no tab change. /help lists it.
+// The dashboard reload has no key by default (Glenn, 2026-12-02: "Remove the \"reload this dashboard' it's not really
+// necessary."): Command-R on the dashboard does nothing, and /help has no such row. A person who binds it
+// (reload_dashboard_keys, Glenn, 2026-11-30: "add this functionality for any dashboard with cmd-r") reloads the page
+// once per press, on the dashboard only: on an AI's tab and a terminal's it is not bound: no reload, the AI's draft as
+// it was, no tab change. /help lists it then.
 void commandRReloadsOnlyTheDashboard() {
     Harness h = withSprint();
     CHECK(h.active().kind == TabKind::Dashboard && h.board.reloads == 0);
+    h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
+    h.frame();
+    CHECK(h.board.reloads == 0);
+    {
+        HelpSheet sheet;
+        std::string why;
+        policy::Host shipped("client");
+        CHECK(helpSheetOf(shipped, sheet, why) && helpText(sheet).find("Reload") == std::string::npos);
+    }
+    auto host = std::make_shared<policy::Host>("client");
+    std::string why;
+    CHECK(host->adoptLayer("./input-test.bundle.json", R"({"version":1,"settings":{"reload_dashboard_keys":["Command+R"]}})",
+        why) != 0 && why.empty());
+    h.view.application = host;
+    h.frame();
     h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
     CHECK(h.board.reloads == 1 && h.active().kind == TabKind::Dashboard);
     h.key(PrAppKey('R'), PrAppKeyCode_KeyR, style::kCommand);
@@ -7828,7 +7850,7 @@ void commandRReloadsOnlyTheDashboard() {
     h.enter();
     h.frame();
     h.frame();
-    CHECK(helpText(h.view.help.sheet).find("Reload the dashboard  (Command+R)") != std::string::npos);
+    CHECK(helpText(h.view.help.sheet).find("Reload dashboard  (Command+R)") != std::string::npos);
 }
 
 // Choosing the sprint tab takes its page back to the board: Command-1 from another tab and on the sprint tab itself, and
@@ -8996,7 +9018,7 @@ int main(int argc, char** argv) {
         CHECK(h.active().draft.empty() && link.sent.size() == sent);
         CHECK(h.view.transcript != kPrLayoutNodeNone && h.view.accountMenu == kPrLayoutNodeNone);
         CHECK(h.view.help.open);
-        CHECK(helpText(h.view.help.sheet).find("Scroll a page") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("Scroll page") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("Larger text") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("/login") != std::string::npos);
         CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "/goal <text>"));

@@ -5137,7 +5137,7 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
-        // What /login, /switch and /select take after them, as the /login card shows it: Tab completes it (window.star).
+        // What /select and /login take after them, as the /login card shows it: Tab completes it (window.star).
         if (active && active->kind == TabKind::AI && view.accountLoginRows) {
             const auto rows = view.accountLoginRows(false);
             if (!rows.empty()) {
@@ -5362,10 +5362,9 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    // /switch is /select by another name (Glenn, 2026-11-30: "switching did not work").
-                    if (key.type == "select" && command != "/select" && command != "/switch") break;
+                    if (key.type == "select" && command != "/select") break;
                     if (!address.empty() && (key.type == "select" || command == "/login")) {
-                        // /switch <account> switches to it; /login <account> starts its sign-in, the one the /login
+                        // /select <account> switches to it; /login <account> starts its sign-in, the one the /login
                         // card's row starts (FrameHost::startLogin), and the card shows it as the one signing in.
                         auto& act = key.type == "select" ? view.selectAccount : view.loginAccount;
                         if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
