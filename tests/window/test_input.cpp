@@ -8313,11 +8313,13 @@ void activeGoalOverlay() {
     if (!text) return;
     const auto& s = h.look.transcriptStyle;
     float k = h.look.ui.scale(h.look.textSteps);
-    // The line under the tabs: the panel stands footer_padding under it at rest (no goal, nothing overflowing yet).
-    const float divider = before[0].top - h.look.ui.footer_padding * k;
     const auto checkPlace = [&] {
         k = h.look.ui.scale(h.look.textSteps);
-        const float rest = divider + h.look.ui.footer_padding * k;
+        // The panel's top at rest: where it stands, or, overflowing (its column taller than it), footer_padding under the
+        // line it then meets (the panel's top less its outline).
+        const auto column = h.bounds(prLayoutNodeParent(h.tree, h.view.conversation)), panel = h.bounds(h.view.transcript);
+        const bool flush = column.bottom - column.top > panel.bottom - panel.top + 0.5f;
+        const float rest = flush ? panel.top + h.look.ui.output_border_width + h.look.ui.footer_padding * k : panel.top;
         const auto leaf = h.findText(h.view.goalBox, h.view.goal(h.model.tab(0).id));
         const auto b = h.bounds(h.view.goalBox), t = h.bounds(prLayoutNodeParent(h.tree, leaf)), line = h.bounds(leaf);
         const auto area = h.bounds(h.view.transcript);
