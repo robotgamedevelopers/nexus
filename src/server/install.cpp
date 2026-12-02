@@ -480,10 +480,10 @@ int Engine::run(const std::string& hash, Result& r) {
         emit("installed");
         return r.exit;
     }
-    std::string why = hc != handover::kExitOk ? "the handover exited " + std::to_string(hc)
-                      : !s.is_ok()            ? s.message()
-                                              : std::string();
-    return notServing(hash, why, r);
+    const std::string failWhy = hc != handover::kExitOk ? "the handover exited " + std::to_string(hc)
+                                : !s.is_ok()            ? s.message()
+                                                        : std::string();
+    return notServing(hash, failWhy, r);
 }
 
 int Engine::notServing(const std::string& hash, const std::string& why, Result& r) {
