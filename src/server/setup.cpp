@@ -9,6 +9,7 @@
 #include "server/home.h"
 #include "server/install.h"
 #include "server/supervision.h"
+#include "wsl_version.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -150,6 +151,17 @@ std::string lastLines(const std::string& text, std::size_t n) {
     for (std::size_t i = lines.size() > n ? lines.size() - n : 0; i < lines.size(); ++i) out += "\n    " + lines[i];
     return out;
 }
+
+// The first line of a program's output, without its line end (a Windows program's \r\n included).
+std::string firstLine(const std::string& text) {
+    std::string line = text.substr(0, text.find('\n'));
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    return line;
+}
+
+// The Run key of the person's Windows login, where the window is started at login (as macOS's client launch agent).
+const char* const kRunKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const char* const kRunValue = "Nexus";
 
 // One step of the run, and what it says.
 struct Step {
@@ -316,6 +328,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     const std::string home = trimSlash(ctx.home);
     const bool defaultDir = dir == home + "/.nexus/server";
 
+    // check: Windows needs WSL2 (wsl_version.h). Refused before anything else: no file, program or port is touched.
+    if (ctx.wsl1) return s.fail(kExitRefused, wsl1Refusal(ctx.distro));
+
     // check: the options.
     if (std::find(kHarnesses.begin(), kHarnesses.end(), o.harness) == kHarnesses.end())
         return s.fail(kExitUsage, "unknown harness `" + o.harness + "`: claude, codex, antigravity, grok or muse");
@@ -358,7 +373,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             return s.fail(kExitRefused, "a server is already set up in " + dir + " (" + there + "), so setup changes "
                 "nothing: to put a newer build in place, use `nexus server install` (docs/builds.md \"Install\")");
     }
-    if (o.loginItem) {
+    // The server's own login item: none inside WSL with no systemd, where the window's relay starts the server.
+    const bool serverItem = o.loginItem && !(ctx.wsl && !ctx.systemd);
+    if (serverItem) {
         const std::string from = ports.loadedFrom(unitName);
         if (!from.empty() && from != unitFile)
             return s.fail(kExitRefused, "a login item named " + unitName + " is loaded from " + from + ", not " +
@@ -425,8 +442,29 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         if (binary.empty()) missing.push_back(installHint(harnessProgram(o.harness), ctx.macos));
     }
     if (!binary.empty() && binary.front() != '/') return s.fail(kExitUsage, "--binary must be an absolute path");
-    if (o.loginItem && !ctx.macos && ports.which("systemctl").empty())
+    if (serverItem && !ctx.macos && ports.which("systemctl").empty())
         missing.push_back(installHint("systemctl", ctx.macos));
+    // window (WSL): the Windows build's nexus.exe, as WSL reaches it and as Windows names it.
+    std::string windowHere, windowThere;
+    if (ctx.wsl) {
+        if (o.window.empty()) {
+            missing.push_back("the window: build it on Windows (docs/windows.md, \"Build the window\"), then name its "
+                              "program: --window 'C:\\src\\nexus\\build\\Release\\nexus.exe'");
+        } else {
+            windowHere = o.window;
+            if (windowHere.front() != '/') {
+                const Run u = ports.run({"wslpath", "-u", o.window}, "/", true);
+                windowHere = u.code == 0 ? firstLine(u.out) : std::string();
+            }
+            if (windowHere.empty() || !exists(windowHere))
+                return s.fail(kExitUsage, "--window " + o.window + ": no such file (the Windows build's "
+                                          "build\\Release\\nexus.exe)");
+            const Run w = ports.run({"wslpath", "-w", windowHere}, "/", true);
+            windowThere = w.code == 0 ? firstLine(w.out) : std::string();
+            if (windowThere.empty())
+                return s.fail(kExitFailed, "wslpath -w " + windowHere + " gave no Windows path: " + lastLines(w.out, 3));
+        }
+    }
     if (!missing.empty()) {
         for (const std::string& m : missing) r.err.push_back("missing: " + m);
         r.err.push_back("install what is missing (none of it needs root), then run setup again");
@@ -617,9 +655,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     // links: the server's name, the client policy tool (docs/policy.md) and the attachment receiver on the PATH.
     if (defaultDir) {
         const std::string bin = home + "/.local/bin";
-        for (const char* name : {"nexus-server", "nexus-policy"}) {
+        std::vector<std::string> names = {"nexus-server", "nexus-policy"};
+        // Inside WSL, the relay the Windows window runs through wsl.exe (launch_mode.h: the one program, by this name).
+        if (ctx.wsl) names.push_back("nexus-link-relay");
+        for (const std::string& name : names) {
             std::error_code ec;
-            const std::string want = dir + "/current/bin/" + name;
+            const std::string want = dir + "/current/bin/" + (name == "nexus-link-relay" ? "nexus-server" : name);
             const std::string link = bin + "/" + name;
             const bool there = fs::is_symlink(link, ec) || exists(link);
             const std::string at = fs::read_symlink(link, ec).string();
@@ -659,6 +700,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             // Nothing under ~/Library/LaunchAgents or ~/.config/systemd: a file there with the default label would be
             // taken by `supervise` for this server's agent, and a server of the person's own may be loaded under it.
             s.note("no login item written (--no-login-item): it would be " + unitFile);
+        } else if (!serverItem) {
+            s.note("no systemd here (WSL without it), so the server has no login item of its own: the window's relay "
+                   "starts it whenever the window finds none serving");
         } else if (!same) {
             if (o.dryRun) s.did("write the login item " + unitFile);
             else if (!writeFile(unitFile, text, 0644, &why)) return s.fail(kExitFailed, why);
@@ -695,13 +739,14 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         const ServerSeen now = ports.status();
         if (o.dryRun) {
             if (!now.serving)
-                s.did(o.loginItem ? "register " + unitName + " with the service manager and start it"
-                                  : "start the server from this session (no login item registered)");
-        } else if (!o.loginItem) {
+                s.did(serverItem ? "register " + unitName + " with the service manager and start it"
+                                 : "start the server from this session (no login item registered)");
+        } else if (!serverItem) {
             if (!now.serving) {
                 if (!ports.startHere(&why)) return s.fail(kExitFailed, "the server did not start: " + why);
-                s.did("started the server from this session; no login item is registered (--no-login-item), so it "
-                      "does not come back after a restart");
+                s.did(ctx.wsl ? "started the server from this session; after a restart the window's relay starts it"
+                              : "started the server from this session; no login item is registered (--no-login-item), "
+                                "so it does not come back after a restart");
             }
         } else if (const std::string from = ports.loadedFrom(unitName); !from.empty() && from != unitFile) {
             return s.fail(kExitRefused, "a login item named " + unitName + " is loaded from " + from + ", not " +
@@ -731,11 +776,51 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
         s.note("SERVING: build " + (last.build.empty() ? std::string("none") : last.build));
     }
 
+    // window (WSL): in the Run key, so that it starts hidden at login, and started now, once the server serves.
+    if (ctx.wsl) {
+        // Windows programs are run from a Windows folder: started in a Linux one, they warn and fall back to their own.
+        const std::string cwd = exists("/mnt/c") ? "/mnt/c" : "/";
+        const std::string quoted = "\"" + windowThere + "\"";
+        if (!o.loginItem) {
+            s.note("no login item for the window (--no-login-item): start " + windowThere + " yourself after a restart");
+        } else {
+            const Run q = ports.run({"reg.exe", "query", kRunKey, "/v", kRunValue}, cwd, true);
+            if (q.code == 0 && q.out.find(quoted) != std::string::npos) {
+                // already there
+            } else if (q.code == 0) {
+                s.note(std::string(kRunKey) + "\\" + kRunValue + " is there and starts another program: left as it is");
+            } else if (o.dryRun) {
+                s.did("put the window in " + std::string(kRunKey) + " as " + kRunValue + ", so it starts at login");
+            } else {
+                const Run a = ports.run({"reg.exe", "add", kRunKey, "/v", kRunValue, "/t", "REG_SZ", "/d", quoted, "/f"},
+                                        cwd, true);
+                if (a.code != 0) return s.fail(kExitFailed, "reg.exe add " + std::string(kRunKey) + ": " + lastLines(a.out, 3));
+                s.did("put the window in " + std::string(kRunKey) + " as " + kRunValue + ": Nexus starts hidden at login");
+            }
+        }
+        const Run t = ports.run({"tasklist.exe", "/FI", "IMAGENAME eq nexus.exe", "/NH"}, cwd, true);
+        if (t.code == 0 && t.out.find("nexus.exe") != std::string::npos) {
+            // running
+        } else if (o.dryRun) {
+            s.did("start the window " + windowThere);
+        } else {
+            std::string single = windowThere;   // in PowerShell's single quotes, a quote is written twice
+            for (std::size_t at = 0; (at = single.find('\'', at)) != std::string::npos; at += 2) single.insert(at, 1, '\'');
+            const Run st = ports.run({"powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                      "Start-Process -FilePath '" + single + "'"}, cwd, true);
+            if (st.code != 0) return s.fail(kExitFailed, "the window did not start: " + lastLines(st.out, 3));
+            s.did("started the window " + windowThere + " (hidden until its shortcut)");
+        }
+    }
+
     // next.
     const std::string& acct = o.account;
     const std::string_view product = accounts::productName(o.harness);
     const std::string harness = product.empty() ? o.harness : std::string(product);
-    if (ctx.macos) {
+    if (ctx.wsl) {
+        r.out.push_back("next: press Alt-` (Alt and the key left of 1) to show Nexus, and sign in to your " + harness +
+                        " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
+    } else if (ctx.macos) {
         if (o.loginItem && defaultDir) {
             r.out.push_back("next: press Command-` (the key left of 1) to show Nexus, and sign in to your " + harness +
                             " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
@@ -748,7 +833,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                         "connect Nexus to `" + (ctx.hostName.empty() ? std::string("this machine") : ctx.hostName) +
                         "` (docs/setup.md, Linux, step 4), then sign in to your " + harness +
                         " account (" + acct + ") in the card Nexus shows.");
-        if (o.loginItem)
+        if (serverItem)
             r.out.push_back("to keep it running while you are logged out: `loginctl enable-linger` (the one step that "
                             "may ask for your password)");
     }
@@ -926,7 +1011,8 @@ Ports realPorts(const Context& ctx) {
 
 std::string help() {
     return "nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]\n"
-           "                   [--workspace DIR] [--binary PATH] [--no-login-item] [--dry-run] [--dir DIR]\n"
+           "                   [--workspace DIR] [--binary PATH] [--window PATH] [--no-login-item] [--dry-run]\n"
+           "                   [--dir DIR]\n"
            "  the first install of nexus on this machine, from the build tree you just built (build/nexus-server\n"
            "  setup in the checkout), in one command; a second run changes nothing:\n"
            "  1. check: a build tree; no server here that setup did not make (else exit 3: use `install`); every\n"
@@ -940,6 +1026,8 @@ std::string help() {
            "  6. login item: the launch agent (macOS; and the window's, which starts it hidden) or the systemd user\n"
            "     unit (Linux), written under HOME and registered; --no-login-item registers nothing and starts the\n"
            "     server from this session\n"
+           "     inside WSL: no systemd, no login item for the server (the window's relay starts it); and the\n"
+           "     Windows window (--window, its build's nexus.exe) put in the person's Run key and started\n"
            "  7. confirm SERVING, and print the person's one step: the sign-in in Nexus's window\n"
            "  --dry-run says each step it would take and changes nothing\n"
            "exit statuses: 0 set up, 1 failed, 2 usage, 3 refused, 4 a program it needs is missing\n";
@@ -970,13 +1058,15 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
             o.workspace = args[++i];
         } else if (a == "--binary" && more) {
             o.binary = args[++i];
+        } else if (a == "--window" && more) {
+            o.window = args[++i];
         } else if (a == "--no-login-item") {
             o.loginItem = false;
         } else if (a == "--dry-run") {
             o.dryRun = true;
         } else {
             r.err.push_back("usage: nexus server setup [--harness H] [--name NAME] [--account NAME] [--workspace DIR] [--binary PATH]"
-                            " [--no-login-item] [--dry-run] [--dir DIR]   (`nexus server setup help`)");
+                            " [--window PATH] [--no-login-item] [--dry-run] [--dir DIR]   (`nexus server setup help`)");
             return r.exit = kExitUsage;
         }
     }

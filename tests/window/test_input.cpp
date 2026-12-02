@@ -10140,12 +10140,97 @@ int promptMarkdownCost() {
     return 0;
 }
 
+
+// Stella's reply as the store holds it (2026-12-02, one entry, no line feed in its last paragraph): inline code chips
+// mid-paragraph and a link to a file path at its end. The orphan rule counted the paragraph's lines short of the drawn
+// ones (a chip's padding, and the space ending the words before a chip, were not on its line), so its break landed in
+// the middle of a drawn line, and "Initial" / "request" / "overlap record" each stood alone. The break only ever moves
+// a word onto the last line: closed, the reply has as many lines as the same text still streaming (no break). Red when
+// the break adds a line at any of the widths.
+const std::string kStellaReply =
+    "**I marked the current omega‑0 run as incident-affected and excluded it from LoopCD selection.** It will finish "
+    "normally so all four card outcomes are preserved. A clean repeat will use the same cards, hosts, seeds and two-hour "
+    "deadlines.\n\nThe build times were reported to the minute, so I used **18:40:00–18:42:00 UTC** as the conservative "
+    "overlap window. Among the first 103 terminal records, requests `103` and `112` on rank 23 and `111` on rank 4 "
+    "overlapped it. All three returned HTTP 200. That establishes successful delivery; it doesn’t tell us how much of "
+    "each card’s deadline the competing build consumed. The final count awaits streams that were still open. "
+    "[Initial request overlap record](/Volumes/nova/ai/stella/working/stella/work/inky-baseline-174/reports/"
+    "loopcd-mini-w4/omega0-build-incident-initial.json)";
+
+// The reply's drawn lines: its text boxes' tops, a chip's (a few pixels lower) on the line it sits in.
+int replyLineCount(Harness& h, PrLayoutNode under) {
+    std::vector<float> tops;
+    std::vector<PrLayoutNode> stack{under};
+    while (!stack.empty()) {
+        const auto node = stack.back();
+        stack.pop_back();
+        if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+            const auto raw = prLayoutNodeText(h.tree, node);
+            PrLayoutRect lines[32]{};
+            const auto n = prLayoutNodeTextRangeBoxes(h.tree, node, 0, uint32_t(raw.size), PrLayoutCoordinates_Viewport, lines, 32);
+            for (uint32_t i = 0; i < n && i < 32; ++i) tops.push_back(prLayoutUnitToPx(lines[i].top));
+        }
+        for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+            stack.push_back(c);
+    }
+    std::sort(tops.begin(), tops.end());
+    int count = 0;
+    float last = -1e9f;
+    for (const float top : tops) {
+        if (top - last > 12.f) ++count;
+        last = top;
+    }
+    return count;
+}
+
+int stellaReplyLines(float width, bool streaming, const char* shot = nullptr) {
+    std::string live = kStellaReply;
+    Harness h;
+    h.extent = h.view.extent = {width, 1600};
+    h.model.append(0, {EntryKind::Person, "go"});
+    if (streaming) h.view.growing = [&](std::size_t id) -> const std::string* { return id == h.model.tab(0).id ? &live : nullptr; };
+    else h.model.append(0, {EntryKind::AI, live});
+    h.frame();
+    h.frame();
+    const auto entries = h.entries();
+    CHECK(entries.size() >= 2 && h.findTextStarting(entries.back(), "**") == kPrLayoutNodeNone &&
+        h.hasText(entries.back(), "18:40:00–18:42:00 UTC"));
+    if (entries.size() < 2) return -1;
+    if (shot) {
+        OffscreenFrame frame(h.view, h.fonts, h.extent, 2, false);
+        for (int i = 0; i < 6; ++i) frame.frame();
+        if (frame.write(shot, false)) std::printf("%s\n", shot);
+    }
+    return replyLineCount(h, entries.back());
+}
+
+void replyOrphanBreakAddsNoLine() {
+    int added = 0, widths = 0;
+    for (float width = 1000; width <= 1600; width += 40) {
+        const int closed = stellaReplyLines(width, false), streaming = stellaReplyLines(width, true);
+        ++widths;
+        if (closed != streaming) {
+            std::fprintf(stderr, "reply orphan: at width %g the closed reply has %d lines, streaming %d\n", width, closed, streaming);
+            ++added;
+        }
+    }
+    std::fprintf(stderr, "reply orphan: %d of %d widths added a line\n", added, widths);
+    CHECK(added == 0);
+}
+
+// `nexus_input_tests --stella-shot PATH`: Stella's reply, closed, drawn at 2x at the width of the report.
+int stellaShot(const char* path) {
+    stellaReplyLines(1400, false, path);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--stella-shot") return stellaShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
@@ -10880,6 +10965,7 @@ int main(int argc, char** argv) {
     replyParagraphsAndBulletsShareTheMeasure();
     replyMeasureLeavesCodeWholeAndTakesPlainReplies();
     replyOrphansInTheWindow();
+    replyOrphanBreakAddsNoLine();
     promptShowsLinksAsTyped();
     toolLinesShowLinks();
     longReplyFirstLineSitsOnTheBubble();
