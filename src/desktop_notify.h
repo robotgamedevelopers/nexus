@@ -4,7 +4,8 @@
 // FrameHost::notify), as macOS's UserNotifications.
 //
 // nexus links no D-Bus library (Glenn: fewest dependencies): the little of the D-Bus wire protocol that a notification
-// needs is here, on a Unix socket. Hello, AddMatch for the service's two signals, Notify, CloseNotification, and the
+// needs is here, on a Unix socket. Not dbus_linux.h's sd-bus, which the hotkey portal uses: this needs no libsystemd,
+// so notifications work on a desktop without systemd, and it was written and tested (on a real dbus-daemon) first. Hello, AddMatch for the service's two signals, Notify, CloseNotification, and the
 // replies and signals that come back; the authentication is EXTERNAL, by the socket's own credentials. Three layers,
 // each testable alone:
 //   - BusMessage, encodeMessage and decodeMessage: a message to bytes and back (little-endian, protocol version 1).

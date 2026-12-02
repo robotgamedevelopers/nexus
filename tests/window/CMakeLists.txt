@@ -199,6 +199,29 @@ if(NEXUS_WINDOW AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_tests_properties(window_functional_desktop_notify PROPERTIES LABELS functional TIMEOUT 30)
 endif()
 
+# The hotkey through the GlobalShortcuts portal (src/hotkey_portal.h), on Linux: its pure parts as a unit test, and the
+# portal's conversation over a private dbus-daemon with a fake portal as a functional one (sd-bus is loaded at run
+# time, src/dbus_linux.h, so neither needs a development package). The functional test is the window's build's (a
+# desktop, which has dbus-daemon); a window build without dbus-daemon is a configure error, never a test left out.
+if(NEXUS_SERVER_PARTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(nexus_hotkey_portal_test hotkey_portal_test.cpp ${PROJECT_SOURCE_DIR}/src/hotkey_portal.cpp
+        ${PROJECT_SOURCE_DIR}/src/dbus_linux.cpp)
+    target_include_directories(nexus_hotkey_portal_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_hotkey_portal_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_hotkey_portal_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    add_test(NAME window_unit_hotkey_portal COMMAND nexus_hotkey_portal_test unit)
+    set_tests_properties(window_unit_hotkey_portal PROPERTIES LABELS unit TIMEOUT 30)
+    if(NEXUS_WINDOW)
+        find_program(NEXUS_DBUS_DAEMON dbus-daemon)
+        if(NOT NEXUS_DBUS_DAEMON)
+            message(FATAL_ERROR "nexus: the Linux window's build tests its hotkey portal over a private dbus-daemon, "
+                "which was not found (on Ubuntu: apt install dbus-daemon)")
+        endif()
+        add_test(NAME window_functional_hotkey_portal COMMAND nexus_hotkey_portal_test functional ${NEXUS_DBUS_DAEMON})
+        set_tests_properties(window_functional_hotkey_portal PROPERTIES LABELS functional TIMEOUT 60)
+    endif()
+endif()
+
 # What a terminal tab's shell is (src/terminal_launch.h): the login shell, or on Windows a WSL2 bash, and what the probe
 # of WSL2 means, from made-up results. Pure logic, on every platform.
 add_executable(nexus_terminal_launch_tests test_terminal_launch.cpp)
