@@ -1663,7 +1663,8 @@ Edges transcriptEdges(Harness& h, bool held) {
     // The reply's parts by name: a heading, paragraphs and the code block start on the edge.
     for (const auto* text : {"The roadmap", "The paper is on the roadmap as a new row in the Width area.",
              "The roadmap page is regenerated and its check passes.", "nova-roadmap check"}) {
-        const auto found = h.findTextStarting(h.window(), text);
+        // By its first words: an orphan break draws a paragraph as two leaves, the first of them its opening.
+        const auto found = h.findTextStarting(h.window(), std::string(text).substr(0, 24));
         CHECK(found);
         if (found) {
             const float at = h.bounds(found).left;
