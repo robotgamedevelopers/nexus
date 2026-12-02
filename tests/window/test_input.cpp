@@ -1663,7 +1663,8 @@ Edges transcriptEdges(Harness& h, bool held) {
     // The reply's parts by name: a heading, paragraphs and the code block start on the edge.
     for (const auto* text : {"The roadmap", "The paper is on the roadmap as a new row in the Width area.",
              "The roadmap page is regenerated and its check passes.", "nova-roadmap check"}) {
-        const auto found = h.findTextStarting(h.window(), text);
+        // By its first words: an orphan break draws a paragraph as two leaves, the first of them its opening.
+        const auto found = h.findTextStarting(h.window(), std::string(text).substr(0, 24));
         CHECK(found);
         if (found) {
             const float at = h.bounds(found).left;
@@ -3189,7 +3190,10 @@ void longInlineCommandWrapsInTheReply() {
         Harness h;
         h.extent = h.view.extent = {layout.width, 1400};
         h.view.askedTextSteps = layout.zoom;
-        h.model.append(0, {EntryKind::AI, intro});
+        // The reference runs on past "wrapper:" for lines more, so its last line (where the orphan rule may move a
+        // word) is far from it in both; up to "wrapper:" the two wrap word for word alike.
+        h.model.append(0, {EntryKind::AI, intro + " and then it ran on for a good while longer than anyone thought it would, "
+            "line after line of the same words, until it stopped at last on its own."});
         // A single LF before the backtick is a Markdown soft break. The paragraph's last word still fits
         // exactly where it would have appeared without the following inline command.
         h.model.append(0, {EntryKind::AI, intro + "\n`" + command + "`"});
@@ -3202,7 +3206,7 @@ void longInlineCommandWrapsInTheReply() {
         CHECK(entries.size() == 2);
         if (entries.size() != 2) continue;
         const auto wrapperPosition = [&](PrLayoutNode entry, const std::string& text) {
-            const auto body = h.findText(entry, text);
+            const auto body = h.findTextStarting(entry, text);
             const auto heading = h.findText(entry, lead);
             PrLayoutRect word{};
             CHECK(body && heading);
@@ -5172,7 +5176,10 @@ void quoteLinesAreSpacedAsBodyText() {
     int seen = 0;
     for (const auto leaf : all) {
         const auto t = prLayoutNodeText(h.tree, leaf);
-        if (std::string_view(t.data, t.size) != words) continue;
+        // The quoted words, or their opening when an orphan break draws the AI's quote as two leaves (its first holds
+        // every line but the last, more than enough to measure the pitch).
+        const std::string_view text(t.data, t.size);
+        if (text.size() < words.size() / 2 || !std::string_view(words).starts_with(text)) continue;
         ++seen;
         const auto pitch = linePitch(h, leaf), want = fontSizeOf(h, leaf) * h.look.ui.quote_line_pitch;
         if (!near(pitch, want)) std::fprintf(stderr, "  a quote's line pitch is %g, quote_line_pitch makes it %g\n", double(pitch), double(want));
@@ -9028,6 +9035,75 @@ void replyMeasureLeavesCodeWholeAndTakesPlainReplies() {
     CHECK(plainLine > 0 && std::fabs(plainLine - measure) <= word);
 }
 
+// The orphan rule in the window: a closed AI reply paragraph at the measure never ends on one short word alone. Words
+// run on "word word ... end." for every count from 8 to 40, more than two lines' worth, so some counts leave "end." alone
+// in the greedy wrap; there the break puts "word end." on the last line, as a leaf of its own. Both paths are covered:
+// a reply that is one plain label and a Markdown paragraph. The open (streaming) entry keeps the greedy wrap, so no word
+// moves down and back up as the text grows. Each break is found once: further rounds make no text layout. Red when an
+// orphan is left, when the growing text breaks, or when a round shapes again.
+void replyOrphansInTheWindow() {
+    const auto lastTwoOnOneLine = [](Harness& h, PrLayoutNode under) {
+        PrLayoutNode leaf = h.findText(under, "word end.");
+        if (!leaf) {
+            // No break: the paragraph is one leaf, ending in "word end.".
+            leaf = h.findTextStarting(under, "word");
+        }
+        if (!leaf) return false;
+        const auto raw = prLayoutNodeText(h.tree, leaf);
+        if (raw.size < 9) return false;
+        PrLayoutRect boxes[8]{};
+        const auto n = prLayoutNodeTextRangeBoxes(h.tree, leaf, uint32_t(raw.size - 9), uint32_t(raw.size),
+            PrLayoutCoordinates_Viewport, boxes, 8);
+        if (n == 0) return false;
+        for (uint32_t i = 1; i < n && i < 8; ++i)
+            if (std::abs(prLayoutUnitToPx(boxes[i].top) - prLayoutUnitToPx(boxes[0].top)) > 0.5f) return false;
+        return true;
+    };
+    int broken = 0, brokenMarkdown = 0;
+    std::vector<int> orphaned;
+    for (int words = 8; words <= 40; ++words) {
+        std::string paragraph;
+        for (int i = 0; i < words; ++i) paragraph += "word ";
+        paragraph += "end.";
+        for (const bool markdown : {false, true}) {
+            Harness h;
+            h.extent = h.view.extent = {2400, 1600};
+            h.model.append(0, {EntryKind::AI, markdown ? paragraph + "\n\nA *second* paragraph." : paragraph});
+            h.frame();
+            h.frame();
+            const auto entries = h.entries();
+            CHECK(entries.size() == 1);
+            if (entries.size() != 1) continue;
+            const bool split = h.findText(entries[0], "word end.") != kPrLayoutNodeNone;
+            if (split) (markdown ? brokenMarkdown : broken) += 1;
+            if (!lastTwoOnOneLine(h, entries[0])) {
+                std::fprintf(stderr, "reply orphan: %d words (%s) end on one word alone\n", words, markdown ? "markdown" : "plain");
+                CHECK(false);
+            }
+            const auto layouts = h.view.typesetLayouts;
+            for (int i = 0; i < 3; ++i) h.frame();
+            CHECK(h.view.typesetLayouts == layouts);
+            if (split && !markdown) orphaned.push_back(words);
+        }
+    }
+    std::fprintf(stderr, "reply orphan: %d plain and %d Markdown paragraphs took the break\n", broken, brokenMarkdown);
+    CHECK(broken > 0 && brokenMarkdown > 0);
+    // The same words still streaming: greedy, no break, so nothing moves as the next word arrives.
+    for (const int words : orphaned) {
+        std::string live;
+        for (int i = 0; i < words; ++i) live += "word ";
+        live += "end.";
+        Harness h;
+        h.extent = h.view.extent = {2400, 1600};
+        h.view.growing = [&](std::size_t id) -> const std::string* { return id == h.model.tab(0).id ? &live : nullptr; };
+        h.model.append(0, {EntryKind::Person, "go"});
+        h.frame();
+        h.frame();
+        CHECK(h.findText(h.window(), "word end.") == kPrLayoutNodeNone);
+        CHECK(h.findTextStarting(h.window(), "word word") != kPrLayoutNodeNone);
+    }
+}
+
 // An iPhone's compact width (View::fullWidthReplies): an AI's reply takes the transcript column's whole width, where
 // the policy's reply_width (two thirds by default) wraps it at about half the screen. The column holds the panel's
 // padding, so the whole width is the panel's inside: a reply half as wide again, and most of the column.
@@ -9041,13 +9117,30 @@ void compactWidthRepliesTakeTheWholeColumn() {
     h.frame();
     const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.f; };
     const auto widths = [&](float* text, float* column) {
+        // The reply's lines, across every leaf it is drawn in (an orphan break draws a paragraph as two leaves).
         const auto entries = h.entries();
-        const PrLayoutNode body = entries.empty() ? kPrLayoutNodeNone : h.findText(entries.back(), reply);
-        CHECK(body != kPrLayoutNodeNone);
-        if (body == kPrLayoutNodeNone) return;
-        const PrRect r = h.bounds(body);
+        const PrLayoutNode first = entries.empty() ? kPrLayoutNodeNone : h.findTextStarting(entries.back(), "The nightly");
+        CHECK(first != kPrLayoutNodeNone);
+        if (first == kPrLayoutNodeNone) return;
+        float left = 1e9f, right = -1e9f;
+        std::vector<PrLayoutNode> stack{entries.back()};
+        while (!stack.empty()) {
+            const auto node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const auto raw = prLayoutNodeText(h.tree, node);
+                PrLayoutRect lines[16]{};
+                const auto n = prLayoutNodeTextRangeBoxes(h.tree, node, 0, uint32_t(raw.size), PrLayoutCoordinates_Viewport, lines, 16);
+                for (uint32_t i = 0; i < n && i < 16; ++i) {
+                    left = std::min(left, prLayoutUnitToPx(lines[i].left));
+                    right = std::max(right, prLayoutUnitToPx(lines[i].right));
+                }
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
         const PrRect c = h.bounds(h.view.items[h.active().id].column);
-        *text = r.right - r.left;
+        *text = right - left;
         *column = c.right - c.left;
     };
     float text = 0, column = 0;
@@ -9690,6 +9783,7 @@ int promptMarkdownCost() {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
@@ -10422,6 +10516,7 @@ int main(int argc, char** argv) {
     markdownListsAndLinks();
     replyParagraphsAndBulletsShareTheMeasure();
     replyMeasureLeavesCodeWholeAndTakesPlainReplies();
+    replyOrphansInTheWindow();
     promptShowsLinksAsTyped();
     toolLinesShowLinks();
     longInlineCommandWrapsInTheReply();

@@ -1,6 +1,13 @@
 # The tests of the window's code. Those of its logic need NEXUS_WINDOW_LOGIC (CMakeLists.txt: it starts processes
 # through Prax's lib/process); the hitch detector's, the settings files' and the board scroller's build everywhere, native
 # Windows included; those that draw or set text need NEXUS_WINDOW.
+# Reply paragraphs do not leave one short word on the last line (src/reply_orphan.h). Pure logic, no window.
+add_executable(nexus_reply_orphan_tests test_reply_orphan.cpp)
+target_include_directories(nexus_reply_orphan_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(nexus_reply_orphan_tests PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME reply_orphan_unit COMMAND nexus_reply_orphan_tests)
+set_tests_properties(reply_orphan_unit PROPERTIES LABELS unit)
+
 if(NEXUS_WINDOW_LOGIC)
     # The window's unit tests: pure logic only (no OS, no clock, no window, no network).
     add_executable(nexus_window_tests test_window.cpp)
@@ -276,6 +283,10 @@ if(NEXUS_WINDOW)
     # Sent bubbles of 2-4 lines use the narrowest width that keeps that line count.
     add_test(NAME window_functional_sent_balance COMMAND nexus_input_tests --balance)
     set_tests_properties(window_functional_sent_balance PROPERTIES LABELS functional TIMEOUT 60)
+    # A closed AI reply paragraph never ends on one short word alone; the streaming one keeps the greedy wrap; each
+    # break is shaped once (view.cpp orphanBreak).
+    add_test(NAME window_functional_reply_orphans COMMAND nexus_input_tests --reply-orphans)
+    set_tests_properties(window_functional_reply_orphans PROPERTIES LABELS functional TIMEOUT 60)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
     # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
     add_test(NAME window_functional_edges COMMAND nexus_input_tests --edges)
