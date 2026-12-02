@@ -563,7 +563,7 @@ if(NEXUS_LINK)
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
                 ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap .
         WORKING_DIRECTORY ${roadmap_src}
-        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
+        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/paths.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
         VERBATIM)
     add_custom_target(nexus_roadmap_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap)
     set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)
