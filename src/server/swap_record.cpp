@@ -540,16 +540,6 @@ std::string encodeSwapRecord(const SwapRecord& record) {
     return w.take() + "end\n";
 }
 
-std::string swapRecordBinary(std::string_view text, std::string* fromOut) {
-    const std::size_t nl = text.find('\n');
-    if (nl == std::string_view::npos || text.substr(0, nl).rfind(std::string(kHeader) + " ", 0) != 0) return std::string();
-    Reader r(text.substr(nl + 1));
-    std::string from, binary;
-    if (!r.str("from", &from) || !r.str("binary", &binary) || binary.empty() || binary[0] != '/') return std::string();
-    if (fromOut != nullptr) *fromOut = from;
-    return binary;
-}
-
 bool decodeSwapRecord(std::string_view text, SwapRecord* out, std::string* why) {
     Reader r(text);
     SwapRecord rec;

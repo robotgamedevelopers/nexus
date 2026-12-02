@@ -60,10 +60,10 @@
 (*     driver again (PromptOnce) and nothing the person did not do is      *)
 (*     shown as theirs, such as a model switch (NothingAsPerson). The     *)
 (*     launch agent's supervisor sees its child go on serving and does     *)
-(*     nothing. A swap the server refuses (no swap point, exec failed, the *)
-(*     new image refused the record and exec'd back) leaves the old build  *)
-(*     serving with its work, and the handover is deferred. A target that  *)
-(*     crashes once exec'd cuts the work as a crash does (the one way a    *)
+(*     nothing. A swap the server refuses (no swap point, exec failed)     *)
+(*     leaves the old build serving with its work, and the handover is     *)
+(*     deferred. A target that crashes once exec'd, or refuses the        *)
+(*     record, cuts the work as a crash does (the one way a    *)
 (*     swap cuts: NeverCutsWork's exemption), and the handover starts it   *)
 (*     and fails as for any target that does not serve.                    *)
 (*     A target that does not take a swap is never swapped to             *)
@@ -110,7 +110,7 @@ ASSUME Bug \in {"none", "no_lock", "no_sync", "in_memory_only",
                 "stop_cuts", "no_drain_deadline", "allow_untested", "serve_broken",
                 "cut_at_deadline", "agents_ignored", "defer_stops", "hold_lock_start", "stop_marks",
                 "swap_drops", "swap_resends", "swap_as_person", "swap_to_older", "swap_keeps_drain",
-                "interrupt_swaps", "swap_present_first", "swap_refused_ends", "starter_unread",
+                "interrupt_swaps", "swap_present_first", "starter_unread",
                 "await_superseded_fails"}
 
 Stages == {"switching", "draining", "starting"}
@@ -653,13 +653,11 @@ Withdraw ==
 \*     and starts a second driver, which the adoption drops and leaves running.
 \*   - `swap_to_older`: the target does not take a swap. It starts as a fresh server: the drivers it was handed run on
 \*     with no server holding them, and it starts new ones for their sessions.
-\*   - the swap is refused: no swap point came, the exec failed, or the target refused the record and exec'd back. The
-\*     old build serves on with its work and drains instead, as a server that cannot swap would: it exits at a quiet
-\*     point, or withdraws and the handover is deferred (DrainWait). The store's lock goes back with the rest: the
-\*     target never closes the descriptor it was handed, even when it cannot replay the store (Fs::adopt_lock).
-\*     `swap_refused_ends` puts back a target that closed it: the build gone back to cannot take the record, and
-\*     ends with every driver.
-\*   - the target crashes once exec'd (`to \in Broken`): the process ends and its drivers with it, as in a crash.
+\*   - the swap is refused: no swap point came, or the exec failed. The old build serves on with its work and drains
+\*     instead, as a server that cannot swap would: it exits at a quiet point, or withdraws and the handover is
+\*     deferred (DrainWait).
+\*   - the target crashes once exec'd, or refuses the record (`to \in Broken`: a build that takes a swap by its formats
+\*     and does not keep it; nothing goes back): the process ends and its drivers with it, as in a crash.
 SrvSwap ==
     /\ srv.b # 0 /\ srv.to # 0
     /\ LET t == srv.to
@@ -675,8 +673,7 @@ SrvSwap ==
              /\ srv' = UpSrv(t)
              /\ orphan' = TRUE
              /\ UNCHANGED asPerson
-          \/ /\ srv' = IF Bug = "swap_refused_ends" THEN DownSrv
-                       ELSE [srv EXCEPT !.to = 0, !.draining = TRUE, !.late = FALSE]
+          \/ /\ srv' = [srv EXCEPT !.to = 0, !.draining = TRUE, !.late = FALSE]
              /\ UNCHANGED <<asPerson, orphan>>
           \/ /\ t \in Broken
              /\ srv' = DownSrv

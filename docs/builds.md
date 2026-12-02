@@ -87,11 +87,10 @@ build going to several machines.
 
 `builds place` requires `bin/nexus-server` to be the program or a link inside the tree that leads to an executable
 file (`build_manifest.h` `programProblem`). The supervisor and a handover start a build by `current/bin/nexus-server
-serve`, which every build has, one from before the one program included, so a rollback across this change starts the
-build it rolls back to. A swap ("The swap" below) execs its target the same way, `<server dir>/builds/<hash>/bin/nexus-server
+serve`, which every build has, one from before the one program included. A swap ("The swap" below) execs its target the same way, `<server dir>/builds/<hash>/bin/nexus-server
 serve --dir <dir> --swap <fd>`, and the record's `binary` is the running program's own path. An exec of a path not named `nexus-server` (the
 resolved `Nexus.app/Contents/MacOS/Nexus` or `bin/nexus`) carries the server word, `<binary> server serve ...`
-(`src/server/swap.h` `swapArgv`), so a `--swap-back` lands in server mode and never opens the window; a path named
+(`src/server/swap.h` `swapArgv`), so the exec lands in server mode and never opens the window; a path named
 `nexus-server` carries none, as a build from before the one program does not know the word. The service files name the program itself with the server word: `supervise unit --kind
 launchd` writes `<dir>/current/Nexus.app/Contents/MacOS/Nexus server supervise --launchd --dir <dir>` (with
 `AssociatedBundleIdentifiers` `com.robotgamedevelopers.nexus`, so System Settings shows the agent as Nexus's), and
@@ -530,9 +529,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   it is kept, one line each: `session <id> <ai> (<harness>): driver <pid> runs build <old>, kept: <why>`.
 - **A swap refused.** A request it cannot carry out (the target not placed or not tested, no swap point before the
   deadline) is answered `ERROR` with the reason, and the server drains instead, exactly as it would have been asked to.
-  An exec that fails returns to the old image, which says why in its log, listens again and drains. A new image that
-  refuses the record execs the old binary back with it (`--swap-back`), which adopts it all again and drains. In every
-  one of these nothing it runs ends.
+  An exec that fails returns to the old image, which says why in its log, listens again and drains. In each of these
+  nothing it runs ends. A new image that refuses the record says why and ends, and the drivers it was handed end with
+  it as at a crash: nothing goes back. The handover asks a swap only of a target whose formats say it takes one
+  (`takesSwap`), so that is a broken build.
 - **What the swap point keeps.** The record carries the drivers, the services, the store's lock and the directory, and
   nothing else, so the swap point waits for whatever else the server holds: a pasted value held for its file (it has
   one chance), a sign-in's process being cancelled, a config push's child (`ExecDropsNothing` in

@@ -21,30 +21,6 @@ bool takesSwap(const builds::Formats& formats) {
     return f != nullptr && readsSwapRecord(kSwapRecordVersion, f->writes);
 }
 
-bool swapBackBinary(const std::string& serverDir, const std::string& from, const std::string& binary, std::string* why) {
-    if (!builds::isHash(from)) {
-        *why = "it names no placed build it came from";
-        return false;
-    }
-    builds::Manifest m;
-    const store::Status s = builds::checkBuild(serverDir + "/builds", from, &m);
-    if (!s.is_ok()) {
-        *why = "build " + from + ", which it came from, does not check: " + s.message();
-        return false;
-    }
-    const std::string own = serverDir + "/builds/" + from + "/bin/nexus-server";
-    char* ownReal = ::realpath(own.c_str(), nullptr);
-    char* named = ::realpath(binary.c_str(), nullptr);
-    const bool same = ownReal != nullptr && named != nullptr && std::strcmp(ownReal, named) == 0;
-    ::free(ownReal);
-    ::free(named);
-    if (!same) {
-        *why = "the binary it names, " + binary.substr(0, 256) + ", is not build " + from + "'s nexus-server";
-        return false;
-    }
-    return true;
-}
-
 bool swapTargetStill(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
                      const std::string& binary, std::string* why) {
     std::string again;
@@ -209,7 +185,7 @@ bool readSwapFile(int fd, std::string* text, std::string* why) {
     return true;
 }
 
-std::vector<std::string> swapArgv(const std::string& binary, const std::string& dir, int fd, bool back) {
+std::vector<std::string> swapArgv(const std::string& binary, const std::string& dir, int fd) {
     std::vector<std::string> argv{binary};
     // The one program under its own name (Nexus.app/Contents/MacOS/Nexus, bin/nexus) is the window without the server
     // word; under the name nexus-server (the link every build has, or a build from before the one program, which does
@@ -217,7 +193,6 @@ std::vector<std::string> swapArgv(const std::string& binary, const std::string& 
     if (programName(binary) != kServerName) argv.emplace_back(kServerModeWord);
     for (std::string a : {std::string("serve"), std::string("--dir"), dir, std::string("--swap"), std::to_string(fd)})
         argv.push_back(std::move(a));
-    if (back) argv.push_back("--swap-back");
     return argv;
 }
 

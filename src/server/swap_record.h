@@ -1,8 +1,8 @@
 // The swap record (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap): what a nexus-server hands the
 // build it execs in place of itself, so the new image adopts every driver and service as they were. The image
 // before writes it to an unlinked file and passes its descriptor (`serve --swap <fd>`); the new image reads it before
-// anything else, and refuses it whole, saying why, on anything malformed: then it execs the binary it came from back
-// with the same record (`--swap-back`), which adopts it all again and drains.
+// anything else, and refuses it whole, saying why, on anything malformed: then it ends, and the drivers it was handed
+// end with it as at a crash. The handover never asks a swap of a target that does not take one (takesSwap).
 //
 // Versioned text: the first line is `nexus-swap 1`; then one `<key> <value>` per line, in a fixed order, each value
 // escaped (a backslash, a newline, any other control byte and DEL as \\, \n and \xHH; everything else as it is), so a
@@ -72,9 +72,8 @@ struct SwapService {
 
 struct SwapRecord {
     std::string from;               // the build swapped from (its hash; empty for a server run from no placed build)
-    // Its program (the one program's resolved path, or an older build's nexus-server), which a refusing image execs back
-    // (--swap-back); swapArgv (server/swap.h) puts the server word before the verb unless the name is nexus-server, so
-    // the exec back is the server and never the window (docs/builds.md, "Staging a build of the one program").
+    // Its program (the one program's resolved path, or an older build's nexus-server); kept in the record so that
+    // neighbouring versions read it as before.
     std::string binary;
     int storeLock = -1;             // the store's lock: the open descriptor of the store's directory, flock held
     int dir = -1;                   // the server's directory, held (Server::dirFd_)
@@ -92,11 +91,5 @@ std::string encodeSwapRecord(const SwapRecord& record);
 // kSwapRecordVersion, a key out of its place, a value that does not read, a descriptor named twice, a session named
 // twice, or anything after `end`. `out` is left as it was then.
 bool decodeSwapRecord(std::string_view text, SwapRecord* out, std::string* why);
-
-// The binary a record names to go back to, read whatever the record's version: a new image that refuses a record, even
-// one of a version it does not read, execs that binary back with it (--swap-back). Every version of the record keeps
-// `nexus-swap <version>`, `from <hash>` and `binary <path>` as its first three lines. Empty when these do not read.
-// `from`, when given, is set to the build the record says it came from.
-std::string swapRecordBinary(std::string_view text, std::string* from = nullptr);
 
 } // namespace nexus::server

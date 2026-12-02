@@ -30,11 +30,6 @@ struct SwapRecord;
 // (NoOrphanDriver, witness HSwapToOlder), so it is never swapped to.
 bool takesSwap(const builds::Formats& formats);
 
-// The binary a refused swap goes back to (`binary`, as the record names it), checked: it is the nexus-server of the placed
-// build `from` the record says it came from, and that build checks whole (builds::checkBuild). Anything else is
-// never exec'd: a record names only the build it came from, never a program of its own choosing. False with why.
-bool swapBackBinary(const std::string& serverDir, const std::string& from, const std::string& binary, std::string* why);
-
 // The target of a swap taken earlier, checked again at its swap point just before the exec: swapTarget still holds
 // for it (placed, whole by its hashes, tested, taking a swap) and its binary is the one the swap was asked with. A
 // build pruned or changed since the request is found here, before anything is closed. False with why.
@@ -86,11 +81,11 @@ int writeSwapFile(const std::string& dir, const std::string& text, std::string* 
 // The whole of the file at `fd`, from its start. False, with why.
 bool readSwapFile(int fd, std::string* text, std::string* why);
 
-// The command line a swap execs: `<binary> serve --dir <dir> --swap <fd>`, and `--swap-back` for the image exec'd back.
+// The command line a swap execs: `<binary> serve --dir <dir> --swap <fd>`.
 // A binary not named nexus-server (the one program's own executable, as a record's `binary` is: Server::paths_.self)
 // gets the server word first, `<binary> server serve ...`, so it runs as the server and never as the window
 // (launch_mode.h, docs/builds.md "One program").
-std::vector<std::string> swapArgv(const std::string& binary, const std::string& dir, int fd, bool back);
+std::vector<std::string> swapArgv(const std::string& binary, const std::string& dir, int fd);
 
 // Execs `argv` with this process's environment. Returns only when the exec failed, with why.
 void execSwap(const std::vector<std::string>& argv, std::string* why);

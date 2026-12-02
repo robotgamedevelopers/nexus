@@ -49,10 +49,8 @@ struct Paths {
     std::string bin;        // its helpers' folder (serve; server/home.h helperDirOf): nexus-signin-open, nexus-roadmap,
                             // nexus-secrets and the rest
     // serve --swap <fd> (docs/builds.md, "The swap"): the descriptor of the swap record the image before this one wrote,
-    // whose drivers, services and store lock this image adopts; -1 for an ordinary start. --swap-back: this image is
-    // the build swapped from, exec'd back by a new image that refused the record: it adopts it all again and drains.
+    // whose drivers, services and store lock this image adopts; -1 for an ordinary start.
     int swap = -1;
-    bool swapBack = false;
 };
 
 // Who asks for a session: a client id (empty: none), the number of its first action in the session, the state format
@@ -96,11 +94,10 @@ bool paths(const std::string& dir, Paths* out, std::string* why);
 // could not start (readers that did not let go, a store that does not read, a socket that cannot be bound) or its store
 // failed while it ran.
 int serve(const Paths& p);
-// An image exec'd by a swap (serve --swap) that cannot take the record: the binary the record names is exec'd back with
-// it (--swap-back), which adopts it all again and drains (docs/builds.md, "A swap refused"). Returns, with the exit
-// status, only when that cannot happen (this image was exec'd back already, or the exec failed): the process then
-// ends, and its drivers with it, as at a crash.
-int goBackFromSwap(const Paths& p, const std::string& why);
+// An image exec'd by a swap (serve --swap) that cannot take the record: says why and returns the exit status; the
+// process ends, and the drivers it was handed with it, as at a crash. The handover asks a swap only of a target that
+// takes one (takesSwap), so this is a target that does not keep what its formats state.
+int refuseSwapRecord(const std::string& why);
 int servicesCommand(const Paths& p, const std::vector<std::string>& args);
 // `nexus-server store check`: reads the store without changing it (store::Store::inspect, under its lock, shared) and
 // prints one line of what it holds and what a server's open would do. Refused, in one line and exit 1, while a server

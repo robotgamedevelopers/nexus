@@ -543,8 +543,7 @@ private:
     // record written, close-on-exec cleared on what it carries, and the target exec'd. Returns only when the exec
     // failed: then this image says why, listens again and drains, and nothing it runs has ended.
     void swapNow();
-    // The image swapped to cannot take the record: the binary it came from is exec'd back with it (--swap-back), or,
-    // when this image is that one already, it ends. Returns the exit status when neither exec happens.
+    // The image swapped to cannot take the record: it says why and ends (refuseSwapRecord); returns the exit status.
     int refuseSwap(const std::string& why);
     void makeBus();
 };
@@ -926,7 +925,7 @@ void Server::swapNow() {
     const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record), &why);
     if (fd >= 0 && closeOnExec(record.descriptors(), false, &why) && closeOnExec({fd}, false, &why)) {
         std::fflush(stderr);
-        execSwap(swapArgv(binary, paths_.dir, fd, false), &why);
+        execSwap(swapArgv(binary, paths_.dir, fd), &why);
     }
     // The exec failed: everything it would have carried is this image's again, as it was.
     std::string ignored;
@@ -943,16 +942,7 @@ void Server::swapNow() {
     }
 }
 
-int Server::refuseSwap(const std::string& why) {
-    // What this image made close-on-exec of the record goes back as the image before handed it. A descriptor that will
-    // not is said: the build gone back to refuses the record for it, and ends.
-    std::string clearWhy;
-    if (adopting_ && !closeOnExec(adopting_->descriptors(), false, &clearWhy)) {
-        std::fprintf(stderr, "nexus-server: the swap record's descriptors could not all be handed back: %s\n",
-            clearWhy.c_str());
-    }
-    return goBackFromSwap(paths_, why);
-}
+int Server::refuseSwap(const std::string& why) { return refuseSwapRecord(why); }
 
 bool Server::reloadServices() {
     std::vector<ManagedService> next;
@@ -2352,16 +2342,10 @@ int Server::run() {
             adopting_->services.size(), adopting_->services.size() == 1 ? "" : "s");
         ::close(paths_.swap);
         // The store holds the lock on a copy of the descriptor handed across the exec (Fs::adopt_lock); the one handed,
-        // kept until now so a refusal could hand the lock back, goes.
+        // kept until now, goes.
         ::close(adopting_->storeLock);
         adopting_.reset();
         adoptingText_.clear();
-        if (paths_.swapBack) {
-            // Exec'd back by an image that refused the record: this one drains, as the handover would have it
-            // (docs/builds.md, "A swap refused").
-            drain_.request(static_cast<std::uint64_t>(nowMs()));
-            std::fprintf(stderr, "nexus-server: back from a swap the build swapped to refused: draining\n");
-        }
     }
     int status = 0;
     bool drained = false;
@@ -2640,34 +2624,9 @@ bool paths(const std::string& dir, Paths* out, std::string* why) {
     return true;
 }
 
-int goBackFromSwap(const Paths& p, const std::string& why) {
-    std::fprintf(stderr, "nexus-server: the swap record was refused: %s\n", why.c_str());
-    if (p.swapBack) {
-        std::fprintf(stderr, "nexus-server: this is the build swapped from, exec'd back, and it cannot take the record "
-            "either: nothing is left to go back to, so it ends, and its drivers end with it as at a crash\n");
-        return kFailedExit;
-    }
-    std::string text;
-    std::string readWhy;
-    std::string from;
-    const std::string binary = readSwapFile(p.swap, &text, &readWhy) ? swapRecordBinary(text, &from) : std::string();
-    if (binary.empty()) {
-        std::fprintf(stderr, "nexus-server: the record names no binary to go back to%s: this image ends, and its "
-            "drivers end with it as at a crash\n", readWhy.empty() ? "" : (" (" + readWhy + ")").c_str());
-        return kFailedExit;
-    }
-    std::string backWhy;
-    if (!swapBackBinary(p.dir, from, binary, &backWhy)) {
-        std::fprintf(stderr, "nexus-server: the record's binary to go back to is refused: %s: this image ends, and its "
-            "drivers end with it as at a crash\n", backWhy.c_str());
-        return kFailedExit;
-    }
-    std::fprintf(stderr, "nexus-server: going back to %s, which adopts it all again and drains\n", binary.c_str());
-    std::fflush(stderr);
-    std::string execWhy;
-    if (closeOnExec({p.swap}, false, &execWhy)) execSwap(swapArgv(binary, p.dir, p.swap, true), &execWhy);
-    std::fprintf(stderr, "nexus-server: %s: this image ends, and its drivers end with it as at a crash\n",
-        execWhy.c_str());
+int refuseSwapRecord(const std::string& why) {
+    std::fprintf(stderr, "nexus-server: the swap record was refused: %s: this image ends, and the drivers it was handed "
+        "end with it as at a crash\n", why.c_str());
     return kFailedExit;
 }
 

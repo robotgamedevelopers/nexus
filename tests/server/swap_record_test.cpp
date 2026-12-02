@@ -259,14 +259,6 @@ void testRefusals() {
     refused(replaced(good, "\nphase none\n", "\nphase idle\n"), "a driver phase but no process", __LINE__);
     refused(replaced(good, "\nfrom abc123\n", "\nfrom abc123"), "", __LINE__);
     refused(replaced(good, "\nfrom abc123\n", "\nfrom\n"), "has no value", __LINE__);
-    // The binary to go back to reads from any version, and from nothing else.
-    CHECK(swapRecordBinary(good) == "/srv/builds/abc123/bin/nexus-server");
-    CHECK(swapRecordBinary(replaced(good, "nexus-swap 1\n", "nexus-swap 7\n")) == "/srv/builds/abc123/bin/nexus-server");
-    CHECK(swapRecordBinary("nexus-swap 7\nfrom x\nbinary /b\nwhatever comes later\n") == "/b");
-    CHECK(swapRecordBinary("").empty());
-    CHECK(swapRecordBinary("hello\nfrom x\nbinary /b\n").empty());
-    CHECK(swapRecordBinary("nexus-swap 1\nbinary /b\n").empty());
-    CHECK(swapRecordBinary("nexus-swap 1\nfrom x\nbinary relative/b\n").empty());
 }
 
 void testReader() {

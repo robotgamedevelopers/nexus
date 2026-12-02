@@ -1116,7 +1116,7 @@ struct Handover::Run {
                     // A swap it took and has not carried out (asked by this command or one before it that ended) is
                     // waited for (Handover.tla DrainStep, DrainWait: srv.to # 0). A server that took one says so on every
                     // `status` until it execs, so serving without saying it, the swap is over: carried out, given up
-                    // at its deadline, or refused by the target (the image exec'd back drains). Until then nothing
+                    // at its deadline, or refused (the exec failed and the old image drains). Until then nothing
                     // times out here: the server gives the swap up by itself at its deadline.
                     swapPid = seen.swapping.empty() ? 0 : seen.pid;
                     if (!seen.swapping.empty()) {
