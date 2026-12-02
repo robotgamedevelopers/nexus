@@ -42,6 +42,19 @@ void writeFile(const fs::path& p, const std::string& text, bool exec = false) {
     fs::permissions(p, exec ? fs::perms(0755) : fs::perms(0644));
 }
 
+// Removes a walk's directory: the builds `place` made are read-only, so each directory is made writable first.
+void removeTree(const fs::path& p) {
+    std::error_code ec;
+    if (!fs::exists(fs::symlink_status(p, ec))) return;
+    for (auto it = fs::recursive_directory_iterator(p, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec))
+        if (it->is_directory(ec) && !it->is_symlink(ec))
+            fs::permissions(it->path(), fs::perms::owner_all, fs::perm_options::add, ec);
+    fs::permissions(p, fs::perms::owner_all, fs::perm_options::add, ec);
+    fs::remove_all(p, ec);
+    if (ec) die("cannot remove " + p.string() + ": " + ec.message());
+}
+
 std::string readAll(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     std::stringstream ss;
@@ -64,8 +77,7 @@ public:
     }
 
     void setUp() {
-        std::error_code ec;
-        fs::remove_all(root_, ec);
+        removeTree(root_);
         fs::create_directories(root_);
         std::string older;
         std::istringstream in(thisBuildFormats());
@@ -243,8 +255,7 @@ int main(int argc, char** argv) {
     }
     if (blind && diverged == 0) die("the blind walk never switched to a build that cannot start the file");
     writeFile(out, tla(trace));
-    std::error_code ec;
-    fs::remove_all(out.parent_path() / "drivers-walk", ec);
+    removeTree(out.parent_path() / "drivers-walk");
     std::printf("drivers_walk: %zu records%s\n", trace.size(),
                 blind ? (", " + std::to_string(diverged) + " switches the model refuses").c_str() : "");
     return 0;
