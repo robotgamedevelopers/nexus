@@ -2398,6 +2398,65 @@ struct Builder {
         return widest - 2 * look.ui.bubble_padding_x * k();
     }
 
+    // Narrowest border-box max-width that keeps a sent bubble's line count, for two to four lines (CSS text-wrap:
+    // balance). Zero keeps today's cap: one line, five or more, a quote (its bar indents the text), or a word already
+    // wider than the cap (that wrap still splits inside the word). The face is the one the bubble draws.
+    float balancedSentMaxWidth(const Tab& tab, std::string_view text) {
+        if (text.empty() || text.starts_with('>') || text.find("\n>") != std::string_view::npos) return 0;
+        const float pad = look.ui.bubble_padding_x * k();
+        const float innerCap = personRoom(tab);
+        if (innerCap <= 1) return 0;
+        const auto role = look.transcriptStyle.personBold ? PrKitTextRole_Strong : PrKitTextRole_Body;
+        PrTextFont* font = kit->fonts[role];
+        if (!font) return 0;
+        if (!view.windowShaper && !fallbackTabShaper)
+            fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+        auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+        if (!shaper) return 0;
+        if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+        const auto linesAt = [&](float width) {
+            const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width};
+            prTextLayoutSet(tabLayout.get(), &desc);
+            return prTextLayoutLineCount(tabLayout.get());
+        };
+        float longest = 0;
+        for (size_t i = 0; i < text.size();) {
+            size_t j = i;
+            while (j < text.size() && text[j] != ' ' && text[j] != '\n' && text[j] != '\t') ++j;
+            if (j > i) {
+                const PrTextLayoutDesc desc{.text = sv(text.substr(i, j - i)), .font = font, .shaper = shaper};
+                prTextLayoutSet(tabLayout.get(), &desc);
+                longest = std::max(longest, prTextLayoutExtent(tabLayout.get()).x);
+            }
+            i = j < text.size() ? j + 1 : j;
+        }
+        if (longest > innerCap + 0.5f) return 0;
+        const uint32_t lines = linesAt(innerCap);
+        if (lines < 2 || lines > 4) return 0;
+        int lo = std::max(1, int(std::ceil(longest)));
+        int hi = std::max(lo, int(std::floor(innerCap)));
+        while (lo < hi) {
+            const int mid = lo + (hi - lo) / 2;
+            if (linesAt(float(mid)) <= lines) hi = mid;
+            else lo = mid + 1;
+        }
+        // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
+        const float inner = std::min(innerCap, float(lo) + 1.f);
+        if (inner >= innerCap - 0.5f) return 0;
+        return inner + 2 * pad;
+    }
+
+    void balanceSentBubble(PrLayoutNode bubble, const Tab& tab, std::string_view text) {
+        const float maxWidth = balancedSentMaxWidth(tab, text);
+        if (!(maxWidth > 0)) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
+        auto& group = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, group);
+        box.maxWidth = px(maxWidth);
+        group = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
+    }
+
     // The one gap between an image and what stands next to it in a message, text or another image: a paragraph's gap,
     // the blank line between two paragraphs (Part::Paragraphs), as an AI's reply already puts around its images (Glenn,
     // 2026-12-01: "make it so there is a clear vertical spacing between the image and the text below it").
@@ -3271,6 +3330,8 @@ struct Builder {
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
                     const std::string& label = compact == view.attachmentLabels.end() ? e.text : compact->second;
                     const std::string text = e.kind == EntryKind::Person ? sentPictures(bubble, tab, e.text, label) : label;
+                    if (e.kind == EntryKind::Person && text == label)
+                        balanceSentBubble(bubble, tab, text);
                     if (e.kind != EntryKind::Person || !text.empty())
                         message(bubble, text, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
                 }
@@ -3805,6 +3866,7 @@ struct Builder {
             const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
             const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
             view.energyAnimating |= animate && settings.pendingTextPulse > 0;
+            balanceSentBubble(bubble, tab, text);
             message(bubble, text, EntryKind::Person, gain);
 
             if (settings.pendingOutlineWidth <= 0) return;
@@ -3831,14 +3893,17 @@ struct Builder {
         };
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
+            const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
             const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
-            const auto left = sentPictures(bubble, tab, text, compact == view.attachmentLabels.end() ? text : compact->second);
+            const auto left = sentPictures(bubble, tab, text, shown);
+            if (left == shown) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;
             const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
             const auto left = sentPictures(bubble, tab, sendingBubble.text, sendingBubble.text);
+            if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         if (!tab.held.empty()) pendingBubble(tab.held);
