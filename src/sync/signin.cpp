@@ -487,6 +487,10 @@ void SignInDesk::end(const std::string& account, SignInState state, SignInEffect
     out.changed = true;
 }
 
+std::string signInNeededNotice(const std::string& account) {
+    return account + " needs signing in: show nexus's window (its hotkey) to sign in in the browser";
+}
+
 SignInEffects SignInDesk::need(std::uint64_t id, const std::string& account, const std::string& provider) {
     SignInEffects out;
     if (live(account)) {
@@ -494,8 +498,7 @@ SignInEffects SignInDesk::need(std::uint64_t id, const std::string& account, con
     }
     flows_[account] = Flow{id, account, provider, SignInState::Needed, {}, {}, {}, 0, false, false, false};
     out.log.push_back(line(id, account, "needed"));
-    out.notes.push_back({account, account + " needs signing in: show nexus's window (its hotkey) to sign in in the "
-                         "browser"});
+    out.notes.push_back({account, signInNeededNotice(account)});
     out.changed = true;
     return out;
 }

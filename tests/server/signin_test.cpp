@@ -1538,6 +1538,46 @@ void hub_late() {
 
 // An older window (format 3, from before sign-ins) and a newer server: with only such windows linked, an account is
 // asked for by a paste, as before sign-ins; the newer window with an older server is the codecs group's.
+std::size_t occurrences(const std::string& text, const std::string& part) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size())) {
+        ++n;
+    }
+    return n;
+}
+
+// Abandoned sign-ins do not pile up (Hub::noteAccount): an account notice the session's newest entry already says is not
+// written again. Each failure writes "ended without a login" and then the fresh flow's "needs signing in", which the window
+// hides, so two failures in a row leave one of each; another entry in between, and the next failure shows again.
+void hub_notice_once() {
+    store::MemFs fs;
+    Keeper k;
+    Server s(fs, k);
+    const std::string ended = "a1's sign-in ended without a login";
+    const std::string needs = sync::signInNeededNotice("a1");
+    const auto fail = [&](std::uint64_t id) {
+        CHECK(s.hub->state().offers().size() == 1 && s.hub->state().offers()[0].id == id);
+        CHECK(s.act(sync::ActionKind::SignInClaim, id, "w1"));
+        s.hub->signInUrl("a1", id, secret(kUrl));
+        s.hub->signInPrinted("a1", secret(kApiKey));
+        CHECK(s.hub->signIns().stateOf(id) == sync::SignInState::Failed);
+    };
+    const std::size_t needsAtStart = occurrences(s.transcript(1), needs);
+    CHECK(needsAtStart == 1);
+    fail(1);
+    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    const std::size_t entries = s.store.find(1)->transcript.size();
+    // Two identical in a row: the second failure's notice, and its flow's, are not written.
+    fail(2);
+    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    CHECK(s.store.find(1)->transcript.size() == entries);
+    // Another entry between: the next failure is written again, then its flow's notice.
+    s.hub->tellAccount("a1", "a1 notice between");
+    fail(3);
+    CHECK(occurrences(s.transcript(1), ended) == 2 && occurrences(s.transcript(1), needs) == 3);
+    CHECK(s.store.find(1)->transcript.size() == entries + 3);
+}
+
 void hub_older() {
     // Which windows act on a sign-in is the link's format, the older of the two Hellos' protos, and nothing else
     // (sync::takesSignIn): a window of format 4 (from before sign-ins) with this server does not, one of 5 does.
@@ -2125,7 +2165,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

@@ -148,6 +148,9 @@ enum class SignInState : std::uint8_t {
 };
 const char* signInStateName(SignInState state);
 bool signInRunning(SignInState state);  // its process runs, including while cancellation drains
+// The notice a fresh flow of `account` writes in its sessions. The window does not show it (sync/mirror.cpp: the account
+// picker already says it), and the hub's account notices look past it (Hub::noteAccount).
+std::string signInNeededNotice(const std::string& account);
 
 // What one step of the desk did. Never a URL, a code or a token, but in `replays` (the query, a SecretValue).
 struct SignInEffects {
