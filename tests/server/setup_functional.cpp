@@ -6,6 +6,7 @@
 //
 // Usage: setup_functional first <program> <dir>
 //        setup_functional docs <program> <docs/setup.md> <dir>
+//        setup_functional wsl <program> <dir>
 
 #include <cerrno>
 #include <cstdio>
@@ -340,6 +341,117 @@ int first(const std::string& program, const std::string& root) {
     return failures ? 1 : 0;
 }
 
+// Inside WSL (setup.h Context::wsl) with no systemd: no login item for the server, which is started from the session;
+// the relay's link beside nexus-server; the Windows window, found through wslpath, put in the Run key and started
+// through PowerShell. The Windows programs (wslpath, reg.exe, tasklist.exe, powershell.exe) are faked: they keep what
+// they were asked. Without --window, setup names the window as missing and does nothing. A second run puts nothing in
+// the Run key and starts nothing.
+int wslRun(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = home + "/.nexus/server";   // the default: the PATH links are made
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = false;
+    ctx.wsl = true;
+    ctx.systemd = false;
+    ctx.cores = 2;
+    if (ctx.serverDir.size() + 12 > 100) {   // the socket's address: the test's /tmp directory is short
+        std::fprintf(stderr, "wsl: %s is too long for a server socket\n", ctx.serverDir.c_str());
+        return 1;
+    }
+    const std::string exe = root + "/win/nexus.exe";
+    write(exe, "MZ");
+    struct Windows {
+        std::string runKey;   // the Run key's Nexus value
+        bool running = false;
+        int adds = 0, starts = 0;
+    } win;
+    Fakes f;
+    f.root = root;
+    Ports base = fakePorts(ctx, f, ctx.serverDir);
+    Ports ports = base;
+    std::vector<std::string> calls;
+    ports.run = [&](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
+        const std::string& name = argv[0];
+        if (name == "wslpath") {
+            calls.push_back("wslpath " + argv[1]);
+            if (argv[1] == "-w" && argv[2] == exe) return Run{0, "C:\\src\\nexus\\build\\Release\\nexus.exe\n"};
+            if (argv[1] == "-u" && argv[2] == "C:\\src\\nexus\\build\\Release\\nexus.exe") return Run{0, exe + "\n"};
+            return Run{1, "wslpath: no such path\n"};
+        }
+        if (name == "reg.exe") {
+            CHECK(cwd == "/" || cwd == "/mnt/c");
+            if (argv[1] == "query") {
+                if (win.runKey.empty()) return Run{1, "ERROR: The system was unable to find the specified registry key or value.\r\n"};
+                return Run{0, "\r\nHKEY_CURRENT_USER\\...\\Run\r\n    Nexus    REG_SZ    " + win.runKey + "\r\n"};
+            }
+            if (argv[1] == "add") {
+                ++win.adds;
+                CHECK(argv.size() == 10 && argv[3] == "/v" && argv[4] == "Nexus" && argv[7] == "/d" && argv[9] == "/f");
+                win.runKey = argv[8];
+                return Run{0, "The operation completed successfully.\r\n"};
+            }
+        }
+        if (name == "tasklist.exe") return Run{0, win.running ? "nexus.exe   4284 Console  1  80,000 K\r\n"
+                                                              : "INFO: No tasks are running which match the specified criteria.\r\n"};
+        if (name == "powershell.exe") {
+            ++win.starts;
+            CHECK(argv.back() == "Start-Process -FilePath 'C:\\src\\nexus\\build\\Release\\nexus.exe'");
+            win.running = true;
+            return Run{0, ""};
+        }
+        return base.run(argv, cwd, capture);
+    };
+    Options o;
+    o.workspace = root + "/work";
+
+    // No --window: the window is named as missing, and nothing is done.
+    Result none;
+    CHECK(run(ctx, o, ports, none) == kExitMissing);
+    CHECK(has(joined(none.err), "--window"));
+    CHECK(f.ctest == 0 && !fs::exists(ctx.serverDir + "/builds"));
+
+    // The window given as Windows names it.
+    o.window = "C:\\src\\nexus\\build\\Release\\nexus.exe";
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "wsl run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitOk);
+    CHECK(f.ctest == 1 && f.registered == 0 && f.started == 1);
+    CHECK(!fs::exists(home + "/.config/systemd"));
+    CHECK(has(joined(r.out), "SERVING: build "));
+    CHECK(win.adds == 1 && win.runKey == "\"C:\\src\\nexus\\build\\Release\\nexus.exe\"");
+    CHECK(win.starts == 1);
+    CHECK(fs::read_symlink(home + "/.local/bin/nexus-link-relay").string() == ctx.serverDir + "/current/bin/nexus-server");
+    CHECK(fs::read_symlink(home + "/.local/bin/nexus-server").string() == ctx.serverDir + "/current/bin/nexus-server");
+    CHECK(has(joined(r.out), "next: press Alt-`"));
+    CHECK(!has(joined(r.out), "loginctl"));
+
+    // The second run: the window is in the Run key and running; nothing is put there or started.
+    Result again;
+    CHECK(run(ctx, o, ports, again) == kExitOk);
+    std::fprintf(stderr, "wsl second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
+    CHECK(win.adds == 1 && win.starts == 1 && f.started == 1);
+    for (const std::string& line : again.out) CHECK(line.rfind("SERVING", 0) == 0 || line.rfind("next:", 0) == 0 ||
+                                                     has(line, "no systemd here"));
+
+    // A window that is not there: a usage error, before anything else.
+    Options gone = o;
+    gone.window = root + "/nowhere/nexus.exe";
+    Result g;
+    CHECK(run(ctx, gone, ports, g) == kExitUsage && has(joined(g.err), "no such file"));
+
+    stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
+    if (failures == 0) removeAll(root);
+    return failures ? 1 : 0;
+}
+
 // The fenced shell blocks of docs/setup.md: every command there exists. A nexus command runs (setup with --dry-run,
 // each with --dir an empty directory) from the real program, in a HOME of the test's own; any other command must be one of the
 // prerequisites the page installs (so a new command here is a decision, made in this list).
@@ -594,6 +706,8 @@ int main(int argc, char** argv) {
     if (which == "first" && argc == 4) return first(argv[2], pattern);
     if (which == "docs" && argc == 5) return docs(argv[2], argv[3], pattern);
     if (which == "window" && argc == 4) return window(argv[2], pattern);
-    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | docs <program> <setup.md> <dir>\n");
+    if (which == "wsl" && argc == 4) return wslRun(argv[2], pattern);
+    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | wsl <program> <dir> | "
+                         "docs <program> <setup.md> <dir>\n");
     return 2;
 }

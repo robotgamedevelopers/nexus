@@ -9,9 +9,7 @@ Pick the platform first:
 - **[macOS](#macos)** (Apple silicon, macOS 26 or newer): the window and the server. This is the main path.
 - **[Linux](#linux)**: on a desktop with a Wayland session (Ubuntu's default, GNOME), the window and the server, as
   on macOS. On a machine with no desktop, the server only; the person's Mac or Linux desktop shows it.
-- **Windows**: parked. [docs/windows.md](windows.md) is the path as far as it goes (WSL2 for the server, the window not
-  yet), with its own build commands. Visual Studio builds every configuration in one tree, so there the build takes
-  `--config Release` and the tests `ctest -C Release`.
+- **[Windows](#windows)** (64-bit, with a GPU): the window natively, the server in WSL.
 
 Each step says how to check it worked. If a step fails, fix that step and run it again: every step can be run twice.
 
@@ -228,6 +226,113 @@ signs in there.
 
 It prints `SERVING` and the build. On a desktop, `systemctl --user is-active nexus-window.service` says `active` while
 the person is logged in, and their reply to a message typed in Nexus is the proof that the whole path works.
+
+## Windows
+
+The window is native; the server, the drivers and you, the AI it runs, live in Linux inside WSL. There are two
+builds: the window with Visual Studio on Windows, and the server with clang in WSL. One command in WSL then does the
+rest, the window included. [docs/windows.md](windows.md) has the background and what fresh machines found.
+
+### 1. Prerequisites on Windows
+
+Windows 11, or Windows Server 2022 or newer, 64-bit, with a GPU that draws with Direct3D 12 or 11 (without one the
+window is all white). In an administrator PowerShell:
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+Then the build tools, each from its maker:
+
+- **Visual Studio 2022 Build Tools** with the C++ workload (MSVC, the Windows SDK and CMake): download
+  [vs_BuildTools.exe](https://aka.ms/vs/17/release/vs_BuildTools.exe) and run
+  `vs_BuildTools.exe --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --wait`.
+- **Git for Windows** ([git-scm.com](https://git-scm.com/download/win)).
+- **Rust** with the MSVC toolchain: `rustup-init.exe` from [rustup.rs](https://rustup.rs).
+
+Restart when `wsl --install` asks, then open Ubuntu once from the Start menu to make the Linux user. Over ssh, with no
+desktop, `wsl --install -d Ubuntu-24.04 --no-launch` makes no user, so `wsl` runs as root: make one in the `sudo` group
+(`wsl -u root -- useradd -m -s /bin/bash -G sudo NAME`, then `wsl -u root -- passwd NAME`), add `[user]` and
+`default=NAME` to `/etc/wsl.conf`, and `wsl --terminate Ubuntu-24.04`. Ubuntu must be
+WSL's default distribution (`wsl --list` marks it): the window starts the server there. WSL2 is required: a machine
+without virtualisation (some cloud machines) runs only WSL1, which setup refuses before doing anything, naming the fix
+(`wsl --set-version <distro> 2`); `wsl -l -v` shows the version.
+
+### 2. Build the window
+
+In a **Developer PowerShell for VS 2022** (Start menu: it puts MSVC and its CMake on the PATH; a plain PowerShell has
+neither):
+
+```powershell
+git clone https://github.com/robotgamedevelopers/nexus.git C:\src\nexus
+cd C:\src\nexus
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel
+```
+
+It worked when `build\Release\nexus.exe` is there. Visual Studio builds every configuration in one tree, so the build
+takes `--config Release` (and `ctest` takes `-C Release`).
+
+### 3. Prerequisites and build in WSL
+
+From here on you work inside Ubuntu (`wsl` from PowerShell opens its shell), in the Linux home, not under `/mnt/c`,
+which is slow. You run there too: nexus runs your harness inside Linux, so install it there if it is not (for Claude
+Code: `curl -fsSL https://claude.ai/install.sh | bash`). The system packages need the Linux user's password once:
+
+```sh
+sudo apt update && sudo apt install clang lld cmake ninja-build zlib1g-dev libssl-dev git curl xz-utils
+```
+
+Then Rust, Go, Node and uv in the Linux home, and the build, as on [Linux](#linux):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+mkdir -p ~/.local
+curl -fsSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -xz -C ~/.local
+curl -fsSL https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.xz | tar -xJ -C ~/.local --strip-components=1
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/go/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+git clone https://github.com/robotgamedevelopers/nexus.git ~/nexus
+cd ~/nexus
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j "$(nproc)"
+```
+
+Put the `export` line in `~/.profile` too.
+
+### 4. Set up
+
+Still in `~/nexus` in WSL, naming the window you built:
+
+```sh
+build/nexus-server setup --window /mnt/c/src/nexus/build/Release/nexus.exe
+```
+
+The same steps as on Linux (the unit tests, the build placed under `~/.nexus/server`, the drivers, you as the one AI,
+`SERVING`), and for Windows:
+
+- the link `~/.local/bin/nexus-link-relay`, which the window runs through `wsl.exe` to reach the server;
+- the window in the person's Run key (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Nexus`), so it
+  starts hidden at every sign-in to Windows, and the window started now;
+- with no systemd in WSL2 the server has no login item of its own: the window's relay starts
+  it whenever it finds none serving.
+
+`--window` also takes the Windows path (`'C:\src\nexus\build\Release\nexus.exe'`, quoted). Without `--window`, setup in
+WSL stops with exit 4 and changes nothing. Exit 3 and 4 mean what they mean on macOS.
+
+### 5. The person signs in
+
+Tell the person: "Press Alt and the key left of 1 (Alt-\`). Nexus appears. Press Enter on the card to sign in to your
+account in the browser." That is their only step. If the card is missing, say so to the person rather than guessing a
+workaround.
+
+### 6. Check it works
+
+```sh
+~/.nexus/server/current/bin/nexus-server status
+```
+
+It prints `SERVING` and the build. The window's own log is `%USERPROFILE%\.nexus\client\nexus.log` on Windows.
 
 ## Next steps, only when the person asks
 
