@@ -1046,7 +1046,7 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
     }
 #endif
-#if NEXUS_MACOS || defined(_WIN32)
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
     // A click on a notification (platform.h): that AI's tab, shown.
     if (e->kind == PrAppEventKind_Wake) {
         for (const std::uint64_t session : takeNotificationClicks()) {
@@ -1973,10 +1973,11 @@ int nexusClientMain(int argc, char** argv) {
         };
         a.host.uploadWake = options.wake;
         a.host.signIn.wake = options.wake;
-        // Attention (frame_host.h): the person sees this window while it is shown and has the keyboard; on macOS and
-        // Windows a session that needs them, unseen, posts a system notification, and a click on it shows that AI's tab.
+        // Attention (frame_host.h): the person sees this window while it is shown and has the keyboard; on macOS,
+        // Windows and Linux a session that needs them, unseen, posts a system notification, and a click on it shows
+        // that AI's tab.
         a.host.attending = [&a] { return a.window != nullptr && overlayVisible(a) && overlayActive(a); };
-#if NEXUS_MACOS || defined(_WIN32)
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
         notificationsStart(options.wake);
         a.host.notify = [](const FrameHost::Notice& n) { postNotification(n.session, n.title, n.body); };
         a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };

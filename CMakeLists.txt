@@ -737,9 +737,11 @@ if(NEXUS_PROGRAM_CLIENT)
             MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # The Linux window: a Wayland client over Prax's Wayland backend (src/platform_linux.cpp). The same program is
-        # the server (`nexus server ...`, nexus-server), as on macOS.
+        # the server (`nexus server ...`, nexus-server), as on macOS. Its notifications go to the desktop over the session
+        # bus by the little of D-Bus they need (src/desktop_notify.h), on a socket of their own rather than sd-bus
+        # (src/dbus_linux.h), so they work on a desktop without systemd too.
         add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp
-            src/overlay_toggle.cpp src/hotkey_portal.cpp src/dbus_linux.cpp)
+            src/overlay_toggle.cpp src/hotkey_portal.cpp src/dbus_linux.cpp src/desktop_notify.cpp)
         # dbus_linux.cpp loads libsystemd's sd-bus at run time (no build dependency): dlopen is in libdl on older glibc.
         target_link_libraries(nexus PRIVATE ${CMAKE_DL_LIBS})
     else()

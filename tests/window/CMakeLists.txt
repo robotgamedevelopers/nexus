@@ -184,6 +184,31 @@ if(NEXUS_SERVER_PARTS)
     set_tests_properties(window_functional_overlay_toggle PROPERTIES LABELS functional TIMEOUT 30)
 endif()
 
+# The Linux window's notifications (src/desktop_notify.h): the D-Bus messages and what the answers mean, over a fake bus.
+# Pure logic, so it runs wherever a POSIX build does. The functional test is the same code on a real bus, a private
+# dbus-daemon in the test's own directory, beside the Linux window, whose desktop has one (never a skip: with no
+# dbus-daemon on PATH it fails and says so).
+if(NOT WIN32)
+    add_executable(nexus_desktop_notify_test desktop_notify_test.cpp ${PROJECT_SOURCE_DIR}/src/desktop_notify.cpp)
+    target_include_directories(nexus_desktop_notify_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_desktop_notify_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_desktop_notify_test PRIVATE Threads::Threads)
+    add_test(NAME window_unit_desktop_notify COMMAND nexus_desktop_notify_test)
+    set_tests_properties(window_unit_desktop_notify PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+if(NEXUS_WINDOW AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(nexus_desktop_notify_functional desktop_notify_functional.cpp
+        ${PROJECT_SOURCE_DIR}/src/desktop_notify.cpp)
+    target_include_directories(nexus_desktop_notify_functional PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_desktop_notify_functional PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_desktop_notify_functional PRIVATE Threads::Threads)
+    set(desktop_notify_dir ${CMAKE_CURRENT_BINARY_DIR}/desktop_notify_functional)
+    file(MAKE_DIRECTORY ${desktop_notify_dir})
+    add_test(NAME window_functional_desktop_notify COMMAND nexus_desktop_notify_functional
+        WORKING_DIRECTORY ${desktop_notify_dir})
+    set_tests_properties(window_functional_desktop_notify PROPERTIES LABELS functional TIMEOUT 30)
+endif()
+
 # The hotkey through the GlobalShortcuts portal (src/hotkey_portal.h), on Linux: its pure parts as a unit test, and the
 # portal's conversation over a private dbus-daemon with a fake portal as a functional one (sd-bus is loaded at run
 # time, src/dbus_linux.h, so neither needs a development package). The functional test is the window's build's (a

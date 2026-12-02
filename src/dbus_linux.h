@@ -2,7 +2,8 @@
 // library (GNOME, KDE, sway and Hyprland sessions start under systemd's user manager), so nexus needs no development
 // package to build and no new library to link, and a desktop without it (no systemd) simply has no D-Bus here: each
 // user of it falls back to what it did before. One table for the whole window, so that every part that talks to the
-// desktop over D-Bus (the GlobalShortcuts portal, hotkey_portal.h; notifications) shares it rather than adding its own.
+// desktop over D-Bus through sd-bus (the GlobalShortcuts portal, hotkey_portal.h) shares it. Notifications are the
+// exception: desktop_notify.h speaks the few messages they need on a socket of its own, which needs no libsystemd.
 //
 // The declarations are sd-bus's own (systemd's sd-bus.h, a stable ABI since libsystemd.so.0), only those the window
 // uses. sd-bus objects belong to the thread that made them: each user keeps its bus on one thread.
