@@ -630,6 +630,10 @@ struct View {
     std::uint64_t secretShown = 0;              // the request the dialog showed last round (0: none)
     std::size_t vaultSelection = 0;
     PrLayoutNode secretField = kPrLayoutNodeNone;   // its field, as the last round built it
+    // Every text field the last round built (the prompt, the find bar's, a dialog's, a native tab's text area), so that a
+    // key for the focused one is read as mac mode has it (FrameHost::editKeyTaken). A field that edits a value has no
+    // PrTextEditView, so prUiTextEditView cannot tell it from any other focused node.
+    std::vector<PrLayoutNode> textFields;
     // Each AI's transcript scroll from the top in px, by Tab::id, kept while another shows; kAtEnd while it showed
     // its newest entry, where it follows what arrives.
     static constexpr float kAtEnd = -1;
