@@ -182,15 +182,15 @@ Filtered ==
                    /\ joined[r] /= <<>> => "ai-added" \notin off[r]
 
 \* r given a note: a new AI's note or its held changes leave it, by no change of the kinds it has off.
-Given(r) == off'[r] = off[r] /\ (joined[r] /= <<>> /\ joined'[r] = <<>> \/ held[r] /= <<>> /\ held'[r] = <<>>)
+Given(r) == off'[r] = off[r] /\ ((joined[r] /= <<>> /\ joined'[r] = <<>>) \/ (held[r] /= <<>> /\ held'[r] = <<>>))
 
 NoMidTurn == [][\A r \in AIs : Given(r) => st[r] = "idle"]_vars
 
-Coalesced == [][\A r \in AIs : off'[r] = off[r] /\ held[r] /= <<>> /\ held'[r] = <<>> => clock >= first[r] + Window]_vars
+Coalesced == [][\A r \in AIs : (off'[r] = off[r] /\ held[r] /= <<>> /\ held'[r] = <<>>) => clock >= first[r] + Window]_vars
 
 HeldBounded == \A r \in AIs : Len(held[r]) <= MaxHeld
 
-PipsQuiet == [][\A a \in AIs : kids'[a] /= kids[a] => held' = held /\ joined' = joined]_vars
+PipsQuiet == [][\A a \in AIs : kids'[a] /= kids[a] => (held' = held /\ joined' = joined)]_vars
 
 \* A new AI's note reaches every AI it waits for: given, or the AI turned ai-added off.
 JoinedGiven == \A r \in AIs : joined[r] /= <<>> ~> joined[r] = <<>>

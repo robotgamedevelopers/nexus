@@ -98,7 +98,7 @@ public:
         std::ofstream out(path);
         out << "---- MODULE FriendPushTraceData ----\n"
             << "\\* Written by tests/model/friend_push_walk.cpp, seed " << seed << "\n"
-            << "EXTENDS Sequences\n"
+            << "EXTENDS Sequences, TLC\n"
             << "TraceAIs == {\"a\", \"b\", \"c\"}\n"
             << "TraceStarting == {\"a\", \"b\"}\n"
             << "TraceMaskKinds == {\"working\", \"stopped\", \"ai-added\"}\n"
