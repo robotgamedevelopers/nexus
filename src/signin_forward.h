@@ -14,6 +14,8 @@ public:
     enum class State { Starting, Ready, Failed };
     virtual ~SignInForward() = default;
     virtual State poll() = 0;
+    // Why a Failed forward could not start, when it knows (a missing ssh or wsl.exe, launch_paths.h); else empty.
+    virtual std::string problem() const { return {}; }
 };
 
 // The forward of `port` on `host`'s loopback to this machine's (command.h signInForwardCommand): ssh here, or with

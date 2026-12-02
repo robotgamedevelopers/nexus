@@ -77,7 +77,10 @@ void posixIsTheLoginShell() {
 // Linux: never cmd.exe, PowerShell or COMSPEC, and never a Windows directory.
 void windowsIsAWsl2LoginBashInTheWsl2Home() {
     TerminalLaunch t = terminalLaunch(ShellHost::Wsl2, "", "");
-    CHECK(t.program == "wsl.exe");
+    CHECK(t.program == systemWsl());  // System32's, never the bare name (launch_paths.h)
+#if defined(_WIN32)
+    CHECK(isFullPath(t.program) && t.program.ends_with("\\wsl.exe"));
+#endif
     CHECK(t.arguments == wslArguments("~"));
     CHECK(t.directory.empty());
     for (const std::string& a : t.arguments) {
@@ -125,7 +128,7 @@ void windowsNamedProgramRunsAsIs() {
 // The probe: /bin/true for a new tab, test -d for a saved Linux directory, in the default distribution.
 void probeCommands() {
     Command fresh = wsl2Probe("");
-    CHECK(fresh.program == "wsl.exe");
+    CHECK(fresh.program == systemWsl());
     CHECK(fresh.arguments == (Strings{"--exec", "/bin/true"}));
     CHECK(fresh.shown == "wsl.exe --exec /bin/true");
     CHECK(wsl2Probe("C:\\Users\\x").arguments == (Strings{"--exec", "/bin/true"}));
@@ -156,7 +159,13 @@ void verdictGoneDirectoryStartsHome() {
 // No wsl.exe at all: WSL2 is not installed, said in one line with the fix.
 void verdictNoWslExe() {
     for (CommandResult::End end : {CommandResult::End::NotFound, CommandResult::End::NotStarted}) {
-        Wsl2Verdict v = wsl2Verdict(wsl2Probe(""), ended(end), "", 60);
+        Command probe = wsl2Probe("");
+        probe.program = "C:\\Windows\\System32\\wsl.exe";  // as systemWsl gives it on Windows
+        Wsl2Verdict v = wsl2Verdict(probe, ended(end), "", 60);
+        // No system directory to find it in (systemWsl empty): said too, never tried on PATH.
+        probe.program.clear();
+        CHECK(wsl2Verdict(probe, ended(end), "", 60).problem.find("no system directory to find wsl.exe in") !=
+            std::string::npos);
         CHECK(v.problem.find("WSL2 is not installed") == 0);
         CHECK(v.problem.find("wsl.exe was not found") != std::string::npos);
         CHECK(v.problem.find("wsl --install") != std::string::npos);

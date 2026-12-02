@@ -47,7 +47,8 @@ CommandResult runCommand(const Command& command, int timeoutSeconds);
 CommandResult runCommandWithInput(const Command& command, int timeoutSeconds, std::string_view input);
 
 // The command that runs nexus-receive on the window's server for an attachment upload (FrameHost, its standard input
-// the file). With no `wsl`: on this machine with no ssh for a server here (`local`), else ssh to `host`. With `wsl`
+// the file). With no `wsl`: on this machine with no ssh for a server here (`local`), else /usr/bin/ssh to `host`
+// (launch_paths.h, never ssh found on PATH). With `wsl`
 // (Windows: the wsl.exe the window's link runs its relay through, relay/relay_port.h), inside WSL2 as the link is:
 // for "localhost" the server in WSL2 beside it, for any other host ssh from WSL2. Never ssh from Windows itself, which
 // would reach Windows' own sshd for "localhost", not WSL2, and use Windows' keys, not the link's.

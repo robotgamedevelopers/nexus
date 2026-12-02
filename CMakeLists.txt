@@ -227,6 +227,9 @@ option(NEXUS_LINK "Build nexus-server and the window's --server over mosh's tran
 # The client lock's stand-in authenticator (src/lock_test_authenticator.cpp), for running the window where no one can
 # authenticate. A build with it unlocks with no real check: never on, never shipped (docs/security.md).
 option(NEXUS_TEST_AUTHENTICATOR "Build the app with the lock's stand-in authenticator (testing only, never shipped)" OFF)
+# The Windows window's NEXUS_WSL_RELAY hook (src/main.cpp): the relay's command in WSL2 taken from the environment, for
+# a test's own relay. A build with it runs whatever that variable names: never on, never shipped.
+option(NEXUS_TEST_WSL_RELAY "Build the Windows window with the NEXUS_WSL_RELAY test hook (testing only, never shipped)" OFF)
 if(WIN32)
     if(NEXUS_LINK)
         message(FATAL_ERROR "nexus: on Windows nexus-server and the mosh link run as the Linux build inside WSL2, and "
@@ -495,7 +498,8 @@ target_compile_options(nexus_config PRIVATE ${NEXUS_WARNINGS})
 
 # What a terminal tab's shell is (src/terminal_launch.h): the login shell on macOS and Linux, a WSL2 bash on Windows, and
 # what the probe of WSL2 found. No OS, no time, no Prax, so it builds and is unit-tested everywhere, Windows included.
-add_library(nexus_terminal_launch STATIC src/terminal_launch.cpp)
+# With it, where the window finds the programs it starts (src/launch_paths.h): /usr/bin/ssh, and wsl.exe in System32.
+add_library(nexus_terminal_launch STATIC src/terminal_launch.cpp src/launch_paths.cpp)
 target_include_directories(nexus_terminal_launch PUBLIC src)
 target_compile_options(nexus_terminal_launch PRIVATE ${NEXUS_WARNINGS})
 
@@ -795,6 +799,17 @@ if(NEXUS_PROGRAM_CLIENT)
             COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${nexus_no_stand_in}
             VERBATIM)
     endif()
+    # The NEXUS_WSL_RELAY hook (main.cpp, Windows): compiled into a test build only, as the stand-in above is; a
+    # release never reads the variable.
+    if(NEXUS_TEST_WSL_RELAY)
+        if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+            message(FATAL_ERROR "NEXUS_TEST_WSL_RELAY is ON in a Release or multi-config build "
+                "(CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}): the hook runs whatever NEXUS_WSL_RELAY names and is never "
+                "shipped. Build it as Debug, or turn it off.")
+        endif()
+        message(WARNING "NEXUS_TEST_WSL_RELAY is ON: this nexus takes its relay from the environment. Never ship it.")
+        target_compile_definitions(nexus PRIVATE NEXUS_TEST_WSL_RELAY=1)
+    endif()
     # The UI voice plays through a playback-only output (src/ui_audio_output.h): an AudioQueue on macOS, never Prax's
     # default-output unit, which asks macOS for the microphone.
     target_sources(nexus PRIVATE src/ui_audio.cpp src/offscreen.cpp)
@@ -895,7 +910,7 @@ if(WIN32)
     add_library(nexus_relay_port STATIC src/relay/relay_port_win.cpp)
     target_include_directories(nexus_relay_port PUBLIC src)
     target_compile_options(nexus_relay_port PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_relay_port PUBLIC nexus_relay_wire Threads::Threads)
+    target_link_libraries(nexus_relay_port PUBLIC nexus_relay_wire nexus_terminal_launch Threads::Threads)
 endif()
 
 enable_testing()

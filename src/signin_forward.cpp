@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "command.h"
+#include "launch_paths.h"
 #include "pr/process.h"
 
 namespace nexus {
@@ -21,6 +22,9 @@ public:
     void start(const std::string& host, std::uint16_t port, bool codexCallback, const std::string& wsl) {
         Command command;
         if (!signInForwardCommand(host, port, codexCallback, wsl, &command)) return;
+        // ssh or wsl.exe by full path only (launch_paths.h): a missing one is said, never looked for on PATH.
+        missing = missingProgram(command.program, isFileHere);
+        if (!missing.empty()) return;
         std::vector<PrStringView> words;
         for (const auto& arg : command.arguments) words.push_back({arg.data(), arg.size()});
         PrProcessDesc desc{};
@@ -38,6 +42,8 @@ public:
         if (launcher) prProcessLaunch(launcher, &desc, &process);
     }
 
+    std::string problem() const override { return missing; }
+
     State poll() override {
         if (!process || prProcessState(process).exited) return State::Failed;
         if (ack != "ready\n") {
@@ -54,6 +60,7 @@ private:
     PrProcessLauncher* launcher = nullptr;
     PrProcess* process = nullptr;
     std::string ack;
+    std::string missing;
 };
 
 } // namespace

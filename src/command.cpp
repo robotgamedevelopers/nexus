@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <mutex>
 
+#include "launch_paths.h"
 #include "pr/process.h"
 
 namespace nexus {
@@ -78,7 +79,7 @@ Command receiveCommand(const std::string& host, bool local, const std::string& w
             "wsl.exe -e ssh " + host + " nexus-receive"};
     }
     if (local) return Command{"/bin/sh", {"-c", receive}, "attachment upload"};
-    return Command{"ssh", {"-T", "-o", "BatchMode=yes", "--", host, receive}, "attachment upload"};
+    return Command{kSystemSsh, {"-T", "-o", "BatchMode=yes", "--", host, receive}, "attachment upload"};
 }
 
 bool signInForwardCommand(const std::string& host, unsigned port, bool codexCallback, const std::string& wsl,
@@ -104,7 +105,7 @@ bool signInForwardCommand(const std::string& host, unsigned port, bool codexCall
     // The SSH session ends on stdin EOF, including when the client process disappears.
     args.insert(args.end(), {"--", host, "exec cat >/dev/null"});
     if (wsl.empty()) {
-        *out = Command{"/usr/bin/ssh", std::move(args), "ssh -L " + address + " " + host};
+        *out = Command{kSystemSsh, std::move(args), "ssh -L " + address + " " + host};
     } else {
         args.insert(args.begin(), {"-e", "ssh"});
         *out = Command{wsl, std::move(args), "wsl.exe -e ssh -L " + address + " " + host};

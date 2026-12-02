@@ -20,6 +20,7 @@
 #if NEXUS_PROCESSES
 #include "command.h"
 #include "edit_keys.h"
+#include "launch_paths.h"
 #include "terminals.h"
 #endif
 
@@ -439,10 +440,12 @@ void LinkSignIn::pollForward() {
         const auto& offer = *std::find_if(offers.begin(), offers.end(), [&](const auto& o) { return o.id == id; });
         const auto state = page.connection->poll();
         if (state == SignInForward::State::Failed) {
+            const std::string missing = page.connection->problem();
             page.connection.reset();
             page.pendingUrl.clear();
             problemAccount = offer.account;
-            problem = offer.provider == "codex"
+            problem = !missing.empty() ? "Nexus could not open the sign-in connection: " + missing + "."
+                : offer.provider == "codex"
                 ? "Nexus could not open the sign-in connection. Check SSH to the server and close any other Codex login using port 1455, then click your account again."
                 : "Nexus could not connect to the private sign-in page over SSH. Click the account to retry.";
         } else if (state == SignInForward::State::Ready && !page.pendingUrl.empty() &&
@@ -1549,6 +1552,13 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                     const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
                         std::to_string(file.bytes->size()) + "\n";
                     const Command command = receiveCommand(target, local, throughWsl);
+                    // ssh and wsl.exe are started by full path only (launch_paths.h): a missing one is said, by name.
+                    if (!run) {
+                        if (const std::string missing = missingProgram(command.program, isFileHere); !missing.empty()) {
+                            result.error = "Attachment upload failed for " + file.name + ": " + missing + ".";
+                            break;
+                        }
+                    }
                     auto reply = run ? run(command, 120, header + *file.bytes) : runCommandWithInput(command, 120, header + *file.bytes);
                     if (!reply.out.empty() && reply.out.back() == '\n') reply.out.pop_back();
                     if (reply.end != CommandResult::End::Exited || reply.code || !reply.out.starts_with("incoming/") ||
