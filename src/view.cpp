@@ -848,11 +848,14 @@ constexpr PrKitTone kPersonTone = PrKitTone_AxisW;
 constexpr PrKitTone kNoticeTone = PrKitTone_AxisY;
 constexpr PrKitTone kStatusTone = PrKitTone_AxisZ;
 
-void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
-    const auto& view = *static_cast<View*>(context);
+// The dashed outline of a bubble not yet in the conversation: a held one (pending_outline_width, its dashes marching),
+// or with `queued`, one the server holds in its queue, sent and not yet taken by the AI (queued_outline_width and
+// queued_outline_opacity: the same dashes, still, thinner and fainter).
+void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list, bool queued) {
     const auto& look = *view.look;
+    const auto& settings = look.transcriptStyle;
     const float scale = look.ui.scale(look.textSteps);
-    const float width = look.transcriptStyle.pendingOutlineWidth * scale;
+    const float width = (queued ? settings.queuedOutlineWidth : settings.pendingOutlineWidth) * scale;
     const float inset = width * 0.5f;
     if (size.x <= width || size.y <= width || width <= 0) return;
     const float pattern[] = {look.ui.pending_dash_length * width, look.ui.pending_dash_gap * width};
@@ -860,12 +863,21 @@ void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
     stroke.shape.width = width;
     stroke.shape.dashes = pattern;
     stroke.shape.dashCount = 2;
-    stroke.shape.dashOffset = -5 * width * view.pendingDashStep / 64;
+    stroke.shape.dashOffset = queued ? 0 : -5 * width * view.pendingDashStep / 64;
     PrDrawPaint paint{};
-    paint.color = prColor16FromColor(rgb(look.prompt.caretInk));
+    paint.color = prColor16FromColor(queued ? faded(rgb(look.prompt.caretInk), settings.queuedOutlineOpacity)
+                                            : rgb(look.prompt.caretInk));
     paint.stroke = &stroke;
     prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
         std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
+}
+
+void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
+    paintBubbleOutline(*static_cast<View*>(context), size, list, false);
+}
+
+void paintQueuedOutline(void* context, PrVec2 size, PrDrawList* list) {
+    paintBubbleOutline(*static_cast<View*>(context), size, list, true);
 }
 
 // The Lost cursor (cursor.h CursorLook::Outline): the idle cell's size and place, hollow, a kLostOutlinePoints stroke
@@ -4235,6 +4247,26 @@ struct Builder {
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
+        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline, paintQueuedOutline); `revision` is what
+        // its drawing depends on beyond the bubble's size.
+        const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
+            auto box = prLayoutBoxStyleDefault();
+            box.position = PrLayoutPosition_Absolute;
+            box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
+            box.width = box.height = prLayoutLengthPercent(100);
+            auto hit = prLayoutColorStyleDefault();
+            hit.pointerEvents = PrLayoutPointerEvents_None;
+            auto record = prLayoutStyleDefault();
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+            const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
+            PrLayoutContent content{};
+            content.kind = PrLayoutContentKind_Painter;
+            content.painter.context = &view;
+            content.painter.paint = paint;
+            content.revision = revision;
+            prLayoutTreeFrameSetContent(tree, border, &content);
+        };
         const auto pendingBubble = [&](const std::string& text) {
             const auto row = element(column, Part::Entry);
             const auto bubble = element(row, Part::PendingBubble);
@@ -4250,24 +4282,14 @@ struct Builder {
             const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
             view.energyAnimating |= moving;
             view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
-            auto box = prLayoutBoxStyleDefault();
-            box.position = PrLayoutPosition_Absolute;
-            box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
-            box.width = box.height = prLayoutLengthPercent(100);
-            auto hit = prLayoutColorStyleDefault();
-            hit.pointerEvents = PrLayoutPointerEvents_None;
-            auto record = prLayoutStyleDefault();
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
-            const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
-            PrLayoutContent content{};
-            content.kind = PrLayoutContentKind_Painter;
-            content.painter.context = &view;
-            content.painter.paint = paintPendingOutline;
-            content.revision = prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
-                prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k())));
-            prLayoutTreeFrameSetContent(tree, border, &content);
+            outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
+                prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
         };
+        // A prompt the server holds in its queue: sent, waiting, not yet taken by the AI, so the next empty Enter hands
+        // it over (Glenn, 2026-12-02: "Keep the queue, show it."). The sent bubble as it will be once taken, in the same
+        // place, with a still, quieter version of the held bubble's dashes over it (transcript_style
+        // queued_outline_width, queued_outline_opacity): when the AI takes it, only the outline goes.
+        view.queuedBubbles.clear();
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
             const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
@@ -4275,6 +4297,13 @@ struct Builder {
             const auto left = sentPictures(bubble, tab, text, shown);
             if (left == shown) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
+            const auto& settings = look.transcriptStyle;
+            if (settings.queuedOutlineWidth > 0) {
+                outlineBubble(bubble, paintQueuedOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk,
+                    std::hash<float>{}(settings.queuedOutlineOpacity)), prHashMixKeys(
+                    std::hash<float>{}(settings.queuedOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
+                view.queuedBubbles.push_back(bubble);
+            }
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;
@@ -4355,6 +4384,16 @@ struct Builder {
             view.problem = uiFormat(look.words.prompt_failure, {{"reason", why.empty() ? look.words.prompt_limit : why}});
             return;
         }
+        if (plan.nudge && model.tab(active).kind == TabKind::AI) {
+            // The nudge, as feedback for an empty Enter while the AI works (window.star prompt_key): a sound of its own
+            // that says "hey, look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), and the scanner flashes,
+            // its sweep from the left; every press again. Alone it sends nothing; with the take that may follow it,
+            // it is the take's one sound (the merged prompt makes no send blip: FrameHost::pollLink).
+            model.set_draft(active, {});
+            view.chirp(view.windowApp.surface.nudgeChirp);
+            view.nudgeScanner(model.tab(active).id);
+            view.problem.clear();
+        }
         if (plan.delivery == policy::Delivery::Help) {
             // The sheet over the whole window (help_sheet.h); the typed /help ran, so it leaves the draft.
             if (openHelp(view)) {
@@ -4412,24 +4451,12 @@ struct Builder {
             return;
         }
         if (plan.delivery == policy::Delivery::TakeQueue) {
-            // An empty Enter while the AI works with prompts queued: the server stops the turn and opens the next with
-            // every queued prompt (src/sync/hub.cpp takeQueueAction); it decides again, and does nothing if the queue
-            // is gone by then.
+            // An empty Enter while the AI works with prompts queued: the server hands the AI every queued prompt as one
+            // message (src/sync/hub.cpp takeQueueAction); it decides again, and does nothing if the queue is gone by
+            // then. Its sound and flash are the nudge's, above.
             if (model.tab(active).kind == TabKind::AI && view.takeQueue) {
                 model.set_draft(active, {});
                 view.takeQueue();
-                view.problem.clear();
-            }
-            return;
-        }
-        if (plan.delivery == policy::Delivery::Nudge) {
-            // An empty Enter while the AI works with nothing queued: the nudge, a sound of its own that says "hey,
-            // look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), and the scanner flashes, its sweep from
-            // the left. Nothing is sent. A take-queue is a send and makes the send blip instead (frame_host.cpp).
-            if (model.tab(active).kind == TabKind::AI) {
-                model.set_draft(active, {});
-                view.chirp(view.windowApp.surface.nudgeChirp);
-                view.nudgeScanner(model.tab(active).id);
                 view.problem.clear();
             }
             return;
@@ -4474,12 +4501,7 @@ struct Builder {
             const auto draft = tab.draft;
             if (!tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id))) {
                 model.set_draft(active, tab.held);
-                // A send, as its key says ("Send queue"): to a working AI it goes into the turn now, as Enter's send
-                // does, and waits in the server's queue only behind prompts already queued there, so the order holds.
-                // As a queue action it waited there unseen (a queued prompt is drawn as a sent one), and the next empty
-                // Enter took it in place of the nudge (Glenn, 2026-12-02: "It seems I now need to do TWO enters before
-                // I get the nudge.").
-                if (view.submit) view.submit(active, !tab.queue.empty());
+                if (view.submit) view.submit(active, true);
                 else model.send(active);
                 if (tab.draft.empty()) {
                     if (look.transcriptStyle.personFlashPeak > 1)

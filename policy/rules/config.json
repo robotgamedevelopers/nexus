@@ -218,6 +218,8 @@
     "person_flash_peak": 1,
     "person_flash_seconds": 0.15,
     "person_ink": "#ffffff",
+    "queued_outline_opacity": 0.55,
+    "queued_outline_width": 1.5,
     "radius": 25.2,
     "scanner_nudge_peak": 1,
     "scanner_nudge_seconds": 0.3,

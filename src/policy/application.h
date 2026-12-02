@@ -8,13 +8,14 @@
 #include <vector>
 
 namespace nexus::policy {
-enum class Delivery { None, Restart, Quiet, Loud, Hold, Release, Send, Queue, Native, SignOut, ClearLocal, Quit, Clear, Compact, SetModel, SetEffort, Goal, Stop, CloseSession, TakeQueue, Nudge, Help };
+enum class Delivery { None, Restart, Quiet, Loud, Hold, Release, Send, Queue, Native, SignOut, ClearLocal, Quit, Clear, Compact, SetModel, SetEffort, Goal, Stop, CloseSession, TakeQueue, Help };
 struct MessagePlan {
     Delivery delivery = Delivery::None;
     std::optional<std::string> text;
     std::optional<std::string> effort;
     std::string service;
     std::vector<std::string> notices;
+    bool nudge = false;     // the window's nudge as feedback: its sound and the scanner's flash (client "nudge" op)
 };
 struct UsageRow {
     std::string harness, account;

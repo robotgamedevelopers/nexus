@@ -616,15 +616,15 @@ void FrameHost::pollLink() {
         }
         if (phase == sync::LinkPhase::Connected) {
             for (const auto& session : s.sessions.sessions()) {
-                // Each prompt that shows sounds the send blip once, whatever sent it: an Enter, the turn's end taking
-                // a queued prompt, or an empty Enter's take-queue (its merged prompt is one entry, one blip). The take
-                // itself makes no sound of its own: with a queue to take it is a send (Glenn, 2026-12-02: "the nudge is
-                // only when i go enter with empty prompt and nothing queued").
+                // Each prompt that shows sounds the send blip once, whatever sent it: an Enter, or the turn's end taking
+                // a queued prompt. The first that shows after an empty Enter's take-queue is the take's, which sounded
+                // the nudge: no blip after it, however many states it comes over (Glenn, 2026-12-02: "I'm hearing sort
+                // of a double sound when i send a queued bubble"; "Both, as feedback").
                 const auto* previous = accountState_.find(session->id);
                 if (!previous) continue;
                 for (auto index = std::max(previous->total(), session->first); index < session->total(); ++index) {
-                    if (session->entries[index - session->first]->kind == EntryKind::Person)
-                        view->chirp(view->windowApp.surface.sendChirp);
+                    if (session->entries[index - session->first]->kind != EntryKind::Person) continue;
+                    if (takes_.erase(session->id) == 0) view->chirp(view->windowApp.surface.sendChirp);
                 }
             }
         }
@@ -1501,6 +1501,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         // The session the tab shows, the window's own choice; none until the server's state has one of the AI's
         // (the window ensured one as the tab was added), and until then the draft stays.
         const sync::SessionId session = sync::sessionOf(*model, i, mirror);
+        takes_.erase(session);      // the next prompt that shows may be this one, which blips as any send does
         if (session == 0 && i < model->tab_count() && model->tab(i).kind == TabKind::AI) {
             why = "No session with " + std::string(model->tab(i).displayName()) + " yet: the prompt is kept.";
         } else if (sync::takePrompt(*model, i, sync::Limits{}.text, &text, &why) ||
@@ -1608,15 +1609,15 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         }
     };
     // An empty Enter while the AI works with prompts queued: a take-queue of the session the tab shows, as the stop
-    // names it; the server gives the AI every queued prompt as one message. It is a send: its sound is the send blip
-    // the merged prompt makes when it shows (pollLink), and no other (Glenn, 2026-12-02: "I'm hearing sort of a double
-    // sound when i send a queued bubble"). The nudge is the empty Enter with nothing queued (view.cpp Delivery::Nudge).
+    // names it; the server gives the AI every queued prompt as one message. Its one sound is the nudge the view played
+    // (view.cpp plan.nudge): the merged prompt that shows after it makes no send blip (takes_, pollLink).
     view->takeQueue = [this] {
         sync::SessionId session = 0;
         if (sync::stopTarget(*model, model->active(), mirror, &session)) {
             sync::Action action;
             action.kind = sync::ActionKind::TakeQueue;
             action.session = session;
+            takes_.insert(session);
             link->send(std::move(action));
         }
     };

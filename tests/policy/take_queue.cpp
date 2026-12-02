@@ -37,6 +37,7 @@ int main() {
     // nothing held, is the take; with nothing queued, the nudge (Glenn, 2026-12-02); otherwise it is what it was
     // (release, hold).
     nexus::policy::Host client("client");
+    bool nudged = false;    // the last plan's nudge: its sound and the scanner's flash
     const auto plan = [&](const char* key, const std::string& text, std::size_t queued, bool busy, bool held) {
         const std::string ai = "rowan", model = "m";
         nexus::policy::MessageState state{text, ai, model, queued, busy};
@@ -45,18 +46,23 @@ int main() {
         std::string failed;
         CHECK(nexus::policy::messagePlan(client, {}, true, key, state, out, failed));
         CHECK(failed.empty());
+        nudged = out.nudge;
         return out.delivery;
     };
     using nexus::policy::Delivery;
-    CHECK(plan("Enter", "", 2, true, false) == Delivery::TakeQueue);
-    CHECK(plan("Enter", "  \n ", 1, true, false) == Delivery::TakeQueue);
-    CHECK(plan("Enter", "", 0, true, false) == Delivery::Nudge);       // nothing queued: the nudge, nothing sent
-    CHECK(plan("Enter", " ", 0, true, false) == Delivery::Nudge);
-    CHECK(plan("Enter", "", 0, false, false) == Delivery::Release);    // idle: no nudge
-    CHECK(plan("Enter", "", 2, false, false) == Delivery::Release);
-    CHECK(plan("Enter", "", 2, true, true) == Delivery::Release);
-    CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold);
-    CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::Release);
+    // Glenn, 2026-12-02, in steps: the AI busy, the held (orange dashed) bubble's Enter sends it, and it waits on the
+    // server; Enter again, with that waiting, nudges the AI: the take, with the nudge's sound and flash; with nothing
+    // waiting, the nudge as feedback only; idle, nothing.
+    CHECK(plan("Enter", "", 2, true, true) == Delivery::Release && !nudged);        // held: sent, no interrupt
+    CHECK(plan("Enter", "", 0, true, true) == Delivery::Release && !nudged);
+    CHECK(plan("Enter", "", 2, true, false) == Delivery::TakeQueue && nudged);      // waiting: the take, nudged
+    CHECK(plan("Enter", "  \n ", 1, true, false) == Delivery::TakeQueue && nudged);
+    CHECK(plan("Enter", "", 0, true, false) == Delivery::None && nudged);           // nothing waiting: feedback only
+    CHECK(plan("Enter", " ", 0, true, false) == Delivery::None && nudged);
+    CHECK(plan("Enter", "", 0, false, false) == Delivery::Release && !nudged);      // idle: nothing to release
+    CHECK(plan("Enter", "", 2, false, false) == Delivery::Release && !nudged);
+    CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold && !nudged);
+    CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::Release && !nudged);
     // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages
     // ready to send, and I have sent them, but the AI has not actually processed them yet."): over every prompt key,
     // draft, queue, working or idle, and held or not, the client plans the take only for an empty Enter while the AI
