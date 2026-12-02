@@ -3314,10 +3314,10 @@ BubbleWrap bubbleWrap(const Harness& h, PrLayoutNode entry) {
 }
 
 // A sent bubble of up to 4 lines takes the narrowest width that keeps that line count. A longer one keeps the cap.
-// An AI reply of the same words stays at the reply width. At 1200 the unbalanced wrap is: n=2 two lines, n=5 four lines,
-// n=7 five lines on the cap.
+// An AI reply of the same words stays at the reply width. The counts 2, 3, 4 and 5+ all occur for n from 1 to 16 at 1200.
 void sentBubblesBalanceShortWraps() {
     constexpr float viewport = 1200.f;
+    bool seen[6]{};
     const std::string unit = "alpha bravo charlie delta ";
     for (int n = 1; n <= 16; ++n) {
         Harness h;
@@ -3339,20 +3339,22 @@ void sentBubblesBalanceShortWraps() {
             n, person.lines, person.bubble, cap, person.widest, person.last, ai.lines, ai.bubble, ai.row);
         CHECK(near(person.bubbleRight, person.rowRight));
         CHECK(std::abs(ai.bubble - ai.row * 2.f / 3.f) < 1.f);
-        if (n == 2) {
-            CHECK(person.lines == 2);
-            CHECK(person.bubble < cap - 24);
+        // Balancing never changes the line count, so person.lines is the count at the cap. Which n gives which count
+        // depends on the face (the regular weight is narrower than the bold this test was first written for), so the
+        // checks go by the count: two to four lines balanced (no stub: the last line most of the widest, the bubble
+        // inside the cap), five and more on the cap, one line its own width.
+        if (person.lines >= 2 && person.lines <= 4) {
+            seen[person.lines] = true;
+            CHECK(person.bubble <= cap + 1.f);
+            CHECK(person.last >= person.widest * 0.6f);
         }
-        if (n == 5) {
-            CHECK(person.lines == 4);
-            CHECK(person.bubble < cap - 24);
-        }
-        if (n == 7) {
-            CHECK(person.lines >= 5);
+        if (person.lines >= 5) {
+            seen[5] = true;
             CHECK(near(person.bubble, cap));
         }
         if (n == 1) CHECK(person.lines == 1 && person.bubble < cap - 24);
     }
+    CHECK(seen[2] && seen[3] && seen[4] && seen[5]);
     Harness one;
     one.extent = one.view.extent = {viewport, 800};
     one.model.append(0, {EntryKind::Person, "Hi"});
