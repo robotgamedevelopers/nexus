@@ -1504,7 +1504,7 @@ endif()
 
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads, ctest's summary (a failure or no test run is
-#               never a pass), the build tree's refusals, the command line. No time, files, processes or sockets.
+#               never a pass), the build tree's refusals, the command line, WSL1 refused before any step. No time, files, processes or sockets.
 #   functional  setup_functional_first: in a directory of its own with HOME inside it, a build tree made around a copy of
 #               the real program, with ctest, npm and uv faked and the login item's registration faked (the fake starts
 #               the supervisor, as the service manager would): tested, placed, configured, SERVING; a second run
@@ -1514,10 +1514,13 @@ endif()
 #               setup_functional_docs: every command in docs/setup.md's shell blocks exists: nexus's verbs run (setup
 #               as a dry run, the rest against an empty directory: never a usage error) and every other command is a
 #               prerequisite the page names.
+#               setup_functional_wsl: setup inside WSL with no systemd, the Windows programs faked: no login item for the
+#               server (started from the session), the relay's link, the window found through wslpath, put in the Run key
+#               and started; without --window nothing is done; a second run adds and starts nothing.
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers ctest tree usage name)
+foreach(group record drivers ctest tree usage name wsl1)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1532,4 +1535,8 @@ if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
     add_test(NAME setup_functional_docs COMMAND setup_functional docs $<TARGET_FILE:nexus>
              ${PROJECT_SOURCE_DIR}/docs/setup.md ${CMAKE_CURRENT_BINARY_DIR}/setup-docs)
     set_tests_properties(setup_functional_docs PROPERTIES LABELS functional TIMEOUT 60)
+    if(NOT APPLE)   # setup inside WSL is the Linux program's
+        add_test(NAME setup_functional_wsl COMMAND setup_functional wsl $<TARGET_FILE:nexus> ${CMAKE_CURRENT_BINARY_DIR}/setup-wsl)
+        set_tests_properties(setup_functional_wsl PROPERTIES LABELS functional TIMEOUT 120)
+    endif()
 endif()

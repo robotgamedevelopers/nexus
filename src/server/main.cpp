@@ -71,6 +71,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,7 @@
 #include "server/setup.h"
 #include "server/supervision.h"
 #include "sync/formats.h"
+#include "wsl_version.h"
 
 namespace {
 
@@ -364,6 +366,19 @@ int nexusServerMain(int argc, char** argv) {
 #endif
         char host[256] = {};
         if (gethostname(host, sizeof host - 1) == 0) ctx.hostName = host;
+#if !defined(__APPLE__)
+        // Inside WSL the window is the Windows build (setup.h, --window); with no systemd the server has no login item.
+        ctx.wsl = std::getenv("WSL_DISTRO_NAME") != nullptr || ::access("/proc/sys/fs/binfmt_misc/WSLInterop", F_OK) == 0;
+        ctx.systemd = ::access("/run/systemd/system", F_OK) == 0;
+        // Windows needs WSL2: setup refuses WSL1 (wsl_version.h).
+        if (ctx.wsl) {
+            std::ifstream release("/proc/sys/kernel/osrelease");
+            std::string text;
+            std::getline(release, text);
+            ctx.wsl1 = nexus::isWsl1(text);
+            if (const char* distro = std::getenv("WSL_DISTRO_NAME")) ctx.distro = distro;
+        }
+#endif
         const long cores = sysconf(_SC_NPROCESSORS_ONLN);
         ctx.cores = cores > 0 ? static_cast<unsigned>(cores) : 4;
         nexus::server::setup::Result r;
