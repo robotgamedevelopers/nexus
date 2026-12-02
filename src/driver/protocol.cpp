@@ -316,6 +316,11 @@ struct DriverEncoder {
     void operator()(const Settled& m) { w.str("kind", "settled").turn(m.turn).boolean("aborted", m.aborted); }
     void operator()(const Wake& m) { w.str("kind", "wake").str("prompt", m.prompt); }
     void operator()(const Busy& m) { w.str("kind", "busy").boolean("busy", m.busy); }
+    void operator()(const GoalReport& m) {
+        w.str("kind", "goal").str("state", m.state);
+        if (!m.text.empty()) w.str("text", m.text);
+        if (!m.cause.empty()) w.str("cause", m.cause);
+    }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -805,6 +810,14 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         return result<DriverMessage>(Wake{f.str("prompt", true, true)}, f);
     if (kind == "busy")
         return result<DriverMessage>(Busy{f.boolean("busy", true)}, f);
+    if (kind == "goal") {
+        GoalReport m{f.str("state", true), f.str("text", false), f.str("cause", false)};
+        if (f.error().empty() && m.state != "set" && m.state != "cleared" && m.state != "refused")
+            f.fail("has \"state\" \"" + m.state + "\"; it is one of set, cleared, refused");
+        else if (f.error().empty() && m.state == "set" && m.text.empty())
+            f.fail("is a goal \"set\" with no \"text\"");
+        return result<DriverMessage>(std::move(m), f);
+    }
     return result<DriverMessage>(Unknown{kind}, f);
 }
 

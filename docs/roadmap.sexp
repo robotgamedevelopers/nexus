@@ -500,6 +500,7 @@
      ("hdr" "HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white" :later t)
      ("window-reattach-takeover" "The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next)")
      ("prompt-block-markdown" "Not planned for now: headings, code blocks, rules and tables drawn in the prompt as typed; the prompt draws only the basic inline styles (Glenn, 2026-12-01: \"I really don't need full markup.\" \"I was just hoping for the basics, bold, cursive etc.\")" :later t)
+     ("v10-native-goals" "v1.0: a goal is the harness's own where it has one, the text every five minutes only where it has none, and the goal shown is one the AI has (Glenn, 2026-12-02: \"This is also v1.0\")")
      )
    :columns (("done" "done"))
    :cells (
@@ -526,6 +527,7 @@
      ("hdr" "done" "t-hdr")
      ("window-reattach-takeover" "done" "t-window-reattach-takeover")
      ("prompt-block-markdown" "done" "t-prompt-block-markdown")
+     ("v10-native-goals" "done" "t-v10-native-goals")
      ))
   (:id "configuration" :type :roadmap :title "Configuration through your AI"
    :rows (
@@ -732,6 +734,7 @@
   (:id "t-config-remote-signin" :type :task :title "In-app GitHub sign-in for config pushes" :state :todo)
   (:id "t-config-history-pruning" :type :task :title "Config history pruning: whether and how" :state :todo)
   (:id "t-limited-ai-github" :type :task :title "Brokered git and GitHub for a limited AI: push, pull requests, CI status; no token in any AI process" :state :todo)
+  (:id "t-v10-native-goals" :type :task :title "v1.0: per-harness goals, native where the harness has one" :state :doing :note "Glenn, live, 2026-12-02: \"Per-harness. Goals are supposed to use the native goal support, and only do it via text, if the harness doesn't have goal.\" and \"This is also v1.0\"; of the overlay: \"Advertising a goal feature and drawing it in big gold bar ... then it does nothding... is pretty lame.\" Claude drives its own /goal (docs/goals.md, Per harness). Codex 0.167.2 (thread/goal/set, thread/goal/clear, thread/goal/updated and thread/goal/cleared on its app-server), Grok 1.0.88 (/goal <objective>, /goal clear), Muse (goal/set, goal/clear, session/goalChanged) and Antigravity (a /goal command in its changelog, no ACP method found) each have a goal of their own, read from their installed binaries; each still gets the text until its driver drives the native goal, from a recording of that harness (drivers/rpc/fixtures), never from a guess.")
   (:id "t-v11-commands-policy" :type :task :title "v1.1: slash commands decided in window.star" :state :todo :note "Glenn, live, 2026-12-02: \"The more minimal the binary is on client and server, the more customizable we can be, without having to redeploy it.\" / \"if it’s so large then push it to roadmap for v1.1\". Today view.cpp promptKey (~4260-4390) interprets /secrets, /logout, /restart, /stop, /close, /quit, /select and /help. Defaults reproduce today exactly.")
   (:id "t-v11-dashboards-config" :type :task :title "v1.1: per-dashboard style and script in config" :state :todo :note "Glenn, live, 2026-12-02 (see t-v11-commands-policy). Today sprint.h 73-93, sprint.cpp 46-247 and board.cpp inject the sprint board’s CSS and JS into every dashboard.")
   (:id "t-v11-terminal-config" :type :task :title "v1.1: terminal tabs from config" :state :todo :note "Glenn, live, 2026-12-02 (see t-v11-commands-policy). Today terminals.cpp 186-216 and terminal_launch.cpp 11.")
