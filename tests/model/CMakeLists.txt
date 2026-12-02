@@ -892,18 +892,22 @@ tlc_test(tlc_reserve_spec Reserve Reserve.cfg pass)
 tlc_test(tlc_reserve_witness_one_slot Reserve witnesses/WReserveOneSlot.cfg invariant PROPERTY WithinCapacity)
 tlc_test(tlc_reserve_witness_count_holders Reserve witnesses/WReserveCountHolders.cfg invariant PROPERTY SaidTrue)
 
-# nexus_sprint never acts as an AI without the AI asking (tools/sprint/main.go call, models/SprintHook.tla): the spec;
-# the two reversed witnesses, the helper before 2026-12-01 that hooked the AI in on "hook in first" (OnlyTheAIHooks,
-# and UnhookStays: it hooked an AI in again after its own unhook); the code's walk checked against the spec over
-# several seeds; and the walk of the old helper rejected.
+# nexus_sprint never acts as an AI without the AI asking, and keeps the hook the AI made across a new bus hook
+# (tools/sprint/main.go call and rehook.go, models/SprintHook.tla): the spec; the three reversed witnesses, the helper
+# before 2026-12-01 that hooked the AI in on "hook in first" (OnlyTheAIHooks, and UnhookStays: it hooked an AI in again
+# after its own unhook) and the server before 2026-12-01 that lost the AI's hook with every new bus hook
+# (HookSurvivesRestart); the code's walk checked against the spec over several seeds; and both faulty walks rejected.
 tlc_test(tlc_sprint_hook_spec SprintHook SprintHook.cfg pass)
 tlc_test(tlc_sprint_hook_witness_auto SprintHook witnesses/WSprintHookAuto.cfg action PROPERTY OnlyTheAIHooks)
 tlc_test(tlc_sprint_hook_witness_unhook SprintHook witnesses/WSprintHookUnhook.cfg action PROPERTY UnhookStays)
+tlc_test(tlc_sprint_hook_witness_norehook SprintHook witnesses/WSprintHookNoRehook.cfg invariant PROPERTY HookSurvivesRestart)
 foreach(seed 1 2 3)
     tlc_test(tlc_sprint_hook_trace_seed_${seed} SprintHookTrace SprintHookTrace.cfg pass SEED ${seed} STEPS 600 SPRINTWALK)
 endforeach()
 tlc_test(tlc_sprint_hook_trace_faulty_autohook_rejected SprintHookTrace SprintHookTrace.cfg deadlock SEED 1 STEPS 600
          SPRINTWALK FAULTY autohook)
+tlc_test(tlc_sprint_hook_trace_faulty_norehook_rejected SprintHookTrace SprintHookTrace.cfg deadlock SEED 1 STEPS 600
+         SPRINTWALK FAULTY norehook)
 
 tlc_test(tlc_tailscale_spec Tailscale MCTailscale.cfg pass WORKERS 8 SHARD NODEADLOCK)
 tlc_test(tlc_tailscale_spec_keys Tailscale MCTailscaleKeys.cfg pass WORKERS 8 SHARD NODEADLOCK)

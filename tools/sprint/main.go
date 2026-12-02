@@ -16,8 +16,9 @@
 //
 // It is a thin wrapper: nova-sprint's output is returned as it printed it, and its exit status is this helper's. It
 // runs the one verb the AI asked for and never acts as the AI without the AI asking (models/SprintHook.tla): no hook,
-// no seat, no role. When the server has started the AI's nova-bus hook again, or the AI unhooked, nova-sprint refuses
-// an acting verb with "hook in first"; the refusal goes back with the call that fixes it (hookFix), for the AI to make.
+// no seat, no role. The hook the AI made is kept across a new bus hook by the server's own mode, rehook (rehook.go).
+// When the AI unhooked, or its new bus hook has not yet claimed its name, nova-sprint refuses an acting verb with "hook
+// in first"; the refusal goes back with the call that fixes it (hookFix), for the AI to make.
 // A coordinator's verb from a worker's row is refused in words that name no worker's hook (whoRuns), and identity with
 // no flags is read from show's snapshot. show and queue return a summary unless the request says full (shape.go).
 package main
@@ -347,7 +348,7 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	}
 	env := l.Env
 	if !slices.Contains(cold, r.Verb) {
-		env = append(slices.Clone(env), "NOVA_SPRINT_AS="+ai, "NOVA_SPRINT_BUS_OWNER=nexus-server")
+		env = actingEnv(l, ai)
 	}
 	first, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
 	if err != nil {
@@ -384,9 +385,10 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 // hookFix is what a "hook in first" refusal of verb gets beside it: that Nexus ran no hook, why the verb needs one, and
 // the call the AI makes itself if it means to act in the sprint, with the role nova-sprint has for its row.
 func hookFix(verb, role string) string {
-	return fmt.Sprintf("nexus: Nexus did not hook you in: it never hooks you, takes a seat or picks a role for you. "+
-		"nova-sprint %s needs your sprint hook, and yours is not current (you unhooked, or your Nexus bus hook has "+
-		"started again since you hooked). If you mean to act in the sprint, hook in yourself, in the role you mean to "+
+	return fmt.Sprintf("nexus: Nexus did not hook you in: it never hooks you in, takes a seat or picks a role for you; it "+
+		"only keeps a hook you made when your bus hook starts again. nova-sprint %s needs your sprint hook, and yours is "+
+		"not current (you unhooked, or your Nexus bus hook started again and has not yet claimed your name, or keeping "+
+		"your hook was refused). If you mean to act in the sprint, hook in yourself, in the role you mean to "+
 		"hold (nova-sprint has %s for your row): nexus_sprint {\"action\":\"hook\",\"args\":[\"--role\",\"%s\"]}, then "+
 		"%s again. show, queue, check and next need no hook.\n", verb, role, role, verb)
 }
@@ -438,8 +440,12 @@ func readServices(name string) ([]byte, error) {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "rehook" {
+		mainRehook(os.Args[2], os.Args[3])
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "mcp-call" {
-		fmt.Fprintln(os.Stderr, "expected mcp-call, [--admin], the calling AI's name, the server's services.json and the AI's directory")
+		fmt.Fprintln(os.Stderr, "expected mcp-call, [--admin], the calling AI's name, the server's services.json and the AI's directory; or rehook, the AI's name and the server's services.json")
 		os.Exit(2)
 	}
 	who, servicesFile, err := parseContext(os.Args[2:])
@@ -474,6 +480,34 @@ func main() {
 		os.Exit(r.Code)
 	}
 	os.Stdout.Write(out)
+}
+
+// mainRehook is `nexus-sprint rehook <ai> <services.json>`, the server's own call when its bus hook for ai claims the
+// name (rehook.go); never an AI's: the driver runs only mcp-call.
+func mainRehook(ai, servicesFile string) {
+	if !filepath.IsAbs(servicesFile) {
+		fmt.Fprintln(os.Stderr, "expected rehook, the AI's name and the server's services.json (an absolute path)")
+		os.Exit(2)
+	}
+	data, err := readServices(servicesFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "the server's services file cannot be read: %v\n", err)
+		os.Exit(2)
+	}
+	l, err := sprintLauncher(data)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), kRehookDeadline)
+	defer cancel()
+	r, err := rehook(ctx, ai, l, execRun)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	os.Stdout.Write(r.Output)
+	os.Exit(r.Code)
 }
 
 // whoLine is the line of `nova-sprint help <verb>` that says who runs the verb.

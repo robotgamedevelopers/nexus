@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace nexus::server {
 
@@ -86,6 +87,14 @@ public:
     std::uint64_t nags(const std::string& ai) const;
     // The message of `ai` whose take has started, or "".
     std::string taking(const std::string& ai) const;
+    // Seconds the rehook may run: show, then a hook that reads every stream's origin (tools/sprint rehook.go, 90 s).
+    static constexpr int kRehookSeconds = 100;
+    // The AI's own sprint hook, kept across a new bus hook (models/SprintHook.tla Rehook, HookSurvivesRestart): called
+    // when the server's bus hook for `ai` claims its name (BusListeners::setClaimed), it runs `nexus-sprint rehook <ai>
+    // <services.json>` off the poll loop. The helper hooks the AI in again, in the role its row holds, only when the AI
+    // hooked and has not unhooked since: never a row the AI unhooked or never hooked. Its line is logged (report, from
+    // the job's thread). With no helper or runner, nothing is run.
+    void rehook(const std::string& ai);
 
 private:
     struct Take {
@@ -99,6 +108,7 @@ private:
     Spawn spawn_;
     std::function<void(const std::string&)> report_;
     std::map<std::string, Take> takes_;
+    std::vector<std::future<CommandResult>> rehooks_; // each rehook still running, or done and not yet let go
     std::map<std::string, std::uint64_t> nags_;
     std::map<std::string, std::string> counted_; // each AI's last message whose nags are counted
 };

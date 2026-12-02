@@ -262,11 +262,13 @@ struct BusListeners::Hook {
 
     // The hook retries a lost Redis connection without exiting. Recognize its fixed status
     // prefixes so that outage is visible even if no message arrives. Never log its output.
-    void drainStatus(const std::string& name, const std::function<void(const std::string&)>& report) {
+    // True when the hook claimed its name (HOOK OK, once per hook process: BusListeners::setClaimed).
+    bool drainStatus(const std::string& name, const std::function<void(const std::string&)>& report) {
+        bool claimed = false;
         char bytes[4096];
         for (int i = 0; i < 4; ++i) {
             const ssize_t n = ::read(output, bytes, sizeof bytes);
-            if (n <= 0) return;
+            if (n <= 0) return claimed;
             for (char c : std::string_view(bytes, static_cast<std::size_t>(n))) {
                 if (c != '\n') {
                     if (statusPrefix.size() < 64) statusPrefix += c;
@@ -278,6 +280,7 @@ struct BusListeners::Hook {
                            statusPrefix.starts_with("nova-bus hook: cannot reach")) {
                     reportOnce(name, "the bus is unavailable; check its Redis endpoint and credentials", report);
                 } else if (statusPrefix.starts_with("HOOK OK name=") || statusPrefix.starts_with("HOOK RECONNECTED name=")) {
+                    claimed = claimed || statusPrefix.starts_with("HOOK OK name=");
                     lastFailure.clear();
                 } else if (sync::novaBusTooOld(statusPrefix)) {
                     tooOld = true;
@@ -287,6 +290,7 @@ struct BusListeners::Hook {
                 statusPrefix.clear();
             }
         }
+        return claimed;
     }
 
     std::string start(const std::string& home, const std::string& self, const std::string& name,
@@ -554,7 +558,7 @@ bool BusListeners::serve(const Accept& accept) {
     for (auto& [name, hook] : hooks_) {
         std::string failure;
         if (hook->pid > 0) {
-            hook->drainStatus(name, report_);
+            if (hook->drainStatus(name, report_) && claimed_) claimed_(name);
             // One look at the hook's process per pass. Two looks let the hook exit between them: a hook told Retry
             // exits by design, and its exit, seen by the second look but not the first, was reported as a failure
             // ("hook exited") and restarted on the failure's 2 s, not the refusal's backoff (CI, 2026-11-30: three
@@ -562,7 +566,7 @@ bool BusListeners::serve(const Accept& accept) {
             const bool running = runningCheck_ ? runningCheck_(hook->pid, hook->started()) : hook->started();
             // Gone: what it said before it exited is all in its pipe now, which the drain before the look may have
             // missed (an older nova-bus's refusal of --nexus-server is said, then it exits at once).
-            if (!running) hook->drainStatus(name, report_);
+            if (!running && hook->drainStatus(name, report_) && claimed_) claimed_(name);
             if (!running && hook->refused) {
                 hook->stop();
                 hook->refused = false;

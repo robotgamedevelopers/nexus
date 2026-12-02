@@ -11,6 +11,7 @@
   (:id "friends-asked" :type :roadmap :title "What the AIs living in Nexus asked for"
    :rows (
      ("fa-no-acting" "Nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552)")
+     ("fa-hook-kept" "An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook; one that unhooked stays unhooked (Emma, Stella)")
      ("fa-nag" "No warning an AI cannot act on: the UNSEEN line names what an AI in Nexus can do (Rowan; PR 553)")
      ("fa-long-ssh" "A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559)")
      ("fa-no-hol" "One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550)")
@@ -45,6 +46,7 @@
    :columns (("done" "done"))
    :cells (
      ("fa-no-acting" "done" "t-fa-no-acting")
+     ("fa-hook-kept" "done" "t-fa-hook-kept")
      ("fa-nag" "done" "t-fa-nag")
      ("fa-long-ssh" "done" "t-fa-long-ssh")
      ("fa-no-hol" "done" "t-fa-no-hol")
@@ -77,6 +79,8 @@
      ("fa-tab-sessions" "done" "t-fa-tab-sessions")
      ))
   (:id "t-fa-no-acting" :type :task :title "Nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :doing)
+  (:id "t-fa-hook-kept" :type :task :title "An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook" :state :doing
+   :evidence ("tools/sprint/rehook.go: nexus-sprint rehook, run by the server at each HOOK OK (src/server/bus_listener.h setClaimed, bus_sprint.h SprintDesk::rehook)" "models/SprintHook.tla HookSurvivesRestart: ctest -L model tlc_sprint_hook_spec tlc_sprint_hook_witness_norehook tlc_sprint_hook_trace_seed_* tlc_sprint_hook_trace_faulty_norehook_rejected" "tools/sprint: go test (rehook_test.go, walk_test.go)" "tests/server: bus_sprint_unit_rehook, bus_listener_functional"))
   (:id "t-fa-nag" :type :task :title "No warning an AI cannot act on: the UNSEEN line names what an AI in Nexus can do (Rowan; PR 553)" :state :doing)
   (:id "t-fa-long-ssh" :type :task :title "A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds," :state :doing)
   (:id "t-fa-no-hol" :type :task :title "One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550)" :state :doing)

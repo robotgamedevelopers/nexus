@@ -238,6 +238,8 @@ void exercise(const fs::path& executable) {
         exitSeen.insert(pid);
         return true;
     });
+    std::vector<std::string> claims;
+    listeners.setClaimed([&](const std::string& inbox) { claims.push_back(inbox); });
     writeFile(home.root / "reader.wire", "1730800000000-1\tsender\t1730800000000-0\ttopic\\tname\tfirst\\nsecond\\r\\\\end\n");
     listeners.configure({{"reader", "127.0.0.1:6379"}});
 
@@ -264,6 +266,9 @@ void exercise(const fs::path& executable) {
     int first = 0, second = 0, third = 0, extra = 0;
     require((launches >> first >> second >> third) && !(launches >> extra) && first != second && second != third,
             "deferred delivery restarted the hook instead of retaining its socket");
+    // Each hook started claims the name once (its HOOK OK), and is said once: the AI's rehook runs on it (BusInbox,
+    // SprintDesk::rehook), as its new bus session leaves the sprint hook it made on the one before stale.
+    require(claims == std::vector<std::string>(3, "reader"), "a started hook's claim of its name was not said once per hook");
     // A refused message ends the hook by design: BusInbox reports why. The exit itself is not a fault to log.
     require(std::none_of(reports.begin(), reports.end(), [](const std::string& r) {
                 return r.find("hook exited") != std::string::npos; }),
