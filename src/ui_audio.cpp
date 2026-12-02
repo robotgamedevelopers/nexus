@@ -108,29 +108,43 @@ void UiAudio::run() {
 void UiAudio::render(void* context, float* samples, uint32_t frames) {
     auto& voice = *static_cast<UiAudio*>(context);
     voice.renders_.fetch_add(1, std::memory_order_relaxed);  // the session's sign that the output is alive
-    // A new cue starts now, cutting the one playing: a press never waits for the last press's sound to end.
-    if (const uint64_t next = voice.pending_.exchange(0)) {
+    const auto start = [&](uint64_t next) {
+        const bool sounding = voice.position_ < voice.length_;
+        if (sounding) {
+            // The one playing fades out under the new one, 5 ms, from where it is.
+            voice.fading_ = voice.tone_;
+            voice.fadingPosition_ = voice.position_;
+            voice.fadingPhase_ = voice.phase_;
+            voice.fadeLength_ = voice.fadeLeft_ = std::max<uint32_t>(1, voice.rate_ / 200);
+        }
+        voice.duck_ = sounding ? std::max(0.35f, voice.duck_ * 0.7f) : 1.0f;
         voice.idle_.store(false);
         voice.tone_ = unpackCue(next, voice.rate_);
         voice.length_ = voice.tone_.length;
         voice.position_ = 0;
         voice.phase_ = 0;
-    }
+    };
+    // A new cue starts now, never waiting for the last press's sound to end.
+    if (const uint64_t next = voice.pending_.exchange(0)) start(next);
     for (uint32_t i = 0; i < frames; ++i) {
-        if (voice.position_ == voice.length_) {
+        if (voice.position_ == voice.length_ && voice.fadeLeft_ == 0) {
             const uint64_t next = voice.pending_.exchange(0);
             if (!next) {
                 std::fill_n(samples, (frames - i) * voice.channels_, 0.f);
                 voice.idle_.store(true);
                 return;
             }
-            voice.idle_.store(false);
-            voice.tone_ = unpackCue(next, voice.rate_);
-            voice.length_ = voice.tone_.length;
-            voice.position_ = 0;
-            voice.phase_ = 0;
+            start(next);
         }
-        const float value = cueSample(voice.tone_, voice.position_++, voice.phase_, voice.rate_);
+        float value = 0;
+        if (voice.position_ < voice.length_)
+            value = voice.duck_ * cueSample(voice.tone_, voice.position_++, voice.phase_, voice.rate_);
+        if (voice.fadeLeft_ > 0) {
+            const float gain = float(voice.fadeLeft_--) / float(voice.fadeLength_);
+            if (voice.fadingPosition_ < voice.fading_.length)
+                value += gain * cueSample(voice.fading_, voice.fadingPosition_++, voice.fadingPhase_, voice.rate_);
+        }
+        value = std::clamp(value, -1.0f, 1.0f);
         std::fill_n(samples, voice.channels_, value);
         samples += voice.channels_;
     }

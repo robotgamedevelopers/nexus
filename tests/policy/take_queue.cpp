@@ -70,7 +70,8 @@ int main() {
     // queue + interrupt (one step)"): working, Command-Enter with a bubble or a draft releases and takes, with the
     // nudge; idle, it is a send.
     CHECK(plan("Command+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);
-    CHECK(plan("Command+Enter", "more", 0, true, false) == Delivery::Release && nudged && interrupted);
+    // No queue: an ordinary send ("when i go cmd-enter, but there is no *queue*, ... it just means send normally").
+    CHECK(plan("Command+Enter", "more", 0, true, false) == Delivery::Release && !nudged && !interrupted);
     CHECK(plan("Command+Enter", "", 0, false, true) == Delivery::Release && !nudged && !interrupted);
     CHECK(plan("Enter", "", 0, true, true) == Delivery::Release && !nudged && !interrupted);
     // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages
