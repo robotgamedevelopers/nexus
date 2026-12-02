@@ -427,7 +427,7 @@
     "tool": "config",
     "verb": "schema",
     "status": "available",
-    "nexus": "nexus_tools schema (upstream reference SQL)",
+    "nexus": "nexus_tools schema with tool config: {\"action\":\"schema\",\"tool\":\"config\"} (upstream reference SQL)",
     "scope": "Read-only bundled data",
     "evidence": "tools/toolkit/check_ports.py"
   },

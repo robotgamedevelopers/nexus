@@ -449,7 +449,8 @@ class Turn:
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
         action = status_action(args)
         if action is None:
-            return result("Invalid status query.", True)
+            from .bus_tool import STATUS_REFUSAL
+            return result(STATUS_REFUSAL, True)
         return await self.mail_request("bus-query", {"action": action}, result)
 
     async def mail_request(self, kind, args, result):

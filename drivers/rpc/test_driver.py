@@ -1354,6 +1354,16 @@ class DeliveryQuery(unittest.TestCase):
         self.assertFalse(answer["isError"])
         self.assertTrue(asyncio.run(turn.query_bus({"action": "delivery"}))["isError"])
 
+    def test_a_refused_query_names_every_action(self):
+        # Emma, 2026-12-02: action "help" got a bare "Invalid status query."
+        turn = driver.Turn.__new__(driver.Turn)
+        answer = asyncio.run(turn.query_bus({"action": "help"}))
+        self.assertTrue(answer["isError"])
+        text = answer["content"][0]["text"]
+        for action in ("who", "pending", "show agents", "delivery"):
+            self.assertIn(action, text)
+        self.assertIn("id", text)
+
 
 class RpcLines(unittest.TestCase):
     """driver.Rpc.read over an in-memory stream with the driver's line limit: no process, no clock."""
