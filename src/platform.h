@@ -69,9 +69,21 @@ void protectOverlayFocus(const PrSurface& surface, bool enabled, bool restore);
 // is frontmost the last other app that was. returnOverlayFocus, after the window is hidden, activates that app again
 // when `giveBack` (overlay.h overlayReturnsFocus), and in any case forgets it. Nothing here shows or focuses the
 // overlay, so no focus recovery can follow a hide.
-#if NEXUS_MACOS
+// On Windows the same, among windows (overlay.h OverlayFocusOwner): the window in front at the show, or the other
+// program's window the person went to while the overlay showed, is brought to the front again (SetForegroundWindow,
+// which Windows allows nexus as the process that took the dismissing key or hotkey).
+#if NEXUS_MACOS || defined(_WIN32)
 void rememberOverlayFocusOwner(const PrSurface& surface);
 void returnOverlayFocus(const PrSurface& surface, bool giveBack);
+#endif
+
+#if defined(_WIN32)
+// Desktop overlay on Windows: `activated` is called, on the window's thread, when another program's window comes to the
+// front while the overlay behind `surface` is visible, as macOS's NSWorkspaceDidActivateApplicationNotification hides
+// it (trackForegroundPriority). nexus's own windows (a menu, a file dialog) taking the front never call it. A
+// foreground WinEvent hook (SetWinEventHook, out of context, skipping nexus's own process); it also notes each other
+// window the person goes to, for returnOverlayFocus.
+void watchOtherPrograms(const PrSurface& surface, std::function<void()> activated);
 #endif
 
 bool coverScreen(const PrSurface& surface);

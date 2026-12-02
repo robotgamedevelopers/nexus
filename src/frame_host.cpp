@@ -1537,16 +1537,14 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             auto ready = std::make_shared<std::promise<UploadResult>>();
             upload_ = ready->get_future();
             auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
-                    target = host, local = localServer, tabId, aiName, instance, wake = uploadWake, ready,
+                    target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
                     run = uploadCommand]() mutable {
                 UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}};
                 result.original = result.action.text;
                 for (const auto& file : files) {
                     const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
                         std::to_string(file.bytes->size()) + "\n";
-                    const char* const receive = "exec \"$HOME/.local/bin/nexus-receive\"";
-                    Command command = local ? Command{"/bin/sh", {"-c", receive}, "attachment upload"}
-                                            : Command{"ssh", {"-T", "-o", "BatchMode=yes", "--", target, receive}, "attachment upload"};
+                    const Command command = receiveCommand(target, local, throughWsl);
                     auto reply = run ? run(command, 120, header + *file.bytes) : runCommandWithInput(command, 120, header + *file.bytes);
                     if (!reply.out.empty() && reply.out.back() == '\n') reply.out.pop_back();
                     if (reply.end != CommandResult::End::Exited || reply.code || !reply.out.starts_with("incoming/") ||

@@ -307,6 +307,9 @@ struct FrameHost {
     // The server runs on this machine and is reached with no ssh (main.cpp: no server named): an upload runs
     // nexus-receive here too.
     bool localServer = false;
+    // Windows: the wsl.exe the link runs its relay through (main.cpp). An upload runs nexus-receive inside WSL2 through
+    // it, as the link reaches the server (command.h receiveCommand); empty elsewhere.
+    std::string wsl;
     sync::Mirror mirror;
     sync::LinkPhase phase = sync::LinkPhase::Connecting;
     std::uint64_t heardMsAgo = 0;

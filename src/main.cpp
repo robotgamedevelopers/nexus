@@ -202,6 +202,9 @@ struct App {
     std::optional<uint64_t> boardRevealStep;
     bool opened = false;            // open() ran for the window
     bool stopping = false;          // the run's shutdown has begun
+#if defined(_WIN32)
+    bool otherProgramActive = false;    // another program came to the front while the overlay showed (platform.h)
+#endif
     bool failed = false;            // Prax closed the overlay's window before it opened (overlayCloseFailed)
     uint64_t hotkeyGeneration = 0;
     PrAppHotkey registeredHotkey{};
@@ -333,7 +336,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
         // Read before the hide, which takes the keyboard from the window.
         const bool hadKeyboard = prAppWindowIsVisible(window) && prAppWindowIsActive(window);
         prAppWindowSetVisible(window, false);
-#if NEXUS_MACOS
+#if NEXUS_MACOS || defined(_WIN32)
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
 #else
@@ -347,7 +350,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     if (a.lock && !a.lock->requestReveal(lockNow())) return;
 #endif
     PrSurface surface{};
-#if NEXUS_MACOS
+#if NEXUS_MACOS || defined(_WIN32)
     if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
 #endif
 #if defined(__linux__)
@@ -656,6 +659,15 @@ bool open(void* context, PrStudioWindow* window) {
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
         trackForegroundPriority(surface, a.overlay ? a.view.hide : std::function<void()>{}, a.view.windowApp.surface.flags.foreground_priority);
+#elif defined(_WIN32)
+    // As on macOS, another program coming to the front hides the overlay, whether or not it had the keyboard yet. The
+    // hook only notes it; the next frame hides (beginFrame), outside the message the hook was read in.
+    PrSurface otherSurface{};
+    if (a.overlay && prAppWindowSurface(prStudioWindowAppWindow(window), &otherSurface) == PrStatus_Ok)
+        watchOtherPrograms(otherSurface, [&a] {
+            a.otherProgramActive = true;
+            requestFrame(a);
+        });
 #endif
 #if NEXUS_MACOS
     // AppKit never gives the view Command-Escape (key_forward.h): taken ahead of it, and pressed in the next round.
@@ -845,6 +857,14 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.hitch.begin();
     // The idle check before the frame is built, so that a frame after the timeout is the lock screen's.
     if (a.lock) a.lock->tick(lockNow());
+#if defined(_WIN32)
+    if (a.otherProgramActive) {
+        a.otherProgramActive = false;
+        // Not while the reveal is still drawn see-through, as macOS skips an overlay at alpha 0; the key check after
+        // the show hides one that did not get the keyboard.
+        if (a.overlay && a.view.hide && !a.preparingReveal) a.view.hide();
+    }
+#endif
 #if defined(__APPLE__)
     if (const auto* next = a.reload.current(); next != a.module) {
         a.module = next;
@@ -1092,6 +1112,13 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
     // The person's input starts the lock's idle time again while unlocked; input that comes after the timeout locks first,
     // and then reaches only the lock screen (FrameHost::event).
     if (a.lock) a.lock->input(*e, lockNow());
+    // Alt+F4 (Windows' close, WM_CLOSE) on the overlay hides it, as Command-Q does on macOS (platform_mac.mm): nexus keeps
+    // running and the hotkey shows it again. Taken, so Prax does not close the window, which ended nexus. A normal
+    // window's close is left to Prax, as macOS's Quit is.
+    if (e->kind == PrAppEventKind_CloseRequested && a.overlay && !a.stopping) {
+        if (a.view.hide) a.view.hide();
+        return true;
+    }
     if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text ||
             e->kind == PrAppEventKind_PointerDown) a.view.lastInput = e->time;
 #if defined(__APPLE__)
@@ -1933,6 +1960,8 @@ int nexusClientMain(int argc, char** argv) {
         }
         relay::RelayPort::Options options;
         options.host = server;
+        // An attachment's upload reaches the server as the link does, through wsl.exe (command.h receiveCommand).
+        a.host.wsl = relay::systemWsl();
         if (const char* relayWords = std::getenv("NEXUS_WSL_RELAY")) {
             std::istringstream words(relayWords);
             for (std::string word; words >> word;) options.relay.push_back(word);

@@ -117,6 +117,13 @@ if(NEXUS_WINDOW_LOGIC)
     add_test(NAME client_restart_unit COMMAND nexus_client_restart_tests)
     set_tests_properties(client_restart_unit PROPERTIES LABELS unit)
 
+    # The attachment upload's command (src/command.h receiveCommand): through wsl.exe on Windows. Pure logic.
+    add_executable(nexus_receive_command_tests test_receive_command.cpp)
+    target_compile_options(nexus_receive_command_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_receive_command_tests PRIVATE nexus_window_logic)
+    add_test(NAME receive_command_unit COMMAND nexus_receive_command_tests)
+    set_tests_properties(receive_command_unit PROPERTIES LABELS unit)
+
     # Running a command (src/command.h runCommand): real child processes and a real clock.
     add_executable(nexus_command_tests test_command.cpp)
     target_compile_options(nexus_command_tests PRIVATE ${NEXUS_WARNINGS})
