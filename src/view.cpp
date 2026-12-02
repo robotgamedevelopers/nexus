@@ -2605,7 +2605,8 @@ struct Builder {
         auto face = prTextFontStyle(like);
         if (size > 0) face.size = size;
         face.weight = weight;
-        face.slope = italic ? PrFontSlope_Italic : PrFontSlope_Normal;
+        // Cast: the slopes are an unnamed enum, which MSVC warns of narrowing to PrFontSlope (C4244).
+        face.slope = static_cast<PrFontSlope>(italic ? PrFontSlope_Italic : PrFontSlope_Normal);
         std::erase_if(view.madeFaces, [&](const View::MadeFace& f) { return prTextFontSet(f.font.get()) != kit->theme.fonts; });
         for (const auto& f : view.madeFaces) {
             const auto have = prTextFontStyle(f.font.get());

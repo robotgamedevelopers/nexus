@@ -3028,7 +3028,7 @@ void promptMarkersShowWhileEditingThere() {
         FrameHost host;
         host.ui = h.ui; host.model = &h.model; host.view = &h.view;
         const PrVec2 at{r.left + (r.right - r.left) * 0.3f, (r.top + r.bottom) / 2};
-        for (auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+        for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_PointerDown), PrAppEventKind(PrAppEventKind_PointerUp)}) {
             const auto e = pointerEvent(kind, at);
             if (!host.event(e)) h.push(e);
             h.frame();
@@ -3042,7 +3042,7 @@ void promptMarkersShowWhileEditingThere() {
             CHECK(prLayoutNodeTextRangeBoxes(h.tree, word->node, 3, 4, PrLayoutCoordinates_Viewport, &box, 1) == 1);
             const auto w = prLayoutRectToPx(box);
             const PrVec2 on{w.left + (w.right - w.left) * 0.3f, (w.top + w.bottom) / 2};
-            for (auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+            for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_PointerDown), PrAppEventKind(PrAppEventKind_PointerUp)}) {
                 const auto e = pointerEvent(kind, on);
                 if (!host.event(e)) h.push(e);
                 h.frame();
@@ -9374,9 +9374,10 @@ void activeGoalOverlay() {
         auto branch = h.view.transcript;
         while (branch != kPrLayoutNodeNone && prLayoutNodeParent(h.tree, branch) != prLayoutNodeParent(h.tree, layer))
             branch = prLayoutNodeParent(h.tree, branch);
-        bool after = false;
-        for (auto n = branch; n != kPrLayoutNodeNone && !after; n = prLayoutNodeNextSibling(h.tree, n)) after = n == layer;
-        CHECK(branch != kPrLayoutNodeNone && after);
+        bool layerAfter = false;   // not `after`, a name the test already has (MSVC C4456)
+        for (auto n = branch; n != kPrLayoutNodeNone && !layerAfter; n = prLayoutNodeNextSibling(h.tree, n))
+            layerAfter = n == layer;
+        CHECK(branch != kPrLayoutNodeNone && layerAfter);
     }
     // The outline is the prompt caret's orange, pulsing, past SDR on a display with headroom.
     auto borderColor = [&] {
