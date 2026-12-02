@@ -893,6 +893,43 @@ class ShellResult(unittest.IsolatedAsyncioTestCase):
         tail = rest.split(b"]\n", 1)[1][:-len(f"{self.WALL}\n")]
         self.assertEqual(head + whole[first - 1:last] + tail, whole)
 
+    async def test_the_wall_line_comes_once_a_session_and_again_with_a_refusal_or_a_new_grant(self):
+        # Emma, 2026-12-02: "Print project_shell's 1,905-byte WALL read=... banner only once per session (or on Exit
+        # 125 refusal)". The line is there to read a refused path or an open network off the result: so it comes with
+        # the first call, with every refused one, and when the grants it names change; never again for nothing new.
+        import inspect
+        from nexus_rpc.project_tools import SESSION_BANNER, WallBanner, project_tools, shell
+
+        banner = WallBanner()
+
+        async def run(command, wall=None):
+            result = await shell(wall or self.wall, self.tmp / "root", self.tmp / "scratch", command, banner=banner)
+            return result["content"][0]["text"]
+
+        first = await run("echo one")
+        self.assertEqual(first, f"Exit 0\none\n{self.WALL}\n")
+        for command in ("echo two", "echo three; exit 3", "printf 'no newline'"):
+            with self.subTest(command=command):
+                self.assertNotIn("WALL", await run(command))
+        # Refused: the wall would not start (exit 125), or a path it does not grant, whatever the command's exit.
+        for command in ("echo 'SANDBOX REFUSED: cwd' >&2; exit 125",
+                        "echo 'cat: /x: Operation not permitted'; exit 1",
+                        "echo 'ls: /y: Operation not permitted' >&2; echo done",
+                        "echo 'sh: /z: Permission denied' >&2; exit 2"):
+            with self.subTest(command=command):
+                self.assertTrue((await run(command)).endswith(f"{self.WALL}\n"))
+        self.assertNotIn("WALL", await run("echo quiet again"))
+        # A grant that came (or went): the new line once, then quiet.
+        other = self.tmp / "wall2"
+        other.write_text(self.wall.read_text().replace(self.WALL, self.WALL + ",/brain/id"))
+        other.chmod(0o755)
+        self.assertTrue((await run("echo new", other)).endswith(f"{self.WALL},/brain/id\n"))
+        self.assertNotIn("WALL", await run("echo new again", other))
+        # A session's calls share one banner: the driver's, for every project_tools it enters.
+        self.assertIs(inspect.signature(project_tools).parameters["banner"].default, SESSION_BANNER)
+        # A shell with no banner (no session) always has the line.
+        self.assertIn("WALL", await self.run_shell("echo x"))
+
     def test_the_wall_line_split_across_reads_and_a_shell_with_no_wall(self):
         from nexus_rpc.project_tools import ShellOutput
         output = ShellOutput(walled=True)
