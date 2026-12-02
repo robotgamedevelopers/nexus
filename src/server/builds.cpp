@@ -1023,6 +1023,7 @@ struct Builds::Run {
     // The drivers file against the target (build_manifest.h launcherRefusal): refused when the target cannot start a
     // line of it. No file has nothing to check; a file that cannot be read fails, naming it.
     Status launcherCheck(const Manifest& m, const std::string& target) {
+        if (fault(Fault::BlindLauncher)) return Status::ok();
         const std::string path = b.serverDir_ + "/drivers";
         const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0) {

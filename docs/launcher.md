@@ -50,7 +50,7 @@ words:
 ```
 
 To move it back, make the reverse change. The rest of the line stays as it is. Each line moves alone. With layer L0's
-per-AI driver choice (`ai-driver <ai> <harness>:<name>`), one AI can try the native launcher on a named line while the
+per-AI driver choice (`ai-uses <ai> <line>`), one AI can try the native launcher on a named line while the
 others keep theirs.
 
 **What a deploy of this build changes on a server whose drivers file was written before it:** nothing that runs.

@@ -58,7 +58,9 @@ enum class Fault {
     PruneInUse,
     TwoRenames,
     BlindBack,
-    MultiHopNoStoreCheck
+    MultiHopNoStoreCheck,
+    // A switch that does not read the drivers file (launcherCheck), the reversed walk of DriversFormatTrace.tla.
+    BlindLauncher
 };
 
 struct Options {

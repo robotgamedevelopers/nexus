@@ -118,9 +118,18 @@ no switch stops an AI. Instance `DriversFormat.cfg` (two builds, 25 states, `tlc
 (`tlc_migration_witness_drivers_blind`).
 
 Not modelled: the handover's own rollback (`Builds::rollbackTo`), which returns to the build that was serving and is
-not checked; a person writing a `launch` line by hand under a build that cannot start it. Not yet bound to the code by
-a trace walk: `builds_functional_drivers_file` exercises each refusal on real files, and a walk writing
-`DriversFormatTrace` records is owed before this model counts.
+not checked; a person writing a `launch` line by hand under a build that cannot start it.
+
+Bound to the code by `DriversFormatTrace.tla`: `tests/server/drivers_walk.cpp` (`drivers_walk <seed> <steps> [--fault
+blind] <out.tla>`) places two real builds (one stating no launcher format, and this one), then takes random steps
+through the real verbs (`builds current`, install's `checkSwitch` then `current`, `builds back`) and writes of the
+drivers file (the Python launcher's lines, a native line, a JSON primary line, a comment, no file), and records after
+each what the disk holds: the pointer, and what the file needs by `launcherNeeds`. A switch the code refused is a
+`refused_*` record, which the model must refuse too. Accepted: `tlc_migration_drivers_trace_seed_1..3` (300 steps
+each; seed 1: 49 current, 20 install, 30 back, 110 refused switches, 66 writes). Rejected:
+`tlc_migration_drivers_trace_blind_rejected` (`Fault::BlindLauncher`, a switch that does not read the file; the walk
+refuses to finish unless it made a switch the model refuses, and TLC stops at its first). `builds_functional_drivers_file`
+exercises each refusal's words and the unreadable file.
 
 ## Running
 
