@@ -30,16 +30,12 @@
 
 namespace nexus::relay {
 
-// wsl.exe from System32, not whatever the PATH finds first: what the port runs the relay with, and what an
-// attachment's upload runs nexus-receive through (command.h receiveCommand).
-std::string systemWsl();
-
 class RelayPort final : public LinkPort {
 public:
     struct Options {
         std::string host = "localhost";
         std::vector<std::string> relay;         // relayCommand's `relay` (relay/relay_words.h)
-        std::string wsl = "wsl.exe";            // found on the PATH (System32)
+        std::string wsl;                        // empty: System32's (launch_paths.h systemWsl), never PATH's
         std::function<void()> wake;             // called on the port's threads when poll has something new
     };
 

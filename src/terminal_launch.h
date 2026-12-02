@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "command.h"
+#include "launch_paths.h"
 
 namespace nexus {
 
@@ -45,7 +46,8 @@ constexpr ShellHost kShellHost = ShellHost::Wsl2;
 constexpr ShellHost kShellHost = ShellHost::Posix;
 #endif
 
-// The program WSL2 is reached through: the system's wsl.exe, found on the search path (System32).
+// The name WSL2 is shown by in a command. It is started by its full path in System32, never found on PATH
+// (launch_paths.h systemWsl).
 constexpr const char* kWslProgram = "wsl.exe";
 // How long the start thread waits for the probe, in seconds: a stopped WSL2 machine starts within it.
 constexpr int kWsl2ProbeTimeoutSeconds = 60;

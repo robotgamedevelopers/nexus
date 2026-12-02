@@ -87,7 +87,7 @@ TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const 
         launch.directory = host == ShellHost::Posix ? dir : std::string();
         return launch;
     }
-    launch.program = kWslProgram;
+    launch.program = systemWsl();
     launch.arguments = {"--cd", isLinuxPath(dir) ? dir : std::string("~")};
     for (const char* a : kWsl2Shell) {
         launch.arguments.emplace_back(a);
@@ -103,7 +103,7 @@ Command wsl2Probe(const std::string& dir) {
     for (const std::string& a : arguments) {
         shown += " " + a;
     }
-    return Command{kWslProgram, arguments, shown};
+    return Command{systemWsl(), arguments, shown};
 }
 
 std::string wslMessage(std::string_view bytes) {
@@ -150,7 +150,9 @@ Wsl2Verdict wsl2Verdict(const Command& probe, const CommandResult& result, const
     switch (result.end) {
         case CommandResult::End::NotFound:
         case CommandResult::End::NotStarted:
-            verdict.problem = "WSL2 is not installed: " + probe.program + " was not found. Install it with `wsl "
+            verdict.problem = "WSL2 is not installed: " + (probe.program.empty()
+                ? std::string("Windows gave no system directory to find wsl.exe in")
+                : probe.program + " was not found") + ". Install it with `wsl "
                 "--install` in PowerShell and restart Windows, " + again;
             return verdict;
         case CommandResult::End::TimedOut:

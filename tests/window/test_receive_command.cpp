@@ -31,7 +31,7 @@ void withoutWsl() {
     CHECK(here.program == "/bin/sh");
     CHECK((here.arguments == std::vector<std::string>{"-c", kReceive}));
     const Command there = receiveCommand("box", false, "");
-    CHECK(there.program == "ssh");
+    CHECK(there.program == "/usr/bin/ssh");  // never ssh found on PATH (launch_paths.h)
     CHECK((there.arguments == std::vector<std::string>{"-T", "-o", "BatchMode=yes", "--", "box", kReceive}));
 }
 

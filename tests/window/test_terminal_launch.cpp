@@ -76,7 +76,10 @@ void posixIsTheLoginShell() {
 // Linux: never cmd.exe, PowerShell or COMSPEC, and never a Windows directory.
 void windowsIsAWsl2LoginBashInTheWsl2Home() {
     TerminalLaunch t = terminalLaunch(ShellHost::Wsl2, "", "");
-    CHECK(t.program == "wsl.exe");
+    CHECK(t.program == systemWsl());  // System32's, never the bare name (launch_paths.h)
+#if defined(_WIN32)
+    CHECK(isFullPath(t.program) && t.program.ends_with("\\wsl.exe"));
+#endif
     CHECK(t.arguments == wslArguments("~"));
     CHECK(t.directory.empty());
     for (const std::string& a : t.arguments) {
@@ -111,7 +114,7 @@ void windowsNamedProgramRunsAsIs() {
 // The probe: /bin/true for a new tab, test -d for a saved Linux directory, in the default distribution.
 void probeCommands() {
     Command fresh = wsl2Probe("");
-    CHECK(fresh.program == "wsl.exe");
+    CHECK(fresh.program == systemWsl());
     CHECK(fresh.arguments == (Strings{"--exec", "/bin/true"}));
     CHECK(fresh.shown == "wsl.exe --exec /bin/true");
     CHECK(wsl2Probe("C:\\Users\\x").arguments == (Strings{"--exec", "/bin/true"}));

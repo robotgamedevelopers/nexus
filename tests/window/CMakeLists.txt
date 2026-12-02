@@ -124,6 +124,14 @@ if(NEXUS_WINDOW_LOGIC)
     add_test(NAME receive_command_unit COMMAND nexus_receive_command_tests)
     set_tests_properties(receive_command_unit PROPERTIES LABELS unit)
 
+    # Where the window finds ssh and wsl.exe (src/launch_paths.h): full paths only, and a missing one said loudly. Pure
+    # logic, its lookups injected.
+    add_executable(nexus_launch_paths_tests test_launch_paths.cpp)
+    target_compile_options(nexus_launch_paths_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_launch_paths_tests PRIVATE nexus_window_logic nexus_terminal_launch)
+    add_test(NAME launch_paths_unit COMMAND nexus_launch_paths_tests)
+    set_tests_properties(launch_paths_unit PROPERTIES LABELS unit)
+
     # Running a command (src/command.h runCommand): real child processes and a real clock.
     add_executable(nexus_command_tests test_command.cpp)
     target_compile_options(nexus_command_tests PRIVATE ${NEXUS_WARNINGS})

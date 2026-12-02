@@ -195,7 +195,7 @@ void probeReadsTheRealWsl(PrProcessLauncher* launcher) {
     const std::string gone = "/no/such/nexus/dir";
     Wsl2Verdict home = wsl2Verdict(wsl2Probe(gone), run(launcher, wsl2Probe(gone), t), gone, t);
     CHECK(home.problem.empty() && home.home);
-    const Command missing{kWslProgram, {"--distribution", "nexus-no-such-distribution", "--exec", "/bin/true"},
+    const Command missing{systemWsl(), {"--distribution", "nexus-no-such-distribution", "--exec", "/bin/true"},
         "wsl.exe --distribution nexus-no-such-distribution --exec /bin/true"};
     Wsl2Verdict none = wsl2Verdict(missing, run(launcher, missing, t), "", t);
     std::printf("no distribution: %s\n", none.problem.c_str());

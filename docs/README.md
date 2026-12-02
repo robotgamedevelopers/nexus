@@ -134,9 +134,11 @@ Linux. With the default server, `localhost`, it runs `nexus-server new` in WSL2 
 Actions sent to the old one and not yet acknowledged by the server are never sent again (the server might have applied
 one whose acknowledgement was lost, and would apply it twice): the window says how many may not have arrived, and puts
 a message among them back in its tab, pending, to send again after a look at the conversation. Actions not yet handed
-to the old relay go to the next. `NEXUS_WSL_RELAY`, when set (through `WSLENV`), is the relay's command in WSL2 in
-place of `nexus-link-relay`: its program, then what goes after the host, split at spaces (a test's
-`-- <command>` for the server).
+to the old relay go to the next. The window starts `wsl.exe` from Windows' system directory (System32), and ssh on
+macOS and Linux as `/usr/bin/ssh`, never by a name found on PATH; a missing one is an error that names the path. In a
+test build only (CMake option `NEXUS_TEST_WSL_RELAY`, refused in a Release build), `NEXUS_WSL_RELAY`, when set
+(through `WSLENV`), is the relay's command in WSL2 in place of `nexus-link-relay`: its program, then what goes after
+the host, split at spaces (a test's `-- <command>` for the server); a release never reads it.
 
 What syncs, so far: each prompt sent or queued in the window goes to the server once, in order, and the server
 runs the configured AI’s driver. Its reply appears in the same tab. Every window connected to the server shows every

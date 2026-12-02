@@ -147,6 +147,7 @@
 #include "link/client_port.h"
 #endif
 #if NEXUS_RELAY
+#include "launch_paths.h"
 #include "relay/relay_port.h"
 #endif
 #if NEXUS_LIVE_LINK
@@ -1943,17 +1944,20 @@ int nexusClientMain(int argc, char** argv) {
         }
 #else
         // On Windows the link runs inside WSL2 (relay/relay_port.h): for "localhost" the server in WSL2 beside it, for
-        // another host over ssh from WSL2. NEXUS_WSL_RELAY, when set, is the relay's command there instead of
-        // ~/.local/bin/nexus-link-relay (relay/relay_words.h): the program, then what follows the host (a test's `-- COMMAND`), split at
-        // spaces.
+        // another host over ssh from WSL2. In a test build only (CMake option NEXUS_TEST_WSL_RELAY, never a release),
+        // NEXUS_WSL_RELAY, when set, is the relay's command there instead of ~/.local/bin/nexus-link-relay
+        // (relay/relay_words.h): the program, then what follows the host (a test's `-- COMMAND`), split at spaces.
         relay::RelayPort::Options options;
         options.host = server;
         // An attachment's upload reaches the server as the link does, through wsl.exe (command.h receiveCommand).
-        a.host.wsl = relay::systemWsl();
+        a.host.wsl = systemWsl();
+        options.wsl = a.host.wsl;
+#if defined(NEXUS_TEST_WSL_RELAY)
         if (const char* relayWords = std::getenv("NEXUS_WSL_RELAY")) {
             std::istringstream words(relayWords);
             for (std::string word; words >> word;) options.relay.push_back(word);
         }
+#endif
         // --server-command, else the config's server-command, as on macOS and Linux: the relay runs it inside WSL2 in
         // place of nexus-server new (`-- COMMAND`, link/relay_main.cpp), with ssh from WSL2 for another host.
         const std::string command = serverCommand != nullptr ? serverCommand : clientConfig().serverCommand;

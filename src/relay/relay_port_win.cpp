@@ -1,5 +1,7 @@
 #include "relay/relay_port.h"
 
+#include "launch_paths.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -62,6 +64,11 @@ struct RelayPort::Process {
     }
 
     bool start(const std::string& wsl, const std::vector<std::string>& words, std::string* why) {
+        // wsl.exe by its full path only (launch_paths.h): a missing one is said, never looked for on PATH.
+        if (const std::string missing = missingProgram(wsl, isFileHere); !missing.empty()) {
+            *why = missing;
+            return false;
+        }
         SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
         HANDLE childIn = nullptr, childOut = nullptr, childErr = nullptr;
         if (!CreatePipe(&childIn, &input, &inherit, 0) || !CreatePipe(&output, &childOut, &inherit, 0) ||
@@ -99,15 +106,8 @@ struct RelayPort::Process {
     }
 };
 
-std::string systemWsl() {
-    char dir[MAX_PATH];
-    const UINT n = GetSystemDirectoryA(dir, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return "wsl.exe";
-    return std::string(dir, n) + "\\wsl.exe";
-}
-
 RelayPort::RelayPort(Options options) : options_(std::move(options)) {
-    if (options_.wsl == "wsl.exe") options_.wsl = systemWsl();
+    if (options_.wsl.empty()) options_.wsl = systemWsl();
     thread_ = std::thread([this] { run(); });
 }
 
