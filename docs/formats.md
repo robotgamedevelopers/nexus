@@ -278,12 +278,11 @@ server's state is.
 - It is refused only when its reader byte names a format later than this build reads. The message names the store,
   the record and both formats, and says to run the newer nexus-server. `Store::inspect_readers` (`nexus-server store
   check --for <hash>`, `builds back`, and write-downgrading `builds current`) scans the snapshot's and journal records'
-  reader bytes under the store's shared lock without mutating anything on disk (`models/migration/Migration.tla`).
-- A server layout from before `~/.nexus/server` existed (`~/.nexus/{store,drivers,config,server.log}` and a stale
-  `~/.nexus/server.sock`) moves once into `~/.nexus/server` at startup (`src/server/migration.cpp`), under
-  `~/.nexus/server`'s exclusive `flock`: refusing while an old server answers on `~/.nexus/server.sock` or holds
-  `~/.nexus/store`, refusing rather than overwriting a populated `~/.nexus/server/store` or differing `drivers`/`config`,
-  and recording `.migrating` synced before copying so any kill or crash resumes cleanly without losing or tearing a file.
+  reader bytes under the store's shared lock without mutating anything on disk (`models/rollback/Rollback.tla`).
+- A server layout from before `~/.nexus/server` existed (`~/.nexus/{store,drivers,config,server.log,server.sock}`, or a
+  `~/.nexus/server/.migrating` left by a cut move) is refused at startup, never moved (`server/home.h`
+  `oldLayoutRefusal`): the server exits `1` naming each path found, and says to start Nexus 0.2.17 or older once (it
+  moves the layout) or to move those files into `~/.nexus/server` by hand. Releases up to 0.2.17 moved it once.
 
 ### One writer: the store's lock
 

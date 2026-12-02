@@ -42,7 +42,6 @@
 #include "server/durable.h"
 #include "server/flush_gate.h"
 #include "server/home.h"
-#include "server/migration.h"
 #include "server/pass.h"
 #include "server/login_life.h"
 #include "server/secret_files.h"
@@ -2237,21 +2236,12 @@ int Server::run() {
         std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
         return kFailedExit;
     }
-    // Migrate an old ~/.nexus layout once into ~/.nexus/server before reading config or opening the store, unless a
-    // live server already answers on ~/.nexus/server/server.sock (which StartOrder::Probe below refuses with exit 0).
-    if (!adopting_ && !paths_.top.empty() && !serving(paths_.socket)) {
-        std::unique_ptr<store::Fs> migFs = store::make_posix_fs();
-        migration::Options migOpts;
-        migOpts.old_server_live = [this] { return migration::probeOldServerSocket(paths_.top + "/" + kSocketName); };
-        migration::Report migReport;
-        const store::Status migSt = migration::migrateOldLayout(*migFs, paths_.top, paths_.dir, migOpts, &migReport);
-        if (!migSt.is_ok()) {
-            std::fprintf(stderr, "nexus-server: %s\n", migSt.message().c_str());
+    // The layout from before ~/.nexus/server is no longer moved: found, the server refuses before reading the config
+    // or opening a store, rather than start empty beside it (server/home.h oldLayoutRefusal).
+    if (!adopting_) {
+        if (const std::string old = oldLayoutRefusal(paths_.top, paths_.dir); !old.empty()) {
+            std::fprintf(stderr, "nexus-server: %s\n", old.c_str());
             return kFailedExit;
-        }
-        if (migReport.migrated) {
-            std::fprintf(stderr, "nexus-server: migrated the old layout in %s to %s%s\n", paths_.top.c_str(),
-                paths_.dir.c_str(), migReport.resumed ? " (resumed)" : "");
         }
     }
     if (!readConfig(paths_.config, &settings_, &why)) {
@@ -2969,7 +2959,7 @@ int storeCommand(const Paths& p, const std::vector<std::string>& args) {
             return 1;
         }
         builds::DiskFormats disk;
-        const store::Status ds = migration::readDiskFormats(*fs, p.dir, &disk);
+        const store::Status ds = builds::readDiskFormats(*fs, p.dir, &disk);
         if (!ds.is_ok()) {
             std::fprintf(stderr, "nexus-server: %s\n", ds.message().c_str());
             return 1;

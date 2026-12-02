@@ -1538,7 +1538,7 @@ void test_formats() {
     }
     // Rollback across a record whose ONLY change on a held session is an unknown Change::Kind (9), carrying a client's
     // counter: the unknown change is skipped, the client's counter still advances, and a later compaction and reopen
-    // keep the session and the unknown entry kind intact (models/migration/Migration.tla RollbackReadable).
+    // keep the session and the unknown entry kind intact (models/rollback/Rollback.tla RollbackReadable).
     {
         Writer unknownOnly;
         unknownOnly.u8(5);

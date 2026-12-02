@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -128,6 +129,16 @@ std::string sandboxBinOf(const std::string& self);
 // `home` (HOME) with .nexus/server added in `dir`, the ~/.nexus above it in `top`, and HOME itself, without a trailing
 // '/', in `resolved`: the one place the server resolves its home. False, with why, when `home` is null or empty.
 bool serverHome(const char* home, std::string* resolved, std::string* top, std::string* dir, std::string* why);
+
+// The layout from before ~/.nexus/server existed: a store, drivers, config, server.log or server.sock at the top of
+// `top` (~/.nexus), or the `.migrating` an older build left in `dir` (~/.nexus/server) when its one-time move into
+// `dir` was cut. Releases up to 0.2.17 moved it; this one does not, and a server that finds any of it refuses to start
+// rather than start empty beside it. Returns that refusal, in one line naming each path found and what to do, or empty
+// when none is there or `top` is empty. `exists` says whether a path is there (a link counts, not followed); the
+// second form asks the disk.
+std::string oldLayoutRefusal(const std::string& top, const std::string& dir,
+                             const std::function<bool(const std::string& path)>& exists);
+std::string oldLayoutRefusal(const std::string& top, const std::string& dir);
 
 // Reads the server's config, `text` (the file at `path`), into `out`. False, with every error in `why` (each naming the
 // file and the line), when a line is malformed or a machine is not a host name; `warnings` gets the rest, one line each.

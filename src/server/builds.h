@@ -22,6 +22,7 @@
 #pragma once
 
 #include "server/build_manifest.h"
+#include "store/fs.h"
 #include "store/status.h"
 
 #include <cstdint>
@@ -193,5 +194,13 @@ private:
 // not start then. Clock and pause as in Options (the real ones when empty).
 store::Status holdBuild(const std::string& program, BuildHold& out, const std::function<std::uint64_t()>& now_ms = {},
                         const std::function<void(std::uint64_t)>& sleep_ms = {}, std::uint64_t wait_ms = kHoldWaitMs);
+
+// Reads the format versions required by `<serverDir>/store` and `<serverDir>/nexus-config/{accounts,ais}.json` over
+// `fs` (without mutating anything on disk): what `builds back`, write-downgrading `builds current` and
+// `nexus-server store check --for <build>` check a target against (diskFormatsRefusal). Busy when a writer holds
+// `<serverDir>/store`; Ok with `out` populated (0 where nothing is on disk yet); Failed when the store or config JSON
+// header is unreadable.
+store::Status readDiskFormats(store::Fs& fs, const std::string& serverDir, DiskFormats* out,
+                              const std::function<std::uint64_t()>& now_ms = {});
 
 } // namespace nexus::server::builds

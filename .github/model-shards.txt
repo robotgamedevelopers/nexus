@@ -57,11 +57,11 @@ handover-rest        pr       ^tlc_handover_                                 -  
 # (capped at 80 s), then the witnesses and the code's walks with their faults.
 supervision-spec     nightly  ^tlc_supervision_(spec|rollback|dual_fail)$    -    -
 supervision-rest     pr       ^tlc_supervision_                              -    ^tlc_supervision_(spec|rollback|dual_fail)$
-# Old-layout migration and store format against rollback (models/migration/Migration.tla): its instances,
-# ten witnesses and the code's walks with their nine faults (about 16 s on four cores).
-migration            pr       ^tlc_migration_                                -    -
+# Store format against rollback (models/rollback/Rollback.tla): its instance, three witnesses and the code's walks
+# with their three faults.
+rollback             pr       ^tlc_rollback_                                 -    -
 # End-to-end takeover composition across all five layers (models/takeover/Takeover.tla): its temporal spec
-# instances in `takeover-spec`, and its eleven witnesses plus real five-layer walks and eleven faults in
+# instances in `takeover-spec`, and its eight witnesses plus real five-layer walks and eight faults in
 # `takeover-rest`.
 takeover-spec        nightly  ^tlc_takeover_(spec|format_rollback)$          -    -
 takeover-rest        pr       ^tlc_takeover_                                 -    ^tlc_takeover_(spec|format_rollback)$
@@ -141,12 +141,12 @@ renewal              pr       ^tlc_renewal_                                  -  
 window-install       pr       ^tlc_install(_|$)                             -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_)
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|rollback|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
 # leaving the job's setup and the programs' download inside 2 minutes: store-lock 30 + accounts-rest 13 + journal 12 +
-# relay 10; signin-rest 15 + signin-trace-1 11 + signin-trace-2 11 + placement-rest 11 + migration 11; watch-app 24 +
+# relay 10; signin-rest 15 + signin-trace-1 11 + signin-trace-2 11 + placement-rest 11 + rollback 11; watch-app 24 +
 # claude-rest 23 + link-rest 19; witnesses 9 + loop-pass-rest 7 + glide-overlay 7 + takeover-rest 5 + tailscale-rest 5
 # + supervision-rest 5; handover-rest 55 with secrets-rest 5 + secrets-trace 4 + strip-rest 3 + session-life 2 +
 # reconnect 2 + client-lock 2 + bus-delivery 2 (75 at most). Run 46527939179 measured that pack at 104 s of tests (the
@@ -189,7 +189,7 @@ window               pr       -                                              -  
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale
-pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
+pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest rollback
 pack models-apps             watch-app claude-rest link-rest
 pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest ssh-job
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery

@@ -5,7 +5,6 @@
 
 #include "accounts/registry.h"
 #include "driver/protocol.h"
-#include "server/migration.h"
 #include "server/sha256.h"
 #include "store/fs.h"
 #include "store/store.h"
@@ -17,6 +16,7 @@
 #include <sstream>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -1131,7 +1131,7 @@ struct Builds::Run {
                     po.test_locks_ignored = b.options_.test_locks_ignored;
                     std::unique_ptr<store::Fs> fs = store::make_posix_fs(std::move(po));
                     DiskFormats disk;
-                    s = migration::readDiskFormats(*fs, b.serverDir_, &disk, b.options_.now_ms);
+                    s = readDiskFormats(*fs, b.serverDir_, &disk, b.options_.now_ms);
                     if (s.code() == Status::Code::Busy) {
                         return finish(Status::refused("cannot switch to build " + target +
                                                       " while a running server holds " + b.serverDir_ +
@@ -1159,7 +1159,7 @@ struct Builds::Run {
                 DiskFormats disk;
                 const std::uint64_t storeWaitBegan = now();
                 for (;;) {
-                    s = migration::readDiskFormats(*fs, b.serverDir_, &disk, b.options_.now_ms);
+                    s = readDiskFormats(*fs, b.serverDir_, &disk, b.options_.now_ms);
                     if (s.code() != Status::Code::Busy || !waitStoreRelease || now() - storeWaitBegan >= 250) {
                         break;
                     }
@@ -1592,7 +1592,7 @@ struct Builds::Run {
                 po.test_locks_ignored = b.options_.test_locks_ignored;
                 std::unique_ptr<store::Fs> fs = store::make_posix_fs(std::move(po));
                 DiskFormats disk;
-                s = migration::readDiskFormats(*fs, b.serverDir_, &disk, b.options_.now_ms);
+                s = readDiskFormats(*fs, b.serverDir_, &disk, b.options_.now_ms);
                 if (s.code() == Status::Code::Busy) {
                     return end(Status::refused("cannot switch to build " + target +
                                                " while a running server holds " + b.serverDir_ +
@@ -2061,6 +2061,145 @@ std::string helperOfBuild(const std::string& dir, const std::string& digest, std
         return {};
     }
     return path;
+}
+
+namespace {
+
+// Minimal RFC-8259 top-level object scanner to extract `"version": <uint>` from accounts.json / ais.json without
+// pulling Prax into nexus_builds. Skips nested objects, arrays and escaped strings so inner `"version"` keys are
+// ignored.
+bool parseTopJsonVersion(const std::string& text, std::uint32_t* version) {
+    std::size_t i = 0;
+    const auto skipWs = [&] {
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) {
+            ++i;
+        }
+    };
+    const auto readString = [&](std::string* out) -> bool {
+        if (i >= text.size() || text[i] != '"') {
+            return false;
+        }
+        ++i;
+        out->clear();
+        while (i < text.size()) {
+            const char c = text[i++];
+            if (c == '"') {
+                return true;
+            }
+            if (c == '\\') {
+                if (i >= text.size()) {
+                    return false;
+                }
+                out->push_back(text[i++]);
+            } else {
+                out->push_back(c);
+            }
+        }
+        return false;
+    };
+    skipWs();
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xef &&
+        static_cast<unsigned char>(text[1]) == 0xbb && static_cast<unsigned char>(text[2]) == 0xbf) {
+        i = 3;
+        skipWs();
+    }
+    if (i >= text.size() || text[i] != '{') {
+        return false;
+    }
+    ++i;
+    int depth = 1;
+    bool found = false;
+    while (i < text.size() && depth > 0) {
+        skipWs();
+        if (i >= text.size()) {
+            break;
+        }
+        if (depth == 1 && text[i] == '"') {
+            std::string key;
+            if (!readString(&key)) {
+                return false;
+            }
+            skipWs();
+            if (i >= text.size() || text[i] != ':') {
+                return false;
+            }
+            ++i;
+            skipWs();
+            if (key == "version") {
+                if (i >= text.size() || !std::isdigit(static_cast<unsigned char>(text[i]))) {
+                    return false;
+                }
+                std::uint64_t v = 0;
+                while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) {
+                    v = v * 10 + std::uint64_t(text[i] - '0');
+                    if (v > 0xffffffffULL) {
+                        return false;
+                    }
+                    ++i;
+                }
+                *version = static_cast<std::uint32_t>(v);
+                found = true;
+                continue;
+            }
+            if (i >= text.size()) {
+                return false;
+            }
+        }
+        const char c = text[i];
+        if (c == '"') {
+            std::string ignored;
+            if (!readString(&ignored)) {
+                return false;
+            }
+        } else if (c == '{' || c == '[') {
+            ++depth;
+            ++i;
+        } else if (c == '}' || c == ']') {
+            --depth;
+            ++i;
+        } else {
+            ++i;
+        }
+    }
+    return found && depth == 0;
+}
+
+} // namespace
+
+Status readDiskFormats(store::Fs& fs, const std::string& serverDir, DiskFormats* out,
+                       const std::function<std::uint64_t()>& now_ms) {
+    *out = DiskFormats{};
+    store::StoreReaders sr;
+    Status s = store::Store::inspect_readers(fs, serverDir + "/store", sr, now_ms);
+    if (!s.is_ok()) {
+        return s;
+    }
+    out->storeRecordReader = sr.record_reader;
+    out->storeRecordSeq = sr.record_seq;
+    out->storeSnapshotReader = sr.snapshot_reader;
+
+    // friends.json: ais.json's name before the friend names became AI, in a server directory not yet started since.
+    for (const char* name : {"accounts.json", "ais.json", "friends.json"}) {
+        const std::string path = serverDir + "/nexus-config/" + name;
+        store::Bytes bytes;
+        s = fs.read_all(path, bytes);
+        if (s.code() == Status::Code::NotFound) {
+            continue;
+        }
+        if (!s.is_ok()) {
+            return Status::failed("cannot read " + path + ": " + s.message());
+        }
+        const std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        std::uint32_t v = 0;
+        if (!parseTopJsonVersion(text, &v) || v == 0) {
+            return Status::failed(path + " has no readable top-level \"version\" number (`nexus-server config check`)");
+        }
+        if (v > out->configVersion) {
+            out->configVersion = v;
+            out->configFile = name;
+        }
+    }
+    return Status::ok();
 }
 
 } // namespace nexus::server::builds

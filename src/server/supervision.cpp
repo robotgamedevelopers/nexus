@@ -4,7 +4,7 @@
 #include "server/supervision.h"
 
 #include "launch_mode.h"
-#include "server/migration.h"
+#include "server/home.h"
 #include "server/sha256.h"
 
 #include <algorithm>
@@ -2116,25 +2116,16 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     fsOpts.test_locks_ignored = runOpts.test_locks_ignored;
     std::unique_ptr<store::Fs> fs = store::make_posix_fs(fsOpts);
 
+    // The layout from before ~/.nexus/server is refused before anything starts, so no build is blamed for it (as the
+    // server itself refuses it: server/home.h oldLayoutRefusal). Under launchd the exit is 0, so launchd does not
+    // restart a refusal only a person can clear.
     if (!statusOnly && !home.empty()) {
         const std::string top = trimTrailingSlash(home) + "/.nexus";
         const std::string sdir = trimTrailingSlash(serverDir);
-        ServerSeen liveSeen;
-        const bool newServerServing = probeControlSocket(sdir + "/server.sock", &liveSeen).is_ok() && liveSeen.serving;
-        if (sdir == top + "/server" && !newServerServing) {
-            migration::Options mopts;
-            mopts.old_server_live = [&] { return migration::probeOldServerSocket(top + "/server.sock"); };
-            migration::Report rep;
-            const Status ms = migration::migrateOldLayout(*fs, top, sdir, mopts, &rep);
-            if (!ms.is_ok()) {
-                r.err.push_back(ms.message());
-                if (rep.conflict) {
-                    r.exit = runOpts.launchd_mode ? kExitOk : kExitRefused;
-                } else if (ms.code() == Status::Code::Busy) {
-                    r.exit = kExitBusy;
-                } else {
-                    r.exit = kExitFailed;
-                }
+        if (sdir == top + "/server") {
+            if (const std::string old = oldLayoutRefusal(top, sdir); !old.empty()) {
+                r.err.push_back(old);
+                r.exit = runOpts.launchd_mode ? kExitOk : kExitRefused;
                 return r.exit;
             }
         }

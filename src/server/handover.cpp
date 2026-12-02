@@ -2,7 +2,7 @@
 // (models/handover/Handover.tla).
 
 #include "server/handover.h"
-#include "server/migration.h"
+#include "server/home.h"
 #include "server/supervise_state.h"
 #include "server/swap.h"
 
@@ -1768,16 +1768,11 @@ int command(const std::string& serverDir, const std::vector<std::string>& given,
             while (sdir.size() > 1 && sdir.back() == '/') {
                 sdir.pop_back();
             }
-            ServerSeen liveSeen;
-            const bool newServerServing = server->probe(&liveSeen).is_ok() && liveSeen.serving;
-            if (sdir == top + "/server" && !newServerServing) {
-                migration::Options mopts;
-                mopts.old_server_live = [&] { return migration::probeOldServerSocket(top + "/server.sock"); };
-                migration::Report rep;
-                const Status ms = migration::migrateOldLayout(*fs, top, sdir, mopts, &rep);
-                if (!ms.is_ok()) {
-                    r.err.push_back(ms.message());
-                    r.exit = rep.conflict ? kExitRefused : (ms.code() == Status::Code::Busy ? kExitBusy : kExitFailed);
+            // The layout from before ~/.nexus/server is refused, never moved (server/home.h oldLayoutRefusal).
+            if (sdir == top + "/server") {
+                if (const std::string old = oldLayoutRefusal(top, sdir); !old.empty()) {
+                    r.err.push_back(old);
+                    r.exit = kExitRefused;
                     return r.exit;
                 }
             }
