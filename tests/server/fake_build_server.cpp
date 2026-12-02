@@ -235,9 +235,6 @@ int main(int argc, char** argv) {
         if (const char* b = std::getenv("NEXUS_SUPERVISE_BACKOFF_MS")) {
             opts.backoff_ms = std::strtoull(b, nullptr, 10);
         }
-        if (const char* s = std::getenv("NEXUS_SUPERVISE_STABLE_MS")) {
-            opts.stable_ms = std::strtoull(s, nullptr, 10);
-        }
         server::supervision::Result r;
         const int code = server::supervision::command(dir, home, extraArgs, opts, r);
         for (const std::string& l : r.out) {

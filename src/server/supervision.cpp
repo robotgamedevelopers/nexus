@@ -65,10 +65,6 @@ int exitOf(const Status& s) {
     return kExitFailed;
 }
 
-std::string fromBytes(const store::Bytes& b) {
-    return std::string(reinterpret_cast<const char*>(b.data()), b.size());
-}
-
 std::string trimTrailingSlash(std::string s) {
     while (s.size() > 1 && s.back() == '/') {
         s.pop_back();

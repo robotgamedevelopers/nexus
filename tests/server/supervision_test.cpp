@@ -86,7 +86,7 @@ public:
 
 class FakeHandoverGate final : public HandoverGate {
 public:
-    explicit FakeHandoverGate(store::Fs& fs, std::string dir = "/handover") : fs_(fs), dir_(std::move(dir)) {}
+    explicit FakeHandoverGate(store::Fs&) {}
 
     bool externalLocked = false;
     int resumeCalls = 0;
@@ -99,10 +99,6 @@ public:
         lastResumeLockHeld = lockAlreadyHeld;
         return store::Status::ok();
     }
-
-private:
-    store::Fs& fs_;
-    std::string dir_;
 };
 
 class FakeChildPort final : public ChildPort {
@@ -514,28 +510,28 @@ void testRefuse() {
 }
 
 void testCrashSweep() {
-    // Measure total MemFs steps during a run where current exits once and is started again, then inject fail_at(k) +
-    // crash() at every k: a fresh supervisor on the crashed filesystem still starts current, and it serves.
+    // Measure total MemFs mutating calls during a run where current exits once, is started again, and is then stopped
+    // by a person (supervise/stopped written), then inject fail_at(k) + crash() at every k: a fresh supervisor on the
+    // crashed filesystem stays stopped when the marker survived, and otherwise starts current, and it serves.
     auto runOnce = [](store::MemFs& fs, bool inject, std::uint64_t failAt) {
         FakePlacement placement;
         FakeHandoverGate gate(fs);
         FakeChildPort child;
         child.crashQuota[kB1] = 1;
         std::uint64_t clockMs = 5'000;
-        bool stopSig = false;
         if (inject) {
             fs.fail_at(failAt);
         }
         Options opts;
         opts.now_ms = [&] { return clockMs; };
         opts.sleep_ms = [&](std::uint64_t d) { clockMs += d; };
-        opts.stop_requested = [&] { return stopSig; };
         opts.hook = [&](const std::string& step) {
             if (step == "watch") {
                 if (child.crashQuota[kB1] > 0) {
                     child.triggerWatchEvent();
-                } else {
-                    stopSig = true;
+                } else if (child.current.state == ChildState::Serving) {
+                    CHECK(noteIntentionalStop(fs, "/supervise").is_ok() || inject);
+                    child.current = ChildObs{ChildState::Exited, kB1, 0};
                 }
             }
         };
@@ -546,15 +542,19 @@ void testCrashSweep() {
 
     store::MemFs baseline;
     CHECK(runOnce(baseline, false, 0));
+    CHECK(hasStoppedMarker(baseline, "/supervise"));
     const std::uint64_t totalCalls = baseline.calls();
     CHECK(totalCalls >= 4);
 
+    int stayedStopped = 0;
+    int started = 0;
     for (bool keepVolatile : {false, true}) {
         for (std::uint64_t k = 1; k <= totalCalls; ++k) {
             store::MemFs fs;
             (void)runOnce(fs, true, k);
             fs.crash(fs.plan_all(keepVolatile));
 
+            const bool marked = hasStoppedMarker(fs, "/supervise");
             FakePlacement placement;
             FakeHandoverGate gate(fs);
             FakeChildPort child;
@@ -573,9 +573,16 @@ void testCrashSweep() {
             SupervisorLoop recover(fs, placement, gate, child, "/supervise", opts);
             Result r;
             CHECK(recover.run(r) == kExitOk);
-            CHECK((child.spawned == std::vector<std::string>{kB1}));
+            if (marked) {
+                CHECK(child.spawned.empty());
+                ++stayedStopped;
+            } else {
+                CHECK((child.spawned == std::vector<std::string>{kB1}));
+                ++started;
+            }
         }
     }
+    CHECK(stayedStopped > 0 && started > 0);
 }
 
 } // namespace

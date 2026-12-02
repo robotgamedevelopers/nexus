@@ -59,7 +59,7 @@ Properties:
 | `SessionsNeverLost` | invariant | sessions migrated from `~/.nexus` or committed across turns never vanish across upgrades, drains or crashes |
 | `LiveOldUntouched` | action | while an old server answers on `~/.nexus/server.sock`, no step migrates, switches or starts a new server |
 | `OpenTurnPreserved` | action | an open turn on a non-crashing build is never cut by handover or supervision |
-| `StopHonored` | action | intentional `stop` (`exit 0`) leaves the stop marker, and while it holds no supervisor starts unless a handover clears it |
+| `StopHonored` | action | intentional `stop` (`exit 0`) leaves the stop marker, and while it holds no supervisor starts and nothing starts a build unless a handover clears it |
 | `DrainNeverStops` | action | reaping a `drain` exit (`75`) never leaves the stop marker |
 | `Settles` | temporal | from any cut, crash, old-layout state or broken upgrade, the system settles: serving a healthy `cur`, stopped, refused, or idle before a first `cur`; or `cur` is broken and is started again after each exit |
 | `HealthyCurrentServes` | temporal | once `cur` stays a healthy tested build and nobody stops the service, it is served |
@@ -68,9 +68,9 @@ Properties:
 
 | config | what | when | result |
 |---|---|---|---|
-| `Takeover.cfg` | live old layout -> stop -> migrate -> builds `{1, 2, 3}` (`StartupBroken = {3}`, `LateBroken = {2}`, `Format5Writers = {2}`), handover, cut, supervisor death, open turn, stop (`Live`) | per commit | pass: count owed (not yet run after the rollback cut) |
-| `TakeoverFormats.cfg` | builds `1 (3/3)`, `2 (5/3)`, `3 (5/5, LateBroken)` with `Format5Writers = {2, 3}` across two handovers, cut, supervisor death, and format writes before and after crashes (`Live`) | per commit | pass: count owed (not yet run after the rollback cut) |
-| `TakeoverLarge.cfg` | live old layout + builds `1..3` (`LateBroken = {3}`, `Format5Writers = {2, 3}`), two handovers, two cuts, supervisor death, two turns, stop (`Live`) | nightly | pass: count owed (not yet run after the rollback cut) |
+| `Takeover.cfg` | live old layout -> stop -> migrate -> builds `{1, 2, 3}` (`StartupBroken = {3}`, `LateBroken = {2}`, `Format5Writers = {2}`), handover, cut, supervisor death, open turn, stop (`Live`) | per commit | pass: 4,603 distinct states, 2 s on 2 workers |
+| `TakeoverFormats.cfg` | builds `1 (3/3)`, `2 (5/3)`, `3 (5/5, LateBroken)` with `Format5Writers = {2, 3}` across two handovers, cut, supervisor death, and format writes before and after crashes (`Live`) | per commit | pass: 2,254 distinct states, 2 s on 2 workers |
+| `TakeoverLarge.cfg` | live old layout + builds `1..3` (`LateBroken = {3}`, `Format5Writers = {2, 3}`), two handovers, two cuts, supervisor death, two turns, stop (`Live`) | nightly | pass: 30,068 distinct states, 6 s on 8 workers |
 
 ## Reversed witnesses
 

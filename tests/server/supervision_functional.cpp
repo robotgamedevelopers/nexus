@@ -319,7 +319,6 @@ struct ChildProc {
         }
         envBuf.push_back("HOME=" + home);
         envBuf.push_back("NEXUS_SUPERVISE_BACKOFF_MS=40");
-        envBuf.push_back("NEXUS_SUPERVISE_STABLE_MS=150");
 
         std::vector<char*> envp;
         for (std::string& s : envBuf) {

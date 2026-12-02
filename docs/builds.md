@@ -564,15 +564,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   `SDrainKills`). Only a child that no longer answers is ended. A build whose supervisor does this states
   `format supervise-swap 1 1`; install swaps only under such a supervisor (Install, step 4). A supervisor that cannot
   read or verify `current` (a build newer than it reads, or one damaged on disk) while its child answers SERVING keeps
-  the child, says why once, and looks again at each poll; it halts only when no child serves, since its exit ends its
-  child (witness `SHaltStopsServing`).
-  A child swapped in place to `current` is taken by its supervisor as the build it watches (its crash count, the
-  handover's pick), so a crash of it is counted against the build that crashed and a rollback shuns that build; until
-  2026-11-30 it was counted against the build first spawned and forgiven once (`SwapAdopted`, witness
-  `SSwapNotAdopted`).
+  the child, says why once, and looks again at each poll; it refuses `current` only when no child serves, since its
+  exit ends its child (witness `SRefuseStopsServing`).
   A supervisor from before (the studio's on 2026-11-30, build 89af07c1) drained a swapped server as stale and killed
-  it, and every driver, at the drain's deadline: the confirm saw `serves <target> and is draining`, the rollback asked a
-  swap back that never came, and ten minutes later the kill cut three AIs' turns.
+  it, and every driver, at the drain's deadline: ten minutes later the kill cut three AIs' turns.
 
 ## First install
 
@@ -704,33 +699,23 @@ every word, and that supervisor never drains or kills anything.
 
 Layer 4 (`docs/roadmap.sexp`, `takeover-supervision`; `src/server/supervision.h`, `src/server/supervise_state.h`,
 `models/supervision/Supervision.tla`) keeps the active placed build running across boots, drain handovers (`exit 75`),
-intentional stops (`exit 0`), and post-start build failures (a build that reaches `SERVING` during handover and crashes
-later).
+intentional stops (`exit 0`), and a build that exits, which it starts again. It never puts another build back by
+itself (Glenn, 2026-12-01: "i never asked for rollback"); `nexus-server install <hash>` does, by hand.
 
 Under `<server dir>/`:
 
 ```
 supervise/
   gate                    writers' gate (store/fs.h)
-  state                   durable supervision record (written under supervise/'s flock)
   stopped                 atomic intentional-stop marker (created by stop / Reap(0))
-  picked                  atomic explicit-handover target marker (<hash>\n)
-  .state-*                interrupted state/marker writes, removed by the next holder after syncing supervise/
+  .stopped-*              interrupted marker writes, removed by the next holder after syncing supervise/
 ```
 
-`supervise/state` is written through a synced `.state-*` file, renamed over `state`, with `supervise/` synced:
+Builds before 2026-12-01 also kept `supervise/state` (crash counts, a halt, builds shunned after a rollback) and
+`supervise/picked`; the supervisor removes them under its lock, so a build put back by hand never reads a stale halt or
+shun from them.
 
-```
-nexus-supervise 1
-build 3f2a...
-crashes 0
-halted 0
-stopped 0
-shun 7cd1...
-end
-```
-
-### Lifecycle, post-start rollback, and shunning
+### Lifecycle
 
 `launchd` (macOS LaunchAgent) and `systemd` (Linux and WSL2 user unit) run:
 
@@ -757,30 +742,24 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
    supervisor's launch agent hands it the start: Handover, step 4), verifies `builds/active`'s `current` build has
    passing test evidence, and either adopts an already-serving `current` server or spawns
    `<server dir>/current/bin/nexus-server serve --dir <server dir>`.
-2. **Drain (`exit 75`)**: when `serve` finishes draining open turns and exits `75`, the supervisor resets `crashes` to
-   `0` and adopts or starts the active `current` build once `handover/` is unlocked.
+2. **Drain (`exit 75`)**: when `serve` finishes draining open turns and exits `75`, the supervisor adopts or starts the
+   active `current` build once `handover/` is unlocked.
 3. **Intentional stop (`exit 0`) vs OS shutdown (`SIGTERM`)**: `nexus-server stop` creates the atomic marker
-   `supervise/stopped` before `serve` exits `0`, so background `supervise/state` writes never clobber an intentional
-   stop, the supervisor exits `0`, and any subsequent restart stays stopped until `nexus-server supervise --start` or
+   `supervise/stopped` before `serve` exits `0`, the supervisor exits `0`, and any subsequent restart stays stopped
+   until `nexus-server supervise --start` or
    `nexus-server handover <hash>` clears `supervise/stopped`. The marker yields to an unfinished `handover/state`: the
    supervisor clears it and resumes the handover, and an `exit 0` while a handover holds the lock or has a state
    counts as a drain (a handover's stop), never a person's stop. Every outcome a supervisor reports (stopped, failed,
    a spawn failure) is also appended to `<server dir>/server.log`, so a server that did not start says why there. `SIGTERM` or `SIGINT` sent to `supervise` during OS
    shutdown stops `serve` cleanly and exits `0` without setting `supervise/stopped`, so the next boot starts `current`.
-4. **Post-start failure rollback and shunning**: if `current` crashes (`exit != 0, 75`) `2` times
-   (`kDefaultMaxCrashesBeforeRollback`) after starting and an unshunned `previous` build exists in `builds/active`, the
-   supervisor acquires `handover/`'s exclusive lock, checks whether `previous` can read `<server dir>/store` and
-   `nexus-config` on disk via `Builds::rollbackTo`, and either switches `builds/active` back to `previous` (recording
-   the failed build in `shun`) or, when `current` already wrote a newer breaking format to disk that `previous` cannot
-   read, shuns `previous` without spinning so `current` finishes its remaining retries cleanly. Persisting `shun` in
-   `supervise/state` prevents a dual-broken pair or a refused format rollback from ping-ponging or spinning across
-   supervisor restarts; an explicit `nexus-server handover <hash>` (including one resumed after a mid-handover cut)
-   unshuns `<hash>`. Once a build serves stably for `60 s` (`kStableMs`), `crashes` resets to `0` while keeping `shun`.
-5. **Bounded halt (`exit 78`) and old-layout entry guard**: if no unshunned, format-compatible `previous` build exists,
-   the supervisor backs off and halts after `5` consecutive crashes (`kDefaultMaxRestarts`), persisting `halted 1` and
-   exiting `78` (`EX_CONFIG`). Before entering the supervision loop (or running `nexus-server handover` on
-   `~/.nexus/server`), `migrateOldLayout` moves any cold pre-`~/.nexus/server` state once and exits `1` cleanly if an
-   old server still answers on `~/.nexus/server.sock` without counting crashes against `current`.
+4. **Any other exit**: the supervisor waits `500 ms` (`kBackoffMs`) and starts `current` again, for as long as it runs,
+   and says so once per build (`build <hash> exited <code>; starting it again after each exit`). `current` never
+   moves by itself; `nexus-server install <hash>` puts another build in its place.
+5. **A `current` it cannot start, and the old-layout entry guard**: no current build, an untested one, or one it cannot
+   read or verify is refused with exit `3` (the service manager does not restart it), unless a child serves, which it
+   keeps. Before entering the supervision loop (or running `nexus-server handover` on `~/.nexus/server`),
+   `migrateOldLayout` moves any cold pre-`~/.nexus/server` state once and exits `1` cleanly if an old server still
+   answers on `~/.nexus/server.sock`.
 
 ### OS service units
 
@@ -789,14 +768,15 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
 
 - **Linux and WSL2 (`systemd` user unit, `~/.config/systemd/user/nexus-server.service`)**: `ExecStart` runs
   `<server dir>/current/bin/nexus server supervise --dir <server dir>` with `KillMode=process`, `Restart=on-failure`,
-  `RestartPreventExitStatus=3 78`, and `WantedBy=default.target`.
+  `RestartPreventExitStatus=3 78` (`78`: the halt of a build before 2026-12-01, put back by hand), and
+  `WantedBy=default.target`.
 - **macOS (`launchd` LaunchAgent, `~/Library/LaunchAgents/com.robotgamedevelopers.nexus-server.plist`)**:
   `ProgramArguments` runs `[<server dir>/current/Nexus.app/Contents/MacOS/Nexus, "server", "supervise", "--launchd",
   "--dir", serverDir]` with `AssociatedBundleIdentifiers=com.robotgamedevelopers.nexus`, `RunAtLoad=true`,
-  `KeepAlive.SuccessfulExit=false`, and `ThrottleInterval=10` (`--launchd` persists `halted 1` and exits `0` when
-  permanently halted or refused so `launchd` does not respawn a permanently halted supervisor every 10 s).
+  `KeepAlive.SuccessfulExit=false`, and `ThrottleInterval=10` (`--launchd` exits `0` when it refuses `current`, so
+  `launchd` does not start it again every 10 s).
 - Non-default `--dir` paths append a deterministic 12-hex SHA-256 suffix to the unit/label name so isolated instances
   never collide.
 
-Exit statuses of `nexus-server supervise`: `0` stopped cleanly; `1` failed; `2` usage; `3` refused (no current build or
-untested); `4` lock busy; `78` halted after exhausting rollback and restart bounds.
+Exit statuses of `nexus-server supervise`: `0` stopped cleanly; `1` failed; `2` usage; `3` refused (no current build,
+or one it cannot start); `4` lock busy.

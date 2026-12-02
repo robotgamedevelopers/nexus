@@ -555,11 +555,12 @@ OpenTurnPreserved ==
        (srv'.turn \/ sessions' > sessions)]_vars
 
 \* 7. Action property: intentional `stop` (exit 0) leaves the stop marker, and while it holds no supervisor starts
-\* unless an explicit handover clears it.
+\* unless an explicit handover clears it, and nothing starts a build.
 StopHonored ==
     [][
         /\ ((srv.state = "exited" /\ srv.code = ExitStop /\ srv'.state = "down" /\ supDeaths' = supDeaths) => marked')
         /\ ((marked /\ ~supLock /\ hlock = "none" /\ hlock' = "none") => ~supLock')
+        /\ ((marked /\ hlock = "none" /\ hlock' = "none" /\ srv.state # "serving") => srv'.state # "serving")
     ]_vars
 
 \* 8. Action property: reaping a `drain` exit (75) never leaves the stop marker.
