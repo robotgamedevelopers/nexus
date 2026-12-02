@@ -842,7 +842,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             if (!gnome) {
                 s.note("hotkey: " + hotkeyStep(desktop, toggle));
             } else if (o.dryRun) {
-                s.did("bind Alt-` in GNOME to `" + toggle + "` (gsettings), and take Alt-` from GNOME's switch-group");
+                s.did("bind Alt-` in GNOME to `" + toggle + "` (gsettings), and take Alt-` and Alt-Escape from GNOME's window keys");
             } else {
                 const std::string keySchema = std::string(kGnomeKeysSchema) + ".custom-keybinding:" + kGnomeKeyPath;
                 const Run list = ports.run({gsettings, "get", kGnomeKeysSchema, "custom-keybindings"}, "/", true);
@@ -869,18 +869,31 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                     }
                     s.did("bound Alt-` in GNOME to `" + toggle + "` (Settings, Keyboard, Custom Shortcuts: Nexus)");
                 }
-                // GNOME's own Alt-` (the next window of the same app) would take the key first: nexus takes it, and
-                // Super-` keeps doing that.
-                const Run group = ports.run({gsettings, "get", kGnomeWmSchema, "switch-group"}, "/", true);
-                bool groupChanged = false;
-                const std::string left = gvariantList(trimmed(group.out), "<Alt>Above_Tab", false, &groupChanged);
-                if (group.code == 0 && groupChanged) {
-                    const Run done = ports.run({gsettings, "set", kGnomeWmSchema, "switch-group", left}, "/", true);
+                // GNOME's own window keys are taken before any window sees them, so nexus takes back the two it binds
+                // as on a Mac: Alt-` (GNOME's next window of the same app; Super-` keeps doing that) and Alt-Escape,
+                // the stop key (Command-Escape, AGENTS.md; GNOME's "switch windows directly", which Alt-Tab also does).
+                struct Taken {
+                    const char* key;
+                    const char* binding;
+                    const char* name;
+                    const char* did;
+                };
+                for (const Taken& t : {Taken{"switch-group", "<Alt>Above_Tab", "Alt-`",
+                                             "took Alt-` from GNOME's \"switch windows of an application\", which "
+                                             "keeps Super-`"},
+                                       Taken{"cycle-windows", "<Alt>Escape", "Alt-Escape",
+                                             "took Alt-Escape (nexus's stop) from GNOME's \"switch windows "
+                                             "directly\", which Alt-Tab also does"}}) {
+                    const Run had = ports.run({gsettings, "get", kGnomeWmSchema, t.key}, "/", true);
+                    bool changed = false;
+                    const std::string left = gvariantList(trimmed(had.out), t.binding, false, &changed);
+                    if (had.code != 0 || !changed) continue;
+                    const Run done = ports.run({gsettings, "set", kGnomeWmSchema, t.key, left}, "/", true);
                     if (done.code != 0)
-                        return s.fail(kExitFailed, "GNOME keeps Alt-` for switching windows of one app (gsettings set " +
-                                      std::string(kGnomeWmSchema) + " switch-group exited " +
-                                      std::to_string(done.code) + ":" + lastLines(done.out, 3) + ")");
-                    s.did("took Alt-` from GNOME's \"switch windows of an application\", which keeps Super-`");
+                        return s.fail(kExitFailed, std::string("GNOME keeps ") + t.name + " for itself (gsettings set " +
+                                      kGnomeWmSchema + " " + t.key + " exited " + std::to_string(done.code) + ":" +
+                                      lastLines(done.out, 3) + ")");
+                    s.did(t.did);
                 }
             }
         }

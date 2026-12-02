@@ -193,7 +193,8 @@ as the server's login item. On a desktop it also:
   and now if the person is logged in;
 - binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
-  "switch windows of an application", which keeps Super-\`. On any other desktop it prints the one line to bind, by the
+  "switch windows of an application", which keeps Super-\`; it also takes Alt-Escape, nexus's stop key, from GNOME's
+  "switch windows directly" (Alt-Tab still switches). On any other desktop it prints the one line to bind, by the
   desktop's name in `XDG_CURRENT_DESKTOP`; add it to the desktop's shortcuts. With `<nexus>` standing for
   `~/.nexus/server/current/bin/nexus`: sway, `bindsym Mod1+grave exec <nexus> --toggle` in the sway config, then
   `swaymsg reload`; Hyprland, `bind = ALT, grave, exec, <nexus> --toggle`; KDE, System Settings, Keyboard, Shortcuts,

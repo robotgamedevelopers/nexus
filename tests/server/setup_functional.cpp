@@ -462,6 +462,7 @@ int window(const std::string& program, const std::string& root) {
     std::map<std::string, std::string> settings = {
         {"org.gnome.settings-daemon.plugins.media-keys custom-keybindings", "@as []"},
         {"org.gnome.desktop.wm.keybindings switch-group", "['<Super>Above_Tab', '<Alt>Above_Tab']"},
+        {"org.gnome.desktop.wm.keybindings cycle-windows", "['<Alt>Escape']"},
     };
     const std::string gsettings = root + "/fake/gsettings";
     const std::string xdgMime = root + "/fake/xdg-mime";
@@ -512,7 +513,8 @@ int window(const std::string& program, const std::string& root) {
     CHECK(settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] ==
           "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/']");
     CHECK(settings["org.gnome.desktop.wm.keybindings switch-group"] == "['<Super>Above_Tab']");
-    CHECK(sets == 5);
+    CHECK(settings["org.gnome.desktop.wm.keybindings cycle-windows"] == "@as []");   // Alt-Escape is the stop key
+    CHECK(sets == 6);
     CHECK(has(joined(r.out), "next: press Alt-`"));
 
     // The second run: nothing registered, nothing set, every file as it was.
@@ -521,7 +523,7 @@ int window(const std::string& program, const std::string& root) {
     Result again;
     CHECK(run(ctx, o, ports, again) == kExitOk);
     std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
-    CHECK(f.registered == 1 && windowRegistered == 1 && sets == 5);
+    CHECK(f.registered == 1 && windowRegistered == 1 && sets == 6);
     CHECK(snapshot(ctx.serverDir) == before);
     CHECK(snapshot(home + "/.config") == homeBefore);
 
