@@ -27,6 +27,34 @@ bool serverHome(const char* home, std::string* resolved, std::string* top, std::
     return true;
 }
 
+std::string aiMemoryDir(const std::string& home, const accounts::Registry* registry, const std::string& name) {
+    const accounts::AI* ai = registry != nullptr ? registry->aiNamed(name) : nullptr;
+    if (ai != nullptr && !ai->memory.empty()) {
+        return ai->memory;
+    }
+    if (home.empty() || home[0] != '/' || !accounts::isName(name)) {
+        return {};
+    }
+    std::string h = home;
+    while (h.size() > 1 && h.back() == '/') {
+        h.pop_back();
+    }
+    return (h == "/" ? std::string() : h) + "/" + kAIsUnderHome + "/" + name + "/memory";
+}
+
+void addMemoryDir(std::vector<std::string>* command, const std::string& harness, const std::string& dir) {
+    if (command->empty() || harness != kMemoryHarness || dir.empty()) {
+        return;
+    }
+    for (std::size_t i = 1; i + 1 < command->size(); ++i) {
+        if ((*command)[i] == "--memory-dir") {
+            (*command)[i + 1] = dir;
+            return;
+        }
+    }
+    command->insert(command->end(), {"--memory-dir", dir});
+}
+
 bool readServerConfig(const std::string& text, const std::string& path, ServerSettings* out,
         std::vector<std::string>* warnings, std::string* why) {
     const Config c = parseConfig(text, path, kServerConfigKeys, kServerConfigListKeys);

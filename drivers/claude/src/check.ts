@@ -11,8 +11,10 @@ import { dirname } from 'node:path';
 
 import { isAccount, readAccount, type Account, type AccountRefusal } from './account.js';
 import { kFeatures, parseArguments, type Arguments } from './driver.js';
+import { openMemoryDir, type MemoryFs } from './memory.js';
 import { encode, kProtocolVersion, type CheckFields, type CheckStep, type DriverMessage } from './protocol.js';
 import { limitedStartRefusal, readStartupContext, resolvedCwd } from './run.js';
+import { listedTools, toolProblems, type Listed } from './tool-check.js';
 
 /** How long a Claude named by --claude may take to answer --version before it counts as hung. */
 export const kCheckDeadlineMs = 10_000;
@@ -36,6 +38,8 @@ export interface CheckSystem {
     executable(path: string): void;     // a file this process may run
     readGrant(path: string): { mode: number; text: string };    // a file, read without following a link
     runVersion(path: string, deadlineMs: number): Promise<VersionRun>;
+    // Every tool the driver's MCP server lists with every binding on (tool-check.ts listedTools), listed in-process.
+    tools: () => Promise<Listed>;
 }
 
 const kReasons: Readonly<Record<string, string>> = {
@@ -94,6 +98,35 @@ function checkCwd(cwd: string, sys: CheckSystem): void {
         }
         throw new Failed('cwd', `the working directory ${cwd} cannot be listed (${reason(code)})`,
             'let the user nexus-server runs as list the directory, or correct the instance\'s dir in ais.json', fields);
+    }
+}
+
+/**
+ * The AI's memory directory (--memory-dir) as a start would open it (memory.ts openMemoryDir), making nothing: one
+ * ais.json names must be there; nexus's own place for it may be missing, and the start makes it.
+ */
+function checkMemory(args: Arguments, sys: CheckSystem): void {
+    if (args.memoryDir === undefined) {
+        return;
+    }
+    const fs: MemoryFs = {
+        realpath: (p) => sys.realpath(p),
+        isDirectory(p) {
+            if (!sys.exists(p)) return undefined;
+            try {
+                sys.listDir(p);
+                return true;
+            } catch (e) {
+                if (codeOf(e) === 'ENOTDIR') return false;
+                throw e;
+            }
+        },
+        mkdir: () => { throw new Error('a check makes nothing'); },
+        ownedByOther: () => false,
+    };
+    const memory = openMemoryDir(args.memoryDir, sys.home, false, fs);
+    if (!('dir' in memory)) {
+        throw new Failed('definition', memory.cause, memory.fix, { path: args.memoryDir });
     }
 }
 
@@ -202,6 +235,17 @@ async function checkClaude(args: Arguments, sys: CheckSystem): Promise<void> {
     }
 }
 
+/** Every tool the driver lists has a schema every harness takes: one a harness refuses ends every session before
+ * its first turn (2026-12-01). */
+async function checkTools(sys: CheckSystem): Promise<void> {
+    const found = toolProblems(await sys.tools());
+    if (found.length > 0) {
+        throw new Failed('tools', 'this driver lists a tool its harness refuses, so no session can start: ' +
+            found.join('; '), 'install a build whose drivers pass this check (nexus-server install rolls back to the ' +
+            'build before when its drivers fail it), or fix the tool\'s schema');
+    }
+}
+
 /**
  * The check: the hello, then `ready` or one `error` (code `no-credential` for a missing login, else `other`) carrying
  * the step that failed and its CheckFields. `tools` is why the AI's sandbox cannot be set up here, if it cannot.
@@ -220,9 +264,11 @@ export async function checkStart(argv: readonly string[], sys: CheckSystem,
             throw new Failed('definition', context.cause, context.fix);
         }
         checkCwd(args.cwd, sys);
+        checkMemory(args, sys);
         checkLimit(args, sys, tools);
         checkAccount(args, sys, findAccount);
         await checkClaude(args, sys);
+        await checkTools(sys);
         return [hello, { kind: 'ready' }];
     } catch (e) {
         if (!(e instanceof Failed)) {
@@ -279,6 +325,7 @@ export function realCheckSystem(home: string): CheckSystem {
             }
         },
         runVersion,
+        tools: listedTools,
     };
 }
 

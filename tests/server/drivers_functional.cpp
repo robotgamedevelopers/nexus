@@ -1261,7 +1261,8 @@ void continuation(Server& s, const std::string& dir, const std::string& fake) {
 }
 
 // A quota handoff replays one attributed bus request. Earlier bus attachments keep their readable
-// paths in the handoff, and messages already waiting keep their own later turns.
+// paths in the handoff, and messages already waiting keep their own later turns; after a fresh context, the messages
+// that waited go together in one turn.
 void busContinuation(Server& s, const std::string& dir, const std::string& fake) {
     const std::string record = "send\nrecord-send " + dir + "/sends\n";
     const std::string done = "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
@@ -1298,10 +1299,13 @@ void busContinuation(Server& s, const std::string& dir, const std::string& fake)
     const std::string queued = "Message from cy on the message bus (id 14-0)\n\nnotify the editor";
     CHECK(s.hub->receiveBus("ada", "13-0", "bo", "review final draft", fresh, &why));
     CHECK(s.hub->receiveBus("ada", "14-0", "cy", "notify the editor", queued, &why));
-    CHECK(s.serveUntil([&] { return none(s) && s.driver().nextTurn == 7; }, 10));
+    // The two that waited go together in the next turn, oldest first (Emma, 2026-12-01: a backlog took a turn each).
+    CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 6; }, 10));
     const std::string all = readFile(dir + "/sends");
     const std::string start = sends + "send 5:\n";
-    const std::string finish = "\n\n" + fresh + "\nsend 6:\n" + queued + "\n";
+    const std::string finish = "\n\n2 messages from other AIs waited for you. They are given here together, oldest first, "
+        "each with the time it was sent. Nexus does not decide whether a later one replaces an earlier one: each stands "
+        "as written, unless its own words say otherwise.\n\n[1 of 2]\n" + fresh + "\n\n[2 of 2]\n" + queued + "\n";
     CHECK(all.starts_with(start) && all.ends_with(finish));
     if (!all.starts_with(start) || !all.ends_with(finish)) return;
     const std::string compacted = all.substr(start.size(), all.size() - start.size() - finish.size());
@@ -1360,6 +1364,15 @@ void fableChoice(Server& s, const std::string& dir, const std::string& fake, boo
     CHECK(!s.driver().modelLimitPending && s.driver().continuationPrompt.empty());
     const auto launches = readFile(dir + "/launches");
     CHECK(has(launches, "resume=\naccount=a1\n"));
+    // Both launches, on a1 and on a2, are given ada's one memory directory (docs/accounts.md, "Where an AI's
+    // memory lives"): the account is no part of it.
+    const std::string memory = "memory=" + s.home + "/.nexus/server/ais/ada/memory\n";
+    std::size_t memories = 0;
+    for (std::size_t at = launches.find("memory="); at != std::string::npos; at = launches.find("memory=", at + 1)) {
+        CHECK(launches.compare(at, memory.size(), memory) == 0);
+        ++memories;
+    }
+    CHECK(memories == 2);
     if (switchAccount) {
         CHECK(has(launches, "resume=\naccount=a2\n") && !has(launches, "resume=first-fable-session"));
     } else {

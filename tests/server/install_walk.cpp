@@ -3,7 +3,8 @@
 //
 //   install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop | --faulty-no-confirm |
 //                                          --faulty-swap-stale | --faulty-rollback-stop |
-//                                          --faulty-interrupt-swaps | --faulty-keep-unreader]
+//                                          --faulty-interrupt-swaps | --faulty-keep-unreader |
+//                                          --faulty-no-canary | --faulty-canary-adopted]
 //
 // The seed picks the world's start (seeds 57 to 112 are 1 to 56 with the job's supervisor of another build than the
 // target, which halts if it starts it; 113 to 168 with --interrupt; 169 to 224 with both; 1 to 56 go through every one: the server under the job, outside it under a
@@ -17,6 +18,10 @@
 // it swaps back, or the swap back is given up (the target serves on); a rollback the engine hands over with no swap
 // stops the server, its work with it, as the studio's supervisor did on 2026-11-30. With --interrupt the handover
 // stops work that would defer a drain.
+// Seeds 225 to 448 are 1 to 224 with a target whose drivers leave an AI that was ready on the build before not ready
+// (breaks: the canary's port answers so for the target's build, and every AI ready for the build before), wherever a
+// server served before; 449 to 672 the same with --force. A swap keeps the server's drivers (adopted: they run the
+// build before's code), and a server that goes takes its drivers with it.
 // <steps> bounds the records. Writes InstallTraceData.tla: one record per step, the state after it. Each --faulty-*
 // runs the engine with that reversed fault (install.h Fault), and TLC must reject its trace.
 
@@ -58,6 +63,9 @@ struct World {
     bool intr = false;       // install --interrupt
     bool reads = true;       // the job's supervisor is of the target's build
     bool halted = false;     // a supervisor that could not read the target started it, and halted
+    bool breaks = false;     // the target's drivers leave an AI that was ready before not ready
+    bool force = false;      // install --force
+    bool adopted = false;    // the server's drivers were adopted through a swap: the build before's code
     bool jobSup = true;      // the job's supervisor runs
     pid_t serverPid = 100;
     std::string pending;   // the build a start brings up
@@ -71,7 +79,8 @@ std::string record(const World& w) {
            ", draining |-> " + boolean(w.draining) + ", work |-> " + boolean(w.work) + ", repair |-> " + boolean(w.repair) + ", healthy |-> " +
            boolean(w.healthy) + ", forked |-> " + boolean(w.forked) + ", cut |-> " + boolean(w.cut) +
            ", result |-> \"" + w.result + "\", intr |-> " + boolean(w.intr) + ", reads |-> " + boolean(w.reads) +
-           ", halted |-> " + boolean(w.halted) + "]";
+           ", halted |-> " + boolean(w.halted) + ", breaks |-> " + boolean(w.breaks) + ", force |-> " +
+           boolean(w.force) + ", adopted |-> " + boolean(w.adopted) + "]";
 }
 
 class Walk;
@@ -151,6 +160,7 @@ public:
             w_.cut = w_.cut || w_.work;
             w_.work = false;
             w_.where = "none";
+            w_.adopted = false;
             w_.build = "none";
         }
         return true;
@@ -201,12 +211,14 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-rollback-stop") == 0) fault = install::Fault::RollbackStop;
         else if (std::strcmp(argv[i], "--faulty-interrupt-swaps") == 0) fault = install::Fault::InterruptSwaps;
         else if (std::strcmp(argv[i], "--faulty-keep-unreader") == 0) fault = install::Fault::KeepUnreader;
+        else if (std::strcmp(argv[i], "--faulty-no-canary") == 0) fault = install::Fault::NoCanary;
+        else if (std::strcmp(argv[i], "--faulty-canary-adopted") == 0) fault = install::Fault::CanaryAdopted;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: install_walk <seed> <steps> <out.tla> [--faulty-swap-outside | --faulty-early-stop "
                              "| --faulty-no-confirm | --faulty-swap-stale | --faulty-rollback-stop | --faulty-interrupt-swaps "
-                             "| --faulty-keep-unreader]\n");
+                             "| --faulty-keep-unreader | --faulty-no-canary | --faulty-canary-adopted]\n");
         return 2;
     }
     const unsigned seed = static_cast<unsigned>(std::stoul(args[0]));
@@ -241,6 +253,9 @@ int main(int argc, char** argv) {
         w.healthy = s.healthy;
         w.stale = s.stale;
         w.oldSwaps = s.oldSwaps;
+        const std::size_t block = (seed - 1) / (4 * starts.size());
+        w.breaks = block >= 1 && w.where != "none";
+        w.force = block >= 2;
     }
 
     std::vector<std::string> trace{record(w)};
@@ -274,11 +289,13 @@ int main(int argc, char** argv) {
                     if (coin(3)) return handover::kExitDeferred;
                     w.build = to;
                     w.draining = false;
+                    w.adopted = true;
                     return handover::kExitOk;
                 }
                 w.cut = w.cut || w.work;
                 w.work = false;
                 w.where = "none";
+                w.adopted = false;
                 w.build = "none";
                 w.draining = false;
                 std::string why;
@@ -289,6 +306,7 @@ int main(int argc, char** argv) {
             if (allowSwap && w.oldSwaps && !coin(4)) {
                 w.build = to;
                 w.draining = w.stale;
+                w.adopted = true;
                 return handover::kExitOk;
             }
             if (w.work && !interrupt) {
@@ -297,6 +315,7 @@ int main(int argc, char** argv) {
             // Drained at a quiet point, or (--interrupt) the work that outlasted the grace stopped, as asked.
             w.work = false;
             w.where = "none";
+            w.adopted = false;
             w.build = "none";
         }
         std::string why;
@@ -307,6 +326,14 @@ int main(int argc, char** argv) {
     options.sleep_ms = [](std::uint64_t) {};
     options.fault = fault;
     options.interrupt = w.intr;
+    options.force = w.force;
+    // The canary's port: one AI, ready on every build but a target whose drivers break it. The engine names the build;
+    // which drivers run it is the engine's to choose (witness canary-adopted: those the server adopted).
+    options.canary = [&](const std::string& build, std::vector<install::AIReady>* ais, std::string*) {
+        const bool broken = build == kNew && w.breaks;
+        *ais = {install::AIReady{"ada", !broken, broken ? "tools: nexus_sprint's pattern" : ""}};
+        return true;
+    };
     options.build_states = [&](const std::string& hash, const char*, std::uint32_t) {
         return hash != kOld || w.oldSwaps;
     };
@@ -331,6 +358,8 @@ int main(int argc, char** argv) {
             w.pc = "start";
         } else if (e == "started" || e == "handed") {
             w.pc = "confirm";
+        } else if (e == "canary") {
+            w.pc = "canary";
         } else if (e == "confirmed") {
             w.pc = "done";
             w.result = "ok";
@@ -372,6 +401,8 @@ int main(int argc, char** argv) {
             : fault == install::Fault::RollbackStop ? ", faulty-rollback-stop"
             : fault == install::Fault::InterruptSwaps ? ", faulty-interrupt-swaps"
             : fault == install::Fault::KeepUnreader ? ", faulty-keep-unreader"
+            : fault == install::Fault::NoCanary ? ", faulty-no-canary"
+            : fault == install::Fault::CanaryAdopted ? ", faulty-canary-adopted"
                                                   : "")
         << ".\n";
     out << "Trace == <<\n";

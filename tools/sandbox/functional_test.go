@@ -534,6 +534,54 @@ func TestAnOuterWallReachesNoUnixSocket(t *testing.T) {
 	assert.Contains(t, stderr, "WALL ", "the wall started, so the refusal is the connect's: "+stderr)
 }
 
+// TestDenySocketsWritesButReachesNoSocket: a --write with --deny-sockets on the same directory (project_shell's /tmp)
+// is written and read, and no unix socket in it is reached, on macOS as on Linux (where none is anyway).
+func TestDenySocketsWritesButReachesNoSocket(t *testing.T) {
+	t.Parallel()
+	root, err := os.MkdirTemp("/tmp", "nsd")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	job, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	sock := filepath.Join(job, "s")
+	l, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	self := bin(t)
+	selfDir, err := filepath.EvalSymlinks(filepath.Dir(self))
+	require.NoError(t, err)
+	run := func(args ...string) (int, string) {
+		cmd := exec.Command(self, append([]string{"--read", selfDir, "--write", job, "--deny-sockets", job, "--"}, args...)...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent-home", "TMPDIR=" + job}
+		cmd.Dir = job
+		var errb bytes.Buffer
+		cmd.Stderr = &errb
+		err := cmd.Run()
+		if ee, ok := err.(*exec.ExitError); ok {
+			return ee.ExitCode(), errb.String()
+		}
+		require.NoError(t, err)
+		return 0, errb.String()
+	}
+	code, stderr := run(self, clientVerb, "dial", sock)
+	assert.NotEqual(t, 0, code, "no unix socket under --deny-sockets is reached: "+stderr)
+	assert.Contains(t, stderr, "WALL ", "the wall started, so the refusal is the connect's: "+stderr)
+	code, stderr = run("/bin/sh", "-c", "echo kept > f && cat f")
+	assert.Equal(t, 0, code, "the --write is still written and read: "+stderr)
+	got, err := os.ReadFile(filepath.Join(job, "f"))
+	require.NoError(t, err)
+	assert.Equal(t, "kept\n", string(got))
+}
+
 // TestADenyIsNeverReachedThroughAGrant: a --deny inside a --write is never read, listed, written or run through it on
 // macOS, while the rest of the --write is; Linux, which cannot take it back out of a grant, refuses to start.
 func TestADenyIsNeverReachedThroughAGrant(t *testing.T) {

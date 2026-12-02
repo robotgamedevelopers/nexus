@@ -9,6 +9,7 @@
 #include "server/supervision.h"
 #include "server/swap_format.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -476,6 +477,11 @@ int Engine::run(const std::string& hash, Result& r) {
         return r.exit;
     }
     emit("inspected");
+    // The canary's baseline: each AI's readiness on the build before, from its own drivers, before anything changes.
+    if (options_.canary && options_.fault != Fault::NoCanary && before_.serving && !before_.build.empty() &&
+        before_.build != hash) {
+        before_.canaryRan = options_.canary(before_.build, &before_.ready, &before_.canaryWhy);
+    }
     if (before_.outside) {
         r.out.push_back("the server (process " + std::to_string(before_.pid) + ") runs outside " + job->name +
                         (before_.outsideSupervisor > 0
@@ -535,6 +541,15 @@ int Engine::run(const std::string& hash, Result& r) {
         ServerSeen seen;
         (void)control_.status(&seen);
         const bool swapped = before_.serving && before_.pid == seen.pid;
+        emit("canary");
+        std::vector<std::string> lost;
+        if (!canary(hash, swapped, &lost, r)) {
+            for (const std::string& p : lost) {
+                r.err.push_back(p);
+            }
+            emit("rollback");
+            return rollback(hash, now, r);
+        }
         r.out.push_back("installed " + hash + ": serving under " + now->name + " (process " + std::to_string(seen.pid) +
                         "), in the " + options_.session + " session");
         if (swapped) {
@@ -556,6 +571,48 @@ int Engine::run(const std::string& hash, Result& r) {
         r.err.push_back("not confirmed: " + p);
     }
     emit("rollback");
+    return rollback(hash, now, r);
+}
+
+// The canary (models/Install.tla Canary): each AI's driver of the target, started fresh from its build, against each
+// AI's readiness on the build before (inspect ran it there). Never the drivers the server runs: after a swap those
+// were adopted and still run the build before's code (witness canary-adopted).
+bool Engine::canary(const std::string& target, bool swapped, std::vector<std::string>* problems, Result& r) {
+    if (!options_.canary || options_.fault == Fault::NoCanary) {
+        return true;
+    }
+    if (!before_.canaryRan) {
+        r.out.push_back("canary: " + (before_.canaryWhy.empty() ? std::string("no build served before") : before_.canaryWhy) +
+                        ", so no AI's readiness before to compare with");
+        return true;
+    }
+    const std::string build = options_.fault == Fault::CanaryAdopted && swapped ? before_.build : target;
+    std::vector<AIReady> after;
+    std::string why;
+    std::vector<std::string> lost;
+    if (!options_.canary(build, &after, &why)) {
+        lost.push_back("the canary could not check the target's drivers: " + why);
+    } else {
+        lost = lostReadiness(before_.ready, after);
+    }
+    if (lost.empty()) {
+        r.out.push_back("canary: every AI ready before is ready on " + target + " (" + std::to_string(after.size()) +
+                        " checked, their drivers started from the build, no provider asked)");
+        return true;
+    }
+    std::string line;
+    for (const std::string& l : lost) {
+        line += (line.empty() ? "" : "; ") + l;
+    }
+    if (options_.force) {
+        r.err.push_back("kept with --force, though the canary found the target stops " + line);
+        return true;
+    }
+    problems->push_back("not kept: the target stops " + line);
+    return false;
+}
+
+int Engine::rollback(const std::string& hash, const std::optional<Job>& now, Result& r) {
     if (!before_.serving || before_.build.empty() || before_.build == hash) {
         r.err.push_back("no other build served before, so there is nothing to roll back to");
         r.exit = kExitFailed;
@@ -585,7 +642,7 @@ int Engine::run(const std::string& hash, Result& r) {
         r.err.push_back("not rolled back: the server (process " + std::to_string(seen.pid) + ") serves " +
                         (seen.build.empty() ? std::string("its build") : seen.build) + " and cannot be swapped back to " +
                         before_.build + " (" + cannot + "), and a rollback never stops work: it serves on, nothing was "
-                        "ended. Fix what the confirm found, then install again, or roll back at a quiet point with "
+                        "ended. Fix what the confirm or the canary found, then install again, or roll back at a quiet point with "
                         "`nexus-server install " + before_.build + "`");
         r.exit = kExitFailed;
         emit("failed");
@@ -608,6 +665,42 @@ int Engine::run(const std::string& hash, Result& r) {
     r.exit = kExitFailed;
     emit("failed");
     return r.exit;
+}
+
+std::string pinDriversToBuild(const std::string& text, const std::string& serverDir, const std::string& build) {
+    const std::string from = trimSlash(serverDir) + "/current/";
+    const std::string to = trimSlash(serverDir) + "/builds/" + build + "/";
+    std::string out;
+    std::size_t at = 0;
+    for (std::size_t hit = text.find(from); hit != std::string::npos; hit = text.find(from, at)) {
+        out.append(text, at, hit - at);
+        out += to;
+        at = hit + from.size();
+    }
+    out.append(text, at, std::string::npos);
+    return out;
+}
+
+std::vector<std::string> lostReadiness(const std::vector<AIReady>& before, const std::vector<AIReady>& after) {
+    std::vector<std::string> lost;
+    for (const AIReady& a : after) {
+        if (a.ready) {
+            continue;
+        }
+        const bool wasReady = std::any_of(before.begin(), before.end(),
+                                          [&](const AIReady& b) { return b.name == a.name && b.ready; });
+        if (wasReady) {
+            lost.push_back(a.name + ": " + (a.reason.empty() ? std::string("not ready") : a.reason));
+        }
+    }
+    // An AI ready before that the target's check does not list at all is lost too: its driver line is gone.
+    for (const AIReady& b : before) {
+        const bool listed = std::any_of(after.begin(), after.end(), [&](const AIReady& a) { return a.name == b.name; });
+        if (b.ready && !listed) {
+            lost.push_back(b.name + ": the target's check does not list it");
+        }
+    }
+    return lost;
 }
 
 // ---- the real ports ----
@@ -1037,7 +1130,7 @@ std::unique_ptr<Control> makeControl(const std::string& serverDir) {
 }
 
 std::string help() {
-    return "nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]\n"
+    return "nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--force] [--dir DIR]\n"
            "  puts a tested build in place of the running server, under the service manager, from any session:\n"
            "  1. check: a build directory is placed with its evidence (`builds place`; refused without it), a hash\n"
            "     must be placed and tested\n"
@@ -1052,21 +1145,29 @@ std::string help() {
            "     the target under a supervisor of its own build\n"
            "  5. confirm: SERVING on the target under the job, in the login session (keychain readable), and after a\n"
            "     swap the same process with every driver and service it had\n"
-           "  6. otherwise roll back to the build that served before, through the same path, and exit 5\n"
+           "  6. canary: each AI's driver of the target, started fresh from its build (never a driver the server\n"
+           "     adopted), lists its tools and passes its health check with no provider asked; an AI ready on the build\n"
+           "     before and not on the target is named with why, and the target is not kept\n"
+           "     --force: kept even so, saying which AIs it stops\n"
+           "  7. otherwise roll back to the build that served before, through the same path, and exit 5\n"
            "exit statuses: 0 installed, 1 failed, 2 usage, 3 refused, 4 busy, 5 rolled back, 6 deferred\n";
 }
 
-int command(const std::string& serverDir, const std::string& home, const std::vector<std::string>& args, Result& r) {
+int command(const std::string& serverDir, const std::string& home, const std::vector<std::string>& args, Result& r,
+            Canary canary) {
     r = Result{};
     ::signal(SIGPIPE, SIG_IGN);
     std::string target;
     std::string evidence;
     bool interrupt = false;
+    bool force = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (args[i] == "--evidence" && i + 1 < args.size()) {
             evidence = args[++i];
         } else if (args[i] == "--interrupt") {
             interrupt = true;
+        } else if (args[i] == "--force") {
+            force = true;
         } else if (target.empty() && !args[i].empty() && args[i][0] != '-') {
             target = args[i];
         } else {
@@ -1083,7 +1184,7 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
         return r.exit = kExitOk;
     }
     if (target.empty()) {
-        r.err.push_back("usage: nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]");
+        r.err.push_back("usage: nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--force] [--dir DIR]");
         return r.exit = kExitUsage;
     }
     const std::string dir = trimSlash(serverDir);
@@ -1140,6 +1241,8 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
     std::unique_ptr<Manager> manager = makeManager(dir, home);
     Options options;
     options.interrupt = interrupt;
+    options.force = force;
+    options.canary = std::move(canary);
     return installPlaced(dir, home, hash, *manager, r, std::move(options));
 }
 

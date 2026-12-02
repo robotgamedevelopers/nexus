@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -15,7 +17,7 @@ func TestToolkitDiscovery(t *testing.T) {
 		{"show", "fleet", "audit", "---"},
 		{"plays", "fleet", "", "audit"},
 	} {
-		raw, _ := json.Marshal(request{c.action, c.tool, c.name})
+		raw, _ := json.Marshal(request{Action: c.action, Tool: c.tool, Name: c.name})
 		out, err := call(raw)
 		if err != nil || !strings.Contains(out, c.want) {
 			t.Errorf("%v: output missing %q, error %v", c, c.want, err)
@@ -89,5 +91,32 @@ func TestHelpAnswersEveryCatalogTopic(t *testing.T) {
 	}
 	if out, err := ask("", "rented"); err != nil || !strings.Contains(out, "fleet rented: nexus_fleet rented") {
 		t.Errorf("a verb alone: %q %v", out, err)
+	}
+}
+
+// Every family the nexus_tools tool offers an AI (its tool enum, in the Claude driver and the rpc driver alike) has a
+// help answer, and so does help with no family: an AI that picks any value the schema allows gets the manual, never
+// "unknown upstream help topic" (Emma, 2026-12-01: help with tool sprint, and bare help, both failed).
+func TestHelpAnswersEveryValueTheToolOffers(t *testing.T) {
+	enum := regexp.MustCompile(`tool['"]?\s*[:=]\s*(?:z\.enum\(\[|\{"type": "string", "enum": \[)([^\]]*)\]`)
+	for _, file := range []string{"../../drivers/claude/src/toolkit.ts", "../../drivers/rpc/nexus_rpc/toolkit.py"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := enum.FindSubmatch(raw)
+		if m == nil {
+			t.Fatalf("%s: no tool enum found", file)
+		}
+		values := regexp.MustCompile(`['"]([a-z-]+)['"]`).FindAllSubmatch(m[1], -1)
+		if len(values) == 0 {
+			t.Fatalf("%s: an empty tool enum", file)
+		}
+		for _, v := range append([][][]byte{{nil, nil}}, values...) {
+			raw, _ := json.Marshal(map[string]string{"action": "help", "tool": string(v[1])})
+			if out, err := call(raw); err != nil || out == "" {
+				t.Errorf("%s: help tool=%q: %v", file, v[1], err)
+			}
+		}
 	}
 }

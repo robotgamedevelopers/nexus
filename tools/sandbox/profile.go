@@ -68,6 +68,12 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 		denies = append(denies, fmt.Sprintf(`(deny file-read* file-write* process-exec* network-outbound (subpath (param "DENY%d")))`, i))
 		params = append(params, fmt.Sprintf("DENY%d=%s", i, p))
 	}
+	// After the denies, last of all: a --deny-sockets keeps its directory's files as granted and takes back only its
+	// unix sockets (project_shell's /tmp: tmux's and the ssh agent's sockets are there).
+	for i, p := range w.denySockets {
+		denies = append(denies, fmt.Sprintf(`(deny network-outbound (subpath (param "NOSOCK%d")))`, i))
+		params = append(params, fmt.Sprintf("NOSOCK%d=%s", i, p))
+	}
 	fill := map[string]string{
 		"@@OPTROOTS@@": strings.Join(optRoots, "\n"), "@@ANCESTORS@@": strings.Join(anc, "\n"),
 		"@@READS@@": strings.Join(reads, "\n"), "@@WRITES@@": strings.Join(writes, "\n"),

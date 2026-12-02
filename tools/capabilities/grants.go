@@ -3,6 +3,7 @@ package capabilities
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -79,4 +80,19 @@ func ReadOwned(path string, limit int64) ([]byte, error) {
 		return nil, errors.New(path + " is too large")
 	}
 	return raw, nil
+}
+
+// Refusal is the one line an AI is given for a capability it does not hold: which capability, who grants it, the
+// exact line that grants it and where, and how to ask. A refusal that names no way out leaves the AI at a dead end
+// (2026-12-01: "requires explicit sandbox.run capability" on every AI, with no word of who could grant it).
+// principal is the AI's name as the server resolved it; "" when the caller has none, and then the line says so.
+func Refusal(dir, principal, capability string) error {
+	who, line := principal, principal+" "+capability
+	if principal == "" {
+		who, line = "this AI", "<your AI name> "+capability
+	}
+	return fmt.Errorf("requires the %s capability, which %s does not hold; the person, or the AI marked admin in "+
+		"ais.json, grants it by adding the line %q to %s; ask for it with nexus_bus_send to the admin AI, or ask the "+
+		"person in your tab, naming %s and what you need it for", capability, who, line,
+		filepath.Join(dir, "tool-grants"), capability)
 }

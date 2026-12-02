@@ -246,7 +246,9 @@ def emit_notice(cause):
     emit("error", code="other", cause=cause, fix="The AI was told the file's path; paste a smaller image to have it seen as one.")
 
 
-async def session(call, fresh, resume, session_id, notify):
+async def session(call, fresh, resume, session_id, notify, began=None):
+    """The conversation session_id resumed, or a new one when there is none or the harness has lost it; `began`, if
+    given, is called when a new one is opened."""
     if session_id:
         try:
             return await call(*resume)
@@ -254,7 +256,27 @@ async def session(call, fresh, resume, session_id, notify):
             if error.code != "session-not-found":
                 raise
             notify()
+    if began:
+        began()
     return await call(*fresh)
+
+
+def owe_instructions(turn):
+    """Grok and Muse have no system prompt: the AI's standing instructions go with the first prompt of a conversation
+    the driver began, and with no other (Johnny, 2026-12-01: sent with every prompt, the whole startup text sat in front
+    of each delivered bus message, and the turn grew until it compacted mid-work). The conversation keeps them; a
+    resumed one has them already."""
+    def began():
+        turn.instructions_owed = True
+    turn.instructions_owed = False
+    return began
+
+
+def take_instructions(turn):
+    """Whether this prompt carries the standing instructions: the first prompt of a conversation the driver began."""
+    owed = getattr(turn, "instructions_owed", False)
+    turn.instructions_owed = False
+    return owed
 
 
 async def refresh_choices(rpc, provider):
@@ -772,6 +794,7 @@ async def acp(rpc, turn):
         ("session/load", {**options, "sessionId": turn.resume}),
         turn.resume,
         turn.missing,
+        owe_instructions(turn),
     )
     # Antigravity's catalog is written below, once each model's effort levels are known.
     try:
@@ -902,7 +925,7 @@ async def acp_prompt(rpc, turn):
     prompt, images = with_images(turn, bool(caps.get("promptCapabilities", {}).get("image")))
     parts = [text(prompt)] + [
         {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")} for _, kind, data in images]
-    if turn.harness == "grok":
+    if turn.harness == "grok" and take_instructions(turn):
         parts.insert(
             0,
             {
@@ -974,9 +997,12 @@ async def muse(rpc, turn):
         ("session/resume", resume_opts),
         turn.resume,
         turn.missing,
+        owe_instructions(turn),
     )
     sid = turn.session(result["session"]["sessionId"])
     serve_project_methods(rpc, turn, sid)
+    if getattr(turn, "tool_link", None) is not None:
+        turn.tool_link.session = sid    # a drop on the driver's side reconnects this session's server (tool_link)
     mode = result["session"].get("approvalMode")
     if not isinstance(mode, dict) or mode.get("mode") != MUSE_APPROVAL:
         # A conversation started before keeps the mode it started with: select this one again.
@@ -1034,7 +1060,8 @@ async def muse_prompt(rpc, turn):
     opts = {
         "sessionId": sid,
         "commandId": uuid7(),
-        "input": [text(turn.instructions + "\n\n"), text(with_images(turn, False)[0])],
+        "input": ([text(turn.instructions + "\n\n")] if take_instructions(turn) else [])
+        + [text(with_images(turn, False)[0])],
         "displayText": turn.prompt,
     }
     if turn.model and turn.model != turn.session_model:

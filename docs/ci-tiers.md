@@ -47,6 +47,56 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `models` (`.github/workflows/models.yml`): every reversed witness and trace check labelled `model` (the trace checks bind the code to its models), with the smaller specs, one 2-minute job per `pr` shard of `.github/model-shards.txt`; its `nightly` shards, the large spec instances, run in the nightly alone, and the table lists them with their measured times, on the fleet's Linux `nexus-pr` runners (amd-3 and intel hold Java and the pinned TLC jar). These run by shard, not by tier: a model test keeps its `tier_nightly` label, so the `macos` and `linux` jobs never run TLC. One `build` job builds every program the model tests run (`.github/build-tests.sh`, from the `test-targets.txt` the configure writes) in its runner's own build directory, and hands them to the shards as an artifact; each shard checks that every program its tests run is there.
 - `schema-generated`: the checked-in generated code is what the schema pin makes.
 - `roadmap`: `docs/roadmap.sexp` parses and `docs/ROADMAP.md`'s tables are what it renders (the repository's own `tools/roadmap`), after a planted roadmap missing its last parenthesis is refused.
+- `tool-schemas`: every tool schema each driver lists, by every harness's rules (below).
+
+## Tool schemas
+
+A harness that refuses one tool schema refuses the AI's whole toolbox, and the AI cannot run at all: on 2026-12-01
+Antigravity refused nexus_sprint's `action` pattern, whose lookahead Go's regexp (RE2) does not have, and Emma could
+not take a turn ("building toolbox: tool mcp_nexus_project_nexus_sprint advertises an invalid parameter schema"). So
+every pull request runs `.github/tool-schemas.sh` (the `tool-schemas` job), which dumps every tool each driver lists
+with every binding on: the rpc driver's (`drivers/rpc/tool_schemas.py dump`: `project_tools.listed_tools`, with the
+native bus send and with the legacy one, and the bus tool's own server, `bus_tool.respond`), shown to Codex, Grok,
+Muse and Antigravity; and the Claude driver's MCP server (`drivers/claude/test/dump-tools.ts`), shown to Claude. Each
+schema must pass:
+
+- `tools/schemacheck` (Go): the JSON Schema 2020-12 metaschema; the Go MCP SDK's own schema package
+  (`github.com/google/jsonschema-go`, read and resolved, as a Go harness does); every `pattern` and
+  `patternProperties` key under Go's `regexp`, which is RE2 (no lookaround, backreference, atomic group or possessive
+  quantifier); a top-level `"type": "object"`; every `required` name among the properties; a name of 1 to 46
+  letters, digits, `_` or `-` (Antigravity shows `mcp_nexus_project_<name>`, at most 64); no name twice in a listing;
+  and only the keywords in `portable` in `tools/schemacheck/check.go`. That subset is the keywords the drivers listed
+  while all five harnesses ran: none of them documents what it takes, so a keyword new to the list is tried on each
+  harness shown it before it is added. `$schema` and `propertyNames`, which the Claude Agent SDK writes, are allowed
+  in Claude's schemas alone.
+- `tools/schemacheck/ecma.mjs`: every pattern as an ECMAScript regular expression with the `u` flag.
+- `drivers/rpc/tool_schemas.py patterns`: every pattern under Python's `re`.
+
+`--selftest` first plants, in a copy of the rpc dump, a pattern only one engine refuses (the lookahead of 2026-11-30,
+a Python named group, a `\p` class), and each check must refuse its own.
+
+## The harness smoke
+
+A schema can be valid and the toolbox still not build: a binding that lists nothing, a server that does not answer,
+a tool the harness refuses for a reason the schema check does not know. So every pull request also starts each
+driver against an offline fake of its harness and requires the harness's toolbox to build from the driver's own MCP
+server, with every binding on, and a turn to be answered:
+
+- `drivers/rpc/test_harness_smoke.py` (the `server-policy` job): Codex, Antigravity, Grok and Muse, each the real rpc
+  driver over `fake_harness.py`, which at session open asks the driver's socket `initialize` and `tools/list`, as the
+  harness does, and refuses the toolbox as the harness does (arguments that are not an object; for Antigravity a
+  pattern Go's regexp lacks), ending the session with Antigravity's own error. Its reversed witness plants the
+  pattern of 2026-11-30 in `nexus_sprint`: Antigravity's turn must not run, Codex's must.
+- `drivers/claude/test/unit/smoke.test.ts` (the `claude-driver` job): the Claude driver started over its fake
+  harness, and the MCP server made from the start it hands the harness (`nexusMcpServer`, the one `main.ts` gives
+  Claude) listing every tool over an in-memory transport.
+
+What no smoke has yet: a recording of each real harness's own `tools/list` exchange and toolbox check. The fakes
+refuse what is known to be refused (Antigravity's RE2, 2026-12-01); the rest of what Codex, Grok, Muse, Antigravity
+and Claude Code check when they build a toolbox is not recorded in the repository, and each of their CLIs needs a
+signed-in account to start a session, so no job runs them per pull request. The install's canary (docs/builds.md,
+"The canary") runs the new build's drivers, with a `tools` check step, on the machine itself after the handover and
+before the target is kept, and rolls back to the build before when an AI that was ready is not.
 
 By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device` and `ios-simulator`, and
 

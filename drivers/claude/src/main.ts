@@ -23,7 +23,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import type { Account } from './account.js';
 import { kModelName, modelAfterStart, startModel } from './catalog.js';
-import { parseArguments, kSecretMcpToolName, kSecretToolName, secretMcpServer, type Harness, type HarnessStart } from './driver.js';
+import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
 import { harnessEnv, scrub, withoutCredentials } from './env.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
@@ -34,6 +34,7 @@ import { workRoutes } from './work-routes.js';
 import { gitGrant } from './git-grant.js';
 import { Egress } from './egress.js';
 import { runCheck } from './check.js';
+import { withMemory } from './memory.js';
 
 const { env, removed } = scrub(process.env);
 // Claude's process gets only `env`; the removed names also leave this process's own environment.
@@ -90,7 +91,7 @@ let busSocket: string | undefined;
 function startHarness(start: HarnessStart, account: Account): Harness {
     if (start.gitRemote) grant ??= gitGrant(start.gitRemote, env);
     const wall = start.noSandbox ? undefined : wallOptions(account, process.env['HOME'] ?? '', start.cwd, (data) => process.stderr.write(data),
-        egressPort, env, {hook: true}, start.limited, start.keepsOut, start.writeDirs, start.readDirs);
+        egressPort, env, {hook: true}, start.limited, start.keepsOut, start.writeDirs, start.readDirs, start.memoryDir);
     if (grant && wall?.sandbox.network) {
         Object.assign(wall.sandbox.network, {allowUnixSockets: grant.sockets});
         wall.sandbox.filesystem?.allowRead?.push(join(kDriverDir, 'bin/git-remote-nexusgit'));
@@ -144,6 +145,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
         catalogText = undefined;
     }
     const model = startModel(start.model, catalogText);
+    const memorySettings = withMemory(wall?.settings, start.memoryDir);
     const stream = query({
         prompt: start.prompts,
         options: {
@@ -167,7 +169,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             allowDangerouslySkipPermissions: true,
             canUseTool: (_name, input) => Promise.resolve({ behavior: 'allow', updatedInput: input }),
             includePartialMessages: true,
-            mcpServers: { nexus: secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap, start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova) },
+            mcpServers: { nexus: nexusMcpServer(start) },
             toolAliases: {
                 [kSecretToolName]: kSecretMcpToolName,
                 ...(start.roadmap ? {nexus_roadmap: 'mcp__nexus__nexus_roadmap'} : {}),
@@ -183,6 +185,9 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             },
             // A limited AI (--limit cwd) reads and writes only its directory (wall.ts limitOf).
             ...(wall ?? {sandbox: {enabled: false}, spawnClaudeCodeProcess: spawnWithToken(account.token, data => process.stderr.write(data))}),
+            // The AI's own memory, whatever the account (memory.ts): Claude's auto-memory directory, in the flag
+            // settings. Without it Claude keeps memory per account and per directory.
+            ...(memorySettings === undefined ? {} : { settings: memorySettings }),
         },
     });
     const catalogReady = stream.supportedModels().then(async (rows) => {

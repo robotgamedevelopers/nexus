@@ -35,7 +35,7 @@
 //   record <path> [VAR ...]
 //                        append to <path> the arguments it was started with and the directory it works in, as
 //                        `cwd=<--cwd>`, `dir=<working directory>` and `resume=<id>` (empty when not given), then
-//                        `account=<name>` and `limit=<value>` (each only when given), and each named environment variable as `VAR=<value>` or
+//                        `account=<name>`, `limit=<value>` and `memory=<--memory-dir>` (each only when given), and each named environment variable as `VAR=<value>` or
 //                        `VAR unset`
 //   record-env <path>    append to <path> its whole environment, one `NAME=value` a line, as it was started with it
 //   record-login <path>  append to <path> `login <account>=<token>`: the login the Claude driver would use for
@@ -149,6 +149,8 @@ struct Arguments {
     std::optional<std::string> accountEmail;
     std::optional<std::string> verifiedHelper;
     std::optional<std::string> authClaude;
+    // The AI's memory directory, as the server gives the Claude driver (--memory-dir): recorded, and not used.
+    std::optional<std::string> memoryDir;
 };
 
 struct Step {
@@ -792,6 +794,9 @@ private:
         if (arguments_.limit) {
             out << "limit=" << *arguments_.limit << "\n";
         }
+        if (arguments_.memoryDir) {
+            out << "memory=" << *arguments_.memoryDir << "\n";
+        }
         while (!names.empty()) {
             auto [name, rest] = split(names);
             const char* value = std::getenv(name.c_str());
@@ -837,10 +842,12 @@ int main(int argc, char** argv) {
         }
         if ((a == "--cwd" || a == "--resume" || a == "--script" || a == "--account" || a == "--limit" ||
                 a == "--account-email" || a == "--verified-helper" || a == "--auth-claude" || a == "--model" ||
-                a == "--effort") && i + 1 < argc) {
+                a == "--effort" || a == "--memory-dir") && i + 1 < argc) {
             const char* value = argv[++i];
             if (a == "--model" || a == "--effort") {
                 // the session's model and effort at its start: a script plays the same whatever they are
+            } else if (a == "--memory-dir") {
+                arguments.memoryDir = value;
             } else if (a == "--account-email") {
                 arguments.accountEmail = value;
             } else if (a == "--verified-helper") {
@@ -861,7 +868,7 @@ int main(int argc, char** argv) {
         } else {
             scriptBug("unknown or incomplete argument " + std::string(a) + "; the arguments are --cwd <dir>, "
                 "--resume <session id>, --account <name>, --limit cwd, --model <model>, --effort <level>, "
-                "--script <file>, and --account-email, --verified-helper and --auth-claude together, and --check");
+                "--script <file>, --memory-dir <dir>, and --account-email, --verified-helper and --auth-claude together, and --check");
         }
     }
     if (arguments.cwd.empty() || arguments.script.empty())

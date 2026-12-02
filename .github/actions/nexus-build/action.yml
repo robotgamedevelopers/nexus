@@ -1,7 +1,7 @@
 # Configure and build nexus on a macOS or Linux runner: after fleet-build on the fleet's runners (ci.yml, ios.yml,
 # cache-warm.yml: the runner's own build directory, NEXUS_BUILD), or after hosted-caches (nightly.yml's jobs that still
 # build in the checkout's build/).
-#   mac-release  Release with the link (mosh, protobuf), ThinLTO through the cache under $NEXUS_CACHES/lto (the
+#   mac-release  Release with the link (mosh), ThinLTO through the cache under $NEXUS_CACHES/lto (the
 #                nightly, on the fleet Mac)
 #   mac-debug    Debug with the link: no LTO (Prax turns it on for Release only), asserts on, and no debug information
 #                (-O0 alone: the build tree, its cache and the links are about half the size); ci.yml's macOS build

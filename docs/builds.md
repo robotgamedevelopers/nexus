@@ -49,7 +49,10 @@ The server mode never touches AppKit: no application is made, so a server starte
 icon or menu (the bundle is also `LSUIElement`) and never takes the focus. Every server process the server starts
 (`serve` from `new`, a `service-child`, a bus hook's `bus-deliver`) is started as `<this program> server <verb>`
 (`src/server/home.h` `serverCommand`), so it is the server whatever the program is named; its helpers (the Go tools,
-`nexus-claude-auth`, the sandbox's bwrap and socat) are found in the build's `bin/` (`helperDirOf`).
+`nexus-claude-auth`, the sandbox's bwrap and socat) are found in the build's `bin/` (`helperDirOf`). The server runs only
+its own build's `nexus-claude-auth`: the program carries the helper's SHA-256 from its build, and a helper with other
+bytes (one copied from another build) is refused and never run, said in the server's log (`builds::helperOfBuild`,
+`builds_unit_helper`); an older helper renews a login beside the server's renewer.
 
 What runs as part of nexus on macOS, then, is Nexus.app and plain child processes it starts; no other application,
 bundle or separately signed program:
@@ -593,7 +596,7 @@ foreground with its log on stderr, for debugging; `server.log` is written only b
 
 ## Install
 
-`nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--dir DIR]` (`docs/roadmap.sexp`, `install-command`;
+`nexus-server install <build-dir|hash> [--evidence <file>] [--interrupt] [--force] [--dir DIR]` (`docs/roadmap.sexp`, `install-command`;
 `src/server/install.h`; `models/Install.tla`) puts a tested build in place of the running server and leaves it serving
 under the service manager. It replaces the old deploy's `builds current`, `stop` and `supervise --start`, which ended
 every driver, turn and background agent. It is safe to run from ssh or an AI's room: it never starts a server itself.
@@ -649,7 +652,11 @@ The steps:
    login session, where the login keychain is readable. A Background session (ssh, a room) has none. On Linux it means
    the process runs under the person's systemd user manager (`user@<uid>.service`). After a swap (the same process
    before and after), every driver and every service that was up before is still up under the same process.
-6. **rollback.** When the confirm fails, install swaps back to the build that served before: the same process, its
+6. **canary.** Each AI's driver of the target is started fresh, with `--check` and never `--check-provider`, so no
+   provider is asked: it lists its tools and passes its health check, all AIs at once ("The canary" below). An AI ready
+   on the build before and not on the target is named with why in one line (`not kept: the target stops <ai>: <why>`),
+   and install rolls back. `--force` keeps the target anyway, saying which AIs it stops.
+7. **rollback.** When the confirm or the canary fails, install swaps back to the build that served before: the same process, its
    drivers and turns going on. It exits 5 and says why (`not confirmed: ...`). A rollback is only ever a swap: a server
    that serves and cannot be swapped back (it runs outside the job, the job's supervisor is from before the swap, or
    the build before takes no swap) is left serving the target with nothing stopped, and install exits 1 saying so
@@ -660,8 +667,32 @@ The steps:
    afterwards holds the old build current and the failed build previous.
 
 Exit statuses: `0` installed; `1` failed; `2` usage; `3` refused (untested, not placed, formats, no job); `4` another
-handover held the lock; `5` rolled back (the target did not serve, or failed the confirm), and the build before serves;
+handover held the lock; `5` rolled back (the target did not serve, or failed the confirm or the canary), and the build before serves;
 `6` deferred: work outlasted the drain, nothing was cut, and the old build serves on.
+
+### The canary
+
+On 2026-12-01 a build whose rpc driver listed a tool schema Antigravity refuses (a lookahead in nexus_sprint's
+pattern, which Go's regexp lacks) was installed, confirmed and kept, and every session of an Antigravity AI ended
+before its first turn. The confirm could not see it: after a swap the server's drivers are adopted, and run the build
+before's code until each retires, so the AIs went on working until their drivers started again from the new build.
+
+The canary runs each AI's driver of the target as a new session would: the drivers file's lines, every path through
+`<dir>/current/` pinned to `<dir>/builds/<target>/` (`install.h` `pinDriversToBuild`), started fresh by the install
+process with `--check` (docs/driver-protocol.md, "Checking that a driver can start"), never a driver the server runs.
+Each driver's check now has a `tools` step: every tool it lists, with every binding on, has arguments that are an
+object and patterns Go's regexp compiles. The rpc drivers run from the server's Python environment (`<dir>/venv`),
+which no build holds: the canary's fresh process runs what is installed there now, which is what every new session
+runs. The same check runs on the build before at inspect, from the same process, so an AI not ready for a reason of
+this machine (not signed in, a session whose privacy differs) is not counted against the target: only an AI ready
+before and not after is. With no server before there is nothing to compare, and install says so. A canary that
+cannot check the target at all (the AIs do not read) is not kept either.
+
+The model's `Canary` step (`models/Install.tla`) holds `BrokenNeverKept`: a target whose drivers stop an AI that was
+ready is never installed, unless `--force`. Its reversed witnesses are the canary left out (`no-canary`, the code
+before 2026-12-01) and the canary asking the drivers the server adopted through a swap (`canary-adopted`): both keep
+the broken build. The walk's seeds 225 to 448 have a target whose drivers stop an AI, 449 to 672 the same with
+`--force`; the walks of both faulty engines are rejected (seed 225, swapped in place).
 
 **With an AI mid-turn.** Under the job, the server swaps at its swap point. The AI's driver keeps its process and pipes,
 and its turn reads on from where the old image stopped. Its background agents never notice. No prompt is written
@@ -683,7 +714,8 @@ The model (`models/Install.tla`) states install's own decisions above the handov
 `models/handover/Handover.tla`. Its properties: `NeverForks`, `NeverCutsWork` (a rollback too), `OkIsConfirmed`
 (installed means the target serves under the job, confirmed), `HealthyInstalls` (a target that passes the confirm is
 installed or deferred: a server outside the job is repaired, and one that serves the target under the job is confirmed),
-`NeverHalts` (a supervisor that cannot read the target never starts it), `InterruptNeverSwaps`,
+`NeverHalts` (a supervisor that cannot read the target never starts it), `BrokenNeverKept` (a target whose drivers
+stop an AI that was ready is never kept, unless `--force`), `InterruptNeverSwaps`,
 and `Ends`. Its reversed witnesses are a forked start, an outside supervisor ended before its server drained, a swap of
 a server outside the job, an install taken as done without the confirm, a swap under a supervisor from before the swap
 (`swap-stale`: the confirm refuses a server that serves the target), and a rollback that cannot swap handed over anyway
@@ -691,7 +723,8 @@ a server outside the job, an install taken as done without the confirm, a swap u
 of another build kept to start the target (`keep-unreader`: it halts). `install_walk` drives the real engine (`Engine::run`) over a world of its own
 from every start (seeds 1 to 56: with the job's supervisor current or from before the swap, and the build before taking
 a swap or not; every third seed of 57 to 224 again with the job's supervisor of another build, with `--interrupt`,
-and both). TLC checks each trace against `InstallTrace.tla`, and rejects the walks of seven faulty engines. The tests:
+and both; 225 to 280 with a target whose drivers stop an AI, every fourth of 449 to 504 that with `--force`). TLC
+checks each trace against `InstallTrace.tla`, and rejects the walks of nine faulty engines. The tests:
 `install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`,
 `link_e2e_install_stale_supervisor` and `link_e2e_install_interrupt` (functional, every pull request). The first serves a placed build as the test's child, with a fake driver streaming a
 turn and a service under it, and installs a second build mid-turn with the test's process as the job. It checks the

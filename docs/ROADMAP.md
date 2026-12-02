@@ -74,7 +74,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | 9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host | ❌ |
 | 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
 | 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
-| complete | 40% |
+| No package manager's library at run time: mosh's one protobuf message (Instruction) written by nexus, byte for byte protobuf's wire format, so protobuf and abseil leave the build on every platform; Nexus.app loaded 80 Homebrew dylibs, so a brew upgrade could stop an installed nexus; CI refuses a build that loads a library outside the system's | ✅ |
+| complete | 50% |
 
 [Source data](roadmap.sexp)
 
@@ -251,6 +252,7 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 20. nexus_sandbox and local services: a command run without netDeny still reaches every TCP service listening on loopback (a database, a dev server, another session's listener). Reach only the loopback ports the command names, as netAllow does under netDeny, on macOS and Linux | ❌ |
 | 21. Claude's file tools judged at the open, not before it: one OS wall around Claude's whole process, so a link swapped in between the hook's check and the open is refused by the kernel (docs/secrets.md, the file tools' race) | ❌ |
 | 22. Lockdown step 3 for every AI: an AI that is not the admin writes only its own directories and the temporary ones, never another AI's under the work root; the default only once nexus-server check-ais proves it on every AI | ❌ |
+| 23. An AI's one memory directory for every harness, as Claude's is (docs/accounts.md, "Where an AI's memory lives"): Codex, Grok, Antigravity and Muse keep theirs in each account's harness home today | ❌ |
 | complete | 13% |
 
 [Source data](roadmap.sexp)
@@ -310,11 +312,11 @@ Every AI set up the same by construction: fleet benches, one Nexus executable, s
 | Parity: catalog refresh for every harness | ❌ |
 | Don't interrupt AIs, and when one is interrupted, ask it to please continue | ❌ |
 | Commands never eaten: a Nexus command runs at once even while the AI is busy; /model accepts an alias plus an effort, with a confirmation | ❌ |
-| A tool-schema check against Go's RE2, so a pattern a harness refuses is caught before it ships | ❌ |
+| A tool-schema check against Go's RE2, so a pattern a harness refuses is caught before it ships | ✅ |
 | A harness toolbox failure is shown loudly, never a hang | ❌ |
 | Never a macOS privacy prompt, Local Network included: the local server is reached over loopback only and the embedded Tailscale never touches the LAN | ❌ |
 | A supervisor that re-execs itself in place | ❌ |
-| complete | 0% |
+| complete | 3% |
 
 [Source data](roadmap.sexp)
 
@@ -354,7 +356,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside Nexus asked three quest
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ✅ |
 | One home: the Nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
 | A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ❌ |
-| nexus_registry inventory can be asked for one host or group (Rowan) | ❌ |
+| nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan) | ✅ |
 | nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ❌ |
 | One bus name for Rowan: rowan-code is the Claude Code session outside Nexus (Johnny) | ❌ |
 | Nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01) | ❌ |

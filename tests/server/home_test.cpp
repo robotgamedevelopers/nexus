@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "accounts/registry.h"
 #include "server/home.h"
 
 namespace {
@@ -159,8 +160,42 @@ void serverConfig() {
 
 } // namespace
 
+// An AI's memory (docs/accounts.md, "Where an AI's memory lives"): one directory per AI, whatever its account; ais.json's
+// "memory" when it names one, else nexus's own place under HOME. Only the Claude driver is given it.
+void memory() {
+    CHECK(aiMemoryDir("/Users/me", nullptr, "rowan") == "/Users/me/.nexus/server/ais/rowan/memory");
+    CHECK(aiMemoryDir("/Users/me/", nullptr, "rowan") == "/Users/me/.nexus/server/ais/rowan/memory");
+    CHECK(aiMemoryDir("", nullptr, "rowan").empty() && aiMemoryDir("rel", nullptr, "rowan").empty());
+    CHECK(aiMemoryDir("/Users/me", nullptr, "../x").empty());
+    accounts::Registry r;
+    accounts::AI rowan{"rowan", {"work", "home"}, "work"};
+    rowan.memory = "/Volumes/nova/ai/rowan/memory";
+    r.ais = {rowan, accounts::AI{"emma", {"work"}, "work"}};
+    CHECK(aiMemoryDir("/Users/me", &r, "rowan") == "/Volumes/nova/ai/rowan/memory");
+    CHECK(aiMemoryDir("/Users/me", &r, "emma") == "/Users/me/.nexus/server/ais/emma/memory");
+    // The same whatever the account: the account is no part of it.
+    std::vector<std::string> onWork{"/node", "/main.js", "--account", "work"};
+    std::vector<std::string> onHome{"/node", "/main.js", "--account", "home"};
+    addMemoryDir(&onWork, "claude", aiMemoryDir("/Users/me", &r, "rowan"));
+    addMemoryDir(&onHome, "claude", aiMemoryDir("/Users/me", &r, "rowan"));
+    CHECK(onWork.size() == 6 && onWork[4] == "--memory-dir" && onWork[5] == "/Volumes/nova/ai/rowan/memory");
+    CHECK(onHome[4] == onWork[4] && onHome[5] == onWork[5]);
+    // Given again, replaced, never twice; another harness, an empty directory or no command: nothing added.
+    addMemoryDir(&onWork, "claude", "/elsewhere");
+    CHECK(onWork.size() == 6 && onWork[5] == "/elsewhere");
+    std::vector<std::string> codex{"/py", "-m", "nexus_rpc.driver", "codex"};
+    addMemoryDir(&codex, "codex", "/m");
+    CHECK(codex.size() == 4);
+    std::vector<std::string> none;
+    addMemoryDir(&none, "claude", "/m");
+    CHECK(none.empty());
+    addMemoryDir(&codex, "claude", "");
+    CHECK(codex.size() == 4);
+}
+
 int main() {
     home();
+    memory();
     serverConfig();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

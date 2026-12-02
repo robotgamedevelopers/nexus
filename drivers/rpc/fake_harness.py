@@ -54,6 +54,7 @@ held = None         # a steered turn's end, until its steers came (turn/steer)
 steers_left, refuse = 0, False
 acp_held = None     # the id of an ACP prompt held open until its steers came
 session_open = False
+began = False      # this process began the conversation, and no prompt has gone to it yet
 bad = (home / "signed-out").exists()
 
 
@@ -98,6 +99,62 @@ def chose(model):
 
 # Grok lists its model as a config option (fixtures/grok-1.0.88-*.json); with this file it lists the levels above too.
 acp_options = mode == "antigravity" or (home / "acp-config-options").exists()
+
+
+# What Go's regexp (RE2) does not have: Antigravity compiles every pattern with it as it builds the toolbox, and one it
+# refuses fails the whole toolbox (2026-12-01). The full check is tools/schemacheck's; this is the fake's stand-in.
+NOT_RE2 = (r"\(\?[=!]", r"\(\?<[=!]", r"\(\?>", r"(?<!\\)(?:\\\\)*\\[1-9]", r"(?<!\\)[*+?}]\+")
+
+
+def patterns_of(schema):
+    if isinstance(schema, dict):
+        if isinstance(schema.get("pattern"), str):
+            yield schema["pattern"]
+        yield from schema.get("patternProperties", {}) or {}
+        for key, value in schema.items():
+            if key in ("properties", "patternProperties", "$defs"):
+                for sub in value.values():
+                    yield from patterns_of(sub)
+            elif key in ("items", "additionalProperties", "anyOf", "allOf", "oneOf"):
+                for sub in value if isinstance(value, list) else [value]:
+                    yield from patterns_of(sub)
+
+
+def toolbox():
+    """The harness's toolbox, built as a session opens, as each harness does: the driver's MCP server (the socket the
+    driver gave the harness, recorded in mcp-socket by test_driver.run_fixture) asked initialize and tools/list, and
+    each tool's schema taken or refused. Returns the error a harness ends the session with, or None. The tools listed
+    go to toolbox.json for the test."""
+    named = home / "mcp-socket"
+    if not named.exists():
+        return None
+    import re
+    import socket as sockets
+    with sockets.socket(sockets.AF_UNIX) as s:
+        s.connect(named.read_text())
+        stream = s.makefile("rw")
+
+        def call(n, method, params):
+            stream.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n")
+            stream.flush()
+            answer = json.loads(stream.readline())
+            assert answer.get("id") == n and "result" in answer, answer
+            return answer["result"]
+        call(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                               "clientInfo": {"name": mode, "version": "1"}})
+        stream.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        stream.flush()
+        tools = call(2, "tools/list", {})["tools"]
+    (home / "toolbox.json").write_text(json.dumps([t["name"] for t in tools]))
+    for tool in tools:
+        schema = tool.get("inputSchema")
+        bad = not isinstance(schema, dict) or schema.get("type") != "object"
+        if mode == "antigravity" and not bad:
+            bad = any(re.search(construct, p) for p in patterns_of(schema) for construct in NOT_RE2)
+        if bad:
+            return ("agent executor error: building toolbox: tool mcp_nexus_project_" + tool["name"] +
+                    " advertises an invalid parameter schema")
+    return None
 
 
 prompts = 0
@@ -161,7 +218,12 @@ for line in sys.stdin:
             print(json.dumps({"id": msg["id"], "error": {"message": "session not found"}}), flush=True)
             continue
         assert resume in (None, session)
+        refused = toolbox()
+        if refused:
+            print(json.dumps({"id": msg["id"], "error": {"code": -32603, "message": refused}}), flush=True)
+            continue
         session_open = True
+        began = m in {"session/new", "session/start"}
         if mode == "codex":
             assert p["approvalPolicy"] == "never" and p["permissions"] == "nexus-chat"
             assert "sandbox" not in p
@@ -226,6 +288,16 @@ for line in sys.stdin:
         with open(home / "closed.jsonl", "a") as f:
             f.write(json.dumps(p["subagentId"]) + "\n")
         result = {"commandId": p["commandId"], "status": "accepted"}
+    elif m == "mcpServer/reconnect" and mode == "muse":
+        # The driver's answer to a forfeit (tool_link): recorded for the test; refused while reconnect-refuse exists.
+        assert p["sessionId"] == session and p["server"] == "nexus"
+        with open(home / "reconnects.jsonl", "a") as f:
+            f.write(json.dumps(p) + "\n")
+        if (home / "reconnect-refuse").exists():
+            print(json.dumps({"id": msg["id"], "error": {"code": -32000, "message": "server failed to start"}}),
+                  flush=True)
+            continue
+        result = {"reconnected": True}
     elif m == "session/set_model" or m == "session/setModel":
         chose(p.get("modelId", p.get("model")))
     elif acp_held is not None and (m == "_x.ai/interject" or (m == "session/prompt" and mode == "antigravity")):
@@ -272,10 +344,19 @@ for line in sys.stdin:
             result = {"commandId": p["commandId"], "status": "accepted", "turnId": "t"}
     elif m in {"session/prompt", "turn/start"}:
         parts = p.get("input", p.get("prompt"))
-        if mode == "grok":
+        # The AI's standing instructions go to Grok and Muse with the first prompt of a conversation the driver began,
+        # and with no other: each prompt says whether it carried them, for the test to compare.
+        carried = False
+        if mode == "grok" and parts[0].get("type") == "resource":
             check_context(parts[0]["resource"]["text"])
-        if mode == "muse":
+            carried = True
+        if mode == "muse" and len(parts) > 1:
             check_context(parts[0]["text"])
+            carried = True
+        if mode in {"grok", "muse"}:
+            with open(home / "contexts.jsonl", "a") as f:
+                f.write(json.dumps({"began": began, "carried": carried}) + "\n")
+            began = False
         texts = [x["text"] for x in parts if x.get("type") == "text"]
         prompt = texts[-1].split(" incoming/")[0]
         assert prompt in ("Example?", "hold", "hold-tool", "steer-wait", "steer-refuse") or (home / "any-prompt").exists()

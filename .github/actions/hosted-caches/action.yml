@@ -26,7 +26,7 @@ inputs:
   brew-keep:
     description: >-
       Homebrew kegs kept in a cache of their own on a GitHub-hosted Mac (the formulae and their dependencies, e.g.
-      "protobuf abseil"): restored and linked instead of installed, which took 12 to 32 s of a 2-minute job
+      "ninja"): restored and linked instead of installed, which took 12 to 32 s of a 2-minute job
     default: ""
 outputs:
   key:
@@ -106,7 +106,7 @@ runs:
             touch "$poured"
             HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
               HOMEBREW_NO_ENV_HINTS=1 brew install --quiet "${need[@]}"
-            # What was just poured (the formulae and their dependencies, protobuf's abseil among them) gets a fixed old
+            # What was just poured (the formulae and their dependencies) gets a fixed old
             # time: the cached programs that link these libraries are then not older than them, and are not relinked
             # (11 programs, 18 s of build-macos on PR #114, with no source changed).
             prefix=$(brew --prefix)

@@ -4,6 +4,7 @@ import contextlib
 import errno
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,13 @@ def run_fixture():
             raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), os.fspath(path))
         return listdir(path)
 
+    # A smoke test's reversed witness (test_harness_smoke) plants a pattern in nexus_sprint's schema: the one of
+    # 2026-11-30 that Antigravity refused.
+    planted = os.environ.get("NEXUS_TEST_PLANT_SPRINT_PATTERN")
+    if planted:
+        from nexus_rpc import sprint_tool
+        sprint_tool.TOOL["inputSchema"]["properties"]["action"]["pattern"] = planted
+
     sandbox = getattr(provider, "NEEDS_SANDBOX", False) and "NEXUS_TEST_REAL_SANDBOX" in os.environ
     with patch.object(provider, "chat_command", fake_command), patch.object(driver, "CHECK_DEADLINE", deadline), \
             patch.object(provider, "NEEDS_SANDBOX", sandbox, create=True), patch.object(os, "listdir", privacy):
@@ -99,6 +107,60 @@ class GrokQuota(unittest.TestCase):
                         None):
             with self.subTest(billing=billing):
                 self.assertEqual(self.read(billing), [])
+
+
+class CleanExit(unittest.IsolatedAsyncioTestCase):
+    """A harness whose turn ended well is asked to end (SIGTERM) before it is killed, and Antigravity is given time to
+    exit by itself first: agy marks a conversation whose process was killed as cut by a "server restart", and its next
+    load tells the AI its sub-agents and background tasks were stopped (Emma, 2026-12-01: on nearly every turn)."""
+
+    class Proc:
+        def __init__(self, ends_on):
+            self.pid = 4242
+            self.returncode = None
+            self.ends_on = ends_on
+            self.ended = asyncio.Event()
+            self.stdin = self
+            self.signals = []
+
+        def close(self):
+            if self.ends_on == "eof":
+                self.ended.set()
+
+        async def communicate(self):
+            await self.ended.wait()
+            self.returncode = 0
+            return b"", b""
+
+        def killpg(self, pid, sig):
+            assert pid == self.pid
+            self.signals.append(sig)
+            if sig == signal.SIGKILL or (sig == signal.SIGTERM and self.ends_on == "term"):
+                self.ended.set()
+
+    async def reap(self, ends_on, **kwargs):
+        proc = self.Proc(ends_on)
+        real = asyncio.timeout
+        # No real time: every wait for the harness's own exit runs out at once.
+        with patch("asyncio.timeout", lambda _: real(0)), patch("os.killpg", proc.killpg), \
+                patch.object(driver, "end_tree", lambda *a, **k: None):
+            await driver.reap(proc, None, **kwargs)
+        return proc.signals
+
+    async def test_well_ended_harness_is_asked_to_end_before_it_is_killed(self):
+        self.assertEqual(await self.reap("term", stopped=False), [signal.SIGTERM])
+
+    async def test_one_that_does_not_end_is_killed(self):
+        self.assertEqual(await self.reap("never", stopped=False), [signal.SIGTERM, signal.SIGKILL])
+
+    async def test_a_stopped_turn_is_killed_at_once(self):
+        self.assertEqual(await self.reap("term", stopped=True), [signal.SIGKILL])
+
+    def test_antigravity_gets_time_to_exit_after_a_turn_that_ended_well(self):
+        self.assertGreaterEqual(driver.exit_grace("antigravity", stopped=False), 10)
+        self.assertEqual(driver.exit_grace("antigravity", stopped=True), 1)
+        for harness in ("codex", "grok", "muse"):
+            self.assertEqual(driver.exit_grace(harness, stopped=False), 1)
 
 
 class Protocol(unittest.TestCase):
@@ -233,6 +295,20 @@ class Protocol(unittest.TestCase):
                             [e["code"] for e in events if e["kind"] == "error"],
                             ["session-not-found"] if n == 10 and "missing" in args else [],
                         )
+
+    def test_startup_instructions_once_per_conversation(self):
+        # Grok and Muse have no system prompt: the AI's standing instructions go with the first prompt of a
+        # conversation the driver began, and never again, so a delivered bus message carries only itself (Johnny,
+        # 2026-12-01: the whole startup text sat in front of every message, and the turn grew until it compacted).
+        for h in ("grok", "muse"):
+            for args, expected in (([], [True, False]), (["--resume", "missing"], [True, False]),
+                                   (["--resume", "provider-session"], [False, False])):
+                with self.subTest(h=h, args=args), self.driver(h, *args) as (p, account):
+                    for n in (10, 11):
+                        self.assertEqual(self.reply(p, n)[-1]["outcome"], "ok")
+                    sent = [json.loads(line) for line in (account / "contexts.jsonl").read_text().splitlines()]
+                    self.assertEqual([s["carried"] for s in sent], expected, sent)
+                    self.assertEqual([s["began"] for s in sent], expected, sent)
 
     def test_primary_conversation_and_driver_restart(self):
         for harness in HARNESSES:
@@ -507,6 +583,38 @@ class Protocol(unittest.TestCase):
             self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], wake_reply)
             methods = (home / "methods.log").read_text().split()
             self.assertEqual((methods.count("initialize"), methods.count("turn/start")), (1, 1))
+
+    def test_muse_tools_forfeited_are_reconnected_and_a_host_left_without_them_is_replaced(self):
+        # models/ToolLink.tla, 2026-12-01: Muse forfeits its connection to the Nexus tools when a call passes its
+        # deadline, and reconnects it only when told. A sub-agent keeps the host past the turn, as one did that day.
+        def item(key, status):
+            return {"method": "item/started", "params": {"sessionId": "provider-session", "viewCursor": "c", "item": {
+                "itemId": key, "turnId": "t", "kind": "subagent", "status": status, "controlStatus": "running"}}}
+        forfeit = {"method": "mcpServer/forfeited", "params": {
+            "sessionId": "provider-session", "server": "nexus", "reason": "operationTimeout",
+            "consecutiveFailedReconnects": 0}}
+        for refuse in (False, True):
+            with self.subTest(refuse=refuse), self.driver("muse") as (p, home):
+                self.send(p, "server", features=["native-bus"])
+                (home / "muse-events.json").write_text(json.dumps([item("a", "inProgress"), forfeit]))
+                if refuse:
+                    (home / "reconnect-refuse").touch()
+                events = self.reply(p, 1)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                asked = home / "reconnects.jsonl"
+                for _ in range(100):    # the fake reads the request after the turn's own lines (a process: real time)
+                    if asked.exists() and len(asked.read_text().splitlines()) == (3 if refuse else 1):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual([json.loads(line) for line in asked.read_text().splitlines()],
+                                 [{"sessionId": "provider-session", "server": "nexus"}] * (3 if refuse else 1))
+                (home / "muse-events.json").unlink()
+                time.sleep(0.5)     # the refusals' answers read on the kept host before the next turn
+                events = self.reply(p, 2)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                methods = (home / "methods.log").read_text().split()
+                # Tools that could not be reconnected: the next turn runs on a new host. Reconnected: on the same one.
+                self.assertEqual(methods.count("initialize"), 2 if refuse else 1)
 
     def test_grok_reports_its_sub_agents(self):
         # Grok 1.0.88's own notifications during the prompt (fixtures/grok-1.0.88-task-*.json), on the fake's

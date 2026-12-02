@@ -1,9 +1,7 @@
 # The link's own libraries for iOS and iPadOS (included from cmake/ios.cmake): what the desktop build takes from the
-# machine (Homebrew's protobuf and protoc, the system's ssh) the iOS build compiles itself, each a pinned release,
-# checked by its SHA-256 and compiled from its own sources unmodified.
+# machine (the system's ssh) the iOS build compiles itself, each a pinned release, checked by its SHA-256 and compiled
+# from its own sources unmodified. mosh's Instruction message is nexus's own code on every platform (cmake/mosh.cmake).
 #
-# - protobuf's lite runtime (protobuf 3.21.12, BSD-3-Clause), for mosh's Instruction message (cmake/mosh.cmake), with
-#   protoc 21.12 for the Mac that builds, which generates code for that runtime.
 # - mbedTLS 3.6.8 (Apache-2.0), the crypto under libssh2.
 # - libssh2 1.11.1 (BSD-3-Clause) over mbedTLS, for the in-app ssh that runs `nexus-server new` (src/link/inapp_ssh.h):
 #   an iOS app cannot run /usr/bin/ssh.
@@ -11,37 +9,6 @@
 # Each builds with its own flags and -w: they are not ours to change, and nexus's warnings-as-errors cover nexus's code.
 
 include(FetchContent)
-
-# protoc runs on the Mac that builds, so it is the release built for macOS on Apple silicon (the arm64 build machines
-# cmake/ios.cmake requires), not one compiled here for iOS.
-set(nexus_protoc_dir "${CMAKE_BINARY_DIR}/protoc-21.12")
-set(nexus_protoc_zip "${nexus_protoc_dir}.zip")
-if(NOT EXISTS "${nexus_protoc_dir}/bin/protoc")
-    file(DOWNLOAD https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protoc-21.12-osx-aarch_64.zip
-        "${nexus_protoc_zip}"
-        EXPECTED_HASH SHA256=96839af0caed64352442fc8236f4bdf7c1cd6efcfaa98fa5db37307a73fc7c70
-        STATUS protoc_status)
-    list(GET protoc_status 0 protoc_code)
-    if(NOT protoc_code EQUAL 0)
-        message(FATAL_ERROR "nexus: downloading protoc 21.12 for the iOS build failed: ${protoc_status}")
-    endif()
-    file(ARCHIVE_EXTRACT INPUT "${nexus_protoc_zip}" DESTINATION "${nexus_protoc_dir}")
-    file(REMOVE "${nexus_protoc_zip}")
-endif()
-set(NEXUS_PROTOC "${nexus_protoc_dir}/bin/protoc")
-
-FetchContent_Declare(nexus_protobuf
-    URL https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protobuf-cpp-3.21.12.tar.gz
-    URL_HASH SHA256=4eab9b524aa5913c6fffb20b2a8abf5ef7f95a80bc0701f3a6dbb4c607f73460
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    EXCLUDE_FROM_ALL)
-set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(protobuf_BUILD_PROTOC_BINARIES OFF CACHE BOOL "" FORCE)
-set(protobuf_BUILD_LIBPROTOC OFF CACHE BOOL "" FORCE)
-set(protobuf_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-set(protobuf_WITH_ZLIB OFF CACHE BOOL "" FORCE)
-set(protobuf_INSTALL OFF CACHE BOOL "" FORCE)
-set(protobuf_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(nexus_mbedtls
     URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
@@ -64,15 +31,12 @@ FetchContent_Declare(nexus_libssh2
 
 # Their own CMake is written for older CMake policies, which this CMake warns of; they are not ours to change.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-FetchContent_MakeAvailable(nexus_protobuf nexus_mbedtls nexus_libssh2)
+FetchContent_MakeAvailable(nexus_mbedtls nexus_libssh2)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
 
-foreach(lib libprotobuf-lite mbedcrypto mbedx509 mbedtls)
+foreach(lib mbedcrypto mbedx509 mbedtls)
     target_compile_options(${lib} PRIVATE -w)
 endforeach()
-if(NOT TARGET protobuf::libprotobuf-lite)
-    add_library(protobuf::libprotobuf-lite ALIAS libprotobuf-lite)
-endif()
 
 set(nexus_libssh2_src "${nexus_libssh2_SOURCE_DIR}/src")
 add_library(nexus_libssh2 STATIC

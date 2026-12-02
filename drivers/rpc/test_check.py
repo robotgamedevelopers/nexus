@@ -191,6 +191,28 @@ class Check(unittest.TestCase):
                 self.assertEqual(hello["harness"], harness)
                 self.assertEqual((line, status), ({"kind": "ready"}, 0))
 
+    def test_a_tool_a_harness_refuses_fails_the_tools_step(self):
+        # nexus_sprint's action pattern as it shipped on 2026-11-30: Antigravity refused the toolbox and Emma's every
+        # session ended before a turn. The check (an install's canary runs it from the new build) names the tool, for
+        # every harness: a tool is listed to every one.
+        lookahead = r"^(?!(?:run|worker|dash)(?: |$))[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$"
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                line = self.failed(harness, "tools", env={"NEXUS_TEST_PLANT_SPRINT_PATTERN": lookahead})
+                self.assertIn("nexus_sprint", line["cause"])
+
+    def test_the_tools_step_reads_patterns_by_keyword(self):
+        from nexus_rpc import tool_check
+        good = {"type": "object", "properties": {"pattern": {"type": "string"}, "a": {"pattern": "^[a-z]+$"}}}
+        self.assertEqual(tool_check.problems([{"name": "t", "inputSchema": good}]), [])
+        for bad in (r"^(?=a)", r"(?<!a)b", r"(?>a)", r"(a)\1", r"a*+"):
+            with self.subTest(pattern=bad):
+                schema = {"type": "object", "properties": {"x": {"items": {"pattern": bad}}}}
+                self.assertEqual(len(tool_check.problems([{"name": "t", "inputSchema": schema}])), 1)
+        self.assertEqual(tool_check.problems([{"name": "t", "inputSchema": {"type": "string"}}]),
+                         ["t: its arguments are not an object"])
+        self.assertEqual(tool_check.problems(tool_check.every_tool()), [])
+
     def test_limit_is_listed_where_it_can_be_enforced(self):
         for harness in HARNESSES:
             with self.subTest(harness=harness):
