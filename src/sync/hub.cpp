@@ -2564,10 +2564,34 @@ std::pair<std::string, std::string> Hub::signInFlowAccount(std::uint64_t id) con
     return {};
 }
 
+namespace {
+
+// An account notice is not written again where the session's newest entry already says it: each abandoned sign-in
+// writes "ended without a login" and then its fresh flow's "needs signing in", which the window hides (sync/mirror.cpp),
+// so the look back passes over that hidden notice. Another entry in between, and the notice is written again.
+bool repeatsNewest(const std::vector<EntryRef>& transcript, const std::string& account, const std::string& text) {
+    const std::string hidden = signInNeededNotice(account);
+    for (auto it = transcript.rbegin(); it != transcript.rend(); ++it) {
+        const SessionEntry& e = **it;
+        if (e.kind != EntryKind::Notice || e.answer) {
+            return false;
+        }
+        if (e.text == text) {
+            return true;
+        }
+        if (e.text != hidden) {
+            return false;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 void Hub::noteAccount(const std::string& account, const std::string& text) {
     for (SessionId id : store_.ids()) {
         const StoredSession* s = store_.find(id);
-        if (s == nullptr || s->info.account != account) {
+        if (s == nullptr || s->info.account != account || repeatsNewest(s->transcript, account, text)) {
             continue;
         }
         std::string failed;
