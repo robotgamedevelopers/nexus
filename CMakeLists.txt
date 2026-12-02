@@ -105,12 +105,13 @@ FetchContent_Declare(prax
     # fork robotgamedevelopers/prax (branch test-bc: each fix a branch of its own, offered to Prax): a surface has no
     # buffer when it takes its role again (mutter dropped the connection on the second show of an overlay that hid
     # from inside a frame), and a Wayland window's swap chain presents the newest frame (the first present after a hide
-    # and a show blocked the window's thread for good). Prax is not patched here: the pin is a commit. Not in it: the
-    # fix for sway and other wlroots compositors with libdecor 0.2.2 (the fork's wayland-hide-frame-after-configure),
-    # which left GNOME's top bar over every show after the first; until Prax has one that suits both, the overlay
-    # runs on GNOME and is dropped by sway at its first show.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/aae741b50e9ee898056a809b1bc8a4e51e359206
-    URL_HASH SHA256=a8bf6c67af444229c69d2ac550938e1143a824fdcaa9caf3a3ed8c4b7017f95f
+    # and a show blocked the window's thread for good). And a third (the fork's wayland-hidden-frame-geometry,
+    # 25323d7b): a window made hidden commits a first libdecor state at its size before it hides, because libdecor
+    # 0.2.2 sets a 0x0 window geometry on a frame not yet committed, which wlroots compositors (sway) answer by dropping
+    # the client at the overlay's first show; mutter ignored it. Tested live on GNOME 46 and sway 1.9, Ubuntu 24.04,
+    # scales 1, 1.25 and 2. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/25323d7ba0412d3ba97912fdf5c34b161bdd0a9a
+    URL_HASH SHA256=28af165dc023d2ec317dbab14804f32bc939cb3462b70be32d50ea7870b83389
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
