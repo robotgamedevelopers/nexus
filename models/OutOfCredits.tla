@@ -326,9 +326,11 @@ SwitchModelWith(mode) ==
     /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, modelOut>>
 
 \* The person stops the work a model limit holds: the hold ends, nothing goes on (Supervisor::stop, clearContinuation).
+\* The red the hold alone carried (after a restart, when the limit's error is gone) goes with it: stopped, nothing
+\* pending, is grey; the limit's own error, still held, stays red.
 StopHeld ==
-    /\ pending /\ ~open /\ pending' = FALSE
-    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
+    /\ pending /\ ~open /\ pending' = FALSE /\ errored' \in {errored, FALSE}
+    /\ UNCHANGED <<credits, held, open, bubbles, said, sent, reset, given, account, outOn, blockedOn>>
     /\ UNCHANGED hubVars
     /\ UNCHANGED <<model, modelOut>>
 
