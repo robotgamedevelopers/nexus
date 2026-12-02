@@ -162,6 +162,18 @@ if(NEXUS_WINDOW_LOGIC)
     endif()
 endif()
 
+# The overlay's toggle (src/overlay_toggle.h), the Linux window's hotkey: its socket, for real, in a directory of its own
+# under /tmp. No Prax and no window, so it runs wherever nexus-server does, and so in every Linux job.
+if(NEXUS_SERVER_PARTS)
+    find_package(Threads REQUIRED)
+    add_executable(nexus_overlay_toggle_test overlay_toggle_test.cpp ${PROJECT_SOURCE_DIR}/src/overlay_toggle.cpp)
+    target_include_directories(nexus_overlay_toggle_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(nexus_overlay_toggle_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_overlay_toggle_test PRIVATE Threads::Threads)
+    add_test(NAME window_functional_overlay_toggle COMMAND nexus_overlay_toggle_test)
+    set_tests_properties(window_functional_overlay_toggle PROPERTIES LABELS functional TIMEOUT 30)
+endif()
+
 # What a terminal tab's shell is (src/terminal_launch.h): the login shell, or on Windows a WSL2 bash, and what the probe
 # of WSL2 means, from made-up results. Pure logic, on every platform.
 add_executable(nexus_terminal_launch_tests test_terminal_launch.cpp)
@@ -512,6 +524,13 @@ if(NEXUS_WINDOW)
         add_test(NAME window_functional_url_opener_${case} COMMAND nexus_url_opener_tests ${case})
         set_tests_properties(window_functional_url_opener_${case} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
+    # Linux: the window runs xdg-open itself (url_opener.h runOpener): its exit says whether a browser took the link,
+    # and nothing a handler prints reaches the window's stderr. Real processes and time: functional.
+    if(UNIX AND NOT APPLE)
+        add_test(NAME window_functional_url_opener_opener COMMAND nexus_url_opener_tests opener
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(window_functional_url_opener_opener PROPERTIES LABELS functional TIMEOUT 30)
+    endif()
 
     # `nexus --state` against a fixture state (fixtures/busy.state, written by tests/server's ais_functional_window
     # from the fake driver), with HOME an empty directory: it draws from the file alone (state_screenshot.cmake).

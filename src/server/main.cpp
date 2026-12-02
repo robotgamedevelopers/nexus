@@ -364,8 +364,10 @@ int nexusServerMain(int argc, char** argv) {
 #if defined(__APPLE__)
         ctx.macos = true;
 #endif
+        ctx.window = nexus::programHasWindow();
         char host[256] = {};
         if (gethostname(host, sizeof host - 1) == 0) ctx.hostName = host;
+        if (const char* desktop = std::getenv("XDG_CURRENT_DESKTOP")) ctx.desktop = desktop;
 #if !defined(__APPLE__)
         // Inside WSL the window is the Windows build (setup.h, --window); with no systemd the server has no login item.
         ctx.wsl = std::getenv("WSL_DISTRO_NAME") != nullptr || ::access("/proc/sys/fs/binfmt_misc/WSLInterop", F_OK) == 0;

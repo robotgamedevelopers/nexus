@@ -1,5 +1,9 @@
 # Installed builds
 
+**Setting nexus up on a machine for the first time? Stop here and follow [the setup guide](setup.md):
+`build/nexus-server setup` places the build, writes the login items and starts everything. This page is for packaging
+builds for many machines and for what setup does underneath; nothing on it is a step of a first install.**
+
 Building `nexus-server` also builds the roadmap and Cairn helpers with Go. Stage
 `nexus-roadmap` and `nexus-cairn` beside the server, with each tool's `LICENSE` as
 `nexus-roadmap.LICENSE` and `nexus-cairn.LICENSE`. Both come from MIT-licensed nova-tools
@@ -37,8 +41,10 @@ runs in server mode with a command line flag."). On macOS it is `Nexus.app`, who
 | under the name `nexus-link-relay` | the window's link inside WSL2, for the native window on Windows |
 
 The server word is a word, not a `--` flag, because the window already takes `--server HOST` (the machine whose server
-it shows), and the window takes no word of its own, so the two cannot be confused. Linux has no window: `nexus` with no
-server word says so and exits 2.
+it shows), and the window takes no word of its own, so the two cannot be confused. A Linux build without the window
+(a server's: `NEXUS_WINDOW` off, the default there) says so for `nexus` with no server word, and exits 2; a Linux
+desktop's build (`-DNEXUS_WINDOW=ON`) is the window too, a Wayland client, and its `nexus --toggle` asks the running
+window to show or hide, which is what the desktop's shortcut runs (src/overlay_toggle.h).
 
 No other program is built (Glenn, 2026-11-30: "The whole point is Nexus is single executable"). A new command is a
 word of this program, and what an AI uses is an MCP tool the server serves, never a program it runs. `build_unit_one_program`
