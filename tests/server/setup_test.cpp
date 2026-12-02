@@ -442,7 +442,8 @@ void kde() {
     CHECK(bus.keys[ours] == (Keys{{altGrave, 0, 0, 0}}) && bus.present.count(ours));
     CHECK(bus.keys.size() == 3);   // nothing else touched
     CHECK(readAll(file) == kdeDesktopEntry(toggle));
-    CHECK(has(readAll(file), "Exec=" + toggle + "\n") && has(readAll(file), "NoDisplay=true\n"));
+    CHECK(has(readAll(file), "Exec=" + toggle + "\n") && has(readAll(file), "NoDisplay=true\n") &&
+          has(readAll(file), "StartupNotify=false\n"));
     CHECK(k.did.size() == 3);
     CHECK(has(joined(k.did), "took Alt-` from KWin's \"Walk Through Windows of Current Application\" and Alt-~ from "
                              "\"Walk Through Windows of Current Application (Reverse)\""));

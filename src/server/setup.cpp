@@ -519,6 +519,9 @@ std::string kdeDesktopEntry(const std::string& toggle) {
     out += "Comment=Show or hide Nexus (Alt-`, bound by nexus server setup)\n";
     out += "Exec=" + exec + "\n";
     out += "NoDisplay=true\n";
+    // `nexus --toggle` opens no window of its own: without this, each press shows Plasma's launch feedback (a busy
+    // cursor and a task-bar entry) until it times out.
+    out += "StartupNotify=false\n";
     return out;
 }
 

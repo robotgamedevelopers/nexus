@@ -155,8 +155,8 @@ struct KdeHotkey {
 inline constexpr const char* kKdeDesktopFile = "nexus-toggle.desktop";
 KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const std::string& toggle,
                     const std::function<Run(const std::vector<std::string>& argv)>& run);
-// The desktop entry kglobalaccel launches on Alt-`: hidden from menus, running `toggle` (its Exec, quoted as the
-// Desktop Entry Specification says).
+// The desktop entry kglobalaccel launches on Alt-`: hidden from menus, with no launch feedback, running `toggle` (its
+// Exec, quoted as the Desktop Entry Specification says).
 std::string kdeDesktopEntry(const std::string& toggle);
 
 // The drivers file for one AI: the installing harness as the primary conversation (server/driver_table.h).
