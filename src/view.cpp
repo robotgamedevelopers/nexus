@@ -4316,7 +4316,8 @@ struct Builder {
         PrTextFont* font = helpFont(size, look.ui.bold_weight);
         const float textWidth = std::max(1.f, maxWidth - 2 * (edge + pad));
         const int lines = std::max(1, int(std::floor((maxHeight - 2 * (edge + pad)) / lineHeight)));
-        const std::string shown = goalFitted(goal, font, textWidth, lines, lineHeight);
+        float widest = textWidth;
+        const std::string shown = goalFitted(goal, font, textWidth, lines, lineHeight, widest);
 
         const auto styled = [&](const PrLayoutBoxStyle& box, const PrLayoutFlexStyle& flex,
                                 const PrLayoutDecorationStyle& decoration, bool hit) {
@@ -4362,6 +4363,9 @@ struct Builder {
         box.boxSizing = PrLayoutBoxSizing_BorderBox;
         box.display = PrLayoutDisplay_Block;
         box.minWidth = px(0);
+        // As wide as its widest line, so the outline hugs the text even where it wraps (a wrapped block alone would take
+        // the whole width it may have); a pixel to spare, so the line the measure fitted fits the layout too.
+        box.width = px(std::min(maxWidth, std::ceil(widest) + 1 + 2 * (edge + pad)));
         box.maxWidth = px(maxWidth);
         box.maxHeight = px(maxHeight);
         box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;
@@ -4397,8 +4401,9 @@ struct Builder {
     }
 
     // `goal` as the goal's box shows it: whole when it wraps to at most `lines` lines `width` px wide in `font`, else the
-    // longest start of it that, ended with "…", does.
-    std::string goalFitted(const std::string& goal, PrTextFont* font, float width, int lines, float lineHeight) {
+    // longest start of it that, ended with "…", does. `widest` is the advance of its widest line.
+    std::string goalFitted(const std::string& goal, PrTextFont* font, float width, int lines, float lineHeight,
+                           float& widest) {
         if (!view.windowShaper && !fallbackTabShaper)
             fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
         auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
@@ -4410,7 +4415,14 @@ struct Builder {
             prTextLayoutSet(tabLayout.get(), &desc);
             return prTextLayoutLineCount(tabLayout.get()) <= uint32_t(lines);
         };
-        if (fits(goal)) return goal;
+        const auto measured = [&](std::string shown) {
+            fits(shown);
+            widest = 0;
+            for (uint32_t i = 0; i < prTextLayoutLineCount(tabLayout.get()); ++i)
+                widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            return shown;
+        };
+        if (fits(goal)) return measured(goal);
         const auto cut = [&](size_t at) {
             std::string out = goal.substr(0, at);
             while (!out.empty() && (out.back() == ' ' || out.back() == '\n' || out.back() == '\t')) out.pop_back();
@@ -4424,7 +4436,7 @@ struct Builder {
             const size_t mid = lo + (hi - lo) / 2;
             if (fits(cut(starts[mid]))) lo = mid + 1; else hi = mid;
         }
-        return lo == 0 ? std::string("…") : cut(starts[lo - 1]);
+        return measured(lo == 0 ? std::string("…") : cut(starts[lo - 1]));
     }
 
     // `composing`: an input method was composing in the prompt before this round's events (read in build).

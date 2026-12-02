@@ -8314,12 +8314,15 @@ void activeGoalOverlay() {
     const auto& s = h.look.transcriptStyle;
     const float k = h.look.ui.scale(h.look.textSteps);
     const auto checkPlace = [&] {
-        const auto b = h.bounds(h.view.goalBox), t = h.bounds(h.findText(h.view.goalBox, h.view.goal(h.model.tab(0).id)));
+        const auto leaf = h.findText(h.view.goalBox, h.view.goal(h.model.tab(0).id));
+        const auto b = h.bounds(h.view.goalBox), t = h.bounds(prLayoutNodeParent(h.tree, leaf)), line = h.bounds(leaf);
         const auto area = h.bounds(h.view.transcript);
         const float inset = (s.goalOutlineWidth + s.goalPadding) * k;
-        // The outline hugs the text: its bounds are the text's plus the padding and the outline, evenly.
+        // The outline hugs the text: its bounds are the text's plus the padding and the outline, evenly, and the text's
+        // box is as wide as its widest line (to the pixel the measure spares).
         CHECK(near(b.left, t.left - inset) && near(b.right, t.right + inset));
         CHECK(near(b.top, t.top - inset) && near(b.bottom, t.bottom + inset));
+        CHECK((t.right - t.left) - (line.right - line.left) < 2.5f);
         // Centred across the output area, inside it, footer_padding below its top edge.
         CHECK(near((b.left + b.right) / 2, (area.left + area.right) / 2));
         CHECK(near(b.top, area.top + h.look.ui.footer_padding * k));
@@ -8341,7 +8344,13 @@ void activeGoalOverlay() {
         CHECK(prLayoutBoxStyleRecord(h.tree, r.groups[PrLayoutGroup_Box]).position == PrLayoutPosition_Fixed);
         CHECK(prLayoutEffectStyleRecord(h.tree, r.groups[PrLayoutGroup_Effect]).zIndex >= 2);
         CHECK(prLayoutColorStyleRecord(h.tree, r.groups[PrLayoutGroup_Color]).pointerEvents == PrLayoutPointerEvents_None);
-        CHECK(prLayoutTreeFrameOrder(h.tree, layer) > prLayoutTreeFrameOrder(h.tree, h.view.transcript));
+        // After the transcript among the window's children.
+        auto branch = h.view.transcript;
+        while (branch != kPrLayoutNodeNone && prLayoutNodeParent(h.tree, branch) != prLayoutNodeParent(h.tree, layer))
+            branch = prLayoutNodeParent(h.tree, branch);
+        bool after = false;
+        for (auto n = branch; n != kPrLayoutNodeNone && !after; n = prLayoutNodeNextSibling(h.tree, n)) after = n == layer;
+        CHECK(branch != kPrLayoutNodeNone && after);
     }
     // The outline is the prompt caret's orange, pulsing, past SDR on a display with headroom.
     auto borderColor = [&] {
