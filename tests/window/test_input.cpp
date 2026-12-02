@@ -3189,7 +3189,10 @@ void longInlineCommandWrapsInTheReply() {
         Harness h;
         h.extent = h.view.extent = {layout.width, 1400};
         h.view.askedTextSteps = layout.zoom;
-        h.model.append(0, {EntryKind::AI, intro});
+        // The reference runs on past "wrapper:" for lines more, so its last line (where the orphan rule may move a
+        // word) is far from it in both; up to "wrapper:" the two wrap word for word alike.
+        h.model.append(0, {EntryKind::AI, intro + " and then it ran on for a good while longer than anyone thought it would, "
+            "line after line of the same words, until it stopped at last on its own."});
         // A single LF before the backtick is a Markdown soft break. The paragraph's last word still fits
         // exactly where it would have appeared without the following inline command.
         h.model.append(0, {EntryKind::AI, intro + "\n`" + command + "`"});
@@ -3202,7 +3205,7 @@ void longInlineCommandWrapsInTheReply() {
         CHECK(entries.size() == 2);
         if (entries.size() != 2) continue;
         const auto wrapperPosition = [&](PrLayoutNode entry, const std::string& text) {
-            const auto body = h.findText(entry, text);
+            const auto body = h.findTextStarting(entry, text);
             const auto heading = h.findText(entry, lead);
             PrLayoutRect word{};
             CHECK(body && heading);
@@ -9110,13 +9113,30 @@ void compactWidthRepliesTakeTheWholeColumn() {
     h.frame();
     const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.f; };
     const auto widths = [&](float* text, float* column) {
+        // The reply's lines, across every leaf it is drawn in (an orphan break draws a paragraph as two leaves).
         const auto entries = h.entries();
-        const PrLayoutNode body = entries.empty() ? kPrLayoutNodeNone : h.findText(entries.back(), reply);
-        CHECK(body != kPrLayoutNodeNone);
-        if (body == kPrLayoutNodeNone) return;
-        const PrRect r = h.bounds(body);
+        const PrLayoutNode first = entries.empty() ? kPrLayoutNodeNone : h.findTextStarting(entries.back(), "The nightly");
+        CHECK(first != kPrLayoutNodeNone);
+        if (first == kPrLayoutNodeNone) return;
+        float left = 1e9f, right = -1e9f;
+        std::vector<PrLayoutNode> stack{entries.back()};
+        while (!stack.empty()) {
+            const auto node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const auto raw = prLayoutNodeText(h.tree, node);
+                PrLayoutRect lines[16]{};
+                const auto n = prLayoutNodeTextRangeBoxes(h.tree, node, 0, uint32_t(raw.size), PrLayoutCoordinates_Viewport, lines, 16);
+                for (uint32_t i = 0; i < n && i < 16; ++i) {
+                    left = std::min(left, prLayoutUnitToPx(lines[i].left));
+                    right = std::max(right, prLayoutUnitToPx(lines[i].right));
+                }
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
         const PrRect c = h.bounds(h.view.items[h.active().id].column);
-        *text = r.right - r.left;
+        *text = right - left;
         *column = c.right - c.left;
     };
     float text = 0, column = 0;

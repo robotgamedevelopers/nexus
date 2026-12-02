@@ -102,6 +102,10 @@ std::size_t replyOrphanBreak(std::string_view text, float width, Measure measure
             if (measure(slice) > width) break;
             ++j;
         }
+        // A word wider than the line is split inside the word by the layout, which this greedy count does not do: past
+        // it the simulated lines are not the drawn ones, so the paragraph keeps the layout's own breaks.
+        if (j == i + 1 && measure(text.substr(words[i].begin, words[i].end - words[i].begin)) > width)
+            return std::string_view::npos;
         lines.push_back(Line{i, j});
         i = j;
     }

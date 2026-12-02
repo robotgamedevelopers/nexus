@@ -103,6 +103,16 @@ void singleWordLineStays() {
         nexus::replyGreedyLines(text, width, bytes));
 }
 
+
+// A word wider than the line (a long path, inline code) is split inside the word by the layout, not put on a line of
+// its own as the greedy count would: the paragraph keeps the layout's breaks, though the count finds an orphan after it.
+void overlongWordKeepsTheLayoutsBreaks() {
+    const std::string text = std::string(30, 'x') + " eeee ffff gggg hhhh i";
+    constexpr float width = 20;
+    show("overlong", text, width);
+    CHECK(nexus::replyOrphanBreak(text, width, bytes) == std::string_view::npos);
+
+}
 } // namespace
 
 int main() {
@@ -111,6 +121,7 @@ int main() {
     pullThatCannotFitStays();
     longLastWordStays();
     singleWordLineStays();
+    overlongWordKeepsTheLayoutsBreaks();
     if (failures) {
         std::fprintf(stderr, "%d reply orphan checks failed\n", failures);
         return 1;
