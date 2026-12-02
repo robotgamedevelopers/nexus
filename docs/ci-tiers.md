@@ -75,6 +75,28 @@ schema must pass:
 `--selftest` first plants, in a copy of the rpc dump, a pattern only one engine refuses (the lookahead of 2026-11-30,
 a Python named group, a `\p` class), and each check must refuse its own.
 
+## The harness smoke
+
+A schema can be valid and the toolbox still not build: a binding that lists nothing, a server that does not answer,
+a tool the harness refuses for a reason the schema check does not know. So every pull request also starts each
+driver against an offline fake of its harness and requires the harness's toolbox to build from the driver's own MCP
+server, with every binding on, and a turn to be answered:
+
+- `drivers/rpc/test_harness_smoke.py` (the `server-policy` job): Codex, Antigravity, Grok and Muse, each the real rpc
+  driver over `fake_harness.py`, which at session open asks the driver's socket `initialize` and `tools/list`, as the
+  harness does, and refuses the toolbox as the harness does (arguments that are not an object; for Antigravity a
+  pattern Go's regexp lacks), ending the session with Antigravity's own error. Its reversed witness plants the
+  pattern of 2026-11-30 in `nexus_sprint`: Antigravity's turn must not run, Codex's must.
+- `drivers/claude/test/unit/smoke.test.ts` (the `claude-driver` job): the Claude driver started over its fake
+  harness, and the MCP server made from the start it hands the harness (`nexusMcpServer`, the one `main.ts` gives
+  Claude) listing every tool over an in-memory transport.
+
+What no smoke has yet: a recording of each real harness's own `tools/list` exchange and toolbox check. The fakes
+refuse what is known to be refused (Antigravity's RE2, 2026-12-01); the rest of what Codex, Grok, Muse, Antigravity
+and Claude Code check when they build a toolbox is not recorded in the repository, and each of their CLIs needs a
+signed-in account to start a session, so no job runs them per pull request. The install's canary (docs/builds.md,
+"The canary") runs the new build's drivers on the machine itself before a swap is kept.
+
 By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device` and `ios-simulator`, and
 
 - `watch`: the Apple Watch core's unit tests (the still-frames test among them) from the watch's own build (`cmake -S watch`, where every test is a fast unit test, so it selects `-L unit`), and the watchOS app compiled for the simulator and a watch (docs/watch.md). nexus's own build leaves the watch out of its default targets; the nightly builds its walks and speech tools by name.
