@@ -385,6 +385,12 @@ struct View {
     std::vector<PrLayoutNode> promptQuoteBars;  // the bars drawn beside the prompt's quotes this round, in draft order
     // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
     std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
+    // A sent bubble's balanced width (balancedSentMaxWidth) by its text, face and room, emptied past 512, so a bubble is
+    // measured once, not per round: a round that draws it again only looks it up.
+    std::unordered_map<std::string, float> balancedWidths;
+    // Text layouts made to typeset bubbles (balance, orphans) since the view began; a round served from the caches adds
+    // none (window_functional_sent_balance, window_functional_reply_orphans).
+    std::size_t typesetLayouts = 0;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
     // Faces a run's look needs that no kit role has (a bold prompt, bold italic for emphasis in bold text), each
     // made once for its family and style (madeFace).

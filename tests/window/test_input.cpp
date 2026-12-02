@@ -3259,6 +3259,157 @@ void personBubblesWrapFromTheRight() {
     }
 }
 
+// Line boxes of the first text under `entry`: one line per distinct top, its width the span of its boxes.
+struct BubbleWrap {
+    int lines = 0;
+    float bubble = 0;
+    float row = 0;
+    float bubbleRight = 0;
+    float rowRight = 0;
+    float widest = 0;
+    float last = 0;
+};
+
+BubbleWrap bubbleWrap(const Harness& h, PrLayoutNode entry) {
+    BubbleWrap w;
+    const auto row = h.bounds(entry);
+    const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
+    w.bubble = bubble.right - bubble.left;
+    w.row = row.right - row.left;
+    w.bubbleRight = bubble.right;
+    w.rowRight = row.right;
+    const auto leaf = h.findTextStarting(entry, "");
+    if (!leaf) return w;
+    const auto raw = prLayoutNodeText(h.tree, leaf);
+    PrLayoutRect boxes[64]{};
+    const auto count = std::min<uint32_t>(64, prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, uint32_t(raw.size),
+        PrLayoutCoordinates_Viewport, boxes, 64));
+    float top[64]{};
+    float left[64]{};
+    float right[64]{};
+    for (uint32_t i = 0; i < count; ++i) {
+        const float t = prLayoutUnitToPx(boxes[i].top);
+        const float l = prLayoutUnitToPx(boxes[i].left);
+        const float r = prLayoutUnitToPx(boxes[i].right);
+        int line = -1;
+        for (int j = 0; j < w.lines; ++j)
+            if (std::abs(top[j] - t) < 0.5f) { line = j; break; }
+        if (line < 0) {
+            line = w.lines;
+            top[w.lines] = t;
+            left[w.lines] = l;
+            right[w.lines] = r;
+            ++w.lines;
+        } else {
+            left[line] = std::min(left[line], l);
+            right[line] = std::max(right[line], r);
+        }
+    }
+    for (int j = 0; j < w.lines; ++j) {
+        const float span = right[j] - left[j];
+        w.widest = std::max(w.widest, span);
+        w.last = span;
+    }
+    return w;
+}
+
+// A sent bubble of up to 4 lines takes the narrowest width that keeps that line count. A longer one keeps the cap.
+// An AI reply of the same words stays at the reply width. The counts 2, 3, 4 and 5+ all occur for n from 1 to 16 at 1200.
+void sentBubblesBalanceShortWraps() {
+    constexpr float viewport = 1200.f;
+    bool seen[6]{};
+    const std::string unit = "alpha bravo charlie delta ";
+    for (int n = 1; n <= 16; ++n) {
+        Harness h;
+        h.extent = h.view.extent = {viewport, 2000};
+        std::string text;
+        for (int i = 0; i < n; ++i) text += unit;
+        text += "zz";
+        h.model.append(0, {EntryKind::Person, text});
+        h.model.append(0, {EntryKind::AI, text});
+        h.frame();
+        h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 2);
+        if (entries.size() != 2) continue;
+        const auto person = bubbleWrap(h, entries[0]);
+        const auto ai = bubbleWrap(h, entries[1]);
+        const float cap = std::min(viewport / 2, person.row * 2 / 3);
+        std::printf("n=%d person lines=%d bubble=%.1f cap=%.1f widest=%.1f last=%.1f ai lines=%d bubble=%.1f row=%.1f\n",
+            n, person.lines, person.bubble, cap, person.widest, person.last, ai.lines, ai.bubble, ai.row);
+        CHECK(near(person.bubbleRight, person.rowRight));
+        CHECK(std::abs(ai.bubble - ai.row * 2.f / 3.f) < 1.f);
+        // Balancing never changes the line count, so person.lines is the count at the cap. Which n gives which count
+        // depends on the face (the regular weight is narrower than the bold this test was first written for), so the
+        // checks go by the count: two to four lines balanced (no stub: the last line most of the widest, the bubble
+        // inside the cap), five and more on the cap, one line its own width.
+        if (person.lines >= 2 && person.lines <= 4) {
+            seen[person.lines] = true;
+            CHECK(person.bubble <= cap + 1.f);
+            CHECK(person.last >= person.widest * 0.6f);
+        }
+        if (person.lines >= 5) {
+            seen[5] = true;
+            CHECK(near(person.bubble, cap));
+        }
+        if (n == 1) CHECK(person.lines == 1 && person.bubble < cap - 24);
+    }
+    CHECK(seen[2] && seen[3] && seen[4] && seen[5]);
+    Harness one;
+    one.extent = one.view.extent = {viewport, 800};
+    one.model.append(0, {EntryKind::Person, "Hi"});
+    one.frame();
+    one.frame();
+    const auto hi = bubbleWrap(one, one.entries().front());
+    const float hiCap = std::min(viewport / 2, hi.row * 2 / 3);
+    std::printf("hi lines=%d bubble=%.1f cap=%.1f\n", hi.lines, hi.bubble, hiCap);
+    CHECK(hi.lines == 1);
+    CHECK(hi.bubble < hiCap - 24);
+    CHECK(near(hi.bubbleRight, hi.rowRight));
+    Harness held;
+    held.extent = held.view.extent = {viewport, 800};
+    std::string shortText;
+    for (int i = 0; i < 2; ++i) shortText += unit;
+    shortText += "zz";
+    held.model.set_draft(0, shortText);
+    held.model.hold_draft(0);
+    held.frame();
+    held.frame();
+    const auto waiting = bubbleWrap(held, held.entries().back());
+    const float heldCap = std::min(viewport / 2, waiting.row * 2 / 3);
+    std::printf("held lines=%d bubble=%.1f cap=%.1f\n", waiting.lines, waiting.bubble, heldCap);
+    CHECK(waiting.lines == 2);
+    CHECK(waiting.bubble < heldCap - 24);
+    CHECK(near(waiting.bubbleRight, waiting.rowRight));
+}
+
+// A balanced bubble is measured once: the rounds after the first that draw the same bubbles at the same width make no
+// text layout for the balance (View::balancedWidths). A new width measures again, once. Red when the balance measures per
+// round (its binary search lays the text out about ten times a bubble).
+void sentBalanceMeasuresOnce() {
+    Harness h;
+    h.extent = h.view.extent = {1200, 2000};
+    std::string text;
+    for (int i = 0; i < 2; ++i) text += "alpha bravo charlie delta ";
+    text += "zz";
+    for (int i = 0; i < 6; ++i) h.model.append(0, {EntryKind::Person, text + " " + std::to_string(i)});
+    h.frame();
+    h.frame();
+    const auto first = h.view.typesetLayouts;
+    for (int i = 0; i < 4; ++i) h.frame();
+    const auto again = h.view.typesetLayouts;
+    std::fprintf(stderr, "balance layouts: first frames %zu, four more frames %zu\n", first, again - first);
+    CHECK(first > 0);
+    CHECK(again == first);
+    h.extent = h.view.extent = {1000, 2000};
+    h.frame();
+    h.frame();
+    const auto resized = h.view.typesetLayouts;
+    for (int i = 0; i < 4; ++i) h.frame();
+    CHECK(resized > again);
+    CHECK(h.view.typesetLayouts == resized);
+}
+
 void workLinesClipAtReplyWidth() {
     for (const float viewport : {650.f, 1000.f, 1600.f}) {
         Harness h;
@@ -9539,6 +9690,7 @@ int promptMarkdownCost() {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
@@ -10274,6 +10426,8 @@ int main(int argc, char** argv) {
     toolLinesShowLinks();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
+    sentBubblesBalanceShortWraps();
+    sentBalanceMeasuresOnce();
     workLinesClipAtReplyWidth();
     warningsUseReplyWidthFromTheLeft();
     conversationBubblesAndSignInCard();

@@ -273,6 +273,9 @@ if(NEXUS_WINDOW)
     add_test(NAME window_input COMMAND nexus_input_tests)
     add_test(NAME window_functional_reply_measure COMMAND nexus_input_tests --reply-measure)
     set_tests_properties(window_functional_reply_measure PROPERTIES LABELS functional TIMEOUT 60)
+    # Sent bubbles of 2-4 lines use the narrowest width that keeps that line count.
+    add_test(NAME window_functional_sent_balance COMMAND nexus_input_tests --balance)
+    set_tests_properties(window_functional_sent_balance PROPERTIES LABELS functional TIMEOUT 60)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
     # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
     add_test(NAME window_functional_edges COMMAND nexus_input_tests --edges)
