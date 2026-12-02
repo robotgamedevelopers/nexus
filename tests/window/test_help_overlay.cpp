@@ -499,6 +499,20 @@ void resize() {
 // planHelp: as the window widens the columns never fall, two or more stand the sections side by side, and the count
 // follows the policy's numbers: a wider gap or a lower max_columns moves the breakpoints. Plants: a fixed column count;
 // ignore column_gap.
+// The shipped sheet fits a common window whole, nothing below the fold: at the reference size and at 2560x1440 the
+// plan is no taller than the window, the sections side by side, and the window has nothing to scroll. Plant: plan
+// at the window's type scale alone (no shrink to fit): 2560x1440 overflows.
+void wholeSheetFits() {
+    for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{2560, 1440}}) {
+        Window w(size);
+        w.commandQuestion();
+        w.frame();
+        CHECK(w.view.help.open);
+        CHECK(!w.view.help.plan.stacked);
+        CHECK(w.view.help.plan.height <= size.y + 0.5f);
+    }
+}
+
 void breakpoints() {
     HelpSheet sheet;
     std::string why;
@@ -1052,6 +1066,7 @@ int main(int argc, char** argv) {
     stillFrames();
     scrolling();
     resize();
+    wholeSheetFits();
     breakpoints();
     everyBindingOnTheSheet();
     reboundAndRegrouped();
