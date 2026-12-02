@@ -84,6 +84,48 @@ void drivers() {
     CHECK(sp.drivers.empty());
 }
 
+// The installing AI's name (docs/setup.md, "Your name"; docs/accounts.md, "An AI's name"): with --name, the drivers
+// file says it (primary-name) and the server reads it as the tab's label, never as part of the conversation's
+// identity; without, no line, and the tab is the harness's product. A bad primary-name line is an error, never ignored.
+void name() {
+    const DriverPaths p{"/h/v/bin/python", "/opt/homebrew/bin/node", "/h/main.js", "/usr/local/bin/codex"};
+    Options o;
+    CHECK(tabLine(o) == "tab: Claude (no name given)");
+    const std::string plain = driversText(o, "/h/NexusWorkspaces/claude", p);
+    CHECK(!has(plain, "primary-name"));
+    const DriverTable t = parseDriverTable(plain, "/h");
+    CHECK(t.errors.empty() && t.primary && t.primary->name.empty());
+    o.harness = "codex";
+    CHECK(tabLine(o) == "tab: ChatGPT (no name given)");
+    o.harness = "antigravity";
+    CHECK(tabLine(o) == "tab: Gemini (no name given)");
+    o.harness = "claude";
+    o.name = "Rowan";
+    CHECK(tabLine(o) == "tab: Rowan");
+    const std::string named = driversText(o, "/h/NexusWorkspaces/claude", p);
+    CHECK(has(named, "\nprimary-name Rowan\n"));
+    const DriverTable n = parseDriverTable(named, "/h");
+    CHECK(n.errors.empty() && n.primary && n.primary->name == "Rowan" && n.primary->shownName() == "Rowan");
+    CHECK(t.primary->shownName() == "Claude");   // check-ais's "primary conversation: Claude (claude) ..."
+    // A rename keeps the conversation: the name is not in its instance.
+    CHECK(n.primary->instance() == t.primary->instance());
+    // A primary-name that is not a name, or a second one: an error with its line.
+    const DriverTable bad = parseDriverTable(plain + "primary-name My Name\n", "/h");
+    CHECK(!bad.errors.empty() && has(bad.errors.front(), "primary-name <name>"));
+    const DriverTable twice = parseDriverTable(named + "primary-name Ash\n", "/h");
+    CHECK(!twice.errors.empty());
+
+    // On the command line: a name AI names take, else a usage error saying the rule; nothing runs either way.
+    Context ctx;
+    ctx.home = "/h";
+    ctx.serverDir = "/h/.nexus/server";
+    Result r;
+    CHECK(command(ctx, {"--name", "My Name"}, r) == kExitUsage && has(joined(r.err), "an AI's name is 1 to 64"));
+    CHECK(command(ctx, {"--name", ".hidden"}, r) == kExitUsage);
+    CHECK(command(ctx, {"--name"}, r) == kExitUsage);
+    CHECK(has(help(), "--name NAME"));
+}
+
 void ctest() {
     std::string why;
     CHECK(testsPassed("...\n100% tests passed, 0 tests failed out of 276\n", &why) == 276);
@@ -135,8 +177,9 @@ int main(int argc, char** argv) {
     else if (group == "ctest") ctest();
     else if (group == "tree") tree();
     else if (group == "usage") usage();
+    else if (group == "name") name();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|ctest|tree|usage\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|ctest|tree|usage|name\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

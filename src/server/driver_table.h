@@ -45,7 +45,10 @@ struct DriverTable {
     };
     struct Primary {
         std::string harness, account, cwd, resume;
+        std::string name{};   // primary-name: the name the AI goes by, shown on its tab; never in instance()
         std::string instance() const;
+        // What its tab is called (docs/accounts.md, "An AI's name"): its name, else its harness's product.
+        std::string shownName() const;
         bool matches(const sync::SessionInfo& info) const;
     };
     std::optional<Primary> primary;

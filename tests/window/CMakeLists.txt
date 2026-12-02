@@ -302,6 +302,14 @@ if(NEXUS_WINDOW)
     # (Glenn, 2026-12-01: "This is too much vertical space").
     add_test(NAME window_quote_gap_screenshot COMMAND nexus_input_tests --quote-gap-shot ${CMAKE_CURRENT_BINARY_DIR}/quote_gap.png)
     set_tests_properties(window_quote_gap_screenshot PROPERTIES LABELS functional TIMEOUT 30)
+    # Markdown renders in the prompt as it is typed, as the sent bubble draws it (Glenn, 2026-12-01: "the idea is that
+    # markdown renders as it's typed"): emphasis italic at the prompt's weight, strong, inline code, its markers dimmed;
+    # no jump, the caret and the selection exact. The shot draws his sentence in the bubble and the prompt.
+    add_test(NAME window_functional_prompt_markdown COMMAND nexus_input_tests --prompt-markdown)
+    set_tests_properties(window_functional_prompt_markdown PROPERTIES LABELS functional TIMEOUT 30)
+    add_test(NAME window_functional_prompt_markdown_shot COMMAND nexus_input_tests --prompt-markdown-shot
+        ${CMAKE_CURRENT_BINARY_DIR}/prompt_markdown.png)
+    set_tests_properties(window_functional_prompt_markdown_shot PROPERTIES LABELS functional TIMEOUT 30)
     # No AIs: the notice alone, in the whole window's middle (#212).
     add_test(NAME window_functional_no_ais COMMAND nexus_input_tests --no-ais)
     set_tests_properties(window_functional_no_ais PROPERTIES LABELS functional TIMEOUT 30)

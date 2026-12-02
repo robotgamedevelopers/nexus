@@ -1,8 +1,8 @@
 // Setup (docs/setup.md; docs/builds.md "First install"): the first install of nexus on this machine, from the build
 // tree just built, in one command. A person's own AI runs it; the person does only the sign-in, in Nexus's own window.
 //
-//   nexus server setup [--harness claude|codex|antigravity|grok|muse] [--account NAME] [--workspace DIR]
-//                      [--binary PATH] [--no-login-item] [--dry-run] [--dir DIR]
+//   nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]
+//                      [--workspace DIR] [--binary PATH] [--no-login-item] [--dry-run] [--dir DIR]
 //
 // The steps, each one done only when it is not done already, so that a second run changes nothing:
 //   check      run from a build tree (its CMakeCache.txt names the checkout); the server directory holds no server
@@ -17,7 +17,8 @@
 //              and nexus_rpc, never outside the server directory
 //   config     the drivers file for one AI, the installing harness on the account NAME (default main) in the
 //              workspace (default ~/NexusWorkspaces/<harness>), and the server config's `claude` program; a file
-//              already there is left as it is and said
+//              already there is left as it is and said. --name: the name the installing AI goes by, which its tab
+//              shows (primary-name); none, the tab shows its harness's product (Claude, ChatGPT, Gemini, Grok, Muse)
 //   links      ~/.local/bin/nexus-server and ~/.local/bin/nexus-receive (default directory only)
 //   login item the launch agent (macOS, and the window's own at login) or the systemd user unit (Linux), written
 //              under HOME and registered with the service manager; --no-login-item writes it and registers nothing,
@@ -57,6 +58,7 @@ struct Context {
 
 struct Options {
     std::string harness = "claude";
+    std::string name;        // --name: the name the installing AI goes by, on its tab; empty: its harness's product
     std::string account = "main";
     std::string workspace;   // empty: ~/NexusWorkspaces/<harness>
     std::string binary;      // the harness program for codex, antigravity, grok, muse (empty: found on the PATH)
@@ -115,6 +117,10 @@ struct DriverPaths {
     std::string binary;      // other harnesses: their program
 };
 std::string driversText(const Options& o, const std::string& workspace, const DriverPaths& p);
+
+// What the primary conversation's tab is called, as setup prints it: "tab: Rowan" for --name Rowan, else "tab: Claude
+// (no name given)", the harness's product (docs/accounts.md, "An AI's name").
+std::string tabLine(const Options& o);
 
 // `ctest` output: the number of tests that ran when all passed, else 0 with why.
 std::size_t testsPassed(const std::string& ctestOutput, std::string* why);

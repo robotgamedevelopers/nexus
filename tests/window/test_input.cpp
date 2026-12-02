@@ -1754,6 +1754,31 @@ int promptShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+// The owner's sentence (Glenn, 2026-12-01), then a line of every other inline style.
+const std::string kItalicSentence = "This is testing markdown *cursive*. Notice how it doesn't work in prompt.";
+const std::string kInlineStyles = "_under_, **strong**, ***both***, `code`, ~~strike~~ and https://example.com";
+
+// `nexus_input_tests --prompt-markdown-shot FILE`: the person's sent bubble and, under it, the prompt holding the same
+// Markdown as it is typed, at 2x as the window draws them (offscreen.h): what the bubble shows, the prompt shows.
+// With CARET, the prompt's caret stands at that offset, as a person editing there puts it.
+int promptMarkdownShot(const char* path, int caret = -1) {
+    Harness h;
+    h.extent = h.view.extent = {1200, 520};
+    const std::string text = kItalicSentence + "\n" + kInlineStyles;
+    h.model.append(0, {EntryKind::Person, text});
+    h.model.set_draft(0, text);
+    h.frame();
+    h.frame();
+    h.view.prompted = ~std::size_t(0);
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 2; ++i) shot.frame();
+    // The shot draws its own ui: the caret is set in it, between its frames, where its prompt reads it.
+    if (caret >= 0)
+        prUiTextEditSetSelection(shot.ui(), h.view.prompt, PrUiTextSelection{uint32_t(caret), uint32_t(caret)});
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
 PrLayoutDecorationStyle decorationOf(const Harness& h, PrLayoutNode node) {
     if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) return prLayoutDecorationStyleDefault();
     const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
@@ -2405,19 +2430,35 @@ void markdownListsAndLinks() {
     checkTextPaint(h, "web link", h.look.tabs.selectedFill, *h.look.transcriptStyle.panelFill);
 }
 
-// The prompt's text leaf and its highlights at the last layout.
+// The prompt's text and its highlights at the last layout: all its leaves (a leaf for each style run of a styled
+// prompt, promptStyledBuffer) as one text, a highlight cut at a leaf's edge joined again.
 struct PromptPaint { std::string text; std::vector<PrLayoutHighlight> highlights; PrRect bounds; };
 PromptPaint promptPaint(const Harness& h) {
     PromptPaint out{};
-    PrLayoutNode leaf = kPrLayoutNodeNone;
-    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode node) { if (!leaf) leaf = node; });
-    CHECK(leaf != kPrLayoutNodeNone);
-    if (!leaf) return out;
-    const auto raw = prLayoutNodeText(h.tree, leaf);
-    out.text.assign(raw.data, raw.size);
-    out.highlights.resize(prLayoutNodeHighlights(h.tree, leaf, nullptr, 0));
-    prLayoutNodeHighlights(h.tree, leaf, out.highlights.data(), uint32_t(out.highlights.size()));
-    out.bounds = h.bounds(leaf);
+    bool any = false;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode leaf) {
+        const auto base = uint32_t(out.text.size());
+        const auto raw = prLayoutNodeText(h.tree, leaf);
+        out.text.append(raw.data, raw.size);
+        std::vector<PrLayoutHighlight> mine(prLayoutNodeHighlights(h.tree, leaf, nullptr, 0));
+        prLayoutNodeHighlights(h.tree, leaf, mine.data(), uint32_t(mine.size()));
+        for (auto x : mine) {
+            x.start += base;
+            x.end += base;
+            auto joins = std::find_if(out.highlights.begin(), out.highlights.end(), [&](const PrLayoutHighlight& y) {
+                return y.end == x.start && std::memcmp(&y.color, &x.color, sizeof x.color) == 0 &&
+                       std::memcmp(&y.background, &x.background, sizeof x.background) == 0 &&
+                       std::memcmp(&y.underline, &x.underline, sizeof x.underline) == 0;
+            });
+            if (joins != out.highlights.end()) joins->end = x.end;
+            else out.highlights.push_back(x);
+        }
+        const auto b = h.bounds(leaf);
+        out.bounds = any ? PrRect{std::min(out.bounds.left, b.left), std::min(out.bounds.top, b.top),
+                                  std::max(out.bounds.right, b.right), std::max(out.bounds.bottom, b.bottom)} : b;
+        any = true;
+    });
+    CHECK(any);
     return out;
 }
 
@@ -2563,11 +2604,19 @@ std::vector<std::string> markupRanges(const Harness& h, const PromptPaint& p) {
     }
     return out;
 }
+// The prompt's text on the code fill: inline code is a box of its own on the fill, as in the bubble (inlineCodeLook).
+// None of it is a highlight's background.
+PrLayoutDecorationStyle decorationOf(const Harness& h, PrLayoutNode node);
 std::vector<std::string> codeRanges(const Harness& h, const PromptPaint& p) {
-    std::vector<std::string> out;
     for (const auto& x : p.highlights)
-        if (x.background.a != 0 && colorMatches(prColorFromColor16(x.background), h.look.transcriptStyle.codeFill))
-            out.push_back(p.text.substr(x.start, x.end - x.start));
+        CHECK(x.background.a == 0 || !colorMatches(prColorFromColor16(x.background), h.look.transcriptStyle.codeFill));
+    std::vector<std::string> out;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode leaf) {
+        const auto fill = decorationOf(h, prLayoutNodeParent(h.tree, leaf)).background;
+        if (fill.a == 0 || !colorMatches(prColorFromColor16(fill), h.look.transcriptStyle.codeFill)) return;
+        const auto t = prLayoutNodeText(h.tree, leaf);
+        out.emplace_back(t.data, t.size);
+    });
     return out;
 }
 
@@ -2628,6 +2677,444 @@ void promptShowsMarkdownAsTyped() {
     CHECK(inkedRanges(mixed, h.look.tabs.selectedFill) == List{"https://example.com/a"});
     // Prose: nothing.
     CHECK(paint("Note: plain words, 2 * 3 = 6").highlights.empty());
+}
+
+// Each text leaf of the prompt with the face it is set in, where it lies, and where its text starts in the prompt's, at
+// the last layout.
+struct LeafFace { std::string text; PrTextFont* font = nullptr; PrFontStyle style{}; PrRect box{}; PrLayoutNode node{}; uint32_t base = 0; };
+LeafFace leafFace(const Harness& h, PrLayoutNode leaf) {
+    LeafFace f;
+    const auto t = prLayoutNodeText(h.tree, leaf);
+    f.text.assign(t.data, t.size);
+    f.node = leaf;
+    for (auto n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n)) {
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        if (PrTextFont* font = prLayoutFontStyleRecord(h.tree, record.groups[PrLayoutGroup_Font]).font) {
+            f.font = font;
+            f.style = prTextFontStyle(font);
+            break;
+        }
+    }
+    f.box = h.bounds(leaf);
+    return f;
+}
+std::vector<LeafFace> promptFaces(const Harness& h) {
+    std::vector<LeafFace> out;
+    uint32_t base = 0;
+    textNodes(h.tree, h.view.prompt, [&](PrLayoutNode leaf) {
+        out.push_back(leafFace(h, leaf));
+        out.back().base = base;
+        base += uint32_t(out.back().text.size());
+    });
+    return out;
+}
+std::optional<LeafFace> faceFor(const std::vector<LeafFace>& faces, std::string_view text) {
+    for (const auto& f : faces)
+        if (f.text == text) return f;
+    return std::nullopt;
+}
+bool italic(const std::optional<LeafFace>& f) { return f && f->style.slope == PrFontSlope_Italic; }
+bool upright(const std::optional<LeafFace>& f) { return f && f->style.slope == PrFontSlope_Normal; }
+// A span's markers out of sight (kPromptHidden): set in a face too small to take room.
+bool outOfSight(const LeafFace& f) { return f.font && f.style.size < 0.1f; }
+std::vector<std::string> hiddenTexts(const std::vector<LeafFace>& faces) {
+    std::vector<std::string> out;
+    for (const auto& f : faces)
+        if (outOfSight(f)) out.push_back(f.text);
+    return out;
+}
+std::string promptText(const std::vector<LeafFace>& faces) {
+    std::string out;
+    for (const auto& f : faces) out += f.text;
+    return out;
+}
+// Where the prompt draws its caret, as the edit places it: on the leaf that holds its offset (the later one at a leaf's
+// edge, as text typed there goes), in viewport px.
+float caretX(const Harness& h) {
+    const auto at = prUiTextEditSelection(h.ui, h.view.prompt).caret;
+    const auto faces = promptFaces(h);
+    for (size_t i = 0; i < faces.size(); ++i) {
+        const auto& f = faces[i];
+        const bool last = i + 1 == faces.size();
+        if (at < f.base || (at >= f.base + f.text.size() && !last)) continue;
+        PrLayoutRect r{};
+        if (prLayoutNodeTextCaret(h.tree, f.node, at - f.base, PrLayoutTextAffinity_Downstream, PrLayoutCoordinates_Viewport, &r))
+            return prLayoutRectToPx(r).left;
+    }
+    return -1;
+}
+
+// The owner's sentence typed into the prompt (Glenn, 2026-12-01: "This is testing markdown *cursive*. Notice how it
+// doesn't work in prompt.", "Can you fix this please.", "the idea is that markdown renders as it's typed" and "I thought
+// you would just remove or hide the extra characters and just render the markdown"): from the very frame the closing
+// marker is typed, "cursive" is italic at the prompt's own weight (bold italic) and both asterisks are out of sight;
+// nothing on the line moves up or down, the text before the word does not move, and the prompt keeps its height. The
+// draft, and so what is sent, is what was typed, the asterisks in it.
+void promptDrawsEmphasisAsTyped() {
+    Harness h;
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    CHECK(h.look.prompt.bold && h.look.transcriptStyle.markdown);
+    const float bold = h.look.ui.bold_weight;
+    const std::string upTo = "This is testing markdown *cursive";
+    h.type(upTo.c_str());
+    auto faces = promptFaces(h);
+    // Unclosed, the asterisk is text, in sight, and nothing is italic.
+    CHECK(faces.size() == 1 && upright(faces.front()) && faces.front().style.weight == bold);
+    CHECK(markupRanges(h, promptPaint(h)).empty());
+    const auto line = faces.front().box;
+    const auto prompt = h.bounds(h.view.prompt);
+    h.type("*");
+    faces = promptFaces(h);
+    CHECK(promptText(faces) == upTo + "*");
+    CHECK((hiddenTexts(faces) == List{"*", "*"}));
+    const auto lead = faceFor(faces, "This is testing markdown "), word = faceFor(faces, "cursive");
+    CHECK(upright(lead) && lead->style.weight == bold);
+    CHECK(italic(word) && word->style.weight == bold);
+    if (!lead || !word) return;
+    for (const auto& f : faces) {
+        if (outOfSight(f)) continue;
+        if (!near(f.box.top, line.top) || !near(f.box.bottom, line.bottom))
+            std::fprintf(stderr, "  line %g..%g, [%s] %g..%g\n", double(line.top), double(line.bottom), f.text.c_str(),
+                         double(f.box.top), double(f.box.bottom));
+        CHECK(near(f.box.top, line.top) && near(f.box.bottom, line.bottom));
+    }
+    CHECK(near(lead->box.left, line.left));
+    // The hidden asterisk takes no room: the word starts where "markdown " ends.
+    CHECK(std::abs(word->box.left - lead->box.right) < 0.5f);
+    const auto now = h.bounds(h.view.prompt);
+    CHECK(near(now.top, prompt.top) && near(now.bottom, prompt.bottom));
+    auto at = prUiTextEditSelection(h.ui, h.view.prompt);
+    CHECK(at.anchor == at.caret && at.caret == upTo.size() + 1);
+    h.type(". Notice how it doesn't work in prompt.");
+    CHECK(h.active().draft == kItalicSentence);
+    faces = promptFaces(h);
+    CHECK(italic(faceFor(faces, "cursive")) && (hiddenTexts(faces) == List{"*", "*"}));
+    CHECK(upright(faceFor(faces, ". Notice how it doesn't work in prompt.")));
+    at = prUiTextEditSelection(h.ui, h.view.prompt);
+    CHECK(at.anchor == at.caret && at.caret == kItalicSentence.size());
+    // Drawn as it is in frames that follow: nothing changes once typed.
+    const auto still = promptFaces(h);
+    h.frame();
+    const auto again = promptFaces(h);
+    CHECK(again.size() == still.size());
+    for (size_t i = 0; i < std::min(again.size(), still.size()); ++i)
+        CHECK(again[i].text == still[i].text && again[i].font == still[i].font && near(again[i].box.top, still[i].box.top) &&
+              near(again[i].box.left, still[i].box.left) && near(again[i].box.right, still[i].box.right));
+    // What is sent is what was typed.
+    h.enter();
+    h.enter();
+    CHECK(!h.active().transcript.empty() && h.active().transcript.back().text == kItalicSentence);
+}
+
+// What the person's bubble draws once sent, the prompt draws while it is typed: emphasis both ways and strong emphasis
+// italic at the text's weight, strong at the strong weight, inline code in the bubble's monospace face on its fill, each
+// with its markers out of sight while the caret is elsewhere; a marker that does not pair yet styles and hides nothing.
+// The face is the bubble's own, the same font.
+void promptFacesMatchTheBubble() {
+    Harness h;
+    h.extent = h.view.extent = {1400, 1600};
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    const float bold = h.look.ui.bold_weight;
+    const auto paint = [&](const std::string& text) {
+        h.model.set_draft(0, text);
+        h.frame();
+        prUiTextEditSetSelection(h.ui, h.view.prompt, PrUiTextSelection{uint32_t(text.size()), uint32_t(text.size())});
+        h.frame();
+        CHECK(h.active().draft == text);
+        return promptFaces(h);
+    };
+    const auto sent = [&](EntryKind kind, const std::string& text, std::string_view piece) {
+        h.model.append(0, {kind, text});
+        h.frame();
+        h.frame();
+        const auto leaf = h.findText(h.view.transcript, std::string(piece));
+        CHECK(leaf != kPrLayoutNodeNone);
+        return leaf ? std::optional<LeafFace>(leafFace(h, leaf)) : std::nullopt;
+    };
+    auto faces = paint("an _italic_ word");
+    CHECK(italic(faceFor(faces, "italic")) && faceFor(faces, "italic")->style.weight == bold);
+    CHECK((hiddenTexts(faces) == List{"_", "_"}));
+    auto bubble = sent(EntryKind::Person, "an _italic_ word", "italic");
+    CHECK(italic(bubble) && bubble->style.weight == bold);
+    faces = paint("a *half");
+    CHECK(!h.view.promptBuffer && faces.size() == 1 && upright(faces.front()));
+    faces = paint("a _half and a **half");
+    CHECK(!h.view.promptBuffer && faces.size() == 1 && upright(faces.front()));
+    faces = paint("a **bold** word");
+    CHECK(upright(faceFor(faces, "bold")) && faceFor(faces, "bold")->style.weight == bold);
+    CHECK((hiddenTexts(faces) == List{"**", "**"}));
+    faces = paint("***both*** and **bold _in_ it** ok");
+    CHECK(italic(faceFor(faces, "both")) && faceFor(faces, "both")->style.weight == bold);
+    CHECK(italic(faceFor(faces, "in")) && upright(faceFor(faces, "bold ")) && upright(faceFor(faces, " it")));
+    CHECK((hiddenTexts(faces) == List{"***", "***", "**", "_", "_", "**"}));
+    bubble = sent(EntryKind::Person, "***both*** said", "both");
+    CHECK(italic(bubble) && bubble->style.weight == bold);
+    // An AI's strong emphasis is bold italic too; its emphasis stays the regular weight of its text.
+    bubble = sent(EntryKind::AI, "Say ***loud*** and *soft*.", "loud");
+    CHECK(italic(bubble) && bubble->style.weight == bold);
+    bubble = sent(EntryKind::AI, "Say ***loud*** and *soft*.", "soft");
+    CHECK(italic(bubble) && bubble->style.weight == h.look.ui.normal_weight);
+    faces = paint("run `ls -la` now");
+    const auto code = faceFor(faces, "ls -la");
+    CHECK(upright(code) && codeRanges(h, promptPaint(h)) == List{"ls -la"});
+    CHECK((hiddenTexts(faces) == List{"`", "`"}));
+    bubble = sent(EntryKind::Person, "run `ls -la` now", "ls -la");
+    CHECK(code && bubble && code->font == bubble->font);
+    // A link keeps the link ink with its source in sight; the emphasis around it renders.
+    faces = paint("*see https://example.com/a* ok");
+    CHECK(italic(faceFor(faces, "see https://example.com/a")) && (hiddenTexts(faces) == List{"*", "*"}));
+    CHECK(inkedRanges(promptPaint(h), h.look.tabs.selectedFill) == List{"https://example.com/a"});
+    faces = paint("read [the log](https://example.com/log) now");
+    CHECK(hiddenTexts(faces).empty() && promptText(faces) == "read [the log](https://example.com/log) now");
+    CHECK(inkedRanges(promptPaint(h), h.look.tabs.selectedFill) == List{"the log"});
+    // Strikethrough is not one of the bubble's extensions: the tildes stay text there and here, nothing styled.
+    faces = paint("~~strike~~");
+    CHECK(!h.view.promptBuffer && faces.size() == 1 && upright(faces.front()));
+}
+
+// The prompt hides a marker only where the bubble's own parse makes a span of it, so it never shows what the bubble
+// would not: asterisks, underscores and backticks typed for other reasons stay in sight, and draw in the bubble as typed.
+void promptHidesOnlyWhatTheBubbleParses() {
+    Harness h;
+    h.extent = h.view.extent = {1400, 1600};
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    struct Case { std::string text; List hidden; std::string italicPiece; };
+    const Case cases[] = {
+        {"*.cpp and *.h", {}, ""},
+        {"snake_case_name", {}, ""},
+        {"keep a_b and _c", {}, ""},
+        {"2 * 3 * 4", {}, ""},
+        {"for (int i = 0; i < n; ++i) a[i] = b[i] * c[i];", {}, ""},
+        {"```\nlet a = *b*;\n```", {}, ""},
+        {"not \\*italic\\*", {}, ""},
+        {"# Heading", {}, ""},
+        {"- one\n- two", {}, ""},
+        // The bubble's own parse makes a span here (intraword `*` may open and close emphasis): 3 is italic, there
+        // and in the prompt alike.
+        {"2*3*4", {"*", "*"}, "3"},
+    };
+    for (const auto& c : cases) {
+        h.model.set_draft(0, c.text);
+        h.frame();
+        prUiTextEditSetSelection(h.ui, h.view.prompt, PrUiTextSelection{uint32_t(c.text.size()), uint32_t(c.text.size())});
+        h.frame();
+        const auto faces = promptFaces(h);
+        if (hiddenTexts(faces) != c.hidden) std::fprintf(stderr, "  hidden wrong for [%s]\n", c.text.c_str());
+        CHECK(hiddenTexts(faces) == c.hidden);
+        CHECK(promptText(faces).starts_with(c.text));
+        if (!c.italicPiece.empty()) {
+            CHECK(italic(faceFor(faces, c.italicPiece)));
+            h.model.append(0, {EntryKind::Person, c.text});
+            h.frame();
+            h.frame();
+            const auto leaf = h.findText(h.view.transcript, c.italicPiece);
+            CHECK(leaf && italic(leafFace(h, leaf)));
+        } else {
+            CHECK(std::none_of(faces.begin(), faces.end(), [](const LeafFace& f) { return f.style.slope == PrFontSlope_Italic; }));
+        }
+    }
+    // The bubble draws the plain ones as typed, their stars in sight.
+    h.model.append(0, {EntryKind::Person, "*.cpp and *.h"});
+    h.frame();
+    h.frame();
+    CHECK(h.findText(h.view.transcript, "*.cpp and *.h") != kPrLayoutNodeNone);
+}
+
+// Inline code completed by its closing backtick moves nothing on its line up or down, and keeps the prompt's height.
+void promptCodeDoesNotJump() {
+    Harness h;
+    h.frame();
+    h.frame();
+    h.type("run `ls -la");
+    const auto line = promptFaces(h).front().box;
+    const auto prompt = h.bounds(h.view.prompt);
+    h.type("`");
+    const auto faces = promptFaces(h);
+    const auto lead = faceFor(faces, "run ");
+    CHECK(lead && faceFor(faces, "ls -la"));
+    if (lead) CHECK(near(lead->box.top, line.top) && near(lead->box.bottom, line.bottom) && near(lead->box.left, line.left));
+    const auto now = h.bounds(h.view.prompt);
+    CHECK(near(now.top, prompt.top) && near(now.bottom, prompt.bottom));
+}
+
+// A span's markers come back, dimmed, while the person edits there (Glenn, 2026-12-01: "yes, the markers coming back
+// when I edited there is what I had in mind"): the caret in the span or on either edge of it, or a selection over it.
+// They go again when the caret leaves, in the same frame. Every step of an arrow moves the caret on the screen (a
+// hidden marker is never a stop where it seems not to move), Backspace and Delete at a span's edge take its marker,
+// a selection holds exactly the bytes it spans, markers too, and a click lands on the character under it.
+void promptMarkersShowWhileEditingThere() {
+    Harness h;
+    h.frame();
+    h.frame();
+    using List = std::vector<std::string>;
+    h.type(kItalicSentence.c_str());
+    const auto caret = [&] { return prUiTextEditSelection(h.ui, h.view.prompt); };
+    const uint32_t opening = uint32_t(kItalicSentence.find('*')), closing = uint32_t(kItalicSentence.rfind('*'));
+    const auto shows = [&] { return hiddenTexts(promptFaces(h)).empty(); };
+    CHECK(caret().caret == kItalicSentence.size() && !shows());
+    // Left from the end to the start: hidden until the caret touches the span's right edge, in sight through it, hidden
+    // again past its left edge; and every step moves the caret on the screen, never a stop where it seems to stay (where
+    // the markers come back, the line under the caret moves by their width).
+    float x = caretX(h);
+    for (uint32_t at = uint32_t(kItalicSentence.size()); at > 0; --at) {
+        h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+        const uint32_t now = at - 1;
+        CHECK(caret().caret == now && caret().anchor == now);
+        const bool inSpan = now >= opening && now <= closing + 1;
+        if (shows() != inSpan) std::fprintf(stderr, "  caret %u: markers %s\n", now, shows() ? "shown" : "hidden");
+        CHECK(shows() == inSpan);
+        const float nx = caretX(h);
+        if (!(std::abs(nx - x) > 0.5f)) std::fprintf(stderr, "  caret %u: x %g after %g\n", now, double(nx), double(x));
+        CHECK(std::abs(nx - x) > 0.5f);
+        x = nx;
+    }
+    // Right across the opening edge: in sight from the edge on.
+    for (uint32_t at = 0; at < opening; ++at) h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(caret().caret == opening && shows());
+    // Delete at the left edge takes the opening marker: the span is gone, the text plain, the bytes exact.
+    h.key(PrAppKey_Delete, PrAppKeyCode_Delete);
+    std::string want = kItalicSentence;
+    want.erase(opening, 1);
+    CHECK(h.active().draft == want && hiddenTexts(promptFaces(h)).empty() && !italic(faceFor(promptFaces(h), "cursive")));
+    h.type("*");
+    CHECK(h.active().draft == kItalicSentence && caret().caret == opening + 1);
+    // Typed inside the span: in sight.
+    CHECK(shows());
+    // Backspace at the right edge takes the closing marker.
+    for (uint32_t at = opening + 1; at < closing + 1; ++at) h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(caret().caret == closing + 1 && shows());
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
+    want = kItalicSentence;
+    want.erase(closing, 1);
+    CHECK(h.active().draft == want && !italic(faceFor(promptFaces(h), "cursive")));
+    // Typing the closing marker renders the span at once, the caret on its edge.
+    h.type("*");
+    CHECK(h.active().draft == kItalicSentence && caret().caret == closing + 1);
+    CHECK((hiddenTexts(promptFaces(h)) == List{"*", "*"}) && italic(faceFor(promptFaces(h), "cursive")));
+    // A move away and back to that edge shows them.
+    h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(!shows());
+    h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(shows());
+    // Away to the end: hidden. A selection over part of the span shows them, and holds exactly the bytes it spans.
+    h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    h.key(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(!shows());
+    for (uint32_t at = closing + 2; at > closing - 2; --at) h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, PrAppModifierFlag_Shift);
+    CHECK(caret().anchor == closing + 3 && caret().caret == closing - 1 && shows());
+    // Select all: what the edit copies is the draft's bytes, markers and all, and they show.
+    h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
+    const auto all = caret();
+    CHECK(std::min(all.anchor, all.caret) == 0 && std::max(all.anchor, all.caret) == kItalicSentence.size() && shows());
+    CHECK(h.active().draft.substr(0, kItalicSentence.size()) == kItalicSentence);
+    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    CHECK(caret().caret == kItalicSentence.size() && !shows());
+    // A click on a character with the markers out of sight lands on it: the middle of "Notice"'s "o".
+    const auto rest = faceFor(promptFaces(h), ". Notice how it doesn't work in prompt.");
+    CHECK(rest.has_value());
+    if (rest) {
+        const uint32_t o = uint32_t(std::string_view(rest->text).find("Notice") + 1);
+        PrLayoutRect box{};
+        CHECK(prLayoutNodeTextRangeBoxes(h.tree, rest->node, o, o + 1, PrLayoutCoordinates_Viewport, &box, 1) == 1);
+        const auto r = prLayoutRectToPx(box);
+        FrameHost host;
+        host.ui = h.ui; host.model = &h.model; host.view = &h.view;
+        const PrVec2 at{r.left + (r.right - r.left) * 0.3f, (r.top + r.bottom) / 2};
+        for (auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+            const auto e = pointerEvent(kind, at);
+            if (!host.event(e)) h.push(e);
+            h.frame();
+        }
+        CHECK(caret().caret == rest->base + o && !shows());
+        // A click on the italic word puts the caret in the span, and the markers show; the caret stays on the
+        // character it landed on, though the line moves under it.
+        const auto word = faceFor(promptFaces(h), "cursive");
+        CHECK(word.has_value());
+        if (word) {
+            CHECK(prLayoutNodeTextRangeBoxes(h.tree, word->node, 3, 4, PrLayoutCoordinates_Viewport, &box, 1) == 1);
+            const auto w = prLayoutRectToPx(box);
+            const PrVec2 on{w.left + (w.right - w.left) * 0.3f, (w.top + w.bottom) / 2};
+            for (auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+                const auto e = pointerEvent(kind, on);
+                if (!host.event(e)) h.push(e);
+                h.frame();
+            }
+            CHECK(caret().caret == word->base + 3 && shows());
+        }
+    }
+    // Paste into the span and what is sent: the bytes typed and pasted, in order.
+    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    const std::string more = " **bold** too";
+    h.push(textEvent(PrAppEventKind_Paste, PrStringView{more.data(), more.size()}));
+    h.frame();
+    CHECK(h.active().draft == kItalicSentence + more);
+    CHECK((hiddenTexts(promptFaces(h)) == List{"*", "*", "**", "**"}) && upright(faceFor(promptFaces(h), "bold")));
+    h.enter();
+    h.enter();
+    CHECK(!h.active().transcript.empty() && h.active().transcript.back().text == kItalicSentence + more);
+}
+
+// The styling costs one parse for each text the prompt shows, never one for each round or caret move; a draft is at
+// most kPromptBytes (32 KB: a paste of 4 KB or more is an attachment), so a parse is of at most that.
+// The prompt draws the faces of its first 64 spans (kPromptStyledSpans in src/view.cpp): each face is a text leaf, and
+// the edit's cost per frame grows with the square of their number. Spans after them show as typed, their markers
+// dimmed and code on its fill, so a draft full of Markdown stays as quick to edit as plain text.
+void promptStylesAtMostItsSpanBound() {
+    Harness h;
+    h.frame();
+    h.frame();
+    std::string draft = "x ";
+    for (int i = 0; i < 70; ++i) draft += "*w* ";
+    draft += "`late` *last* ok";
+    h.model.set_draft(0, draft);
+    h.frame();
+    h.frame();
+    h.key(PrAppKey_Home, PrAppKeyCode_Home, style::kCommand);
+    const auto faces = promptFaces(h);
+    CHECK(hiddenTexts(faces).size() == 128);
+    CHECK(faces.size() <= 64 * 4 + 4);
+    // Everything after the 64th span is one leaf of the prompt's own face, its markers in sight.
+    const auto tail = faces.empty() ? std::optional<LeafFace>{} : std::optional<LeafFace>{faces.back()};
+    CHECK(tail && tail->text.size() > 20 && tail->text.ends_with("*w* `late` *last* ok") && upright(tail));
+    const auto paint = promptPaint(h);
+    bool lateOnFill = false;
+    for (const auto& x : paint.highlights)
+        if (x.background.a != 0 && colorMatches(prColorFromColor16(x.background), h.look.transcriptStyle.codeFill) &&
+            paint.text.substr(x.start, x.end - x.start).find("late") != std::string::npos)
+            lateOnFill = true;
+    CHECK(lateOnFill);
+    // The largest draft full of spans: the buffer holds the faces of the first 64 only.
+    std::string full;
+    while (full.size() + 12 < kPromptBytes) full += "*a* **b** c ";
+    h.model.set_draft(0, full);
+    h.frame();
+    h.frame();
+    CHECK(promptFaces(h).size() <= 64 * 4 + 4);
+}
+
+void promptParsesOncePerText() {
+    Harness h;
+    h.frame();
+    h.frame();
+    std::string draft;
+    while (draft.size() + 12 < kPromptBytes) draft += "*a* **b** c ";
+    h.model.set_draft(0, draft);
+    h.frame();
+    h.frame();
+    const auto parsed = h.view.promptParses;
+    for (int i = 0; i < 20; ++i) h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(h.view.promptParses == parsed);
+    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    const auto before = h.view.promptParses;
+    h.type("xy");
+    // One parse for each text: "…x" and "…xy" (the frame's rounds and the caret's reveal read the kept parse).
+    CHECK(h.view.promptParses - before <= 2);
 }
 
 // A tool line's URLs are links as a bubble's are: the bubbles' finder, the link ink, and a press opens the whole URL
@@ -2969,7 +3456,9 @@ void signInCardInTheShippedMenu() {
     CHECK(h.view.transcript != kPrLayoutNodeNone);
     CHECK(h.view.accountMenu != kPrLayoutNodeNone && h.view.accountAnchor == kPrLayoutNodeNone);
     if (h.view.accountMenu == kPrLayoutNodeNone) return;
-    CHECK(h.hasText(h.view.accountMenu, "Please sign in to codex") && h.hasText(h.view.accountMenu, email));
+    // The product a person knows the harness by (accounts/product_names.h), never the harness's own word "codex".
+    CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT") && h.hasText(h.view.accountMenu, email));
+    CHECK(!h.hasText(h.view.accountMenu, "Please sign in to codex"));
     CHECK(h.view.accountRows.size() == 2 && h.view.signInAccount().name == "work" && link.sent.empty());
     CHECK(colorMatches(fillOf(h, h.view.accountMenu), h.look.messageCard.fill));
     CHECK(h.look.messageCard.fill == 0x303030 && h.look.messageCard.ink == 0xffffff);
@@ -3140,11 +3629,13 @@ void primaryChatUsesTheOrdinaryComposer() {
     CHECK(h.view.prompt == kPrLayoutNodeNone);
     CHECK(link.sent.empty());
 
+    std::string primaryName;   // the name the AI goes by (setup --name), as the server projects it
     const auto publish = [&](std::vector<sync::EntryRef> entries) {
         auto session = std::make_shared<sync::SessionView>();
         session->id = 41;
         session->info.aiName = kPrimaryChat;
         session->info.harness = "codex";
+        session->info.primaryName = primaryName;
         session->entries = std::move(entries);
         sync::Sessions state({session});
         state.setAIs({});
@@ -3153,7 +3644,9 @@ void primaryChatUsesTheOrdinaryComposer() {
         h.frame();
     };
     publish({});
-    CHECK(h.labels() == std::vector<std::string>({"Chat"}));
+    // A fresh install's one tab, on Codex: "ChatGPT" (Glenn, 2026-12-01: "the default tab name when somebody installs
+    // nexus"), never "Chat".
+    CHECK(h.labels() == std::vector<std::string>({"ChatGPT"}));
     if (h.model.tab_count() != 1) return;
     CHECK(h.view.prompt != kPrLayoutNodeNone && prUiFocus(h.ui) == h.view.prompt);
     h.frame();
@@ -3176,6 +3669,12 @@ void primaryChatUsesTheOrdinaryComposer() {
     publish({question, std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI, "Right here.", true})});
     CHECK(h.active().transcript.size() == 2 && h.hasText(h.window(), "Right here."));
     CHECK(!h.hasText(h.window(), "Right") && link.sent.size() == 1);
+
+    // Its AI named at setup (or renamed later): the same tab, its transcript kept, labelled with the name.
+    primaryName = "Rowan";
+    publish({question, std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI, "Right here.", true})});
+    CHECK(h.labels() == std::vector<std::string>({"Rowan"}));
+    CHECK(h.active().transcript.size() == 2 && h.hasText(h.window(), "Right here."));
 }
 
 // The server as `nexus-server reply-image` answers (server/reply_image.h): an image for some paths, a refusal with its
@@ -8793,11 +9292,120 @@ void headerSeparatorIsOneUniformLine(const char* png) {
     }
 }
 
+// Quotes, pasted images and large pastes are as they were (Glenn, 2026-12-01: "quotes are already handled the way you
+// do it just fine." "and images." "and pastes of large text files etc."): a quote in the prompt stays one quote block in
+// the regular weight with its bar, the Markdown typed after it rendering; an image and a large paste (Markdown in it or
+// not) are stamps in the tray above the prompt, the draft untouched, and the tray still.
+void promptMarkdownLeavesQuotesImagesAndPastesAlone() {
+    {
+        QuoteHarness q;
+        auto& h = q.h;
+        q.doubleClick("First paragraph of words.");
+        h.type("Why *that* one?");
+        h.frame();
+        CHECK(h.view.promptQuoteBars.size() == 1);
+        const auto faces = promptFaces(h);
+        const auto quoted = faceFor(faces, "First paragraph of words.");
+        CHECK(quoted && quoted->style.weight == h.look.ui.normal_weight && upright(quoted));
+        CHECK(italic(faceFor(faces, "that")) && (hiddenTexts(faces) == std::vector<std::string>{"*", "*"}));
+        h.enter();
+        h.enter();
+        CHECK(!h.active().transcript.empty() &&
+              h.active().transcript.back().text == "> First paragraph of words.\n\nWhy *that* one?");
+    }
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    h.type("see *this* ");
+    std::vector<uint8_t> pixels(64 * 32 * 4, 0x80);
+    std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(prCompressCodecSetCreateDefault(),
+        prCompressCodecSetDestroy);
+    const PrPixelView image{pixels.data(), 64 * 4, {64, 32}};
+    std::string png(prPngEncode(image, 0, codecs.get(), nullptr, 0), '\0');
+    prPngEncode(image, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), png.size());
+    CHECK(host.stageFile("shot.png", png));
+    loader.run(host);
+    std::string big;
+    while (big.size() < 8192) big += "*x* **y** `z` ";
+    pasteText(h, host, big);
+    loader.run(host);
+    h.frame();
+    h.frame();
+    CHECK(h.active().draft == "see *this* ");
+    const auto list = host.attachments().of(h.active().id);
+    CHECK(list.size() == 2 && stampsOf(h).size() == 2);
+    if (list.size() == 2) CHECK(h.view.trayStamps.at(list[0]->id).image && !h.view.trayStamps.at(list[1]->id).image);
+    CHECK(italic(faceFor(promptFaces(h), "this")));
+    const auto tray = trayShape(h);
+    int moved = 0;
+    for (int i = 0; i < 30; ++i) {
+        h.frame();
+        moved += trayShape(h) != tray;
+    }
+    CHECK(moved == 0);
+}
+
+// nexus_input_tests --prompt-markdown-cost: how long the prompt's parse takes (chatSourceRuns and chatInlineSpans) for
+// the largest draft (kPromptBytes) and for 1 MB, printed. A measurement to read, not a test: it reads the clock.
+int promptMarkdownCost() {
+    for (std::size_t size : {std::size_t(kPromptBytes), std::size_t(1024 * 1024)}) {
+        std::string text;
+        while (text.size() + 40 < size) text += "Some *words* and **more** with `code`, 2*3.\n";
+        const auto start = std::chrono::steady_clock::now();
+        const int times = 10;
+        std::size_t spans = 0;
+        for (int i = 0; i < times; ++i) spans += chatInlineSpans(chatSourceRuns(text, true), text).size();
+        const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / times;
+        std::printf("%zu bytes: %.2f ms a parse (%zu spans)\n", text.size(), ms, spans / times);
+    }
+    // A whole frame of the open prompt holding the largest draft: plain text, and text full of spans.
+    for (const char* unit : {"plain words and more words here. ", "Some *words* and **more** with `code`, 2*3.\n"}) {
+        Harness h;
+        h.frame();
+        h.frame();
+        std::string draft;
+        while (draft.size() + 64 < kPromptBytes) draft += unit;
+        h.model.set_draft(0, draft);
+        h.frame();
+        h.frame();
+        auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 5; ++i) h.frame();
+        const auto idle = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 5;
+        h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+        start = std::chrono::steady_clock::now();
+        h.type("x");
+        const auto typed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        start = std::chrono::steady_clock::now();
+        h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+        const auto moved = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::printf("%zu bytes of \"%.12s\": %.1f ms a frame, %.1f ms a key typed, %.1f ms a caret move (%llu restyles)\n",
+                    draft.size(), unit, idle, typed, moved, (unsigned long long)h.view.promptRestyles);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--quote-gap-shot") return quoteGapShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
+    if (argc == 4 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2], std::atoi(argv[3]));
+    if (argc == 2 && std::string(argv[1]) == "--prompt-markdown-cost") return promptMarkdownCost();
+    if (argc == 2 && std::string(argv[1]) == "--prompt-markdown") {
+        promptShowsMarkdownAsTyped();
+        promptDrawsEmphasisAsTyped();
+        promptFacesMatchTheBubble();
+        promptHidesOnlyWhatTheBubbleParses();
+        promptCodeDoesNotJump();
+        promptMarkersShowWhileEditingThere();
+        promptParsesOncePerText();
+        promptStylesAtMostItsSpanBound();
+        promptMarkdownLeavesQuotesImagesAndPastesAlone();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 4 && std::string(argv[1]) == "--prompt-quote-shot") return promptQuoteShot(argv[2], argv[3]);
     if (argc == 4 && std::string(argv[1]) == "--transcript-quote-shot") return transcriptQuoteShot(argv[2], argv[3]);
     if (argc == 2 && std::string(argv[1]) == "--prompt-quotes") {
@@ -9506,7 +10114,6 @@ int main(int argc, char** argv) {
     usageReportBubble();
     markdownListsAndLinks();
     promptShowsLinksAsTyped();
-    promptShowsMarkdownAsTyped();
     toolLinesShowLinks();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
