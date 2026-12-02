@@ -25,6 +25,7 @@ struct Machine {
 struct MachineList {
     std::vector<Machine> machines;
     std::string error;          // empty when `machines` came from the command; otherwise one line for stderr
+    std::string calm;           // one calm line instead of an error: no nova-config configured, and none installed
 };
 
 // Reads `nova-config machine list --json`: {"result": {"status": "ok"}, "items": [{"fields": {"name", "address"}}]}.
@@ -37,7 +38,10 @@ Command machineListCommand(const char* override, const char* shell);
 constexpr int kMachineListTimeoutSeconds = 5;
 
 // Runs `command` with `run` and parses what it prints. Every error names the command, what happened and what to do.
-MachineList loadMachines(const Command& command, const CommandRunner& run);
+// With `configured` false (no `nova-config <path>` in the client config) a command that is not found (End::NotFound, or
+// exit 127 from the login shell) is not an error: the list is empty and `calm` says why. Any other failure, and any
+// failure of a configured path, is an error as ever.
+MachineList loadMachines(const Command& command, const CommandRunner& run, bool configured = true);
 
 // loadMachines with machineListCommand(the client config's nova-config, SHELL) and runCommand.
 MachineList loadMachines();
