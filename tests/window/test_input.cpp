@@ -8312,8 +8312,12 @@ void activeGoalOverlay() {
     const auto text = h.findText(box, goal);
     if (!text) return;
     const auto& s = h.look.transcriptStyle;
-    const float k = h.look.ui.scale(h.look.textSteps);
+    float k = h.look.ui.scale(h.look.textSteps);
+    // The line under the tabs: the panel stands footer_padding under it at rest (no goal, nothing overflowing yet).
+    const float divider = before[0].top - h.look.ui.footer_padding * k;
     const auto checkPlace = [&] {
+        k = h.look.ui.scale(h.look.textSteps);
+        const float rest = divider + h.look.ui.footer_padding * k;
         const auto leaf = h.findText(h.view.goalBox, h.view.goal(h.model.tab(0).id));
         const auto b = h.bounds(h.view.goalBox), t = h.bounds(prLayoutNodeParent(h.tree, leaf)), line = h.bounds(leaf);
         const auto area = h.bounds(h.view.transcript);
@@ -8325,7 +8329,12 @@ void activeGoalOverlay() {
         CHECK((t.right - t.left) - (line.right - line.left) < 2.5f);
         // Centred across the output area, inside it, footer_padding below its top edge.
         CHECK(near((b.left + b.right) / 2, (area.left + area.right) / 2));
-        CHECK(near(b.top, area.top + h.look.ui.footer_padding * k));
+        // footer_padding under the panel's top at rest, which is where it stands until the transcript overflows.
+        CHECK(near(b.top, rest + h.look.ui.footer_padding * k));
+        if (!near(b.left, t.left - inset) || !near(b.top, t.top - inset) || !near(b.top, rest + h.look.ui.footer_padding * k))
+            std::fprintf(stderr, "goal box %g %g %g %g text %g %g %g %g line %g %g area %g %g %g %g rest %g inset %g k %g\n",
+                b.left, b.top, b.right, b.bottom, t.left, t.top, t.right, t.bottom, line.left, line.right,
+                area.left, area.top, area.right, area.bottom, rest, inset, k);
         CHECK(b.right - b.left <= (area.right - area.left) * s.goalMaxWidthFraction + 0.5f);
         CHECK(b.bottom - b.top <= (area.bottom - area.top) * s.goalMaxHeightFraction + 0.5f);
     };

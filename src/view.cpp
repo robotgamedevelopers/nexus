@@ -3292,6 +3292,7 @@ struct Builder {
         PrLayoutNode scroller = element(window, Part::Transcript, PrUiFlag_Scrollable);
         PrLayoutNode column = element(scroller, look.transcriptStyle.conversationPanel ? Part::PanelColumn : Part::Column);
         bool flushTop = false;
+        transcriptFlush_ = false;
         if (look.transcriptStyle.conversationPanel) {
             // Prax repeats the round when either height changes. Moving the gap inside the scrolling
             // column on overflow keeps the threshold stable and lets history reach the divider.
@@ -3299,6 +3300,7 @@ struct Builder {
             prUiExtent(ui, column, PrUiAxisFlag_Y, &content);
             prUiExtent(ui, scroller, PrUiAxisFlag_Y, &viewport);
             flushTop = content.y > viewport.y;
+            transcriptFlush_ = flushTop;
             if (flushTop) {
                 prLayoutTreeFrameSetStyle(tree, scroller, style(ui, look, Part::Transcript, true));
                 prLayoutTreeFrameSetStyle(tree, column, style(ui, look, Part::PanelColumn, true));
@@ -4346,7 +4348,11 @@ struct Builder {
         box.position = PrLayoutPosition_Fixed;
         box.zIndexed = 1;
         box.inset[PrRectSide_Left] = px(area.left);
-        box.inset[PrRectSide_Top] = px(area.top + look.ui.footer_padding * scale);
+        // The panel's top at rest is footer_padding under the line; overflowing, it meets the line (transcript, flushTop).
+        // The goal keeps one place whichever: footer_padding under the panel's top at rest, so it never jumps as the
+        // transcript grows past the area.
+        const float rest = transcriptFlush_ ? area.top + look.ui.output_border_width + look.ui.footer_padding * scale : area.top;
+        box.inset[PrRectSide_Top] = px(rest + look.ui.footer_padding * scale);
         box.inset[PrRectSide_Right] = box.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
         box.width = px(extent.x);
         auto flex = prLayoutFlexStyleDefault();
@@ -4808,6 +4814,7 @@ struct Builder {
 
     bool pickerInput = false;
     PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
+    bool transcriptFlush_ = false;   // this round's panel meets the line under the tabs (transcript, flushTop)
 
     // The lock screen (View::lockScreen): one centred card with the lock's title and message, and nothing else of the
     // window. The nodes the rounds keep for the window's other parts are cleared, so nothing (the host's routing of
