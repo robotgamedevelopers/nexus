@@ -2398,9 +2398,12 @@ struct Builder {
         return widest - 2 * look.ui.bubble_padding_x * k();
     }
 
-    // Narrowest border-box max-width that keeps a sent bubble's line count, for two to four lines (CSS text-wrap:
-    // balance). Zero keeps today's cap: one line, five or more, a quote (its bar indents the text), or a word already
-    // wider than the cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
+    // The border-box max-width of a sent bubble, CSS text-wrap: balance over all its lines at once: the one width that
+    // balances all its paragraphs best, among those that give no paragraph a line more (Glenn, 2026-12-02: "what width
+    // balances all paras best", "the most aesthetically pleasing wrap", "considering all lines"). It applies when some
+    // paragraph (the text between line feeds) wraps and none wraps to more than four lines. Zero keeps today's cap: no
+    // paragraph wraps, one wraps to five or more, a quote (its bar indents the text), or a word already wider than the
+    // cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
     // per text, face and room (View::balancedWidths): a round that draws the bubble again makes no text layout.
     float balancedSentMaxWidth(const Tab& tab, std::string_view text) {
         if (text.empty() || text.starts_with('>') || text.find("\n>") != std::string_view::npos) return 0;
@@ -2438,9 +2441,16 @@ struct Builder {
             ++view.typesetLayouts;
             return prTextLayoutLineCount(tabLayout.get());
         };
-        // The line count first: a bubble of one line or of five and more is settled by one layout.
+        // The line count first, and each paragraph's from the same layout: a bubble with no paragraph that wraps, or
+        // one that wraps to five lines and more, is settled by one layout.
         const uint32_t lines = linesAt(innerCap);
-        if (lines < 2 || lines > 4) return 0;
+        uint32_t most = 0, run = 0;
+        for (uint32_t i = 0; i < lines; ++i) {
+            const auto end = prTextLayoutLine(tabLayout.get(), i).end;
+            most = std::max(most, ++run);
+            if (end == 0 || end >= text.size() || text[end - 1] == '\n') run = 0;
+        }
+        if (most < 2 || most > 4) return 0;
         float longest = 0;
         for (size_t i = 0; i < text.size();) {
             size_t j = i;
@@ -2454,15 +2464,34 @@ struct Builder {
             i = j < text.size() ? j + 1 : j;
         }
         if (longest > innerCap + 0.5f) return 0;
-        int lo = std::max(1, int(std::ceil(longest)));
-        int hi = std::max(lo, int(std::floor(innerCap)));
-        while (lo < hi) {
-            const int mid = lo + (hi - lo) / 2;
-            if (linesAt(float(mid)) <= lines) hi = mid;
-            else lo = mid + 1;
+        // The wraps the text can take at one width, widest first: a wrap changes only when the width drops below its
+        // widest line, so each step sets the text half a pixel under the last wrap's widest line, until a line is added or a
+        // word would split. Each wrap is costed at its own width (its widest line), over every line of every paragraph
+        // that wraps: the room each line leaves, squared, the last line's three times over, since a short tail is what
+        // looks worst. One-line paragraphs cost nothing. The cheapest wins; a tie goes to the narrower.
+        float best = innerCap, bestCost = std::numeric_limits<float>::max();
+        float width = innerCap;
+        for (int step = 0; step < 64 && width >= longest - 0.5f; ++step) {
+            if (linesAt(width) != lines) break;
+            float widest = 0;
+            for (uint32_t i = 0; i < lines; ++i) widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            float cost = 0;
+            for (uint32_t i = 0, first = 0; i < lines; ++i) {
+                const auto line = prTextLayoutLine(tabLayout.get(), i);
+                const bool last = line.end == 0 || line.end >= text.size() || text[line.end - 1] == '\n';
+                if (!last) continue;
+                if (i > first)
+                    for (uint32_t j = first; j <= i; ++j) {
+                        const float room = widest - prTextLayoutLine(tabLayout.get(), j).width;
+                        cost += room * room * (j == i ? 3 : 1);
+                    }
+                first = i + 1;
+            }
+            if (cost <= bestCost) { bestCost = cost; best = widest; }
+            width = std::min(width, widest) - 0.5f;
         }
         // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
-        const float inner = std::min(innerCap, float(lo) + 1.f);
+        const float inner = std::min(innerCap, std::ceil(best) + 1.f);
         if (inner >= innerCap - 0.5f) return 0;
         return inner + 2 * pad;
     }
