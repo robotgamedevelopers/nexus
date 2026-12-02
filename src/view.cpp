@@ -2343,8 +2343,9 @@ struct Builder {
         return {std::max(w, 1.f), std::max(h, 1.f)};
     }
 
-    // The width an AI reply's prose wraps at: reply_measure characters (about half an em each), kept inside the column
-    // less `indent` (a list item's gutter, a quote's bar). Tables, images, tools, notices and code blocks keep reply_width.
+    // The width an AI reply's prose wraps at: reply_measure characters (about half an em each), never wider than the
+    // reply's share of the column (reply_width) less `indent` (a list item's gutter, a quote's bar): the measure narrows
+    // a long line, it never widens a reply past two thirds. Tables, images, tools, notices and code blocks keep reply_width.
     // The column is read off the last layout; before there is one (its width is zero) it is the window's prompt share.
     float replyMeasureWidth(const Tab* tab, float indent = 0) {
         const float em = kit->theme.types[PrKitTextRole_Body].size;
@@ -2352,7 +2353,7 @@ struct Builder {
         float column = tab ? itemsOf(*tab).width : 0;
         if (column < 1) column = view.extent.x * look.prompt.width / 100.f;
         const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
-        const float room = std::max(1.f, column - panelPadding - indent);
+        const float room = std::max(1.f, (column - panelPadding) * look.transcriptStyle.replyWidth / 100.f - indent);
         return std::min(wanted, room);
     }
 

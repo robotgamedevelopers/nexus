@@ -3223,9 +3223,9 @@ void longInlineCommandWrapsInTheReply() {
             PrLayoutCoordinates_Viewport, lines, 64);
         CHECK(count > 1 && count < 64);
         const auto reply = h.bounds(prLayoutNodeFirstChild(h.tree, entries[1]));
-        // Inline code sits in the paragraph, so it wraps at reply_measure. That measure can be wider than reply_width.
+        // Inline code sits in the paragraph, so it wraps at reply_measure, inside reply_width.
         const float scale = h.look.ui.scale(h.look.textSteps);
-        const float edge = reply.left + replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, scale);
+        const float edge = std::min(reply.right, reply.left + replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, scale));
         for (unsigned i = 0; i < count && i < 64; ++i) {
             const auto line = prLayoutRectToPx(lines[i]);
             CHECK(line.left >= reply.left - 1 && line.right <= edge + 1);
