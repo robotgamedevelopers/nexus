@@ -597,10 +597,12 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, banner=SESSION_BANNER, memory=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
-    of its own harness data (antigravity_grants). `banner`: when a result carries the wall's line (WallBanner).
-    `memory`: the AI's own memory directory (memory.open_memory_dir), which its shell writes (with_memory)."""
+    of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
+    sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
+    (WallBanner). `memory`: the AI's own memory directory (memory.open_memory_dir), which its shell writes
+    (with_memory)."""
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -720,7 +722,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
         server = await asyncio.start_unix_server(serve, str(socket), limit=2**20)
         async with server:
             spec = {"command": "/usr/bin/nc", "args": ["-U", str(socket)]}
-            write_project_agents(room / ".agents", json.dumps({"mcpServers": {"nexus_project": spec}}))
+            write_project_agents(room / ".agents", json.dumps({"mcpServers": {"nexus_project": spec}}),
+                                 instructions=instructions, project=str(root) if root else None)
             try:
                 yield room, socket
             finally:

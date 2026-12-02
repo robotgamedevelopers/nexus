@@ -299,6 +299,28 @@ class LaunchSettings(unittest.TestCase):
                 self.assertIn(line + "\n", front)
             self.assertEqual(front.split("tools:\n")[1].split(), ["-", "send_message"])
 
+    def test_an_antigravity_worker_carries_the_standing_instructions_and_the_real_project(self):
+        # Emma, 2026-12-02: a nexus-worker had no AGENTS.md (it inherits no customization, and the instructions are
+        # the parent session's systemPrompt append), and was told the room was its workspace, outside its wall.
+        standing = "Prefix\n\nHome checkout: /Users/x/home\n\n# AGENTS.md\n\nRULE-ALWAYS-TEST-FIRST"
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / ".agents"
+            config.mkdir(mode=0o700)
+            antigravity_account.write_project_agents(config, instructions=standing, project="/Users/x/work")
+            worker = (config / "agents" / antigravity_account.WORKER / "agent.md").read_text()
+            body = worker.split("---\n", 2)[2]
+            self.assertIn("RULE-ALWAYS-TEST-FIRST", body)
+            self.assertIn("Your assigned project is /Users/x/work", body)
+            self.assertIn("not your project", body)
+            main = (config / "agents/nexus-project/agent.md").read_text().split("---\n", 2)[2]
+            # The main agent has them appended to its prompt already: its definition says where they come from.
+            self.assertNotIn("RULE-ALWAYS-TEST-FIRST", main)
+            self.assertIn("Your assigned project is /Users/x/work", main)
+            self.assertIn("home checkout, /Users/x/home", main)
+            self.assertIn("after a compaction", main)
+            # The front matter is unchanged by the body.
+            self.assertIn("inheritCustomizations: false\n", worker.split("---\n")[1])
+
     def test_an_antigravity_sub_agents_served_tool_call_is_allowed_on_the_parents_session(self):
         # Antigravity 1.5.16 asks for a nexus-worker's MCP call on the parent's session, the child's conversation
         # in the toolCallId (fixtures/antigravity-1.5.16-subagent-spawn.json).
