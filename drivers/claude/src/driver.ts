@@ -1676,6 +1676,17 @@ export class Driver {
     private messageId = '';
 
     private assistant(m: SDKAssistantMessage): void {
+        // The tool calls that named their own description, turn or none (a background shell's call may come in a turn
+        // Claude began itself): a shell task's label only then (task_started, labels).
+        for (const b of m.message.content) {
+            if (b.type !== 'tool_use') continue;
+            const input: unknown = b.input;
+            if (typeof input === 'object' && input !== null && 'description' in input
+                && typeof input.description === 'string' && input.description.trim() !== '') {
+                this.explicit.add(b.id);
+                if (this.explicit.size > 256) this.explicit.delete(this.explicit.values().next().value ?? '');
+            }
+        }
         const t = this.current();
         if (t === undefined) {
             return;
@@ -1697,12 +1708,6 @@ export class Driver {
                 const name = cut(oneLine(b.name), 200) || 'tool';
                 this.write({ kind: 'tool', turn: t.turn, name, summary: toolSummary(b.name, b.input) });
                 this.record('tool');
-                const input: unknown = b.input;
-                if (typeof input === 'object' && input !== null && 'description' in input
-                    && typeof input.description === 'string' && input.description.trim() !== '') {
-                    this.explicit.add(b.id);
-                    if (this.explicit.size > 256) this.explicit.delete(this.explicit.values().next().value ?? '');
-                }
             }
         }
     }
