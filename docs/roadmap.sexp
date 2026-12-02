@@ -451,6 +451,7 @@
      ("model-effort-keys" "Hotkeys to choose an AI's model and effort, in place of the model name that stood under the prompt: Command-M and Command-E open the pickers, and a repeat steps through the choices")
      ("hdr" "HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white" :later t)
      ("window-reattach-takeover" "The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next)")
+     ("prompt-block-markdown" "Not planned for now: headings, code blocks, rules and tables drawn in the prompt as typed; the prompt draws only the basic inline styles (Glenn, 2026-12-01: \"I really don't need full markup.\" \"I was just hoping for the basics, bold, cursive etc.\")" :later t)
      )
    :columns (("done" "done"))
    :cells (
@@ -476,6 +477,7 @@
      ("model-effort-keys" "done" "t-model-effort-keys")
      ("hdr" "done" "t-hdr")
      ("window-reattach-takeover" "done" "t-window-reattach-takeover")
+     ("prompt-block-markdown" "done" "t-prompt-block-markdown")
      ))
   (:id "configuration" :type :roadmap :title "Configuration through your AI"
    :rows (
@@ -690,6 +692,7 @@
    :note "2026-11-25: Prax's Win32 lib/app compiles at the pin (87bcd16); what kept the window off Windows was nexus's own code at /W4 /WX, now fixed. mosh's transport, compiled unmodified, cannot run natively on Windows (its sender reads /dev/urandom for every datagram's chaff, src/crypto/prng.h), so the window's link runs as the Linux build inside WSL2 (nexus-link-relay) and the native window talks to it over wsl.exe's pipes: private to the two processes, no port, no key, no network setting. The Link and Reconnect models are unchanged: the relay's link is the window's link. The relays' life is models/RelayLife.tla, bound to RelayLife by trace: one relay at a time, a backoff of 1 s doubling to 10 s, the window's numbers across relays, and a relay that ends is a new link, as a new launch of the window is: its unacknowledged actions are cut, never sent again (nothing applied twice) and shown to the person, a message among them back in its tab. wsl2-link kills the relay across the real boundary and checks the window shows it, starts the next, and goes on. Not yet on Windows: attachment upload (ssh from Windows) and drafts kept across launches (src/tab_order.cpp).")
   (:id "t-terminal-tabs" :type :task :title "Terminal tabs: a shell per tab after the AIs" :state :done
    :evidence ("tests/window/test_terminal.cpp" "tests/model: tlc_witness_add_before_ai, tlc_trace_faulty_close_rejected"))
+  (:id "t-prompt-block-markdown" :type :task :title "Not planned for now: headings, code blocks, rules and tables drawn in the prompt as typed" :state :todo)
   (:id "t-window-reattach-takeover" :type :task :title "Window: reconnect by itself when its server stops or crashes" :state :done
    :evidence ("models/Reconnect.tla: ctest -L model tlc_reconnect_*" "tests/sync/redial_test.cpp: ctest -L unit sync_unit_redial" "tests/link/link_e2e.cpp: ctest -L functional link_e2e_takeover"))
   (:id "t-sprint-tab" :type :task :title "Dashboard tabs first and Cmd-1, pinned (the sprint board is a dashboard)" :state :done

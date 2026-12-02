@@ -42,9 +42,12 @@ struct Writer {
         const auto role = code || codeBlock ? PrKitTextRole_Mono : heading == 1 ? PrKitTextRole_Title :
             heading ? PrKitTextRole_Heading : strong ? PrKitTextRole_Strong :
             emphasis ? PrKitTextRole_BodyItalic : PrKitTextRole_Body;
+        const bool emphasized = role == PrKitTextRole_Strong && emphasis > 0;
         auto& runs = inTable ? paragraphs.back().tableRows.back().back().runs : paragraphs.back().runs;
-        if (merge && !runs.empty() && !runs.back().decoration && runs.back().role == role && runs.back().href == href && runs.back().inlineCode == (code > 0)) runs.back().text.append(text);
-        else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0});
+        if (merge && !runs.empty() && !runs.back().decoration && runs.back().role == role && runs.back().href == href &&
+                runs.back().inlineCode == (code > 0) && runs.back().emphasized == emphasized)
+            runs.back().text.append(text);
+        else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0, false, emphasized});
     }
 
     void visit(const PrMarkdownStep& s) {
@@ -164,7 +167,7 @@ std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::s
     std::vector<ChatSourceRun> out;
     size_t at = 0;
     const auto add = [&](size_t start, size_t end, const ChatRun& run) {
-        if (start < end) out.push_back({start, end, run.role, run.inlineCode, run.href});
+        if (start < end) out.push_back({start, end, run.role, run.inlineCode, run.href, run.emphasized});
     };
     const auto place = [&](const std::vector<ChatRun>& runs) {
         for (const auto& run : runs) {
@@ -225,6 +228,52 @@ std::vector<ChatLink> chatLinks(std::string_view source, bool preserveBreaks) {
     return chatLinks(parseChatMarkdown(source, preserveBreaks, false), source);
 }
 
+std::vector<ChatInlineSpan> chatInlineSpans(const std::vector<ChatSourceRun>& runs, std::string_view source) {
+    const auto styled = [](const ChatSourceRun& run) {
+        return run.inlineCode || run.role == PrKitTextRole_BodyItalic || run.role == PrKitTextRole_Strong;
+    };
+    const auto marker = [](char c) { return c == '*' || c == '_' || c == '`'; };
+    // The styled runs and the markers beside them, as intervals in source order: a gap between runs is markup only
+    // (chatSourceRuns), so the marker characters at its edge next to a styled run are that run's markers.
+    struct Piece { size_t from, to; bool mark; };
+    std::vector<Piece> pieces;
+    size_t at = 0;
+    for (size_t i = 0; i <= runs.size(); ++i) {
+        const size_t gapEnd = i < runs.size() ? std::max(at, std::min(runs[i].start, source.size())) : source.size();
+        if (i > 0 && styled(runs[i - 1])) {
+            size_t end = at;
+            while (end < gapEnd && marker(source[end])) ++end;
+            if (end > at) pieces.push_back({at, end, true});
+        }
+        if (i < runs.size() && styled(runs[i])) {
+            size_t start = gapEnd;
+            while (start > at && marker(source[start - 1])) --start;
+            if (start < gapEnd) pieces.push_back({start, gapEnd, true});
+            pieces.push_back({runs[i].start, runs[i].end, false});
+        }
+        if (i < runs.size()) at = std::max(at, std::min(runs[i].end, source.size()));
+    }
+    std::sort(pieces.begin(), pieces.end(), [](const Piece& a, const Piece& b) { return a.from < b.from; });
+    std::vector<ChatInlineSpan> spans;
+    bool open = false;
+    for (const auto& piece : pieces) {
+        if (!open || piece.from > spans.back().to) {
+            spans.push_back({piece.from, piece.to, {}});
+            open = true;
+        }
+        auto& span = spans.back();
+        span.to = std::max(span.to, piece.to);
+        if (piece.mark) {
+            if (!span.markers.empty() && span.markers.back().second >= piece.from)
+                span.markers.back().second = std::max(span.markers.back().second, piece.to);
+            else
+                span.markers.push_back({piece.from, piece.to});
+        }
+    }
+    std::erase_if(spans, [](const ChatInlineSpan& span) { return span.markers.empty(); });
+    return spans;
+}
+
 std::string chatTableMarkdown(const ChatParagraph& table) {
     std::string out;
     const auto cellText = [](const ChatCell& cell) {
@@ -236,7 +285,7 @@ std::string chatTableMarkdown(const ChatParagraph& table) {
                 words += c == '\n' ? ' ' : c;
             }
             if (run.inlineCode) words = "`" + words + "`";
-            else if (run.role == PrKitTextRole_Strong) words = "**" + words + "**";
+            else if (run.role == PrKitTextRole_Strong) words = (run.emphasized ? "***" : "**") + words + (run.emphasized ? "***" : "**");
             else if (run.role == PrKitTextRole_BodyItalic) words = "*" + words + "*";
             if (!run.href.empty() && run.href != run.text) words = "[" + words + "](" + run.href + ")";
             text += words;
