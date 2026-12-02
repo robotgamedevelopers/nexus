@@ -16,7 +16,7 @@
     "tab_move_threshold": 12
   },
   "account_picker_shortcuts": {},
-  "account_switch_keys": {"ArrowUp": -1, "ArrowDown": 1},
+  "account_switch_keys": {},
   "model_effort_keys": {"Command+M": "model", "Command+E": "effort"},
   "close_session": {
     "confirm": "/close confirm",

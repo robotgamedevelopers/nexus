@@ -6625,14 +6625,12 @@ void accountPickerIsAnExplicitChoice() {
     h.type("keep my draft");
     arrow(true, style::kCommand);
     CHECK(!h.view.accountPicker && link.sent.empty() && h.active().draft == "keep my draft");
+    // An empty prompt: Up and Down switch no account and open nothing (Glenn, 2026-12-02: no fast up/down switching).
     h.key(PrAppKey('A'), PrAppKeyCode_KeyA, style::kCommand);
     h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
-    arrow(true, 0); // c is unsigned, wrap to the other enrolled slot.
-    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::SetAccount &&
-          link.sent.back().session == 17 && link.sent.back().text == "a" && link.sent.back().account == "b");
-    publish("a");
+    arrow(true, 0);
     arrow(false, 0);
-    CHECK(link.sent.size() == 2 && link.sent.back().text == "b" && !h.view.accountPicker);
+    CHECK(link.sent.empty() && !h.view.accountPicker);
     CHECK(signIns == 0 && h.active().id == tabId);
 
 }

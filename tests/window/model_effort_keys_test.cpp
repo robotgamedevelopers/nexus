@@ -74,11 +74,13 @@ int main() {
         CHECK(is(bound(window, "Command+E"), WindowCommand::AccountAction, "picker:effort"));
         CHECK(is(bound(window, "Command+Escape"), WindowCommand::Stop, ""));
     }
-    // The travel keys are untouched: ArrowUp/Down still switch accounts on an empty prompt.
+    // The travel keys are untouched: ArrowUp/Down are bound to nothing on an empty prompt (no fast account switch,
+    // Glenn 2026-12-02), and Command+ArrowUp/Down stay the transcript's top and bottom.
     {
         nexus::WindowApplication window;
         describe(host, window, R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":false,"draft":"")");
-        CHECK(is(bound(window, "ArrowDown"), WindowCommand::AccountAction, "switch:a2"));
+        CHECK(bound(window, "ArrowDown") == nullptr);
+        CHECK(is(bound(window, "Command+ArrowDown"), WindowCommand::ScrollTranscript, "bottom"));
     }
     // The model picker open on sonnet: Command+M steps to haiku, and from haiku wraps to opus; Command+E changes to
     // the effort picker; the arrows still point and Escape closes.

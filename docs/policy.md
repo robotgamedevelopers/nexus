@@ -95,7 +95,7 @@ The client window event supplies `active_tab` (zero-based) and `tab_count` in cu
 end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
-On an AI tab, Command-Up and Command-Down scroll to the transcript edges. The default `account_switch_keys` map binds ArrowUp to -1 and ArrowDown to 1. With an empty prompt or output focus, these cycle through signed-in accounts in roster order for the current session. In a populated, focused prompt they move the caret. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
+On an AI tab, Command-Up and Command-Down scroll to the transcript edges. Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
 
 When the server offers automatic selection for an AI with multiple linked accounts, the first menu row is
 **auto**. The tab caption also shows the concrete account currently in use. The sign-in card always identifies
@@ -927,8 +927,8 @@ the credits; the account is the session's), a restart forgets it with the bubble
 Glenn, 2026-12-01: "when you switch, could you please check to see if the account has credits -- and if it does, go to
 a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for the latest selected account." and
 "This will fix the common case where one sub runs out, and then i want to quickly scrub my other accounts to switch to
-one that has credits available, see". A person's switch of a session's account (`/switch`, `/select`, Up or Down on an
-empty prompt, the picker) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
+one that has credits available, see". A person's switch of a session's account (`/switch`, `/select`, the picker, or
+keys the person bound) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
 account. yes. correct."). The server answers it from what it knows, or looks the account's usage up
 (`src/sync/credit_checks.h`, `Hub::set`, `Hub::usageLooked`):
 

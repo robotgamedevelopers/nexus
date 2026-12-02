@@ -11,7 +11,7 @@
 // harness reported the account's usage limit: Out; it was answered with no error: Available). The newest answer that
 // claims something stands until a newer one, or until its reset time arrives.
 //
-// A person's switch of a session to an account (theirs alone: `/switch`, `/select`, the arrows, the picker; never the
+// A person's switch of a session to an account (theirs alone: `/switch`, `/select`, the picker; never the
 // server's rotation) is an ask for that account's credits (Glenn, 2026-12-01: "My own switch is an ask for the credits
 // on teh account. yes. correct."). The session then watches the account: an answer still fresh (reuseFor, 300 s by
 // default) is used at once, so scrubbing back shows the state with no lookup; otherwise one lookup is asked for, one in
