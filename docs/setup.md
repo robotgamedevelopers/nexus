@@ -212,7 +212,10 @@ Then the build tools, each from its maker:
 - **Git for Windows** ([git-scm.com](https://git-scm.com/download/win)).
 - **Rust** with the MSVC toolchain: `rustup-init.exe` from [rustup.rs](https://rustup.rs).
 
-Restart when `wsl --install` asks, then open Ubuntu once from the Start menu to make the Linux user. Ubuntu must be
+Restart when `wsl --install` asks, then open Ubuntu once from the Start menu to make the Linux user. Over ssh, with no
+desktop, `wsl --install -d Ubuntu-24.04 --no-launch` makes no user, so `wsl` runs as root: make one in the `sudo` group
+(`wsl -u root -- useradd -m -s /bin/bash -G sudo NAME`, then `wsl -u root -- passwd NAME`), add `[user]` and
+`default=NAME` to `/etc/wsl.conf`, and `wsl --terminate Ubuntu-24.04`. Ubuntu must be
 WSL's default distribution (`wsl --list` marks it): the window starts the server there. WSL2 is required: a machine
 without virtualisation (some cloud machines) runs only WSL1, which setup refuses before doing anything, naming the fix
 (`wsl --set-version <distro> 2`); `wsl -l -v` shows the version.
@@ -282,9 +285,8 @@ WSL stops with exit 4 and changes nothing. Exit 3 and 4 mean what they mean on m
 ### 5. The person signs in
 
 Tell the person: "Press Alt and the key left of 1 (Alt-\`). Nexus appears. Press Enter on the card to sign in to your
-account in the browser." That is their only step. On 2026-12-01 the Windows window had not yet been seen showing that
-card: the server and the link were up, the card did not appear ([docs/windows.md](windows.md), "GPU machines").
-If it is missing, say so to the person rather than guessing a workaround.
+account in the browser." That is their only step. If the card is missing, say so to the person rather than guessing a
+workaround.
 
 ### 6. Check it works
 

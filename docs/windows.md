@@ -206,3 +206,20 @@ at `67c5e068` with #557 merged in, the server built in WSL2 and the window on Wi
 - `nexus.exe --windowed`, started on the desktop after setup (a program cannot press the hot key there), draws the card
   ("Please sign in to claude", `main`) on WARP: `d3d10warp.dll` loaded, no GPU.
 - Not shown: the overlay opened by a person's Alt-\`, and a sign-in (never run against a real account here).
+
+## Two clean machines, by the setup guide (2026-12-02)
+
+Windows Server 2025 on AWS (c8i.4xlarge, then m8i.4xlarge, both spot with nested virtualisation, no GPU: Direct3D on
+WARP), WSL 3.0.5 with `wsl --install -d Ubuntu-24.04 --no-launch`, Visual Studio 2022 Build Tools (MSVC 14.44), main at
+8ded633e:
+
+- The window did not compile at /W4 /WX: two warnings in the window and two in its tests (#646). With those fixed it
+  builds, and `ctest -C Release -L unit` passed 95 of 96: `policy_unit_wall` read the server's POSIX paths as Windows
+  ones (#647). With both, 96 of 96.
+- In WSL2, the guide's steps as written, then `build/nexus-server setup --window /mnt/c/src/nexus/build/Release/nexus.exe`
+  exited 0 in 133 s: 284 unit tests passed, the build placed, the systemd user unit registered, `SERVING`, the window
+  in the Run key and started hidden, and the next step printed.
+- `nexus.exe --windowed`, started on the desktop, drew the sign-in card ("Please sign in to Claude", `main`) on WARP.
+- `wsl --install ... --no-launch` over ssh leaves no Linux user (`wsl` runs as root); the guide now says how to make one.
+- AWS reclaimed the first spot machine after 34 minutes; the second ran the whole path.
+
