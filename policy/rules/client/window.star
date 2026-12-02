@@ -273,6 +273,28 @@ def _pc_keys(platform):
     # Linux and Windows name keys as a PC keyboard does; macOS and iPad (and a caller that names none) as a Mac does.
     return platform in ["linux", "windows"]
 
+# Mac mode (Glenn, 2026-12-02: "I would like a mode personally (mac mode), where on windows and PC, all editing uses ALT
+# instead of CTRL", "so it feels the same", "Make it on by default."): on a PC keyboard (Linux, Windows) a text field
+# edits as on a Mac, by key position. Alt, the key left of space, is the Mac's Command (copy, cut, paste, select all,
+# undo, redo, the line's and the text's ends), the Windows (Super) key left of that is Option (word moves), and Control
+# does no editing (src/edit_keys.h). Off, the field edits as a PC's does, on Control. ui_flags.mac_mode, on by default;
+# no effect on macOS or iPad. Nexus's own chords are on Command (Alt) either way, and win over the field's keys as on
+# macOS: Command-Left/Right switch tabs, Command-Up/Down go to the transcript's top and bottom, Command-Backspace clears
+# the prompt.
+def _mac_mode(config):
+    return config.get("ui_flags", {}).get("mac_mode", True)
+
+# The prompt's own editing keys (ui_keys) as this platform's mode has them: with mac mode off on a PC keyboard, copy,
+# cut and paste are Control's where the config gives them on Command, as a PC's text fields have them.
+def _ui_keys(config, platform = "macos"):
+    keys = dict(config.get("ui_keys", {}))
+    if _pc_keys(platform) and not _mac_mode(config):
+        for name, default in [("copy", "Command+C"), ("cut", "Command+X"), ("paste", "Command+V")]:
+            chord = keys.get(name, default)
+            if chord.startswith("Command+"):
+                keys[name] = "Control+" + chord[len("Command+"):]
+    return keys
+
 # One section with no heading: the groups flow down the columns in this order, balanced (Glenn, 2026-12-02: "Yeah the
 # balance is challenging"; a command's row reads as one from its key, so no "Slash commands" or "Keyboard" heading).
 _HELP_SECTIONS = [
@@ -408,7 +430,7 @@ def _by_value(keys):
         out.setdefault(str(value), []).append(chord)
     return out
 
-def _help_key_rows(config, names, pc = False):
+def _help_key_rows(config, names, pc = False, platform = "macos"):
     # Every key the window has, one idea a row: from the config's bindings (the same maps and defaults the window event
     # binds from), and the window's own keys (ui_keys, the overlay hotkey, the text area's editing keys).
     rows = []
@@ -421,7 +443,7 @@ def _help_key_rows(config, names, pc = False):
             if label not in labels:
                 labels.append(label)
         rows.append({"id": id, "keys": labels, "chords": chords, "text": text})
-    ui_keys = config.get("ui_keys", {})
+    ui_keys = _ui_keys(config, platform)
     submit = ui_keys.get("submit", "Enter")
     queue = ui_keys.get("queue", "Command+Enter")
     dismiss = ui_keys.get("dismiss", "Escape")
@@ -505,9 +527,10 @@ def _help_key_rows(config, names, pc = False):
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
     row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")
     # The text area steps by word on Option (Alt) or Control (Prax prTextEditCommandFromKey). On a PC keyboard Alt is
-    # Command, whose arrows and Backspace the window binds (tab_navigation, clear_draft_keys) ahead of the text area,
-    # so there the word keys are Ctrl's, as a PC's text fields have them.
-    word = "Control" if pc else "Alt"
+    # Command, whose arrows and Backspace the window binds (tab_navigation, clear_draft_keys) ahead of the text area:
+    # with mac mode the word keys are Option's by position, the Windows (Super) key's; without, Ctrl's, as a PC's text
+    # fields have them.
+    word = ("Super" if _mac_mode(config) else "Control") if pc else "Alt"
     row("word_move", [word + "+ArrowLeft", word + "+ArrowRight"], "Move by word")
     row("word_delete", [word + "+Backspace", word + "+Delete"], "Delete word")
     row("line_move", ["ArrowUp", "ArrowDown"], "Move up or down")
@@ -543,7 +566,7 @@ def _help_sheet(config, platform = "macos"):
     names = help["key_names"]
     pc = help["pc"]
     hidden = config.get("help", {}).get("unlisted", _HELP_UNLISTED)
-    rows = _command_rows(config) + _help_key_rows(config, names, pc)
+    rows = _command_rows(config) + _help_key_rows(config, names, pc, platform)
     unlisted = []
     for row in rows:
         if row["id"] in hidden:
@@ -835,7 +858,7 @@ def handle(event, state, config):
             "ui_colors": config.get("ui_colors", {}),
             "ui_palette": config.get("ui_palette", {}),
             "ui_text": config.get("ui_text", {}),
-            "ui_keys": config.get("ui_keys", {}),
+            "ui_keys": _ui_keys(config, state.get("platform", "macos")),
             "ui_flags": config.get("ui_flags", {}),
             "ui_fonts": config.get("ui_fonts", {}),
             "ui_scroll": config.get("ui_scroll", {}),

@@ -327,7 +327,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `submit` | `"Enter"` |
 | `queue` | `"Command+Enter"` |
 | `paste` | `"Command+V"` |
-| `copy` | `"Command+C"`: in the prompt, a selection holding a quote copies as its Markdown (`> ` lines) |
+| `copy` | `"Command+C"`: in the prompt, a selection holding a quote copies as its Markdown (`> ` lines). On a PC with mac mode off, copy, cut and paste on `Command` are Control's ("Mac mode" below) |
 | `cut` | `"Command+X"`: the same, and the quote goes whole |
 | `remove_attachment` | `"Backspace"` |
 | `confirm` | `"Enter"` |
@@ -352,6 +352,46 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `mobile_top_dialogs` | `true` |
 | `mobile_tap_ends_editing` | `true` |
 | `mobile_full_width_replies` | `true` |
+| `mac_mode` | `true`: on Linux and Windows, text fields edit as on a Mac by key position (below); no effect on macOS |
+
+### Mac mode
+
+On Linux and Windows the window's text fields (the prompt, the find bar, a dialog's field, a native tab's text area)
+edit as on a Mac, by key position: Alt, just left of space, is the Mac's Command, and the Windows (Super) key left of
+it is Option (Glenn, 2026-12-02: "I would like a mode personally (mac mode), where on windows and PC, all editing uses
+ALT instead of CTRL", "so it feels the same", "Make it on by default."). It is `ui_flags.mac_mode`, on in the shipped
+config; with it off the fields edit as a PC's do, on Control. A person changes it by asking their AI, live at the
+next frame: `nexus ui set ui_flags.mac_mode false --who <person> --ai <name>` (and `nexus ui unset
+ui_flags.mac_mode ...` to go back). Setup asks (`docs/setup.md`). It changes nothing on macOS or iPad, and nothing in a
+terminal tab, whose Control and Alt are the shell's.
+
+Nexus's own chords are on Alt in both modes and come first, exactly as Command's do on macOS, so where a chord is both
+nexus's and a Mac editing key, nexus's wins on every platform. "Elsewhere" is a field where no window chord binds
+the key (the find bar or a dialog with no tabs open, a native tab's text area). The prompt's copy, cut and paste keys
+are `ui_keys` (`copy`, `cut`, `paste`): on `Command` they follow the mode on a PC, Alt's with it and Control's
+without (`_ui_keys` in `client/window.star`).
+
+| Keys on a PC keyboard | Mac mode on (Linux, Windows) | Mac mode off | macOS, the reference |
+|---|---|---|---|
+| Alt+A | select all | nothing | ⌘A select all |
+| Alt+C, Alt+X | copy, cut (a quote as its Markdown) | nothing | ⌘C, ⌘X |
+| Alt+V | paste: text, images, files | nothing | ⌘V |
+| Alt+Z, Alt+Shift+Z | undo, redo | nothing | ⌘Z, ⌘⇧Z |
+| Alt+Left/Right | previous or next tab; elsewhere line start or end | previous or next tab | ⌘←/→ previous or next tab |
+| Alt+Shift+Left/Right | select to the prompt's start or end; elsewhere to the line's | the same in the prompt | ⌘⇧←/→ the same |
+| Alt+Up/Down | the transcript's top or bottom; elsewhere the text's start or end | the transcript's top or bottom | ⌘↑/↓ the same |
+| Alt+Backspace, Alt+Delete | clear the prompt and queue; elsewhere delete a character | clear the prompt and queue | ⌘⌫ the same |
+| Super+Left/Right (+Shift) | move (select) by word | nothing | ⌥←/→ |
+| Super+Backspace, Super+Delete | delete a word | nothing | ⌥⌫ |
+| Ctrl+A, C, X, V, Z, Shift+Z | nothing | select all, copy, cut, paste, undo, redo | ⌃: as ⌘ (Prax) |
+| Ctrl+Y | nothing | redo | nothing |
+| Ctrl+Left/Right, Ctrl+Backspace/Delete | by word | by word | ⌃: by word (Prax) |
+| Ctrl+Up/Down | the transcript's top or bottom | the same | ⌃↑/↓ the same |
+| Home, End; Ctrl+Home, Ctrl+End | line's start, end; text's start, end | the same | the same |
+
+The Windows key's arrows are the desktop's on Windows (snapping) and on GNOME (tiling), which take them before any
+window sees them; Ctrl's arrows step by word in both modes. `src/edit_keys.h` reads each key, and `edit_keys_unit`
+checks every row of this table with the setting on and off for Linux and Windows, and macOS unchanged.
 
 ## ui_fonts
 

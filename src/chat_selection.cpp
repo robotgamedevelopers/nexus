@@ -1,4 +1,5 @@
 #include "chat_selection.h"
+#include "edit_keys.h"
 #include "style.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
@@ -174,11 +175,11 @@ std::string ChatSelection::linkAt(PrVec2 point, PrLayoutNode leaf) const {
 }
 
 bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
-                          const std::function<void(const std::string&)>& open) {
+                          const std::function<void(const std::string&)>& open, bool macMode) {
     if (paragraphs_.empty()) return false;
-    const auto mods = e.modifiers & ~PrAppModifierFlag_CapsLock;
+    const auto mods = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
     if (e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
-        (mods == PrAppModifierFlag_Control || mods == PrAppModifierFlag_Super || mods == style::kCommand) && !text_.empty() && copy) {
+        outputCopyModifiers(style::kKeyboardPlatform, macMode, mods) && !text_.empty() && copy) {
         if (copy(text_)) {
             ranges_.clear();
             text_.clear();
