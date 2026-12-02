@@ -1,7 +1,7 @@
 // The shipped client prompt policy (policy/rules/client/window.star, run with no applied bundle) answers /close with a
 // confirm, never a close: the draft becomes /close confirm and a notice says what closing does. Enter on /close confirm
 // is the client-only `close_session` operation; Command+Enter there, text after /close, and text that merely starts
-// with it close nothing and send nothing. /help lists /close. Pure logic: no files, no clock, no network. The window
+// with it close nothing and send nothing. /help leaves /close off. Pure logic: no files, no clock, no network. The window
 // sends the close to the server, which decides (tests/sync/sync_test.cpp close_actions_rules,
 // tests/store/durable_test.cpp close).
 #include "policy/application.h"
@@ -53,11 +53,12 @@ int main() {
     CHECK(extra.delivery == Delivery::None && !extra.text && extra.notices.size() == 1);
     CHECK(plan(host, "Enter", "/closer").delivery != Delivery::CloseSession);
     CHECK(plan(host, "Enter", "please /close confirm").delivery != Delivery::CloseSession);
-    // /help opens the help sheet, whose slash commands list /close.
+    // /help opens the help sheet, which leaves /close off (Glenn, 2026-12-02: "like closing session, quit window -- these
+    // are just ESC"); typed, it still asks, then closes.
     CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
     std::string why;
     const auto sheet = host.decide({}, "app.help", "{}", why);
-    CHECK(why.empty() && sheet.find("\"/close\"") != std::string::npos);
+    CHECK(why.empty() && sheet.find("\"/close\"") == std::string::npos);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

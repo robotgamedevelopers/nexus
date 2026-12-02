@@ -471,8 +471,16 @@ What the sheet lists, and how it names keys:
   and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is the UI"; "Secrets are handled by
   talking with you. That's configuration." "Same with fleet."). `/account` and `/secrets` work when typed and are not
   listed (`_UNLISTED_COMMANDS`). A secret is still entered only in the vault's own field, never in the chat. One row a
-  command, its argument shown: `/model <model>`, `/select <email>`, `/login <email>`. `/switch` is gone: typed, it
-  answers "Use /select <email>." and is never sent.
+  command, its argument shown: `/model <model> <effort>` (the effort optional: `/model fable high` or `/model fable`;
+  Glenn, 2026-12-02: "since that will be common path"), `/select <email>`, `/login <email>`. `/switch` is gone: typed,
+  it answers "Use /select <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
+  left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
+  anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
+  terminal", "cmd-w").
+- **Reading the conversation is three rows** (Glenn, 2026-12-02: "cmd-H and double click are the only real things to
+  do in output window mate", "and click drag."): ⌘H hides or shows AI chatter, a double-click quotes a paragraph in
+  the prompt, and a click-drag selects text (across paragraphs; ⌘C copies it). The output selection keys
+  (`output_selection_keys`) and `copy_message_keys` stay bound and are left off (`help.unlisted`).
 - **Keys as the keyboard prints them** (Glenn, 2026-12-02: "When you are on a mac, you should show keys as on a mac.",
   "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is on the left on my mac keyboard
   mate"). On a Mac a modifier is its key's symbol (⌘ ⇧ ⌥ ⌃) and any other key the word on its keycap: `⌘ return`,
@@ -489,8 +497,8 @@ What the sheet lists, and how it names keys:
   or one that only a colour emoji face draws.
 
 `window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
-`tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `close_tab` (closes the front tab where it can be closed: a
-terminal, an extra AI tab; nothing on the dashboard or an AI's own conversation), `stop`.
+`tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `close_tab` (closes the front tab where its group can be closed: a
+terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `stop`.
 
 ```
 {"Command+1": "tab_1", ..., "Command+0": "tab_10", "Command+=": "zoom_in", "Command+Shift++": "zoom_in",
@@ -514,8 +522,8 @@ list to start from is `_HELP_GROUPS` in `policy/rules/client/window.star`; `Nexu
 
 ## Reading the transcript
 
-These keys are client policy (`policy/rules/client/window.star`, defaults in `policy/rules/config.json`), and `/help`
-lists them. Every one uses Command, as the overlay's keys do.
+These keys are client policy (`policy/rules/client/window.star`, defaults in `policy/rules/config.json`); `/help`
+leaves them off (above). Every one uses Command, as the overlay's keys do.
 
 | Config | Shipped keys | What it does |
 |---|---|---|

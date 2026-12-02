@@ -823,7 +823,7 @@ void sheetFollowsTheConfig() {
     const std::string text = helpText(custom);
     CHECK(text.find("Stop AI  (Command+Shift+S)") != std::string::npos);
     CHECK(text.find("Command+Escape") == std::string::npos);
-    CHECK(text.find("Open terminal") == std::string::npos && text.find("Close tab") == std::string::npos);
+    CHECK(text.find("Open terminal") == std::string::npos && text.find("Close terminal") == std::string::npos);
     CHECK(text.find("Go to tab by number  (Command+1, Command+2)") != std::string::npos);
     CHECK(text.find("Post the standup") != std::string::npos);
     const HelpRow* overlay = rowOf(custom, "overlay");
@@ -870,10 +870,10 @@ void shippedEssentialsAndNoReload() {
     CHECK(helpText(sheet).find("Reload") == std::string::npos);
     // /loud is the one way listed to turn sounds back on (Glenn: "Please remove duplicate /quiet off. /loud is fine").
     CHECK(helpText(sheet).find("/quiet off") == std::string::npos && rowOf(sheet, "/loud") != nullptr);
-    // One row a command, its argument shown (Glenn: "don't duplicate model. /model <model> Switch model"); /account is
-    // configuration, done by talking with your AI, and is not listed (it still works typed).
+    // One row a command, its argument shown, the optional effort too (Glenn: "don't duplicate model", "make sure to
+    // document /model <model> <effort>"); /account is configuration, done by talking with your AI, and is not listed (it still works typed).
     const std::string text = helpText(sheet);
-    CHECK(text.find("/model <model>  Switch model") != std::string::npos);
+    CHECK(text.find("/model <model> <effort>  Switch model") != std::string::npos);
     CHECK(text.find("/select <email>  Select account") != std::string::npos && text.find("/login <email>  Sign in") != std::string::npos);
     // /switch is gone (Glenn: "Standardize on /select <account>", "remove switch"); /secrets is configuration ("Secrets are
     // handled by talking with you. That's configuration.").
@@ -886,7 +886,31 @@ void shippedEssentialsAndNoReload() {
         for (const auto& group : section.groups)
             for (const auto& row : group.rows) models += row.id == "/model";
     CHECK(models == 1);
-    if (text.find("/model <model>  Switch model") == std::string::npos) std::fprintf(stderr, "%s\n", text.c_str());
+    if (text.find("/model <model> <effort>  Switch model") == std::string::npos) std::fprintf(stderr, "%s\n", text.c_str());
+    // Reading the conversation is ⌘H, double-click and click-drag (Glenn: "cmd-H and double click are the only real
+    // things to do in output window mate", "and click drag."); the selection keys and the copy key stay bound, off the
+    // sheet. Plant: the old five rows.
+    const HelpGroup* reading = nullptr;
+    for (const auto& group : keys.groups) if (group.title == "Reading the conversation") reading = &group;
+    CHECK(reading && reading->rows.size() == 3);
+    if (reading && reading->rows.size() == 3) {
+        CHECK(reading->rows[0].id == "hide_mode" && reading->rows[0].text == "Hide or show AI chatter");
+        CHECK(reading->rows[1].id == "quote_click" && reading->rows[1].keys == std::vector<std::string>{"double-click"});
+        CHECK(reading->rows[2].id == "select_drag" && reading->rows[2].keys == std::vector<std::string>{"click-drag"} &&
+              reading->rows[2].text == "Select text");
+    }
+    for (const char* gone : {"select_message", "quote_selected", "copy_message"}) CHECK(rowOf(sheet, gone) == nullptr);
+    CHECK(std::find(sheet.unlisted.begin(), sheet.unlisted.end(), "Command+Shift+C") != sheet.unlisted.end());
+    // Nothing closes or quits but the terminal's row (Glenn: "like closing session, quit window -- these are just ESC",
+    // "there is no close tab!", "only the fucking terminal", "cmd-w"): no Window commands; ⌘W "Close terminal" sits
+    // with the terminal's rows. Plants: the Window group back; "Close tab".
+    for (const char* gone : {"/help", "/restart", "/close", "/quit"}) CHECK(rowOf(sheet, gone) == nullptr);
+    for (const auto& group : sheet.sections.at(0).groups) CHECK(group.title != "Window");
+    CHECK(text.find("Close tab") == std::string::npos && text.find("Close session") == std::string::npos &&
+          text.find("Quit") == std::string::npos);
+    const HelpRow* closeTerminal = rowOf(sheet, "tab_close");
+    CHECK(closeTerminal && closeTerminal->text == "Close terminal" &&
+          closeTerminal->chords == std::vector<std::string>{"Command+W"});
     const HelpSheet bound = sheetWith(R"({"reload_dashboard_keys":["Command+R"]})");
     CHECK(rowOf(bound, "dashboard_reload") != nullptr);
 }

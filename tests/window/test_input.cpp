@@ -7742,14 +7742,14 @@ void helpIsASheet() {
                 CHECK(!row.text.empty() && row.text.size() <= 36 && row.text.find('\n') == std::string::npos);
             }
         }
-    CHECK(rows >= 40);
+    CHECK(rows >= 30);
     const std::string help = helpText(sheet);
-    for (const char* word : {"/goal <text>", "/login", "/restart", "Command+Escape", "Shift+Enter", "PageUp",
-                             "Command+Shift+ArrowLeft", "double-click", "Quote in prompt"})
+    for (const char* word : {"/goal <text>", "/login", "/loud", "Command+Escape", "Shift+Enter", "click-drag",
+                             "Command+Backspace", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
     CHECK(h.view.help.layer != kPrLayoutNodeNone);
     CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "Editing the prompt"));
-    CHECK(h.hasText(h.view.help.layer, "/restart"));
+    CHECK(h.hasText(h.view.help.layer, "/loud"));
 }
 
 void dragsStayInTheirZone() {
@@ -9018,8 +9018,8 @@ int main(int argc, char** argv) {
         CHECK(h.active().draft.empty() && link.sent.size() == sent);
         CHECK(h.view.transcript != kPrLayoutNodeNone && h.view.accountMenu == kPrLayoutNodeNone);
         CHECK(h.view.help.open);
-        CHECK(helpText(h.view.help.sheet).find("Scroll page") != std::string::npos);
-        CHECK(helpText(h.view.help.sheet).find("Larger text") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("Hide or show AI chatter") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("Open terminal") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("/login") != std::string::npos);
         CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "/goal <text>"));
         closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
