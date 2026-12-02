@@ -957,11 +957,14 @@ void test_friend_notes() {
         ada.state = "idle";
         notes.observe(now += 1000, {ada, bo, cy}, {}, offOf);
         CHECK(notes.held().at("bo").events.size() == 2 && notes.held().at("cy").events.size() == 1);
-        CHECK(notes.take("bo", now, true).empty());                 // never into a turn that runs
-        CHECK(notes.take("bo", now, false).empty());                // the burst still gathering
-        const auto given = notes.take("bo", now + sync::kCoalesceMs, false);
+        CHECK(notes.ready("bo", now).empty());                      // the burst still gathering
+        const auto given = notes.ready("bo", now + sync::kCoalesceMs);
         CHECK(given.size() == 1 &&
               given[0] == "Your friends since your last turn:\n- ada started working.\n- ada stopped working.");
+        CHECK(notes.held().contains("bo"));                         // read, not taken: a refused delivery keeps them
+        notes.given("bo", now);                                     // given before the window: kept
+        CHECK(notes.held().contains("bo"));
+        notes.given("bo", now + sync::kCoalesceMs);
         CHECK(!notes.held().contains("bo"));
         // Turning a kind off lets go what is held of it.
         notes.turnedOff("cy", sync::bit(NoteKind::Stopped));
@@ -972,8 +975,9 @@ void test_friend_notes() {
         notes.observe(now += 1000, {ada, bo, cy, dee}, {}, offOf);
         const auto wake = notes.toWake([&](const std::string& name) { return name == "bo"; });
         CHECK((wake == std::vector<std::string>{"ada", "cy"}));
-        CHECK(notes.take("ada", now, false) == std::vector<std::string>{"New AI joined: dee (model opus). Say hello."});
-        CHECK(notes.take("bo", now, true).empty());
+        CHECK(notes.ready("ada", now) == std::vector<std::string>{"New AI joined: dee (model opus). Say hello."});
+        notes.given("ada", now);
+        CHECK(notes.ready("ada", now).empty() && !notes.joined().contains("ada"));
         // A message stuck past kStuckMs: to its sender only, once.
         notes.observe(now += 1000, {ada, bo, cy, dee}, {{"nx-1-x", "ada", "bo"}}, offOf);
         notes.observe(now += 1000, {ada, bo, cy, dee}, {{"nx-1-x", "ada", "bo"}}, offOf);
@@ -991,7 +995,7 @@ void test_friend_notes() {
             notes.observe(now += 10, {ada, bo, cy, dee}, {}, offOf);
         }
         CHECK(notes.held().at("bo").events.size() == sync::kMaxHeld);
-        const auto capped = notes.take("bo", now + sync::kCoalesceMs, false);
+        const auto capped = notes.ready("bo", now + sync::kCoalesceMs);
         CHECK(capped.size() == 2 && capped[1].find("earlier changes let go") != std::string::npos);
         CHECK(capped[0] == "New AI joined: dee (model opus). Say hello.");
     }
@@ -1004,12 +1008,21 @@ void test_friend_notes_hub() {
     class Driver final : public Responder {
     public:
         SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, "opus", "high"}; }
-        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
-        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string& prompt, std::string& why) override {
+            buses.push_back(prompt);
+            if (refuseBus) why = "the driver could not admit it";
+            return {};
+        }
+        std::vector<SessionChange> send(SessionId, const std::string& prompt) override {
+            sends.push_back(prompt);
+            return {SessionChange{entry(EntryKind::Person, prompt), {}}};
+        }
         std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
         std::vector<SessionChange> stop(SessionId) override { return {}; }
         void sent(SessionId, bool) override {}
         void configured(SessionId, const SessionInfo&) override {}
+        std::vector<std::string> sends, buses;
+        bool refuseBus = false;
     } driver;
     store::MemFs fs;
     accounts::Registry registry;
@@ -1021,6 +1034,14 @@ void test_friend_notes_hub() {
         if (text.find(part) != std::string::npos) return true;
         std::fprintf(stderr, "no \"%s\" in:\n%s\n", part.c_str(), text.c_str());
         return false;
+    };
+    const auto entries = [](const Hub& hub, SessionId id) {
+        std::string out;
+        if (const auto* v = hub.state().find(id))
+            for (const auto& e : v->entries)
+                out += std::string(e->kind == EntryKind::Bus ? "bus:" : e->kind == EntryKind::Person ? "person:" : "other:") +
+                    e->text + "\n";
+        return out;
     };
     const auto busText = [](const Hub& hub, SessionId id) {
         std::string out;
@@ -1037,17 +1058,48 @@ void test_friend_notes_hub() {
         hub.useAccounts(registry, nullptr);
         CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
         CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
-        CHECK(!hub.serveFriendNotes());
+        hub.observeFriends();
         CHECK(hub.setActivity(ada, Activity::Working, 1));
-        CHECK(!hub.serveFriendNotes());                       // bo is idle: held, nothing wakes it
+        hub.observeFriends();
+        CHECK(!hub.wakeFriends());                                   // bo is idle: held, nothing wakes it
         CHECK(busText(hub, bo).empty());
-        CHECK(hub.setActivity(ada, Activity::Working, 4));    // ada's children: no note
+        CHECK(hub.setActivity(ada, Activity::Working, 4));           // ada's children: no note
+        hub.observeFriends();
         now += sync::kCoalesceMs;
-        CHECK(!hub.serveFriendNotes());
         CHECK(hub.friendNotes().held().at("bo").events.size() == 1);
-        // A person's prompt opens bo's turn: the note goes first, through the Nexus message path.
-        CHECK(hub.apply(act(3, ActionKind::Send, bo, "hello"), &why, "w"));
-        CHECK(busText(hub, bo) == "nexus/friends\nYour friends since your last turn:\n- ada started working.\n");
+        // Never into a turn that runs (models/FriendPush.tla NoMidTurn): bo working, a person's prompt (a steer) and a
+        // message from ada both go in without the note, which stays held. Busy (a child at work, no turn) is working.
+        for (const auto activity : {Activity::Working, Activity::Busy}) {
+            CHECK(hub.setActivity(bo, activity, 1));
+            driver.sends.clear();
+            driver.buses.clear();
+            CHECK(hub.apply(act(3 + (activity == Activity::Busy), ActionKind::Send, bo, "steer"), &why, "w"));
+            CHECK(!hub.sendBus(ada, std::string(31, '0') + (activity == Activity::Busy ? "1" : "2"), "bo", "hi", "hello",
+                               {}, why).empty());
+            CHECK(driver.sends == std::vector<std::string>{"steer"});
+            CHECK(driver.buses.size() == 1 && driver.buses[0].find("Nexus friend status") == std::string::npos);
+            CHECK(hub.friendNotes().held().contains("bo"));
+            CHECK(busText(hub, bo).find("nexus/friends") == std::string::npos);
+        }
+        CHECK(hub.setActivity(bo, Activity::Idle, 0));
+        hub.observeFriends();
+        // A refused delivery keeps the notes (FriendNotes::given only once committed).
+        driver.refuseBus = true;
+        driver.buses.clear();
+        CHECK(hub.sendBus(ada, std::string(31, '0') + "3", "bo", "hi", "hello", {}, why).empty());
+        driver.refuseBus = false;
+        CHECK(driver.buses.size() == 1 && has(driver.buses[0], "\n\nNexus friend status") &&
+              has(driver.buses[0], "- ada started working."));   // offered, after the message, and refused
+        CHECK(hub.friendNotes().held().contains("bo"));
+        // A person's prompt never waits behind a note: the note rides on the turn the prompt starts, after its text, in
+        // one send; the transcript shows it as its own entry above the person's own words.
+        driver.sends.clear();
+        driver.buses.clear();
+        CHECK(hub.apply(act(5, ActionKind::Send, bo, "hello"), &why, "w"));
+        CHECK(driver.buses.empty() && driver.sends.size() == 1);
+        CHECK(driver.sends.size() == 1 && driver.sends[0].starts_with("hello\n\nNexus friend status") &&
+              has(driver.sends[0], "- ada started working."));
+        CHECK(has(entries(hub, bo), "bus:nexus/friends\nYour friends since your last turn:\n- ada started working.\nperson:hello\n"));
         CHECK(!hub.friendNotes().held().contains("bo"));
         // ada typed to by a person: bo hears it at its next turn; bo turns human off, kept in the store.
         CHECK(has(hub.busStatus(bo, "notify off human,model"), "Off: model, human."));
@@ -1062,17 +1114,26 @@ void test_friend_notes_hub() {
         hub.useAccounts(registry, nullptr);
         CHECK(hub.notifyOff("bo") == (sync::bit(sync::NoteKind::Model) | sync::bit(sync::NoteKind::Human)));
         CHECK(has(hub.busStatus(bo, "notify on model"), "Off: human."));
-        CHECK(!hub.serveFriendNotes());
+        // Read once at the start; then only when a friend's state changed, at most once a second.
+        CHECK(!hub.serveFriendNotes() && hub.friendNotes().last().size() == 2);
         CHECK(hub.apply(act(1, ActionKind::Send, ada, "hi"), &why, "w2"));   // a person drives ada now
+        CHECK(!hub.serveFriendNotes());                                      // changed, but within the second
+        CHECK(hub.friendNotes().last()[0].driven == false);
+        now += sync::kFriendsEveryMs;
         CHECK(!hub.serveFriendNotes());
+        CHECK(hub.friendNotes().last()[0].driven == true);
         CHECK(!hub.friendNotes().held().contains("bo"));                    // bo turned human off
-        // A new AI joins: every AI not working is woken with its note, at once.
+        // A new AI joins: every AI not working, with nothing queued, is woken with its note in a turn of its own;
+        // one at work is not (ada has a turn running).
+        CHECK(hub.setActivity(ada, Activity::Working, 1));
         auto more = registry;
         more.ais.push_back({"cy", {}, {}, {}});
         hub.useAccounts(more, nullptr);
+        now += sync::kFriendsEveryMs;
         CHECK(hub.serveFriendNotes());
         CHECK(has(busText(hub, bo), "nexus/friends\nNew AI joined: cy. Say hello.\n"));
-        CHECK(has(busText(hub, ada), "New AI joined: cy. Say hello."));
+        CHECK(busText(hub, ada).find("New AI joined") == std::string::npos);
+        CHECK(hub.friendNotes().joined().contains("ada"));
     }
 }
 

@@ -142,21 +142,23 @@ void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& af
     read_ = true;
 }
 
-std::vector<std::string> FriendNotes::take(const std::string& recipient, std::uint64_t now, bool working) {
+std::vector<std::string> FriendNotes::ready(const std::string& recipient, std::uint64_t now) const {
     std::vector<std::string> notes;
-    if (working) return notes;      // never into a turn that runs
-    if (auto it = joined_.find(recipient); it != joined_.end()) {
+    if (const auto it = joined_.find(recipient); it != joined_.end())
         for (const auto& e : it->second) notes.push_back(e.line);
-        joined_.erase(it);
-    }
-    if (auto it = held_.find(recipient); it != held_.end() && now >= it->second.first + kCoalesceMs) {
+    if (const auto it = held_.find(recipient); it != held_.end() && now >= it->second.first + kCoalesceMs) {
         std::string note = "Your friends since your last turn:";
         if (it->second.dropped) note += "\n- (" + std::to_string(it->second.dropped) + " earlier changes let go)";
         for (const auto& e : it->second.events) note += "\n- " + e.line;
         notes.push_back(std::move(note));
-        held_.erase(it);
     }
     return notes;
+}
+
+void FriendNotes::given(const std::string& recipient, std::uint64_t now) {
+    joined_.erase(recipient);
+    if (const auto it = held_.find(recipient); it != held_.end() && now >= it->second.first + kCoalesceMs)
+        held_.erase(it);
 }
 
 std::vector<std::string> FriendNotes::toWake(const std::function<bool(const std::string&)>& working) const {

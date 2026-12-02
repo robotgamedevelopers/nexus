@@ -349,10 +349,17 @@ public:
     // What session `id`'s child agents are working on (Supervisor::childLabels; in memory only): `count` children,
     // the first of them labelled by `labels`.
     void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels);
-    // What each AI is told of its friends without asking (sync/friend_notes.h, models/FriendPush.tla): read every AI's
-    // state now, hold each change for the AIs that take its kind, and give a new AI's note at once to every AI not
-    // working. The server calls it each pass. True when it gave a note.
+    // What each AI is told of its friends without asking (sync/friend_notes.h, models/FriendPush.tla). The server calls
+    // it each pass; it reads the AIs only when a friend's state changed since (friendsChanged), at most once every
+    // kFriendsEveryMs, and once every kFriendsHeartbeatMs for the changes time makes. True when it gave a note.
     bool serveFriendNotes();
+    // Its two halves, unconditionally (the trace walk, tests): read every AI's state now and hold each change for the
+    // AIs that take its kind; and give a new AI's note, in a turn of its own, to every AI that is not working and has
+    // nothing queued or waiting. True when one was given.
+    void observeFriends();
+    bool wakeFriends();
+    // A friend's state may have changed: the next serveFriendNotes reads them.
+    void friendsChanged() { friendsDirty_ = true; }
     // The kinds of friend notes `ai` turned off (nexus_bus_status notify), durable in the store; 0: every one on.
     KindsOff notifyOff(const std::string& ai) const;
     const FriendNotes& friendNotes() const { return friendNotes_; }
@@ -733,7 +740,10 @@ private:
     bool createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault = false);
     bool closeSession(const Action& action, std::string* why, const std::string& client);
     bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
-    bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false);
+    // `notes`: friend notes that ride on this prompt when it starts a turn (Hub::apply, a person's prompt), given once
+    // it is committed.
+    bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false,
+                      const std::vector<std::string>& notes = {});
     bool takeQueueAction(const Action& action, const StoredSession& session, std::string* why, const std::string& client);
     bool set(const Action& action, std::string* why, const std::string& client, bool announce = false, const std::optional<std::string>& effort = {});
     bool accountAction(const Action& action, std::string* why, const std::string& client);
@@ -786,9 +796,17 @@ private:
     std::map<std::string, unsigned> contextResets_;       // by AI: its compactions and clears since the start
     std::map<std::string, std::uint64_t> stuckSeen_;      // by message id: when it was first seen not yet in a turn
     bool givingNotes_ = false;
-    // The friend notes held for session `id`'s AI go into it now, through the Nexus message path, when a turn is about
-    // to open in it and none runs (FriendNotes::take). True when one went.
-    bool giveNotes(SessionId id);
+    bool friendsDirty_ = true;
+    std::uint64_t friendsReadMs_ = 0;
+    bool friendsRead_ = false;
+    // Whether the friend notes held for session `id`'s AI may go into a turn starting in it now: its AI configured, the
+    // session open, its turn not running and no child of it at work (Busy counts as working), nothing queued or
+    // waiting for its driver, nothing held back from it. The one guard against a note inside a turn (NoMidTurn).
+    bool notesGivable(SessionId id) const;
+    // The notes as the block that rides on a prompt (after its text: a message's own header stays its first line).
+    static std::string notesBlock(const std::vector<std::string>& notes);
+    // A new AI's note, in a turn of its own through the Nexus message path, to session `id` (wakeFriends).
+    bool wakeWithNotes(SessionId id);
     bool sessionWorking(SessionId id) const;
     std::vector<Undelivered> undelivered(std::uint64_t now);
     // The messages AI `sender` sent AI `to` (newest first, at most `most`): each one's id and the stages it reached,

@@ -49,6 +49,11 @@ struct FriendStatus {
 inline constexpr std::uint64_t kDrivenMs = 10 * 60'000;
 // Changes within this long of a note's first go as one note.
 inline constexpr std::uint64_t kCoalesceMs = 30'000;
+// Friend notes are read (Hub::serveFriendNotes) only when a friend's state changed, at most this often, and at least
+// this often for the changes time makes (a person's quiet spell ending, a message going stuck).
+inline constexpr std::uint64_t kFriendsEveryMs = 1000;
+inline constexpr std::uint64_t kFriendsHeartbeatMs = 60'000;
+
 // A message another AI sent that has not reached the recipient's turn in this long is told to its sender.
 inline constexpr std::uint64_t kStuckMs = 10 * 60'000;
 // The most changes held for one AI; older ones are let go, and the note says how many.
@@ -94,9 +99,13 @@ public:
     void observe(std::uint64_t now, const std::vector<FriendStatus>& after, const std::vector<Undelivered>& stuck,
                  const std::function<KindsOff(const std::string&)>& off);
 
-    // What `recipient` is given now, if anything, as one note: a turn opens for it (`opening`), and none runs. The new
-    // AIs first (each its own note), then the changes held since at least kCoalesceMs. Empty: nothing to give.
-    std::vector<std::string> take(const std::string& recipient, std::uint64_t now, bool working);
+    // What `recipient` would be given now: the new AIs first (each its own note), then the changes held since at least
+    // kCoalesceMs as one note. Empty: nothing to give. Whether its turn runs is the hub's to know (Hub::notesGivable):
+    // nothing here gives into a turn. Nothing is removed: `given` does that once they are delivered.
+    std::vector<std::string> ready(const std::string& recipient, std::uint64_t now) const;
+    // What `ready` gave at `now` was delivered to `recipient` (committed with the turn it rides on): it goes. A
+    // delivery refused keeps them for the next turn.
+    void given(const std::string& recipient, std::uint64_t now);
     // The AIs a note waits for that wakes them (a new AI joined), not working now.
     std::vector<std::string> toWake(const std::function<bool(const std::string&)>& working) const;
     // `recipient` turned `kind` off: what it holds of that kind goes.
