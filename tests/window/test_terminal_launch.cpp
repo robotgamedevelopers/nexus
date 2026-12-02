@@ -145,7 +145,13 @@ void verdictGoneDirectoryStartsHome() {
 // No wsl.exe at all: WSL2 is not installed, said in one line with the fix.
 void verdictNoWslExe() {
     for (CommandResult::End end : {CommandResult::End::NotFound, CommandResult::End::NotStarted}) {
-        Wsl2Verdict v = wsl2Verdict(wsl2Probe(""), ended(end), "", 60);
+        Command probe = wsl2Probe("");
+        probe.program = "C:\\Windows\\System32\\wsl.exe";  // as systemWsl gives it on Windows
+        Wsl2Verdict v = wsl2Verdict(probe, ended(end), "", 60);
+        // No system directory to find it in (systemWsl empty): said too, never tried on PATH.
+        probe.program.clear();
+        CHECK(wsl2Verdict(probe, ended(end), "", 60).problem.find("no system directory to find wsl.exe in") !=
+            std::string::npos);
         CHECK(v.problem.find("WSL2 is not installed") == 0);
         CHECK(v.problem.find("wsl.exe was not found") != std::string::npos);
         CHECK(v.problem.find("wsl --install") != std::string::npos);
