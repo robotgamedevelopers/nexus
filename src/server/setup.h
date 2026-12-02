@@ -83,10 +83,11 @@ struct Options {
     std::string name;        // --name: the name the installing AI goes by, on its tab; empty: its harness's product
     std::string account = "main";
     std::string workspace;   // empty: ~/NexusWorkspaces/<harness>
-    std::string binary;      // the harness program for codex, antigravity, grok, muse (empty: found on the PATH)
+    std::string binary;      // the harness program for codex, antigravity, grok, muse (empty: found on the PATH); mock: none
     std::string window;      // WSL: the Windows build's nexus.exe, a Windows path (C:\...) or one under /mnt
     bool loginItem = true;   // false: --no-login-item
     bool dryRun = false;
+    bool autoSignIn = false; // --auto-sign-in, mock only: its sign-in completes with no click (unattended runs)
 };
 
 struct Run {

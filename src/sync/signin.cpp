@@ -85,7 +85,7 @@ bool enrollsByHelper(std::string_view provider) {
 }
 
 bool usesLocalSignInPage(std::string_view provider) {
-    return provider == "codex" || provider == "grok" || provider == "muse";
+    return provider == "codex" || provider == "grok" || provider == "muse" || provider == "mock";
 }
 
 bool signsInByPastedCode(std::string_view provider) {

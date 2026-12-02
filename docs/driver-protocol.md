@@ -4,7 +4,7 @@ nexus-server reaches each AI through a driver: a small program that sits between
 (Claude, Codex and others). The server starts one driver process per session (a conversation with an AI, which
 the server identifies by an id of its own) and talks to it over the driver's standard input and output. This page
 is the whole contract a driver must keep. The reference code is `src/driver/protocol.h`;
-`tests/driver/fake_driver.cpp` is a driver that plays a script.
+`src/driver/scripted.cpp` is a driver that plays a script (`tests/driver/fake_driver.cpp` runs it as `nexus-fake-driver`; the Mock provider, `nexus server mock-driver`, plays its built-in script).
 
 ## Starting and ending
 

@@ -27,9 +27,16 @@ target_compile_options(driver_protocol_test PRIVATE ${warnings})
 # The fake driver is a POSIX program, as nexus-server's drivers are (not built natively on Windows, where nexus-server runs inside WSL2: CMakeLists.txt NEXUS_LINK).
 if(NOT WIN32)
     add_executable(nexus_fake_driver fake_driver.cpp)
-    target_link_libraries(nexus_fake_driver PRIVATE nexus_driver)
+    target_link_libraries(nexus_fake_driver PRIVATE nexus_mock_provider)
     target_compile_options(nexus_fake_driver PRIVATE ${warnings})
     set_target_properties(nexus_fake_driver PROPERTIES OUTPUT_NAME nexus-fake-driver)
+
+    # The Mock provider (docs/setup.md, "Testing without an AI account"): its script, its sign-in page and its names.
+    add_executable(mock_provider_test mock_provider_test.cpp)
+    target_link_libraries(mock_provider_test PRIVATE nexus_mock_provider)
+    target_compile_options(mock_provider_test PRIVATE ${warnings})
+    add_test(NAME driver_unit_mock_provider COMMAND mock_provider_test)
+    set_tests_properties(driver_unit_mock_provider PROPERTIES LABELS unit TIMEOUT 30)
 endif()
 
 # Protocol conformance of a driver as a child process (POSIX: posix_spawn and pipes).
@@ -439,7 +446,7 @@ if(NEXUS_WINDOW_LOGIC AND NOT WIN32)
     file(MAKE_DIRECTORY "${functional_dir}")
     # One entry per case, so they run in parallel; each case uses files of its own names.
     foreach(case exchange refused raw no_block ignore_sigterm order send_while_open hang options starts ignore_eof stream
-            prompts)
+            prompts mock)
         add_test(NAME driver_fake_${case} COMMAND driver_fake_test $<TARGET_FILE:nexus_fake_driver> ${case}
             WORKING_DIRECTORY "${functional_dir}")
         set_tests_properties(driver_fake_${case} PROPERTIES LABELS functional TIMEOUT 60)

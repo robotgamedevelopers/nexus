@@ -357,6 +357,7 @@
      ("install-linux-hotkey" "15. The hotkey on every Linux desktop: bound by setup on GNOME, the one line printed for sway, Hyprland, KDE, river and labwc; the GlobalShortcuts portal once Prax speaks it")
      ("install-linux-browser" "16. A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL")
      ("install-linux-papercuts" "17. Linux first ten minutes: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU")
+     ("install-new-user-nightly" "18. An automated new-user run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup from the docs (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept")
      )
    :columns (("done" "done"))
    :cells (
@@ -372,6 +373,7 @@
      ("install-linux-hotkey" "done" "t-install-linux-hotkey")
      ("install-linux-browser" "done" "t-install-linux-browser")
      ("install-linux-papercuts" "done" "t-install-linux-papercuts")
+     ("install-new-user-nightly" "done" "t-install-new-user-nightly")
      ))
   (:id "t-install-agent-handover" :type :task :title "Handover through the service manager without deadlock" :state :done
    :note "Found 2026-11-29 by Rowan: src/server/handover.cpp spawnServer kickstarts the agent while holding handover/'s flock, and the agent's supervisor waits in Step::Check (src/server/supervision.cpp) for that lock; the 2026-11-28 21:39 install timed out and its rollback did too. Branch rowan/handover-agent-deadlock. Layers settled with Glenn 2026-11-29. Fixed 2026-11-29: a handover whose start the launch agent takes releases handover's lock and awaits the agent's supervisor (Handover.tla Await, StartServes); 2026-11-30 install (t-install-command) starts the target through launchd or systemd only, never forking."
@@ -400,6 +402,8 @@
    :evidence ("tests/window/test_url_opener.cpp opener: ctest window_functional_url_opener_opener" "tests/server/setup_functional.cpp window: ctest setup_functional_window"))
   (:id "t-install-linux-papercuts" :type :task :title "What a Linux user meets in the first ten minutes" :state :todo
    :note "2026-12-01, from the cold run: (1) libdecor has no plugins on a lean desktop (\"No plugins found, falling back on no decorations\"): harmless for the overlay, plain for --windowed. Done 2026-12-02: docs/setup.md's desktop apt line adds libdecor-0-plugin-1-gtk; (2) the window logs nova-config machine list exiting 127 on every install outside the fleet (DONE 2026-12-02: with no `nova-config <path>` configured and the command not found, one calm line \"no fleet machine list (nova-config not installed)\" and an empty list; a configured path or any other failure stays loud, test_remote.cpp); (3) window_terminal: an ssh host does not become the tab's title on Linux; (4) window_input: a table column ratio off with Linux fonts; (5) window_frame_budget: text_scale's first frame 4.58 ms against 4 ms on an x86 c7i; (6) each abandoned sign-in leaves a \"sign-in ended without a login\" notice in the transcript, and they stack; (7) a real GPU is untested on Linux (lavapipe only). 2026-12-02 (rowan/v1-signin-notice-once): (6) fixed: Hub::noteAccount does not write an account notice the session's newest entry already says, looking past the hidden \"needs signing in\" notice each fresh flow writes, so repeated abandoned sign-ins leave one notice until another entry comes between (tests/server/signin_test.cpp hub_notice_once: ctest signin_unit_hub_notice_once). 2026-12-02 (rowan/v1-minor-bugs): (5) done: after the orphan check's speedup (orphanCaretSpan, #679) text_scale's first frame is 2.48 ms on amd-3 (Release, x86, load 15) and every first frame of the 18 cases is within 4 ms (window_frame_budget passes).")
+  (:id "t-install-new-user-nightly" :type :task :title "The new user's first run, automated nightly on three platforms" :state :todo
+   :note "Glenn, 2026-12-02: \"Maybe you should have a sign in mock you can set on the server, eg. a mock provider.\" and \"This way you can test more stuff (on mac, windows and linux) automatically\", \"to test new user experience.\" The Mock provider it needs is done (docs/setup.md, \"Testing without an AI account\"; setup_functional_mock): a scripted AI with no account, network or cost, signed in through the real sign-in path, with --auto-sign-in for unattended runs. Left: the nightly job itself, per platform, in a fresh login with the screenshots kept as artifacts.")
   (:id "layers" :type :roadmap :title "Layers"
    :rows (
      ("window" "1. Window: tabs, transcript and prompt draw and take input")

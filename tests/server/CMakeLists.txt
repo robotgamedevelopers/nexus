@@ -1520,6 +1520,9 @@ endif()
 #               setup_functional_wsl: setup inside WSL with no systemd, the Windows programs faked: no login item for the
 #               server (started from the session), the relay's link, the window found through wslpath, put in the Run key
 #               and started; without --window nothing is done; a second run adds and starts nothing.
+#               setup_functional_mock: setup with --harness mock --auto-sign-in, then a client over the real link: the
+#               primary Mock AI signs in through the real sign-in path and answers; a second Mock AI on a second Mock
+#               account (mock2@localhost) signs in and answers in its own session, each reply naming its AI.
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
@@ -1550,6 +1553,12 @@ if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
     add_test(NAME setup_functional_docs COMMAND setup_functional docs $<TARGET_FILE:nexus>
              ${PROJECT_SOURCE_DIR}/docs/setup.md ${CMAKE_CURRENT_BINARY_DIR}/setup-docs)
     set_tests_properties(setup_functional_docs PROPERTIES LABELS functional TIMEOUT 60)
+    # The Mock provider end to end: setup, sign-in through the real path, two Mock AIs each answering (mock_link: a
+    # client over the real link on loopback).
+    target_link_libraries(setup_functional PRIVATE nexus_mock_link)
+    target_include_directories(setup_functional PRIVATE ${CMAKE_SOURCE_DIR}/tests/mock)
+    add_test(NAME setup_functional_mock COMMAND setup_functional mock $<TARGET_FILE:nexus> ${CMAKE_CURRENT_BINARY_DIR}/setup-mock)
+    set_tests_properties(setup_functional_mock PROPERTIES LABELS functional TIMEOUT 120)
     if(NOT APPLE)   # setup inside WSL is the Linux program's
         add_test(NAME setup_functional_wsl COMMAND setup_functional wsl $<TARGET_FILE:nexus> ${CMAKE_CURRENT_BINARY_DIR}/setup-wsl)
         set_tests_properties(setup_functional_wsl PROPERTIES LABELS functional TIMEOUT 120)

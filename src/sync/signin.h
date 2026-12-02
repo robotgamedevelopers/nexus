@@ -59,10 +59,11 @@ constexpr const char* kSignInHeldBy = "*";
 // Whether Nexus can start an interactive sign-in for this provider.
 bool hasSignIn(const std::string& provider);
 // These harnesses enroll through the server's enrollment helper (drivers/rpc nexus_rpc.enroll) into a private
-// account home on the server, and keep an enrollment receipt there: codex, antigravity, grok and muse.
+// account home on the server, and keep an enrollment receipt there: codex, antigravity, grok and muse, and the Mock
+// provider (server/mock_signin.h), whose helper is a verb of the one program.
 bool enrollsByHelper(std::string_view provider);
 // These enrollments are conducted on a private page on the server's loopback interface (device codes shown there):
-// codex, grok and muse. Only a window on the server's machine opens it.
+// codex, grok, muse and mock. Only a window on the server's machine opens it.
 bool usesLocalSignInPage(std::string_view provider);
 // These enrollments end with the vendor's page showing a code to paste back into the application (Antigravity's
 // Google login): the window holding the flow opens the vendor's own URL in its browser, wherever the window runs, and

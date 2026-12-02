@@ -81,7 +81,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | 15. The hotkey on every Linux desktop: bound by setup on GNOME, the one line printed for sway, Hyprland, KDE, river and labwc; the GlobalShortcuts portal once Prax speaks it | ❌ |
 | 16. A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL | ✅ |
 | 17. Linux first ten minutes: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU | ❌ |
-| complete | 41% |
+| 18. An automated new-user run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup from the docs (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept | ❌ |
+| complete | 38% |
 
 [Source data](roadmap.sexp)
 
