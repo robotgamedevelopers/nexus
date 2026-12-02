@@ -1346,6 +1346,9 @@ void Server::control(int fd) {
                     p.drivers[static_cast<std::uint64_t>(s.id)] = s.process->pid;
                 }
             }
+            for (const auto& [id, pid] : drivers_->retiredAtIdle()) {
+                p.retired[static_cast<std::uint64_t>(id)] = pid;
+            }
         }
         if (services_) {
             for (const SwapService& s : services_->snapshot()) {

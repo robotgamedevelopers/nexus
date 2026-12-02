@@ -82,7 +82,9 @@ One robust way to put a new server and client in place, built on the takeover la
 | 16. A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL | ✅ |
 | 17. Linux first ten minutes: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU | ❌ |
 | 18. An automated new-user run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup from the docs (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept | ❌ |
-| complete | 38% |
+| 19. An install's confirm takes a driver the target retired at idle as carried through the swap: an idle AI never rolls a good build back | ✅ |
+| 20. A rollback by swap never restarts the server: the studio's rolled-back install of 2026-12-02 ended the job's supervisor and kickstarted the job after the swap back, cutting three turns | ❌ |
+| complete | 40% |
 
 [Source data](roadmap.sexp)
 

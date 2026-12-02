@@ -6,7 +6,8 @@
 (* tests/server/install_walk drives Engine::run with a seeded random walk  *)
 (* over a world of its own (where the server runs, an outside supervisor,  *)
 (* work coming and going, a target that passes the confirm or not, whose   *)
-(* drivers leave an AI not ready or not, --force or not, and a            *)
+(* drivers leave an AI not ready or not, --force or not, a driver idle at *)
+(* the swap that the target retires or none, and a                       *)
 (* handover that swaps, drains or defers as the engine asks) and writes    *)
 (* InstallTraceData.tla beside this module: one record per step, the state *)
 (* after it. Each record after the first must be one step of Install's     *)
@@ -17,14 +18,14 @@ EXTENDS Integers, Sequences, TLC, InstallTraceData
 CONSTANTS Fault
 
 VARIABLES pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted, breaks, force, adopted, l
+          halted, breaks, force, adopted, idle, retired, l
 
 I == INSTANCE Install
 
 specVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-              reads, halted, breaks, force, adopted>>
+              reads, halted, breaks, force, adopted, idle, retired>>
 traceVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-               reads, halted, breaks, force, adopted, l>>
+               reads, halted, breaks, force, adopted, idle, retired, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
@@ -32,7 +33,7 @@ Is(k) ==
     /\ draining = r.draining /\ work = r.work /\ repair = r.repair
     /\ healthy = r.healthy /\ forked = r.forked /\ cut = r.cut /\ result = r.result
     /\ intr = r.intr /\ reads = r.reads /\ halted = r.halted
-    /\ breaks = r.breaks /\ force = r.force /\ adopted = r.adopted
+    /\ breaks = r.breaks /\ force = r.force /\ adopted = r.adopted /\ idle = r.idle /\ retired = r.retired
 
 Becomes(k) ==
     LET r == Trace[k] IN
@@ -40,7 +41,7 @@ Becomes(k) ==
     /\ oldSwaps' = r.oldSwaps /\ draining' = r.draining /\ work' = r.work /\ repair' = r.repair
     /\ healthy' = r.healthy /\ forked' = r.forked /\ cut' = r.cut /\ result' = r.result
     /\ intr' = r.intr /\ reads' = r.reads /\ halted' = r.halted
-    /\ breaks' = r.breaks /\ force' = r.force /\ adopted' = r.adopted
+    /\ breaks' = r.breaks /\ force' = r.force /\ adopted' = r.adopted /\ idle' = r.idle /\ retired' = r.retired
 
 TraceMatches == Is(l)
 

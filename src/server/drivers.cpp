@@ -1560,6 +1560,9 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
         }
         if (o.staleRetired) {
             const Slot& r = slots_.at(id);
+            if (r.proc) {
+                retiredAtIdle_[id] = r.proc->pid;
+            }
             log(id, "driver " + (r.proc ? std::to_string(r.proc->pid) : std::string("(none)")) +
                 " retired at idle: it runs build " + (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_) +
                 ", the server " + (options_.build.empty() ? std::string("(none)") : options_.build));
