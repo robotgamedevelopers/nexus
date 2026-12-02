@@ -52,15 +52,16 @@ int main() {
     using nexus::policy::Delivery;
     // Glenn, 2026-12-02, in steps: the AI busy, the held (orange dashed) bubble's Enter sends it, and it waits on the
     // server; Enter again, with that waiting, nudges the AI: the take, with the nudge's sound and flash; with nothing
-    // waiting, the nudge as feedback only; idle, nothing.
+    // waiting, the nudge as feedback only; idle, the nudge as feedback only.
     CHECK(plan("Enter", "", 2, true, true) == Delivery::Release && !nudged);        // held: sent, no interrupt
     CHECK(plan("Enter", "", 0, true, true) == Delivery::Release && !nudged);
     CHECK(plan("Enter", "", 2, true, false) == Delivery::TakeQueue && nudged);      // waiting: the take, nudged
     CHECK(plan("Enter", "  \n ", 1, true, false) == Delivery::TakeQueue && nudged);
     CHECK(plan("Enter", "", 0, true, false) == Delivery::None && nudged);           // nothing waiting: feedback only
     CHECK(plan("Enter", " ", 0, true, false) == Delivery::None && nudged);
-    CHECK(plan("Enter", "", 0, false, false) == Delivery::Release && !nudged);      // idle: nothing to release
-    CHECK(plan("Enter", "", 2, false, false) == Delivery::Release && !nudged);
+    // Idle: the nudge, cosmetic (Glenn, 2026-12-02: "(and cosmetic, if notihng to interrupt... ai is not working)").
+    CHECK(plan("Enter", "", 0, false, false) == Delivery::None && nudged);
+    CHECK(plan("Enter", "", 2, false, false) == Delivery::None && nudged);
     CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold && !nudged);
     CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::Release && !nudged);
     // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages

@@ -473,6 +473,8 @@ private:
     // Sessions an empty Enter's take-queue was sent for: the next person's prompt that shows in each is the take's,
     // which sounded the nudge, and makes no send blip (pollLink). A prompt the person sends drops the mark.
     std::set<sync::SessionId> takes_;
+    // Queued prompts whose send blip already played on the press (submit): their prompt shows later, silently.
+    std::map<sync::SessionId, int> blipped_;
     struct LimitSelection { uint64_t request, action; };
     std::map<sync::SessionId, LimitSelection> limitSelections_;
     LimitOffer currentLimit() const;

@@ -1070,9 +1070,11 @@ def handle(event, state, config):
         # with the nudge's sound and the scanner's flash. With nothing unread: "If there is NOTHING to interrupt the
         # AI for. play the fucking sound and thing and make it cosmetic. but doen't interrupt the AI": the nudge only,
         # nothing sent, every press. Something held: the release below sends it (the orange dashed bubble), no more.
-        if (state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False) and
-                state.get("busy", False)):
-            if state.get("queued", 0) > 0:
+        # LOCKED (AGENTS.md, Stopping). Glenn, 2026-12-02: "the interrupt sound and fx (knight rider) on the actual
+        # nudge." "(and cosmetic, if notihng to interrupt... ai is not working)" "(or nothing that the interrupt would
+        # advance the AI too...)": idle, or working with nothing sent and unread, the nudge is cosmetic.
+        if state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False):
+            if state.get("busy", False) and state.get("queued", 0) > 0:
                 return [{"op": "nudge"}, {"op": "take_queue"}]
             return [{"op": "nudge"}]
         if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):

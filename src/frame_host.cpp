@@ -624,7 +624,12 @@ void FrameHost::pollLink() {
                 if (!previous) continue;
                 for (auto index = std::max(previous->total(), session->first); index < session->total(); ++index) {
                     if (session->entries[index - session->first]->kind != EntryKind::Person) continue;
-                    if (takes_.erase(session->id) == 0) view->chirp(view->windowApp.surface.sendChirp);
+                    if (takes_.erase(session->id) != 0) continue;
+                    if (auto quiet = blipped_.find(session->id); quiet != blipped_.end() && quiet->second > 0) {
+                        if (--quiet->second == 0) blipped_.erase(quiet);
+                        continue;
+                    }
+                    view->chirp(view->windowApp.surface.sendChirp);
                 }
             }
         }
@@ -1511,6 +1516,13 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             // prompt for the next message (PromptAttachments::take).
             view->problem.clear();
             model->set_draft(i, std::string());
+            // The queue sent (Command-Enter, or the empty Enter that sends the held bubble) blips on the press, not
+            // when the AI takes it (Glenn, 2026-12-02: "the send sound for teh bubble that is queued... play it on the
+            // send enter (first empty enter)"); the prompt that shows for it later makes no second blip (pollLink).
+            if (queue) {
+                view->chirp(view->windowApp.surface.sendChirp);
+                ++blipped_[session];
+            }
             sync::Action action;
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;
@@ -1618,6 +1630,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             action.kind = sync::ActionKind::TakeQueue;
             action.session = session;
             takes_.insert(session);
+            blipped_.erase(session);    // the take merges every queued prompt into one entry: the nudge was its sound
             link->send(std::move(action));
         }
     };
