@@ -362,6 +362,7 @@ int nexusServerMain(int argc, char** argv) {
 #if defined(__APPLE__)
         ctx.macos = true;
 #endif
+        ctx.window = nexus::programHasWindow();
         char host[256] = {};
         if (gethostname(host, sizeof host - 1) == 0) ctx.hostName = host;
         const long cores = sysconf(_SC_NPROCESSORS_ONLN);

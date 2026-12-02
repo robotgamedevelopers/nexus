@@ -432,6 +432,113 @@ int docs(const std::string& program, const std::string& page, const std::string&
     return failures ? 1 : 0;
 }
 
+// A Linux build with the window, in the default directory under the test's HOME: beside the server's login item, the
+// window's unit is written and registered, GNOME's shortcut for Alt-backtick runs `nexus --toggle` (gsettings, faked
+// as a small store), GNOME's own use of the key is taken, and the person's step names the key. A second run changes
+// nothing and sets nothing. A desktop without GNOME's settings gets the line to bind instead.
+int window(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = home + "/.nexus/server";
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = false;
+    ctx.window = true;
+    ctx.cores = 2;
+    const std::string unitFile = home + "/.config/systemd/user/" + kWindowUnitName;
+    const std::string toggle = ctx.serverDir + "/current/bin/nexus --toggle";
+
+    Fakes f;
+    f.root = root;
+    Ports base = fakePorts(ctx, f, ctx.serverDir);
+    Ports ports = base;
+    bool gnome = true;
+    int sets = 0, windowRegistered = 0;
+    std::map<std::string, std::string> settings = {
+        {"org.gnome.settings-daemon.plugins.media-keys custom-keybindings", "@as []"},
+        {"org.gnome.desktop.wm.keybindings switch-group", "['<Super>Above_Tab', '<Alt>Above_Tab']"},
+    };
+    const std::string gsettings = root + "/fake/gsettings";
+    ports.which = [&, base](const std::string& name) {
+        if (name == "gsettings") return gnome ? gsettings : std::string();
+        return base.which(name);
+    };
+    ports.run = [&, base](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
+        if (argv[0] != gsettings) return base.run(argv, cwd, capture);
+        const std::string key = argv[2] + " " + argv[3];
+        if (argv[1] == "get") {
+            const auto it = settings.find(key);
+            return Run{0, (it == settings.end() ? std::string("''") : it->second) + "\n"};
+        }
+        ++sets;
+        settings[key] = argv[4];
+        return Run{0, ""};
+    };
+    ports.registerItem = [&, base](const std::string& file, const std::string& name, std::string* why) {
+        if (name != kWindowUnitName) return base.registerItem(file, name, why);
+        ++windowRegistered;
+        if (!fs::exists(file)) {
+            *why = "no file " + file;
+            return false;
+        }
+        f.loaded[name] = file;
+        return true;
+    };
+
+    Options o;
+    o.workspace = root + "/work";
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "first run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitOk);
+    CHECK(f.registered == 1 && windowRegistered == 1);
+    CHECK(read(unitFile) == windowUnit(ctx.serverDir + "/current/bin/nexus", home, ctx.path));
+    CHECK(has(read(unitFile), "ConditionEnvironment=WAYLAND_DISPLAY") &&
+          has(read(unitFile), "WantedBy=graphical-session.target"));
+    const std::string keySchema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:"
+                                  "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/";
+    CHECK(settings[keySchema + " command"] == "'" + toggle + "'");
+    CHECK(settings[keySchema + " binding"] == "'<Alt>grave'");
+    CHECK(settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] ==
+          "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/']");
+    CHECK(settings["org.gnome.desktop.wm.keybindings switch-group"] == "['<Super>Above_Tab']");
+    CHECK(sets == 5);
+    CHECK(has(joined(r.out), "next: press Alt-`"));
+
+    // The second run: nothing registered, nothing set, every file as it was.
+    const auto before = snapshot(ctx.serverDir);
+    const auto homeBefore = snapshot(home + "/.config");
+    Result again;
+    CHECK(run(ctx, o, ports, again) == kExitOk);
+    std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
+    CHECK(f.registered == 1 && windowRegistered == 1 && sets == 5);
+    CHECK(snapshot(ctx.serverDir) == before);
+    CHECK(snapshot(home + "/.config") == homeBefore);
+
+    // A shortcut list that holds others keeps them.
+    settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] = "['/other/']";
+    Result third;
+    CHECK(run(ctx, o, ports, third) == kExitOk);
+    CHECK(settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] ==
+          "['/other/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/']");
+
+    // Another desktop: no gsettings, so the line to bind, and nothing set.
+    gnome = false;
+    const int setsBefore = sets;
+    Result other;
+    CHECK(run(ctx, o, ports, other) == kExitOk);
+    CHECK(sets == setsBefore);
+    CHECK(has(joined(other.out), "hotkey: bind Alt-`") && has(joined(other.out), toggle));
+
+    stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
+    return failures ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -445,6 +552,7 @@ int main(int argc, char** argv) {
     }
     if (which == "first" && argc == 4) return first(argv[2], pattern);
     if (which == "docs" && argc == 5) return docs(argv[2], argv[3], pattern);
-    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | docs <program> <setup.md> <dir>\n");
+    if (which == "window" && argc == 4) return window(argv[2], pattern);
+    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | docs <program> <setup.md> <dir>\n");
     return 2;
 }

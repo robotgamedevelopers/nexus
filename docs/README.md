@@ -237,12 +237,12 @@ build/nexus-server setup                           # the first install on this m
 ```
 
 On macOS the build is `build/Nexus.app`, the window and the server (`build/nexus-server` is a link to its program).
-On Linux, and inside WSL2 on Windows, the same commands build the server, `build/nexus`, the drivers and their tests,
-but not the window: nexus has no Linux window yet. Prax's Wayland backend and its fontconfig fonts are at the
-pinned commit, and the build leaves them out with the window (`NEXUS_WINDOW`), so a server needs none of their
-packages. It builds with clang and lld, which the configure picks where they are installed. The window and the server
-use Rust and Cargo (the dependency versions locked in `policy/native/Cargo.lock`) to embed Starlark, and Go for the
-Tailscale shim and the helpers.
+On Linux, and inside WSL2 on Windows, the same commands build the server, `build/nexus`, the drivers and their tests.
+On a Linux desktop, add `-DNEXUS_WINDOW=ON` for the window too: the same `build/nexus`, a Wayland client over Prax's
+Wayland backend with fontconfig's fonts and Vulkan (never X11). Without it Prax's desktop backends are left out, so a
+server needs none of their packages ([the setup guide](setup.md#linux) lists them). It builds with clang and lld, which
+the configure picks where they are installed. The window and the server use Rust and Cargo (the dependency versions
+locked in `policy/native/Cargo.lock`) to embed Starlark, and Go for the Tailscale shim and the helpers.
 
 Tests: `ctest --test-dir build -L unit`, `-L functional`, and `-L model` (needs Java and `TLA2TOOLS_JAR`; see
 [models/README.md](../models/README.md)). The link's functional tests run `nexus-server` over `ssh localhost`, which has

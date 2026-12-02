@@ -1529,6 +1529,12 @@ if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
     add_test(NAME setup_functional_first COMMAND setup_functional first $<TARGET_FILE:nexus>
              ${CMAKE_CURRENT_BINARY_DIR}/setup-first)
     set_tests_properties(setup_functional_first PROPERTIES LABELS functional TIMEOUT 120)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The Linux window's part of setup (its unit and GNOME's shortcut), with the service manager and gsettings faked.
+        add_test(NAME setup_functional_window COMMAND setup_functional window $<TARGET_FILE:nexus>
+                 ${CMAKE_CURRENT_BINARY_DIR}/setup-window)
+        set_tests_properties(setup_functional_window PROPERTIES LABELS functional TIMEOUT 120)
+    endif()
     add_test(NAME setup_functional_docs COMMAND setup_functional docs $<TARGET_FILE:nexus>
              ${PROJECT_SOURCE_DIR}/docs/setup.md ${CMAKE_CURRENT_BINARY_DIR}/setup-docs)
     set_tests_properties(setup_functional_docs PROPERTIES LABELS functional TIMEOUT 60)

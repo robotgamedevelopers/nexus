@@ -22,7 +22,11 @@
 //   links      ~/.local/bin/nexus-server and ~/.local/bin/nexus-receive (default directory only)
 //   login item the launch agent (macOS, and the window's own at login) or the systemd user unit (Linux), written
 //              under HOME and registered with the service manager; --no-login-item writes it and registers nothing,
-//              and starts the server from this session instead (it does not come back after a restart)
+//              and starts the server from this session instead (it does not come back after a restart). A Linux
+//              build with the window gets the window's unit too, nexus-window.service, which starts it hidden in
+//              each graphical session, and now when one is up
+//   hotkey     Linux with the window: the desktop's own shortcut for Alt-backtick, which runs `nexus --toggle`
+//              (GNOME: bound here through gsettings; any other desktop: the line to bind is printed)
 //   confirm    the server answers SERVING on the placed build
 //   next       what the person does next: the sign-in in Nexus's window, and nothing else
 // --dry-run says each step it would take and changes nothing. No step needs root; none touches another server
@@ -52,6 +56,7 @@ struct Context {
     std::string self;        // this program's resolved path (a build tree's Nexus.app/Contents/MacOS/Nexus or nexus)
     std::string path;        // $PATH: what the login item's server runs with, so it finds node and the harness
     bool macos = false;      // the launch agent and Nexus.app; else the systemd user unit and bin/nexus
+    bool window = false;     // Linux: this build has the window (launch_mode.h programHasWindow); macOS always has
     std::string hostName;    // for the next step on Linux (the Mac's window names this machine)
     unsigned cores = 4;      // ctest's -j
 };
@@ -108,6 +113,12 @@ struct Record {
 };
 std::string recordText(const Record& r);
 bool readRecord(const std::string& text, Record* out);
+
+// The Linux window's login item: a systemd user unit, part of the graphical session, which starts `program` (the
+// placed build's bin/nexus) hidden. It starts only where a Wayland display is in the user manager's environment, so on
+// a machine nobody is logged in to it waits for the next login rather than fail.
+std::string windowUnit(const std::string& program, const std::string& home, const std::string& path);
+inline constexpr const char* kWindowUnitName = "nexus-window.service";
 
 // The drivers file for one AI: the installing harness as the primary conversation (server/driver_table.h).
 struct DriverPaths {
