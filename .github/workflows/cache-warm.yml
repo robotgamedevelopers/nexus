@@ -13,9 +13,7 @@
 # that build hits) or by the next run here. The Tailscale shim's key directory is per machine (tailscale.yml, prime).
 #
 # On every push to main (so the runners follow main), daily, and by hand: `gh workflow run cache-warm.yml --ref main`,
-# after a Prax or Tailscale pin changes, or for a new runner. By hand, `-f only=<job>` warms that one job alone (say
-# `-f only=linux-window` for a branch that brings a new configuration, before its pull request's first run), and runs
-# none of the others, the parked ones included.
+# after a Prax or Tailscale pin changes, or for a new runner.
 
 name: cache-warm
 
@@ -25,11 +23,6 @@ on:
   schedule:
     - cron: "41 7 * * *"
   workflow_dispatch:
-    inputs:
-      only:
-        description: "warm this job alone (linux, linux-window, macos, watch, ios, windows, tailscale); empty for all"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -44,7 +37,6 @@ concurrency:
 
 jobs:
   linux:
-    if: inputs.only == '' || inputs.only == 'linux'
     name: linux-release (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 60
@@ -72,40 +64,7 @@ jobs:
           # As ci.yml builds this directory (NEXUS_LTO off), so it stays warm for the pull requests.
           lto: "OFF"
 
-  # ci.yml's linux-window build directory: the window's tier_pr targets alone (tier_pr_build_window), as that job builds
-  # them, so it stays warm for the pull requests; the shared ccache keeps Prax's Wayland and fontconfig backends warm.
-  linux-window:
-    if: inputs.only == '' || inputs.only == 'linux-window'
-    name: linux-window (${{ matrix.slot }})
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        slot: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-    env:
-      CC: clang
-      CXX: clang++
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: Build directory and caches
-        uses: ./.github/actions/fleet-build
-        with:
-          name: linux-window
-      - name: Configure and build
-        uses: ./.github/actions/nexus-build
-        with:
-          config: linux-window
-          dir: ${{ env.NEXUS_BUILD }}
-          targets: tier_pr_build_window
-          # As ci.yml builds this directory (NEXUS_LTO off), so it stays warm for the pull requests.
-          lto: "OFF"
-
   macos:
-    if: inputs.only == '' || inputs.only == 'macos'
     name: mac-debug (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 60
@@ -132,7 +91,7 @@ jobs:
   # releasing first with MacOS only."): warmed by hand only (workflow_dispatch), not on a push to main or daily, until
   # Nexus is feature complete on macOS (docs/ci-tiers.md "Parked platforms").
   watch:
-    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || inputs.only == 'watch')
+    if: github.event_name == 'workflow_dispatch'
     name: watch (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 60
@@ -163,7 +122,7 @@ jobs:
 
   # ios.yml's two builds, each in its own directory (ios-device, ios-simulator), whole.
   ios:
-    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || inputs.only == 'ios')
+    if: github.event_name == 'workflow_dispatch'
     name: ios-${{ matrix.target }} (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 60
@@ -191,7 +150,7 @@ jobs:
           dir: ${{ env.NEXUS_BUILD }}
 
   windows:
-    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || inputs.only == 'windows')
+    if: github.event_name == 'workflow_dispatch'
     name: windows-release (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 60
@@ -214,7 +173,6 @@ jobs:
 
   # The Tailscale shim's primed key directory on each machine (one slot per runner), built and tested with no time limit.
   tailscale:
-    if: inputs.only == '' || inputs.only == 'tailscale'
     uses: ./.github/workflows/tailscale.yml
     permissions:
       contents: read

@@ -13,9 +13,6 @@
 # program would not be built by it fails the configure here; a program it starts by a path of its own and does not
 # declare fails the test itself, never skips it (.github/ctest.sh).
 #
-# tier_pr_build_window: the same for the tier_pr tests registered under tests/window, the window's, and nothing else:
-# ci.yml's linux-window job builds it, since the linux job already builds and runs the rest.
-#
 # test-targets.txt in the build directory: every test of this build, one line each, `<test> <target>...` (the
 # buildable targets it runs, found the same way; none after the name when it runs no program of this build). A CI job
 # that runs a selection of tests other than a tier (a model shard) builds what its tests run from it
@@ -134,7 +131,6 @@ function(nexus_test_tiers)
     set(pr 0)
     set(nightly 0)
     set(pr_targets "")
-    set(window_pr_targets "")
     set(test_targets "")
     set(all_targets "")
     foreach(entry IN LISTS entries)
@@ -160,9 +156,6 @@ function(nexus_test_tiers)
         string(APPEND test_targets "${needs_line}\n")
         if(tier STREQUAL "pr")
             list(APPEND pr_targets ${needs})
-            if(dir STREQUAL "${PROJECT_SOURCE_DIR}/tests/window" OR dir MATCHES "^${PROJECT_SOURCE_DIR}/tests/window/")
-                list(APPEND window_pr_targets ${needs})
-            endif()
         endif()
         list(APPEND all_targets ${needs})
     endforeach()
@@ -190,12 +183,6 @@ function(nexus_test_tiers)
     add_custom_target(tier_pr_build)
     if(pr_targets)
         add_dependencies(tier_pr_build ${pr_targets})
-    endif()
-    # The same for the tier_pr tests registered under tests/window alone (ci.yml's linux-window job).
-    list(REMOVE_DUPLICATES window_pr_targets)
-    add_custom_target(tier_pr_build_window)
-    if(window_pr_targets)
-        add_dependencies(tier_pr_build_window ${window_pr_targets})
     endif()
     list(LENGTH pr_targets built)
     message(STATUS "Test tiers: tier_pr_build builds ${built} targets for the tier_pr tests")

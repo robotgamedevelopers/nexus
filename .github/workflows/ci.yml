@@ -353,8 +353,8 @@ jobs:
       - name: Every tool schema, by every harness's rules
         run: bash .github/tool-schemas.sh
 
-  # Linux: everything but the window, which is off by default on Linux (CMakeLists.txt NEXUS_WINDOW) and built and
-  # tested by the linux-window job below: the window's logic over Prax's lib/process (on a workaround for its link
+  # Linux: everything but the window, which Prax cannot run here yet (no lib/app backend for Linux, no system fonts in
+  # lib/font; CMakeLists.txt NEXUS_WINDOW): the window's logic over Prax's lib/process (on a workaround for its link
   # error at this pin, CMakeLists.txt "Prax's lib/process on Linux"), the link and nexus-server over mosh, and their
   # tests. The sandbox's bubblewrap and socat are left to the nightly's
   # claude-driver-wall-linux, which builds and runs them (NEXUS_SANDBOX_TOOLS=OFF here, .github/actions/nexus-build
@@ -441,66 +441,6 @@ jobs:
       - name: Stop this job's sshd
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
-
-  # The Linux window (Wayland only, never X11: AGENTS.md "Platform targets"): a Release build with NEXUS_WINDOW=ON over
-  # Prax's Wayland and fontconfig backends, in the runner's own build directory (linux-window, warmed by cache-warm.yml),
-  # building only what the window's tier_pr tests run (tier_pr_build_window, cmake/tiers.cmake), then those tests: the
-  # tier_pr tests registered under tests/window, the window's unit tests and its headless screenshot from a state
-  # (window_state_screenshot), drawn on the CPU with the system's fonts through fontconfig, no display and no GPU. The
-  # linux job builds and runs everything else on Linux; tests/tiers.txt holds what runs here and what in the nightly.
-  linux-window:
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
-    env:
-      CC: clang
-      CXX: clang++
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      # What the window's build needs from the machine: Wayland, xkbcommon, libdecor and fontconfig through pkg-config,
-      # a font fontconfig finds for the text the tests set, and what the link builds with (as the linux job), from the
-      # fleet's runner packages; this job installs nothing.
-      - name: The machine's packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          need=()
-          for package in libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libfontconfig-dev pkg-config \
-              fonts-dejavu-core zlib1g-dev libssl-dev lld clang; do
-            dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
-          done
-          if [ ${#need[@]} -gt 0 ]; then
-            echo "::error::$(hostname -s) lacks ${need[*]}: they are fleet runner packages; run nova-fleet runner-packages -- -l $(hostname -s)"
-            exit 1
-          fi
-      - name: Build directory and caches
-        uses: ./.github/actions/fleet-build
-        with:
-          name: linux-window
-      - name: Configure and build
-        uses: ./.github/actions/nexus-build
-        with:
-          config: linux-window
-          dir: ${{ env.NEXUS_BUILD }}
-          targets: tier_pr_build_window
-          # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
-          lto: "OFF"
-      # The tier_pr tests under tests/window, by name, through the ctest wrapper (which fails a skipped test and a
-      # selection of none); the screenshot from a state must be among them, or the window's drawing went untested.
-      - name: The window's tier_pr tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          names=$(ctest --test-dir "$NEXUS_BUILD/tests/window" -N -L '^tier_pr$' | sed -n 's/^ *Test *#[0-9]*: //p')
-          if ! printf '%s\n' "$names" | grep -qx window_state_screenshot; then
-            echo "::error::window_state_screenshot is not among the window's tier_pr tests in $NEXUS_BUILD: the window was not configured (NEXUS_WINDOW, NEXUS_LINK) or its tier moved"
-            exit 1
-          fi
-          echo "$(printf '%s\n' "$names" | wc -l | tr -d ' ') window tests: $(echo $names)"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -R "^($(printf '%s\n' "$names" | paste -sd'|' -))\$" \
-            -j "$TEST_JOBS" --output-on-failure
 
   # The code generated from schema/Nexus.schema (and the tests' later version) is checked in; this regenerates it with
   # schema's compiler at the pinned commit (cmake/schema.cmake) and fails on any difference, so the checked-in code is
