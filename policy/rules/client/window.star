@@ -49,6 +49,9 @@ def _transcript_style(config):
     # speed, an instant bounce). Glenn, 2026-11-30, of linear: "the constant time looks terrible. Please go back to ease-in".
     if "scanner_motion" not in style:
         style["scanner_motion"] = "ease"
+    # Line length of an AI reply, in characters, shared by paragraphs and bullets. Unset means 75.
+    if "reply_measure" not in style:
+        style["reply_measure"] = 75
     return style
 
 # What each slash command does, one idea a row, as /help shows it (_help_sheet): the forms typed (each drawn as a key),
