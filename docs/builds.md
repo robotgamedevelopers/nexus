@@ -198,7 +198,7 @@ format and the driver protocol are agreed between their two ends at each connect
 When `current` downgrades `writes` on any checked format (including a multi-hop step such as `5/5 -> 5/3 -> 3/3` where
 the adjacent versions pass `formatsRefusal`), and whenever `back` switches to an older writer or past a format bump,
 `builds` also inspects what `<serverDir>/store` and `<serverDir>/nexus-config/{accounts,ais}.json` hold on disk
-under the store's shared lock (`src/server/migration.h` `readDiskFormats`, `diskFormatsRefusal`; refused while a running
+under the store's shared lock (`src/server/builds.h` `readDiskFormats`, `diskFormatsRefusal`; refused while a running
 server holds the store open for writing):
 
 - If a newer build (`5/5`) failed or stopped before writing a format-5 record or snapshot, the store on disk still
@@ -811,11 +811,12 @@ At most one supervisor runs per `<server dir>` under `flock(LOCK_EX)` on `superv
    `supervise/state` prevents a dual-broken pair or a refused format rollback from ping-ponging or spinning across
    supervisor restarts; an explicit `nexus-server handover <hash>` (including one resumed after a mid-handover cut)
    unshuns `<hash>`. Once a build serves stably for `60 s` (`kStableMs`), `crashes` resets to `0` while keeping `shun`.
-5. **Bounded halt (`exit 78`) and old-layout entry guard**: if no unshunned, format-compatible `previous` build exists,
-   the supervisor backs off and halts after `5` consecutive crashes (`kDefaultMaxRestarts`), persisting `halted 1` and
-   exiting `78` (`EX_CONFIG`). Before entering the supervision loop (or running `nexus-server handover` on
-   `~/.nexus/server`), `migrateOldLayout` moves any cold pre-`~/.nexus/server` state once and exits `1` cleanly if an
-   old server still answers on `~/.nexus/server.sock` without counting crashes against `current`.
+5. **Bounded halt (`exit 78`) and the old layout refused**: if no unshunned, format-compatible `previous` build
+   exists, the supervisor backs off and halts after `5` consecutive crashes (`kDefaultMaxRestarts`), persisting
+   `halted 1` and exiting `78` (`EX_CONFIG`). Before entering the supervision loop (or running `nexus-server handover`
+   on `~/.nexus/server`), a layout from before `~/.nexus/server` existed is refused, never moved: exit `3` (`0` under
+   `--launchd`), naming each path found and what to do, without starting a server or counting a crash against
+   `current` (`server/home.h` `oldLayoutRefusal`; the server itself refuses it the same way).
 
 ### OS service units
 

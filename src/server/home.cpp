@@ -27,6 +27,34 @@ bool serverHome(const char* home, std::string* resolved, std::string* top, std::
     return true;
 }
 
+std::string oldLayoutRefusal(const std::string& top, const std::string& dir,
+                             const std::function<bool(const std::string& path)>& exists) {
+    if (top.empty()) {
+        return {};
+    }
+    std::string found;
+    for (const std::string& path : {top + "/store", top + "/drivers", top + "/config", top + "/server.log",
+                                    top + "/server.sock", dir + "/.migrating"}) {
+        if (exists(path)) {
+            found += (found.empty() ? "" : ", ") + path;
+        }
+    }
+    if (found.empty()) {
+        return {};
+    }
+    return "the old layout from before " + dir + " is still here (" + found + "), and this release no longer moves "
+        "it, so nothing was started or changed. Either start Nexus 0.2.17 or older once, which moves it into " + dir +
+        " (and finishes a cut move), or stop every nexus-server, move store, drivers, config and server.log from " +
+        top + " into " + dir + " yourself and delete a server.sock left in " + top + "; then start again";
+}
+
+std::string oldLayoutRefusal(const std::string& top, const std::string& dir) {
+    return oldLayoutRefusal(top, dir, [](const std::string& path) {
+        std::error_code ec;
+        return std::filesystem::exists(std::filesystem::symlink_status(path, ec));
+    });
+}
+
 std::string aiMemoryDir(const std::string& home, const accounts::Registry* registry, const std::string& name) {
     const accounts::AI* ai = registry != nullptr ? registry->aiNamed(name) : nullptr;
     if (ai != nullptr && !ai->memory.empty()) {

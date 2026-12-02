@@ -1,7 +1,8 @@
 // Unit tests of placement's text and decisions (src/server/build_manifest.h, src/server/sha256.h): the hash, the
 // manifest and its reading, the evidence, the formats rule, the names in the builds directory, prune's choice and the
-// build a program path is in. Logic only: no files, no clock, no sockets. The filesystem verbs are
-// builds_functional's; the steps' order is the model's (models/placement) and its trace walk's.
+// build a program path is in, and what the store and config on disk require (readDiskFormats, over MemFs). Logic only:
+// no files, no clock, no sockets. The filesystem verbs are builds_functional's; the steps' order is the model's
+// (models/placement) and its trace walk's.
 //
 // Usage: builds_test <group>
 
@@ -15,6 +16,8 @@
 #include "server/build_manifest.h"
 #include "server/builds.h"
 #include "server/sha256.h"
+#include "store/fs.h"
+#include "store/store.h"
 
 namespace {
 
@@ -321,11 +324,73 @@ void helper() {
     std::filesystem::remove_all(dir);
 }
 
+// What the disk holds against a build (diskFormatsRefusal), and reading it (readDiskFormats) over MemFs: the store's
+// readers and nexus-config's versions, without changing anything (models/rollback/Rollback.tla).
+void diskFormats() {
+    Formats b1;
+    std::string why;
+    CHECK(readFormats("format store-record 3 3\nformat store-snapshot 4 4\nformat config 2 2\n", &b1, &why));
+
+    // Empty disk: readable by b1.
+    DiskFormats d;
+    CHECK(diskFormatsRefusal(b1, kH1, d).empty());
+
+    // Compatible later store (record reader 3, snapshot reader 4, config 2): readable by b1.
+    d = DiskFormats{3, 9, 4, 2, "accounts.json"};
+    CHECK(diskFormatsRefusal(b1, kH1, d).empty());
+
+    // Breaking store record (reader 5 > b1.writes 3): refused, naming the record and versions.
+    d = DiskFormats{5, 4, 4, 2, "accounts.json"};
+    std::string ref = diskFormatsRefusal(b1, kH1, d);
+    CHECK(has(ref, "store-record") && has(ref, "record 4") && has(ref, "5") && has(ref, kH1));
+
+    // Breaking snapshot (reader 6 > b1.writes 4): refused.
+    d = DiskFormats{3, 1, 6, 2, "accounts.json"};
+    ref = diskFormatsRefusal(b1, kH1, d);
+    CHECK(has(ref, "store-snapshot") && has(ref, "6"));
+
+    // Breaking config (version 3 > b1.writes 2): refused.
+    d = DiskFormats{3, 1, 4, 3, "ais.json"};
+    ref = diskFormatsRefusal(b1, kH1, d);
+    CHECK(has(ref, "config") && has(ref, "ais.json") && has(ref, "3"));
+
+    nexus::store::MemFs fs;
+    {
+        std::unique_ptr<nexus::store::Store> s;
+        CHECK(nexus::store::Store::open(fs, "/srv/store", nexus::store::StoreOptions{}, s).is_ok());
+        nexus::store::Change mk;
+        mk.kind = nexus::store::Change::Kind::SetInfo;
+        mk.info = nexus::store::Info{"ada", "claude", "main", "", "", ""};
+        CHECK(s != nullptr && s->commit(1, std::vector<nexus::store::Change>{mk}, "w1", 1).is_ok());
+    }
+    const auto put = [&](const std::string& path, const std::string& text) {
+        const auto* p = reinterpret_cast<const std::uint8_t*>(text.data());
+        CHECK(fs.make_dir(nexus::store::dir_of(path)).is_ok());
+        CHECK(fs.write_new(path, {p, text.size()}).is_ok());
+        CHECK(fs.sync_dir(nexus::store::dir_of(path)).is_ok());
+    };
+    put("/srv/nexus-config/accounts.json", "{\n  \"version\": 2,\n  \"accounts\": []\n}\n");
+    put("/srv/nexus-config/ais.json", "{\n  \"version\": 3,\n  \"ais\": [{\"version\": 9}]\n}\n");
+    DiskFormats got;
+    const std::uint64_t callsBefore = fs.calls();
+    CHECK(readDiskFormats(fs, "/srv", &got).is_ok());
+    CHECK(fs.calls() == callsBefore);
+    CHECK(got.storeRecordReader == 3 && got.storeRecordSeq == 1 && got.configVersion == 3 &&
+          got.configFile == "ais.json");
+    CHECK(has(diskFormatsRefusal(b1, kH1, got), "ais.json"));
+
+    // A config file with no top-level version is refused, naming it.
+    put("/srv/nexus-config/friends.json", "{\"ais\": [{\"version\": 4}]}\n");
+    const nexus::store::Status bad = readDiskFormats(fs, "/srv", &got);
+    CHECK(!bad.is_ok() && has(bad.message(), "friends.json"));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc > 2) {
-        std::fprintf(stderr, "usage: builds_test [sha|manifest|evidence|formats|names|prune|program|helper]\n");
+        std::fprintf(stderr,
+                     "usage: builds_test [sha|manifest|evidence|formats|disk_formats|names|prune|program|helper]\n");
         return 2;
     }
     // No group: every group (the sanitizer jobs run it so).
@@ -335,6 +400,7 @@ int main(int argc, char** argv) {
         manifest();
         evidence();
         formats();
+        diskFormats();
         names();
         prune();
         program();
@@ -349,6 +415,8 @@ int main(int argc, char** argv) {
         evidence();
     } else if (g == "formats") {
         formats();
+    } else if (g == "disk_formats") {
+        diskFormats();
     } else if (g == "names") {
         names();
     } else if (g == "prune") {

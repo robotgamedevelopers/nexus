@@ -1,8 +1,10 @@
-// Unit tests of nexus-server's home and config (src/server/home.h): the home under HOME, no HOME, and the server's
-// config over the settings files' parsing, whose own lines are tested with the window's code
-// (tests/window/test_config.cpp). Logic only: the files' text is a string, and HOME is an argument.
+// Unit tests of nexus-server's home and config (src/server/home.h): the home under HOME, no HOME, the old layout
+// refused, and the server's config over the settings files' parsing, whose own lines are tested with the window's code
+// (tests/window/test_config.cpp). Logic only: the files' text is a string, what is on disk is a set, and HOME is an
+// argument.
 
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -193,8 +195,33 @@ void memory() {
     CHECK(codex.size() == 4);
 }
 
+// The layout from before ~/.nexus/server is refused, never moved: each of its paths alone refuses, naming every path
+// found, the release that still moves it and the move by hand; the current layout (and an explicit --dir, with no
+// top) passes. `exists` is a set: no files.
+void oldLayout() {
+    const std::string top = "/home/me/.nexus";
+    const std::string dir = top + "/server";
+    std::set<std::string> disk{top + "/client", top + "/client/config", dir, dir + "/store", dir + "/config",
+                               dir + "/drivers", dir + "/server.log", dir + "/server.sock"};
+    const auto on = [&disk](const std::string& path) { return disk.count(path) != 0; };
+    CHECK(oldLayoutRefusal(top, dir, on).empty());
+    CHECK(oldLayoutRefusal("", "/elsewhere", [](const std::string&) { return true; }).empty());
+    for (const std::string& old : {top + "/store", top + "/drivers", top + "/config", top + "/server.log",
+                                   top + "/server.sock", dir + "/.migrating"}) {
+        disk.insert(old);
+        const std::string why = oldLayoutRefusal(top, dir, on);
+        CHECK(has(why, "(" + old + ")") && has(why, "old layout") && has(why, "0.2.17") && has(why, "into " + dir));
+        disk.erase(old);
+    }
+    disk.insert(top + "/store");
+    disk.insert(top + "/config");
+    const std::string both = oldLayoutRefusal(top, dir, on);
+    CHECK(has(both, "(" + top + "/store, " + top + "/config)") && both.find('\n') == std::string::npos);
+}
+
 int main() {
     home();
+    oldLayout();
     memory();
     serverConfig();
     if (failures != 0) {

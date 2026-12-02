@@ -6,7 +6,6 @@
 #include "server/builds.h"
 #include "server/drain.h"
 #include "server/handover.h"
-#include "server/migration.h"
 #include "server/supervision.h"
 #include "store/codec.h"
 #include "store/fs.h"
@@ -308,27 +307,6 @@ int main(int argc, char** argv) {
     }
 
     std::unique_ptr<store::Fs> fs = store::make_posix_fs();
-    if (const char* envHome = std::getenv("HOME"); envHome != nullptr && *envHome != '\0') {
-        std::string h = envHome;
-        while (h.size() > 1 && h.back() == '/') {
-            h.pop_back();
-        }
-        std::string sdir = dir;
-        while (sdir.size() > 1 && sdir.back() == '/') {
-            sdir.pop_back();
-        }
-        const std::string top = h + "/.nexus";
-        if (sdir == top + "/server") {
-            server::migration::Options mopts;
-            mopts.old_server_live = [&] { return server::migration::probeOldServerSocket(top + "/server.sock"); };
-            server::migration::Report mrep;
-            const store::Status ms = server::migration::migrateOldLayout(*fs, top, sdir, mopts, &mrep);
-            if (!ms.is_ok()) {
-                std::fprintf(stderr, "fake_build_server: migration failed: %s\n", ms.message().c_str());
-                return mrep.conflict ? 3 : 1;
-            }
-        }
-    }
     if (!fs->private_dir(dir).is_ok() || !fs->private_dir(dir + "/store").is_ok()) {
         std::fprintf(stderr, "fake_build_server: cannot create store dir\n");
         return 1;

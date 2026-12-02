@@ -137,7 +137,7 @@ struct StoreOptions {
     // Test-only, for the trace binding's negative check (tests/store/store_lock_walk.cpp --faulty-unlocked), which TLC
     // must reject: open without the lock, as nexus-server did before it had one. Never set by the server or a tool.
     bool test_unlocked = false;
-    // Test-only, for migration_walk --fault refuse-unknown-change: replay_record refuses a framed record on a session
+    // Test-only, for rollback_walk --fault refuse-unknown-change: replay_record refuses a framed record on a session
     // whose only changes are unknown Change::Kinds, as the store before layer 5 did.
     bool test_refuse_unknown_change = false;
     // Test-only: the journal's payload limit (Journal::test_max_payload), 0 for the real one.

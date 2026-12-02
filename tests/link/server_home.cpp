@@ -1,7 +1,8 @@
 // Functional test of nexus-server's home (src/server/home.h) as the real program: with HOME set and no --dir, `new`
 // makes ~/.nexus and ~/.nexus/server, each mode 0700, and keeps everything in ~/.nexus/server (and nothing else at the
-// top of ~/.nexus); a malformed or unreadable ~/.nexus/server/config stops `serve`, naming the file and the line; and
-// with no HOME the server refuses, --dir or not. Real processes, files and a socket, so functional.
+// top of ~/.nexus); a malformed or unreadable ~/.nexus/server/config stops `serve`, naming the file and the line; the
+// layout from before ~/.nexus/server is refused, never moved; and with no HOME the server refuses, --dir or not.
+// Real processes, files and a socket, so functional.
 //
 // Usage: server_home <nexus-server> <home>, with <home> a directory of this test's own (a Unix socket's path must be
 // short, so it is under /tmp, named for the build tree: tests/link/CMakeLists.txt).
@@ -132,28 +133,20 @@ int main(int argc, char** argv) {
         CHECK(chmod((dir + "/config").c_str(), 0600) == 0);
     }
 
-    // Old ~/.nexus layout migrates once into ~/.nexus/server on `new`, keeping ~/.nexus/client untouched.
+    // The layout from before ~/.nexus/server (here ~/.nexus/config) is refused, never moved: `serve` exits 1 naming
+    // the path, the release that moves it and the move by hand; `new` says the server it started exited and where its
+    // log is, which says the same. Nothing at the top of ~/.nexus is touched, and ~/.nexus/client is no part of it.
     run("rm -rf '" + home + "'", &out);
     CHECK(mkdir(home.c_str(), 0755) == 0 && mkdir(top.c_str(), 0700) == 0);
     CHECK(mkdir((top + "/client").c_str(), 0700) == 0);
     CHECK(writeFile(top + "/client/config", "server local\n"));
     CHECK(writeFile(top + "/config", "port 7\n"));
-    CHECK(run("'" + server + "' new", &out) == 0 && has(out, "NEXUS CONNECT"));
-    CHECK(exists(dir + "/config") && !exists(top + "/config"));
+    CHECK(run("'" + server + "' serve", &out) == 1 && has(out, "old layout") && has(out, top + "/config") &&
+        has(out, "0.2.17") && has(out, "into " + dir));
+    CHECK(run("'" + server + "' new", &out) != 0 && has(out, "exited with code 1") && has(out, dir + "/server.log"));
+    CHECK(run("cat '" + dir + "/server.log'", &out) == 0 && has(out, "old layout") && has(out, top + "/config"));
+    CHECK(exists(top + "/config") && !exists(dir + "/config") && !exists(dir + "/store"));
     CHECK(exists(top + "/client/config"));
-    CHECK(run("'" + server + "' stop", &out) == 0);
-    for (int i = 0; i < 100 && exists(dir + "/server.sock"); ++i) {
-        usleep(50 * 1000);
-    }
-    int checkRc = 1;
-    for (int i = 0; i < 100; ++i) {
-        checkRc = run("'" + server + "' store check", &out);
-        if (checkRc == 0) {
-            break;
-        }
-        usleep(50 * 1000);
-    }
-    CHECK(checkRc == 0 && has(out, "OK store"));
 
     // No HOME: refused, with --dir too.
     CHECK(unsetenv("HOME") == 0);
