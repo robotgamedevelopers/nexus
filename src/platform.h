@@ -37,8 +37,9 @@ bool appendStderrTo(const std::string& path);
 #endif
 
 // Shows `text` to the person, for the one failure that launch must explain because nothing else would (the hotkey that
-// did not register). On Windows a message box, which also names the error log; on macOS nothing more than the line on
-// stderr, which the caller has written already.
+// did not register). On Windows a message box, which also names the error log; on Linux a desktop notification
+// (desktop_notify.h), since the login item gives the window no terminal; on macOS nothing more than the line on stderr,
+// which the caller has written already.
 void showLaunchError(const std::string& text);
 
 // Gives the window behind `surface` (prAppWindowSurface) the whole frame of the screen with the pointer on it, or of
@@ -99,7 +100,10 @@ bool coverScreen(const PrSurface& surface);
 // read on some window). takeNotificationClicks: the sessions whose notification the person clicked since the last call,
 // oldest first (on Windows a click on the icon is the newest outstanding session's). Nothing happens on macOS in a
 // process with no bundle identifier (a test binary), which the notification centre refuses.
-#if NEXUS_MACOS || defined(_WIN32)
+// On Linux the desktop's notification service over the session bus (desktop_notify.h), connected at the first post:
+// no permission is asked (the desktop has none to ask), a click is the notice's default action, and a desktop with no
+// notification server is said once on stderr.
+#if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
 void notificationsStart(std::function<void()> wake);
 void postNotification(std::uint64_t session, const std::string& title, const std::string& body);
 void withdrawNotification(std::uint64_t session);

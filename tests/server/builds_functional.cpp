@@ -723,6 +723,35 @@ void holdCase() {
 // and bin/nexus-server links to it. Placed and made current, the stable path the services start resolves to the
 // application's executable in the build, and a server started from there holds that build. A link to the program that
 // the build does not hold is refused at place.
+// A program holding a word of the lock's stand-in authenticator is refused, by name, and nothing is placed; one without
+// it is placed. The fixtures are files of the test's own directory (the word split here so this test's own binary is
+// not what the check is about).
+void standIn() {
+    fresh();
+    const std::string word = std::string("lock-test-") + "answer";
+    const std::string other = std::string("TEST BUILD's auth") + "enticator";
+    for (const std::string& marked : {word, other}) {
+        const fs::path t = root / "src" / "marked";
+        removeAll(t);
+        // The word sits across a read of the scan (65536 bytes) as well as inside one.
+        writeFile(t / "bin" / "nexus", std::string(65536 - 4, 'x') + marked + "\ntail\n", true);
+        fs::create_symlink("nexus", t / "bin" / "nexus-server");
+        writeFile(t / "formats", thisBuildFormats());
+        const Out o = run({"place", t.string()});
+        CHECK(o.exit == kExitRefused && has(o.err, "stand-in authenticator") && has(o.err, "NEXUS_TEST_AUTHENTICATOR") &&
+              has(o.err, marked));
+        CHECK(!fs::exists(buildsDir) || leftovers().empty());
+        CHECK(run({"list"}).out.find(hashOf(t)) == std::string::npos);
+    }
+    const fs::path clean = root / "src" / "clean";
+    removeAll(clean);
+    writeFile(clean / "bin" / "nexus", "#!/bin/sh\necho a real one\n", true);
+    fs::create_symlink("nexus", clean / "bin" / "nexus-server");
+    writeFile(clean / "formats", thisBuildFormats());
+    const Out p = run({"place", clean.string()});
+    CHECK(p.exit == kExitOk && has(p.out, "placed"));
+}
+
 void oneProgram() {
     fresh();
     const fs::path t = root / "src" / "one";
@@ -787,7 +816,7 @@ int main(int argc, char** argv) {
         {"place_and_switch", placeAndSwitch}, {"crash_place", crashPlace}, {"crash_switch", crashSwitch},
         {"crash_prune", crashPrune}, {"two_places", twoPlaces}, {"two_switches", twoSwitches},
         {"refusals", refusals}, {"prune_in_use", pruneInUse}, {"disk_full", diskFull},
-        {"unkept_locks", unkeptLocks}, {"hold", holdCase}, {"help", helpCase}, {"one_program", oneProgram}};
+        {"unkept_locks", unkeptLocks}, {"hold", holdCase}, {"help", helpCase}, {"one_program", oneProgram}, {"stand_in", standIn}};
     for (const auto& [name, fn] : cases) {
         if (name == c) {
             fn();

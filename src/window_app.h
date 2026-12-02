@@ -230,7 +230,8 @@ class WindowApplication {
 public:
     void update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen, bool hasStatus,
                 std::size_t activeTab, std::size_t tabCount, const std::string& group = {}, SignInAccount account = {},
-                bool pickerOpen = false, LimitOffer offer = {}, const std::string& ui = "{}");
+                bool pickerOpen = false, LimitOffer offer = {}, const std::string& ui = "{}",
+                const char* platform = nullptr);   // the keyboard's platform; null: this build's (style.h)
     std::vector<Shortcut> shortcuts;
     std::vector<Panel> panels;
     std::map<std::string, TabType> types;

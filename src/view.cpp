@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -979,30 +981,29 @@ struct Builder {
         return capture ? prUiKeyCaptured(ui, node, key, modifiers) : prUiKeyPressed(ui, node, key, modifiers);
     }
 
-    // Off macOS Command is Alt (style.h), and Prax's text area takes select-all, copy, cut, undo and redo on Super or
-    // Control only, reading Alt as a word step (pr/text_edit_command.h, prTextEditCommandFromKey). So in the prompt
-    // Command-A, the copy and cut keys (ui_keys), Command-Z and Command-Shift-Z are captured and handed to the area as
-    // the same keys with Control in place of Command, which it reads, in their place in the order of events (the next
-    // frame takes them). Paste is nexus's own (view.paste), and so are the copy and cut of a selection that holds a
-    // quote (`quoteSelected`, above).
-    void commandEditsAsControl(PrLayoutNode box, bool quoteSelected) {
-        if (pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
+    // Off macOS Command is Alt (style.h), and Prax's text area reads the Mac's Command as Super (pr/text_edit_command.h,
+    // prTextEditCommandFromKey). Every other editing key reaches the area as mac mode has it (FrameHost::editKeyTaken,
+    // edit_keys.h), but the copy and cut keys (ui_keys) are the prompt's own captures and pass as they came: so here,
+    // when they hold Command and the selection holds no quote (`quoteSelected`, above), they are captured and handed to
+    // the area as the same keys with Super in place of Command, which it reads, in their place in the order of events
+    // (the next frame takes them). Paste is nexus's own (view.paste). With mac mode off the keys are Control's
+    // (window.star _ui_keys), which the area reads as they come.
+    void commandCopyAsSuper(PrLayoutNode box, bool quoteSelected) {
+        if (quoteSelected || pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
                 prUiTextEditIsComposing(ui, view.prompt)) return;
         const auto& keys = view.windowApp.surface.keys;
-        const std::string_view chords[] = {"Command+A", quoteSelected ? std::string_view{} : std::string_view{keys.copy},
-            quoteSelected ? std::string_view{} : std::string_view{keys.cut}, "Command+Z", "Command+Shift+Z"};
-        for (const std::string_view chord : chords) {
+        for (const std::string_view chord : {std::string_view(keys.copy), std::string_view(keys.cut)}) {
             PrAppKey key{};
             PrAppModifierFlags modifiers{};
             if (chord.empty() || !uiChord(chord, key, modifiers) || (modifiers & style::kCommand) == 0) continue;
             if (!prUiKeyCaptured(ui, box, key, modifiers)) continue;
-            const auto control = PrAppModifierFlags((modifiers & ~style::kCommand) | PrAppModifierFlag_Control);
+            const auto super = PrAppModifierFlags((modifiers & ~style::kCommand) | PrAppModifierFlag_Super);
             const PrAppEventKind kinds[] = {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)};
             for (const PrAppEventKind kind : kinds) {
                 PrAppEvent e{};
                 e.kind = kind;
                 e.time = view.time;
-                e.modifiers = control;
+                e.modifiers = super;
                 e.keyboard.key = key;
                 prUiPushEvent(ui, kPrUiViewportMain, &e);
             }
@@ -3073,6 +3074,44 @@ struct Builder {
         float inset = 0;
     };
 
+    // A piece of a paragraph shaped once, on one line, with a letter after it (orphanCaretSpan).
+    struct OrphanCarets {
+        std::unique_ptr<PrTextLayout, decltype(&prTextLayoutDestroy)> layout{nullptr, prTextLayoutDestroy};
+        std::string text;
+        bool made = false;
+    };
+
+    // The advance of bytes [from, to) of a piece's `text` in `font`: the distance between the carets at those bytes of
+    // the piece shaped once on one line (`carets`, made at the first ask), as the layout sets the words of a line in one
+    // shaping. The piece is shaped with a letter after it, so the caret at its end is that letter's left edge and a
+    // stretch that ends in white space keeps it, as pieceAdvance measures it. None when the piece cannot be shaped, an
+    // end is inside a character, or the carets run right to left: then the caller shapes the stretch alone.
+    std::optional<float> orphanCaretSpan(OrphanCarets& carets, std::string_view text, PrTextFont* font,
+                                         std::size_t from, std::size_t to) {
+        if (!carets.made) {
+            carets.made = true;
+            if (!view.windowShaper && !fallbackTabShaper)
+                fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+            auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+            if (shaper && font && !text.empty()) {
+                carets.text.assign(text);
+                carets.text += 'x';
+                carets.layout.reset(prTextLayoutCreate());
+                const PrTextLayoutDesc desc{.text = sv(carets.text), .font = font, .shaper = shaper};
+                prTextLayoutSet(carets.layout.get(), &desc);
+                ++view.typesetLayouts;
+                if (prTextLayoutLineCount(carets.layout.get()) != 1) carets.layout.reset();
+            }
+        }
+        if (!carets.layout || from > to || to >= carets.text.size()) return std::nullopt;
+        const auto inside = [&](std::size_t at) { return (static_cast<unsigned char>(carets.text[at]) & 0xC0) == 0x80; };
+        if (inside(from) || inside(to)) return std::nullopt;
+        const float left = prTextLayoutCaret(carets.layout.get(), uint32_t(from)).x;
+        const float right = prTextLayoutCaret(carets.layout.get(), uint32_t(to)).x;
+        if (!(right >= left)) return std::nullopt;
+        return right - left;
+    }
+
     // The byte to break `drawn` at so its last line is not one short word alone (replyOrphanBreak), wrapped at `width`
     // with each piece in its own face; npos keeps the greedy wrap. Kept by the text, its faces and the width
     // (View::orphanBreaks, emptied past 512 as toolLinks is): the shaping runs once for a paragraph at a width, and a
@@ -3097,6 +3136,11 @@ struct Builder {
         }
         key.append(drawn);
         if (const auto found = view.orphanBreaks.find(key); found != view.orphanBreaks.end()) return found->second;
+        // Each piece is shaped once and a stretch of it measures as the distance between the carets at its ends
+        // (orphanCaretSpan): the greedy count asks for the advance of each line's first words again and again, and
+        // shaping every such slice afresh made the replies in sight cost a window's first frame 3 to 5 ms on the studio
+        // and over 10 ms on x86 Linux, where the first frame keeps 4 ms (docs/frame-budget.md).
+        std::vector<OrphanCarets> carets(pieces.size());
         const std::size_t at = replyOrphanBreak(drawn, width, [&](std::string_view slice) {
             const char* base = drawn.data();
             if (slice.data() < base || slice.data() + slice.size() > base + drawn.size())
@@ -3104,11 +3148,14 @@ struct Builder {
             const std::size_t from = std::size_t(slice.data() - base);
             const std::size_t to = from + slice.size();
             float advance = 0;
-            for (const auto& piece : pieces) {
+            for (std::size_t p = 0; p < pieces.size(); ++p) {
+                const auto& piece = pieces[p];
                 if (piece.end <= from || piece.begin >= to) continue;
                 const std::size_t a = std::max(piece.begin, from);
                 const std::size_t b = std::min(piece.end, to);
-                advance += pieceAdvance(std::string_view(base + a, b - a), piece.font, b < to) + piece.inset;
+                const auto span = orphanCaretSpan(carets[p], drawn.substr(piece.begin, piece.end - piece.begin), piece.font,
+                                                  a - piece.begin, b - piece.begin);
+                advance += (span ? *span : pieceAdvance(std::string_view(base + a, b - a), piece.font, b < to)) + piece.inset;
             }
             return advance;
         });
@@ -4743,6 +4790,11 @@ struct Builder {
         auto want = promptStyleRuns(text);
         if (want.size() == 1 && want[0].style == kPromptText && view.promptBuffer) want.clear();
         if (sameRuns(want, promptHeldRuns()) && (want.empty() == !view.promptBuffer)) return;
+        promptAnotherRound(box);
+    }
+
+    // One more round in this frame, whatever the layout: a point of a fresh key in `box`, read before its first layout.
+    void promptAnotherRound(PrLayoutNode box) {
         auto place = prLayoutBoxStyleDefault();
         place.position = PrLayoutPosition_Absolute;
         place.width = px(1);
@@ -5124,7 +5176,7 @@ struct Builder {
                 }
             }
         }
-        if constexpr (style::kCommand != PrAppModifierFlag_Super) commandEditsAsControl(box, quoteSelected);
+        if constexpr (style::kCommand != PrAppModifierFlag_Super) commandCopyAsSuper(box, quoteSelected);
         view.promptRows = promptRows();
 
         PrKitTextArea area{};
@@ -5232,11 +5284,16 @@ struct Builder {
                 const auto* runs = prTextEditBufferStyleRuns(view.promptBuffer.get());
                 bool laid = starts.size() == prTextEditBufferStyleRunCount(view.promptBuffer.get());
                 for (size_t i = 0; laid && i < starts.size(); ++i) laid = starts[i] == runs[i].start;
+                // Reading the leaves alone is not enough: a leaf going away whose extent the new runs leave as it was (a
+                // paste that wraps, so the old leaf and its successor both fill the line, as with DejaVu Sans on Linux)
+                // asks for no other round, and the frame showed the markers of a span the paste completed in sight
+                // until the next frame. So the round is asked for outright too (promptAnotherRound).
                 if (!laid && !(view.promptBufferMade == view.time && !view.promptShown.quotes.empty())) {
                     for (const auto leaf : walked) {
                         PrVec2 extent{};
                         (void)prUiExtent(ui, leaf, PrUiAxisFlag_Both, &extent);
                     }
+                    promptAnotherRound(box);
                 }
             } else if (look.prompt.bold) {
                 promptFace(value, kPromptText);

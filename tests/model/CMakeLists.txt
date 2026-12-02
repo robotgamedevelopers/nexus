@@ -118,6 +118,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(watch_walk PRIVATE nexus_terminal_watch)
     target_compile_options(watch_walk PRIVATE ${warnings})
 
+    # The WSL2 foreground helper's life (src/wsl_foreground.h), for WslForegroundTrace.tla.
+    add_executable(wsl_foreground_walk wsl_foreground_walk.cpp)
+    target_link_libraries(wsl_foreground_walk PRIVATE nexus_foreground)
+    target_compile_options(wsl_foreground_walk PRIVATE ${warnings})
+    add_dependencies(model_checks wsl_foreground_walk)
+
     # The window's record of reply images (src/reply_images.h), for ReplyImagesTrace.tla.
     add_executable(reply_images_walk reply_images_walk.cpp)
     target_link_libraries(reply_images_walk PRIVATE nexus_reply_images)
@@ -855,6 +861,22 @@ tlc_test(tlc_watch_trace_faulty_aba_rejected TerminalWatchTrace TerminalWatchTra
          WATCHWALK SEED 1 STEPS 1000 FAULTY aba)
 tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
          WATCHWALK SEED 1 STEPS 1000 FAULTY stale)
+
+# The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,
+# WslForeground.tla): the spec on three requests across three launches, a witness per property (a helper kept past its
+# deadline, whose late answer is taken for the next request; a request before "ready"), code traces, and a walk that
+# keeps the ended helper's pipes rejected (a deadlock).
+tlc_test(tlc_wsl_foreground_spec WslForeground WslForeground.cfg pass)
+tlc_test(tlc_wsl_foreground_witness_keeps_late_helper WslForeground witnesses/WWslKeepsLateHelper.cfg invariant
+         PROPERTY AnswerIsAsked)
+tlc_test(tlc_wsl_foreground_witness_ask_before_ready WslForeground witnesses/WWslAskBeforeReady.cfg invariant
+         PROPERTY AskOnlyReady)
+foreach(seed 1 2 3)
+    tlc_test(tlc_wsl_foreground_trace_seed_${seed} WslForegroundTrace WslForegroundTrace.cfg pass
+             SIMPLEWALK wsl_foreground_walk DATA WslForegroundTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_wsl_foreground_trace_faulty_keep_rejected WslForegroundTrace WslForegroundTrace.cfg deadlock
+         SIMPLEWALK wsl_foreground_walk DATA WslForegroundTraceData SEED 1 STEPS 600 FAULTY keep)
 
 # The secret dialog (docs/secrets.md): Secrets.tla on four small instances (MCSecretsBad: a paste not of a token's
 # shape and a failing disk), every property, and a witness per

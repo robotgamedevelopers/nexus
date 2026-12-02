@@ -389,8 +389,20 @@ if(NEXUS_SERVER_PARTS)
 
     # Placement (src/server/builds.h, docs/builds.md): the installed builds, each immutable and named by its content's
     # hash, and the one pointer to the current and previous. POSIX files and locks; no time but what is passed in.
+    # The words of the lock's stand-in authenticator (cmake/stand_in_markers.cmake), which place refuses in a program.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/stand_in_markers.cmake)
+    set(NEXUS_STAND_IN_HALVES "")
+    foreach(word IN LISTS NEXUS_STAND_IN_MARKERS)
+        string(LENGTH "${word}" word_len)
+        math(EXPR word_half "${word_len} / 2")
+        math(EXPR word_rest "${word_len} - ${word_half}")
+        string(SUBSTRING "${word}" 0 ${word_half} word_a)
+        string(SUBSTRING "${word}" ${word_half} ${word_rest} word_b)
+        string(APPEND NEXUS_STAND_IN_HALVES "        {\"${word_a}\", \"${word_b}\"},\n")
+    endforeach()
+    configure_file(src/server/stand_in_markers.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/server/stand_in_markers.h @ONLY)
     add_library(nexus_builds STATIC src/server/sha256.cpp src/server/build_manifest.cpp src/server/builds.cpp)
-    target_include_directories(nexus_builds PUBLIC src)
+    target_include_directories(nexus_builds PUBLIC src PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(nexus_builds PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_builds PUBLIC nexus_store)
     target_link_libraries(nexus_supervisor PRIVATE nexus_builds)
@@ -486,6 +498,13 @@ add_library(nexus_terminal_launch STATIC src/terminal_launch.cpp)
 target_include_directories(nexus_terminal_launch PUBLIC src)
 target_compile_options(nexus_terminal_launch PRIVATE ${NEXUS_WARNINGS})
 
+# What a terminal tab's shell runs, for its label (src/foreground.h): sysctl on macOS, /proc on Linux, and on Windows
+# WSL2's /proc through one helper (src/wsl_foreground.h, models/WslForeground.tla), whose life and the parsing of what it
+# says are pure. No Prax, so it builds and is tested everywhere.
+add_library(nexus_foreground STATIC src/foreground.cpp src/wsl_foreground.cpp)
+target_include_directories(nexus_foreground PUBLIC src)
+target_compile_options(nexus_foreground PRIVATE ${NEXUS_WARNINGS})
+
 # Synchronization of a terminal tab's foreground process group between the background poll thread and the frame thread
 # (src/terminal_watch.h, models/TerminalWatch.tla). No OS, no time, no Prax, so it builds and is unit-tested everywhere.
 add_library(nexus_terminal_watch STATIC src/terminal_watch.cpp)
@@ -540,10 +559,10 @@ if(NEXUS_WINDOW)
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
 
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
-    add_library(nexus_terminals STATIC src/terminals.cpp src/foreground.cpp)
+    add_library(nexus_terminals STATIC src/terminals.cpp)
     target_include_directories(nexus_terminals PUBLIC src)
     target_compile_options(nexus_terminals PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_terminals PUBLIC nexus_view nexus_terminal_launch nexus_terminal_watch
+    target_link_libraries(nexus_terminals PUBLIC nexus_view nexus_terminal_launch nexus_terminal_watch nexus_foreground
         prax::studio_terminal prax::process prax::vterm prax::core prax::core_cpp)
 
     # The sprint tab's page over Prax's HTML view, scripts and network (view.h Board): built by the app, and run by the
@@ -730,9 +749,11 @@ if(NEXUS_PROGRAM_CLIENT)
             MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # The Linux window: a Wayland client over Prax's Wayland backend (src/platform_linux.cpp). The same program is
-        # the server (`nexus server ...`, nexus-server), as on macOS.
+        # the server (`nexus server ...`, nexus-server), as on macOS. Its notifications go to the desktop over the session
+        # bus by the little of D-Bus they need (src/desktop_notify.h), on a socket of their own rather than sd-bus
+        # (src/dbus_linux.h), so they work on a desktop without systemd too.
         add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp
-            src/overlay_toggle.cpp src/hotkey_portal.cpp src/dbus_linux.cpp)
+            src/overlay_toggle.cpp src/hotkey_portal.cpp src/dbus_linux.cpp src/desktop_notify.cpp)
         # dbus_linux.cpp loads libsystemd's sd-bus at run time (no build dependency): dlopen is in libdl on older glibc.
         target_link_libraries(nexus PRIVATE ${CMAKE_DL_LIBS})
     else()
@@ -910,7 +931,7 @@ if(TARGET nexus AND NOT NEXUS_TEST_AUTHENTICATOR)
         COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
     set_tests_properties(nexus_no_test_authenticator PROPERTIES LABELS unit TIMEOUT 30)
     add_test(NAME nexus_no_test_authenticator_detects
-        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake
+        COMMAND ${CMAKE_COMMAND} -DBINARY=${CMAKE_CURRENT_SOURCE_DIR}/cmake/stand_in_markers.cmake
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_authenticator.cmake)
     set_tests_properties(nexus_no_test_authenticator_detects PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "no_test_authenticator:FOUND")

@@ -80,6 +80,13 @@ More questions about you will be asked here.
 
 #### Run it
 
+Run it as the person, in their own desktop session: the terminal you already have on this Mac, logged in as them.
+The login items load into that session, so setup over ssh, or as another user, stops with exit 1 at "the window's
+login item did not load: ... Bootstrap failed: 125: Domain does not support specified action". There, run it from
+Terminal on the Mac itself; or pass `--no-login-item`, which starts the server from your session, registers no login
+item (nothing comes back after a restart), and leaves the window to be opened by hand
+(`open ~/.nexus/server/current/Nexus.app`).
+
 ```sh
 build/nexus-server setup
 ```
@@ -144,7 +151,7 @@ On a desktop, the window's libraries too (Wayland, the keyboard, fonts, and a Vu
 already has):
 
 ```sh
-sudo apt install pkg-config libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libfontconfig-dev mesa-vulkan-drivers
+sudo apt install pkg-config libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libdecor-0-plugin-1-gtk libfontconfig-dev mesa-vulkan-drivers
 ```
 
 Everything else goes in your home, with no root: Rust, Go (1.26 or newer), Node (20.19 or newer) and uv. On arm64,
@@ -210,6 +217,15 @@ as the server's login item. On a desktop it also:
 On a machine with no systemd user manager (`systemctl --user` fails), run `build/nexus-server setup --no-login-item`:
 it starts the server from this session, and it does not come back after a restart. To keep the server running while
 nobody is logged in, the person (or you) runs `loginctl enable-linger` once; it may ask for their password.
+
+#### Mac mode (on a desktop)
+
+Ask the person, in these words or yours: "Use mac mode (Alt for editing, like a Mac)? [Y/n]". With mac mode, Nexus's
+text fields edit as on a Mac by key position: Alt+C, Alt+V, Alt+Z copy, paste and undo, and the Windows key moves by
+word; without it they edit on Control, as a PC's do (`docs/ui-configuration.md`, "Mac mode"). Yes is the default and
+needs nothing: it is the shipped setting. Only on a no, run
+`~/.nexus/server/current/bin/nexus ui set ui_flags.mac_mode false --who <their name> --ai <your name>` in their
+session; the window takes it at its next frame. They can change it later by asking any AI.
 
 ### 4. The person signs in
 
@@ -324,6 +340,16 @@ The same steps as on Linux (the unit tests, the build placed under `~/.nexus/ser
 
 `--window` also takes the Windows path (`'C:\src\nexus\build\Release\nexus.exe'`, quoted). Without `--window`, setup in
 WSL stops with exit 4 and changes nothing. Exit 3 and 4 mean what they mean on macOS.
+
+#### Mac mode
+
+Ask the person, in these words or yours: "Use mac mode (Alt for editing, like a Mac)? [Y/n]". With mac mode, Nexus's
+text fields edit as on a Mac by key position: Alt+C, Alt+V, Alt+Z copy, paste and undo, and the Windows key moves by
+word; without it they edit on Control, as a PC's do (`docs/ui-configuration.md`, "Mac mode"). Yes is the default and
+needs nothing: it is the shipped setting. Only on a no, run the window you built with
+`ui set ui_flags.mac_mode false --who <their name> --ai <your name>` from WSL
+(`/mnt/c/src/nexus/build/Release/nexus.exe ui set ...`), which writes it to `%USERPROFILE%\.nexus\client\ui-layer.json`;
+the window takes it at its next frame. They can change it later by asking any AI.
 
 ### 5. The person signs in
 
