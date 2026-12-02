@@ -664,8 +664,8 @@ endif()
 
 # The one program, nexus (docs/builds.md "One program", src/nexus_main.cpp): the window by default, the server with
 # the server word (`nexus server <verb>`) or under the name nexus-server, and the helpers under theirs
-# (src/launch_mode.h). Where there is a window (macOS, Windows) it is the app; where there is none (Linux, and inside
-# WSL2) it is the server alone, a plain program.
+# (src/launch_mode.h). Where there is a window (macOS, Windows, a Linux desktop built with NEXUS_WINDOW=ON) it is the
+# app; where there is none (a Linux server, and inside WSL2) it is the server alone, a plain program.
 set(NEXUS_PROGRAM_CLIENT OFF)
 if(NEXUS_WINDOW AND (APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     set(NEXUS_PROGRAM_CLIENT ON)
