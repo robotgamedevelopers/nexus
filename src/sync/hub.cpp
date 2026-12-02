@@ -561,6 +561,10 @@ std::string Hub::busStatus(SessionId from, const std::string& action) const {
                 if (!accounts_->aiNamed(name)) result += (result.empty() ? "" : "\n") + name + "\toutside Nexus";
         return result;
     }
+    if (action.starts_with("delivery ")) {
+        const auto line = busDelivery(from, action.substr(9));
+        return line.empty() ? "No message with that id was sent from this conversation's AI." : line;
+    }
     if (action != "pending" && action != "show codex-wake") return {};
     std::size_t count = 0;
     std::string items;
@@ -689,8 +693,20 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
         if (!createSession(Action{0, ActionKind::Create, 0, recipient, {}, {}}, why, {}, true)) return false;
     }
     if (native) {
-        receipt = "nexus:mail:" + std::to_string(sessionId) + ":" + key;
-        if (store_.applied(receipt)) return true;
+        receipt = mailKey(sessionId, key);
+        if (store_.applied(receipt) || store_.applied(heldKey(sessionId, key))) return true;
+        // A recipient that cannot take it now: held, durably (its entry and the held receipt in one step), and given
+        // to it by deliverHeld once it can, after any older held message (models/BusMail.tla Send, Release).
+        readHeld();
+        if (const auto reason = holdReason(sessionId); !reason.empty()) {
+            std::string problem;
+            const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Bus,
+                std::string(kNativeBusPrefix) + sender + "\n" + displayBody), promptBody}};
+            if (!store_.commit(sessionId, changes, heldKey(sessionId, key), 1, &problem)) return refuse(problem);
+            held_.push_back(HeldMail{sessionId, key, promptBody});
+            refresh(sessionId);
+            return true;
+        }
     }
     const auto& session = *store_.find(sessionId);
     const auto* account = accounts_->account(session.info.account);
@@ -712,10 +728,203 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     while (at != changes.end() && at->entry && at->entry->kind == EntryKind::AI) ++at;
     changes.insert(at, SessionChange{entry(EntryKind::Bus, label + "\n" + displayBody), promptBody});
     const bool accepted = store_.commit(sessionId, changes, receipt, 1, &problem);
+    if (accepted && native) mailTimes_[std::to_string(sessionId) + ":" + key].given = goalClock_();
     responder_->sent(sessionId, accepted);
     if (!accepted) return refuse(problem);
     refresh(sessionId);
     return true;
+}
+
+std::string Hub::heldKey(SessionId session, const std::string& id) {
+    return "nexus:held:" + std::to_string(session) + ":" + id;
+}
+
+std::string Hub::mailKey(SessionId session, const std::string& id) {
+    return "nexus:mail:" + std::to_string(session) + ":" + id;
+}
+
+std::string Hub::deliveredKey(SessionId session, const std::string& id) {
+    return "nexus:delivered:" + std::to_string(session) + ":" + id;
+}
+
+std::string Hub::wakeFailedKey(SessionId session, const std::string& id) {
+    return "nexus:wake-failed:" + std::to_string(session) + ":" + id;
+}
+
+namespace {
+
+// The ids of the Nexus AIs' messages in `text`, each at the start of a line "Nexus message from <name> (id <id>)": one
+// message's prompt, or several joined in one turn (Supervisor::batchBus).
+std::vector<std::string> nativeIdsIn(const std::string& text) {
+    std::vector<std::string> ids;
+    constexpr std::string_view head = "Nexus message from ";
+    for (std::size_t at = 0; at < text.size();) {
+        const auto end = std::min(text.find('\n', at), text.size());
+        const std::string_view line(text.data() + at, end - at);
+        const auto open = line.rfind(" (id nx-");
+        if (line.starts_with(head) && open != line.npos && line.ends_with(")"))
+            ids.emplace_back(line.substr(open + 5, line.size() - open - 6));
+        at = end + 1;
+    }
+    return ids;
+}
+
+// The "Sent: ..." line of a message's prompt (sync/bus_peer.h busSentLine), without its "Sent: "; empty if it has none.
+std::string sentOf(const std::string& prompt) {
+    const auto at = prompt.find("\nSent: ");
+    if (at == prompt.npos) return {};
+    const auto end = prompt.find('\n', at + 1);
+    return prompt.substr(at + 7, (end == prompt.npos ? prompt.size() : end) - at - 7);
+}
+
+std::string timeOf(std::uint64_t ms) {
+    if (ms == 0) return "at a time not known (before the server last started)";
+    return "at " + busSentLine(ms).substr(6);
+}
+
+} // namespace
+
+void Hub::readHeld() {
+    if (heldRead_) return;
+    heldRead_ = true;
+    for (const auto id : store_.ids()) {
+        const auto* s = store_.find(id);
+        if (!s) continue;
+        for (const auto& [index, prompt] : s->busPrompts) {
+            (void)index;
+            const auto ids = nativeIdsIn(prompt.substr(0, prompt.find('\n')));
+            if (ids.size() == 1 && store_.applied(heldKey(id, ids[0])) && !store_.applied(mailKey(id, ids[0])))
+                held_.push_back(HeldMail{id, ids[0], prompt});
+        }
+    }
+}
+
+std::string Hub::holdReason(SessionId id, bool olderHeld) const {
+    const auto* session = store_.find(id);
+    if (!session || !accounts_) return {};
+    const auto& name = session->info.aiName;
+    if (const auto* account = accounts_->account(session->info.account);
+            account && (!signedIn_.contains(account->name) ||
+                        (account->requiresVerifiedEmail() && !(probe_ && probe_(*account)))))
+        return name + "'s account " + account->name + " is signed out; Nexus gives it to " + name +
+               " when it is signed in.";
+    if (!session->queue.empty())
+        return name + " has prompts the person queued ahead of it; Nexus gives it to " + name + " after them.";
+    if (responder_ && responder_->busHeld(id))
+        return name + "'s account is out of credits until its reset time; Nexus gives it to " + name + " then.";
+    for (const auto& h : held_)
+        if (olderHeld && h.session == id) return "older messages to " + name + " wait ahead of it; it goes after them.";
+    return {};
+}
+
+bool Hub::deliverHeld() {
+    readHeld();
+    if (!responder_) return false;
+    bool any = false;
+    std::set<SessionId> blocked;
+    for (std::size_t i = 0; i < held_.size();) {
+        const auto h = held_[i];
+        // The oldest held message of each recipient first: one that cannot go keeps every later one to it held.
+        if (blocked.contains(h.session) || !store_.find(h.session)) {
+            blocked.insert(h.session);
+            ++i;
+            continue;
+        }
+        held_.erase(held_.begin() + static_cast<std::ptrdiff_t>(i));
+        std::string problem;
+        if (!holdReason(h.session, false).empty()) {
+            held_.insert(held_.begin() + static_cast<std::ptrdiff_t>(i), h);
+            blocked.insert(h.session);
+            ++i;
+            continue;
+        }
+        auto changes = responder_->prepareBus(h.session, h.prompt, problem);
+        if (!problem.empty()) {
+            responder_->sent(h.session, false);
+            held_.insert(held_.begin() + static_cast<std::ptrdiff_t>(i), h);
+            blocked.insert(h.session);
+            ++i;
+            continue;
+        }
+        const bool accepted = store_.commit(changes.empty() ? 0 : h.session, changes, mailKey(h.session, h.id), 1, &problem);
+        if (accepted) mailTimes_[std::to_string(h.session) + ":" + h.id].given = goalClock_();
+        responder_->sent(h.session, accepted);
+        if (!accepted) {
+            held_.insert(held_.begin() + static_cast<std::ptrdiff_t>(i), h);
+            return any;
+        }
+        refresh(h.session);
+        any = true;
+    }
+    return any;
+}
+
+void Hub::busWritten(SessionId id, const std::string& text) {
+    const auto now = goalClock_();
+    for (const auto& mail : nativeIdsIn(text)) {
+        if (!store_.applied(mailKey(id, mail))) continue;
+        mailTimes_[std::to_string(id) + ":" + mail].delivered = now;
+        if (!store_.applied(deliveredKey(id, mail))) store_.commit(0, {}, deliveredKey(id, mail), 1, nullptr);
+    }
+}
+
+void Hub::busWakeFailed(SessionId id, const std::vector<std::string>& waiting) {
+    const auto now = goalClock_();
+    for (const auto& text : waiting) {
+        for (const auto& mail : nativeIdsIn(text)) {
+            if (!store_.applied(mailKey(id, mail)) || store_.applied(deliveredKey(id, mail))) continue;
+            mailTimes_[std::to_string(id) + ":" + mail].wakeFailed = now;
+            if (!store_.applied(wakeFailedKey(id, mail))) store_.commit(0, {}, wakeFailedKey(id, mail), 1, nullptr);
+        }
+    }
+}
+
+std::string Hub::busDelivery(SessionId from, const std::string& id) const {
+    // Only the AI that sent it asks after it: the id names the sending session ("nx-<session>-<nonce>").
+    const auto* source = store_.find(from);
+    SessionId sender = 0;
+    const auto dash = id.find('-', 3);
+    if (!source || !id.starts_with("nx-") || dash == id.npos ||
+            std::from_chars(id.data() + 3, id.data() + dash, sender).ptr != id.data() + dash)
+        return {};
+    const auto* origin = store_.find(sender);
+    if (!origin || origin->info.aiName != source->info.aiName) return {};
+    for (const auto session : store_.ids()) {
+        const bool given = store_.applied(mailKey(session, id)) != 0;
+        if (!given && !store_.applied(heldKey(session, id))) continue;
+        const auto* s = store_.find(session);
+        const std::string name = s ? s->info.aiName : "its recipient";
+        std::string sent;
+        if (s)
+            for (const auto& [index, prompt] : s->busPrompts) {
+                (void)index;
+                if (prompt.starts_with("Nexus message from ") && prompt.find("(id " + id + ")") != prompt.npos) {
+                    sent = sentOf(prompt);
+                    break;
+                }
+            }
+        const auto times = mailTimes_.find(std::to_string(session) + ":" + id);
+        const MailTimes at = times == mailTimes_.end() ? MailTimes{} : times->second;
+        if (store_.applied(deliveredKey(session, id)))
+            return "DELIVERED " + timeOf(at.delivered) + ": " + name + " was given it in a turn.";
+        if (!given) {
+            auto reason = holdReason(session, false);
+            if (reason.empty())
+                for (const auto& h : held_) {
+                    if (h.session != session) continue;
+                    if (h.id != id) reason = "older messages to " + name + " wait ahead of it; it goes after them.";
+                    break;
+                }
+            return "QUEUED since " + (sent.empty() ? std::string("it was sent") : sent) + ": Nexus holds it. " +
+                   (reason.empty() ? "It goes to " + name + " now." : reason);
+        }
+        std::string line = "QUEUED " + timeOf(at.given) + ": given to " + name + "'s driver, for its next turn.";
+        if (store_.applied(wakeFailedKey(session, id)))
+            line += " WAKE FAILED " + timeOf(at.wakeFailed) + ": " + name + "'s driver could not be started for it; "
+                    "Nexus starts it again for what waits.";
+        return line;
+    }
+    return {};
 }
 
 bool Hub::applyMessage(const Action& action, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder) {

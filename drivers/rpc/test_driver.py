@@ -110,9 +110,7 @@ class GrokQuota(unittest.TestCase):
 
 
 class CleanExit(unittest.IsolatedAsyncioTestCase):
-    """A harness whose turn ended well is asked to end (SIGTERM) before it is killed, and Antigravity is given time to
-    exit by itself first: agy marks a conversation whose process was killed as cut by a "server restart", and its next
-    load tells the AI its sub-agents and background tasks were stopped (Emma, 2026-12-01: on nearly every turn)."""
+    """A harness whose turn ended well is asked to end (SIGTERM) before it is killed."""
 
     class Proc:
         def __init__(self, ends_on):
@@ -156,11 +154,58 @@ class CleanExit(unittest.IsolatedAsyncioTestCase):
     async def test_a_stopped_turn_is_killed_at_once(self):
         self.assertEqual(await self.reap("term", stopped=True), [signal.SIGKILL])
 
-    def test_antigravity_gets_time_to_exit_after_a_turn_that_ended_well(self):
-        self.assertGreaterEqual(driver.exit_grace("antigravity", stopped=False), 10)
-        self.assertEqual(driver.exit_grace("antigravity", stopped=True), 1)
-        for harness in ("codex", "grok", "muse"):
-            self.assertEqual(driver.exit_grace(harness, stopped=False), 1)
+
+class ParkedHost(unittest.IsolatedAsyncioTestCase):
+    """A parked host (driver.PARKS) is read between turns and ended the moment it does work of its own or closes, so
+    nothing runs on it while the AI shows stopped (models/RpcChildAgents.tla Release, ParkedQuiet). No process, no
+    real time: the host's reads are a script."""
+
+    class Rpc:
+        def __init__(self, script):
+            self.script = list(script)
+
+        async def event(self):
+            if not self.script:
+                raise driver.Failure("The harness closed its RPC stream.")
+            return self.script.pop(0)
+
+    async def idle(self, script):
+        turn = driver.Turn.__new__(driver.Turn)
+        rpc = self.Rpc(script)
+        turn.parked, turn.host, turn.released, turn.rpc = True, (None, rpc), False, rpc
+
+        async def release(stopped=False):
+            turn.released = True
+            turn.host = None
+        turn.release = release
+        return turn, await turn.idle()
+
+    def update(self, kind, sid="provider-session"):
+        return "session/update", {"sessionId": sid, "update": {"sessionUpdate": kind}}
+
+    async def test_its_own_work_ends_it(self):
+        for kind in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "tool_call",
+                     "tool_call_update", "plan"):
+            with self.subTest(kind=kind):
+                quiet = [self.update("usage_update"), self.update("available_commands_update")]
+                turn, prompt = await self.idle(quiet + [self.update(kind), self.update("usage_update")])
+                self.assertIsNone(prompt)
+                self.assertTrue(turn.released)
+                # Read to the work and no further.
+                self.assertEqual(len(turn.rpc.script), 1)
+
+    async def test_it_ends_when_it_closes(self):
+        turn, prompt = await self.idle([self.update("usage_update"), self.update("session_info_update")])
+        self.assertIsNone(prompt)
+        self.assertTrue(turn.released)
+
+    def test_what_is_not_work(self):
+        for method, params in (self.update("usage_update"), self.update("current_mode_update"),
+                               self.update("config_option_update"), ("_x.ai/billing", {}),
+                               ("session/update", {"update": "text"})):
+            self.assertFalse(backends.own_work(method, params), (method, params))
+        self.assertEqual(driver.PARKS, {"antigravity"})
+        self.assertIs(backends.PROMPTS["antigravity"], backends.acp_prompt)
 
 
 class Protocol(unittest.TestCase):
@@ -288,8 +333,10 @@ class Protocol(unittest.TestCase):
                             # Antigravity's ACP reports no quota (backends.acp): nothing is made up for it.
                             self.assertEqual([e for e in events if e["kind"] == "quota"], [])
                         self.assertEqual([e["delta"] for e in events if e["kind"] == "text"], ["Reply ✅"])
+                        # A turn on a parked host (driver.PARKS) opens no session: the server holds the one it has.
                         self.assertEqual(
-                            [e["id"] for e in events if e["kind"] == "session"], ["provider-session"]
+                            [e["id"] for e in events if e["kind"] == "session"],
+                            [] if n == 11 and h in driver.PARKS else ["provider-session"]
                         )
                         self.assertEqual(
                             [e["code"] for e in events if e["kind"] == "error"],
@@ -335,7 +382,8 @@ class Protocol(unittest.TestCase):
                         events = self.reply(p, n)
                         self.assertEqual(events[-1]["outcome"], "ok", events)
             rooms = [json.loads(line) for line in (account / "rooms.jsonl").read_text().splitlines()]
-            self.assertEqual([r["method"] for r in rooms], ["session/new", "session/load", "session/load"])
+            # The first driver's second turn runs on its parked host (driver.PARKS); the next driver loads it.
+            self.assertEqual([r["method"] for r in rooms], ["session/new", "session/load"])
             # One room, whichever way the path is spelled (macOS reaches /var/folders as /private/var/folders).
             self.assertEqual(len({os.path.realpath(r["cwd"]) for r in rooms}), 1, rooms)
             self.assertTrue(all(r["worker"] for r in rooms), rooms)
@@ -783,7 +831,7 @@ class Protocol(unittest.TestCase):
     def test_settings_changed_between_turns_reach_a_kept_host(self):
         # A model or effort the person chooses between turns takes effect on the next turn, also when that turn runs on
         # the host the last one kept for its sub-agents. Each harness is kept by a sub-agent still running (or a result
-        # held) as its first turn ends; Antigravity's host is never kept, and its next turn starts with the settings.
+        # held) as its first turn ends; Antigravity's is parked (driver.PARKS), and its next turn runs on it too.
         def lines(home, name):
             path = home / name
             return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
@@ -811,7 +859,7 @@ class Protocol(unittest.TestCase):
                 self.send(p, "settings", **{setting: value})
                 self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
                 methods = (home / "methods.log").read_text().split()
-                self.assertEqual(methods.count("initialize"), 1 if kept[harness] else 2)
+                self.assertEqual(methods.count("initialize"), 1 if kept[harness] or harness in driver.PARKS else 2)
                 if harness in ("codex", "muse") and setting == "effort":
                     self.assertEqual(lines(home, "turn-efforts.jsonl"), [None, value])
                 elif kind.endswith("options") or harness == "antigravity":
@@ -839,6 +887,46 @@ class Protocol(unittest.TestCase):
                 if counts:
                     kinds = [e["kind"] for e in events]
                     self.assertLess(len(kinds) - 1 - kinds[::-1].index("child-agents"), kinds.index("done"))
+
+    def test_antigravity_turns_run_in_one_process(self):
+        # agy 1.5.20 tells the AI "All your subagents and background tasks have been stopped due to server restart" on
+        # the first prompt after it loads a conversation into a new process, however the last one ended (cortex
+        # processLoadedTrajectory, executeOne). So a turn that ends well parks the host: the next turn runs in it, with
+        # no second initialize or session/load, and nothing is said busy or counted while it waits (Emma, 2026-12-01).
+        with self.driver("antigravity") as (p, home):
+            for turn in (1, 2, 3):
+                events = self.reply(p, turn)
+                self.assertEqual(events[-1]["outcome"], "ok", events)
+                self.assertNotIn({"kind": "busy", "busy": True}, events)
+                self.assertFalse([e for e in events if e["kind"] == "child-agents" and e["count"]], events)
+            methods = (home / "methods.log").read_text().splitlines()
+            self.assertEqual([m for m in methods if m in {"initialize", "session/new", "session/load"}],
+                             ["initialize", "session/new"], methods)
+            self.assertEqual(methods.count("session/prompt"), 3, methods)
+
+    def test_antigravity_sub_agents_counted_afresh_on_a_parked_host(self):
+        # agy keeps its prompt open while a sub-agent runs: at the prompt's end none does, so the count goes to zero
+        # and the next turn on the parked host counts only its own.
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-spawn.json").read_text())
+        script = json.loads(json.dumps(
+            [{"method": method, "params": params} for method, params, *rest in recorded["messages"]
+             if method == "session/update"]).replace(recorded["session"], "provider-session"))
+        with self.driver("antigravity") as (p, home):
+            (home / "acp-events.json").write_text(json.dumps(script))
+            for turn in (1, 2):
+                events = self.reply(p, turn)
+                self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 0], events)
+            self.assertEqual((home / "methods.log").read_text().splitlines().count("initialize"), 1)
+
+    def test_a_parked_antigravity_host_outlives_no_sign_out(self):
+        # The account signed out between turns: the parked host goes, and the turn fails as any signed-out one does.
+        with self.driver("antigravity") as (p, home):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            (home / account_runtime.RECEIPT).unlink()
+            events = self.reply(p, 2)
+            self.assertEqual(events[-2]["code"], "no-credential", events)
+            methods = (home / "methods.log").read_text().splitlines()
+            self.assertEqual(methods.count("session/prompt"), 1, methods)
 
     def test_temporary_provider_failure_keeps_enrollment(self):
         with self.driver("codex") as (p, home):
@@ -956,8 +1044,10 @@ class Protocol(unittest.TestCase):
 
     def test_antigravity_reports_and_applies_effort_per_model(self):
         def calls(account):
-            lines = (account / "config-calls.jsonl").read_text().splitlines()
-            (account / "config-calls.jsonl").unlink()
+            # None at all for a setting refused on a parked host before anything is sent (driver.PARKS).
+            path = account / "config-calls.jsonl"
+            lines = path.read_text().splitlines() if path.exists() else []
+            path.unlink(missing_ok=True)
             return [json.loads(line) for line in lines]
 
         with self.driver("antigravity", "--model", "gemini-4-carbon", "--effort", "high") as (p, account):
@@ -1236,6 +1326,33 @@ class PastedImages(unittest.TestCase):
             self.assertEqual(images, [])
             self.assertEqual(len(refused), 1)
             self.assertIn("past the", refused[0])
+
+
+class DeliveryQuery(unittest.TestCase):
+    """nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave."""
+
+    def test_delivery_takes_the_sent_id(self):
+        from nexus_rpc.bus_tool import status_action
+        sent = "nx-3-" + "a" * 32
+        self.assertEqual(status_action({"action": "delivery", "id": sent}), "delivery " + sent)
+        self.assertEqual(status_action({"action": "who"}), "who")
+        for bad in ({"action": "delivery"}, {"action": "delivery", "id": "1796003830024-0"},
+                    {"action": "delivery", "id": sent + " who"}, {"action": "who", "id": sent}, {"action": "tell"}, []):
+            self.assertIsNone(status_action(bad), bad)
+
+    def test_the_query_sent_to_nexus_names_the_id(self):
+        turn = driver.Turn.__new__(driver.Turn)
+        asked = []
+
+        async def mail_request(kind, args, result):
+            asked.append((kind, args))
+            return result("DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.")
+        turn.mail_request = mail_request
+        sent = "nx-3-" + "b" * 32
+        answer = asyncio.run(turn.query_bus({"action": "delivery", "id": sent}))
+        self.assertEqual(asked, [("bus-query", {"action": "delivery " + sent})])
+        self.assertFalse(answer["isError"])
+        self.assertTrue(asyncio.run(turn.query_bus({"action": "delivery"}))["isError"])
 
 
 class RpcLines(unittest.TestCase):

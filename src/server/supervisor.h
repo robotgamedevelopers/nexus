@@ -212,6 +212,9 @@ struct Output {
     std::optional<std::string> answeredOn;
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
+    // Other AIs' messages written to the driver in this step (a turn's prompt, or into the running turn), each as
+    // written: the hub marks each Nexus AI's message in it delivered (Hub::busWritten; models/BusMail.tla Open).
+    std::vector<std::string> busWritten{};
     bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it
     bool operator==(const Output&) const = default;
 };
@@ -564,7 +567,7 @@ private:
     void take();
     void startDriver(Millis now);
     void writeNext();
-    void batchBus();
+    bool batchBus();
     void retire(Millis now);
     bool weaker() const;
     void stopWeaker(Millis now);

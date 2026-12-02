@@ -13,7 +13,7 @@ runs while the driver says idle and not busy, which is what the server's retire-
 import json
 import unittest
 
-from nexus_rpc import backends
+from nexus_rpc import backends, driver
 
 import test_driver   # its Protocol's helpers, not its tests (a name imported here would be collected again)
 
@@ -92,7 +92,9 @@ class CodeModeCell(unittest.TestCase):
     def test_every_harness_is_reaped_at_a_turn_end_with_nothing_counted(self):
         # The rule the server's retire-at-idle rests on, for each harness of the rpc driver: a turn that ends with no
         # child agent or program counted ends the harness's process before its done, never said busy; the next turn
-        # starts another (a second initialize). Antigravity, kept for nothing (backends.IDLE has none), always is.
+        # starts another (a second initialize). Antigravity is parked instead (driver.PARKS): its process stays with
+        # nothing on it, never said busy, and the next turn runs in it; Turn.parked_idle ends it the moment it does
+        # work of its own, so a retirement at idle still cuts nothing (models/RpcChildAgents.tla ParkedQuiet).
         for harness in test_driver.HARNESSES:
             with self.subTest(harness=harness), self.driver(harness) as (p, home):
                 for turn in (1, 2):
@@ -100,7 +102,7 @@ class CodeModeCell(unittest.TestCase):
                     self.assertEqual(events[-1]["outcome"], "ok", events)
                     self.assertNotIn({"kind": "busy", "busy": True}, events)
                 methods = (home / "methods.log").read_text().splitlines()
-                self.assertEqual(methods.count("initialize"), 2, methods)
+                self.assertEqual(methods.count("initialize"), 1 if harness in driver.PARKS else 2, methods)
                 self.assertEqual(harness in backends.IDLE, harness != "antigravity")
 
 
