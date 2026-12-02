@@ -83,8 +83,9 @@ One robust way to put a new server and client in place, built on the takeover la
 | 17. Linux first ten minutes: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU | ❌ |
 | 18. An automated new-user run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup from the docs (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept | ❌ |
 | 19. An install's confirm takes a driver the target retired at idle as carried through the swap: an idle AI never rolls a good build back | ✅ |
-| 20. A rollback by swap never restarts the server: the studio's rolled-back install of 2026-12-02 ended the job's supervisor and kickstarted the job after the swap back, cutting three turns | ❌ |
-| complete | 40% |
+| 20. A rollback by swap never restarts the server: the studio's rolled-back install of 2026-12-02 ended the job's supervisor and kickstarted the job after the swap back, cutting three turns | ✅ |
+| 21. On Linux install reads the job's supervisor's build: the server and the supervisor are not dumpable (src/no_core.h), so /proc/<pid>/exe is unreadable to install, the supervisor is taken as one that runs a file it cannot read, and every install on Linux drains rather than swaps | ❌ |
+| complete | 43% |
 
 [Source data](roadmap.sexp)
 

@@ -7,7 +7,8 @@
 (* over a world of its own (where the server runs, an outside supervisor,  *)
 (* work coming and going, a target that passes the confirm or not, whose   *)
 (* drivers leave an AI not ready or not, --force or not, a driver idle at *)
-(* the swap that the target retires or none, and a                       *)
+(* the swap that the target retires or none, a swap back's answer lost    *)
+(* or not, and a                                                          *)
 (* handover that swaps, drains or defers as the engine asks) and writes    *)
 (* InstallTraceData.tla beside this module: one record per step, the state *)
 (* after it. Each record after the first must be one step of Install's     *)
@@ -18,14 +19,14 @@ EXTENDS Integers, Sequences, TLC, InstallTraceData
 CONSTANTS Fault
 
 VARIABLES pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted, breaks, force, adopted, idle, retired, l
+          halted, breaks, force, adopted, idle, retired, lost, l
 
 I == INSTANCE Install
 
 specVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-              reads, halted, breaks, force, adopted, idle, retired>>
+              reads, halted, breaks, force, adopted, idle, retired, lost>>
 traceVars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr,
-               reads, halted, breaks, force, adopted, idle, retired, l>>
+               reads, halted, breaks, force, adopted, idle, retired, lost, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
@@ -34,6 +35,7 @@ Is(k) ==
     /\ healthy = r.healthy /\ forked = r.forked /\ cut = r.cut /\ result = r.result
     /\ intr = r.intr /\ reads = r.reads /\ halted = r.halted
     /\ breaks = r.breaks /\ force = r.force /\ adopted = r.adopted /\ idle = r.idle /\ retired = r.retired
+    /\ lost = r.lost
 
 Becomes(k) ==
     LET r == Trace[k] IN
@@ -42,6 +44,7 @@ Becomes(k) ==
     /\ healthy' = r.healthy /\ forked' = r.forked /\ cut' = r.cut /\ result' = r.result
     /\ intr' = r.intr /\ reads' = r.reads /\ halted' = r.halted
     /\ breaks' = r.breaks /\ force' = r.force /\ adopted' = r.adopted /\ idle' = r.idle /\ retired' = r.retired
+    /\ lost' = r.lost
 
 TraceMatches == Is(l)
 

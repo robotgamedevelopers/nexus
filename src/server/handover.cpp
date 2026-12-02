@@ -1222,7 +1222,15 @@ struct Handover::Run {
                                 next = Step::Unlock;
                                 break;
                             } else if (sr == SwapReply::Closed) {
-                                asked = false;  // it is going or gone: the next probe says which
+                                // No answer: it is going or gone, or it took the swap and its answer was lost (a
+                                // server busy past the socket's timeout answers after this stopped reading; the
+                                // studio's rollback, 2026-12-02, its loop held by its bus hooks' rehooks). The swap
+                                // may be under way, as Handover.tla DrainStep has it once asked, so the process asked
+                                // is watched as a swap's: while it runs, a socket away is its exec, and nothing is
+                                // started beside it; gone, the next probe says so. Before, the gap read as a server
+                                // gone, and install ended the job's supervisor and with it the swapped server.
+                                swapPid = seen.pid;
+                                asked = false;
                                 drainAsked = true;
                             }
                         }

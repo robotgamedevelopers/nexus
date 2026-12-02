@@ -560,7 +560,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   server goes on serving everything a draining one stops (the usage refresh, the bus listeners, the health check), and
   a usage refresh already running is always finished, so nothing it holds keeps the swap point away. Until 2026-11-30 a
   swap asked of a draining server waited for a usage refresh nothing would ever finish, and never came. The handover waits while it says `swapping`, and while
-  the control socket is gone during the exec it waits on that pid rather than concluding the server is down.
+  the control socket is gone during the exec it waits on that pid rather than concluding the server is down. A `swap`
+  with no answer (the server busy past the socket's 4 s) may have been taken, so the handover waits on that pid the
+  same way and starts nothing beside it (the studio, 2026-12-02: the gap read as a server gone, and a start was asked
+  mid-swap).
 - **The supervisor.** The launch agent's or systemd's supervisor sees its child go on serving. It judges a child stale
   by the build the child reports on `status`, never by the build it spawned, and looks again just before it drains
   (a swap may have finished between its look and the handover's lock coming free), so it never drains a swapped child
@@ -673,7 +676,11 @@ The steps:
    that serves and cannot be swapped back (it runs outside the job, the job's supervisor is from before the swap, or
    the build before takes no swap) is left serving the target with nothing stopped, and install exits 1 saying so
    (`not rolled back: ... a rollback never stops work`; `NeverCutsWork` in `models/Install.tla`, witness
-   `rollback-stop`). Only when no server serves at all does the job start the build before. When the swap back does not
+   `rollback-stop`). A swap back ends no supervisor: the job's one supervised the build rolled back to and kept the
+   swap, so a start asked in the swap's gap finds the job running and restarts nothing (witness `rollback-restart`;
+   the studio, 2026-12-02: a swap back whose answer was lost, the server's loop busy past the socket's 4 s, read as a
+   server gone; the job's supervisor was ended mid-swap, its SIGTERM ended the server and three turns, and the job was
+   started afresh). Only when no server serves at all does the job start the build before. When the swap back does not
    finish (no swap point before its deadline: the server then drains at a quiet point by itself), install exits 1 and
    says to run `nexus-server handover status`. The rollback is a handover to the old build, so `builds/active`
    afterwards holds the old build current and the failed build previous.
@@ -733,15 +740,21 @@ a server outside the job, an install taken as done without the confirm, a swap u
 (`swap-stale`: the confirm refuses a server that serves the target), and a rollback that cannot swap handed over anyway
 (`rollback-stop`: the rollback cuts work), `--interrupt` asking a swap (`interrupt-swaps`), the job's supervisor
 of another build kept to start the target (`keep-unreader`: it halts), and the confirm reading a driver the target
-retired at idle as lost (`retired-lost`: a good build swapped in under an idle AI is rolled back). `install_walk` drives the real engine (`Engine::run`) over a world of its own
+retired at idle as lost (`retired-lost`: a good build swapped in under an idle AI is rolled back), and a swap back
+whose answer is lost ending the job's supervisor of the build rolled back to (`rollback-restart`: its SIGTERM stops the
+swapping server and cuts its work). `install_walk` drives the real engine (`Engine::run`) over a world of its own
 from every start (seeds 1 to 56: with the job's supervisor current or from before the swap, and the build before taking
 a swap or not; every third seed of 57 to 224 again with the job's supervisor of another build, with `--interrupt`,
 and both; 225 to 280 with a target whose drivers stop an AI, every fourth of 449 to 504 that with `--force`). TLC
-checks each trace against `InstallTrace.tla`, and rejects the walks of ten faulty engines. Wherever a server serves, a
-second driver may be idle at the swap, and the target retires it. The tests:
+checks each trace against `InstallTrace.tla`, and rejects the walks of eleven faulty engines. Wherever a server serves, a
+second driver may be idle at the swap, and the target retires it; a swap back's answer may be lost, and a start is
+asked in its gap. The tests:
 `install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`,
-`link_e2e_install_swap_idle`, `link_e2e_install_stale_supervisor` and `link_e2e_install_interrupt` (functional, every
-pull request). `link_e2e_install_swap_idle` is the first with a second AI whose driver is idle at the swap: the target
+`link_e2e_install_swap_idle`, `link_e2e_install_stale_supervisor`, `link_e2e_install_interrupt` and (macOS)
+`link_e2e_install_rollback_supervised` (functional, every pull request). The last runs the server under a real
+supervisor of the build before, rolls the install back, and holds the server past the socket's timeout at the swap
+back so its answer is lost: the same server process serves the build before, the supervisor still runs, the job is
+never asked to start, and the open turn ends with every word. `link_e2e_install_swap_idle` is the first with a second AI whose driver is idle at the swap: the target
 retires it at once, install keeps the swap (exit 0, nothing rolled back), and that AI's next prompt starts a driver of
 the target. The first serves a placed build as the test's child, with a fake driver streaming a
 turn and a service under it, and installs a second build mid-turn with the test's process as the job. It checks the

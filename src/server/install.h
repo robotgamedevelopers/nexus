@@ -186,6 +186,7 @@ enum class Fault {
     NoCanary,        // the confirm's word taken: no canary (the code before 2026-12-01)
     CanaryAdopted,   // the canary asks the drivers the server runs, which after a swap are the adopted, old ones
     RetiredLost,     // the confirm reads an adopted driver retired at idle as one that did not go on (before 2026-12-02)
+    RollbackRestart, // a swap back ends the job's supervisor of another build than the target (before 2026-12-02)
 };
 
 struct Options {
@@ -209,6 +210,9 @@ struct Options {
     // `install --force`: the target is kept even when the canary finds an AI it stops, saying which.
     bool force = false;
     Fault fault = Fault::None;
+    // The handover's server port as installPlaced runs it, wrapped beneath install's own (the functional test's: a
+    // server whose loop is held past the socket's timeout at a swap, as the studio's was on 2026-12-02). Unset, as is.
+    std::function<std::unique_ptr<handover::ServerPort>(std::unique_ptr<handover::ServerPort>)> wrap_server;
 };
 
 struct Result {
