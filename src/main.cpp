@@ -862,8 +862,12 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
 #endif
     // The frame's work starts here, after the swap chain's wait; it ends in trace(), once the frame is rendered.
     a.hitch.begin();
-    // The idle check before the frame is built, so that a frame after the timeout is the lock screen's.
-    if (a.lock) a.lock->tick(lockNow());
+    // The idle check before the frame is built, so that a frame after the timeout is the lock screen's. The lock screen
+    // says it in the profile's words (ui_text lock_*), which change nothing else about the lock.
+    if (a.lock) {
+        a.lock->setWords(a.view.windowApp.surface.words);
+        a.lock->tick(lockNow());
+    }
 #if defined(_WIN32)
     if (a.otherProgramActive) {
         a.otherProgramActive = false;
@@ -1979,7 +1983,9 @@ int nexusClientMain(int argc, char** argv) {
         a.host.attending = [&a] { return a.window != nullptr && overlayVisible(a) && overlayActive(a); };
 #if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
         notificationsStart(options.wake);
-        a.host.notify = [](const FrameHost::Notice& n) { postNotification(n.session, n.title, n.body); };
+        a.host.notify = [](const FrameHost::Notice& n) {
+            postNotification(n.session, n.title, n.body, n.sound, n.whenActive);
+        };
         a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
 #endif
 #if NEXUS_LINK

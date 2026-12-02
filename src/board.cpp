@@ -43,9 +43,6 @@ namespace {
 // renders as it goes. As Prax's browser runs its pages, on a thread of their own.
 constexpr double kTaskBudget = 8;
 
-// How long after a failed load, or a failed lookup of the address, the board tries again, while it shows.
-constexpr double kRetrySeconds = 10;
-
 // The longest a reload keeps the page as it was on screen while the new one loads, in seconds of the window's frames:
 // past it, the new page shows as far as it has come.
 constexpr double kReloadHoldSeconds = 5;
@@ -916,10 +913,11 @@ void PraxBoard::loaded(void* context, PrHtmlPage*, PrStatus status) {
         return;
     }
     b.load_ = Load::Failed;
+    const double retry = b.retrySeconds_.load();
     b.loadError_ = "cannot load the dashboard from " + b.pageUrl_ + ": " + statusName(status) + "; check that what "
         "serves it runs, and its `dashboard` line in nexus-server's config (~/.nexus/server/config); trying again "
-        "every " + std::to_string(int(kRetrySeconds)) + " seconds";
-    b.retryAt_ = b.frameTime_ + kRetrySeconds;
+        "every " + std::to_string(int(retry)) + " seconds";
+    b.retryAt_ = b.frameTime_ + retry;
     std::fprintf(stderr, "nexus: %s\n", b.loadError_.c_str());
 }
 

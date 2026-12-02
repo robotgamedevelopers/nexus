@@ -6,6 +6,7 @@
 #include "model.h"
 
 #include "cursor.h"
+#include "ui_settings.h"
 
 #include <cstddef>
 #include <cstdio>
@@ -973,52 +974,18 @@ void remove_ai_refuses_every_other_tab() {
     CHECK(same(m, before));
 }
 
-// The busy cursor's breathe, with time as an argument: dimmest at the start of each breath, brightest halfway, once
-// every kBreathSeconds, rising then falling; a time before 0 counts as 0.
-void cursor_breathes_once_a_breath() {
-    using nexus::breathLevel;
-    using nexus::kBreathLevels;
-    using nexus::kBreathSeconds;
-    CHECK(breathLevel(0) == 0);
-    CHECK(breathLevel(-5) == 0);
-    CHECK(breathLevel(kBreathSeconds / 2) == kBreathLevels - 1);
-    for (double t0 : {0.0, 1000.0, 1000.25}) {
-        for (int i = 0; i < 100; ++i) {
-            const double t = t0 + kBreathSeconds * i / 100;
-            CHECK(breathLevel(t) == breathLevel(t + kBreathSeconds));     // periodic
-            const int level = breathLevel(t);
-            CHECK(level >= 0 && level < kBreathLevels);
-        }
-    }
-    int last = breathLevel(0);
-    for (int i = 1; i <= 50; ++i) {          // rises through the first half
-        const int level = breathLevel(kBreathSeconds * i / 100);
-        CHECK(level >= last);
-        last = level;
-    }
-    for (int i = 51; i <= 100; ++i) {        // and falls through the second
-        const int level = breathLevel(kBreathSeconds * i / 100);
-        CHECK(level <= last);
-        last = level;
-    }
-}
-
-// The cursor's colours: the busy one breathes in lightness only, brighter than the steady idle blue at every level;
-// red is red; the lost grey has no chroma and is dimmer than every blue, so it never reads as one.
+// The cursor's colours as shipped (ui_style cursor_*, which view.cpp cursorFill draws): the busy one breathes in
+// lightness only, brighter than the steady idle blue at every level; red is red; the lost grey has no chroma and is
+// dimmer than every blue, so it never reads as one.
 void cursor_colours() {
-    using nexus::CursorState;
-    using nexus::cursorColor;
-    using nexus::kBreathLevels;
-    const nexus::Oklch dim = cursorColor(CursorState::Busy, 0);
-    const nexus::Oklch bright = cursorColor(CursorState::Busy, kBreathLevels - 1);
-    CHECK(bright.l > dim.l && bright.c == dim.c && bright.h == dim.h);
-    const nexus::Oklch idle = cursorColor(CursorState::Idle, 0);
-    CHECK(idle.l == cursorColor(CursorState::Idle, kBreathLevels - 1).l);   // steady
-    CHECK(dim.l > idle.l && idle.h > 200 && idle.h < 280 && dim.h > 200 && dim.h < 280);
-    const nexus::Oklch down = cursorColor(CursorState::Down, 7);
-    CHECK(down.c > 0.1f && (down.h < 45 || down.h > 345));
-    const nexus::Oklch lost = cursorColor(CursorState::Lost, 7);
-    CHECK(lost.c == 0 && lost.l < idle.l && lost.l < dim.l);
+    const nexus::UiMetrics s;
+    CHECK(s.cursor_busy_bright_lightness > s.cursor_busy_dim_lightness &&
+          s.cursor_busy_bright_chroma == s.cursor_busy_dim_chroma && s.cursor_busy_bright_hue == s.cursor_busy_dim_hue);
+    CHECK(s.cursor_busy_dim_lightness > s.cursor_idle_lightness && s.cursor_idle_hue > 200 && s.cursor_idle_hue < 280 &&
+          s.cursor_busy_dim_hue > 200 && s.cursor_busy_dim_hue < 280);
+    CHECK(s.cursor_down_chroma > 0.1f && (s.cursor_down_hue < 45 || s.cursor_down_hue > 345));
+    CHECK(s.cursor_lost_chroma == 0 && s.cursor_lost_lightness < s.cursor_idle_lightness &&
+          s.cursor_lost_lightness < s.cursor_busy_dim_lightness);
 }
 
 // Each state's look (cursor.h cursorLook; models/GreyCursor.tla LookOf): the solid grey cell is Idle's alone, so grey
@@ -1134,7 +1101,6 @@ const Case kCases[] = {
         remove_active_ai_goes_back_to_the_tab_selected_before},
     {"close_with_an_empty_history_enters_the_tab_that_shows", close_with_an_empty_history_enters_the_tab_that_shows},
     {"remove_ai_refuses_every_other_tab", remove_ai_refuses_every_other_tab},
-    {"cursor_breathes_once_a_breath", cursor_breathes_once_a_breath},
     {"cursor_colours", cursor_colours},
     {"cursor_looks", cursor_looks},
 };

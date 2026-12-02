@@ -44,6 +44,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -118,6 +119,7 @@ public:
     void setTextScale(float k) override;
     void setScrollStyle(const UiScroll& style) override;
     void setBackgroundUpdates(bool enabled) override;
+    void setRetrySeconds(double seconds) override { retrySeconds_.store(seconds < 1 ? 1 : seconds); }
     // Loads the board again if the page shows another document, or is on its way to one.
     void home() override;
     void reload() override;
@@ -240,6 +242,9 @@ private:
     PrAppDisplay display_ = prAppDisplayDefault();
     std::uint64_t refreshStep_ = 0;
     bool backgroundUpdates_ = UiFlags{}.dashboard_background_updates;
+    // How long after a failed load, or a failed lookup of the address, the board tries again, while it shows
+    // (ui_style dashboard_retry_seconds).
+    std::atomic<double> retrySeconds_{UiMetrics{}.dashboard_retry_seconds};
     bool prewarming_ = false;
     bool onScreen_ = false;
     std::string lookupError_;               // protected by mutex_

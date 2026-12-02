@@ -1,22 +1,19 @@
 #include "credits_bubble.h"
 
-#include <array>
-
 namespace nexus {
 
-std::string resetsAtLine(const std::tm& local) {
-    static constexpr std::array<const char*, 7> kDays{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-    static constexpr std::array<const char*, 12> kMonths{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
-                                                         "Oct", "Nov", "Dec"};
+std::string resetsAtLine(const std::tm& local, std::string_view pattern, const UiClockNames& names) {
     const int day = local.tm_wday >= 0 && local.tm_wday < 7 ? local.tm_wday : 0;
     const int month = local.tm_mon >= 0 && local.tm_mon < 12 ? local.tm_mon : 0;
     const int hour = local.tm_hour % 12 == 0 ? 12 : local.tm_hour % 12;
-    const std::string minutes = (local.tm_min < 10 ? "0" : "") + std::to_string(local.tm_min);
-    return std::string("Resets at ") + kDays[std::size_t(day)] + " " + std::to_string(local.tm_mday) + " " +
-        kMonths[std::size_t(month)] + ", " + std::to_string(hour) + ":" + minutes + (local.tm_hour < 12 ? " AM" : " PM");
+    const auto two = [](int n) { return (n < 10 ? "0" : "") + std::to_string(n); };
+    return uiFormat(pattern, {{"weekday", names.weekdays[std::size_t(day)]}, {"day", std::to_string(local.tm_mday)},
+        {"month", names.months[std::size_t(month)]}, {"year", std::to_string(local.tm_year + 1900)},
+        {"hour12", std::to_string(hour)}, {"hour24", two(local.tm_hour)}, {"minute", two(local.tm_min)},
+        {"ampm", local.tm_hour < 12 ? names.am : names.pm}});
 }
 
-std::string resetsAtLine(std::uint64_t resetAt) {
+std::string resetsAtLine(std::uint64_t resetAt, std::string_view pattern, const UiClockNames& names) {
     if (resetAt == 0) return {};
     const std::time_t t = static_cast<std::time_t>(resetAt);
     std::tm local{};
@@ -25,7 +22,7 @@ std::string resetsAtLine(std::uint64_t resetAt) {
 #else
     if (localtime_r(&t, &local) == nullptr) return {};
 #endif
-    return resetsAtLine(local);
+    return resetsAtLine(local, pattern, names);
 }
 
 } // namespace nexus

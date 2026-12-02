@@ -1155,6 +1155,7 @@ void attentionReportsViewsAndNotifies() {
     publish();
     CHECK(posted.size() == 1 && posted[0].session == 12 && posted[0].title == "Bo has a question" &&
           posted[0].body == "Which fix should I land?");
+    CHECK(posted[0].sound && posted[0].whenActive);     // the shipped ui_flags: today's sound, shown while active
     // A mark on the session in view posts nothing (the server would not set one; a state in flight may).
     adaMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Finished, 7, ""};
     publish();
@@ -1181,6 +1182,42 @@ void attentionReportsViewsAndNotifies() {
     looking = false;
     w.host.stepAttention(3000);
     CHECK(views().back() == 0);
+}
+
+// The notification's sound and whether it shows while nexus is active are the profile's (ui_flags notification_sound,
+// notification_when_active), carried with each post. Plant: drop either assignment in stepAttention.
+void notificationFlagsAreCarried() {
+    for (const bool on : {false, true}) {
+        Window w("ada");
+        w.view.windowApp.surface.flags.notification_sound = on;
+        w.view.windowApp.surface.flags.notification_when_active = !on;
+        std::vector<FrameHost::Notice> posted;
+        w.host.attending = [] { return true; };
+        w.host.notify = [&](const FrameHost::Notice& n) { posted.push_back(n); };
+        sync::AttentionMark boMark{sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 5, "Old?"};
+        auto publish = [&] {
+            auto ada = std::make_shared<sync::SessionView>();
+            ada->id = 11;
+            ada->info.aiName = "ada";
+            auto bo = std::make_shared<sync::SessionView>();
+            bo->id = 12;
+            bo->info.aiName = "bo";
+            bo->attention = boMark;
+            w.link.state.phase = sync::LinkPhase::Connected;
+            w.link.state.sessions = sync::Sessions({ada, bo});
+            w.link.state.sessions.setAIs({{"ada"}, {"bo"}});
+            w.link.state.sessions.setViewing(11);
+            w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+            w.link.changed = true;
+            w.host.pollBackground();
+        };
+        publish();
+        w.host.stepAttention(1000);
+        boMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 6, "New?"};
+        publish();
+        CHECK(posted.size() == 1);
+        if (!posted.empty()) CHECK(posted[0].sound == on && posted[0].whenActive == !on);
+    }
 }
 
 // One sound per person action, by which sound it is (Glenn, 2026-12-02: "I'm hearing sort of a double sound when i send
@@ -1308,6 +1345,7 @@ int main() {
     queuedBubbleSentByTheEmptyEnterSoundsOneSend();
     queuedBubbleSentAtTheTurnsEndSoundsOneSend();
     attentionReportsViewsAndNotifies();
+    notificationFlagsAreCarried();
     dismissedAIRemainsLocal();
     lockedHostDropsInput();
     cutActionsAreShown();

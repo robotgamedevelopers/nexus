@@ -312,7 +312,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     for (auto i = prJsonFirst(d, obj); i != kPrJsonMissing; i = prJsonAfter(d, obj, i)) {
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
-                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "reply_measure" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
+                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hidden_tool_prefixes" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "reply_measure" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
                 key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
@@ -348,6 +348,22 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             const auto text = stringAt(d, prJsonElement(d, hidden, i));
             if (text.empty() || text.size() > 256) return invalid();
             style.hiddenNoticeFragments.emplace_back(text);
+        }
+    }
+    const auto prefixes = prJsonMember(d, obj, {"hidden_tool_prefixes", 20});
+    if (prefixes != kPrJsonMissing) {
+        const auto invalid = [&] {
+            why = "hidden_tool_prefixes must be an array of at most 32 nonempty strings, each at most 256 bytes";
+            return false;
+        };
+        if (prJsonKind(d, prefixes) != PrJsonKind_Array || prJsonCount(d, prefixes) > 32) return invalid();
+        style.hiddenToolPrefixes.clear();
+        for (unsigned i = 0; i < prJsonCount(d, prefixes); ++i) {
+            const auto item = prJsonElement(d, prefixes, i);
+            if (prJsonKind(d, item) != PrJsonKind_String) return invalid();
+            const auto text = stringAt(d, item);
+            if (text.empty() || text.size() > 256) return invalid();
+            style.hiddenToolPrefixes.emplace_back(text);
         }
     }
     // hide_mode: {"kinds": ["tool", "bus", "notice"], "notice_fragments": [...]} (docs/policy.md "Hide mode"). The AI's
@@ -701,6 +717,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_TEXT
 #undef NEXUS_UI_KEYS
     if (surface.scroll.coast_decay_per_ms >= 1) return false;
+    if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return false;
     const auto& metricsValue = surface.ui;
     if (metricsValue.body_size < 1 || metricsValue.line_pitch < 1 || metricsValue.tool_pitch < 1 ||
         metricsValue.zoom_step < 0.01 || metricsValue.zoom_step > 1 || metricsValue.zoom_min < 0.1 ||
@@ -719,6 +736,30 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.caret_floor > 1 || metricsValue.selection_pulse_amplitude > 1 ||
         metricsValue.default_zoom_desktop < metricsValue.zoom_min || metricsValue.default_zoom_desktop > metricsValue.zoom_max ||
         metricsValue.default_zoom_mobile < metricsValue.zoom_min || metricsValue.default_zoom_mobile > metricsValue.zoom_max) return false;
+    // The clock's names (config.json clock), for the dates the window words itself ("Resets at", credits_bubble.h).
+    if (const auto clock = prJsonMember(doc, 0, {"clock", 5}); clock != kPrJsonMissing) {
+        if (prJsonKind(doc, clock) != PrJsonKind_Object) return false;
+        const auto names = [&](PrStringView key, auto& into) {
+            const auto list = prJsonMember(doc, clock, key);
+            if (list == kPrJsonMissing) return true;
+            if (prJsonKind(doc, list) != PrJsonKind_Array || prJsonCount(doc, list) != into.size()) return false;
+            for (unsigned i = 0; i < into.size(); ++i) {
+                const auto item = prJsonElement(doc, list, i);
+                if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 64) return false;
+                into[i] = stringAt(doc, item);
+            }
+            return true;
+        };
+        const auto word = [&](PrStringView key, std::string& into) {
+            const auto item = prJsonMember(doc, clock, key);
+            if (item == kPrJsonMissing) return true;
+            if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 64) return false;
+            into = stringAt(doc, item);
+            return true;
+        };
+        if (!names({"weekdays", 8}, surface.clockNames.weekdays) || !names({"months", 6}, surface.clockNames.months) ||
+                !word({"am", 2}, surface.clockNames.am) || !word({"pm", 2}, surface.clockNames.pm)) return false;
+    }
     const auto clockText = prJsonMember(doc, 0, {"clock_text", 10});
     if (clockText != kPrJsonMissing) {
         if (prJsonKind(doc, clockText) != PrJsonKind_String || stringAt(doc, clockText).size() > 256) return false;

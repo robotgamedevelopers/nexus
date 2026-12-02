@@ -400,6 +400,10 @@ if(NEXUS_WINDOW)
     # Out of credits: one dark red bubble, in hide mode too, never stacked, gone when the credits are back.
     add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
     set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)
+    # The profile's knobs (ui_text, ui_colors, ui_style, transcript_style.hidden_tool_prefixes) reach what the window
+    # draws, and with none set it draws today's.
+    add_test(NAME window_unit_profile_knobs COMMAND nexus_input_tests --profile-knobs)
+    set_tests_properties(window_unit_profile_knobs PROPERTIES LABELS unit TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
     # The glow round the cursors and the scanner's lamps: scaled by each lamp's light, drawn, moving nothing, every
     # setting read.
