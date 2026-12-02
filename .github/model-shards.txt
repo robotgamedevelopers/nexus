@@ -186,6 +186,8 @@ window               pr       -                                              -  
 # in 4, window-install 120 in 3, models-store 83 in 3, window-specs 53 in 2: 55 jobs, the costliest slice 47.
 # 2026-12-01, the credits check at a switch: the catch-all window job gains tlc_out_of_credits_check_ends, four
 # reversed witnesses and three faulty walks of credits_walk (now over the hub too), about 30 core-seconds: 9 slices.
+# 2026-12-02, the push of friend status: the catch-all window job gains tlc_friend_push_spec (21 s on hetzner2, 4
+# workers' share at 2), five reversed witnesses and seven traces of friend_push_walk (1-3 s each), about 45 core-seconds.
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale

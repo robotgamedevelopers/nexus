@@ -1524,7 +1524,7 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
         asked.push(action);
         return Promise.resolve({receipt: 'ok', error: ''});
     });
-    const none = {id: undefined, name: undefined, text: undefined, taking: undefined};
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined};
     assert.ok(!(await status.handler({...none, action: 'who', name: 'ada'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', text: 'Fixing the CI'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', taking: 'busy'}, {})).isError);
@@ -1534,4 +1534,22 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
     assert.equal(asked.length, 3);
     assert.ok(status.description.includes('pips'));
+});
+
+void test('nexus_bus_status notify shows the kinds friends push, and turns them on or off', async () => {
+    const asked: string[] = [];
+    const status = nativeBusStatus(action => {
+        asked.push(action);
+        return Promise.resolve({receipt: 'ok', error: ''});
+    });
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined};
+    assert.ok(!(await status.handler({...none, action: 'notify'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'notify', off: 'human,model'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'notify', on: 'ai-added'}, {})).isError);
+    assert.deepEqual(asked, ['notify', 'notify off human,model', 'notify on ai-added']);
+    for (const bad of [{...none, action: 'notify', on: 'a', off: 'b'}, {...none, action: 'who', off: 'human'},
+        {...none, action: 'notify', name: 'ada'}] as const)
+        assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
+    assert.equal(asked.length, 3);
+    assert.ok(status.description.includes('notify'));
 });

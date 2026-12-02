@@ -1392,6 +1392,18 @@ class DeliveryQuery(unittest.TestCase):
                     {"action": "status", "text": "x", "taking": "open"}, {"action": "who", "text": "x"}):
             self.assertIsNone(status_action(bad), bad)
 
+    def test_notify_shows_and_sets_the_kinds_friends_push(self):
+        from nexus_rpc.bus_tool import status_action, STATUS_TOOL
+        self.assertEqual(status_action({"action": "notify"}), "notify")
+        self.assertEqual(status_action({"action": "notify", "off": "human,model"}), "notify off human,model")
+        self.assertEqual(status_action({"action": "notify", "on": "ai-added"}), "notify on ai-added")
+        for bad in ({"action": "notify", "on": "a", "off": "b"}, {"action": "notify", "off": "Human"},
+                    {"action": "notify", "off": "human,"}, {"action": "notify", "off": "x" * 257},
+                    {"action": "notify", "off": 3}, {"action": "notify", "name": "ada"},
+                    {"action": "who", "off": "human"}):
+            self.assertIsNone(status_action(bad), bad)
+        self.assertIn("notify", STATUS_TOOL["description"])
+
     def test_the_query_sent_to_nexus_names_the_id(self):
         turn = driver.Turn.__new__(driver.Turn)
         asked = []
