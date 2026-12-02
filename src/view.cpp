@@ -2343,15 +2343,33 @@ struct Builder {
         return {std::max(w, 1.f), std::max(h, 1.f)};
     }
 
-    // An AI reply's paragraphs and bullets wrap at reply_measure characters (about half an em each). The line
-    // stays inside the column. Tables, images, tools and notices keep reply_width.
-    void placeReplyMeasure(PrLayoutNode text, const Tab* tab) {
+    // The width an AI reply's prose wraps at: reply_measure characters (about half an em each), kept inside the column
+    // less `indent` (a list item's gutter, a quote's bar). Tables, images, tools, notices and code blocks keep reply_width.
+    // The column is read off the last layout; before there is one (its width is zero) it is the window's prompt share.
+    float replyMeasureWidth(const Tab* tab, float indent = 0) {
         const float em = kit->theme.types[PrKitTextRole_Body].size;
         const float wanted = std::max(1.f, look.transcriptStyle.replyMeasure) * 0.5f * em;
-        const float column = tab ? itemsOf(*tab).width : view.extent.x * look.prompt.width / 100.f;
+        float column = tab ? itemsOf(*tab).width : 0;
+        if (column < 1) column = view.extent.x * look.prompt.width / 100.f;
         const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
-        const float room = std::max(1.f, column - panelPadding);
-        const float width = std::min(wanted, room);
+        const float room = std::max(1.f, column - panelPadding - indent);
+        return std::min(wanted, room);
+    }
+
+    // From a reply's left edge to a paragraph's text: a list item's indent and marker gutter, a quote's bar and gap.
+    float proseIndent(const ChatParagraph& paragraph, bool quoted) {
+        float indent = quoted ? quoteLook().indent : 0;
+        if (paragraph.depth) {
+            const float em = kit->theme.types[PrKitTextRole_Body].size;
+            indent += em * (look.ui.list_column_em * (paragraph.ancestorColumns + paragraph.markerColumns) +
+                paragraph.depth * look.transcriptStyle.listGap);
+        }
+        return indent;
+    }
+
+    // An AI reply's paragraphs and bullets wrap at the measure (replyMeasureWidth).
+    void placeReplyMeasure(PrLayoutNode text, const Tab* tab, float indent = 0) {
+        const float width = replyMeasureWidth(tab, indent);
         prKitPlace(kit, text, {
             .width = prKitPx(width),
             .minWidth = prKitPx(width),
@@ -2941,6 +2959,11 @@ struct Builder {
             if (gain != 1 || sourceInk) ink(node, sourceInk.value_or(style.personInk), false, gain);
             return node;
         };
+        // An AI's reply drawn as one plain label (no Markdown in it) wraps at the measure as its paragraphs do.
+        const auto proseMeasure = [&](PrLayoutNode node) {
+            if (speaker == EntryKind::AI) placeReplyMeasure(node, tab);
+            return node;
+        };
         size_t part = 0;
         const auto select = [&](PrLayoutNode p) {
             std::optional<ChatSelection::Block> id;
@@ -2948,7 +2971,7 @@ struct Builder {
             view.selection.paragraph(p, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)), id);
         };
         if (!look.transcriptStyle.markdown) {
-            select(plainLabel(label(parent, source, body)));
+            select(plainLabel(proseMeasure(label(parent, source, body))));
             return;
         }
         constexpr std::string_view usageTitle = "**Usage**\n";
@@ -2995,7 +3018,7 @@ struct Builder {
         const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&
                 paragraphs.front().runs.front().role == PrKitTextRole_Body && paragraphs.front().runs.front().text == source) {
-            select(plainLabel(label(parent, source, body)));
+            select(plainLabel(proseMeasure(label(parent, source, body))));
             return;
         }
         // Desktop tables share the reply column. Mobile (iOS, the build with no processes) keeps its edge-to-edge table
@@ -3147,8 +3170,10 @@ struct Builder {
                 if (!run.href.empty()) view.selection.link(leaf, run.href);
             }
             if (quoted && !isQuote(i + 1) && quoteStyle().marks) punctuation(text, "”");
-            if (speaker == EntryKind::AI)
-                placeReplyMeasure(text, tab);
+            // A code block keeps the reply's whole width, as before the measure: its lines are never wrapped by the
+            // prose measure (Rowan's review of the measure, 2026-12-02).
+            if (speaker == EntryKind::AI && !paragraph.codeBlock)
+                placeReplyMeasure(text, tab, proseIndent(paragraph, quoted));
             else if (paragraph.depth) {
                 PrKitPlace content{};
                 content.minWidth = prKitPx(0);

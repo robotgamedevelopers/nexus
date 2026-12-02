@@ -8824,6 +8824,59 @@ void replyParagraphsAndBulletsShareTheMeasure() {
     CHECK(para40 < para - 200.f && bull40 < bull - 200.f);
 }
 
+// The measure is the prose's alone. A fenced code block in the same reply keeps the reply's whole width (reply_width),
+// as it had before the measure, and wraps there; a reply that is one plain paragraph (no Markdown, drawn as one label)
+// takes the measure as a Markdown paragraph does. Red when the measure narrows the code or misses the plain reply.
+void replyMeasureLeavesCodeWholeAndTakesPlainReplies() {
+    std::string prose, code, plain;
+    for (int i = 0; i < 40; ++i) {
+        prose += "nana ";
+        code += "code_" + std::to_string(i) + " = 1; ";
+        plain += "plain ";
+    }
+    const auto firstLine = [](Harness& h, const char* prefix) {
+        const auto leaf = h.findTextStarting(h.window(), prefix);
+        const auto raw = leaf ? prLayoutNodeText(h.tree, leaf) : PrStringView{};
+        PrLayoutRect lines[16]{};
+        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, raw.size, PrLayoutCoordinates_Viewport, lines, 16) : 0u;
+        if (!leaf || n < 2) {
+            std::fprintf(stderr, "reply measure: no wrap for %s (lines %u)\n", prefix, n);
+            return -1.f;
+        }
+        return prLayoutUnitToPx(lines[0].right) - prLayoutUnitToPx(lines[0].left);
+    };
+    Harness h;
+    h.extent = h.view.extent = {2400, 1600};
+    h.model.append(0, {EntryKind::AI, prose + "\n\n```\n" + code + "\n```"});
+    h.frame();
+    h.frame();
+    const float k = h.look.ui.scale(h.look.textSteps);
+    const float measure = replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, k);
+    const float word = h.look.ui.body_size * k * 3.f;
+    const auto entries = h.entries();
+    CHECK(entries.size() == 1);
+    if (entries.size() != 1) return;
+    const auto reply = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+    const float replyWidth = reply.right - reply.left;
+    const float para = firstLine(h, "nana");
+    const float codeLine = firstLine(h, "code_0");
+    std::fprintf(stderr, "reply measure code: para %g code %g measure %g reply %g\n", para, codeLine, measure, replyWidth);
+    CHECK(para > 0 && std::fabs(para - measure) <= word);
+    // The code's first line runs to the reply's own width, well past the measure.
+    CHECK(codeLine > measure + 200.f);
+    CHECK(codeLine <= replyWidth + 1.f && codeLine > replyWidth - word * 2);
+
+    Harness one;
+    one.extent = one.view.extent = {2400, 1600};
+    plain.pop_back();   // no trailing space: the source is the one plain paragraph, drawn as one label
+    one.model.append(0, {EntryKind::AI, plain});
+    one.frame();
+    one.frame();
+    const float plainLine = firstLine(one, "plain");
+    std::fprintf(stderr, "reply measure plain: line %g measure %g\n", plainLine, measure);
+    CHECK(plainLine > 0 && std::fabs(plainLine - measure) <= word);
+}
+
 // An iPhone's compact width (View::fullWidthReplies): an AI's reply takes the transcript column's whole width, where
 // the policy's reply_width (two thirds by default) wraps it at about half the screen. The column holds the panel's
 // padding, so the whole width is the panel's inside: a reply half as wide again, and most of the column.
@@ -9485,7 +9538,7 @@ int promptMarkdownCost() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
@@ -10216,6 +10269,7 @@ int main(int argc, char** argv) {
     usageReportBubble();
     markdownListsAndLinks();
     replyParagraphsAndBulletsShareTheMeasure();
+    replyMeasureLeavesCodeWholeAndTakesPlainReplies();
     promptShowsLinksAsTyped();
     toolLinesShowLinks();
     longInlineCommandWrapsInTheReply();
