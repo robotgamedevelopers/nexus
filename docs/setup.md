@@ -8,7 +8,9 @@ Pick the platform first:
 
 - **[macOS](#macos)** (Apple silicon, macOS 26 or newer): the window and the server. This is the main path.
 - **[Linux](#linux)**: the server only. Linux has no window yet; the person's Mac shows it.
-- **[Windows](#windows)** (64-bit, with a GPU): the window natively, the server in WSL.
+- **Windows**: parked. [docs/windows.md](windows.md) is the path as far as it goes (WSL2 for the server, the window not
+  yet), with its own build commands. Visual Studio builds every configuration in one tree, so there the build takes
+  `--config Release` and the tests `ctest -C Release`.
 
 Each step says how to check it worked. If a step fails, fix that step and run it again: every step can be run twice.
 
