@@ -128,6 +128,7 @@ struct FakeServer final : ServerPort {
     int gapPolls = 2;
     int gapLeft = 0;
     bool crashInGap = false;
+    bool loseSwapAnswer = false;  // takes the swap, and its answer is lost (busy past the socket's timeout)
     int swapRequests = 0;
     int swaps = 0;
     std::set<std::string> starterUnreadable;  // builds the supervisor that would start them cannot read
@@ -243,7 +244,7 @@ struct FakeServer final : ServerPort {
             return SwapReply::Refused;
         }
         swapTo = hash;  // swapping, not draining (Handover.tla DrainStep)
-        return SwapReply::Accepted;
+        return loseSwapAnswer ? SwapReply::Closed : SwapReply::Accepted;
     }
 
     bool alive(pid_t p) override { return p == pid && !down; }
@@ -1360,6 +1361,21 @@ void testSwap() {
         CHECK(g.srv.swapRequests == 0 && g.srv.swaps == 0 && g.srv.drainRequests == 1);
         CHECK(g.srv.stopCalls == 1 && g.srv.startCalls >= 1 && g.srv.build == kB2);
         CHECK(g.pl.cur == kB2 && g.pl.prev == kB1);
+    }
+
+    // 11. A swap taken whose answer is lost (the server busy past the socket's timeout; the studio's rollback,
+    //     2026-12-02): the exec's gap is waited out as a swap's, nothing is started beside the process, and it serves
+    //     B2 with its work. Before, the gap read as a server gone, and a start was asked mid-swap.
+    {
+        Rig g;
+        g.srv.loseSwapAnswer = true;
+        g.srv.gapPolls = 5;
+        Handover h(g.fs, g.pl, g.srv, "handover", g.opts);
+        Result r;
+        CHECK(h.to(kB2, r) == kExitOk);
+        CHECK(g.srv.swapRequests == 1 && g.srv.swaps == 1 && g.srv.build == kB2);
+        CHECK(g.srv.startCalls == 0 && g.srv.stopCalls == 0 && g.srv.drainRequests == 0);
+        CHECK(g.srv.turnOpen && g.srv.agents);
     }
 
     // 9. Status lines: the third, `pid <n>` and ` swapping <hash>`, read and refused.

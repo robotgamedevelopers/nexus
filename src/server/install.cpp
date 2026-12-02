@@ -1291,6 +1291,7 @@ int installPlaced(const std::string& serverDir, const std::string& home, const s
     std::unique_ptr<Os> os = makeOs();
     std::unique_ptr<Control> control = makeControl(dir);
     Engine* enginePtr = nullptr;
+    const auto wrapServer = options.wrap_server;
     HandoverRun run = [&](const std::string& h, bool allowSwap, bool interrupt, std::vector<std::string>* out,
                           std::vector<std::string>* err) {
         handover::Options ho;
@@ -1299,6 +1300,7 @@ int installPlaced(const std::string& serverDir, const std::string& home, const s
             return std::make_unique<GatedPlacement>(std::move(inner), allowSwap);
         };
         ho.wrap_server = [&](std::unique_ptr<handover::ServerPort> inner) -> std::unique_ptr<handover::ServerPort> {
+            if (wrapServer) inner = wrapServer(std::move(inner));
             return std::make_unique<ManagedStart>(std::move(inner), *enginePtr);
         };
         handover::Result hr;

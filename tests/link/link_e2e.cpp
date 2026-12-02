@@ -2487,6 +2487,43 @@ int olderServer(const std::string& binary, const std::string& dir) {
 
 namespace {
 
+// install_rollback_supervised: the swap back's answer lost, as the studio's was on 2026-12-02 (the server's loop held
+// by its bus hooks' rehooks past the socket's 4 s timeout). Once the rollback has begun, a `swap` asked of the server
+// finds it held (SIGSTOP, to the server this test's supervisor started): the request is in its socket, its answer
+// never read, and the handover sees no answer. The server is let go (SIGCONT) 6 s later, past the next status probe's
+// timeout, so the handover finds its socket away while the process runs; then it takes the swap, as the studio's did.
+struct LostSwapAnswer final : server::handover::ServerPort {
+    std::unique_ptr<server::handover::ServerPort> inner;
+    std::atomic<bool>* rollingBack;
+    pid_t server;
+    std::thread* release;
+    LostSwapAnswer(std::unique_ptr<server::handover::ServerPort> in, std::atomic<bool>* rb, pid_t s, std::thread* rel)
+        : inner(std::move(in)), rollingBack(rb), server(s), release(rel) {}
+    store::Status probe(server::ServerSeen* out) override { return inner->probe(out); }
+    server::handover::DrainReply requestDrain(std::string* why) override { return inner->requestDrain(why); }
+    server::handover::SwapReply requestSwap(const std::string& hash, std::string* why) override {
+        if (!*rollingBack || release->joinable()) return inner->requestSwap(hash, why);
+        ::kill(server, SIGSTOP);
+        const server::handover::SwapReply reply = inner->requestSwap(hash, why);
+        std::fprintf(stderr, "link_e2e: the swap back asked of a held server: %s\n",
+                     reply == server::handover::SwapReply::Closed ? "no answer" : "answered");
+        const pid_t held = server;
+        *release = std::thread([held] {
+            std::this_thread::sleep_for(std::chrono::seconds(6));
+            ::kill(held, SIGCONT);
+        });
+        return reply;
+    }
+    bool starterReads(const std::string& hash, std::string* why) override { return inner->starterReads(hash, why); }
+    bool alive(pid_t p) override { return inner->alive(p); }
+    store::Status stop() override { return inner->stop(); }
+    server::handover::StartReply stepStart(const std::string& b, std::uint64_t e, std::uint64_t l, std::string* why) override {
+        return inner->stepStart(b, e, l, why);
+    }
+    void keepStarted() override { inner->keepStarted(); }
+    void abortStarted() override { inner->abortStarted(); }
+};
+
 // The service manager's job, for the test: this process, whose child the server is. A swap needs no start; a start
 // asked of it is refused and counted, so the run fails if install asks for one. Its supervisor keeps a swapped server,
 // or (keepsSwap false) is one from before the swap.
@@ -2816,6 +2853,8 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     });
     server::install::Result result;
     std::atomic<bool> installed{false};
+    std::atomic<bool> rollingBack{false};
+    std::thread released;   // lets the held server go (rollback)
     int rc = -1;
     std::thread installer([&] {
         // The server is this test's child: the session it must run in is this test's (no login session under ssh
@@ -2832,9 +2871,14 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         // confirm before #704 reads bo's driver, retired at idle by the target, as lost.
         if (rollback) {
             options.fault = server::install::Fault::RetiredLost;
-            options.hook = [](const std::string& event) {
+            options.hook = [&rollingBack](const std::string& event) {
                 std::fprintf(stderr, "link_e2e: install: %s\n", event.c_str());
                 std::fflush(stderr);
+                if (event == "rollback") rollingBack = true;
+            };
+            options.wrap_server = [&](std::unique_ptr<server::handover::ServerPort> inner)
+                -> std::unique_ptr<server::handover::ServerPort> {
+                return std::make_unique<LostSwapAnswer>(std::move(inner), &rollingBack, pid, &released);
             };
         }
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
@@ -2845,6 +2889,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     installer.join();
+    if (released.joinable()) released.join();
     // Swapped, its turn still open: `nexus-server stale` names the adopted driver and why it is kept.
     if (!interrupt && rc == server::install::kExitOk &&
         readFile(dir + "/server.log").find("swapped from " + hashA) != std::string::npos) {
@@ -2898,6 +2943,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         CHECK(rc == server::install::kExitRolledBack);
         CHECK(job.starts == 0);
         CHECK(supervisorAlive);
+        CHECK(rollingBack);
         bool saidRolledBack = false;
         for (const std::string& line : result.out) saidRolledBack = saidRolledBack || line.find("rolled back to " + hashA) == 0;
         CHECK(saidRolledBack);

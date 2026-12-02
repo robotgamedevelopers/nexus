@@ -50,7 +50,12 @@
 (*             (Emma, 2026-12-01: a broken schema hid in an adopted driver *)
 (*             until it retired)                                           *)
 (*   Rollback  only by a swap back, the work going on; a swap back that    *)
-(*             never reaches its swap point is given up (Stuck). A server  *)
+(*             never reaches its swap point is given up (Stuck). A swap    *)
+(*             back ends no supervisor: the job's one, of the build rolled *)
+(*             back to, kept the swap and reads it. Its answer may be lost *)
+(*             (`lost`: the server busy past the socket's timeout), and a  *)
+(*             start asked in its exec's gap only starts a job not running *)
+(*             (the studio, 2026-12-02). A server  *)
 (*             that cannot be swapped back is left serving the target:     *)
 (*             install fails loudly and nothing is stopped                 *)
 (*                                                                         *)
@@ -77,13 +82,20 @@
 (*   retired-lost   the confirm reads a driver the target retired at idle  *)
 (*                  as one that did not go on: a good build swapped in     *)
 (*                  under an idle AI is rolled back (HealthyInstalls)      *)
+(*   rollback-restart a swap back whose answer is lost ends the job's      *)
+(*                  supervisor of another build than the target (the build *)
+(*                  rolled back to) as the forward install would: its      *)
+(*                  SIGTERM stops the swapping server, the job is started  *)
+(*                  afresh, and the work is cut (NeverCutsWork; the code   *)
+(*                  before 2026-12-02)                                     *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Fault
 
 ASSUME Fault \in {"none", "fork", "early-stop", "swap-outside", "no-confirm", "swap-stale", "rollback-stop",
-                  "interrupt-swaps", "keep-unreader", "no-canary", "canary-adopted", "retired-lost"}
+                  "interrupt-swaps", "keep-unreader", "no-canary", "canary-adopted", "retired-lost",
+                  "rollback-restart"}
 
 VARIABLES pc,       \* install's step: idle, handover, stopsup, start, confirm, rollback, done
           where,    \* the server: "manager" (the job's), "outside", "none" (no server)
@@ -105,10 +117,11 @@ VARIABLES pc,       \* install's step: idle, handover, stopsup, start, confirm, 
           force,    \* install --force: kept even so
           adopted,  \* the server's drivers were adopted through a swap: they run the build before's code
           idle,     \* an AI's driver is idle at the swap, of a harness that reports all its work (retired at idle)
-          retired   \* the swap's target retired that driver at its idle point, at once
+          retired,  \* the swap's target retired that driver at its idle point, at once
+          lost      \* a swap back's answer is lost: the server busy past the socket's timeout (a start may be asked)
 
 vars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted, breaks, force, adopted, idle, retired>>
+          halted, breaks, force, adopted, idle, retired, lost>>
 
 Pcs == {"idle", "handover", "stopsup", "start", "confirm", "canary", "rollback", "done"}
 
@@ -122,7 +135,7 @@ TypeOK ==
     /\ result \in {"none", "ok", "rolledback", "deferred", "failed"}
     /\ intr \in BOOLEAN /\ reads \in BOOLEAN /\ halted \in BOOLEAN
     /\ breaks \in BOOLEAN /\ force \in BOOLEAN /\ adopted \in BOOLEAN
-    /\ idle \in BOOLEAN /\ retired \in BOOLEAN
+    /\ idle \in BOOLEAN /\ retired \in BOOLEAN /\ lost \in BOOLEAN
 
 Init ==
     /\ pc = "idle"
@@ -138,10 +151,11 @@ Init ==
     /\ intr \in BOOLEAN /\ reads \in BOOLEAN /\ halted = FALSE
     /\ breaks \in BOOLEAN /\ (breaks => where # "none") /\ force \in BOOLEAN /\ adopted = FALSE
     /\ idle \in BOOLEAN /\ (idle => where # "none") /\ retired = FALSE
+    /\ lost \in BOOLEAN
 
-\* What no step changes: the world's verdict on the new build's drivers, --force, and whether a driver idles at the
-\* swap. `retired` changes only at the swap.
-fixed == <<breaks, force, idle>>
+\* What no step changes: the world's verdict on the new build's drivers, --force, whether a driver idles at the swap,
+\* and whether a swap back's answer is lost. `retired` changes only at the swap.
+fixed == <<breaks, force, idle, lost>>
 
 \* The person's work, whenever a server runs.
 WorkStart == /\ where # "none" /\ ~work /\ work' = TRUE
@@ -258,11 +272,17 @@ Canary == /\ pc = "canary"
 \* A swap back: the server under the job, its supervisor keeping a swap, and the build before taking one.
 CanSwapBack == where = "manager" /\ ~stale /\ oldSwaps
 
-\* Back to the old build in place: the same process, its work goes on, its drivers adopted again.
+\* Back to the old build in place: the same process, its work goes on, its drivers adopted again. A swap back ends no
+\* supervisor, so a start asked in its gap, its answer lost, finds the job running and starts nothing. The planted
+\* rollback-restart ends the job's supervisor of another build than the target, as the forward install would: its
+\* SIGTERM stops the swapping server and its work, and the job starts the old build afresh (the studio, 2026-12-02).
 RollbackSwap == /\ pc = "rollback" /\ CanSwapBack
-                /\ build' = "old" /\ draining' = FALSE /\ adopted' = TRUE
+                /\ IF Fault = "rollback-restart" /\ lost /\ ~reads
+                      THEN /\ work' = FALSE /\ cut' = (cut \/ work) /\ adopted' = FALSE /\ reads' = TRUE
+                      ELSE /\ adopted' = TRUE /\ UNCHANGED <<work, cut, reads>>
+                /\ build' = "old" /\ draining' = FALSE
                 /\ pc' = "done" /\ result' = "rolledback"
-                /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted>>
+                /\ UNCHANGED <<where, sup, stale, oldSwaps, repair, healthy, forked, intr, halted>>
                 /\ UNCHANGED fixed /\ UNCHANGED retired
 
 \* The swap back never reaches its swap point before its deadline: given up, the target serves on (it hands over at a
