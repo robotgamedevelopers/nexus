@@ -573,8 +573,11 @@ Claude takes it as its auto-memory directory (its `MEMORY.md` index and the note
 kept memory under each account's own state, `~/.nexus/server/harness/claude/<account>/projects/<directory>/memory`,
 so an AI on a new account, or in a new directory, woke with none; what is there is left as it was, and an AI may move
 it into its memory directory. Codex, Grok, Antigravity and Muse keep their memory their own way, in each account's
-harness home (`~/.nexus/server/harness/<harness>/<account>`), and do not take this directory yet
-(`docs/roadmap.sexp`, `ai-memory-other-harnesses`).
+harness home (`~/.nexus/server/harness/<harness>/<account>`), and do not read this directory at their start yet
+(`docs/roadmap.sexp`, `ai-memory-other-harnesses`). Their drivers are given it all the same (`--memory-dir`), and the
+AI's shell writes it: the project shell (`drivers/rpc/nexus_rpc/project_tools.py` `with_memory`) and Codex's own
+(its permission profile). The harness home itself, beside the sign-in, is never the shell's. A start whose directory
+cannot be used is refused with the cause and the fix, as Claude's is (`drivers/rpc/nexus_rpc/memory.py`).
 
 ## limit: an AI kept to its directory
 

@@ -70,8 +70,12 @@ std::string aiMemoryDir(const std::string& home, const accounts::Registry* regis
     return (h == "/" ? std::string() : h) + "/" + kAIsUnderHome + "/" + name + "/memory";
 }
 
+bool takesMemoryDir(const std::string& harness) {
+    return harness == "claude" || harness == "codex" || harness == "grok" || harness == "antigravity" || harness == "muse";
+}
+
 void addMemoryDir(std::vector<std::string>* command, const std::string& harness, const std::string& dir) {
-    if (command->empty() || harness != kMemoryHarness || dir.empty()) {
+    if (command->empty() || !takesMemoryDir(harness) || dir.empty()) {
         return;
     }
     for (std::size_t i = 1; i + 1 < command->size(); ++i) {

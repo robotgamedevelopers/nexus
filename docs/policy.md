@@ -316,7 +316,9 @@ session's socket or reach it through a grant, and each sandbox is allowed its ow
 The RPC drivers' project shell writes the project, its private scratch (its TMPDIR) and the machine's `/tmp` as it
 resolves (`/private/tmp` on macOS), where scripts and tools write by name; `/tmp` comes with nexus-sandbox's
 `--deny-sockets` on the same directory, so its files are written and none of its unix sockets (tmux's, the ssh
-agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`).
+agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`). It also writes the
+AI's own memory directory (`docs/accounts.md`, "Where an AI's memory lives"), that one directory and never another AI's
+or the rest of `~/.nexus`; Codex's profile writes it too.
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
 (by its real path, `/private/var/tmp/nova-reserve` on macOS, and only when it is a directory, never a link): a
 reservation taken inside the wall opens its `gate`, `all` and slot locks there to write. The RPC drivers' project shell

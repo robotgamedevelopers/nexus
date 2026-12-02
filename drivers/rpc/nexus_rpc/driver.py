@@ -653,6 +653,8 @@ class Turn:
                     # through the driver (git_grant): its key never enters the sandbox.
                     options["tmp_dir"] = resources.enter_context(
                         tempfile.TemporaryDirectory(prefix="nexus-codex-tmp-"))
+                    if getattr(self, "memory_dir", None):
+                        options["memory_dir"] = self.memory_dir
             admin = getattr(self, "no_sandbox", False)
             project = project_enabled(self.harness, self.limit or admin, self.cwd, self.project_root)
             wall = getattr(self, "sandbox", None)
@@ -694,7 +696,8 @@ class Turn:
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
                     link=self.tool_link,
                     # Its own conversation's harness data (project_tools.antigravity_grants), by the id it has then.
-                    conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None))
+                    conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None,
+                    memory=getattr(self, "memory_dir", None) if project else None))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -1281,6 +1284,8 @@ def main():
     parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--bus-sender")
     parser.add_argument("--git-alias", help="The AI's own GitHub ssh alias; the person's github.com login without it")
+    # The AI's own memory directory (src/server/home.h addMemoryDir; memory.py): its shell writes it.
+    parser.add_argument("--memory-dir")
     parser.add_argument("--resume")
     parser.add_argument("--model")
     parser.add_argument("--effort")
@@ -1322,6 +1327,17 @@ def main():
             raise ValueError("Invalid driver settings.")
         if args.resume and not SESSION_ID.fullmatch(args.resume):
             raise ValueError("Invalid resume ID.")
+        if args.memory_dir and not args.no_sandbox:
+            # The AI's own memory, written by its shell (project_tools.with_memory, Codex's profile); a check makes
+            # nothing. The admin has no wall, so nothing is granted. A directory that cannot be used refuses the start,
+            # naming it and the fix, as the Claude driver does (drivers/claude/src/memory.ts).
+            from .memory import MemoryRefused, open_memory_dir
+            try:
+                args.memory_dir = open_memory_dir(args.memory_dir, make=not args.check, keep_out=args.keep_out)
+            except MemoryRefused as refused:
+                raise Failure(str(refused), "other") from None
+        else:
+            args.memory_dir = None
         step = "definition"
         fd = args.primary_context_fd if args.primary_context_fd is not None else args.startup_context_fd
         if fd < 3:

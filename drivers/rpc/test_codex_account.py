@@ -355,6 +355,37 @@ class Accounts(unittest.TestCase):
                     self.assertNotIn(b"libperl", res.stderr)
 
     @unittest.skipUnless(BINARY and sys.platform == "darwin", "requires native Codex on macOS")
+    def test_real_sandbox_writes_the_ais_own_memory_and_no_other(self):
+        # Johnny, 2026-12-02: memory notes could not be updated from the AI's shell ("Operation not permitted"). The
+        # AI's own memory directory (--memory-dir) is written, the more specific entry winning over ~/.nexus's none;
+        # another AI's memory, the directory above it and the account's harness state stay unreached.
+        from nexus_rpc.memory import open_memory_dir
+        (self.home / ".codex").mkdir()
+        ais = self.operator / ".nexus/server/ais"
+        mine = open_memory_dir(str(ais / "stella/memory"), str(self.operator))
+        theirs = ais / "emma/memory"
+        theirs.mkdir(parents=True)
+        (theirs / "MEMORY.md").write_text("emma's\n")
+        patch = mock.patch("nexus_rpc.codex_account.user_temp_dir", return_value=None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for limited in (False, True):
+            for memory, writes in ((mine, True), (None, False)):
+                opts = chat_command(BINARY, self.home, self.cwd, limited=limited, memory_dir=memory)[3:]
+                env = process_env("codex", self.home)
+                cases = ((f"printf 'note\\n' > {mine}/MEMORY.md && mkdir -p {mine}/t && cat {mine}/MEMORY.md", writes),
+                         (f"echo x > {theirs}/MEMORY.md", False), (f"cat {theirs}/MEMORY.md", False),
+                         (f"echo x > {ais}/stella/beside", False), (f"echo x > {self.home}/note", False),
+                         (f"ls {ais}", False))
+                for script, success in cases:
+                    with self.subTest(limited=limited, memory=bool(memory), script=script):
+                        res = subprocess.run([BINARY, "sandbox", *opts, "-P", PROFILE, "--", "/bin/sh", "-c", script],
+                                             cwd=self.cwd, env=env, capture_output=True, timeout=20)
+                        self.assertEqual(res.returncode == 0, success, res.stderr)
+        self.assertEqual((theirs / "MEMORY.md").read_text(), "emma's\n")
+        self.assertFalse((ais / "stella/beside").exists())
+
+    @unittest.skipUnless(BINARY and sys.platform == "darwin", "requires native Codex on macOS")
     def test_real_app_server_selects_profile_for_new_and_resumed_threads(self):
         (self.home / ".codex").mkdir(mode=0o700)
 

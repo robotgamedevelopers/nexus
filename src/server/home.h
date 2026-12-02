@@ -95,9 +95,11 @@ inline const char* const kAIsUnderHome = ".nexus/server/ais";
 // it runs on and in every directory it works in. Empty when there is neither (no absolute home, or not a name).
 std::string aiMemoryDir(const std::string& home, const accounts::Registry* registry, const std::string& name);
 
-// The harnesses whose driver takes the AI's memory directory as `--memory-dir <dir>`: Claude's (drivers/claude).
-// Another harness keeps its memory its own way, per account (docs/accounts.md, "Where an AI's memory lives").
-inline const char* const kMemoryHarness = "claude";
+// Whether `harness`'s driver takes the AI's memory directory as `--memory-dir <dir>`: Claude's (drivers/claude), which
+// hands it to Claude as its auto-memory, and the RPC drivers' (drivers/rpc: Codex, Grok, Antigravity, Muse), whose
+// shell writes it (drivers/rpc/nexus_rpc/memory.py). Those four harnesses still keep their own memory their own way,
+// per account (docs/accounts.md, "Where an AI's memory lives").
+bool takesMemoryDir(const std::string& harness);
 
 // `command` (a driver's) with `--memory-dir <dir>` added when `harness` takes it and `dir` is not empty; a value the
 // command already gives is replaced, so the AI's own memory is the one a driver starts with.

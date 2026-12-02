@@ -163,7 +163,7 @@ void serverConfig() {
 } // namespace
 
 // An AI's memory (docs/accounts.md, "Where an AI's memory lives"): one directory per AI, whatever its account; ais.json's
-// "memory" when it names one, else nexus's own place under HOME. Only the Claude driver is given it.
+// "memory" when it names one, else nexus's own place under HOME. The Claude and RPC drivers are given it.
 void memory() {
     CHECK(aiMemoryDir("/Users/me", nullptr, "rowan") == "/Users/me/.nexus/server/ais/rowan/memory");
     CHECK(aiMemoryDir("/Users/me/", nullptr, "rowan") == "/Users/me/.nexus/server/ais/rowan/memory");
@@ -182,11 +182,17 @@ void memory() {
     addMemoryDir(&onHome, "claude", aiMemoryDir("/Users/me", &r, "rowan"));
     CHECK(onWork.size() == 6 && onWork[4] == "--memory-dir" && onWork[5] == "/Volumes/nova/ai/rowan/memory");
     CHECK(onHome[4] == onWork[4] && onHome[5] == onWork[5]);
-    // Given again, replaced, never twice; another harness, an empty directory or no command: nothing added.
+    // Given again, replaced, never twice. The RPC drivers take it too: their shell writes it (Johnny, 2026-12-02).
     addMemoryDir(&onWork, "claude", "/elsewhere");
     CHECK(onWork.size() == 6 && onWork[5] == "/elsewhere");
+    for (const char* harness : {"codex", "grok", "antigravity", "muse"}) {
+        std::vector<std::string> rpc{"/py", "-m", "nexus_rpc.driver", harness};
+        addMemoryDir(&rpc, harness, "/m");
+        CHECK(rpc.size() == 6 && rpc[4] == "--memory-dir" && rpc[5] == "/m");
+    }
+    // A harness that takes none, an empty directory or no command: nothing added.
     std::vector<std::string> codex{"/py", "-m", "nexus_rpc.driver", "codex"};
-    addMemoryDir(&codex, "codex", "/m");
+    addMemoryDir(&codex, "fleet", "/m");
     CHECK(codex.size() == 4);
     std::vector<std::string> none;
     addMemoryDir(&none, "claude", "/m");
