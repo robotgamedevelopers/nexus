@@ -3212,6 +3212,30 @@ void longReplyFirstLineSitsOnTheBubble() {
     const float longGap = gapOf(entries[1], "Alpha");
     CHECK(near(shortGap, 0));
     CHECK(near(longGap, 0));
+    // A long reply that is one plain paragraph (one label at the measure) sits on the top as well, broken before an
+    // orphan or not: at 2400 wide, 16 words then "end." takes the orphan break (replyOrphansInTheWindow), 17 does not.
+    for (const int words : {16, 17}) {
+        Harness p;
+        p.extent = p.view.extent = {2400, 1600};
+        std::string plain;
+        for (int i = 0; i < words; ++i) plain += "word ";
+        plain += "end.";
+        p.model.append(0, {EntryKind::AI, plain});
+        p.frame();
+        const auto plainEntries = p.entries();
+        CHECK(plainEntries.size() == 1);
+        if (plainEntries.size() != 1) continue;
+        const PrLayoutNode bubble = prLayoutNodeFirstChild(p.tree, plainEntries[0]);
+        const PrLayoutNode leaf = p.findTextStarting(plainEntries[0], "word");
+        PrLayoutRect lines[8]{};
+        const uint32_t count = leaf ? prLayoutNodeTextRangeBoxes(p.tree, leaf, 0, 4, PrLayoutCoordinates_Viewport, lines, 8) : 0;
+        CHECK(count >= 1);
+        if (count < 1) continue;
+        const float gap = prLayoutUnitToPx(lines[0].top) - p.bounds(bubble).top;
+        if (!near(gap, 0)) std::fprintf(stderr, "reply band: plain reply of %d words starts %g below its bubble\n", words, gap);
+        CHECK(near(gap, 0));
+        CHECK((p.findText(plainEntries[0], "word end.") != kPrLayoutNodeNone) == (words == 16));
+    }
 }
 
 void longInlineCommandWrapsInTheReply() {

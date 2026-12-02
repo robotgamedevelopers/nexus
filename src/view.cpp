@@ -3259,13 +3259,16 @@ struct Builder {
             if (speaker == EntryKind::AI && entryIndex != SIZE_MAX) id = ChatSelection::Block{entryIndex, part++};
             view.selection.paragraph(p, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)), id);
         };
-        // An AI's reply with no Markdown in it is one label at the measure, broken before its last line's orphan.
+        // An AI's reply with no Markdown in it is one label at the measure, broken before its last line's orphan, its
+        // first line seated on the bubble's top.
         const auto plainReply = [&] {
             const auto at = plainAiBreak(source);
-            if (at != std::string_view::npos)
-                select(lightBroken(proseMeasure(brokenPlain(parent, source, body, at))));
-            else
-                select(plainLabel(proseMeasure(label(parent, source, body))));
+            const auto node = at != std::string_view::npos ?
+                lightBroken(proseMeasure(brokenPlain(parent, source, body, at))) :
+                plainLabel(proseMeasure(label(parent, source, body)));
+            if (speaker == EntryKind::AI && !usage)
+                seatFirstLine(node, firstLineClearance(PrKitTextRole_Body, kit->theme.types[PrKitTextRole_Body].lineHeight));
+            select(node);
         };
         if (!look.transcriptStyle.markdown) {
             plainReply();
