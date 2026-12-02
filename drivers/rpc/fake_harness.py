@@ -387,7 +387,11 @@ for line in sys.stdin:
             time.sleep(50)
         if m == "session/prompt":
             if prompt == "steer-wait":
-                # The prompt stays open until the steers the test expects come (above).
+                # The prompt stays open until the steers the test expects come (above), after the test's notifications
+                # for it (an Antigravity sub-agent started, say, which keeps agy's prompt open while it runs).
+                scripted = home / "acp-events.json"
+                for e in json.loads(scripted.read_text()) if scripted.exists() else []:
+                    event(e["method"], **e["params"])
                 acp_held = msg["id"]
                 steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
                 continue

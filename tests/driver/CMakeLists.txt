@@ -167,10 +167,15 @@ endforeach()
 # and of 2026-11-30: a turn that ends before the harness answers a message written into it (endsunanswered), and a
 # refused message delivered by an interrupt that ends the harness's sub-agents (interruptkills).
 tlc_test(tlc_turn_stop TurnStop TurnStop.cfg pass)
+# The same on a harness that queues prompts (Antigravity: Queues), and its witness of 2026-12-02: once the turn's own
+# prompt is answered, a message held in the driver while a prompt written into the turn still runs, which agy keeps open
+# for as long as its sub-agents run (heldbehindagents).
+tlc_test(tlc_turn_stop_queues TurnStop TurnStopQueues.cfg pass)
 foreach(witness KeyLost:liveness:StopHonoured ToolSurvives:invariant:StopEndsTools PipeHeld:invariant:StopIsClean
                 StopDropsQueue:action:StopKeepsQueue HeldToEnd:invariant:NotHeldAtBoundary
                 LosesOnStop:invariant:DeliveredOnce EndsUnanswered:invariant:DeliveredOnce
-                InterruptKills:invariant:KeepsAgents)
+                InterruptKills:invariant:KeepsAgents
+                HeldBehindAgents:invariant:NotHeldBehindAgents)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
@@ -183,13 +188,16 @@ endforeach()
 # TurnStop.tla (TurnStopTrace.tla); and a fault each shown rejected: a driver that ends the turn without waiting for
 # the harness's answers (ends-unanswered: Finish cannot be taken, a deadlock), one that delivers a refused message by
 # interrupting the turn (interrupt-kills) and one that leaves a tool command's own group running (tool-survives).
-foreach(seed 1 2 3 4)
+# Seeds above 100 walk Antigravity's backend (turn_walk.py; TurnStop.tla Queues).
+foreach(seed 1 2 3 4 101 102 103 104)
     tlc_test(tlc_turn_stop_trace_seed_${seed} TurnStopTrace TurnStopTrace.cfg pass PYWALK PYSCRIPT turn_walk.py
              DATA TurnStopTraceData SEED ${seed} STEPS 600)
 endforeach()
 tlc_test(tlc_turn_stop_trace_faulty_ends-unanswered_rejected TurnStopTrace TurnStopTrace.cfg deadlock PYWALK
          PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600 FAULTY ends-unanswered)
-foreach(fault interrupt-kills tool-survives)
+# held-behind-agents walks Antigravity: the driver before 2026-12-02, which held a message once the turn's own
+# prompt was answered though one written into the turn still ran.
+foreach(fault interrupt-kills tool-survives held-behind-agents)
     tlc_test(tlc_turn_stop_trace_faulty_${fault}_rejected TurnStopTrace TurnStopTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600
              FAULTY ${fault})

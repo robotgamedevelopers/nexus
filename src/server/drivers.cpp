@@ -1751,7 +1751,8 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (const auto* query = std::get_if<driver::BusQuery>(&*item.message)) {
             const bool active = p.nativeBus && hub_ && before == Phase::Working && t.sup.state().openTurn == query->turn &&
                 query->nonce.size() == 32 && query->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
-            auto result = active ? hub_->busStatus(id, query->action) : std::string{};
+            // With what the driver holds of the open turn, so pending counts mail held behind running sub-agents too.
+            auto result = active ? hub_->busStatus(id, query->action, t.sup.held(now)) : std::string{};
             tell(p, driver::encode(driver::BusResult{query->nonce, result, result.empty() ? "Bus status unavailable." : ""}).line, now);
             continue;
         }

@@ -32,6 +32,11 @@ RPC_LINE_LIMIT = 64 << 20
 # it answers in the running turn, its sub-agent's tool call running on
 # (fixtures/antigravity-1.5.16-subagent-prompt-during.json).
 STEERS = {"antigravity", "codex", "grok", "muse"}
+# The harnesses whose message into a running turn is a prompt of its own, which the harness queues behind the prompts
+# before it and runs in order: Antigravity answers the prompt that runs once another comes, and runs the new one at once
+# (fixtures/antigravity-1.5.16-subagent-prompt-during.json). Its turn runs on while any prompt is unanswered
+# (Turn.steered_end, Turn.running).
+QUEUES = {"antigravity"}
 # The JSON-RPC id prefix of the steer commands the driver sends, by the message's id; their answers are routed to
 # the turn (Rpc.read, Turn.steer_answer), never to a call.
 STEER = "nexus-steer-"
@@ -284,6 +289,8 @@ class Turn:
         self.settled = False
         self.target = None      # (rpc, params of a turn/steer for a text) while a turn the harness steers runs
         self.flight = set()     # ids of the steers written to the harness, not yet answered
+        self.sent = []          # those ids in the order written: a harness that queues prompts runs them in it
+        self.ahead = True       # the turn's own prompt is unanswered (QUEUES: the harness runs it, not a steer)
         self.refused = set()    # ids the harness refused: never written again, kept for the next turn
         # The harness's process, its RPC and the resources it holds (its tool socket among them), kept after a turn
         # while sub-agents it runs outlive it (docs/driver-protocol.md, "Waking the AI"); the next turn runs on it.
@@ -311,6 +318,7 @@ class Turn:
         self.steers = []
         self.target = None
         self.flight, self.refused = set(), set()
+        self.sent, self.ahead = [], True
 
     async def idle(self):
         """Between turns, with the host kept: reads it (backends.IDLE) until its harness has work for the AI, and
@@ -405,6 +413,7 @@ class Turn:
         for ident, text in self.steers:
             if ident not in self.flight and ident not in self.refused:
                 self.flight.add(ident)
+                self.sent.append(ident)
                 await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
 
     def steer_answer(self, ident, ok):
@@ -415,17 +424,46 @@ class Turn:
             return
         self.flight.discard(ident)
         if ok:
+            self.taken(ident)
+        elif any(i == ident for i, _ in self.steers):
+            self.refused.add(ident)
+        self.running()
+
+    def taken(self, ident):
+        """The harness took the message in: it leaves the queue (TurnStop.tla Accept)."""
+        if any(i == ident for i, _ in self.steers):
             self.steers = [(i, t) for i, t in self.steers if i != ident]
             self.queue_report()
-        else:
-            self.refused.add(ident)
+
+    def running(self):
+        """A harness that queues prompts (QUEUES) runs them one at a time, in the order written: once every prompt
+        ahead of a steer is answered, the harness runs that steer, so the AI has it, though its own answer comes only
+        when it ends (fixtures/antigravity-1.5.16-subagent-prompt-during.json: the second prompt answers the first
+        and runs at once, its reply streaming while the sub-agent runs on). It leaves the queue then, not at its
+        answer, so the server never counts a message the AI has read as waiting (nexus_bus_status pending)."""
+        if self.harness not in QUEUES or self.ahead:
+            return
+        for ident in self.sent:
+            if ident in self.flight:
+                self.taken(ident)
+                return
 
     async def steered_end(self, rpc, handle=None):
-        """The harness's turn ended: nothing more is written into it, and each steer written is answered before the
-        turn's done, so that the queue the driver settles with is exact (TurnStop.tla Complete, then Finish). The
-        harness answers every command. The notifications read meanwhile go to `handle` (an ACP turn's, which runs on until the prompts sent
-        into it are answered), else wait for the next reader."""
-        self.target = None
+        """The harness's turn ended: each steer written is answered before the turn's done, so that the queue the
+        driver settles with is exact (TurnStop.tla Complete, then Finish). The harness answers every command. The
+        notifications read meanwhile go to `handle` (an ACP turn's, which runs on until the prompts sent into it are
+        answered), else wait for the next reader.
+
+        Nothing more is written into it, but on a harness that queues prompts (QUEUES): there a steer is a prompt of
+        its own, the harness's turn runs on while any is unanswered, and agy keeps one open for as long as its
+        sub-agents run, so a message the server writes meanwhile goes to the harness as it comes, as the one before it
+        did; held for the next turn, it waited until every sub-agent ended (Emma, 2026-12-02: 59 and 22 minutes).
+        models/TurnStop.tla Queues: Steer (PromptOpen), Complete, Answer; NotHeldBehindAgents."""
+        self.ahead = False
+        if self.harness in QUEUES:
+            self.running()
+        else:
+            self.target = None
         while self.flight:
             msg = await rpc.read(answered=lambda: not self.flight)
             if "method" not in msg:
@@ -434,6 +472,7 @@ class Turn:
                 handle(msg["method"], msg.get("params") or {})
             else:
                 rpc.events.append((msg["method"], msg.get("params") or {}))
+        self.target = None
 
     async def send_mail(self, args):
         def result(message, failed=False):
