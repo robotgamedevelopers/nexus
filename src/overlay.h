@@ -13,6 +13,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <functional>
+
 namespace nexus {
 
 // What the window does next.
@@ -60,5 +63,27 @@ bool overlayMayRestoreFocus(bool enabled, bool visible, bool keyed, bool yielded
 // leaves it to the browser. Owner, 2026-11-29: after a dismiss, the app from before (Safari) must take the keyboard
 // with no click. Model: Overlay.tla HideReturnsKeyboard and HideKeepsOthers.
 bool overlayReturnsFocus(bool hadKeyboard, bool handOff);
+
+// Which window takes the keyboard back after a hide, on Windows (platform_win.cpp), apart from the OS so that it runs
+// in tests: the choice platform_mac.mm makes among apps (rememberOverlayFocusOwner, returnOverlayFocus), made among
+// windows. A window is the system's handle as a number; 0 is none. Only other programs' windows are given in.
+class OverlayFocusOwner {
+public:
+    // Another program's window came to the front. It is the last one the person was in; while the overlay shows, the
+    // person went there, so a hand-back after this hide goes to it, never to the window from before the show.
+    void otherActivated(std::uintptr_t window, bool overlayShown);
+    // At a show: `front`, the window in front if it is another program's (else 0), has the keyboard to give back; with
+    // none, the last other window the person was in.
+    void shown(std::uintptr_t front);
+    // After a hide: the window to give the keyboard to, when `giveBack` (overlayReturnsFocus); 0 for none. The owner is
+    // forgotten in any case. One that no longer exists (`alive` false) gives way to `front`, then to the last other
+    // window.
+    std::uintptr_t hidden(bool giveBack, std::uintptr_t front, const std::function<bool(std::uintptr_t)>& alive);
+    std::uintptr_t owner() const { return owner_; }
+
+private:
+    std::uintptr_t owner_ = 0;
+    std::uintptr_t lastOther_ = 0;
+};
 
 } // namespace nexus

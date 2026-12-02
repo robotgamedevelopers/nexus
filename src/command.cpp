@@ -69,6 +69,18 @@ Command novaConfigCommand(const char* override, const char* shell, const std::ve
 #endif
 }
 
+Command receiveCommand(const std::string& host, bool local, const std::string& wsl) {
+    const char* const receive = "exec \"$HOME/.local/bin/nexus-receive\"";
+    if (!wsl.empty()) {
+        if (host == "localhost")
+            return Command{wsl, {"-e", "/bin/sh", "-c", receive}, "wsl.exe -e /bin/sh -c '" + std::string(receive) + "'"};
+        return Command{wsl, {"-e", "ssh", "-T", "-o", "BatchMode=yes", "--", host, receive},
+            "wsl.exe -e ssh " + host + " nexus-receive"};
+    }
+    if (local) return Command{"/bin/sh", {"-c", receive}, "attachment upload"};
+    return Command{"ssh", {"-T", "-o", "BatchMode=yes", "--", host, receive}, "attachment upload"};
+}
+
 std::string commandProblem(const Command& command, const CommandResult& r, int timeoutSeconds) {
     const std::string cmd = "`" + command.shown + "`";
     const std::string fix = "put the full path of nova-config in nexus's client config (a line `nova-config <path>` in "
