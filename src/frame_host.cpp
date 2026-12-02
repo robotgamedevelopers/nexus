@@ -1918,6 +1918,8 @@ void FrameHost::pollAttachments() {
         view->attachments = &attachments_;
         view->removeAttachment = [this](std::uint64_t id) { removeAttachment(id); };
     }
+    // A picture loaded off the frame thread (View::pictureLoads) wakes the app for the frame that draws it.
+    if (!view->pictureLoads.wake) view->pictureLoads.wake = uploadWake;
     if (view->lockScreen) attachments_.lock();
     else if (attachments_.locked()) attachments_.unlock();
     std::vector<LoadedAttachment> done;

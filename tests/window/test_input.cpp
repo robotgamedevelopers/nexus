@@ -244,6 +244,9 @@ struct Harness {
         view.stop = [this] { ++stops; };
         view.quit = [this] { ++quits; };
         view.moved = [this] { ++saves; };
+        // Pictures load at once, inside the round that wants them, so that a test that is not about loads sees each
+        // one by its next frame; the tests of loads keep them (HandPictures).
+        view.pictureLoads.runner = [](std::function<void()> job) { job(); };
         frame();
         frame();
     }
@@ -8486,8 +8489,8 @@ void trayStampsAreStillAndShowNoNames() {
     // The image stamp holds a decoded picture, the text file's none.
     const auto list = host.attachments().of(h.active().id);
     CHECK(list.size() == 3 && h.view.trayStamps.size() == 3);
-    CHECK(h.view.trayStamps.at(list[0]->id).image && h.view.trayStamps.at(list[0]->id).picture.source != nullptr);
-    CHECK(!h.view.trayStamps.at(list[1]->id).image && h.view.trayStamps.at(list[1]->id).picture.source == nullptr);
+    CHECK(h.view.trayStamps.at(list[0]->id).image && h.view.trayStamps.at(list[0]->id).picture && h.view.trayStamps.at(list[0]->id).picture->source != nullptr);
+    CHECK(!h.view.trayStamps.at(list[1]->id).image && !h.view.trayStamps.at(list[1]->id).picture);
     // Removing one gives its picture back, and the pile shrinks.
     host.removeAttachment(list[0]->id);
     still(2);
@@ -8694,7 +8697,7 @@ void sendCarriesTheLoadingOnesOver() {
     h.frame();
     h.frame();
     const auto shown = h.view.sentPictures.find({h.active().id, "incoming/u1/shot.png"});
-    CHECK(shown != h.view.sentPictures.end() && shown->second.picture.source != nullptr);
+    CHECK(shown != h.view.sentPictures.end() && shown->second.picture && shown->second.picture->source != nullptr);
     {
         // The bubble holds the image first, then the text, and no line naming the file, its size or its path. Plant:
         // draw the image after the text, or leave the line in.
@@ -8820,6 +8823,179 @@ void sentImageStandsInFromTheCorner() {
         CHECK(near(image.top - bubble.top, inset) && near(image.left - bubble.left, inset));
         CHECK(near(bubble.bottom - image.bottom, inset) && near(bubble.right - image.right, inset));
     }
+}
+
+// The picture loads the test runs by hand (View::pictureLoads.runner): kept until the test says, so that "no frame
+// waits on a load" is a fact of the frames drawn while it has not run, on the test's thread, with no real time.
+struct HandPictures {
+    std::vector<std::function<void()>> jobs;
+    explicit HandPictures(View& view) {
+        view.pictureLoads.runner = [this](std::function<void()> job) { jobs.push_back(std::move(job)); };
+    }
+    void runAll() {
+        auto now = std::move(jobs);
+        jobs.clear();
+        for (auto& job : now) job();
+    }
+};
+
+// The replaced nodes (images) under `node` at the last layout, with their bounds.
+std::vector<PrRect> imagesUnder(const Harness& h, PrLayoutNode node) {
+    std::vector<PrRect> out;
+    const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+        if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Replaced) out.push_back(h.bounds(n));
+        for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+            walk(c);
+    };
+    walk(node);
+    return out;
+}
+
+// A pasted image, a large pasted text and a large dropped file, each sent with Enter (Glenn, 2026-12-02: "I got two big
+// hangs, when i pasted a screenshot, and then when I pressed enter on it", "please these must both be in the
+// background, and don't load the same image twice pls!", "same for large attachments, text files etc."):
+// - the paste returns at once (its bytes load off the frame thread) and so does the send (its upload runs off it);
+// - the image's picture (its decode and upload, PictureLoads) is never made on the frame thread: while its load has not
+//   run, frame after frame draws the stamp's loading glyph and, in the bubble, a box of the image's size, and the frames
+//   go on;
+// - each attachment is loaded once: one read per attachment, and the image's one picture serves the stamp, the sending
+//   bubble (by its marker) and the sent bubble (by its path in incoming/). The text and the file load no picture.
+// Plants: open the picture in the draw (the stamp shows the image before its load runs); load the bubble's picture
+// apart from the stamp's (a second load); drop the placeholder box (the bubble's text moves when the picture comes).
+void attachmentsNeverWaitAndLoadOnce() {
+    Harness h(aisNamed(2), true, true);
+    HandPictures pictures(h.view);
+    test::FakeLink link;
+    FrameHost host;
+    HandLoader loader;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.ui = h.ui;
+    host.connect(&link, "test");
+    loader.attach(host);
+    h.view.selected = [&] { host.personSelected(); };
+    std::vector<std::string> uploaded;
+    host.uploadCommand = [&](const Command&, int, std::string_view input) {
+        CommandResult reply;
+        reply.end = CommandResult::End::Exited;
+        std::string header(input.substr(0, 256));
+        std::vector<std::string> lines;
+        for (std::size_t at = 0, next; lines.size() < 3 && (next = header.find('\n', at)) != std::string::npos; at = next + 1)
+            lines.push_back(header.substr(at, next - at));
+        uploaded.push_back(lines.size() == 3 ? lines[2] : "");
+        reply.out = "incoming/u" + std::to_string(uploaded.size()) + "/" + uploaded.back() + "\n";
+        return reply;
+    };
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 17;
+    session->info = {"f1", "codex", "a", "", ""};
+    link.state.phase = sync::LinkPhase::Connected;
+    link.state.loopback = true;
+    link.state.sessions = sync::Sessions({session});
+    link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+    link.state.sessions.setAIs({{"f1", {{"a", "Personal"}}}, {"f2"}});
+    link.state.sessions.setNextAction(1);
+    link.changed = true;
+    host.pollLink();
+    h.frame();
+    h.commandDigit(2);
+    host.pollAttachments();
+    link.sent.clear();
+    const std::size_t tab = h.active().id;
+    // The loads before the attachments (the help banner's, from the window's first frame).
+    const auto base = h.view.pictureLoads.started();
+    const auto loads = [&] { return h.view.pictureLoads.started() - base; };
+
+    // The screenshot: pasted as the clipboard's PNG (main.cpp imagePng), its bytes loaded off the frame thread.
+    const std::string png = greyPng(1200, 600);
+    const auto shot = host.beginAttachment("pasted-image.png");
+    CHECK(shot != 0);
+    host.loadAttachment(shot, [png](std::string*) { return png; });
+    CHECK(loader.jobs.size() == 1 && host.attachments().find(shot)->state == AttachmentState::Loading);
+    loader.run(host);
+    CHECK(host.attachments().find(shot)->state == AttachmentState::Ready);
+    // Its picture: one load asked for, not run. Frame after frame goes on without it, the stamp loading. Plant: open
+    // the picture in the draw, and the stamp holds the image now.
+    for (int i = 0; i < 5; ++i) h.frame();
+    CHECK(loads() == 1 && pictures.jobs.size() == 1);
+    const float stamp = h.look.ui.attachment_stamp_size * h.look.ui.scale(h.look.textSteps);
+    const auto stampImages = [&] {
+        int n = 0;
+        for (const auto node : stampsOf(h))
+            for (const auto& b : imagesUnder(h, node))
+                n += std::abs((b.right - b.left) - stamp) < 0.6f && std::abs((b.bottom - b.top) - stamp) < 0.6f;
+        return n;
+    };
+    CHECK(stampsOf(h).size() == 1 && stampImages() == 0);
+    CHECK(h.view.trayStamps.at(shot).picture && !h.view.trayStamps.at(shot).picture->done);
+    pictures.runAll();
+    h.frame();
+    CHECK(stampImages() == 1 && h.view.trayStamps.at(shot).picture->source != nullptr);
+    const auto stampPicture = h.view.trayStamps.at(shot).picture;
+
+    // Enter: the send returns at once, its upload still to run, and the sending bubble draws the stamp's own picture by
+    // its marker: no second load. Plant: a picture of its own for the bubble (two loads).
+    h.type("look");
+    h.enter(style::kCommand);
+    CHECK(h.active().draft.empty() && loader.jobs.size() == 1);
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(loads() == 1 && pictures.jobs.empty());
+    CHECK(!h.entries().empty() && imagesUnder(h, h.entries().back()).size() == 1);
+    loader.run(host);
+    host.finishUpload();
+    CHECK(uploaded == std::vector<std::string>{"pasted-image.png"});
+    CHECK(!link.sent.empty() && link.sent.back().text == "incoming/u1/pasted-image.png\nlook");
+    // The server's entry, by the path in incoming/: still the same picture, still one load.
+    h.model.append(h.model.active(), Entry{EntryKind::Person, link.sent.back().text});
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(loads() == 1 && pictures.jobs.empty());
+    const auto sent = h.view.sentPictures.find({tab, "incoming/u1/pasted-image.png"});
+    CHECK(sent != h.view.sentPictures.end() && sent->second.picture == stampPicture);
+    CHECK(imagesUnder(h, h.entries().back()).size() == 1);
+
+    // An image sent before its picture loaded: the bubble holds a box of the image's size, the text under it, and
+    // neither moves when the picture comes. Plant: no box (the text starts at the top and moves down).
+    const std::string second = greyPng(800, 400);
+    const auto other = host.beginAttachment("pasted-image.png");
+    host.loadAttachment(other, [second](std::string*) { return second; });
+    loader.run(host);
+    h.type("early");
+    h.enter(style::kCommand);
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(loads() == 2 && pictures.jobs.size() == 1);
+    const auto entry = h.entries().back();
+    const auto text = h.findTextStarting(entry, "early");
+    CHECK(text != kPrLayoutNodeNone);
+    CHECK(imagesUnder(h, entry).empty());
+    const PrRect before = text != kPrLayoutNodeNone ? h.bounds(text) : PrRect{};
+    CHECK(before.top - h.bounds(entry).top >= 32);
+    pictures.runAll();
+    h.frame();
+    CHECK(imagesUnder(h, h.entries().back()).size() == 1);
+    const auto after = h.findTextStarting(h.entries().back(), "early");
+    CHECK(after != kPrLayoutNodeNone && h.bounds(after).top == before.top && h.bounds(after).left == before.left);
+    loader.run(host);
+    host.finishUpload();
+
+    // A large pasted text and a large dropped file: one read each, off the frame thread; no picture; the send uploads the
+    // bytes that read loaded (no second read), and returns at once.
+    pasteText(h, host, std::string(256 * 1024, 't'));
+    const std::string file(2 * 1024 * 1024, 'f');
+    const auto dropped = host.beginAttachment("notes.txt", file.size());
+    host.loadAttachment(dropped, [file](std::string*) { return file; });
+    CHECK(loader.jobs.size() == 2);
+    for (int i = 0; i < 3; ++i) h.frame();
+    loader.run(host);
+    loader.run(host);
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(loader.jobs.empty() && pictures.jobs.empty() && loads() == 2);
+    h.enter(style::kCommand);
+    CHECK(loader.jobs.size() == 1);     // the upload, and nothing read again
+    for (int i = 0; i < 3; ++i) h.frame();
+    loader.run(host);
+    host.finishUpload();
+    CHECK(uploaded.size() == 4 && uploaded[2] == "pasted.txt" && uploaded[3] == "notes.txt");
+    CHECK(pictures.jobs.empty() && loads() == 2);
 }
 
 // Session isolation (roadmap session-isolation): an error belongs to the session of the tab it was written for. An
@@ -10509,6 +10685,8 @@ void promptMarkdownLeavesQuotesImagesAndPastesAlone() {
 
 // nexus_input_tests --prompt-markdown-cost: how long the prompt's parse takes (chatSourceRuns and chatInlineSpans) for
 // the largest draft (kPromptBytes) and for 1 MB, printed. A measurement to read, not a test: it reads the clock.
+
+
 int promptMarkdownCost() {
     for (std::size_t size : {std::size_t(kPromptBytes), std::size_t(1024 * 1024)}) {
         std::string text;
@@ -10705,6 +10883,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--attachments-once") { attachmentsNeverWaitAndLoadOnce(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--quote-gap-shot") return quoteGapShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
@@ -11401,6 +11580,7 @@ int main(int argc, char** argv) {
     trayStampsAreStillAndShowNoNames();
     sendCarriesTheLoadingOnesOver();
     sentImageStandsInFromTheCorner();
+    attachmentsNeverWaitAndLoadOnce();
     problemStaysWithItsTab();
     escapeHidesAndCommandEscapeStops();
     forwardedCommandEscapeStops();

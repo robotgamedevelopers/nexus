@@ -36,8 +36,10 @@ a fake clock (`tests/window/test_hitch.cpp`, label `unit`).
 `tests/window/test_frames.cpp`, CTest `window_frame_budget`, label `functional`: it uses real time, real shells
 (`/bin/sh`) and the real link's thread over a stand-in ssh, and stays inside its working directory. It drives the
 window's own code (`src/frame_host.h` `FrameHost`, the same frame start, rounds and events the app runs) with no
-window: frames are laid out and played into a draw list, not presented. Each case runs in a window of its own and
-reports every hitch with its frame and phases.
+window: frames are laid out and played into a draw list, not presented. Its images are drawn from a texture cache
+with no task pool, as the app's (main.cpp gives Prax none), on Prax's memory device, so that an image decoded and
+uploaded inside the ask that first draws it is that frame's work here as in the app. Each case runs in a window of its
+own and reports every hitch with its frame and phases.
 
 | Case | What it does |
 | --- | --- |
@@ -46,6 +48,9 @@ reports every hitch with its frame and phases.
 | `stalled_link_then_a_long_transcript` | the server goes quiet for seconds, comes back, and 4,000 entries arrive at once |
 | `streaming_reply` | a reply streams a few hundred bytes a frame to 32 KB |
 | `big_paste` | 1 MB pasted with Command-V (through the prompt's own paste), another tab the next frame, edits of the full prompt, typing at the limit, the prompt selected and typed over, 40 KB pasted and sent the next frame |
+| `paste_a_screenshot_and_send` | a 5K screenshot's PNG from the clipboard: listed at once, loaded, its stamp's picture decoded and uploaded off the frame thread (`View::pictureLoads`), sent with Command-Enter, its upload answered, and the server's entry drawn with the image from the same picture (one load); the worst frame from the paste to its picture and from Enter to the sent bubble are printed |
+| `paste_a_large_text_and_send` | 4 MB of text pasted (an attachment, read off the frame thread) and sent with Command-Enter, as above |
+| `drop_a_large_file_and_send` | a 24 MB file dropped on the window, read from its path off the frame thread, and sent with Command-Enter, as above |
 | `switching_tabs` | Command-digits between AIs with 3,000 entries each and the sprint tab |
 | `broken_client_policy` | an applied client policy whose window rules fail, and four tabs chosen in one frame, four times: the window falls back to the packaged rules, made and compiled once off the frame (`stockClient`, `window_app.h`), never on a frame |
 | `sprint_tab` | the board's page made, loaded and painted for the first time, polled, left and shown again |

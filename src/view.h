@@ -24,6 +24,7 @@
 #include "pr/font_set.h"
 #include "pr/image.h"
 #include "pr/texture.h"
+#include "pr/texture_cache.h"
 #include "pr/text_edit.h"
 #include "pr/text_font.h"
 #include "pr/kit.h"
@@ -245,6 +246,65 @@ inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "accoun
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
     "terminal_problem", "no_tabs", "help"};
 
+// The pictures the window draws from an image's bytes: a pasted image's stamp, a sent image in the person's bubble,
+// an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and,
+// where the window has a texture cache, realized there too (decoded and put on the device), since a cache with no task
+// pool, as the app's has none, realizes an image inside the ask that first draws it. The frame only reads the image's
+// header for its size (checkImage) and draws the picture once it is loaded, a box of its size until then; a frame
+// never decodes, scales or uploads an image (Glenn, 2026-12-02: "please these must both be in the background, and don't
+// load the same image twice pls!").
+//
+// Once: the bytes a paste loaded are the bytes its send uploads and the bytes its bubble draws (one shared buffer from
+// the attachment to View::sentPictures), and a load is keyed by that buffer, so the stamp, the sending bubble (by its
+// marker) and the sent bubble (by its path in incoming/) share one picture: one open, one decode, one texture. The
+// load holds the bytes, so no other image's bytes take the key while it lives; it ends with the last holder.
+class PictureLoads {
+public:
+    struct Picture {
+        std::shared_ptr<const std::string> bytes;
+        bool done = false;                          // the load ended: `source`, or `error` why not
+        const PrTextureSource* source = nullptr;
+        std::string error;
+        std::uint64_t id = 0;
+        Picture() = default;
+        Picture(const Picture&) = delete;
+        Picture& operator=(const Picture&) = delete;
+        ~Picture() { prTextureSourceRelease(source); }
+    };
+    using Handle = std::shared_ptr<Picture>;
+
+    // Runs a load off the frame thread. Unset: a thread of its own. A test sets one that keeps the jobs.
+    std::function<void(std::function<void()>)> runner;
+    // Any thread: a load ended, so a frame soon (the app's wake).
+    std::function<void()> wake;
+
+    // The picture of `bytes`, its load started the first time they are wanted; `textures` is the cache the window draws
+    // from (null: none, as in a test), which the load realizes the picture in.
+    Handle want(const std::shared_ptr<const std::string>& bytes, PrTextureCache* textures);
+    // The loads that ended taken in, on the frame thread. Never waits.
+    void poll();
+    // The picture of `bytes` if one is held already (a paste's, while its stamp shows), or null; starts nothing.
+    Handle held(const std::shared_ptr<const std::string>& bytes) const;
+    // Waits for the loads running (the window's end: the cache they realize in is about to go).
+    void finish();
+    std::uint64_t started() const { return started_; }     // loads started: one per picture
+    PictureLoads();
+    ~PictureLoads();
+
+private:
+    struct Done {
+        std::uint64_t id = 0;
+        const PrTextureSource* source = nullptr;
+        std::string error;
+    };
+    struct Inbox;
+    std::shared_ptr<Inbox> inbox_;
+    std::map<const std::string*, std::weak_ptr<Picture>> held_;
+    std::map<std::uint64_t, std::weak_ptr<Picture>> loading_;
+    std::uint64_t started_ = 0;
+};
+
+
 // The help sheet (help_sheet.h) while it is open: a popup card in the window's middle over a layer darkening the whole
 // window, the strip included (help.dim), fully modal.
 // Opened by /help or the policy's help_keys (Command-?), closed by Escape alone; the draft stays as it was
@@ -265,14 +325,14 @@ struct HelpOverlay {
     HelpMeasure measured;
     PrVec2 plannedExtent{};
     float plannedK = 0;
+    bool plannedBanner = false;               // whether the banner had loaded when the plan was made
     std::uint64_t sheetGeneration = 0, plannedGeneration = ~std::uint64_t(0);
     std::map<std::pair<int, int>, std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)>> fonts;   // by size, weight
     const PrFontSet* fontSet = nullptr;     // the set the fonts were made from
-    // The banner (docs/nexus-banner.png, carried in the program: helpBannerSource), opened once. It is drawn from the
-    // window's first frame, too small to see, while the sheet is closed, so that its texture is on the device before
-    // the sheet first opens and the sheet never shows without it (Builder::helpBannerWarm).
-    std::unique_ptr<const PrTextureSource, void (*)(const PrTextureSource*)> banner{nullptr, prTextureSourceRelease};
-    bool bannerTried = false;
+    // The banner (docs/nexus-banner.png, carried in the program: helpBannerSource), loaded once, off the frame thread
+    // (PictureLoads), from the window's first frame. Once loaded it is drawn, too small to see, while the sheet is
+    // closed, so that its texture stays on the device and the sheet never shows without it (Builder::helpBannerWarm).
+    std::shared_ptr<PictureLoads::Picture> banner;
     PrLayoutNode bannerNode = kPrLayoutNodeNone;   // the banner as the last round drew it, in the sheet or warming
 };
 
@@ -336,8 +396,10 @@ struct View {
     std::uint64_t imageFrame = 0;               // the host counts its frames for images.trim
     // The session an AI tab shows, for its images; unset or 0: none yet, and the place says so.
     std::function<std::uint64_t(const Tab&)> sessionOf;
-    // Each shown image's picture, made when first drawn and let go with its slot (dropImage).
-    struct Picture { const PrTextureSource* source = nullptr; std::string error; };
+    // Every picture's load (PictureLoads), shared by the stamps, the sent bubbles and the replies' images.
+    PictureLoads pictureLoads;
+    // Each shown image's picture, wanted when first drawn and let go with its slot (dropImage).
+    using Picture = PictureLoads::Handle;
     std::map<ImageRef, Picture> pictures;
     // The images this window sent as attachments, kept from the send (FrameHost::finishUpload) and drawn in the
     // person's message, under its line that names the image's path in incoming/: by tab id and that path. The window's
@@ -686,7 +748,7 @@ inline bool disconnectedHolds(const View& view) {
 }
 // The banner's texture source, opened from the bytes the program carries the first time it is asked for: null if it
 // did not open.
-const PrTextureSource* helpBannerSource(View& view);
+const PrTextureSource* helpBannerSource(View& view, PrTextureCache* textures);
 
 
 // Opens the help sheet from the client policy's help event (view.application), at its top: false, with view.problem

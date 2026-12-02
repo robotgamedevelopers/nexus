@@ -1000,6 +1000,8 @@ void shutdown(void* context, PrStudioApp*) {
     App& a = appOf(context);
     a.frameTrace.flush();
     a.stopping = true;
+    // The pictures loading off the frame thread realize in the app's texture cache, which goes with the run.
+    a.view.pictureLoads.finish();
     // A prompt still up goes, and nothing wakes the app once it has stopped.
     if (a.lock) a.lock->cancel();
     a.lockEvents.reset();

@@ -10,7 +10,8 @@
 //
 // The slow fakes: a link whose server stalls and comes back with a large state at once; a bootstrap over an ssh that
 // hangs for seconds (the real link thread, link/client.h); preference files whose every write takes 200 ms; a history
-// of thousands of entries with long lines; a reply streamed into a long open entry; a 1 MB paste; terminals opened,
+// of thousands of entries with long lines; a reply streamed into a long open entry; a 1 MB paste; a 5K screenshot, 4 MB
+// of text and a 24 MB dropped file attached and sent, the image drawn from a texture cache as the app draws it; terminals opened,
 // filled with 10,000 lines and closed; the sprint tab's page shown for the first time and polled; tabs switched; the
 // window resized; the text scale changed; text that needs fallback fonts; the secret dialog opened, typed and pasted
 // into, sent and cancelled.
@@ -44,7 +45,11 @@
 #include <pthread/qos.h>
 #endif
 
+#include "pr/compress_select.h"
 #include "pr/draw_list.h"
+#include "pr/gpu_memory.h"
+#include "pr/png.h"
+#include "pr/texture_cache.h"
 #include "pr/font_set.h"
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
@@ -250,6 +255,11 @@ struct Window {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrDrawList* list = prDrawListCreate();
+    // The window's images drawn as the app draws them: from a texture cache with no task pool (the app gives Prax none,
+    // main.cpp), on a device that needs no GPU (Prax's memory device), so that a texture realized in a frame (an image
+    // decoded and uploaded inside the ask that first draws it) is that frame's work here as in the app.
+    PrGpuDevice* device = prGpuMemoryCreate(nullptr);
+    PrTextureCache* textures = nullptr;
     Look look;
     View view;
     BoardServer server;
@@ -278,6 +288,7 @@ struct Window {
     std::uint64_t firstEvents = 0;      // and the input events pushed before it
     Hitch firstHitch;                   // and the frame as the detector measured it
     std::string firstLine;              // and its phases, as a hitch's line gives them
+    double stretchWorst = 0;            // the worst frame's work since the case last asked (worstSince), ms
 
     Window() : model(std::vector<AIInfo>{AIInfo{"alex", "m"}, AIInfo{"emma", "m"}, AIInfo{"stella", "m"}},
             {"sprint"}) {
@@ -294,6 +305,9 @@ struct Window {
         ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, true);
         kit = prKitCreate(ui, &theme);
+        PrTextureCacheDesc cache = prTextureCacheDescDefault(device);
+        textures = prTextureCacheCreate(&cache);
+        prKitSetTextures(kit, textures);
         look.overlay = true;
         view.model = &model;
         view.look = &look;
@@ -340,6 +354,7 @@ struct Window {
     }
 
     ~Window() {
+        view.pictureLoads.finish();     // the loads realize in the cache, which goes below
         host.terminals = nullptr;
         host.board = nullptr;
         view.board = nullptr;
@@ -350,6 +365,8 @@ struct Window {
         prKitDestroy(kit);
         destroyUi(ui);
         prLayoutTreeDestroy(tree);
+        prTextureCacheDestroy(textures);
+        prGpuDeviceDestroy(device);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);
         prFontSystemDestroy(system);
@@ -395,6 +412,7 @@ struct Window {
             // records it in the target's pixels.
             prDrawListClear(list);
             prLayoutCompositorPlay(prUiCompositor(ui), 0, list);
+            prTextureCacheTrim(textures);   // as the app ends each frame (studio_app_shared.cpp)
         }
         if (hitch.frames() == 0) {
             // The window's first frame, whatever its time: its work, CPU time and phases, for the case's report.
@@ -409,9 +427,17 @@ struct Window {
             firstLine = HitchDetector::format(first, hitch.budget(), line, sizeof line);
         }
         hitch.end();
+        stretchWorst = std::max(stretchWorst, hitch.now() - wallBefore);
         if (hitch.hitches() != hitchesBefore) {
             frameInfo[hitch.frames()] = {events, threadCpuMs() - cpuBefore};
         }
+    }
+
+    // The worst frame's work since the last call, ms: a case's report of each of its steps.
+    double worstSince() {
+        const double worst = stretchWorst;
+        stretchWorst = 0;
+        return worst;
     }
 
     void frames(int n, bool paced = false) {
@@ -746,6 +772,149 @@ void bigPaste(Window& w) {
     CHECK(w.model.tab(1).held == "xsmall paste" && (w.link.sent.empty() || w.link.sent.back().text != "xsmall paste"));
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);     // released
     CHECK(!w.link.sent.empty() && w.link.sent.back().text == "xsmall paste");
+}
+
+// A screenshot of a 5K display (5120 x 2880) as a PNG, of the bytes a real one comes to (several MB, under the 10 MiB an
+// image shown may be): flat panels, and lines of text-like detail that do not compress away. Made once.
+const std::string& screenshotPng() {
+    static const std::string png = [] {
+        const uint32_t width = 5120, height = 2880;
+        std::vector<uint8_t> pixels(std::size_t(width) * height * 4);
+        uint32_t seed = 2463534242u;
+        for (uint32_t y = 0; y < height; ++y) {
+            for (uint32_t x = 0; x < width; ++x) {
+                uint8_t* p = &pixels[(std::size_t(y) * width + x) * 4];
+                const uint8_t panel = uint8_t(24 + 16 * ((x / 640 + y / 720) % 3));
+                p[0] = p[1] = p[2] = panel;
+                p[3] = 0xff;
+                // Lines of "text": 28 px of every 48, with ink at random across them.
+                if (y % 48 < 28 && x % 640 > 40 && x % 640 < 600) {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    if ((seed & 7) < 3) p[0] = p[1] = p[2] = uint8_t(160 + (seed >> 8) % 96);
+                }
+            }
+        }
+        std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(
+            prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
+        const PrPixelView image{pixels.data(), width * 4, {width, height}};
+        std::string out(prPngEncode(image, 0, codecs.get(), nullptr, 0), '\0');
+        prPngEncode(image, 0, codecs.get(), reinterpret_cast<uint8_t*>(out.data()), out.size());
+        return out;
+    }();
+    return png;
+}
+
+// The server's state once it has a message from the person in alex's session: `text`, as the window sent it.
+sync::Sessions withPersonEntry(const Model& model, const std::string& text) {
+    std::vector<sync::SessionRef> sessions;
+    sync::SessionId id = 1;
+    for (std::size_t i = 0; i < model.tab_count(); ++i) {
+        if (model.tab(i).kind != TabKind::AI)
+            continue;
+        auto v = std::make_shared<sync::SessionView>();
+        v->id = id++;
+        v->info.aiName = model.tab(i).name;
+        v->activity = sync::Activity::Idle;
+        if (model.tab(i).name == "alex")
+            v->entries.push_back(std::make_shared<sync::SessionEntry>(sync::SessionEntry{EntryKind::Person, text, true}));
+        sessions.push_back(std::move(v));
+    }
+    return sync::Sessions(std::move(sessions));
+}
+
+// How an attachment reaches the prompt in the cases below.
+enum class Arrives { Clipboard, Paste, Drop };
+
+// An attachment comes to the prompt over an AI's tab with a history, loads, and is sent with Command-Enter; the server
+// takes the upload at once (nexus-receive's answer, no ssh) and its entry for the message comes back, the image drawn
+// in it. Every frame keeps the budget: the bytes are read, and an image's picture decoded and uploaded, off the frame
+// thread (attachments.h, View::pictureLoads), and the stamp, the sending bubble and the sent one draw one picture
+// (Glenn, 2026-12-02: "I got two big hangs, when i pasted a screenshot, and then when I pressed enter on it"). Each
+// step's worst frame is printed.
+void attachAndSend(Window& w, const char* name, Arrives how, const std::string& bytes) {
+    history(w.model, 1, 50);
+    w.link.set(connected(stateOf(w.model, sync::Activity::Idle)));
+    w.frames(5);
+    w.host.uploadCommand = [](const Command&, int, std::string_view input) {
+        std::vector<std::string> lines;
+        for (std::size_t at = 0, next; lines.size() < 3 && (next = input.find('\n', at)) != std::string::npos; at = next + 1)
+            lines.emplace_back(input.substr(at, next - at));
+        CommandResult reply;
+        reply.end = CommandResult::End::Exited;
+        reply.out = "incoming/u1/" + (lines.size() == 3 ? lines[2] : std::string("file")) + "\n";
+        return reply;
+    };
+    const auto tab = w.model.tab(1).id;
+    const auto loadsBefore = w.view.pictureLoads.started();    // the help banner's, from the first frame
+    w.worstSince();
+    if (how == Arrives::Paste) {
+        w.commandV(bytes, false);
+    } else if (how == Arrives::Clipboard) {
+        // As main.cpp's clipboard image: listed at once, its PNG loaded off the frame thread (checkPng).
+        const auto id = w.host.beginAttachment(name);
+        w.host.loadAttachment(id, [held = std::make_shared<std::string>(bytes)](std::string*) { return *held; });
+        w.frame();
+    } else {
+        // As main.cpp's drop: listed at once, its file read from its path off the frame thread (readPath).
+        const std::string path = std::string(name);
+        {
+            std::FILE* f = std::fopen(path.c_str(), "wb");
+            CHECK(f != nullptr && std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size());
+            if (f) std::fclose(f);
+        }
+        const auto id = w.host.beginAttachment(name, bytes.size());
+        w.host.loadAttachment(id, [path, size = bytes.size()](std::string* error) {
+            std::string read(size, '\0');
+            std::FILE* f = std::fopen(path.c_str(), "rb");
+            if (!f || std::fread(read.data(), 1, size, f) != size) {
+                *error = "could not read " + path;
+                read.clear();
+            }
+            if (f) std::fclose(f);
+            return read;
+        });
+        w.frame();
+    }
+    CHECK(w.host.attachments().of(tab).size() == 1);
+    CHECK(w.until([&] {
+        const auto list = w.host.attachments().of(tab);
+        if (list.size() != 1 || list[0]->state != AttachmentState::Ready) return false;
+        const auto stamp = w.view.trayStamps.find(list[0]->id);
+        return stamp != w.view.trayStamps.end() && stamp->second.decided &&
+            (!stamp->second.image || (stamp->second.picture && stamp->second.picture->done));
+    }, 1200));
+    w.frames(20, true);
+    const double attached = w.worstSince();
+    w.type("here it is");
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter, style::kCommand);
+    CHECK(w.until([&] { return !w.link.sent.empty() && w.link.sent.back().text.starts_with("incoming/u1/"); }, 1200));
+    CHECK(w.host.attachments().of(tab).empty());
+    w.frames(10, true);
+    w.link.set(connected(withPersonEntry(w.model, w.link.sent.back().text)));
+    w.frames(60, true);
+    const double sent = w.worstSince();
+    // One load of the image: the stamp's picture is the sent bubble's.
+    CHECK(w.view.pictureLoads.started() - loadsBefore == (how == Arrives::Clipboard ? 1u : 0u));
+    std::printf("  %s: worst frame %.2f ms from the paste to its load's end, %.2f ms from Enter to the sent bubble\n",
+        name, attached, sent);
+}
+
+void pasteAScreenshotAndSend(Window& w) {
+    attachAndSend(w, "pasted-image.png", Arrives::Clipboard, screenshotPng());
+}
+
+void pasteALargeTextAndSend(Window& w) {
+    std::string text;
+    while (text.size() < 4 * 1024 * 1024) text += "a large block of pasted text, a log or a file's contents, line after line\n";
+    attachAndSend(w, "pasted.txt", Arrives::Paste, text);
+}
+
+void dropALargeFileAndSend(Window& w) {
+    std::string text;
+    while (text.size() < 24 * 1024 * 1024) text += "2026-12-02 17:42:52 a line of a large log file dropped on the window\n";
+    attachAndSend(w, "dropped.log", Arrives::Drop, text);
 }
 
 // Switching between AIs with long histories, and to the sprint tab and back.
@@ -1196,6 +1365,9 @@ const Case kCases[] = {
     {"stalled_link_then_a_long_transcript", stalledLinkThenALongTranscript},
     {"streaming_reply", streamingReply},
     {"big_paste", bigPaste},
+    {"paste_a_screenshot_and_send", pasteAScreenshotAndSend},
+    {"paste_a_large_text_and_send", pasteALargeTextAndSend},
+    {"drop_a_large_file_and_send", dropALargeFileAndSend},
     {"switching_tabs", switchingTabs},
     {"broken_client_policy", brokenClientPolicy},
     {"sprint_tab", sprintTab},
