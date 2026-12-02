@@ -565,6 +565,9 @@ if(NEXUS_WINDOW)
         nexus_signin_gate Threads::Threads)
     if(WIN32)
         target_link_libraries(nexus_frame PUBLIC shell32 ole32)
+    elseif(APPLE)
+        # Launch Services opens the links (url_opener.cpp systemBrowser).
+        target_link_libraries(nexus_frame PUBLIC "-framework CoreServices" "-framework CoreFoundation")
     endif()
 endif()
 
