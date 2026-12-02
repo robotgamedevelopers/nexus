@@ -80,6 +80,13 @@ More questions about you will be asked here.
 
 #### Run it
 
+Run it as the person, in their own desktop session: the terminal you already have on this Mac, logged in as them.
+The login items load into that session, so setup over ssh, or as another user, stops with exit 1 at "the window's
+login item did not load: ... Bootstrap failed: 125: Domain does not support specified action". There, run it from
+Terminal on the Mac itself; or pass `--no-login-item`, which starts the server from your session, registers no login
+item (nothing comes back after a restart), and leaves the window to be opened by hand
+(`open ~/.nexus/server/current/Nexus.app`).
+
 ```sh
 build/nexus-server setup
 ```
