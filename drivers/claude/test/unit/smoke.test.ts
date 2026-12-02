@@ -12,25 +12,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { nexusMcpServer } from '../../src/driver.js';
+import { patterns, refusedByRe2 } from '../../src/tool-check.js';
 import { line, started } from './host.js';
-
-// What Go's regexp (RE2) lacks: lookaround, atomic groups, backreferences, possessive quantifiers. The whole check is
-// tools/schemacheck's (the tool-schemas job); this is the smoke's.
-const kNotRe2 = [/\(\?[=!]/u, /\(\?<[=!]/u, /\(\?>/u, /(?<!\\)(?:\\\\)*\\[1-9]/u, /(?<!\\)[*+?}]\+/u];
-
-function patterns(schema: unknown): string[] {
-    if (!schema || typeof schema !== 'object') return [];
-    const s = schema as Record<string, unknown>;
-    const own = typeof s['pattern'] === 'string' ? [s['pattern']] : [];
-    const nested = ['properties', 'patternProperties'].flatMap((k) =>
-        Object.values((s[k] ?? {}) as Record<string, unknown>).flatMap(patterns));
-    const keys = Object.keys(s['patternProperties'] ?? {});
-    return [...own, ...keys, ...nested, ...patterns(s['items']), ...patterns(s['additionalProperties'])];
-}
-
-export function refusedByRe2(pattern: string): boolean {
-    return kNotRe2.some((construct) => construct.test(pattern));
-}
 
 void test('the smoke refuses the pattern that stopped Emma', () => {
     assert.ok(refusedByRe2('^(?!(?:run|worker|dash)(?: |$))[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$'));

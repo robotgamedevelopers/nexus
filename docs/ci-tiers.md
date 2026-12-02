@@ -95,7 +95,8 @@ What no smoke has yet: a recording of each real harness's own `tools/list` excha
 refuse what is known to be refused (Antigravity's RE2, 2026-12-01); the rest of what Codex, Grok, Muse, Antigravity
 and Claude Code check when they build a toolbox is not recorded in the repository, and each of their CLIs needs a
 signed-in account to start a session, so no job runs them per pull request. The install's canary (docs/builds.md,
-"The canary") runs the new build's drivers on the machine itself before a swap is kept.
+"The canary") runs the new build's drivers, with a `tools` check step, on the machine itself after the handover and
+before the target is kept, and rolls back to the build before when an AI that was ready is not.
 
 By hand only while parked (below): `windows` (Windows), `ios.yml`'s `ios-device` and `ios-simulator`, and
 
