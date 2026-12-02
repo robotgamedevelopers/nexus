@@ -47,7 +47,6 @@ struct FakePlacement final : PlacementPort {
     std::string prev;
     std::set<std::string> placed;
     std::set<std::string> tested;
-    std::set<std::string> badFormats;
     std::set<std::string> swaps;  // the builds whose formats state server-swap
 
     bool takesSwap(const std::string& hash) override { return swaps.count(hash) > 0; }
@@ -76,10 +75,6 @@ struct FakePlacement final : PlacementPort {
         }
         if (!allowUntested && tested.find(hash) == tested.end()) {
             r.err.push_back("build " + hash + " is untested");
-            return r.exit = builds::kExitRefused;
-        }
-        if (!cur.empty() && hash != cur && badFormats.find(hash) != badFormats.end()) {
-            r.err.push_back("build " + hash + " cannot read current formats");
             return r.exit = builds::kExitRefused;
         }
         return r.exit = builds::kExitOk;
@@ -827,7 +822,6 @@ void testCrash() {
 void testRefusals() {
     store::MemFs fs;
     FakePlacement pl;
-    pl.badFormats.insert(kB3);
     std::uint64_t now = 0;
     FakeServer srv(pl, now);
     Options opts;
@@ -842,8 +836,6 @@ void testRefusals() {
     CHECK(h.to(makeHash('f'), r) == kExitRefused);
     // Untested build.
     CHECK(h.to(kUntested, r) == kExitRefused);
-    // Incompatible formats.
-    CHECK(h.to(kB3, r) == kExitRefused);
     CHECK(!fs.has("handover/state"));
 
     // A target the supervisor that would start it cannot read: refused before anything changes (Handover.tla Inspect).

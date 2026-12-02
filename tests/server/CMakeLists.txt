@@ -603,7 +603,7 @@ tlc_test(tlc_steer_place_trace_faulty_late_rejected SteerPlaceTrace SteerPlaceTr
          SIMPLEWALK steer_place_walk DATA SteerPlaceTraceData SEED 1 STEPS 400 FAULTY late)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
-#   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the
+#   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats file, the names in the
 #               builds directory, prune's choice, the program's build. Text and decisions only: no files, clock or
 #               sockets.
 #   functional  builds_functional (builds_functional_*): the verbs on real files in a directory of the test's own (a

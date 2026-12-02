@@ -546,14 +546,6 @@ void refusals() {
     o = run({"place", d.string()});
     CHECK(o.exit == kExitRefused && has(o.err, "executable"));
     CHECK(leftovers().empty());
-    // The formats rule: a build that cannot read what the current one writes.
-    const fs::path old = makeTree("old", "program old", "driver old",
-                                  "format store-record 2 2\nformat store-snapshot 4 4\nformat config 2 2\n");
-    o = run({"place", old.string(), "--evidence", evidenceFor(old, "old").string()});
-    CHECK(o.exit == kExitOk);
-    o = run({"current", hashOf(old)});
-    CHECK(o.exit == kExitRefused && has(o.err, "store-record") && has(o.err, "could not read"));
-    CHECK(pointer().first == ha);
     // A tampered file in a placed build: verify says damaged, and it is not made current.
     const fs::path e = makeTree("e", "program E", "driver E");
     CHECK(run({"place", e.string(), "--evidence", evidenceFor(e, "e").string()}).exit == kExitOk);

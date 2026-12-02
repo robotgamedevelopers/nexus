@@ -1467,7 +1467,6 @@ struct Builds::Run {
                                        "current: place the tree again with the evidence that its exact content "
                                        "passed its tests (`place <tree> --evidence <file>`)"));
         }
-        }
         const std::string link = b.serverDir_ + "/" + kStable;
         struct stat st;
         if (::lstat(link.c_str(), &st) == 0 && !S_ISLNK(st.st_mode)) {

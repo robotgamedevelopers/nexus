@@ -1,5 +1,5 @@
 // Unit tests of placement's text and decisions (src/server/build_manifest.h, src/server/sha256.h): the hash, the
-// manifest and its reading, the evidence, the formats rule, the names in the builds directory, prune's choice and the
+// manifest and its reading, the evidence, the formats file, the names in the builds directory, prune's choice and the
 // build a program path is in. Logic only: no files, no clock, no sockets. The filesystem verbs are
 // builds_functional's; the steps' order is the model's (models/placement) and its trace walk's.
 //

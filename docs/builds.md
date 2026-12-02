@@ -444,7 +444,7 @@ and inspects `handover/state` first:
    2026-12-01: "i never asked for rollback").
 
 Exit statuses of `nexus-server handover`: `0` ok (for `resume`, recovered to `SERVING`); `1` failed; `2` usage; `3`
-refused (not placed, untested, incompatible formats, no current build); `4` lock busy; `6` deferred: work outlasted the drain, nothing was cut, and the old build serves on (hand
+refused (not placed, untested, no current build); `4` lock busy; `6` deferred: work outlasted the drain, nothing was cut, and the old build serves on (hand
 over again at a quiet point, or with `--interrupt`).
 
 Handover does not touch `<server dir>/policy.bundle.json`. If the server has one, apply it again from the new build's

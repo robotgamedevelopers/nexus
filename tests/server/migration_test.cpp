@@ -1,4 +1,4 @@
-// Unit tests of layer 5 migration and rollback-format checks (src/server/migration.h, src/server/build_manifest.h;
+// Unit tests of layer 5 migration and reading the formats on disk (src/server/migration.h, src/server/build_manifest.h;
 // models/migration/Migration.tla). Pure: MemFs only, no real time, no sleeps, no sockets.
 
 #include "server/build_manifest.h"

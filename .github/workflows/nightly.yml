@@ -1472,7 +1472,7 @@ jobs:
           # the driver supervisor: every group
           unit build/tests/server/supervisor_test
           unit build/tests/server/server_pass_test
-          # placement: every group (the manifest, the hash, the evidence, the formats rule, the names, prune's choice)
+          # placement: every group (the manifest, the hash, the evidence, the formats file, the names, prune's choice)
           unit build/tests/server/builds_test
           # handover: every group (drain, state, handover, MemFs crash sweep, refusals)
           unit build/tests/server/handover_test

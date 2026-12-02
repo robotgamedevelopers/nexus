@@ -1530,7 +1530,7 @@ std::string help(const std::string& verb) {
         return "nexus-server handover <hash> [--interrupt] [--dir DIR]\n"
                "  1. takes the exclusive flock on DIR/handover, syncs it, removes .state-* leftovers,\n"
                "     and finishes resuming any interrupted DIR/handover/state first\n"
-               "  2. checks <hash> (placed, whole, tested, compatible formats), writes stage switching,\n"
+               "  2. checks <hash> (placed, whole, tested), writes stage switching,\n"
                "     and switches DIR/builds/active to (<hash>, previous)\n"
                "  3. writes stage draining and drains the running server (or stops a pre-drain server): it exits\n"
                "     once no turn is open, no driver is starting and no background agent runs. Work still running\n"

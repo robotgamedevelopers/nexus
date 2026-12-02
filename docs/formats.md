@@ -24,8 +24,8 @@ This page is the whole scheme. The code is `src/sync/formats.h` (the numbers, th
    moves), or refused by an older peer because that peer must act on it (a kind or a field: a new format and the floor
    of the end that must act, a row below). So the link's format and the schema cannot drift apart.
 
-Each installed build of the server records the formats it writes and reads in its `formats` file, and a build that
-cannot read what the current one writes is refused as current: `docs/builds.md`, "The formats rule".
+Each installed build of the server records the formats it writes and reads in its `formats` file (`docs/builds.md`,
+"The formats file"); a switch checks none of them, and a build refuses at start a store it cannot read.
 
 ## The sessions state (server to window)
 

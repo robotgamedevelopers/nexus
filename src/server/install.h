@@ -49,7 +49,7 @@ constexpr int kExitOk = 0;          // installed: the target serves
 constexpr int kExitFailed = 1;      // the target does not serve (said, with the command that puts the build before back),
                                     // or a filesystem, OS or tool call failed
 constexpr int kExitUsage = 2;       // the command line does not read
-constexpr int kExitRefused = 3;     // untested, not placed, formats, no service manager job for DIR
+constexpr int kExitRefused = 3;     // untested, not placed, no service manager job for DIR
 constexpr int kExitBusy = 4;        // another handover held the lock for the whole wait
 constexpr int kExitDeferred = 6;    // work outlasted the drain: nothing was cut, the old build serves on
 
