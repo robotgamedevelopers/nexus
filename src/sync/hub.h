@@ -539,6 +539,10 @@ public:
     // The server retires any idle driver holding this exact login and forgets its grants under the account lock.
     void signOutWith(std::function<std::string(const accounts::Account&)> hook) { signOut_ = std::move(hook); }
     void probeSignInWith(std::function<bool(const accounts::Account&)> probe) { probe_ = std::move(probe); }
+    // Before a driver's "no credential" signs an account out: whether the server checks the stored login first (a
+    // verified Claude login it can renew: the refused token may be only an ended access token). True: it checks, and
+    // the account stays signed in until the check says the login is gone (needsSignIn). Set by the server.
+    void checkLoginWith(std::function<bool(const accounts::Account&)> check) { checkLogin_ = std::move(check); }
     // Who a Claude sign-in with no email set signed in as: the email Claude reported for that login (empty: none). The
     // hub records it as the account's email, or refuses the login when another account has it (signInEnrolled).
     void identityWith(std::function<std::string(const accounts::Account&)> identity) { identity_ = std::move(identity); }
@@ -742,6 +746,7 @@ private:
     std::map<std::string, Health> health_;   // by AI name: the health check's last word (setHealth)
     std::string newAIMachine_, newAIHome_;   // placeNewAIs
     std::function<bool(const accounts::Account&)> probe_;
+    std::function<bool(const accounts::Account&)> checkLogin_;
     std::function<std::string(const accounts::Account&)> identity_;
     std::function<std::string(const accounts::Account&)> signOut_;
     // A login switch (/login to another linked account): each account being signed in, and the sessions that move

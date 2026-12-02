@@ -43,7 +43,7 @@ brew --version
 - **The build tools, Node (20.19 or newer), Go (1.26 or newer), uv and Rust** (none of these needs the password):
 
   ```sh
-  brew install cmake protobuf go node uv
+  brew install cmake go node uv
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
   source "$HOME/.cargo/env"
   ```
@@ -115,7 +115,7 @@ The server only: it runs your harness and keeps the conversation; the window on 
 One step needs root, the system packages. If you have no root, ask the machine's admin to run this one line:
 
 ```sh
-sudo apt install clang lld cmake ninja-build libprotobuf-dev protobuf-compiler zlib1g-dev libssl-dev git curl xz-utils
+sudo apt install clang lld cmake ninja-build zlib1g-dev libssl-dev git curl xz-utils
 ```
 
 Everything else goes in your home, with no root: Rust, Go (1.26 or newer), Node (20.19 or newer) and uv. On arm64,

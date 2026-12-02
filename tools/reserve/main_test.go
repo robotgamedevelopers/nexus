@@ -140,8 +140,12 @@ func TestCapacityAuthorizationAndRevocation(t *testing.T) {
 	set := func(p string) error {
 		return call(ctx, strings.NewReader("{\"action\":\"set\",\"slots\":3}"), &bytes.Buffer{}, p)
 	}
-	if set("builder") == nil {
+	if err := set("builder"); err == nil {
 		t.Fatal("implicit grant")
+	} else if want := `adding the line "builder reserve.set" to ` + acl; !strings.Contains(err.Error(), want) ||
+		!strings.Contains(err.Error(), "nexus_bus_send") {
+		// The refusal names the line that grants it, its file and how to ask (capabilities.Refusal).
+		t.Fatalf("refusal %q lacks %q or how to ask", err, want)
 	}
 	if err := os.WriteFile(acl, []byte("builder reserve.set\n"), 0600); err != nil {
 		t.Fatal(err)

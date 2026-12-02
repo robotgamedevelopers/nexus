@@ -44,7 +44,7 @@ func runJob(t tool, root, ai, account, name string) error {
 		return errors.New("invalid job name")
 	}
 	if !capabilities.Granted(root, ai, "secrets.exec."+name) {
-		return errors.New("this job requires an explicit capability")
+		return capabilities.Refusal(root, ai, "secrets.exec."+name)
 	}
 	dir := root
 	for _, component := range []string{"vault-jobs", ai, account} {
@@ -215,7 +215,7 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		if len(q.Command) > 0 || len(q.Only) > 0 {
 			// Checked before anything else, so an AI without it learns nothing about the store, not even a name.
 			if !adminAI(root, ai, account) && !capabilities.Granted(root, ai, execGrant) {
-				return errors.New("requires an explicit " + execGrant + " capability")
+				return capabilities.Refusal(root, ai, execGrant)
 			}
 			host, err := machine()
 			if err != nil {
@@ -242,7 +242,7 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		return errors.New("unknown vault operation")
 	}
 	if grant != "" && !capabilities.Granted(root, ai, grant) {
-		return errors.New("requires an explicit " + grant + " capability")
+		return capabilities.Refusal(root, ai, grant)
 	}
 	// All diagnostics returned to MCP use fixed messages. Upstream commands may
 	// write paths or recovery instructions for a human; none cross this boundary.

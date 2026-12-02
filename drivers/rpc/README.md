@@ -37,6 +37,15 @@ The `project_shell` tool can read and edit project files, run Git, build, and
 test. Each command runs with the project and private scratch space as its
 writable directories. The Google login stays in the separate harness process.
 
+A Muse host keeps its connection to these tools for its whole life. When a call passes Muse's per-call
+deadline, Muse ends the connection (`mcpServer/forfeited`) and reconnects only when told: the driver tells it
+(`mcpServer/reconnect`), asks again after a refusal, and if the tools still cannot be reached, the next turn ends
+that host and starts a new one. Each drop is logged in the server's log with its cause, and the AI's next tool
+result says the connection dropped and came back (`nexus_rpc/tool_link.py`, `models/ToolLink.tla`).
+
+The AI and all of its sub-agents share one connection to these tools. Each call is answered as soon
+as it is ready, so a long call (a build over `nexus_ssh`) never holds a short one behind it.
+
 | Harness | Program and transport | Startup instructions | Subscription evidence before sending |
 | --- | --- | --- | --- |
 | Codex | `codex app-server --stdio` | Developer instructions on thread start and resume | ChatGPT account and plan from `account/read` |

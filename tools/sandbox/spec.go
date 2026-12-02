@@ -26,6 +26,7 @@ func refuse(reason, format string, a ...any) refusal {
 type spec struct {
 	reads, writes, netAllow, passEnv []string
 	denies                           []string // --deny: never reachable, even inside a grant
+	denySockets                      []string // --deny-sockets: no unix socket in it reachable, even inside a --write
 	netDeny, gpu                     bool
 	argv                             []string
 	outer                            *outerWall // the caller's outer wall (outer.go), or nil
@@ -36,6 +37,7 @@ type wall struct {
 	reads, writes []string
 	linkSpellings []string // the caller's spelling where it differs from the resolved path
 	denies        []string // --deny, as given (cleaned) and as it resolves: never reachable, even inside a grant
+	denySockets   []string // --deny-sockets, as given (cleaned) and as it resolves: no unix socket reachable there
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
 	netDeny, gpu  bool
 	noUnix        bool     // no unix socket even inside a --write: the caller named an outer wall (outer.go)
@@ -89,6 +91,29 @@ func build(s spec, goos string) (*wall, []refusal) {
 		for _, f := range forms {
 			if !slices.Contains(w.denies, f) {
 				w.denies = append(w.denies, f)
+			}
+		}
+	}
+	for _, raw := range s.denySockets {
+		c := filepath.Clean(raw)
+		switch {
+		case !filepath.IsAbs(raw):
+			bad = append(bad, refuse("bad_deny_sockets", "--deny-sockets %q is not an absolute path", raw))
+			continue
+		case c == "/":
+			bad = append(bad, refuse("bad_deny_sockets", "--deny-sockets / would close every unix socket; name the shared directory, such as /tmp"))
+			continue
+		case badPath("", c) != "":
+			bad = append(bad, refuse("bad_deny_sockets", "--deny-sockets %s %s", c, badPath("", c)))
+			continue
+		}
+		forms := []string{c}
+		if got, err := filepath.EvalSymlinks(c); err == nil && got != c {
+			forms = append(forms, got)
+		}
+		for _, f := range forms {
+			if !slices.Contains(w.denySockets, f) {
+				w.denySockets = append(w.denySockets, f)
 			}
 		}
 	}

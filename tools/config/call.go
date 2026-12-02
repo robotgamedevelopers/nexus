@@ -131,7 +131,7 @@ func call(args []string, in io.Reader, out io.Writer) error {
 	root := filepath.Dir(dir)
 	allowed := func() bool { return grant == "" || capabilities.Granted(root, actor, grant) }
 	if !allowed() {
-		return fmt.Errorf("requires explicit %s capability", grant)
+		return capabilities.Refusal(root, actor, grant)
 	}
 	if err = os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err

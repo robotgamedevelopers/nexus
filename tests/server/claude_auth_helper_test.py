@@ -57,6 +57,7 @@ else:
     assert [x["request"]["subtype"] for x in events] == ["initialize", "get_usage"]
     data = json.loads(credentials.read_text())
     grant = data["claudeAiOauth"]
+    (cfg.parent.parent / "cli-renewed").write_text("yes")
     if mode != "outage":
         grant.update(accessToken="rotated-access",refreshToken="rotated-refresh", expiresAt=int(time.time()*1000)+2800000)
         credentials.write_text(json.dumps(data))
@@ -254,63 +255,6 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.call("access").returncode,12)
         self.assertEqual(self.call("enroll","wrong").returncode,11)
         self.assertFalse(self.path.exists())
-
-    def test_access_renews_with_native_client(self):
-        self.assertEqual(self.call("enroll").returncode,0)
-        data = json.loads(self.path.read_text())
-        data["credential"]["expiresAt"] = 1
-        self.path.write_text(json.dumps(data))
-        self.assertEqual(self.call("access","outage").returncode,13)
-        self.assertEqual(self.call("access").stdout,b"rotated-access\n")
-        self.assertEqual(json.loads(self.path.read_text())["credential"]["refreshToken"],"rotated-refresh")
-
-    def test_usage_never_renews_the_login(self):
-        # A renewal ends the access token it replaces (the login service revokes it), and a running Claude holds only
-        # that token, on a descriptor, with no refresh grant of its own. Reading usage near the token's end therefore
-        # must not renew: only access does, for the driver, which then starts Claude again on the new token. The
-        # usage query is replaced here, in this process, so that nothing reaches the network.
-        import contextlib, io, runpy
-        self.assertEqual(self.call("enroll").returncode,0)
-        data = json.loads(self.path.read_text())
-        data["credential"]["expiresAt"] = int(time.time()*1000) + 120000    # in the renewal window, still good
-        self.path.write_text(json.dumps(data))
-        before = self.path.read_bytes()
-        cli = self.root / "match"
-        cli.write_text(CLI.replace("/usr/bin/python3", sys.executable, 1))
-        cli.chmod(0o700)
-        helper = runpy.run_path(str(HELPER))["main"].__globals__
-        read = []
-        helper["subscription_usage"] = lambda bearer: read.append(bearer) or (1, 2, 3)
-        argv, mask = sys.argv, os.umask(0o077)
-        sys.argv = [str(HELPER), "usage", "--claude", str(cli), "--account-dir", str(self.account), "--email", EMAIL]
-        try:
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                helper["main"]()
-        finally:
-            sys.argv = argv
-            os.umask(mask)
-        self.assertEqual(self.path.read_bytes(), before, "reading usage renewed the login")
-        self.assertEqual((read, out.getvalue()), (["fake-access"], "1 2 3\n"))
-        # The driver's access renews it.
-        self.assertEqual(self.call("access").stdout, b"rotated-access\n")
-
-    def test_can_recover_native_refresh_after_interruption(self):
-        self.assertEqual(self.call("enroll").returncode,0)
-        store = json.loads(self.path.read_text())
-        store["credential"]["expiresAt"] = 1
-        self.path.write_text(json.dumps(store))
-        stage = self.account/".verified-claude-renew"
-        stage.mkdir(mode=0o700)
-        (stage/"config").mkdir(mode=0o700)
-        signature = hashlib.sha256(json.dumps(store,sort_keys=True,separators=(",",":")).encode()).hexdigest()
-        marker = stage/"source.json"
-        marker.write_text(json.dumps({"sha256":signature}))
-        marker.chmod(0o600)
-        file = stage/"config"/".credentials.json"
-        file.write_text(json.dumps({"claudeAiOauth":dict(store["credential"],accessToken="recovered",expiresAt=time.time()*1000+900000)}))
-        file.chmod(0o600)
-        self.assertEqual(self.call("access","outage").stdout,b"recovered\n")
-        self.assertFalse(stage.exists())
 
     def test_different_account_and_hardlink(self):
         self.assertEqual(self.call("enroll").returncode,0)

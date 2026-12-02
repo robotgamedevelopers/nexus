@@ -14,6 +14,7 @@ import tempfile
 
 from . import broker_tools, bus_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, sprint_tool, toolkit
 from .account_runtime import nova_reserve_dir, nova_stand_ins
+from .tool_link import with_note
 from .antigravity_account import write_project_agents
 from .git_grant import SOCKET_ROOT
 from .grok_account import WORKER as GROK_WORKER
@@ -224,122 +225,32 @@ def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_r
     return {"path": path, "reads": reads, "env": env, "reserve": reserve()}
 
 
-# ssh -G options a host's block keeps as they are; the file options are linked into the view, and the rest of
-# what ssh -G prints is ssh's defaults.
-_SSH_KEEP = ("hostname", "user", "port", "identitiesonly", "hostkeyalias", "proxyjump", "stricthostkeychecking",
-             "connecttimeout", "serveraliveinterval", "serveralivecountmax")
-_SSH_FILES = ("identityfile", "certificatefile", "userknownhostsfile")
+# What ssh, scp and sftp say in the wall (ssh_stand_ins): the wall holds no ssh key, by design (Glenn, 2026-11-29:
+# keys stay unreadable), so the real programs could only fail on a key or a known_hosts the wall refuses to read.
+_SSH_STAND_IN = """#!/bin/sh
+# Written by the Nexus rpc driver (project_tools.ssh_stand_ins): {program} in your project shell.
+echo "{program}: your project shell has no ssh keys, by design. Use the nexus_ssh tool, which runs on the person's ssh \\
+setup: {use}. For a long build, run waits up to timeoutSeconds and returns a job id to wait on; the command is never \\
+stopped. git pull and git push to GitHub work here as they are (git@github.com:owner/repo, \\
+https://github.com/owner/repo)." >&2
+exit 255
+"""
+_SSH_USES = {
+    "ssh": "action run with host and command, then action wait with the job id for a long one",
+    "scp": "action copy_to (host, path, remote) to send a file, action copy_from to fetch one",
+    "sftp": "action copy_from (host, remote, path) to fetch a file, action copy_to to send one",
+}
 
 
-def ssh_hosts(ssh_dir):
-    """The concrete host aliases of the login's ssh config and the files it includes: no pattern or negation."""
-    hosts, seen = [], set()
-
-    def read(path, depth):
-        if depth > 8 or path in seen:
-            return
-        seen.add(path)
-        try:
-            lines = path.read_text(errors="replace").splitlines()
-        except OSError:
-            return
-        for line in lines:
-            words = line.replace("=", " ", 1).split()
-            if len(words) < 2:
-                continue
-            key = words[0].lower()
-            if key == "host":
-                hosts.extend(w for w in words[1:] if not any(c in w for c in "*?!%\"") and w not in hosts)
-            elif key == "include":
-                for pattern in words[1:]:
-                    pattern = os.path.expanduser(pattern)
-                    pattern = pattern if os.path.isabs(pattern) else str(ssh_dir / pattern)
-                    for match in sorted(Path("/").glob(pattern.lstrip("/"))):
-                        read(match, depth + 1)
-
-    read(ssh_dir / "config", 0)
-    return hosts
-
-
-def ssh_settings(host, ssh="/usr/bin/ssh", timeout=10):
-    """What the login's ssh resolves for one host (ssh -G connects nowhere), as option -> values."""
-    try:
-        out = subprocess.run([ssh, "-G", "--", host], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, timeout=timeout, check=True, start_new_session=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    settings = {}
-    for line in out.decode(errors="replace").splitlines():
-        key, _, value = line.partition(" ")
-        if key in _SSH_KEEP or key in _SSH_FILES:
-            settings.setdefault(key, []).extend(value.split(" ") if key == "userknownhostsfile" else [value])
-    return settings
-
-
-def ssh_view(view, ssh_dir=None, resolve=ssh_settings):
-    """A private copy of the login's ssh setup, as a Claude room's shell uses it, in `view`: a flattened config for
-    every host alias, and a hard link to each certificate and known-hosts file it names that exists and to each
-    identity's public key (never the private one). ssh
-    scp and sftp on the shell's PATH (view/bin) use that config. The wall grants `view` read-only, never ~/.ssh: the
-    wall grants only directories, and a hard link to a file is that file. Returns the files linked (their real paths), or None with no ssh config."""
-    ssh_dir = Path(ssh_dir or Path(pwd.getpwuid(os.getuid()).pw_dir) / ".ssh")
-    hosts = ssh_hosts(ssh_dir)
-    if not hosts:
-        return None
-    names, linked = {}, []
-
-    def link(value):
-        source = Path(os.path.expanduser(value))
-        if not source.is_absolute() or "%" in value:
-            return None
-        try:
-            source = source.resolve(strict=True)
-            if not source.is_file():
-                return None
-            if source not in names:
-                name = source.name
-                while name in names.values() or name in ("config", "bin"):
-                    name = "_" + name
-                os.link(source, view / name)
-                names[source] = name
-                linked.append(source)
-        except OSError:
-            return None
-        return str(view / names[source])
-
-    blocks = []
-    for host in hosts:
-        settings = resolve(host)
-        if not settings:
-            continue
-        lines = [f"Host {host}"]
-        for key in _SSH_KEEP:
-            for value in settings.get(key, []):
-                if value and value != "none" and "\n" not in value:
-                    lines.append(f'  {key} "{value}"')
-        for key in _SSH_FILES:
-            values = settings.get(key, [])
-            if key == "identityfile":
-                # Never a private key in the wall (Glenn, 2026-11-29: keys stay unreadable): its public half only,
-                # and ssh to the fleet goes through the nexus_ssh tool (broker_tools.py).
-                values = [v + ".pub" for v in values]
-            files = [f for f in map(link, values) if f]
-            if key == "userknownhostsfile":
-                files = files or ["/dev/null"]
-                lines.append(f"  {key} " + " ".join(f'"{f}"' for f in files))
-            else:
-                lines += [f'  {key} "{f}"' for f in files]
-        # The wall refuses to bind a unix socket, so the room has no master of its own, and the login's are in ~/.ssh.
-        lines += ["  controlmaster no", "  controlpath none", "  updatehostkeys no"]
-        blocks.append("\n".join(lines))
-    (view / "config").write_text("\n\n".join(blocks) + "\n")
-    (view / "config").chmod(0o600)
-    (view / "bin").mkdir(mode=0o700)
-    for program in ("ssh", "scp", "sftp"):
-        wrapper = view / "bin" / program
-        wrapper.write_text(f"#!/bin/sh\nexec /usr/bin/{program} -F '{view}/config' \"$@\"\n")
-        wrapper.chmod(0o700)
-    return linked
+def ssh_stand_ins(folder):
+    """ssh, scp and sftp for the walled shell's PATH, first, in `folder`: each says to use nexus_ssh, which runs outside
+    the wall on the person's ssh setup (broker_tools), and exits 255 as ssh does when it cannot connect (Emma,
+    2026-12-01: a script that shells out to `ssh <bench>` failed with an opaque key-permission error). git reaches
+    GitHub through its grant (git_grant.py), never ssh; a GIT_SSH_COMMAND the AI sets is git's own."""
+    for program, use in _SSH_USES.items():
+        path = Path(folder) / program
+        path.write_text(_SSH_STAND_IN.format(program=program, use=use))
+        path.chmod(0o700)
 
 
 def shell_command(wall, root, scratch, command, setup=None):
@@ -362,6 +273,10 @@ def shell_command(wall, root, scratch, command, setup=None):
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]
+    # The machine's /tmp, as it resolves (/private/tmp on macOS): written, as AGENTS.md has it (the work dir and tmp),
+    # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
+    tmp = str(Path("/tmp").resolve())
+    argv += ["--write", tmp, "--deny-sockets", tmp]
     for name in ["TMPDIR", "TMPPREFIX", *setup["env"]]:
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
@@ -428,9 +343,9 @@ def listed_tools(*, shell=False, broker=None, toolkit_path=None, reserve=None, f
     return tools
 
 
-def progress_to(writer, params):
+def progress_to(send, params):
     """A tool's output streamed to the harness as it comes: an MCP progress notification per line, when the call
-    carried a progressToken, else nothing (the result still carries the output)."""
+    carried a progressToken, else nothing (the result still carries the output). `send` writes one message."""
     meta = params.get("_meta")
     token = meta.get("progressToken") if isinstance(meta, dict) else None
     if not isinstance(token, (str, int)) or isinstance(token, bool):
@@ -440,11 +355,55 @@ def progress_to(writer, params):
     async def progress(line):
         nonlocal count
         count += 1
-        note = {"jsonrpc": "2.0", "method": "notifications/progress",
-                "params": {"progressToken": token, "progress": count, "message": line}}
-        writer.write(json.dumps(note).encode() + b"\n")
-        await writer.drain()
+        await send({"jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": {"progressToken": token, "progress": count, "message": line}})
     return progress
+
+
+async def answer_each(reader, writer, respond):
+    """Serve one harness connection: read its JSON-RPC lines and answer each request (respond(msg, send) -> the
+    reply) on `writer`, one line each, whole. `send` writes one message; a notification (no id) is not answered.
+
+    Each request is answered in a task of its own, as soon as it is ready, in whatever order: a harness and all of its
+    sub-agents share this one connection, so a call that runs for minutes (a build over nexus_ssh) never holds the
+    others behind it (Emma, 2026-12-01: the main session's project_shell and nexus_bus_send timed out at the harness's
+    3 minutes behind a sub-agent's build). JSON-RPC matches answers to requests by id. A tool that fails in a way
+    respond does not answer is still answered, with the error and its cause. At the end of the stream the calls still
+    running finish and are answered before the connection closes; a cancelled connection cancels them."""
+    lock = asyncio.Lock()
+    running = set()
+
+    async def send(message):
+        async with lock:
+            writer.write(json.dumps(message).encode() + b"\n")
+            await writer.drain()
+
+    async def answer(msg):
+        try:
+            reply = await respond(msg, send)
+        except Exception as error:  # never a call left unanswered: the harness would wait out its deadline
+            print(f"nexus_project: {msg.get('method')} failed: {type(error).__name__}: {error}", file=sys.stderr,
+                  flush=True)
+            reply = {"jsonrpc": "2.0", "id": msg["id"],
+                     "error": {"code": -32603, "message": f"Project tool failed: {type(error).__name__}: {error}"}}
+        try:
+            await send(reply)
+        except ConnectionError:
+            pass
+
+    try:
+        while line := await reader.readline():
+            msg = json.loads(line)
+            if "id" not in msg:
+                continue
+            task = asyncio.create_task(answer(msg))
+            running.add(task)
+            task.add_done_callback(running.discard)
+        await asyncio.gather(*running)
+    finally:
+        for task in list(running):
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
 
 
 def _room_link(base, sid):
@@ -477,7 +436,7 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None):
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -500,85 +459,90 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
     room = resumed_room(room_base, resume) or Path(tempfile.mkdtemp(dir=room_base, prefix="project-"))
     with tempfile.TemporaryDirectory(dir=SOCKET_ROOT, prefix="nxm-") as ipc, \
             tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
-            tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as view:
-        # The ssh view is beside the account's room, never in it: the vendor's own sandbox does not read it.
+            tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as stand_ins:
+        # ssh, scp and sftp in the wall name nexus_ssh (ssh_stand_ins). Beside the account's room, never in it.
         if setup and not admin:
-            view = Path(view).resolve()
-            if await asyncio.to_thread(ssh_view, view) is not None:
-                setup = {**setup, "path": f"{view}/bin:{setup['path']}", "reads": [*setup["reads"], view]}
+            stand_ins = Path(stand_ins).resolve()
+            ssh_stand_ins(stand_ins)
+            setup = {**setup, "path": f"{stand_ins}:{setup['path']}", "reads": [*setup["reads"], stand_ins]}
         socket =Path(ipc).resolve() / "mcp"
         clients = set()
+
+        async def respond(msg, send):
+            reply = {"jsonrpc": "2.0", "id": msg["id"]}
+            try:
+                method, params = msg.get("method"), msg.get("params", {})
+                if method == "initialize":
+                    result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
+                              "serverInfo": {"name": "nexus_project", "version": "1"}}
+                elif method == "ping":
+                    result = {}
+                elif method == "tools/list":
+                    result = {"tools": listed_tools(
+                        shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
+                        fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
+                        nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
+                        sender=sender)}
+                elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
+                    # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
+                    # A copy reads from or lands in the AI's work directory or its tmp (its TMPDIR and /tmp).
+                    result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
+                                                     tmp=(scratch, "/tmp"))
+                elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
+                    result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
+                elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
+                    result = await asyncio.to_thread(reserve_tool.call, reserve, params.get("arguments", {}))
+                elif method == "tools/call" and sprint and params.get("name") == sprint_tool.NAME:
+                    result = await asyncio.to_thread(sprint_tool.call, sprint, params.get("arguments", {}))
+                elif method == "tools/call" and fleet_config and params.get("name") == config_tool.NAME:
+                    result = await asyncio.to_thread(config_tool.call, fleet_config, params.get("arguments", {}))
+                elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
+                    result = await asyncio.to_thread(vault_tool.call, vault, params.get("arguments", {}))
+                elif method == "tools/call" and vault and params.get("name") == registry_tool.NAME:
+                    result = await asyncio.to_thread(registry_tool.call, vault, params.get("arguments", {}))
+                elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
+                    result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
+                elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
+                    result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
+                elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
+                      and (params["name"] != "nexus_sandbox" or sandbox)):
+                    result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
+                                                  progress_to(send, params), fleet=nova_fleet)
+                elif method == "tools/call" and root and params.get("name") == COMMAND:
+                    result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
+                elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
+                    result = await query_bus(params.get("arguments"))
+                elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
+                    # A reply to a nova-bus message goes back over the nova-bus, threaded with --re,
+                    # when this AI holds a sender grant; Nexus-native ids stay native.
+                    if sender and bus_tool.bus_reply(params.get("arguments")):
+                        result = await asyncio.to_thread(bus_tool.respond, sender, msg)
+                    else:
+                        result = await native_send(bus_tool.native_args(params.get("arguments")))
+                elif method == "tools/call" and sender and params.get("name") == bus_tool.TOOL:
+                    result = await asyncio.to_thread(bus_tool.respond, sender, msg)
+                else:
+                    reply["error"] = {"code": -32601, "message": "Unknown project tool or method"}
+                if "error" not in reply:
+                    # The first result after the connection came back says so (tool_link).
+                    reply["result"] = with_note(result, link) if method == "tools/call" else result
+            except (KeyError, TypeError, OSError, ValueError, TimeoutError):
+                reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
+            return reply
 
         async def serve(reader, writer):
             task = asyncio.current_task()
             clients.add(task)
             try:
-                while line := await reader.readline():
-                    msg = json.loads(line)
-                    if "id" not in msg:
-                        continue
-                    reply = {"jsonrpc": "2.0", "id": msg["id"]}
-                    try:
-                        method, params = msg.get("method"), msg.get("params", {})
-                        if method == "initialize":
-                            result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
-                                      "serverInfo": {"name": "nexus_project", "version": "1"}}
-                        elif method == "ping":
-                            result = {}
-                        elif method == "tools/list":
-                            result = {"tools": listed_tools(
-                                shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
-                                fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
-                                nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
-                                sender=sender)}
-                        elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
-                            # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
-                            # A copy reads from or lands in the AI's work directory or its tmp (its TMPDIR and /tmp).
-                            result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
-                                                             tmp=(scratch, "/tmp"))
-                        elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
-                            result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
-                        elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
-                            result = await asyncio.to_thread(reserve_tool.call, reserve, params.get("arguments", {}))
-                        elif method == "tools/call" and sprint and params.get("name") == sprint_tool.NAME:
-                            result = await asyncio.to_thread(sprint_tool.call, sprint, params.get("arguments", {}))
-                        elif method == "tools/call" and fleet_config and params.get("name") == config_tool.NAME:
-                            result = await asyncio.to_thread(config_tool.call, fleet_config, params.get("arguments", {}))
-                        elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
-                            result = await asyncio.to_thread(vault_tool.call, vault, params.get("arguments", {}))
-                        elif method == "tools/call" and vault and params.get("name") == registry_tool.NAME:
-                            result = await asyncio.to_thread(registry_tool.call, vault, params.get("arguments", {}))
-                        elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
-                            result = await asyncio.to_thread(cairn_tool.call, cairn, params.get("arguments", {}))
-                        elif method == "tools/call" and roadmap and params.get("name") == roadmap_tool.NAME:
-                            result = await asyncio.to_thread(roadmap_tool.call, roadmap, params.get("arguments", {}))
-                        elif (method == "tools/call" and nova and params.get("name") in nova_tool.TOOLS
-                              and (params["name"] != "nexus_sandbox" or sandbox)):
-                            result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
-                                                          progress_to(writer, params), fleet=nova_fleet)
-                        elif method == "tools/call" and root and params.get("name") == COMMAND:
-                            result = await shell(wall, root, scratch, params["arguments"]["command"], setup)
-                        elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
-                            result = await query_bus(params.get("arguments"))
-                        elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
-                            # A reply to a nova-bus message goes back over the nova-bus, threaded with --re,
-                            # when this AI holds a sender grant; Nexus-native ids stay native.
-                            if sender and bus_tool.bus_reply(params.get("arguments")):
-                                result = await asyncio.to_thread(bus_tool.respond, sender, msg)
-                            else:
-                                result = await native_send(bus_tool.native_args(params.get("arguments")))
-                        elif method == "tools/call" and sender and params.get("name") == bus_tool.TOOL:
-                            result = await asyncio.to_thread(bus_tool.respond, sender, msg)
-                        else:
-                            reply["error"] = {"code": -32601, "message": "Unknown project tool or method"}
-                        if "error" not in reply:
-                            reply["result"] = result
-                    except (KeyError, TypeError, OSError, ValueError, TimeoutError):
-                        reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
-                    writer.write(json.dumps(reply).encode() + b"\n")
-                    await writer.drain()
-            except (ConnectionError, ValueError):
-                pass
+                await answer_each(reader, writer, respond)
+            except ConnectionError:
+                pass    # the harness's end went away; a forfeit says so itself (tool_link)
+            except Exception as error:  # the Nexus side ends the connection: never silently (tool_link)
+                if link is not None:
+                    await link.dropped(f"{type(error).__name__}: {str(error)[:200]}")
+                else:
+                    print(f"nexus_project: the tool connection ended: {type(error).__name__}: {str(error)[:200]}",
+                          file=sys.stderr, flush=True)
             finally:
                 clients.discard(task)
                 writer.close()
