@@ -6963,7 +6963,8 @@ struct Builder {
                     if (type != view.windowApp.types.end()) {
                         auto draw = view.nativeTabs.find(type->second.native);
                         if (draw != view.nativeTabs.end()) {
-                            draw->second(kit, window, model, asking == nullptr);
+                            const PrLayoutNode field = draw->second(kit, window, model, asking == nullptr);
+                            if (field != kPrLayoutNodeNone) view.textFields.push_back(field);
                             break;
                         }
                     }

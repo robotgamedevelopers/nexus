@@ -7,7 +7,8 @@
 #include <map>
 
 namespace nexus {
-using NativeTabDraw = void (*)(PrKit*, PrLayoutNode, Model&, bool canFocus);
+// Draws a native tab's body; returns its text field, if it has one, or kPrLayoutNodeNone (View::textFields).
+using NativeTabDraw = PrLayoutNode (*)(PrKit*, PrLayoutNode, Model&, bool canFocus);
 using NativeTabs = std::map<std::string, NativeTabDraw>;
 PrLayoutNode drawTabTextArea(PrKit* kit, PrLayoutNode parent, Model& model, bool canFocus);
 }
