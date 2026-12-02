@@ -336,7 +336,8 @@ bool trayWindow() {
     wchar_t path[MAX_PATH];
     HICON large = nullptr, little = nullptr;
     if (GetModuleFileNameW(nullptr, path, MAX_PATH) != 0) ExtractIconExW(path, 0, &large, &little, 1);
-    gTrayIcon = little != nullptr ? little : LoadIconW(nullptr, MAKEINTRESOURCEW(32512))   // IDI_APPLICATION, as UTF-16 (nexus builds without UNICODE);
+    // 32512 is IDI_APPLICATION, named as UTF-16: nexus builds without UNICODE, where IDI_APPLICATION is narrow.
+    gTrayIcon = little != nullptr ? little : LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
     gBalloonIcon = large != nullptr ? large : gTrayIcon;
     std::atexit(removeTrayAtExit);
     return true;

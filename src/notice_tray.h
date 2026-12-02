@@ -32,7 +32,7 @@ public:
         std::uint64_t session = 0;
     };
 
-    // A notice for `session` (FrameHost::notify): its balloon shows, the icon first if there was none. 0 changes nothing.
+    // A notice for `session` (FrameHost::notify): its balloon shows, the icon first if there was none; 0 changes none.
     Change post(std::uint64_t session);
     // `session`'s notice withdrawn (its mark was read somewhere): its balloon goes if it is up, and the icon with the
     // last outstanding notice. A session with none changes nothing.
