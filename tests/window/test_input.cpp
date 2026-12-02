@@ -8951,58 +8951,155 @@ void cleanNoticePresentation() {
     CHECK(h.view.help.open && helpText(h.view.help.sheet).find("/goal <text>") != std::string::npos);
 }
 
-void activeGoalBubble() {
-    Harness h({AIInfo{"test", "m1"}}, true);
+// The active goal (Builder::goalOverlay; Glenn, 2026-12-02: "It should be a visual outline, of ONLY THE GOAL TEXT",
+// "put the goal TOP center", "inside the output window.", "bold.", "white.", "outline is the glowing prompt color.
+// (orange)." and "it can be at most 1/3rd of the display."): only the goal's text, its outline hugging it, centred at
+// the output area's top, over the transcript and taking no layout space. Plant: the label back, the box back in the
+// footer, the outline round a wider box, or the box in the transcript's flow, and this goes red.
+void activeGoalOverlay() {
+    Harness h({AIInfo{"test", "m1"}, AIInfo{"other", "m2"}}, true);
     h.display.headroom = h.display.potentialHeadroom = 4;
     h.view.savingPower = true; // The laptop is idle on battery for every pulse check below.
     std::string goal = "Keep improving the client.";
     int cancels = 0;
-    h.view.goal = [&](std::size_t) { return goal; };
+    h.view.goal = [&](std::size_t id) { return id == h.model.tab(0).id ? goal : std::string(); };
     h.view.cancelGoal = [&] { ++cancels; goal.clear(); };
-    h.type("held message"); h.enter(); h.type("draft"); h.frame();
-    const auto goalText = h.findText(h.window(), goal);
+    for (int n = 0; n < 3; ++n) h.model.append(0, {EntryKind::AI, "A reply."});
+    h.type("held message"); h.enter(); h.type("draft");
+    // The transcript's layout with no goal, then with one: the same, to the pixel.
+    std::string shown = goal;
+    goal.clear(); h.frame(); h.frame();
+    CHECK(h.view.goalBox == kPrLayoutNodeNone);
     const auto held = h.findText(h.window(), "held message");
-    CHECK(goalText != kPrLayoutNodeNone);
     CHECK(held != kPrLayoutNodeNone);
-    CHECK(h.hasText(h.window(), "Active goal · every 5 minutes"));
-    if (!goalText || !held) return;
-    CHECK(h.bounds(held).bottom <= h.bounds(goalText).top);
-    CHECK(h.bounds(goalText).bottom <= h.bounds(h.view.promptBox).top);
-    const auto findBubble = [&]() -> PrLayoutNode {
-        const auto text = h.findText(h.window(), goal);
-        auto node = text ? prLayoutNodeParent(h.tree, text) : kPrLayoutNodeNone;
-        while (node != kPrLayoutNodeNone) {
-            const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
-            const auto d = prLayoutDecorationStyleRecord(h.tree, r.groups[PrLayoutGroup_Decoration]);
-            if (d.borderStyle[0] == PrDrawBorderStyle_Solid) return node;
-            node = prLayoutNodeParent(h.tree, node);
-        }
-        return kPrLayoutNodeNone;
+    if (!held) return;
+    const PrRect before[] = {h.bounds(h.view.transcript), h.bounds(h.view.conversation), h.bounds(held),
+                             h.bounds(h.view.promptBox)};
+    goal = shown; h.frame(); h.frame();
+    const PrRect after[] = {h.bounds(h.view.transcript), h.bounds(h.view.conversation), h.bounds(held),
+                            h.bounds(h.view.promptBox)};
+    for (int i = 0; i < 4; ++i)
+        CHECK(near(before[i].left, after[i].left) && near(before[i].top, after[i].top) &&
+              near(before[i].right, after[i].right) && near(before[i].bottom, after[i].bottom));
+    const auto box = h.view.goalBox;
+    CHECK(box != kPrLayoutNodeNone);
+    if (!box) return;
+    // Nothing but the text: one child, the goal's own text, and no label.
+    CHECK(h.findText(box, goal) != kPrLayoutNodeNone && !h.hasText(h.window(), "Active goal · every 5 minutes"));
+    const auto text = h.findText(box, goal);
+    if (!text) return;
+    const auto& s = h.look.transcriptStyle;
+    float k = h.look.ui.scale(h.look.textSteps);
+    const auto checkPlace = [&] {
+        k = h.look.ui.scale(h.look.textSteps);
+        // The panel's top at rest: where it stands, or, overflowing (its column taller than it), footer_padding under the
+        // line it then meets (the panel's top less its outline).
+        const auto column = h.bounds(prLayoutNodeParent(h.tree, h.view.conversation)), panel = h.bounds(h.view.transcript);
+        const bool flush = column.bottom - column.top > panel.bottom - panel.top + 0.5f;
+        const float rest = flush ? panel.top + h.look.ui.output_border_width + h.look.ui.footer_padding * k : panel.top;
+        const auto leaf = h.findText(h.view.goalBox, h.view.goal(h.model.tab(0).id));
+        const auto b = h.bounds(h.view.goalBox), t = h.bounds(prLayoutNodeParent(h.tree, leaf)), line = h.bounds(leaf);
+        const auto area = h.bounds(h.view.transcript);
+        const float inset = (s.goalOutlineWidth + s.goalPadding) * k;
+        // The outline hugs the text: its bounds are the text's plus the padding and the outline, evenly, and the text's
+        // box is as wide as its widest line (to the pixel the measure spares).
+        CHECK(near(b.left, t.left - inset) && near(b.right, t.right + inset));
+        CHECK(near(b.top, t.top - inset) && near(b.bottom, t.bottom + inset));
+        CHECK((t.right - t.left) - (line.right - line.left) < 2.5f);
+        // Centred across the output area, inside it, footer_padding below its top edge.
+        CHECK(near((b.left + b.right) / 2, (area.left + area.right) / 2));
+        // footer_padding under the panel's top at rest, which is where it stands until the transcript overflows.
+        CHECK(near(b.top, rest + h.look.ui.footer_padding * k));
+        if (!near(b.left, t.left - inset) || !near(b.top, t.top - inset) || !near(b.top, rest + h.look.ui.footer_padding * k))
+            std::fprintf(stderr, "goal box %g %g %g %g text %g %g %g %g line %g %g area %g %g %g %g rest %g inset %g k %g\n",
+                b.left, b.top, b.right, b.bottom, t.left, t.top, t.right, t.bottom, line.left, line.right,
+                area.left, area.top, area.right, area.bottom, rest, inset, k);
+        CHECK(b.right - b.left <= (area.right - area.left) * s.goalMaxWidthFraction + 0.5f);
+        CHECK(b.bottom - b.top <= (area.bottom - area.top) * s.goalMaxHeightFraction + 0.5f);
     };
-    CHECK(findBubble() != kPrLayoutNodeNone);
-    if (!findBubble()) return;
+    checkPlace();
+    // Bold, in goal_ink.
+    {
+        const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, prLayoutNodeParent(h.tree, text)));
+        const auto font = prLayoutFontStyleRecord(h.tree, r.groups[PrLayoutGroup_Font]).font;
+        CHECK(font && near(prTextFontStyle(font).weight, h.look.ui.bold_weight));
+        CHECK(colorMatches(prColorFromColor16(prLayoutColorStyleRecord(h.tree, r.groups[PrLayoutGroup_Color]).color), s.goalInk));
+    }
+    // Drawn over the transcript: fixed (no layout space), stacked over the bubbles, and after the transcript in the tree.
+    {
+        const auto layer = prLayoutNodeParent(h.tree, box);
+        const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, layer));
+        CHECK(prLayoutBoxStyleRecord(h.tree, r.groups[PrLayoutGroup_Box]).position == PrLayoutPosition_Fixed);
+        CHECK(prLayoutEffectStyleRecord(h.tree, r.groups[PrLayoutGroup_Effect]).zIndex >= 2);
+        CHECK(prLayoutColorStyleRecord(h.tree, r.groups[PrLayoutGroup_Color]).pointerEvents == PrLayoutPointerEvents_None);
+        // After the transcript among the window's children.
+        auto branch = h.view.transcript;
+        while (branch != kPrLayoutNodeNone && prLayoutNodeParent(h.tree, branch) != prLayoutNodeParent(h.tree, layer))
+            branch = prLayoutNodeParent(h.tree, branch);
+        bool after = false;
+        for (auto n = branch; n != kPrLayoutNodeNone && !after; n = prLayoutNodeNextSibling(h.tree, n)) after = n == layer;
+        CHECK(branch != kPrLayoutNodeNone && after);
+    }
+    // The outline is the prompt caret's orange, pulsing, past SDR on a display with headroom.
     auto borderColor = [&] {
-        const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, findBubble()));
+        const auto r = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, h.view.goalBox));
         const auto b = prLayoutBoxStyleRecord(h.tree, r.groups[PrLayoutGroup_Box]);
-        CHECK(prLayoutUnitToPx(b.border[0]) >= 4);
+        CHECK(near(prLayoutUnitToPx(b.border[0]), s.goalOutlineWidth * k));
         return prColorFromColor16(prLayoutDecorationStyleRecord(h.tree, r.groups[PrLayoutGroup_Decoration]).borderColor[0]);
     };
-    h.time = -1.0 / 60; h.frame(); const auto low = borderColor();
-    h.time = 0.8 - 1.0 / 60; h.frame(); const auto high = borderColor();
-    CHECK(low.r < 1 && high.r > 1 && high.r > high.g && high.g > high.b);
-    // The outline keeps the prompt's orange pulse (promptPulse); the caret itself is now a one-pip scanner lamp
-    // (caretIsTheBluePipOutOfPhase), so the two are no longer compared.
-    h.time = 90 - 1.0 / 60; h.frame(); const auto laterLow = borderColor();
-    h.time = 90.8 - 1.0 / 60; h.frame(); const auto laterHigh = borderColor();
-    CHECK(std::abs(laterLow.r - low.r) < 0.01 && std::abs(laterHigh.r - high.r) < 0.01);
+    h.time = 1000.0; h.frame(); const auto one = borderColor();
+    h.time = 1000.0 + s.scannerSeconds / 2; h.frame(); const auto two = borderColor();
+    const auto high = one.r > two.r ? one : two, low = one.r > two.r ? two : one;
+    CHECK(high.r > 1 && high.r > high.g && high.g > high.b && low.r < high.r);
     CHECK(h.view.energyAnimating && windowWantsFrame(h.view));
-    const auto top = h.bounds(findBubble()).top;
+    // It does not move as the transcript grows and scrolls under it.
+    const auto top = h.bounds(box);
     for (int n = 0; n < 30; ++n) h.model.append(0, {EntryKind::AI, "Another reply."});
+    h.frame(); h.frame();
+    CHECK(near(h.bounds(h.view.goalBox).top, top.top) && near(h.bounds(h.view.goalBox).left, top.left));
+    prLayoutNodeSetScroll(h.tree, h.view.transcript, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(40)});
     h.frame();
-    CHECK(near(h.bounds(findBubble()).top, top));
+    CHECK(near(h.bounds(h.view.goalBox).top, top.top));
+    // Hide mode, on and off, shows it.
+    for (const bool hide : {true, false}) {
+        h.view.hideMode = hide; h.frame(); h.frame();
+        CHECK(h.view.goalBox != kPrLayoutNodeNone);
+    }
+    // Larger text: the same placement rules at the new scale.
+    h.larger(); h.frame(); h.frame();
+    checkPlace();
+    h.smaller(); h.frame(); h.frame();
+    // A long goal wraps inside a third of the area's width, and past a third of its height ends with "…".
+    goal.clear();
+    for (int n = 0; n < 60; ++n) goal += "Keep improving the client and verify each change. ";
+    h.frame(); h.frame();
+    {
+        std::string drawn;
+        const std::function<void(PrLayoutNode)> collect = [&](PrLayoutNode n) {
+            if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Text) {
+                const PrStringView t = prLayoutNodeText(h.tree, n);
+                if (t.data) drawn.append(t.data, t.size);
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c)) collect(c);
+        };
+        collect(h.view.goalBox);
+        CHECK(drawn.size() < goal.size() && drawn.ends_with("…") && goal.starts_with(drawn.substr(0, drawn.size() - 3)));
+        const auto b = h.bounds(h.view.goalBox), area = h.bounds(h.view.transcript);
+        CHECK(b.right - b.left <= (area.right - area.left) * s.goalMaxWidthFraction + 0.5f);
+        CHECK(b.bottom - b.top <= (area.bottom - area.top) * s.goalMaxHeightFraction + 0.5f);
+        CHECK(b.bottom - b.top > (area.bottom - area.top) * s.goalMaxHeightFraction / 2);
+    }
+    goal = shown;
+    // Only in the tab whose session has a goal.
+    h.model.select_tab(1); h.frame(); h.frame();
+    CHECK(h.view.goalBox == kPrLayoutNodeNone);
+    h.model.select_tab(0); h.frame(); h.frame();
+    CHECK(h.view.goalBox != kPrLayoutNodeNone);
+    // Command-Delete asks the server to stop it; it goes when the state says it went.
     h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand); h.frame();
     CHECK(cancels == 1 && h.active().held.empty() && h.active().draft.empty());
-    CHECK(!h.hasText(h.window(), "Active goal · every 5 minutes"));
+    h.frame();
+    CHECK(h.view.goalBox == kPrLayoutNodeNone);
 }
 
 void promptReturnsToLatest() {
@@ -9221,7 +9318,8 @@ void idlePulseAndConfiguration(const char* active, const char* disabled) {
     CHECK(near(fillOf(h, h.window()).a, 0.9f));
     CHECK(near(h.kit->theme.types[PrKitTextRole_Body].size, 30));
     CHECK(h.look.ui.bubble_padding_x == 12 && h.look.ui.entry_gap == 22);
-    CHECK(h.look.words.server_title == "Choose a host" && h.look.transcriptStyle.goalLabel == "Persistent task");
+    CHECK(h.look.words.server_title == "Choose a host" && h.look.transcriptStyle.goalInk == 0x123456 &&
+        h.look.transcriptStyle.goalMaxWidthFraction == 0.5f);   // and the retired goal_label is still read, not refused
     CHECK(h.look.transcriptStyle.goalOutlineWidth == 6 && !h.look.transcriptStyle.toolChevron);
     CHECK(h.look.transcriptStyle.toolInks.at("Edit") == 0x9876ab);
     h.model.pop_held(h.model.active()); h.type("custom send key");
@@ -9525,7 +9623,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--compact-header") { compactHeader(); return failures ? 1 : 0; }
     if (argc == 4 && std::string(argv[1]) == "--ui-config") { idlePulseAndConfiguration(argv[2], argv[3]); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--list-select") { listItemSelectionLeavesOutTheMarker(); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalBubble(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--goal") { activeGoalOverlay(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--clean-notices") { cleanNoticePresentation(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--prompt-follow") { promptReturnsToLatest(); return failures ? 1 : 0; }
     if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--centered-accounts") {

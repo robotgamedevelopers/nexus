@@ -825,11 +825,11 @@ effort, home repository and working directories. The AI-driver wrapper publishes
 metadata from nova-config and its launch arguments. An unavailable field is identified in the notice.
 
 The prompt insertion point is a rounded orange segment drawn as a one-pip scanner lamp: the scanner's lamp, glow and
-rim in `prompt_style.caret_ink`, its brightness the one-pip scanner's pulse (`transcript_style.scanner_curve`,
+rim in `prompt_style.caret_ink` (the active goal's outline is drawn in the same lamp, its glow and its pulse), its brightness the one-pip scanner's pulse (`transcript_style.scanner_curve`,
 `scanner_seconds`, `scanner_pulse_floor`, `scanner_peak`; `ui_style` `scanner_glow_*` and `scanner_core`) half a cycle
 out of phase with the scanner's, on the scanner's clock, so when the blue pip is bright the orange is dim (Glenn,
 2026-11-30; `PipPulse` in `src/scanner_glow.h`). Its width is `prompt_style.caret_aspect` times its height (default 0.618034). Positive `caret_offset_y` lowers the cursor in points before zoom. Set `caret_height` (1–28 points before zoom) and `caret_radius` (0–32 points) in the same object.
-`caret_peak`, `caret_seconds` (0.4–10 seconds per pulse), `caret_curve`, `caret_hold` and `caret_fall_ratio` set the orange pulse of the active goal's outline, the selection and the connecting label: it rises for two thirds of the moving part of each cycle, holds at both maximum and minimum brightness for `caret_hold` seconds each (default 0.1, capped at 45% of the cycle per hold), and fades over `caret_fall_ratio` times the rise duration (default 0.5).
+`caret_peak`, `caret_seconds` (0.4–10 seconds per pulse), `caret_curve`, `caret_hold` and `caret_fall_ratio` set the orange pulse of the selection and the connecting label: it rises for two thirds of the moving part of each cycle, holds at both maximum and minimum brightness for `caret_hold` seconds each (default 0.1, capped at 45% of the cycle per hold), and fades over `caret_fall_ratio` times the rise duration (default 0.5).
 The scanner reads the same height, aspect and corner radius. The prompt cursor starts at the prompt’s typing inset.
 Return these settings in `prompt_style` from the Starlark `window` event, or set them in the client profile and apply it. Reduced motion keeps the cursor steady.
 
