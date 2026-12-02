@@ -43,7 +43,7 @@ func TestKitRefusesUnsupportedOperations(t *testing.T) {
 		out, err := call(raw)
 		if err == nil {
 			t.Errorf("accepted %v: %q", c.request, out)
-		} else if err.Error() != c.want {
+		} else if !strings.HasPrefix(err.Error(), c.want) {
 			t.Errorf("%v: refused with %q, not %q", c.request, err, c.want)
 		}
 	}
@@ -118,5 +118,31 @@ func TestHelpAnswersEveryValueTheToolOffers(t *testing.T) {
 				t.Errorf("%s: help tool=%q: %v", file, v[1], err)
 			}
 		}
+	}
+}
+
+// A refused call names every operation, schema's tool among them (Emma, 2026-12-02: schema without tool="config" got a
+// bare "unsupported toolkit operation"); and every help line closes the parentheses it opens (the inventory line was
+// cut at a ";" inside them).
+func TestRefusalsNameTheOperationsAndHelpLinesAreWhole(t *testing.T) {
+	for _, req := range []map[string]string{{"action": "schema"}, {}} {
+		raw, _ := json.Marshal(req)
+		_, err := call(raw)
+		if err == nil || !strings.Contains(err.Error(), "schema with tool config") || !strings.Contains(err.Error(), "help [tool] [name]") {
+			t.Errorf("%v: %v", req, err)
+		}
+	}
+	raw, _ := json.Marshal(map[string]string{"action": "help"})
+	out, err := call(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Count(line, "(") != strings.Count(line, ")") {
+			t.Errorf("unbalanced: %q", line)
+		}
+	}
+	if !strings.Contains(out, `schema: nexus_tools schema with tool config`) {
+		t.Errorf("schema's help line does not name its tool")
 	}
 }

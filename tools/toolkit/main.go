@@ -107,8 +107,14 @@ func call(raw []byte) (string, error) {
 			return string(output), nil
 		}
 	}
-	return "", errors.New("unsupported toolkit operation")
+	return "", fmt.Errorf("unsupported toolkit operation (action %q, tool %q, name %q): %s", r.Action, r.Tool, r.Name, operations)
 }
+
+// operations is every call nexus_tools answers, named in its refusal so the next call is right (Emma, 2026-12-02: a bare
+// "unsupported toolkit operation" for schema without tool).
+const operations = `nexus_tools answers catalog [tool] [name] [full]; help [tool] [name]; plays with tool fleet; ` +
+	`show with tool fleet and name (a play or file); schema with tool config; plan or check with tool fleet and name; ` +
+	`check or probe with tool sandbox`
 
 func main() {
 	if len(os.Args) != 2 || os.Args[1] != "mcp-call" {
