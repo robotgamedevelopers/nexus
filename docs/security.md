@@ -42,7 +42,9 @@ lock-screen fixture and is accepted only with `--screenshot`.
 The isolated lock component (`src/client_lock.h`, `src/window_lock.h`), its platform adapters and its model
 (`models/ClientLock.tla`) remain covered by their unit tests and implementation traces. Those tests describe the
 retained component, not a lock enforced by the live desktop client. Release builds still reject the test-only
-stand-in authenticator (`nexus_no_test_authenticator`).
+stand-in authenticator (`nexus_no_test_authenticator`), and `nexus-server builds place` refuses a tree whose program
+(`Nexus.app/Contents/MacOS/Nexus`, `bin/nexus`, `bin/nexus-server`) holds its words, naming `stand-in-authenticator` (the
+words are one list, `cmake/stand_in_markers.cmake`, shared by both checks).
 
 ## GitHub and ssh for an AI
 
