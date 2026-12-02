@@ -496,22 +496,33 @@ void resize() {
     }
 }
 
-// planHelp: as the window widens the columns never fall, two or more stand the sections side by side, and the count
-// follows the policy's numbers: a wider gap or a lower max_columns moves the breakpoints. Plants: a fixed column count;
-// ignore column_gap.
-// The shipped sheet fits a common window whole, nothing below the fold: at the reference size and at 2560x1440 the
-// plan is no taller than the window, the sections side by side, and the window has nothing to scroll. Plant: plan
-// at the window's type scale alone (no shrink to fit): 2560x1440 overflows.
+// The shipped sheet fits a common window whole, nothing below the fold: the type shrinks until the plan is no taller
+// than the window, the sections side by side. At 2560x1440 it fits everywhere; at the reference 1728x1117 it fits on
+// a Mac, and elsewhere (wider key names, three columns) it fits or the type is at min_scale and the sheet scrolls.
+// Plant: plan at the window's type scale alone (no shrink to fit): both sizes overflow on a Mac.
 void wholeSheetFits() {
     for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{2560, 1440}}) {
         Window w(size);
         w.commandQuestion();
         w.frame();
+        const auto& plan = w.view.help.plan;
         CHECK(w.view.help.open);
-        CHECK(!w.view.help.plan.stacked);
-        CHECK(w.view.help.plan.height <= size.y + 0.5f);
+        CHECK(!plan.stacked);
+        bool fits = plan.height <= size.y + 0.5f;
+#if !defined(__APPLE__)
+        const auto& style = w.view.help.sheet.layout;
+        if (size.x < 2000) fits |= plan.type.text <= style.textSize * style.minScale + 0.01f;
+#endif
+        CHECK(fits);
+        if (!fits)
+            std::fprintf(stderr, "  %gx%g: plan %g tall, %d columns, text %g\n", size.x, size.y, plan.height,
+                         plan.columns, plan.type.text);
     }
 }
+
+// planHelp: as the window widens the columns never fall, two or more stand the sections side by side, and the count
+// follows the policy's numbers: a wider gap or a lower max_columns moves the breakpoints. Plants: a fixed column count;
+// ignore column_gap.
 
 void breakpoints() {
     HelpSheet sheet;

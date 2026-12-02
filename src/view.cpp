@@ -5636,11 +5636,12 @@ struct Builder {
             return;
         const auto& s = help.sheet.layout;
         // The whole sheet fits the window when it can (at 2560x1440 Sound and Window had fallen below the fold): while
-        // the plan is taller than the window the type shrinks to fit, never below min_scale; past that the sheet
-        // scrolls.
+        // the plan is taller than the window the type shrinks to fit, never below min_scale of the reference type (the
+        // text scale included); past that the sheet scrolls.
+        const float floor =
+            std::min(1.0f, s.minScale / std::max(0.01f, helpType(s, view.extent, scale).scale * scale));
         float fit = 1;
         for (int step = 0; step < 4; ++step) {
-            const float floor = s.minScale / std::max(0.01f, helpType(s, view.extent, scale).scale);
             planHelpAt(scale * fit);
             if (help.plan.height <= view.extent.y + 0.5f || fit <= floor + 0.001f) break;
             fit = std::max(floor, fit * (view.extent.y / help.plan.height) * 0.995f);
