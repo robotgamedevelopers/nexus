@@ -33,6 +33,10 @@ func registry(h storeExecHost, c registryConfig, ai string, args []string, proje
 	}
 	h.environ = append(append([]string{}, h.environ...), "NOVA_PG_DSN="+c.DSN, "NOVA_ACTOR="+ai)
 	argv := append([]string{"/bin/sh", "-c", c.PasswordScript(), "sh"}, novaCommand("nova-config")...)
+	shape := inventoryShape(args)
+	if shape != nil {
+		args = []string{"inventory", "--list"}
+	}
 	text, status := storeExec(h, storeExecRequest{Only: []string{c.PasswordSecret}, Command: append(argv, args...),
 		Cwd: cmp.Or(project, "/"), TimeoutSeconds: seconds}, project)
 	// Only nova-config's own words: not the exec's start and exit lines around them.
@@ -46,7 +50,15 @@ func registry(h storeExecHost, c registryConfig, ai string, args []string, proje
 	if n := len(lines); n > 0 && strings.HasPrefix(lines[n-1], "SECRETS EXEC EXIT ") {
 		lines = lines[:n-1]
 	}
-	return strings.Join(lines, ""), status
+	text = strings.Join(lines, "")
+	if shape != nil && status == 0 {
+		shaped, err := shape(text)
+		if err != nil {
+			return err.Error() + "\n", 1
+		}
+		text = shaped
+	}
+	return text, status
 }
 
 // registryPermit is who a nexus_registry call runs for: ais.json's admin (adminAI, as the server decides it) runs
@@ -65,7 +77,7 @@ var serverFlag = regexp.MustCompile(`^--?(pg|actor|output)(=|$)`)
 // (help, schema, inventory, history, <kind> list, <kind> show, friend watch, each with its own arguments), the
 // capability registry.<kind>.<op> for an add, set or remove, or an error for anything else.
 func registryGrant(args []string) (string, error) {
-	refused := errors.New("nova-config: without the admin mark an AI runs help, schema, inventory [--list | --host <name>], " +
+	refused := errors.New("nova-config: without the admin mark an AI runs help, schema, inventory [--list | --host <name> | --group <name> | --hosts <a,b>], " +
 		"history [<kind> [<name>]] [--since <t>] [--max <n>] [--json], <kind> list [--json], <kind> show <name> [--json], " +
 		"friend watch, and with its capability <kind> add|set|remove <name> [--<field> <value>]... [--reason <line>] [--dry-run]")
 	plain := func(v string) bool { return v != "" && !strings.HasPrefix(v, "-") }
@@ -90,7 +102,8 @@ func registryGrant(args []string) (string, error) {
 		}
 		return "", refused
 	case "inventory":
-		if len(rest) == 0 || slices.Equal(rest, []string{"--list"}) || len(rest) == 2 && rest[0] == "--host" && plain(rest[1]) {
+		if len(rest) == 0 || slices.Equal(rest, []string{"--list"}) ||
+			len(rest) == 2 && (rest[0] == "--host" || rest[0] == "--group" || rest[0] == "--hosts") && plain(rest[1]) {
 			return "", nil
 		}
 		return "", refused

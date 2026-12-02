@@ -452,6 +452,8 @@ ResolvedDriver Drivers::resolve(sync::SessionId id) const {
         r.command.insert(r.command.end(), {"--account-email", held->email, "--verified-helper", options_.verifiedHelper,
                                            "--auth-claude", options_.authClaude});
     }
+    // The AI's own memory, the same whatever account the session is on (docs/accounts.md, "Where an AI's memory lives").
+    addMemoryDir(&r.command, harness, aiMemoryDir(options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName));
     return r;
 }
 
@@ -787,8 +789,9 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     // Steer; models/TurnStop.tla Steer, Accept). Otherwise, or when the turn cannot take it, it waits as the next prompt.
     // A driver adopted from an older build, idle, is retired first: this prompt starts one of this build.
     retireStale(id, sup, pendingOut_, now);
+    // Another AI's message never overtakes an older one that waits (Supervisor::bus).
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
-    auto submitted = into ? sup.steer(prompt, now) : sup.prompt(prompt, now, person);
+    auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now) : sup.prompt(prompt, now, person);
     if (busRefusal) {
         // The admission (the Prompt effect) comes before any effects of starting or advancing the turn; a steer that
         // could not go into the turn may first say why it waits. A refused bus message stays in its inbox. An admitted
@@ -1035,6 +1038,20 @@ std::string Drivers::retireForSignOut(const std::string& account) {
                 !run(id, slot.sup.retireIdleLogin(now), now, false))
             return "Nexus could not retire the driver for " + account + ". Check the server and retry /logout.";
     return {};
+}
+
+Drivers::AccountUse Drivers::accountUse(const std::string& account) const {
+    AccountUse use;
+    for (const auto& [id, slot] : slots_) {
+        (void)id;
+        const auto& sup = slot.sup;
+        if (!sup.alive() || sup.driverAccount() != account) continue;
+        use.inUse = true;
+        // Any work the driver holds runs on the access token: a turn, a driver starting, a background agent or
+        // command (Supervisor::holdsWork). A driver held (its token refused) holds none.
+        use.busy = use.busy || (!sup.held() && sup.holdsWork());
+    }
+    return use;
 }
 
 void Drivers::signedIn(const std::string& account) {

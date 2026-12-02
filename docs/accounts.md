@@ -440,6 +440,7 @@ The server checks slot membership and verified login status. The menu gesture is
 | `admin` | each AI | no (`false`) | `true` or `false`, without quotes: the AI that administers nexus and the fleet, which runs with no sandbox at all on every harness (below, "admin"); written only when `true`. An admin's `limit` defaults to `false`, and `true` beside it is refused, as is an admin that links an account with `"billing": "api"` |
 | `limit` | each AI | no (`true`) | `true` or `false`, without quotes: whether the AI reads and writes only in its instance's directory (below, "limit"); `false` is refused for an AI that links an account with `"billing": "api"` |
 | `retire_at_idle` | each AI | no (`true`) | `true` or `false`, without quotes: whether a driver of the AI that an install adopted from an older build is retired at its next idle point, so the next prompt starts one of the new build ([builds](builds.md), "The swap"); `false` keeps it until it ends of itself, and `nexus-server stale` lists it. Written only when `false`. A build before 2026-12-01 refuses the key, so set it after the install that brings it |
+| `memory` | each AI | no (nexus's own place) | the absolute path of a directory that already exists, other than `"/"`: where the AI's memory is, the same on every account (below, "Where an AI's memory lives"). Written only when given. A build before 2026-12-01 refuses the key |
 | `accounts` | each AI | no (none) | a list of account names from accounts.json, each once; the shipped account rotation policy uses this order (see [customizing policy](policy.md)) |
 | `default` | each AI | no (none) | one of the AI's `accounts`, or `null` for none |
 | `instances` | each AI | no (none) | a list of instances, in order; the first is the AI's default instance |
@@ -492,6 +493,31 @@ server once a second, and prints one line: `signed in` (at once when the account
 (no such account, a provider without in-app sign-in, no server, or not signed in within the sign-in's 10 minutes and
 one more). The person signs the account in in the browser from nexus's window; the AI sees nothing of the sign-in. A
 driver started after a sign-in runs under its AI's `limit` as every driver start does (below).
+
+## Where an AI's memory lives
+
+An AI's memory belongs to the AI: one directory, read at every start, the same whatever account the AI is signed in
+with and whichever of its instances' directories it works in. Switching the AI to another account changes nothing it
+remembers. It is:
+
+- the AI's `"memory"` in ais.json when it gives one: a directory the AI already keeps its memory in (as the memory
+  folder it used before nexus). It must exist: one that is not there is refused at the AI's check and its start,
+  never made empty in its place. Never the home directory or above it, `~/.ssh`, the logins' directory, any other part
+  of `~/.nexus`, or a directory that holds a file that runs outside the sandbox (as `~/.claude` itself);
+- otherwise nexus's own place for it, `~/.nexus/server/ais/<AI>/memory`, made (owner only, empty) at the AI's first
+  start.
+
+It is used where it is, never copied: every account's harness reads and writes that one directory. The AI's tools may
+read and write it, limited or not, and nothing beside it or above it: not another AI's memory, not the rest of
+`~/.nexus`. Change `"memory"` and run `nexus-server config reload`; the AI's next start uses the new one (what was in
+the old one stays there).
+
+Claude takes it as its auto-memory directory (its `MEMORY.md` index and the notes beside it). Before 2026-12-01 Claude
+kept memory under each account's own state, `~/.nexus/server/harness/claude/<account>/projects/<directory>/memory`,
+so an AI on a new account, or in a new directory, woke with none; what is there is left as it was, and an AI may move
+it into its memory directory. Codex, Grok, Antigravity and Muse keep their memory their own way, in each account's
+harness home (`~/.nexus/server/harness/<harness>/<account>`), and do not take this directory yet
+(`docs/roadmap.sexp`, `ai-memory-other-harnesses`).
 
 ## limit: an AI kept to its directory
 
@@ -686,7 +712,7 @@ Adding a required Claude email to a legacy login requires a browser sign-in to e
 
 | provider | what is stored | how long it lasts | renewed by | what nexus does | sources |
 |---|---|---|---|---|---|
-| `claude` with `email` | `verified-claude.json` with the verified address and private OAuth grant | the grant declares its access expiry | Claude CLI uses the private refresh grant | checks the email before use and requests renewal when the access token is near expiry | [Verified Claude sign-in](secrets.md#verified-claude-sign-in) |
+| `claude` with `email` | `verified-claude.json` with the verified address and private OAuth grant | the grant declares its access expiry | the server, with the CLI's own refresh request (rotating refresh tokens) | checks the email before use; renews at half the access token's life while the account is in use, journalled and saved before use, presenting a refresh token at most twice (one resend after an unknown outcome) and never after its successor is saved | [Verified Claude sign-in](secrets.md#verified-claude-sign-in), [renewal](secrets.md#renewing-a-claude-login) |
 | `claude` without `email` | `oauth-token`: the token `claude setup-token` prints, for the account's Claude subscription | one year from when it was made | nothing: it has no refresh token; a person runs `claude setup-token` again | built: counts the year from the file's time, tells the account's sessions 30, 7 and 1 days ahead, and on the day asks for a new one in the window, saying why | code.claude.com/docs/en/authentication ("Generate a long-lived token": one year, no refresh); code.claude.com/docs/en/errors ("OAuth token has expired", "OAuth token revoked") |
 | `codex` | ChatGPT browser grant in the account’s private Codex home | managed by the Codex CLI | Codex | Nexus enrolls the named account through the normal ChatGPT browser flow and verifies its subscription on every turn | [Codex adapter](../drivers/rpc/README.md) |
 | `antigravity` | Google browser grant in the named account’s private harness home | managed by the vendor CLI | Antigravity's `agy` | From any window on any machine: Nexus opens Google's page, takes the code Google shows in that tab's masked field and hands it once to the waiting `agy`; verifies the account’s receipt on restart and checks subscription access before sending a prompt | [Harness drivers](../drivers/rpc/README.md), [Sign-in](secrets.md#browser-sign-in-for-codex-antigravity-grok-and-muse) |
@@ -812,6 +838,11 @@ in light blue. Up to 4096 UTF-8 bytes appear inline. For a longer body,
 the chat shows the filename and byte count, and the AI receives a path to the complete
 `message.txt` in its workspace's `incoming/` directory. Delivery continues with all windows
 closed. Reconnecting or replaying an acknowledged message preserves its original bubble.
+
+The AI is given each message under a header that names its sender, its id, the time it was sent (`Sent:
+2026-12-01T14:03:07Z`, in UTC), what it replies to and its subject. The send time is the hub's clock when a Nexus AI
+sent it, and the time in the stream id (`1796003830024-0`) when it came over the message bus: a message that waited
+reads as old, whenever it arrives.
 
 ### AIs outside Nexus
 

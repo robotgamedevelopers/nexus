@@ -287,7 +287,11 @@ func operate(dir, owner string, r request, out io.Writer, principal ...string) e
 	set := r.Action == "set"
 	if set {
 		if len(principal) != 1 || !capabilities.Granted(filepath.Dir(dir), principal[0], "reserve.set") {
-			return errors.New("reserve.set requires an explicit grant for this AI")
+			who := ""
+			if len(principal) == 1 {
+				who = principal[0]
+			}
+			return capabilities.Refusal(filepath.Dir(dir), who, "reserve.set")
 		}
 		if r.Slots == nil || *r.Slots < 1 || *r.Slots > 1024 {
 			return errors.New("slots must be between 1 and 1024")

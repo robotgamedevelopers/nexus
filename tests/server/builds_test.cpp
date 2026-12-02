@@ -7,6 +7,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -296,11 +298,34 @@ void program() {
     CHECK(has(help(""), "place") && has(help(""), "prune"));
 }
 
+// The server runs only its own build's verified Claude helper (an older one renews a login itself): one with other
+// bytes is refused, never run; a missing one is left to the callers to name. Files in the test's working directory.
+void helper() {
+    const std::string dir = "builds_test_helper";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directory(dir);
+    const std::string ours = "#!/usr/bin/python3 -I\n# this build\n";
+    std::string why;
+    CHECK(helperOfBuild(dir, sha256Hex(ours), &why) == dir + "/nexus-claude-auth");
+    std::ofstream(dir + "/nexus-claude-auth", std::ios::binary) << ours;
+    CHECK(helperOfBuild(dir, sha256Hex(ours), &why) == dir + "/nexus-claude-auth" && why.empty());
+    std::ofstream(dir + "/nexus-claude-auth", std::ios::binary) << "#!/usr/bin/python3 -I\n# an older build\n";
+    CHECK(helperOfBuild(dir, sha256Hex(ours), &why).empty());
+    CHECK(has(why, "not this build's helper") && has(why, sha256Hex(ours)));
+    // One that cannot be read is refused too: the check never fails open.
+    std::ofstream(dir + "/nexus-claude-auth", std::ios::binary | std::ios::trunc) << ours;
+    std::filesystem::permissions(dir + "/nexus-claude-auth", std::filesystem::perms::none);
+    why.clear();
+    CHECK(helperOfBuild(dir, sha256Hex(ours), &why).empty() && has(why, "cannot be read"));
+    std::filesystem::permissions(dir + "/nexus-claude-auth", std::filesystem::perms::owner_all);
+    std::filesystem::remove_all(dir);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc > 2) {
-        std::fprintf(stderr, "usage: builds_test [sha|manifest|evidence|formats|names|prune|program]\n");
+        std::fprintf(stderr, "usage: builds_test [sha|manifest|evidence|formats|names|prune|program|helper]\n");
         return 2;
     }
     // No group: every group (the sanitizer jobs run it so).
@@ -313,6 +338,9 @@ int main(int argc, char** argv) {
         names();
         prune();
         program();
+        helper();
+    } else if (g == "helper") {
+        helper();
     } else if (g == "sha") {
         sha();
     } else if (g == "manifest") {

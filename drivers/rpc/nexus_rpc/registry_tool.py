@@ -7,7 +7,9 @@ TOOL = {
         "models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], "
         "[\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; "
         "[\"help\"] lists every verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show, "
-        "friend watch. A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is "
+        "friend watch. inventory alone answers a small summary (each group and its hosts); [\"inventory\", \"--group\", <group>] "
+        "or [\"inventory\", \"--hosts\", \"a,b\"] answers with just those hosts' variables, [\"inventory\", \"--host\", <name>] "
+        "is one host's, and [\"inventory\", \"--list\"] is the whole inventory (over 100 KB). A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is "
         "recorded under your name; --pg, --actor and --output are set by Nexus. The output and exit status are "
         "nova-config's own."),
     "inputSchema": {"type": "object", "required": ["args"], "additionalProperties": False, "properties": {

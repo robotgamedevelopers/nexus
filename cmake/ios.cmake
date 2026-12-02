@@ -33,7 +33,7 @@ set(NEXUS_RUST_TARGET_ENV "IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TAR
 # desktop link and nexus-server (NEXUS_LINK: the link over /usr/bin/ssh, with the server) are not iOS's. The defaults are set here, before CMakeLists.txt's options read them; turning one on fails.
 set(NEXUS_WINDOW OFF CACHE BOOL "Build the window (the app, its view, terminals and sprint tab, and their tests)")
 set(NEXUS_WINDOW_LOGIC OFF CACHE BOOL "Build the window's logic over Prax's lib/process, and what uses it")
-set(NEXUS_LINK OFF CACHE BOOL "Build nexus-server and the window's --server over mosh's transport (needs protobuf)")
+set(NEXUS_LINK OFF CACHE BOOL "Build nexus-server and the window's --server over mosh's transport")
 foreach(desktop NEXUS_WINDOW NEXUS_WINDOW_LOGIC NEXUS_LINK NEXUS_TAILSCALE)
     if(${desktop})
         message(FATAL_ERROR "nexus: ${desktop} is not built for iOS (cmake/ios.cmake says why); configure without it")
@@ -77,7 +77,7 @@ if(NEXUS_IOS_SIMULATOR)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${Python3_EXECUTABLE};${prax_SOURCE_DIR}/tools/build/simulator.py;--platform;ios")
 endif()
 
-# The link's libraries (protobuf's lite runtime, mbedTLS, libssh2), then mosh's transport over them. Made here, not in
+# The link's libraries (mbedTLS, libssh2), then mosh's transport over them. Made here, not in
 # the deferred function below: they are subdirectories, which deferred code cannot add.
 include(${CMAKE_CURRENT_LIST_DIR}/ios_link.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/mosh.cmake)
