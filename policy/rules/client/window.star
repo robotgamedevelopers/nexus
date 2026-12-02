@@ -359,7 +359,7 @@ def _help_key_rows(config, names):
     for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
         if kind in ["model", "effort"]:
             row(kind, [chord], "Choose the " + kind)
-    switch = _by_value(config.get("account_switch_keys", {"ArrowUp": -1, "ArrowDown": 1}))
+    switch = _by_value(config.get("account_switch_keys", {}))
     row("account_switch", switch.get("-1", []) + switch.get("1", []), "Switch account (empty prompt)")
     picker = config.get("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"})
     row("picker", list(picker.keys()), "Move, pick or close a menu")
@@ -807,8 +807,13 @@ def handle(event, state, config):
             ui = state.get("ui", {})
             saved = ui.get("signed_in_accounts", [])
             current = ui.get("current", "")
-            if saved and (not ui.get("draft") or ui.get("output_focused")):
-                for chord, step in config.get("account_switch_keys", {"ArrowUp": -1, "ArrowDown": 1}).items():
+            # A key for the previous or next account is bound by no one but the person (account_switch_keys, empty
+            # in the shipped config: Glenn, 2026-12-02, "I want to remove the fast up/down switching. It's too easy for
+            # a casual user to accidentally do it, unintended."). Whatever is bound acts only on an empty prompt: with
+            # any text in the draft the keys are the text's, whatever has the focus (an AI message clicked left the
+            # prompt "output focused" with its draft, and plain Up/Down then switched the account mid-edit).
+            if saved and not ui.get("draft"):
+                for chord, step in config.get("account_switch_keys", {}).items():
                     if step in [-1, 1]:
                         index = (saved.index(current) + step) % len(saved) if current in saved else (0 if step > 0 else -1)
                         if saved[index] != current:
