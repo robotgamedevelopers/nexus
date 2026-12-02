@@ -5,7 +5,11 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 #include <unistd.h>
 
 #include <algorithm>
@@ -298,6 +302,61 @@ std::string summaryOf(const std::string& aiName, const sync::StoredSession& sess
     return text + (busRequest ? "[nexus: the bus message follows.]\n\n" : "[nexus: the person's prompt follows.]\n\n");
 }
 
+// This user's processes (server/driver_jobs.h ProcRow): macOS from libproc (proc_listallpids, PROC_PIDTBSDINFO), Linux
+// from /proc/<pid>/stat. A process that ends while it is read is left out. Its start time tells a reused pid apart.
+std::vector<ProcRow> userProcesses() {
+    std::vector<ProcRow> rows;
+    const uid_t me = ::getuid();
+#if defined(__APPLE__)
+    std::vector<pid_t> pids(4096);
+    for (;;) {
+        const int n = proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
+        if (n < 0) return rows;
+        if (static_cast<std::size_t>(n) < pids.size()) {
+            pids.resize(static_cast<std::size_t>(n));
+            break;
+        }
+        pids.resize(pids.size() * 2);
+    }
+    for (pid_t pid : pids) {
+        if (pid <= 1) continue;
+        struct proc_bsdinfo info{};
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) continue;
+        if (info.pbi_uid != me) continue;
+        rows.push_back(ProcRow{pid, static_cast<pid_t>(info.pbi_ppid), static_cast<pid_t>(info.pbi_pgid),
+            info.pbi_start_tvsec * 1'000'000ull + info.pbi_start_tvusec, info.pbi_comm});
+    }
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (const fs::directory_entry& e : fs::directory_iterator("/proc", ec)) {
+        const std::string name = e.path().filename().string();
+        if (name.empty() || name.find_first_not_of("0123456789") != std::string::npos) continue;
+        struct stat st{};
+        if (::stat(e.path().c_str(), &st) != 0 || st.st_uid != me) continue;
+        std::ifstream in(e.path() / "stat");
+        std::string line;
+        if (!std::getline(in, line)) continue;
+        // pid (comm) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime
+        // priority nice threads itrealvalue starttime: the name may hold spaces and parentheses, so it is read to
+        // the last ')'.
+        const auto open = line.find('('), close = line.rfind(')');
+        if (open == std::string::npos || close == std::string::npos || close < open) continue;
+        std::istringstream rest(line.substr(close + 1));
+        std::string state;
+        long long ppid = 0, pgrp = 0, skip = 0;
+        unsigned long long start = 0;
+        rest >> state >> ppid >> pgrp;
+        for (int i = 0; i < 16 && rest; ++i) rest >> skip;
+        rest >> start;
+        if (!rest || state == "Z") continue;
+        rows.push_back(ProcRow{static_cast<pid_t>(std::stol(name)), static_cast<pid_t>(ppid), static_cast<pid_t>(pgrp),
+            start, line.substr(open + 1, close - open - 1)});
+    }
+#endif
+    return rows;
+}
+
 class PosixHost : public Drivers::Host {
 public:
     int hold = -1;  // Options::buildHold
@@ -330,6 +389,8 @@ public:
         }
         return howEnded(status);
     }
+    std::vector<ProcRow> processes() override { return userProcesses(); }
+    void killOne(pid_t pid, int sig) override { ::kill(pid, sig); }
 };
 
 PosixHost& posixHost() {
@@ -363,8 +424,72 @@ Drivers::~Drivers() {
         if (t.proc->out >= 0) {
             host_->close(t.proc->out);
         }
+        // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla).
+        lookAtTrees(t.proc.get());
+        sweeps_.push_back(Sweep{id, t.proc->tracked, 0});
         host_->killGroup(t.proc->pid, SIGKILL);
         host_->reap(t.proc->pid);
+    }
+    sweep(0, true);
+}
+
+void Drivers::lookAtTrees(Process* only) {
+    const std::vector<ProcRow> table = host_->processes();
+    if (table.empty()) return;
+    if (only != nullptr) {
+        only->tracked = track(only->tracked, table, only->pid);
+        return;
+    }
+    for (auto& [id, t] : slots_) {
+        if (t.proc) t.proc->tracked = track(t.proc->tracked, table, t.proc->pid);
+    }
+}
+
+void Drivers::endTree(sync::SessionId id, Slot& t, Output& out, Millis now) {
+    Process& p = *t.proc;
+    lookAtTrees(&p);
+    const EndPlan plan = planEnd(p.tracked, p.pid);
+    for (pid_t g : plan.groups) host_->killGroup(g, SIGTERM);
+    for (pid_t pid : plan.pids) host_->killOne(pid, SIGTERM);
+    // The AI's background jobs: a group of its own, led by a process the driver did not start itself (the harness's
+    // shells, monitors and the programs they run; never the harness, nor the driver's own group).
+    Tracked jobs;
+    for (const ProcRow& r : p.tracked)
+        if (r.pid == r.pgid && r.pgid != p.pid && r.ppid != p.pid) jobs.push_back(r);
+    log(id, "driver " + std::to_string(p.pid) + " ended: " + (p.tracked.empty() ? std::string("no process it started was "
+        "still running") : describeEnded(p.tracked) + " it started ended with it (SIGTERM, then SIGKILL after " +
+        std::to_string(options_.timing.termGrace) + " ms)"));
+    if (!p.tracked.empty()) sweeps_.push_back(Sweep{id, p.tracked, now + options_.timing.termGrace});
+    if (jobs.empty()) return;
+    const std::string what = describeEnded(jobs);
+    t.sup.noteEndedJobs(what);
+    Effect notice;
+    notice.what = Effect::What::Notice;
+    notice.text = "nexus ended the background work " + aiOf(id) + "'s driver had started, with the driver (" + what +
+        "); " + aiOf(id) + " is told at its next prompt.";
+    out.effects.push_back(std::move(notice));
+}
+
+void Drivers::sweep(Millis now, bool all) {
+    if (sweeps_.empty()) return;
+    std::vector<ProcRow> table;
+    bool read = false;
+    for (auto it = sweeps_.begin(); it != sweeps_.end();) {
+        if (!all && now < it->deadline) {
+            ++it;
+            continue;
+        }
+        if (!read) {
+            table = host_->processes();
+            read = true;
+        }
+        // What still runs of it (no root: the driver is gone, and its pid may name another process now).
+        const Tracked left = track(it->tracked, table, -1);
+        const EndPlan plan = planEnd(left, -1);
+        for (pid_t g : plan.groups) host_->killGroup(g, SIGKILL);
+        for (pid_t pid : plan.pids) host_->killOne(pid, SIGKILL);
+        if (!left.empty()) log(it->id, describeEnded(left) + " still running after the grace: SIGKILL");
+        it = sweeps_.erase(it);
     }
 }
 
@@ -1160,7 +1285,8 @@ bool Drivers::shutdown(Millis now) {
 }
 
 bool Drivers::alive() const {
-    return std::any_of(slots_.begin(), slots_.end(), [](const auto& t) { return t.second.proc != nullptr; });
+    return !sweeps_.empty() ||
+        std::any_of(slots_.begin(), slots_.end(), [](const auto& t) { return t.second.proc != nullptr; });
 }
 
 bool Drivers::busy() const {
@@ -1493,6 +1619,9 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             return;
         case Command::Kind::CloseInput:
             if (p != nullptr) {
+                // The driver is being ended: its tree is looked at while the driver still holds it together, so a
+                // harness that ends before its shells leaves none unseen (models/DriverEnd.tla EndLook).
+                lookAtTrees(p);
                 p->closeInput = true;
                 if (holding_) {
                     held_.push_back(Held{p->pid, 0});
@@ -1504,6 +1633,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
         case Command::Kind::Terminate:
         case Command::Kind::Kill:
             if (p != nullptr) {
+                lookAtTrees(p);
                 const int sig = c.kind == Command::Kind::Terminate ? SIGTERM : SIGKILL;
                 if (holding_) {
                     held_.push_back(Held{p->pid, sig});
@@ -1696,7 +1826,9 @@ void Drivers::collect(sync::SessionId id, Slot& t, Output& out, Millis now) {
         return;
     }
     // What it started in its process group (its harness) goes with it, while its pid, not yet collected, still names
-    // the group: a next driver for the session never works beside it.
+    // the group: a next driver for the session never works beside it. So does every other process it started, in a
+    // group of its own (a background shell): SIGTERM now, SIGKILL after the grace (endTree, sweep).
+    endTree(id, t, out, now);
     host_->killGroup(p.pid, SIGKILL);
     const std::string ended = host_->reap(p.pid);
     readSome(id, t, out, now, kReadChunk);
@@ -1755,6 +1887,7 @@ int Drivers::waitMs(Millis now) const {
     }
     // A send on the message bus has no descriptor to poll: its end is looked for soon.
     if (!relay_.idle()) wait = std::min<Millis>(wait, relay_.running() ? 20 : 0);
+    for (const Sweep& s : sweeps_) wait = std::min(wait, s.deadline > now ? s.deadline - now : 0);
     return static_cast<int>(wait);
 }
 
@@ -1782,6 +1915,12 @@ bool Drivers::serve(Millis now, bool* changed) {
         bool usageLimit;
     };
     std::vector<Report> reports;
+    // The drivers' trees, looked at every kJobRefreshMs while they run; the ended drivers' processes past their grace.
+    if (now >= nextLook_ && alive()) {
+        nextLook_ = now + kJobRefreshMs;
+        lookAtTrees();
+    }
+    sweep(now, false);
     for (auto& [id, t] : slots_) {
         Output out;
         if (t.proc) {

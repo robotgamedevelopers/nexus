@@ -1,0 +1,435 @@
+// Driver jobs (src/server/driver_jobs.h, Drivers::endTree, sweep; docs/continuity.md; models/DriverEnd.tla):
+//
+//   pure     the tree followed by parent id, an orphan kept by pid and start time, a reused pid dropped, the driver
+//            never in it; the end plan (each pid, each group a tracked process leads, never the driver's); the line
+//            that names what ended; holdsWork.
+//   drivers  over a fake process table: a driver whose harness starts a background shell in a group of its own
+//            (Claude Code does), the harness replaced so the shell is orphaned, then the server's stop: the shell and
+//            its child are ended with the driver (SIGTERM, and SIGKILL after the grace for one that ignores it), the
+//            session says what ended, the AI's next send is told, and a background task the driver reports shows the
+//            AI working (never the grey idle) and holds the quiet point.
+//   memory   an AI's memory directory (--memory-dir) and the notes in it, the same after its driver restarts and after
+//            a new build's server starts over the same store: nexus's own place, and one ais.json names.
+//
+// In memory only: the store on store::MemFs, the driver and its processes a fake behind Drivers::Host, the time a
+// constant the test moves.
+
+#include <errno.h>
+#include <signal.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "accounts/registry.h"
+#include "driver/protocol.h"
+#include "server/driver_jobs.h"
+#include "server/drivers.h"
+#include "server/durable.h"
+#include "store/fs.h"
+#include "sync/actions.h"
+#include "sync/hub.h"
+
+namespace {
+
+using namespace nexus;
+using namespace nexus::server;
+
+int failures = 0;
+std::vector<std::string> lastLog;   // the last rig's log, shown when a check failed
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+bool has(const Tracked& t, pid_t pid) {
+    return std::any_of(t.begin(), t.end(), [&](const ProcRow& r) { return r.pid == pid; });
+}
+
+void pure() {
+    // The server (50) runs the driver (100, its own group); the harness (101) is in the driver's group; a shell (102)
+    // leads a group of its own, running sleep (103); another user's process tree (200) is not the driver's.
+    std::vector<ProcRow> table{{100, 50, 100, 1, "node"}, {101, 100, 100, 2, "claude"}, {102, 101, 102, 3, "zsh"},
+        {103, 102, 102, 4, "sleep"}, {200, 1, 200, 5, "other"}, {201, 200, 200, 6, "child"}};
+    Tracked t = track({}, table, 100);
+    CHECK(t.size() == 3 && has(t, 101) && has(t, 102) && has(t, 103) && !has(t, 100) && !has(t, 200));
+    // The harness ends; the shell is orphaned to init (ppid 1) and starts another child: still followed.
+    table = {{100, 50, 100, 1, "node"}, {102, 1, 102, 3, "zsh"}, {103, 102, 102, 4, "sleep"}, {104, 102, 102, 7, "tail"},
+        {200, 1, 200, 5, "other"}};
+    t = track(t, table, 100);
+    CHECK(t.size() == 3 && has(t, 102) && has(t, 103) && has(t, 104) && !has(t, 101) && !has(t, 200));
+    // A pid used again by another process (a new start time) is not the one followed.
+    table = {{100, 50, 100, 1, "node"}, {102, 1, 102, 3, "zsh"}, {103, 1, 103, 99, "reused"}};
+    t = track(t, table, 100);
+    CHECK(t.size() == 1 && has(t, 102));
+    // The plan: each pid, each group a followed process leads, never the driver's own group.
+    const Tracked full{{101, 100, 100, 2, "claude"}, {102, 1, 102, 3, "zsh"}, {103, 102, 102, 4, "sleep"}};
+    const EndPlan plan = planEnd(full, 100);
+    CHECK((plan.pids == std::vector<pid_t>{101, 102, 103}));
+    CHECK((plan.groups == std::vector<pid_t>{102}));
+    CHECK(describeEnded({}).empty());
+    CHECK(describeEnded(full) == "3 processes: claude, sleep, zsh");
+    CHECK(describeEnded({{1, 0, 1, 0, "zsh"}, {2, 0, 2, 0, "zsh"}, {3, 0, 3, 0, "sleep"}}) ==
+          "3 processes: zsh (2), sleep");
+    // Work a quiet point waits for: a background task counts like an open turn.
+    CHECK(!holdsWork(WorkSeen{}));
+    CHECK(holdsWork(WorkSeen{false, false, 1, false}));
+    CHECK(holdsWork(WorkSeen{true, false, 0, false}));
+    CHECK(holdsWork(WorkSeen{false, true, 0, false}));
+    CHECK(holdsWork(WorkSeen{false, false, 0, true}));
+}
+
+constexpr Millis kNow = 5000;
+constexpr Millis kFar = 1000000000;
+constexpr Millis kGrace = 1000;
+constexpr pid_t kDriver = 100;
+
+// The driver and every process it starts, in memory. Closing the driver's input ends it and its harness (the
+// harness's group goes with the driver), and orphans its shells; signals end what they reach, but a process that
+// ignores SIGTERM ends only by SIGKILL.
+class FakeHost : public Drivers::Host {
+public:
+    struct Proc {
+        pid_t ppid = 0;
+        pid_t pgid = 0;
+        std::uint64_t start = 0;
+        std::string name;
+        bool ignoresTerm = false;
+    };
+    std::map<pid_t, Proc> procs;
+    bool alive = false;
+    bool inOpen = true;
+    std::string out;
+    std::vector<std::string> signals;   // "group 102 15", "pid 103 9"
+
+    std::vector<std::vector<std::string>> started;   // each driver's command line, in order
+
+    pid_t spawn(const std::vector<std::string>& argv, int* in, int* outFd, std::string*) override {
+        *in = 10;
+        *outFd = 11;
+        alive = true;
+        inOpen = true;
+        started.push_back(argv);
+        procs[kDriver] = Proc{50, kDriver, 1, "node"};
+        return kDriver;
+    }
+    ssize_t write(int fd, const char*, std::size_t size, int* err) override {
+        if (fd != 10 || !alive || !inOpen) {
+            *err = EPIPE;
+            return -1;
+        }
+        *err = 0;
+        return static_cast<ssize_t>(size);
+    }
+    ssize_t read(int fd, char* data, std::size_t size, int* err) override {
+        if (fd != 11) {
+            *err = EBADF;
+            return -1;
+        }
+        if (!out.empty()) {
+            const std::size_t n = std::min(size, out.size());
+            std::memcpy(data, out.data(), n);
+            out.erase(0, n);
+            *err = 0;
+            return static_cast<ssize_t>(n);
+        }
+        if (alive) {
+            *err = EAGAIN;
+            return -1;
+        }
+        *err = 0;
+        return 0;
+    }
+    void close(int fd) override {
+        if (fd != 10 || !inOpen) return;
+        inOpen = false;
+        // The driver quits: it and its group end; every process it started elsewhere is orphaned to init.
+        endDriver();
+    }
+    void endDriver() {
+        alive = false;
+        for (auto it = procs.begin(); it != procs.end();) it = it->second.pgid == kDriver ? procs.erase(it) : std::next(it);
+        for (auto& [pid, p] : procs)
+            if (!procs.contains(p.ppid)) p.ppid = 1;
+    }
+    void signal(pid_t pid, int sig) {
+        auto it = procs.find(pid);
+        if (it == procs.end() || (sig == SIGTERM && it->second.ignoresTerm)) return;
+        procs.erase(it);
+    }
+    void killGroup(pid_t pg, int sig) override {
+        signals.push_back("group " + std::to_string(pg) + " " + std::to_string(sig));
+        if (pg == kDriver) {
+            endDriver();
+            return;
+        }
+        std::vector<pid_t> members;
+        for (const auto& [pid, p] : procs) if (p.pgid == pg) members.push_back(pid);
+        for (pid_t pid : members) signal(pid, sig);
+    }
+    void killOne(pid_t pid, int sig) override {
+        signals.push_back("pid " + std::to_string(pid) + " " + std::to_string(sig));
+        if (pid == kDriver) {
+            endDriver();
+            return;
+        }
+        signal(pid, sig);
+    }
+    bool exited(pid_t) override { return !alive; }
+    std::string reap(pid_t) override {
+        procs.erase(kDriver);
+        return "exited with status 0";
+    }
+    std::vector<ProcRow> processes() override {
+        std::vector<ProcRow> rows;
+        for (const auto& [pid, p] : procs) rows.push_back(ProcRow{pid, p.ppid, p.pgid, p.start, p.name});
+        return rows;
+    }
+    // Every process the driver started, gone.
+    bool onlyOthers() const {
+        return std::all_of(procs.begin(), procs.end(), [](const auto& p) { return p.second.name == "other"; });
+    }
+};
+
+struct Rig {
+    store::MemFs ownFs;
+    store::MemFs& fs;
+    FakeHost host;
+    DurableStore store;
+    std::vector<std::string> logged;
+    std::unique_ptr<Drivers> drivers;
+    std::unique_ptr<sync::Hub> hub;
+    sync::SessionId id = 0;
+    Millis now = kNow;
+    std::uint64_t num = 1;
+
+    // Over `shared` (a server started again over the store another left), else a store of its own; `memory`: the AI's
+    // "memory" in ais.json, none when empty; `home`: the home directory.
+    explicit Rig(store::MemFs* shared = nullptr, std::string memory = {}, std::string home = "/home",
+                 std::uint64_t firstAction = 1)
+        : fs(shared != nullptr ? *shared : ownFs), num(firstAction) {
+        std::string why;
+        CHECK(store.open(fs, "/store", &why));
+        Drivers::Options o;
+        o.table = "/drivers";
+        o.home = home;
+        o.timing = Timing{kFar, kFar, kFar, kGrace};
+        o.clock = [this] { return now; };
+        o.machine = "box";
+        o.host = &host;
+        o.readTable = [](std::string* text, std::string*) {
+            *text = "driver claude /fake/driver\nai ada claude /work\n";
+            return true;
+        };
+        o.quiet = true;
+        o.logged = [this](const std::string& line) {
+            logged.push_back(line);
+            lastLog = logged;
+        };
+        drivers = std::make_unique<Drivers>(store, std::move(o));
+        hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
+        drivers->attach(*hub);
+        accounts::Registry reg;
+        // On an account, as every AI is now (a session on none is given no --memory-dir: Drivers::resolve).
+        reg.accounts.push_back(accounts::Account{"claude-main", "claude"});
+        reg.ais.push_back(accounts::AI{"ada", {"claude-main"}, "claude-main"});
+        reg.ais.back().memory = memory;
+        hub->useAccounts(reg, nullptr);
+        CHECK(drivers->start(now));
+        sync::Action ensure;
+        ensure.num = num++;
+        ensure.kind = sync::ActionKind::Ensure;
+        ensure.aiName = "ada";
+        CHECK(hub->apply(ensure, &why, "window"));
+        serve();
+        const std::vector<sync::SessionId> ids = store.ids();
+        CHECK(ids.size() == 1);
+        if (!ids.empty()) id = ids[0];
+    }
+    void serve() {
+        bool changed = false;
+        CHECK(drivers->serve(now, &changed));
+    }
+    void send(const std::string& text) {
+        std::string why;
+        sync::Action a;
+        a.num = num++;
+        a.kind = sync::ActionKind::Send;
+        a.session = id;
+        a.text = text;
+        CHECK(hub->apply(a, &why, "window"));
+        serve();
+    }
+    void driverSays(const driver::DriverMessage& m) {
+        host.out += driver::encode(m).line;
+        serve();
+    }
+    std::vector<std::string> notices() const {
+        std::vector<std::string> out;
+        if (const sync::StoredSession* s = store.find(id))
+            for (const auto& e : s->transcript)
+                if (e->kind == nexus::EntryKind::Notice) out.push_back(e->text);
+        return out;
+    }
+};
+
+bool contains(const std::vector<std::string>& lines, const std::string& part) {
+    return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return l.find(part) != std::string::npos; });
+}
+
+void endsEverythingItStarted() {
+    Rig g;
+    g.send("watch the profile");
+    CHECK(g.drivers->pid(g.id) == kDriver);
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+    const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
+    CHECK(turn != 0);
+    // The harness (in the driver's group) starts a background shell in a group of its own, which runs a waiter that
+    // ignores SIGTERM; the driver reports it (a monitor, a background shell) and ends the turn.
+    g.host.procs[101] = FakeHost::Proc{kDriver, kDriver, 2, "claude"};
+    g.host.procs[102] = FakeHost::Proc{101, 102, 3, "zsh"};
+    g.host.procs[103] = FakeHost::Proc{102, 102, 4, "sleep", true};
+    g.host.procs[200] = FakeHost::Proc{1, 200, 5, "other"};
+    g.driverSays(driver::ChildAgents{1});
+    g.driverSays(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
+    // Waiting on its background work: the AI shows working (the glowing pip, never grey), and a quiet point waits.
+    CHECK(g.drivers->supervisor(g.id)->state().openTurn == 0);
+    CHECK(g.drivers->supervisor(g.id)->activity() == sync::Activity::Working);
+    CHECK(g.drivers->busy());
+    // The tree is looked at (kJobRefreshMs), then the harness is replaced: the shell is orphaned and keeps running.
+    g.now += kJobRefreshMs;
+    g.serve();
+    g.host.procs.erase(101);
+    g.host.procs[102].ppid = 1;
+    g.now += kJobRefreshMs;
+    g.serve();
+    // The server stops (a restart, an install): the driver's input closed, the driver quits.
+    CHECK(g.drivers->shutdown(g.now));
+    for (int i = 0; i < 4 && g.drivers->alive() && !g.host.inOpen; ++i) g.serve();
+    CHECK(g.drivers->pid(g.id) == -1);
+    // SIGTERM ended the shell; the waiter that ignores it runs until the grace has passed, then SIGKILL.
+    CHECK(!g.host.procs.contains(102) && g.host.procs.contains(103));
+    CHECK(g.drivers->alive());   // the server waits for the sweep before it exits
+    g.now += kGrace;
+    g.serve();
+    CHECK(!g.drivers->alive());
+    CHECK(g.host.onlyOthers());
+    CHECK(g.host.procs.contains(200));   // never another tree's
+    CHECK(contains(g.host.signals, "group 102 15") && contains(g.host.signals, "pid 103 9"));
+    CHECK(!contains(g.host.signals, "group 200") && !contains(g.host.signals, "pid 200"));
+    // One line in the log for the driver, naming what ended; one notice in the session.
+    CHECK(contains(g.logged, "driver 100 ended: 2 processes: sleep, zsh it started ended with it"));
+    CHECK(contains(g.logged, "1 process: sleep still running after the grace: SIGKILL"));
+    CHECK(contains(g.notices(), "nexus ended the background work ada's driver had started, with the driver (1 process: zsh)"));
+    // The AI's next send is told, once.
+    CHECK(g.drivers->supervisor(g.id)->endedJobs() == "1 process: zsh");
+}
+
+void anIdleDriverWithNoJobsSaysSo() {
+    Rig g;
+    g.send("hello");
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+    const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
+    g.driverSays(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
+    // Nothing in the background: grey idle, and quiet.
+    CHECK(g.drivers->supervisor(g.id)->activity() == sync::Activity::Idle);
+    CHECK(!g.drivers->busy());
+    CHECK(g.drivers->shutdown(g.now));
+    for (int i = 0; i < 4 && g.drivers->alive(); ++i) g.serve();
+    CHECK(!g.drivers->alive());
+    CHECK(contains(g.logged, "driver 100 ended: no process it started was still running"));
+    CHECK(g.notices().empty() || !contains(g.notices(), "nexus ended the background work"));
+}
+
+std::string memoryDirOf(const std::vector<std::string>& argv) {
+    for (std::size_t i = 0; i + 1 < argv.size(); ++i)
+        if (argv[i] == "--memory-dir") return argv[i + 1];
+    return {};
+}
+
+// One turn of a started driver, to its end: the hello, the credential, the done.
+void oneTurn(Rig& g, const std::string& prompt) {
+    g.send(prompt);
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+    const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
+    CHECK(turn != 0);
+    g.driverSays(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
+}
+
+std::string readAll(const std::string& path) {
+    std::ifstream in(path);
+    std::stringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+// An AI's memory (and the notes in it) is one directory, named to every driver by --memory-dir: the same after its
+// driver restarts and after a new build's server starts over the same store, so what the AI wrote before is what it
+// reads after (docs/continuity.md, "Memory"). For nexus's own place and for one ais.json names. In this test's working
+// directory only.
+void memoryIsTheSameAcrossRestarts() {
+    namespace fs = std::filesystem;
+    const std::string home = (fs::current_path() / "memory-home").string();
+    for (const std::string& given : {std::string(), home + "/kept-memory"}) {
+        fs::remove_all(home);
+        fs::create_directories(home);
+        if (!given.empty()) fs::create_directories(given);
+        store::MemFs shared;
+        std::string before, restarted, swapped;
+        std::uint64_t next = 1;
+        {
+            Rig g(&shared, given, home);
+            oneTurn(g, "remember this");
+            before = memoryDirOf(g.host.started.back());
+            CHECK(before == (given.empty() ? home + "/.nexus/server/ais/ada/memory" : given));
+            fs::create_directories(before);
+            std::ofstream(before + "/MEMORY.md") << "- ada's note: the profile ends at 16:40:30 UTC\n";
+            // The driver ends (a restart: a crash, a retirement, an account's renewal); the next prompt starts another.
+            g.host.endDriver();
+            g.serve();
+            CHECK(g.drivers->pid(g.id) == -1);
+            oneTurn(g, "go on");
+            CHECK(g.host.started.size() == 2);
+            restarted = memoryDirOf(g.host.started.back());
+            next = g.num;
+        }
+        {
+            // A new build's server over the same store (an install, a swap whose old driver retired).
+            Rig g(&shared, given, home, next);
+            oneTurn(g, "after the new build");
+            swapped = memoryDirOf(g.host.started.back());
+        }
+        CHECK(!before.empty() && before == restarted && restarted == swapped);
+        CHECK(readAll(swapped + "/MEMORY.md") == "- ada's note: the profile ends at 16:40:30 UTC\n");
+    }
+    fs::remove_all(home);
+}
+
+}  // namespace
+
+int main() {
+    pure();
+    endsEverythingItStarted();
+    anIdleDriverWithNoJobsSaysSo();
+    memoryIsTheSameAcrossRestarts();
+    if (failures != 0) {
+        for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
+        std::fprintf(stderr, "driver_jobs_test: %d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("driver_jobs_test: every process a driver started ends with it; background work shows and holds\n");
+    return 0;
+}

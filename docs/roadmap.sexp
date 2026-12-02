@@ -42,6 +42,7 @@
      ("fa-one-name" "One bus name for Rowan: rowan-code is the Claude Code session outside Nexus (Johnny)")
      ("fa-housekeeping" "Nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01)")
      ("fa-tab-sessions" "Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible)")
+     ("fa-continuity" "Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build (Rowan, Stella, the owner, 2026-12-02; docs/continuity.md)")
      )
    :columns (("done" "done"))
    :cells (
@@ -77,6 +78,7 @@
      ("fa-one-name" "done" "t-fa-one-name")
      ("fa-housekeeping" "done" "t-fa-housekeeping")
      ("fa-tab-sessions" "done" "t-fa-tab-sessions")
+     ("fa-continuity" "done" "t-fa-continuity")
      ))
   (:id "t-fa-no-acting" :type :task :title "Nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :doing)
   (:id "t-fa-hook-kept" :type :task :title "An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook" :state :doing
@@ -112,6 +114,8 @@
   (:id "t-fa-one-name" :type :task :title "One bus name for Rowan: rowan-code is the Claude Code session outside Nexus (Johnny)" :state :todo)
   (:id "t-fa-housekeeping" :type :task :title "Nexus keeps house itself, on a timer; no AI ever cleans up by hand" :state :todo)
   (:id "t-fa-tab-sessions" :type :task :title "Sessions in a tab: a vertical list of one AI's sessions; plain tabs with no history equally supported" :state :todo)
+  (:id "t-fa-continuity" :type :task :title "Continuity across driver restarts: no ghosts, no silent kills, memory carried" :state :doing
+   :evidence ("models/DriverEnd.tla: ctest -L model tlc_driver_end*" "tests/server/driver_jobs_test.cpp: ctest -R drivers_unit_jobs" "tests/server/driver_jobs_functional.cpp: ctest -R drivers_functional_jobs_end" "drivers/claude/test/unit/busy.test.ts"))
   ; The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits or
   ; try to put any additional load onto anthropic's services." What the provider-load work left (nexus-provider-use review).
   (:id "provider-load" :type :roadmap :title "Provider load nobody asked for: what is left"

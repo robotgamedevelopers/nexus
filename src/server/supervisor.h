@@ -54,6 +54,7 @@
 
 #include "driver/protocol.h"
 #include "server/credits.h"
+#include "server/driver_jobs.h"
 #include "model.h"
 #include "sync/hub.h"
 
@@ -426,9 +427,10 @@ public:
     bool driverSettles() const { return driverSettles_; }
     std::uint32_t activeAgents() const { return childAgents_ + (state_.openTurn != 0); }
     // Whether this session holds work a handover must wait for (Drivers::busy; Handover.tla Work): an open turn, a
-    // driver starting, or a background agent its driver reports.
+    // driver starting, a background task its driver reports (a sub-agent, a background shell, a monitor), or a turn
+    // its harness runs of its own (server/driver_jobs.h holdsWork; models/DriverEnd.tla QuietMeansNoJobs).
     bool holdsWork() const {
-        return state_.openTurn != 0 || phase_ == Phase::Starting || childAgents_ != 0 || harnessBusy_;
+        return server::holdsWork(WorkSeen{state_.openTurn != 0, phase_ == Phase::Starting, childAgents_, harnessBusy_});
     }
 
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap): everything this supervisor holds in
@@ -532,6 +534,11 @@ public:
     // calls it when the driver does not wait for a secret it asked for (Drivers::serve, preparePrompt, adopt).
     // Supervisor.tla RetireStale, StaleRetireNeverCutsWork, StaleEventuallyFresh.
     Output retireStale(Millis now);
+    // Processes the ended driver had started, ended with it (Drivers::collect, server/driver_jobs.h describeEnded):
+    // said to the AI at the front of its next send, in this server's memory only (a restarted server's AI hears it
+    // from its harness: Claude Code says on resume which background tasks it marked stopped, now true).
+    void noteEndedJobs(std::string what) { endedJobs_ = std::move(what); }
+    const std::string& endedJobs() const { return endedJobs_; }
 
 private:
     Supervisor() = default;
@@ -588,6 +595,7 @@ private:
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
     std::uint32_t childAgents_ = 0;
+    std::string endedJobs_;             // noteEndedJobs, until the next send carries it
     // The driver's last busy line (driver::Busy): its harness does work of its own with no turn open, or will wake the
     // AI. Reset, with the count, when the driver exits. models/RpcWake.tla sBusy, GreyMeansStopped.
     bool harnessBusy_ = false;

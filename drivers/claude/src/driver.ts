@@ -1207,6 +1207,10 @@ export class Driver {
                 const old = this.harness;
                 const commands = [...this.children.keys()].filter((id) => this.described.get(id)?.startsWith('c'));
                 const stopTask = old?.stopTask?.bind(old);
+                // Said in the server's log: a new Claude process is a restart the AI notices, and was unexplained
+                // there (2026-12-02, 13:30Z: the login renewed, the next turn's start replaced the harness).
+                this.host.log(`nexus-claude-driver: the login was renewed: a new Claude process takes over at turn ${String(t.turn)}`
+                    + (commands.length > 0 ? `, after stopping ${String(commands.length)} background command${commands.length === 1 ? '' : 's'}` : ''));
                 if (stopTask !== undefined && commands.length > 0) {
                     await Promise.allSettled(commands.map((id) => stopTask(id)));
                     if (!waiting()) return;
@@ -1530,13 +1534,18 @@ export class Driver {
             case 'system': {
                 const before = this.children.size;
                 // A child agent, or another task (a shell) once it runs in the background; never an ambient
-                // (housekeeping) task, which the SDK says is no activity (models/ClaudeChildAgents.tla).
+                // (housekeeping) task, which the SDK says is no activity (models/ClaudeChildAgents.tla). The SDK sets
+                // is_backgrounded only for agents and shells (sdk.d.ts SDKTaskStartedMessage: "Set for local_agent and
+                // local_bash tasks"); a task started without it (a Monitor watching a log or a remote run, a workflow)
+                // runs on past the call that started it, so it counts as a background command until its notification:
+                // the AI shows working while it waits, a quiet point waits for it, and an end stops it (2026-12-02:
+                // Monitors were cut by restarts with nothing counted).
                 if (m.subtype === 'task_started' && m.ambient !== true) {
                     const agent = m.task_type === 'local_agent' || Boolean(m.subagent_type) || Boolean(m.spawn_depth);
                     this.foreground.delete(m.task_id);
                     this.background.delete(m.task_id);
                     if (m.parent_task_id) this.nested.add(m.task_id); else this.nested.delete(m.task_id);
-                    if (agent || m.is_backgrounded === true) {
+                    if (agent || m.is_backgrounded === true || (m.is_backgrounded === undefined && m.task_type !== 'local_bash')) {
                         this.children.set(m.task_id, m.run_id);
                         this.described.set(m.task_id, (agent ? 'a' : 'c') + oneLine(m.description));
                         if (m.is_backgrounded === true && !this.nested.has(m.task_id)) this.background.add(m.task_id);

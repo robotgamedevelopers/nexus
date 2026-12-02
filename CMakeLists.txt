@@ -315,7 +315,7 @@ if(NEXUS_SERVER_PARTS)
     # state machine; the drivers file (src/server/driver_table.h); and the server's home and config
     # (src/server/home.h). No OS, no time, no processes.
     add_library(nexus_supervisor STATIC src/server/supervisor.cpp src/server/driver_table.cpp src/server/home.cpp
-        src/server/driver_messages.cpp src/server/swap_record.cpp)
+        src/server/driver_messages.cpp src/server/swap_record.cpp src/server/driver_jobs.cpp)
     target_include_directories(nexus_supervisor PUBLIC src)
     target_compile_options(nexus_supervisor PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_supervisor PUBLIC nexus_sync nexus_driver nexus_config)

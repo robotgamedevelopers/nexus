@@ -1410,6 +1410,12 @@ void Supervisor::writeNext() {
         }
     }
     state_.summary = false;
+    // What ended with the driver before this one (noteEndedJobs): told once, plainly, ahead of everything else.
+    if (!endedJobs_.empty()) {
+        prefix = "[nexus: your previous driver ended, and nexus ended the processes it had started with it (" +
+            std::exchange(endedJobs_, std::string()) + "). Start again any background work you still need.]\n\n" +
+            prefix;
+    }
     driver::Send send = sendOf(turn, prefix + openPrompt_);
     send.wake = wake && prefix.empty();
     command(Command::Kind::Write, {}, encode(send).line);
