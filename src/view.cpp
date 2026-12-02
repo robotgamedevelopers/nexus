@@ -2343,6 +2343,23 @@ struct Builder {
         return {std::max(w, 1.f), std::max(h, 1.f)};
     }
 
+    // An AI reply's paragraphs and bullets wrap at reply_measure characters (about half an em each). The line
+    // stays inside the column. Tables, images, tools and notices keep reply_width.
+    void placeReplyMeasure(PrLayoutNode text, const Tab* tab) {
+        const float em = kit->theme.types[PrKitTextRole_Body].size;
+        const float wanted = std::max(1.f, look.transcriptStyle.replyMeasure) * 0.5f * em;
+        const float column = tab ? itemsOf(*tab).width : view.extent.x * look.prompt.width / 100.f;
+        const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
+        const float room = std::max(1.f, column - panelPadding);
+        const float width = std::min(wanted, room);
+        prKitPlace(kit, text, {
+            .width = prKitPx(width),
+            .minWidth = prKitPx(width),
+            .maxWidth = prKitPx(width),
+            .flex = PrKitFlex_Fixed,
+        });
+    }
+
     // The width an AI's reply has for an image: its share of the column, as its text wraps at (tableWholeWordColumns).
     float replyRoom(const Tab& tab) {
         const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
@@ -3130,7 +3147,9 @@ struct Builder {
                 if (!run.href.empty()) view.selection.link(leaf, run.href);
             }
             if (quoted && !isQuote(i + 1) && quoteStyle().marks) punctuation(text, "”");
-            if (paragraph.depth) {
+            if (speaker == EntryKind::AI)
+                placeReplyMeasure(text, tab);
+            else if (paragraph.depth) {
                 PrKitPlace content{};
                 content.minWidth = prKitPx(0);
                 content.flex = PrKitFlex_Fill;

@@ -403,7 +403,7 @@ Tabs
 
 - The prompt keeps `#272728`; the output panel uses the sampled `#15171b`. Retain their separate configuration fields.
 
-- Warning and notice bubbles are left-aligned and at most two-thirds of the column on desktop/laptop, using the same reply-width setting as AI text; mobile uses full width.
+- Warning and notice bubbles are left-aligned and at most two-thirds of the column on desktop/laptop, using `transcript_style.reply_width`; mobile uses full width. An AI reply's paragraphs and bullets wrap at `transcript_style.reply_measure` (75 characters when unset), not at that width.
 
 - Work bubbles shorten long lines at whole UTF-8 character boundaries without an ellipsis or wrapping, at two-thirds of the column from the left on desktop/laptop. Their text is bright scanner blue `#86c5ff` with no HDR gain.
 
