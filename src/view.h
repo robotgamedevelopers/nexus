@@ -388,6 +388,9 @@ struct View {
     // A sent bubble's balanced width (balancedSentMaxWidth) by its text, face and room, emptied past 512, so a bubble is
     // measured once, not per round: a round that draws it again only looks it up.
     std::unordered_map<std::string, float> balancedWidths;
+    // An AI paragraph's orphan break (view.cpp orphanBreak) by its text, faces and width, emptied past 512: the shaping
+    // runs once per paragraph and width, never per round.
+    std::unordered_map<std::string, std::size_t> orphanBreaks;
     // Text layouts made to typeset bubbles (balance, orphans) since the view began; a round served from the caches adds
     // none (window_functional_sent_balance, window_functional_reply_orphans).
     std::size_t typesetLayouts = 0;

@@ -9028,6 +9028,75 @@ void replyMeasureLeavesCodeWholeAndTakesPlainReplies() {
     CHECK(plainLine > 0 && std::fabs(plainLine - measure) <= word);
 }
 
+// The orphan rule in the window: a closed AI reply paragraph at the measure never ends on one short word alone. Words
+// run on "word word ... end." for every count from 8 to 40, more than two lines' worth, so some counts leave "end." alone
+// in the greedy wrap; there the break puts "word end." on the last line, as a leaf of its own. Both paths are covered:
+// a reply that is one plain label and a Markdown paragraph. The open (streaming) entry keeps the greedy wrap, so no word
+// moves down and back up as the text grows. Each break is found once: further rounds make no text layout. Red when an
+// orphan is left, when the growing text breaks, or when a round shapes again.
+void replyOrphansInTheWindow() {
+    const auto lastTwoOnOneLine = [](Harness& h, PrLayoutNode under) {
+        PrLayoutNode leaf = h.findText(under, "word end.");
+        if (!leaf) {
+            // No break: the paragraph is one leaf, ending in "word end.".
+            leaf = h.findTextStarting(under, "word");
+        }
+        if (!leaf) return false;
+        const auto raw = prLayoutNodeText(h.tree, leaf);
+        if (raw.size < 9) return false;
+        PrLayoutRect boxes[8]{};
+        const auto n = prLayoutNodeTextRangeBoxes(h.tree, leaf, uint32_t(raw.size - 9), uint32_t(raw.size),
+            PrLayoutCoordinates_Viewport, boxes, 8);
+        if (n == 0) return false;
+        for (uint32_t i = 1; i < n && i < 8; ++i)
+            if (std::abs(prLayoutUnitToPx(boxes[i].top) - prLayoutUnitToPx(boxes[0].top)) > 0.5f) return false;
+        return true;
+    };
+    int broken = 0, brokenMarkdown = 0;
+    std::vector<int> orphaned;
+    for (int words = 8; words <= 40; ++words) {
+        std::string paragraph;
+        for (int i = 0; i < words; ++i) paragraph += "word ";
+        paragraph += "end.";
+        for (const bool markdown : {false, true}) {
+            Harness h;
+            h.extent = h.view.extent = {2400, 1600};
+            h.model.append(0, {EntryKind::AI, markdown ? paragraph + "\n\nA *second* paragraph." : paragraph});
+            h.frame();
+            h.frame();
+            const auto entries = h.entries();
+            CHECK(entries.size() == 1);
+            if (entries.size() != 1) continue;
+            const bool split = h.findText(entries[0], "word end.") != kPrLayoutNodeNone;
+            if (split) (markdown ? brokenMarkdown : broken) += 1;
+            if (!lastTwoOnOneLine(h, entries[0])) {
+                std::fprintf(stderr, "reply orphan: %d words (%s) end on one word alone\n", words, markdown ? "markdown" : "plain");
+                CHECK(false);
+            }
+            const auto layouts = h.view.typesetLayouts;
+            for (int i = 0; i < 3; ++i) h.frame();
+            CHECK(h.view.typesetLayouts == layouts);
+            if (split && !markdown) orphaned.push_back(words);
+        }
+    }
+    std::fprintf(stderr, "reply orphan: %d plain and %d Markdown paragraphs took the break\n", broken, brokenMarkdown);
+    CHECK(broken > 0 && brokenMarkdown > 0);
+    // The same words still streaming: greedy, no break, so nothing moves as the next word arrives.
+    for (const int words : orphaned) {
+        std::string live;
+        for (int i = 0; i < words; ++i) live += "word ";
+        live += "end.";
+        Harness h;
+        h.extent = h.view.extent = {2400, 1600};
+        h.view.growing = [&](std::size_t id) -> const std::string* { return id == h.model.tab(0).id ? &live : nullptr; };
+        h.model.append(0, {EntryKind::Person, "go"});
+        h.frame();
+        h.frame();
+        CHECK(h.findText(h.window(), "word end.") == kPrLayoutNodeNone);
+        CHECK(h.findTextStarting(h.window(), "word word") != kPrLayoutNodeNone);
+    }
+}
+
 // An iPhone's compact width (View::fullWidthReplies): an AI's reply takes the transcript column's whole width, where
 // the policy's reply_width (two thirds by default) wraps it at about half the screen. The column holds the panel's
 // padding, so the whole width is the panel's inside: a reply half as wide again, and most of the column.
@@ -9690,6 +9759,7 @@ int promptMarkdownCost() {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
@@ -10422,6 +10492,7 @@ int main(int argc, char** argv) {
     markdownListsAndLinks();
     replyParagraphsAndBulletsShareTheMeasure();
     replyMeasureLeavesCodeWholeAndTakesPlainReplies();
+    replyOrphansInTheWindow();
     promptShowsLinksAsTyped();
     toolLinesShowLinks();
     longInlineCommandWrapsInTheReply();

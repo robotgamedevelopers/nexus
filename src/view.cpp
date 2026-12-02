@@ -3020,25 +3020,58 @@ struct Builder {
         if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
         const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper};
         prTextLayoutSet(tabLayout.get(), &desc);
+        ++view.typesetLayouts;
         return prTextLayoutExtent(tabLayout.get()).x;
     }
 
-    // The width a reply paragraph wraps in: the assistant column, less a quote bar or a list gutter.
-    float replyContentWidth(const Tab* tab, const ChatParagraph* paragraph, bool quoted) {
-        float column = tab ? itemsOf(*tab).width : 0;
-        if (column < 1) column = view.extent.x * look.prompt.width / 100.f;
-        if (column < 1) return 0;
-        const float panelPadding = look.transcriptStyle.conversationPanel ?
-            leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
-        float width = (column - panelPadding) * look.transcriptStyle.replyWidth / 100.f;
-        if (quoted) width -= quoteLook().indent;
-        if (paragraph && paragraph->depth) {
-            const float em = kit->theme.types[PrKitTextRole_Body].size;
-            width -= em * (look.ui.list_column_em * paragraph->ancestorColumns +
-                (paragraph->depth - 1) * look.transcriptStyle.listGap);
-            width -= em * (look.ui.list_column_em * paragraph->markerColumns + look.transcriptStyle.listGap);
+    // A stretch of a paragraph's drawn text, [begin, end), in the face it is drawn in.
+    struct OrphanPiece {
+        std::size_t begin;
+        std::size_t end;
+        PrTextFont* font;
+    };
+
+    // The byte to break `drawn` at so its last line is not one short word alone (replyOrphanBreak), wrapped at `width`
+    // with each piece in its own face; npos keeps the greedy wrap. Kept by the text, its faces and the width
+    // (View::orphanBreaks, emptied past 512 as toolLinks is): the shaping runs once for a paragraph at a width, and a
+    // round that draws it again only looks it up (Rowan's review, 2026-12-02: "no flicker, ever", nothing per round).
+    std::size_t orphanBreak(std::string_view drawn, const std::vector<OrphanPiece>& pieces, float width) {
+        if (!(width >= 1) || drawn.empty() || pieces.empty()) return std::string_view::npos;
+        std::string key;
+        key.reserve(drawn.size() + sizeof width + pieces.size() * (2 * sizeof(std::size_t) + sizeof(void*) + 8));
+        const auto put = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof value); };
+        put(width);
+        put(pieces.size());
+        for (const auto& piece : pieces) {
+            put(piece.begin);
+            put(piece.end);
+            put(piece.font);
+            if (piece.font) {
+                const auto face = prTextFontStyle(piece.font);
+                put(face.size);
+                put(face.weight);
+            }
         }
-        return width;
+        key.append(drawn);
+        if (const auto found = view.orphanBreaks.find(key); found != view.orphanBreaks.end()) return found->second;
+        const std::size_t at = replyOrphanBreak(drawn, width, [&](std::string_view slice) {
+            const char* base = drawn.data();
+            if (slice.data() < base || slice.data() + slice.size() > base + drawn.size())
+                return shapedAdvance(slice, pieces.front().font);
+            const std::size_t from = std::size_t(slice.data() - base);
+            const std::size_t to = from + slice.size();
+            float advance = 0;
+            for (const auto& piece : pieces) {
+                if (piece.end <= from || piece.begin >= to) continue;
+                const std::size_t a = std::max(piece.begin, from);
+                const std::size_t b = std::min(piece.end, to);
+                advance += shapedAdvance(std::string_view(base + a, b - a), piece.font);
+            }
+            return advance;
+        });
+        if (view.orphanBreaks.size() >= 512) view.orphanBreaks.clear();
+        view.orphanBreaks.emplace(std::move(key), at);
+        return at;
     }
 
     PrTextFont* replyRunFont(PrKitTextRole role, bool inlineCode, bool emphasized) {
@@ -3138,14 +3171,14 @@ struct Builder {
             if (gain != 1 || sourceInk) ink(node, sourceInk.value_or(style.personInk), false, gain);
             return node;
         };
+        // The reply still streaming (the open entry, after the transcript) keeps the greedy wrap on its last paragraph:
+        // a break there would move a word down and back up as each word arrives. The paragraph takes its break once,
+        // when the next one starts or the reply closes.
+        const bool growing = tab != nullptr && entryIndex == tab->transcript.size();
         const auto plainAiBreak = [&](std::string_view text) {
-            if (speaker != EntryKind::AI) return std::string_view::npos;
-            const float width = replyContentWidth(tab, nullptr, false);
-            if (width < 1) return std::string_view::npos;
+            if (speaker != EntryKind::AI || growing) return std::string_view::npos;
             const auto role = static_cast<PrKitTextRole>(bold ? PrKitTextRole_Strong : PrKitTextRole_Body);
-            return replyOrphanBreak(text, width, [&](std::string_view slice) {
-                return shapedAdvance(slice, kit->fonts[role]);
-            });
+            return orphanBreak(text, {OrphanPiece{0, text.size(), kit->fonts[role]}}, replyMeasureWidth(tab));
         };
         size_t part = 0;
         const auto select = [&](PrLayoutNode p) {
@@ -3320,14 +3353,9 @@ struct Builder {
             if (quoted) quoteLinePitch(text);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
             std::size_t orphanAt = std::string_view::npos;
-            if (speaker == EntryKind::AI && !paragraph.codeBlock) {
-                struct Piece {
-                    std::size_t begin;
-                    std::size_t end;
-                    PrTextFont* font;
-                };
+            if (speaker == EntryKind::AI && !paragraph.codeBlock && !(growing && i + 1 == paragraphs.size())) {
                 std::string drawn;
-                std::vector<Piece> pieces;
+                std::vector<OrphanPiece> pieces;
                 for (const auto& run : paragraph.runs) {
                     std::string_view content = run.text;
                     if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
@@ -3338,27 +3366,11 @@ struct Builder {
                     const bool emphasized = !quoted && (run.emphasized || (bold && run.role == PrKitTextRole_BodyItalic));
                     const std::size_t begin = drawn.size();
                     drawn.append(content);
-                    pieces.push_back(Piece{begin, drawn.size(),
+                    pieces.push_back(OrphanPiece{begin, drawn.size(),
                         replyRunFont(static_cast<PrKitTextRole>(role), run.inlineCode && !quoted, emphasized)});
                 }
-                const float width = replyContentWidth(tab, &paragraph, quoted);
-                if (width >= 1 && !drawn.empty()) {
-                    orphanAt = replyOrphanBreak(drawn, width, [&](std::string_view slice) {
-                        const char* base = drawn.data();
-                        if (slice.data() < base || slice.data() + slice.size() > base + drawn.size())
-                            return shapedAdvance(slice, pieces.front().font);
-                        const std::size_t from = std::size_t(slice.data() - base);
-                        const std::size_t to = from + slice.size();
-                        float advance = 0;
-                        for (const auto& piece : pieces) {
-                            if (piece.end <= from || piece.begin >= to) continue;
-                            const std::size_t a = std::max(piece.begin, from);
-                            const std::size_t b = std::min(piece.end, to);
-                            advance += shapedAdvance(std::string_view(base + a, b - a), piece.font);
-                        }
-                        return advance;
-                    });
-                }
+                // The text wraps at the measure (placeReplyMeasure below), so the break is found at that width.
+                orphanAt = orphanBreak(drawn, pieces, replyMeasureWidth(tab, proseIndent(paragraph, quoted)));
             }
             std::size_t drawnAt = 0;
             for (const auto& run : paragraph.runs) {
