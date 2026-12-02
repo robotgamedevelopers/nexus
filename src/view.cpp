@@ -5391,8 +5391,12 @@ struct Builder {
                 (view.serverChoice && view.serverChoice->asking())) return;
         std::vector<Shortcut> pressed;
         for (const auto& binding : view.windowApp.shortcuts) {
+            // The account commands typed in the prompt are bound over the card's keys (client/window.star: a Nexus
+            // command runs signed out too), so they fire with the card up; dropping them here left /select <email>
+            // with no key at all while the card showed (Glenn, 2026-12-02: "/select glenn@spacegame.dev" did nothing).
             if (view.selectorVisible() && binding.command != WindowCommand::SelectTab &&
-                    binding.command != WindowCommand::AccountAction && binding.command != WindowCommand::AccountPicker)
+                    binding.command != WindowCommand::AccountAction && binding.command != WindowCommand::AccountPicker &&
+                    binding.command != WindowCommand::AccountMenu)
                 continue;
             if (view.secrets && view.secrets->showing()) continue;
             const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers);

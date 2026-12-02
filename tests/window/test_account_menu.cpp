@@ -768,6 +768,42 @@ void switchWorksOutOfCredits() {
     CHECK(arrows.switches().empty());
 }
 
+// Out of credits on a1, /select <email> of an account that is signed out starts its sign-in, and once the server has it
+// signed in the tab switches to it; with the sign-in card up over the tab too (a sign-in offer open for a1, as while
+// its login was being renewed). Glenn, 2026-12-02, on v0.2.20: "/select glenn@spacegame.dev" + Enter in an
+// out-of-credits tab did nothing at all: no sign-in, no switch, no line, the draft left as typed. The card's Enter was
+// replaced by /select's (client/window.star binds the account commands over the card), and the window then dropped
+// /select's binding because the card showed (view.cpp captureShortcuts), so Enter had no key. Plant: take
+// WindowCommand::AccountMenu out of captureShortcuts' bindings that fire while the card shows; the card case goes red.
+void selectSignedOutAccountOutOfCredits() {
+    for (const bool cardUp : {false, true}) {
+        Window w;
+        w.credits = sync::Credits{true, 1764720000, "person@home.test"};
+        if (cardUp) w.offers = {sync::SignInOffer{.id = 9, .account = "a1", .provider = "claude"}};
+        w.publish();
+        for (int i = 0; i < 3; ++i) w.frame();
+        CHECK(w.view.selectorVisible() == cardUp);
+        w.command("/select spare@example.test");
+        w.frame();
+        if (w.switches() != std::vector<std::string>{"7:a3"}) {
+            std::string sent;
+            for (const auto& s : w.switches()) sent += s + " ";
+            std::fprintf(stderr, "out of credits%s, /select spare@example.test: sent [%s], problem \"%s\", draft \"%s\"\n",
+                cardUp ? ", sign-in card up" : "", sent.c_str(), w.view.problem.c_str(),
+                w.model.tab(w.model.active()).draft.c_str());
+            ++failures;
+        }
+        CHECK(w.model.tab(w.model.active()).draft.empty());
+        // The server signs a3 in: the tab switches to it.
+        w.offers.clear();
+        w.rowan.back().needsSignIn = false;
+        w.publish();
+        w.frame();
+        w.frame();
+        CHECK((w.switches() == std::vector<std::string>{"7:a3", "set:7:a3"}));
+    }
+}
+
 // /login <email> or /login <name> starts that account's sign-in at once, the one the /login card's row starts, and the
 // card is that account's; nothing goes to the AI and no notice says it was a command (Glenn, 2026-12-01, of the generic
 // line a typed "/login <email>" got: "Please do not show me noise like this"). An account that is not this AI's gets one short line naming the ones that are, and the draft
@@ -1044,6 +1080,7 @@ int main() {
     arrowsSwitchNoAccount();
     selectChoosesTheSessionSlot();
     switchWorksOutOfCredits();
+    selectSignedOutAccountOutOfCredits();
     loginWithAnAccountStartsItsSignIn();
     windowCommandsTakeAWordAfterThem();
     everyCommandRunsOutOfCreditsAndSignedOut();
