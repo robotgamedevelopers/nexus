@@ -315,7 +315,7 @@ struct Window {
         // The title (unless the banner stands in its place), the intro, the close keys and their text.
         std::size_t n = (view.help.plan.banner.shown ? 0 : 1) + 1 + view.help.sheet.closeKeys.size() + 1;
         for (const auto& section : view.help.sheet.sections) {
-            n += 1;
+            n += section.title.empty() ? 0 : 1;   // a section with no title draws no heading
             for (const auto& group : section.groups) {
                 n += 1;
                 for (const auto& row : group.rows) n += row.keys.size() + 1;
@@ -399,14 +399,9 @@ void modal() {
 // the app", "so greys out everything, even tabs"): a card in the window's middle, smaller than the window, a margin
 // clear of each edge; behind it one layer over the whole window, the tab strip included, black at help.dim (0.5
 // shipped, a person's layer changes it). Plants: dim from the strip's bottom down (popupLayer); a full-window card; the
-// dim fixed at 0.5.
-float helpDim(const Window& w) {
-    const auto record = prLayoutStyleRecord(w.tree, prLayoutTreeFrameStyle(w.tree, w.view.help.layer));
-    const auto decoration = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
-    const PrColor16 c = decoration.background;
-    CHECK(prFloat16ToFloat(c.r) == 0 && prFloat16ToFloat(c.g) == 0 && prFloat16ToFloat(c.b) == 0);
-    return prFloat16ToFloat(c.a);
-}
+// dim fixed at 0.5. The dim is the one the last round drew: the layout tree's styles are read only while a frame is
+// open (Prax asserts it, layout_frame.cpp; CI's macOS build checks assertions), so the view keeps what it drew.
+float helpDim(const Window& w) { return w.view.help.dimDrawn; }
 
 void popupOverADimmedWindow() {
     for (const PrVec2 size : {PrVec2{1728, 1117}, PrVec2{860, 600}}) {
@@ -427,6 +422,24 @@ void popupOverADimmedWindow() {
         std::vector<Drawn> drawn;
         w.texts(w.view.help.card, drawn);
         CHECK(drawn.size() == w.sheetTexts());
+        // Three columns of nearly one height at the default size (the balance): Essentials, AI and Sound; Prompt and
+        // Tabs; Conversation and Model and account; no column more than two rows taller than another. Plant: the old
+        // order (Prompt before AI), which leaves the last column four rows taller.
+        if (size.x > 1000) {
+            const auto& plan = w.view.help.plan;
+            CHECK(plan.columns == 3 && plan.groupColumn.size() == 1);
+            CHECK(plan.groupColumn.at(0) == (std::vector<int>{0, 0, 0, 1, 1, 2, 2}));
+            const auto& sheetGroups = w.view.help.sheet.sections.at(0).groups;
+            const auto& style = w.view.help.sheet.layout;
+            std::vector<float> heights(3, 0);
+            for (std::size_t g = 0; g < sheetGroups.size() && g < plan.groupColumn.at(0).size(); ++g) {
+                auto& h = heights.at(std::size_t(plan.groupColumn[0][g]));
+                h += (h > 0 ? style.groupGap * plan.type.em : 0) + helpGroupHeight(sheetGroups[g], plan, style);
+            }
+            const float row = plan.type.line(std::max(plan.type.text, plan.type.key), style) + style.rowGap * plan.type.em;
+            const auto [low, high] = std::minmax_element(heights.begin(), heights.end());
+            CHECK(*high - *low <= 2 * row + 0.5f);
+        }
         if (size.x > 1000) std::printf("help popup at %gx%g: %gx%g\n", size.x, size.y, card.right - card.left, card.bottom - card.top);
     }
     auto host = std::make_shared<policy::Host>("client");
@@ -470,7 +483,7 @@ void stillFrames() {
 // Command-Up to the top; a trackpad's scroll moves by its pixels; none goes past the range, and a scrolled sheet is
 // still. Plants: scroll by a fixed 40 px; let End scroll past the range; drop the scroll event.
 void scrolling() {
-    Window w(PrVec2{1100, 560});
+    Window w(PrVec2{640, 420});   // one column: the popup overflows
     w.commandQuestion();
     w.frame();
     const auto start = w.scrollInfo();
@@ -585,7 +598,7 @@ void breakpoints() {
     std::string why;
     policy::Host host("client");
     CHECK(helpSheetOf(host, sheet, why));
-    CHECK(sheet.sections.size() == 2);
+    CHECK(sheet.sections.size() == 1);
     auto plan = [&](const HelpSheet& s, float width) {
         const HelpType type = helpType(s.layout, PrVec2{width, 1117}, 1);
         HelpMeasure m;
@@ -688,8 +701,8 @@ void reboundAndRegrouped() {
     auto host = std::make_shared<policy::Host>("client");
     std::string why;
     const std::string layer = R"({"version":1,"settings":{"help_keys":["Command+Shift+J"],)"
-        R"("help":{"groups":[{"section":"keys","title":"Most used","items":["stop","send_now"]},)"
-        R"({"section":"commands","title":"Everything","items":["/clear","/help"]}]}}})";
+        R"("help":{"groups":[{"title":"Most used","items":["stop","send_now"]},)"
+        R"({"title":"Everything","items":["/clear","/help"]}]}}})";
     CHECK(host->adoptLayer("./help-overlay-test.bundle.json", layer, why) != 0 && why.empty());
     if (!why.empty()) std::fprintf(stderr, "adoptLayer: %s\n", why.c_str());
     Window w(PrVec2{1728, 1117}, host);
@@ -707,14 +720,13 @@ void reboundAndRegrouped() {
                     rebound = row.chords == std::vector<std::string>{"Command+Shift+J"} && row.keys.size() == 1 &&
                               row.keys[0].find('J') != std::string::npos;
     CHECK(rebound);
-    CHECK(sheet.sections.size() == 2);
-    if (sheet.sections.size() == 2) {
-        const auto& keys = sheet.sections[1];
-        CHECK(!keys.groups.empty() && keys.groups.front().title == "Most used" && keys.groups.front().rows.size() == 2 &&
-              keys.groups.front().rows[0].id == "stop");
-        CHECK(keys.groups.back().title == "More");
-        const auto& commands = sheet.sections[0];
-        CHECK(!commands.groups.empty() && commands.groups.front().title == "Everything");
+    CHECK(sheet.sections.size() == 1);
+    if (sheet.sections.size() == 1) {
+        const auto& groups = sheet.sections[0].groups;
+        CHECK(groups.size() >= 3 && groups[0].title == "Most used" && groups[0].rows.size() == 2 &&
+              groups[0].rows[0].id == "stop");
+        CHECK(groups.size() >= 3 && groups[1].title == "Everything" && groups[1].rows.at(0).id == "/clear");
+        CHECK(groups.back().title == "More");
     }
     CHECK(std::find(sheet.ungrouped.begin(), sheet.ungrouped.end(), "hide_mode") != sheet.ungrouped.end());
     // Drawn as it says: the new heading is on the sheet.
@@ -922,10 +934,11 @@ void sheetFollowsTheConfig() {
 // reload_dashboard_keys to Command+R.
 void shippedEssentialsAndNoReload() {
     const HelpSheet sheet = sheetWith("{}");
-    const auto& keys = sheet.sections.at(1);
-    CHECK(keys.id == "keys" && keys.groups.at(0).title == "Essentials");
-    CHECK(keys.groups.at(0).rows.at(0).id == "overlay");
-    CHECK(keys.groups.at(0).rows.at(0).chords == std::vector<std::string>{"Command+Backquote"});
+    CHECK(sheet.sections.size() == 1 && sheet.sections.at(0).title.empty());
+    const auto& all = sheet.sections.at(0);
+    CHECK(all.groups.at(0).title == "Essentials");
+    CHECK(all.groups.at(0).rows.at(0).id == "overlay");
+    CHECK(all.groups.at(0).rows.at(0).chords == std::vector<std::string>{"Command+Backquote"});
     CHECK(rowOf(sheet, "dashboard_reload") == nullptr);
     CHECK(helpText(sheet).find("Reload") == std::string::npos);
     // /loud is the one way listed to turn sounds back on (Glenn: "Please remove duplicate /quiet off. /loud is fine").
@@ -951,18 +964,35 @@ void shippedEssentialsAndNoReload() {
             for (const auto& row : group.rows) models += row.id == "/model";
     CHECK(models == 1);
     if (text.find("/model <model> <effort>  Switch model") == std::string::npos) std::fprintf(stderr, "%s\n", text.c_str());
-    // Reading the conversation is ⌘H, double-click and click-drag (Glenn: "cmd-H and double click are the only real
-    // things to do in output window mate", "and click drag."); the selection keys and the copy key stay bound, off the
-    // sheet. Plant: the old five rows.
-    const HelpGroup* reading = nullptr;
-    for (const auto& group : keys.groups) if (group.title == "Reading the conversation") reading = &group;
-    CHECK(reading && reading->rows.size() == 3);
-    if (reading && reading->rows.size() == 3) {
-        CHECK(reading->rows[0].id == "hide_mode" && reading->rows[0].text == "Hide or show AI chatter");
-        CHECK(reading->rows[1].id == "quote_click" && reading->rows[1].keys == std::vector<std::string>{"double-click"});
-        CHECK(reading->rows[2].id == "select_drag" && reading->rows[2].keys == std::vector<std::string>{"click-drag"} &&
-              reading->rows[2].text == "Select text");
+    // The groups, each row in its place (Glenn, 2026-12-02: "OK so maybe essentials are just window things then.
+    // hotkey and ESC and show help.", "So maybe \"Prompt\" and \"AI\" is better.", "cmd-H and double click are the
+    // only real things to do in output window mate", "and click drag."), in one section with no heading ("Slash
+    // commands" and "Keyboard" are gone: the balance). The selection keys and the copy key stay bound, off the sheet.
+    // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
+    const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
+        {"Essentials", {"overlay", "escape", "help"}},
+        {"AI", {"model", "effort", "stop", "hide_mode", "account_switch"}},
+        {"Sound", {"/quiet", "/loud"}},
+        {"Prompt", {"hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag"}},
+        {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},
+        {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
+        {"Model and account", {"/model", "/effort", "/select", "/login", "/logout", "/usage", "/info"}},
+    };
+    std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
+    for (const auto& group : all.groups) {
+        drawn.push_back({group.title, {}});
+        for (const auto& row : group.rows) drawn.back().second.push_back(row.id);
     }
+    CHECK(drawn == groups);
+    if (drawn != groups)
+        for (const auto& [title, ids] : drawn)
+            for (const auto& id : ids) std::fprintf(stderr, "%s: %s\n", title.c_str(), id.c_str());
+    const HelpRow* quote = rowOf(sheet, "quote_click");
+    const HelpRow* drag = rowOf(sheet, "select_drag");
+    const HelpRow* chatter = rowOf(sheet, "hide_mode");
+    CHECK(chatter && chatter->text == "Hide or show AI chatter");
+    CHECK(quote && quote->keys == std::vector<std::string>{"double-click"} && quote->text == "Quote in prompt");
+    CHECK(drag && drag->keys == std::vector<std::string>{"click-drag"} && drag->text == "Select text");
     for (const char* gone : {"select_message", "quote_selected", "copy_message"}) CHECK(rowOf(sheet, gone) == nullptr);
     CHECK(std::find(sheet.unlisted.begin(), sheet.unlisted.end(), "Command+Shift+C") != sheet.unlisted.end());
     // Nothing closes or quits but the terminal's row (Glenn: "like closing session, quit window -- these are just ESC",

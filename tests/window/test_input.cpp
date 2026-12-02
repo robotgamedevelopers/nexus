@@ -8384,8 +8384,8 @@ void helpIsASheet() {
     h.frame();
     CHECK(h.view.help.open && h.active().draft.empty());
     const auto& sheet = h.view.help.sheet;
-    CHECK(sheet.sections.size() == 2 && sheet.sections[0].title == "Slash commands" &&
-          sheet.sections[1].title == "Keyboard");
+    CHECK(sheet.sections.size() == 1 && sheet.sections[0].title.empty() &&   // no heading: the groups flow
+          sheet.sections[0].groups.at(0).title == "Essentials");
     CHECK(sheet.ungrouped.empty());
     std::size_t rows = 0;
     for (const auto& section : sheet.sections)
@@ -8403,7 +8403,7 @@ void helpIsASheet() {
                              "Command+Backspace", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
     CHECK(h.view.help.layer != kPrLayoutNodeNone);
-    CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "Editing the prompt"));
+    CHECK(h.hasText(h.view.help.layer, "Conversation") && h.hasText(h.view.help.layer, "Essentials"));
     CHECK(h.hasText(h.view.help.layer, "/loud"));
 }
 
@@ -9885,7 +9885,7 @@ int main(int argc, char** argv) {
         CHECK(helpText(h.view.help.sheet).find("Hide or show AI chatter") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("Open terminal") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("/login") != std::string::npos);
-        CHECK(h.hasText(h.view.help.layer, "Slash commands") && h.hasText(h.view.help.layer, "/goal <text>"));
+        CHECK(h.hasText(h.view.help.layer, "Essentials") && h.hasText(h.view.help.layer, "/goal <text>"));
         closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
         h.frame();
         h.model.append(h.model.active(), {EntryKind::Notice, "local history"});

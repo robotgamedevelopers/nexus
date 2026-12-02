@@ -453,9 +453,9 @@ as "?"), opens a popup card in the window's middle; only Escape closes it, the d
 is fully modal: no other key or click (the help key, a click outside the card) does anything but scroll it, and the
 whole window behind it, the tab strip included, is darkened by `help.dim` (Glenn, 2026-12-02: "fully model. nothing
 until you esc.", "so greys out everything, even tabs"). It shows
-the slash commands and the keyboard, each in groups, made from the live command table and key bindings
+the slash commands and the keys in groups, made from the live command table and key bindings
 (`policy/rules/client/window.star`, `_help_sheet`). It lays itself out for the window: as many columns as fit, measured
-from the widest key and description, the two sections side by side from two columns and stacked below that, the type
+from each group's widest key and description, its groups flowing down them in order, one column below that, the type
 scaled with the window; a resize lays it out again at once. The card is as wide and tall as what it holds, the margin
 inside it and the same again around it; it scrolls inside when it does not fit.
 
@@ -463,8 +463,8 @@ Everything it shows is config under `help`, read the next time it opens, with no
 
 | Key | Default | What it sets |
 |---|---|---|
-| `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"section": "commands" or "keys", "title": ..., "items": [row ids]}`. A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...). Rows no group names show in a last group, `more_title`. |
-| `help.sections` | Slash commands, Keyboard | Each section's `id` and `title`, in order. |
+| `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"title": ..., "items": [row ids], "section": id}` (`section` optional: the first section). A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...), and a group may mix them. Rows no group names show in a last group, `more_title`. |
+| `help.sections` | one, untitled | Each section's `id` and `title`, in order; a section with an empty title draws no heading. |
 | `help.dim` | `0.5` | How dark the window goes behind the popup, 0 (none) to 1 (black). |
 | `help.banner` | `false` | The Nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
 | `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
@@ -486,10 +486,15 @@ What the sheet lists, and how it names keys:
   left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
   terminal", "cmd-w").
-- **Reading the conversation is three rows** (Glenn, 2026-12-02: "cmd-H and double click are the only real things to
-  do in output window mate", "and click drag."): ⌘H hides or shows AI chatter, a double-click quotes a paragraph in
-  the prompt, and a click-drag selects text (across paragraphs; ⌘C copies it). The output selection keys
-  (`output_selection_keys`) and `copy_message_keys` stay bound and are left off (`help.unlisted`).
+- **Seven groups in one section, no section heading** (Glenn, 2026-12-02: "OK so maybe essentials are just window
+  things then. hotkey and ESC and show help.", "So maybe \"Prompt\" and \"AI\" is better.", "Yeah the balance is
+  challenging"). Essentials: `` ⌘` `` show or hide nexus, esc, ⌘⇧? show help. AI: ⌘M, ⌘E, ⌘ esc stop, ⌘H hide or show
+  AI chatter, ↑↓ switch account while it is bound. Sound: `/quiet`, `/loud`. Prompt: return, ⌘ return, ⇧ return,
+  ⌘ delete, double-click quotes a paragraph in the prompt, click-drag selects text (across paragraphs; ⌘C copies it).
+  Tabs. Conversation and Model and account (the slash commands). In that order they flow into three columns of nearly
+  one height at the default size (`max_columns` 3): Essentials, AI and Sound; Prompt and Tabs; Conversation and Model
+  and account. Each group lines its rows up on its own key column, so one long key widens only its group. The output
+  selection keys (`output_selection_keys`) and `copy_message_keys` stay bound and are left off (`help.unlisted`).
 - **Keys as the keyboard prints them** (Glenn, 2026-12-02: "When you are on a mac, you should show keys as on a mac.",
   "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is on the left on my mac keyboard
   mate"). On a Mac a modifier is its key's symbol (⌘ ⇧ ⌥ ⌃) and any other key the word on its keycap: `⌘ return`,
@@ -523,7 +528,7 @@ setting; `command_help` adds or rewords a line.
 For example, to put the find keys first:
 
 ```
-Nexus ui set help.groups '[{"section":"keys","title":"Find","items":["find_open","find_next","find_previous"]}]'
+Nexus ui set help.groups '[{"title":"Find","items":["find_open","find_next","find_previous"]}]'
 ```
 
 `help.groups` replaces the whole list: the rows of groups not named fall into the last group, `More`. The shipped

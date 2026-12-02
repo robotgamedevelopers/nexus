@@ -112,6 +112,9 @@ struct HelpMeasure {
     std::vector<float> keyWidth;     // by section: the key column, wide enough for nearly every row (a rare wider
                                      // row's keys wrap within it)
     std::vector<float> textWidth;    // by section
+    // The same by section, by group: each group's own key column and widest description. A group lines its rows up
+    // on its own key column, so one long key (/model <model> <effort>) widens only its group, not every column.
+    std::vector<std::vector<float>> groupKeyWidth, groupTextWidth;
     PrVec2 banner{};                 // the banner image's size in texels: none (0) when it is off or did not open
 };
 
@@ -143,6 +146,7 @@ struct HelpPlan {
     HelpType type;
     float margin = 0, columnGap = 0, keyGap = 0;
     std::vector<float> keyColumn;    // by section: the key cell's width; every description in it starts this far in
+    std::vector<std::vector<float>> groupKeyColumn;  // by section, by group, when measured by group: in place of keyColumn
     float column = 0;                // a column's width
     int columns = 1;                 // across the sheet
     float left = 0;                  // the sheet's one left edge, in the window

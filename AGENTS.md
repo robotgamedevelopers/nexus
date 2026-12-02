@@ -360,9 +360,12 @@ Tabs
   `/goal clear`; owner: "Standardize on /select <account>", "remove switch", "Use /select <email>", "don't duplicate
   /goal off/clear -- /goal clear", "make sure to document /model <model> <effort>"). The sheet lists no window
   commands (`/help`, `/restart`, `/close`, `/quit` work typed; owner: "these are just ESC"); the one row that closes
-  anything is ⌘W "Close terminal" ("there is no close tab!", "only the fucking terminal"). Reading the conversation is
-  ⌘H, double-click and click-drag ("cmd-H and double click are the only real things to do in output window mate",
-  "and click drag."); the output selection and copy keys stay bound, off the sheet.
+  anything is ⌘W "Close terminal" ("there is no close tab!", "only the fucking terminal"). The groups are
+  Essentials (the overlay key, esc, help), AI, Sound, Prompt, Tabs, Conversation and Model and account, in one section
+  with no heading, balanced into three columns ("So maybe \"Prompt\" and \"AI\" is better.", "Yeah the balance is
+  challenging"); the output's rows are ⌘H (in AI), double-click and click-drag (in Prompt) ("cmd-H and double
+  click are the only real things to do in output window mate", "and click drag."); the output selection and copy
+  keys stay bound, off the sheet.
 - Fixed text is short, always (owner, 2026-12-02: "Please simplify text.", "SHORT ALWAYS"): verb and object, no
   articles, no possessives, no trailing explanation ("Choose model", "Switch model", "Compact conversation", "Close
   terminal"), on the help sheet and in every fixed line Nexus shows.
