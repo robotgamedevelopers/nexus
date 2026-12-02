@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
 from .backends import BACKENDS, IDLE, PROMPTS, Failure, turn_quota, usage_limit
+from .tool_link import RECONNECT, ToolLink
 
 LIMIT = 1 << 20
 # The longest line a harness's RPC stream may send (Rpc.read): a notification carries a whole turn's items, a command's
@@ -138,6 +139,7 @@ class Rpc:
         self.interrupt = None
         self.events = deque()
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
+        self.link = None        # the AI's connection to its Nexus tools, for a harness that reconnects it (tool_link)
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -184,6 +186,15 @@ class Rpc:
                 continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(DECIDE):
                 continue    # the answer to one of our approval/decide commands: the outcome comes as events
+            if self.link is not None and msg.get("method") == "mcpServer/forfeited" and "id" not in msg:
+                # The harness ended the connection to the AI's tools: tell it to reconnect (tool_link).
+                params = msg.get("params")
+                await self.link.forfeited(params if isinstance(params, dict) else {})
+                continue
+            if (self.link is not None and "method" not in msg and isinstance(msg.get("id"), str)
+                    and msg["id"].startswith(RECONNECT)):
+                await self.link.answered(msg)
+                continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
                     self.steered(int(msg["id"][len(STEER):]), "error" not in msg)
@@ -270,6 +281,7 @@ class Turn:
         # while sub-agents it runs outlive it (docs/driver-protocol.md, "Waking the AI"); the next turn runs on it.
         self.host = None
         self.resources = None
+        self.tool_link = None   # the kept host's connection to the Nexus tools (tool_link.ToolLink)
         self.wake = False       # this turn opened for the driver's own wake
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
@@ -484,6 +496,10 @@ class Turn:
         home = self.account_home
         env = process_env(self.harness, home)
         kept = self.host
+        if kept and self.tool_link is not None and self.tool_link.replace():
+            # Its tools could not be reconnected: this turn runs on a new host, with a new connection (tool_link).
+            await self.release()
+            kept = self.host
         resources = self.resources if kept else AsyncExitStack()
         proc, rpc = kept if kept else (None, None)
         receipt = None
@@ -502,6 +518,7 @@ class Turn:
             if receipt is None:
                 raise Failure("The named account needs a provider sign-in.", "no-credential")
             options = {}
+            self.tool_link = None
             if self.harness == "codex":
                 options = {"keep_out": self.keep_out, "limited": bool(self.limit)}
                 if getattr(self, "no_sandbox", False):
@@ -547,12 +564,14 @@ class Turn:
             nova = getattr(self, "nova", None)
             if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova:
                 from .project_tools import project_tools
+                self.tool_link = ToolLink(self.harness)
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
-                    git_grant=grant if project else None, broker=broker, resume=self.args.resume))
+                    git_grant=grant if project else None, broker=broker, resume=self.args.resume,
+                    link=self.tool_link))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -604,6 +623,10 @@ class Turn:
                 limit=RPC_LINE_LIMIT,
             )
             rpc = Rpc(proc)
+            if self.tool_link is not None and self.harness == "muse":
+                # Muse reconnects a forfeited MCP server only when told (tool_link): the driver tells it.
+                rpc.link = self.tool_link
+                self.tool_link.attach(rpc.write)
             self.host, self.resources = (proc, rpc), resources
             await BACKENDS[self.harness](rpc, self)
             outcome = "ok"
@@ -646,8 +669,9 @@ class Turn:
                 self.host = None
                 self.resources = None
                 if proc is not None:
+                    stopped = outcome != "ok" or self.abandoned
                     await reap(proc, rpc, stopped=outcome == "stopped" or self.abandoned,
-                               interrupt=outcome == "stopped")
+                               interrupt=outcome == "stopped", grace=exit_grace(self.harness, stopped=stopped))
                 await resources.aclose()
             if not self.abandoned:
                 # The harness process is reaped, and the child agents it ran with it, however the turn ended. A
@@ -667,10 +691,26 @@ class Turn:
         return fatal
 
 
-async def reap(proc, rpc, *, stopped, interrupt=False):
+# How long a harness is given to exit by itself once its input is closed, in seconds. Antigravity, after a turn that
+# ended well, gets longer: agy marks a conversation whose process was killed as cut by a "server restart", and its next
+# load puts "[Notice] All your subagents and background tasks have been stopped due to server restart" in front of the
+# AI's prompt (the format is in agy 1.5.20's binary). Its turns are reaped after every turn, so a kill one second after
+# its input closed told the AI that on nearly every turn, a restart that never happened (Emma, 2026-12-01).
+QUICK_EXIT = 1
+CLEAN_EXIT = {"antigravity": 15}
+
+
+def exit_grace(harness, *, stopped):
+    """The time reap gives the harness to exit by itself: the turn stopped, ended in an error or the driver is
+    exiting, quick; one that ended well, what its harness needs to end cleanly."""
+    return QUICK_EXIT if stopped else CLEAN_EXIT.get(harness, QUICK_EXIT)
+
+
+async def reap(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):
     """Ends the harness. A stopped turn ends its tool commands too: the harness's processes are read while it still
     holds them, and every group among them is ended once the harness is, so that a shell command running in a group of
-    its own does not outlive the turn (models/TurnStop.tla StopEndsTools)."""
+    its own does not outlive the turn (models/TurnStop.tla StopEndsTools). One not stopped that does not exit by itself
+    within `grace` is asked to (SIGTERM) before it is killed: a kill leaves no harness its clean end."""
     tree = {}
     if stopped:
         try:
@@ -679,12 +719,15 @@ async def reap(proc, rpc, *, stopped, interrupt=False):
             tree = {}
     # Allow the provider to persist a completed or interrupted turn before reaping it.
     try:
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(grace):
             if interrupt and rpc is not None and rpc.interrupt:
                 await rpc.write(rpc.interrupt)
             proc.stdin.close()
             await proc.communicate()
     except (OSError, TimeoutError):
+        if not stopped and await asked_to_end(proc):
+            end_tree(tree, keep=(os.getpgrp(),))
+            return
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -700,6 +743,20 @@ async def reap(proc, rpc, *, stopped, interrupt=False):
             # ends without waiting for that.
             proc._transport.close()
     end_tree(tree, keep=(os.getpgrp(),))
+
+
+async def asked_to_end(proc):
+    """SIGTERM to the harness's group, and whether it then ended within two seconds."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        async with asyncio.timeout(2):
+            await proc.communicate()
+        return True
+    except (OSError, TimeoutError):
+        return False
 
 
 def broker_binding(harness, project, ai, cwd, vault):

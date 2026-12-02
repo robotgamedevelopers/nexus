@@ -65,7 +65,7 @@ jobs:
           echo "PR_DOWNLOAD_DIR=$downloads" >> "$GITHUB_ENV"
           echo "JOBS=$(sh .github/job-cores.sh)" >> "$GITHUB_ENV"
           echo "TEST_JOBS=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
-      # Without the link's transport (mosh and protobuf), which no check program uses.
+      # Without the link's transport (mosh), which no check program uses.
       - name: Configure (Release)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON
       - name: Build the model checks
@@ -78,6 +78,9 @@ jobs:
   model:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' model '))
     uses: ./.github/workflows/models.yml
+    permissions:
+      contents: read
+      actions: read
     with:
       prime: true
 
@@ -132,7 +135,7 @@ jobs:
             echo "JOBS=$(sh .github/job-cores.sh)"
             echo "TEST_JOBS=$(sysctl -n hw.ncpu)"
           } >> "$GITHUB_ENV"
-      # Without the link's transport (mosh and protobuf), which the walk does not use.
+      # Without the link's transport (mosh), which the walk does not use.
       - name: Configure (Release)
         shell: bash
         run: |
@@ -143,18 +146,18 @@ jobs:
                       -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache)
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON "${launcher[@]}"
-      - name: Build the label and account-picker trace programs
-        run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace
-      - name: Check tab-label and account-picker traces
+      - name: Build the label, account-picker and window-login trace programs
+        run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace window_login_walk
+      - name: Check tab-label, account-picker and window-login traces
         run: |
-          for family in label_trace window_account_picker_trace; do
+          for family in label_trace window_account_picker_trace window_login_trace; do
             bash .github/ctest.sh --test-dir build -L '^model$' -R "^tlc_${family}" -j "$TEST_JOBS" --output-on-failure || exit 1
           done
 
   # The watch's speech test (watch/tests/speech.cmake): recordings spoken by `say`, through the recognizer the phone
   # uses (SpeechTranscriber, on device, as nexus-watch-relay --transcribe) and the shared name matcher, and silence
   # refused with its reason; with its planted twin, which must fail. nexus-watch-relay links the link, so this is the
-  # full configure (macos-debug's: hosted-caches and nexus-build, which bring Ninja, protobuf and the pinned Rust) on the
+  # full configure (macos-debug's: hosted-caches and nexus-build, which bring Ninja and the pinned Rust) on the
   # fleet Mac with Xcode (the macbook's nexus-nightly runner). Never the studio (Glenn's screen).
   # PARKED (Glenn, 2026-11-30: "Do not wait on visual studio. ... MacOS only for now."): every Windows, WSL2, iOS and watch
   # job in this file (watch-speech, wsl2-*, windows-*, claude-driver-wall-wsl2, tailscale-windows, ios-nightly) runs by
@@ -173,7 +176,7 @@ jobs:
         with:
           name: fleet-mac-watch-speech
           require: "false"
-          brew: ninja protobuf
+          brew: ninja
       - name: Build the relay and the matcher
         uses: ./.github/actions/nexus-build
         with:
@@ -246,8 +249,7 @@ jobs:
         run: test -x build/nexus-server
       # The link's functional tests reach this machine over `ssh localhost` (tests/link/CMakeLists.txt); the runner's
       # login has no ssh login of its own here, so the job starts an sshd of its own on 127.0.0.1 and the tests reach
-      # it through NEXUS_E2E_SSH (.github/ssh-localhost.sh). The protobuf libraries mosh links come with the distro
-      # (libprotobuf-dev, protobuf-compiler: present on captain's WSL2, checked 2026-11-26).
+      # it through NEXUS_E2E_SSH (.github/ssh-localhost.sh).
       - name: ssh localhost, through this job's own sshd
         run: bash .github/ssh-localhost.sh "$RUNNER_TEMP/ssh-localhost"
       - name: Functional tests
@@ -594,7 +596,7 @@ jobs:
   # The model and its check programs built Debug with AddressSanitizer and UndefinedBehaviorSanitizer, which stop at
   # the first report: the unit tests, and the trace walks (the window's on every AI count, the overlay's) with every
   # fault (no TLC); the same for the link's states (src/sync) and their walks, and the store (store_test, durable_test
-  # and journal_walk). Configured without the link's transport (NEXUS_LINK=OFF: mosh and protobuf), which these programs
+  # and journal_walk). Configured without the link's transport (NEXUS_LINK=OFF: mosh), which these programs
   # do not use.
   sanitizers-macos:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' sanitizers-macos '))
@@ -989,12 +991,15 @@ jobs:
         with:
           name: fleet-mac-release
           require: "false"
-          brew: ninja protobuf
+          brew: ninja
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
           config: mac-release
           tlc-uncapped: "ON"
+      # The Release build as it ships loads only the operating system's libraries (.github/system-libraries.sh).
+      - name: Only the system's libraries
+        run: bash .github/system-libraries.sh build/Nexus.app build/nexus-server
       - name: Unit tests
         run: bash .github/ctest.sh --test-dir build -L unit -j "$TEST_JOBS" --output-on-failure
       # The link's functional tests reach this machine over `ssh localhost` as the runner's login, which this Mac allows.
@@ -1034,7 +1039,7 @@ jobs:
         with:
           name: fleet-mac-debug
           require: "false"
-          brew: ninja protobuf
+          brew: ninja
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
@@ -1067,7 +1072,7 @@ jobs:
         run: |
           set -euo pipefail
           need=()
-          for package in libprotobuf-dev protobuf-compiler zlib1g-dev libssl-dev lld clang openssh-server openssh-client; do
+          for package in zlib1g-dev libssl-dev lld clang openssh-server openssh-client; do
             dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
           done
           if [ ${#need[@]} -gt 0 ]; then
@@ -1125,7 +1130,7 @@ jobs:
         run: |
           set -euo pipefail
           need=()
-          for package in libprotobuf-dev protobuf-compiler zlib1g-dev libssl-dev lld clang; do
+          for package in zlib1g-dev libssl-dev lld clang; do
             dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
           done
           if [ ${#need[@]} -gt 0 ]; then

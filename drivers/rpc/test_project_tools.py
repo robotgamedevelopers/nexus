@@ -6,8 +6,10 @@ from pathlib import Path
 
 from unittest import mock
 
+TMP = str(Path("/tmp").resolve())
+
 from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
-                                     shell_command, ssh_hosts, ssh_view, toolchain_reads, workspace_root)
+                                     shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
 
 
 def _layout(tmp):
@@ -123,7 +125,7 @@ class RoomEnvironment(unittest.TestCase):
                  "env": {"GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"}}
         argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
         self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
-                                "--write", "/scratch", "--env", "TMPDIR", "--env", "TMPPREFIX", "--env", "GH_CONFIG_DIR",
+                                "--write", "/scratch", "--write", TMP, "--deny-sockets", TMP, "--env", "TMPDIR", "--env", "TMPPREFIX", "--env", "GH_CONFIG_DIR",
                                 "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
                                "TMPPREFIX": "/scratch/zsh", "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh",
@@ -153,11 +155,25 @@ class RoomEnvironment(unittest.TestCase):
             argv, _ = shell_command("/wall", "/root", "/scratch", "nova-reserve status", setup)
             self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", str(reserve)])
             writes = [argv[i + 1] for i, a in enumerate(argv) if a == "--write"]
-            self.assertEqual(writes, ["/root", "/scratch", str(reserve)])
+            self.assertEqual(writes, ["/root", "/scratch", str(reserve), TMP])
         # A machine with none: nothing more is written.
         argv, _ = shell_command("/wall", "/root", "/scratch", "pwd",
                                 room_setup([], None, None, path="/usr/bin", reserve=lambda: None))
-        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"], ["/root", "/scratch"])
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"], ["/root", "/scratch", TMP])
+
+    def test_shell_command_writes_the_machine_tmp_and_reaches_none_of_its_sockets(self):
+        # project_shell could not write /tmp ("Operation not permitted"): the wall granted the project and the private
+        # scratch only. /tmp is the machine's shared directory, where tmux's and the ssh agent's sockets are, and the
+        # wall reaches a unix socket inside a --write: so the --write comes with --deny-sockets on the same directory,
+        # as the path resolves (/private/tmp on macOS).
+        argv, _ = shell_command("/wall", "/root", "/scratch", "touch /tmp/x")
+        tmp = str(Path("/tmp").resolve())
+        at = argv.index("--deny-sockets")
+        self.assertEqual(argv[at - 2:at + 2], ["--write", tmp, "--deny-sockets", tmp])
+        self.assertEqual(argv.count("--deny-sockets"), 1)
+        # The admin's unwalled shell has no wall to pass it to.
+        argv, _ = shell_command(None, "/root", "/scratch", "touch /tmp/x")
+        self.assertNotIn("--deny-sockets", argv)
 
     def test_nova_reserve_dir_is_its_real_path_and_never_a_link(self):
         from nexus_rpc.account_runtime import NOVA_RESERVE_DIR, nova_reserve_dir
@@ -187,12 +203,21 @@ class RoomEnvironment(unittest.TestCase):
         self.assertEqual((env["PATH"], env["TMPDIR"]), ("/usr/bin", "/scratch"))
 
 
+def _wall():
+    """The packaged wall, built from tools/sandbox as nexus-server's is (CMakeLists.txt): NEXUS_TEST_SANDBOX names it."""
+    wall = os.environ.get("NEXUS_TEST_SANDBOX")
+    if not wall or not os.access(wall, os.X_OK):
+        raise AssertionError("NEXUS_TEST_SANDBOX names no runnable wall; build tools/sandbox "
+                             "(go build -o <dir>/nexus-sandbox .) and set it to that path")
+    return Path(wall)
+
+
 class RealWall(unittest.IsolatedAsyncioTestCase):
     async def test_linked_toolchain_on_the_path_runs_inside_the_wall(self):
         import asyncio
         from nexus_rpc.project_tools import shell
 
-        wall = Path.home() / ".local/bin/nova-sandbox"
+        wall = _wall()
         with tempfile.TemporaryDirectory() as tmp:
             home, sdk = _layout(tmp)
             root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
@@ -206,37 +231,38 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             refused = await asyncio.wait_for(shell(wall, root, scratch, f"{sdk}/bin/go"), 60)
             self.assertTrue(refused["isError"])
 
-    async def test_ssh_view_reads_its_links_and_never_the_ssh_directory(self):
+    async def test_ssh_scp_and_sftp_in_the_wall_name_nexus_ssh_and_git_keeps_its_own_ssh(self):
+        # Emma, 2026-12-01: a script run in project_shell that shells out to `ssh <bench>` failed with an opaque
+        # key-permission error. The wall holds no key, so ssh there names the tool that has one; a GIT_SSH_COMMAND
+        # the AI sets is git's own and still runs.
         import asyncio
         from nexus_rpc.project_tools import shell
 
-        wall = Path.home() / ".local/bin/nova-sandbox"
+        wall = _wall()
         with tempfile.TemporaryDirectory() as tmp:
-            ssh_dir, view, root, scratch = (Path(tmp).resolve() / name for name in ("ssh", "view", "project", "s"))
-            for folder in (ssh_dir, view, root, scratch):
+            bin_dir, root, scratch = (Path(tmp).resolve() / name for name in ("stand-ins", "project", "s"))
+            for folder in (bin_dir, root, scratch):
                 folder.mkdir()
-            (ssh_dir / "config").write_text("Host fleet\n")
-            (ssh_dir / "key").write_text("private key text\n")
-            (ssh_dir / "key.pub").write_text("public key text\n")
-            (ssh_dir / "unnamed").write_text("not linked\n")
-            ssh_view(view, ssh_dir, lambda host: {"identityfile": [str(ssh_dir / "key")]})
-            setup = {"path": f"{view}/bin:{SYSTEM_PATH}", "reads": [view], "env": {}}
-            result = await asyncio.wait_for(shell(wall, root, scratch, f"cat {view}/key.pub && command -v ssh", setup), 60)
-            self.assertFalse(result["isError"], result)
-            self.assertIn("public key text", result["content"][0]["text"])
-            self.assertIn(f"{view}/bin/ssh", result["content"][0]["text"])
-            self.assertFalse((view / "key").exists())
-            for path in (ssh_dir / "key", ssh_dir / "unnamed", ssh_dir / "config"):
-                refused = await asyncio.wait_for(shell(wall, root, scratch, f"cat {path}", setup), 60)
-                self.assertTrue(refused["isError"], path)
-
+            ssh_stand_ins(bin_dir)
+            setup = {"path": f"{bin_dir}:{SYSTEM_PATH}", "reads": [bin_dir], "env": {}}
+            for command, tool in (("ssh amd-1 uptime", "run"), ("scp out.txt amd-1:/tmp/", "copy_to"),
+                                  ("sftp amd-1", "copy_from")):
+                result = await asyncio.wait_for(shell(wall, root, scratch, f"{command}; echo rc=$?", setup), 60)
+                text = result["content"][0]["text"]
+                self.assertIn("nexus_ssh", text, command)
+                self.assertIn(tool, text, command)
+                self.assertIn("rc=255", text, command)
+                self.assertNotIn("Permission denied", text, command)
+            result = await asyncio.wait_for(shell(wall, root, scratch, "git init -q r && cd r && GIT_SSH_COMMAND='printf "
+                                                                       "own-ssh >&2; :' git ls-remote git@bench.invalid:o/r.git; true", setup), 60)
+            self.assertIn("own-ssh", result["content"][0]["text"])
 
     async def test_nova_reserve_dir_is_written_and_nothing_beside_it(self):
         # The reservation's gate and slot locks are written inside the wall; a file beside the directory is not.
         import asyncio
         from nexus_rpc.project_tools import shell
 
-        wall = Path.home() / ".local/bin/nova-sandbox"
+        wall = _wall()
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             root, scratch, machine = base / "project", base / "scratch", base / "var-tmp"
@@ -256,51 +282,45 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(refused["isError"], refused)
 
 
-class SshView(unittest.TestCase):
-    def test_hosts_are_the_concrete_aliases_of_the_config_and_its_includes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ssh_dir = Path(tmp).resolve()
-            (ssh_dir / "config.d").mkdir()
-            (ssh_dir / "config.d/fleet").write_text("Host macbook studio\n  HostName macbook.example\n")
-            (ssh_dir / "config").write_text("Include config.d/*\nInclude ~/absent-file\nHost space space-root\n"
-                                            "Host * !bad\n  User x\nHost=b?\nMatch host other\nHost studio\n")
-            self.assertEqual(ssh_hosts(ssh_dir), ["macbook", "studio", "space", "space-root"])
-            self.assertEqual(ssh_hosts(ssh_dir / "absent"), [])
+    async def test_tmp_is_written_and_none_of_its_sockets_is_reached(self):
+        import asyncio
+        import socket
+        from nexus_rpc.project_tools import shell
 
-    def test_view_links_each_named_file_and_flattens_each_host(self):
+        wall = _wall()
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/tmp", prefix="nexus-t") as shared:
+            root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            shared = Path(shared).resolve()
+            result = await asyncio.wait_for(shell(wall, root, scratch, f"echo kept > {shared}/f && cat {shared}/f"), 60)
+            self.assertFalse(result["isError"], result)
+            self.assertEqual((shared / "f").read_text(), "kept\n")
+            # A listening socket in /tmp, as tmux's is: the wall's shell never reaches it.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(shared / "s"))
+                listener.listen()
+                dial = f"/usr/bin/nc -U {shared}/s < /dev/null && echo REACHED"
+                refused = await asyncio.wait_for(shell(wall, root, scratch, dial), 60)
+                self.assertNotIn("REACHED", refused["content"][0]["text"], refused)
+                self.assertTrue(refused["isError"], refused)
+
+
+class SshStandIns(unittest.TestCase):
+    def test_ssh_scp_and_sftp_name_nexus_ssh_and_never_run_ssh(self):
         with tempfile.TemporaryDirectory() as tmp:
-            ssh_dir, view = Path(tmp).resolve() / "ssh", Path(tmp).resolve() / "view"
-            ssh_dir.mkdir()
-            view.mkdir()
-            (ssh_dir / "config").write_text("Host macbook\nHost bare\n")
-            for name in ("rowan", "rowan.pub", "known_hosts", "fleet.known_hosts", "unnamed"):
-                (ssh_dir / name).write_text(name)
-            settings = {
-                "macbook": {"hostname": ["macbook.example"], "user": ["glenn"], "port": ["22"],
-                            "proxyjump": ["none"], "identityfile": [str(ssh_dir / "rowan"), str(ssh_dir / "id_absent")],
-                            "userknownhostsfile": [str(ssh_dir / "known_hosts"), str(ssh_dir / "fleet.known_hosts")],
-                            "controlmaster": ["auto"]},
-                "bare": {"hostname": ["bare.example"], "identityfile": [str(ssh_dir / "rowan")]}}
-            linked = ssh_view(view, ssh_dir, settings.get)
-            # A private key is never linked, only its public half (Glenn, 2026-11-29).
-            self.assertEqual(linked, [ssh_dir / "rowan.pub", ssh_dir / "known_hosts", ssh_dir / "fleet.known_hosts"])
-            for source in linked:
-                self.assertTrue((view / source.name).samefile(source))
-            self.assertFalse((view / "unnamed").exists())
-            self.assertFalse((view / "rowan").exists())
-            self.assertEqual((view / "config").read_text(), (
-                f'Host macbook\n  hostname "macbook.example"\n  user "glenn"\n  port "22"\n'
-                f'  identityfile "{view}/rowan.pub"\n'
-                f'  userknownhostsfile "{view}/known_hosts" "{view}/fleet.known_hosts"\n'
-                '  controlmaster no\n  controlpath none\n  updatehostkeys no\n\n'
-                f'Host bare\n  hostname "bare.example"\n  identityfile "{view}/rowan.pub"\n'
-                '  userknownhostsfile "/dev/null"\n  controlmaster no\n  controlpath none\n  updatehostkeys no\n'))
-            for program in ("ssh", "scp", "sftp"):
-                self.assertEqual((view / "bin" / program).read_text(),
-                                 f"#!/bin/sh\nexec /usr/bin/{program} -F '{view}/config' \"$@\"\n")
-            empty = Path(tmp) / "empty"
-            empty.mkdir()
-            self.assertIsNone(ssh_view(view, empty, settings.get))
+            folder = Path(tmp).resolve()
+            ssh_stand_ins(folder)
+            for program, action in (("ssh", "action run"), ("scp", "action copy_to"), ("sftp", "action copy_from")):
+                script = (folder / program).read_text()
+                self.assertTrue(script.startswith("#!/bin/sh\n"), program)
+                self.assertTrue(os.access(folder / program, os.X_OK), program)
+                self.assertIn("nexus_ssh", script)
+                self.assertIn(action, script)
+                self.assertIn("git pull and git push to GitHub work here", script)
+                self.assertTrue(script.rstrip().endswith("exit 255"), program)
+                self.assertNotIn("/usr/bin/", script)
+            self.assertEqual(sorted(os.listdir(folder)), ["scp", "sftp", "ssh"])
 
 
 class ProjectTests(unittest.TestCase):
@@ -612,3 +632,80 @@ class Reserve(unittest.IsolatedAsyncioTestCase):
                 finally:
                     writer.close()
                     await writer.wait_closed()
+
+
+class OneConnection(unittest.IsolatedAsyncioTestCase):
+    """One harness connection carries every call of the AI and of its sub-agents: a long call never holds the others
+    (Emma, 2026-12-01: a sub-agent's 2.5 minute nexus_ssh build left the main session's project_shell and
+    nexus_bus_send calls waiting until the harness gave up at 3 minutes). No socket: the connection is a stream fed
+    here, and nothing here waits on time."""
+
+    async def test_a_long_call_does_not_hold_the_next_call_on_the_same_connection(self):
+        import asyncio
+        import json
+        from nexus_rpc.project_tools import answer_each
+
+        build_done = asyncio.Event()
+        lines = []
+        answered = asyncio.Condition()
+
+        class Writer:
+            def write(self, data):
+                lines.append(json.loads(data))
+
+            async def drain(self):
+                async with answered:
+                    answered.notify_all()
+
+        async def respond(msg, send):
+            if msg["params"]["name"] == "nexus_ssh":
+                await build_done.wait()
+                return {"jsonrpc": "2.0", "id": msg["id"], "result": "built"}
+            return {"jsonrpc": "2.0", "id": msg["id"], "result": "quick"}
+
+        reader = asyncio.StreamReader()
+        for i, name in ((1, "nexus_ssh"), (2, "project_shell"), (3, "nexus_bus_send")):
+            reader.feed_data(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                                         "params": {"name": name}}).encode() + b"\n")
+        serving = asyncio.create_task(answer_each(reader, Writer(), respond))
+        try:
+            async with answered:
+                await asyncio.wait_for(answered.wait_for(lambda: len(lines) >= 2), 5)
+            # Both short calls are answered while the build is still running.
+            self.assertEqual([(m["id"], m["result"]) for m in lines], [(2, "quick"), (3, "quick")])
+            build_done.set()
+            async with answered:
+                await asyncio.wait_for(answered.wait_for(lambda: len(lines) >= 3), 5)
+            self.assertEqual(lines[2], {"jsonrpc": "2.0", "id": 1, "result": "built"})
+            reader.feed_eof()
+            await asyncio.wait_for(serving, 5)
+        finally:
+            serving.cancel()
+
+    async def test_every_answer_goes_out_whole_and_a_failure_is_still_answered(self):
+        import asyncio
+        import json
+        from nexus_rpc.project_tools import answer_each
+
+        lines = []
+        writer = type("W", (), {"write": lambda self, d: lines.append(d), "drain": lambda self: asyncio.sleep(0)})()
+
+        async def respond(msg, send):
+            if msg["id"] == 1:
+                raise RuntimeError("the tool broke")
+            await send({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}})
+            return {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
+
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call"}\n'
+                         b'{"jsonrpc": "2.0", "method": "notifications/cancelled"}\n'
+                         b'{"jsonrpc": "2.0", "id": 2, "method": "ping"}\n')
+        reader.feed_eof()
+        await asyncio.wait_for(answer_each(reader, writer, respond), 5)
+        messages = [json.loads(line) for line in lines]
+        self.assertTrue(all(line.endswith(b"\n") and line.count(b"\n") == 1 for line in lines))
+        self.assertIn({"jsonrpc": "2.0", "id": 2, "result": {}}, messages)
+        broken = next(m for m in messages if m.get("id") == 1)
+        self.assertEqual(broken["error"]["code"], -32603)
+        self.assertIn("the tool broke", broken["error"]["message"])
+        self.assertEqual(len(messages), 3)

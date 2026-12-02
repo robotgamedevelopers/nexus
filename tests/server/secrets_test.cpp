@@ -1120,6 +1120,40 @@ void logins() {
     server::LoginWatch late;
     n = late.check(one, t + 365 * kDayMs);
     CHECK(n.size() == 1 && n[0].expired);
+    // A refused token on a verified Claude login: renewed now, and every driver refused meanwhile waits for an answer;
+    // only after kMax answers within the window is a refusal the login's end.
+    {
+        using server::RenewAsked;
+        RenewAsked r;
+        const std::uint64_t m = 60ULL * 1000;
+        CHECK(r.refused("a1", false, t) && r.asked("a1") && r.urgent("a1") && !r.asked("a2"));
+        CHECK(r.refused("a1", false, t + 1));                   // asked already: the same renewal answers it
+        CHECK(r.take("a1") && !r.asked("a1") && !r.take("a1"));
+        CHECK(r.ended("a1", true, "renewed", t + m));           // answered: the held drivers start again
+        // Refused while a run (not asked for it) is running: that run's answer serves it, and starts them again.
+        CHECK(r.refused("a1", true, t + 2 * m) && !r.asked("a1"));
+        CHECK(r.ended("a1", false, "not-due", t + 2 * m));
+        // A timer run that renews starts held drivers again too; one not due, with no refusal waiting, does nothing.
+        CHECK(r.ended("a1", false, "renewed", t + 2 * m) && !r.ended("a1", false, "not-due", t + 2 * m));
+        // Two answers within the window: a third refusal is the login's end.
+        CHECK(!r.refused("a1", false, t + 4 * m) && !r.asked("a1"));
+        CHECK(!r.refused("a1", true, t + 4 * m));
+        CHECK(r.refused("a1", false, t + 2 * m + RenewAsked::kWindowMs) && r.take("a1"));
+        // A run asked that ends with no answer leaves the refusal owed: asked again, at the renewer's pace.
+        RenewAsked o;
+        CHECK(o.refused("a2", false, t) && o.take("a2"));
+        CHECK(!o.ended("a2", true, "deferred", t + m) && o.asked("a2") && !o.urgent("a2"));
+        CHECK(o.take("a2") && !o.ended("a2", true, "refused (exit 13): check", t + 2 * m) && o.asked("a2"));
+        CHECK(o.take("a2") && o.ended("a2", true, "renewed", t + 3 * m) && !o.asked("a2"));
+        // Refused while running, and the run deferred: owed too.
+        CHECK(o.refused("a2", true, t + 4 * m) && !o.ended("a2", false, "deferred", t + 4 * m) && o.asked("a2"));
+        CHECK(o.take("a2") && !o.ended("a2", true, "interrupted", t + 5 * m) && !o.asked("a2"));   // a sign-in asked
+        // An answer about a login replaced while the run ran is of no login now.
+        CHECK(server::renewOutcome("interrupted", "x", "y") == "not-due");
+        CHECK(server::renewOutcome("revoked", "x", "") == "not-due");
+        CHECK(server::renewOutcome("interrupted", "x", "x") == "interrupted");
+        CHECK(server::renewOutcome("renewed", "x", "y") == "renewed");
+    }
     // The hub: a lost login asks in the window only when the hook says a paste can fix it, else tells the sessions.
     store::MemFs fs;
     Keeper k;

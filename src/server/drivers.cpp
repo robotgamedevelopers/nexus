@@ -84,7 +84,9 @@ void append(Output& into, Output from) {
     if (from.usageLimit) {
         into.usageLimit = true;
         into.account = from.account;
+        if (from.limitResetAt != 0) into.limitResetAt = from.limitResetAt;
     }
+    if (from.answeredOn) into.answeredOn = from.answeredOn;
     into.staleRetired = into.staleRetired || from.staleRetired;
     into.taken += from.taken;
 }
@@ -450,6 +452,8 @@ ResolvedDriver Drivers::resolve(sync::SessionId id) const {
         r.command.insert(r.command.end(), {"--account-email", held->email, "--verified-helper", options_.verifiedHelper,
                                            "--auth-claude", options_.authClaude});
     }
+    // The AI's own memory, the same whatever account the session is on (docs/accounts.md, "Where an AI's memory lives").
+    addMemoryDir(&r.command, harness, aiMemoryDir(options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName));
     return r;
 }
 
@@ -1039,6 +1043,20 @@ std::string Drivers::retireForSignOut(const std::string& account) {
                 !run(id, slot.sup.retireIdleLogin(now), now, false))
             return "Nexus could not retire the driver for " + account + ". Check the server and retry /logout.";
     return {};
+}
+
+Drivers::AccountUse Drivers::accountUse(const std::string& account) const {
+    AccountUse use;
+    for (const auto& [id, slot] : slots_) {
+        (void)id;
+        const auto& sup = slot.sup;
+        if (!sup.alive() || sup.driverAccount() != account) continue;
+        use.inUse = true;
+        // Any work the driver holds runs on the access token: a turn, a driver starting, a background agent or
+        // command (Supervisor::holdsWork). A driver held (its token refused) holds none.
+        use.busy = use.busy || (!sup.held() && sup.holdsWork());
+    }
+    return use;
 }
 
 void Drivers::signedIn(const std::string& account) {
@@ -1782,7 +1800,13 @@ bool Drivers::serve(Millis now, bool* changed) {
         append(out, t.sup.tick(now));
         retireStale(id, t.sup, out, now);
         // A committed checkpoint also requests rotation after a server restart between the quota report and move.
-        if (hub_ && out.usageLimit) hub_->reportQuota(out.account, 0, 100);
+        if (hub_ && out.usageLimit) {
+            hub_->reportQuota(out.account, 0, 100);
+            // What the hub knows of the account, for the sessions a person switches to it and for the rotation
+            // below, which never moves a session to an account known to be out (sync/credit_checks.h).
+            if (hub_->reportLimit(out.account, out.limitResetAt) && changed != nullptr) *changed = true;
+        }
+        if (hub_ && out.answeredOn && hub_->reportAnswered(id, *out.answeredOn) && changed != nullptr) *changed = true;
         if (t.sup.awaitingRotation()) {
             out.account = t.sup.account();
             out.usageLimit = true;

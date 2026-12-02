@@ -54,6 +54,7 @@ held = None         # a steered turn's end, until its steers came (turn/steer)
 steers_left, refuse = 0, False
 acp_held = None     # the id of an ACP prompt held open until its steers came
 session_open = False
+began = False      # this process began the conversation, and no prompt has gone to it yet
 bad = (home / "signed-out").exists()
 
 
@@ -162,6 +163,7 @@ for line in sys.stdin:
             continue
         assert resume in (None, session)
         session_open = True
+        began = m in {"session/new", "session/start"}
         if mode == "codex":
             assert p["approvalPolicy"] == "never" and p["permissions"] == "nexus-chat"
             assert "sandbox" not in p
@@ -226,6 +228,16 @@ for line in sys.stdin:
         with open(home / "closed.jsonl", "a") as f:
             f.write(json.dumps(p["subagentId"]) + "\n")
         result = {"commandId": p["commandId"], "status": "accepted"}
+    elif m == "mcpServer/reconnect" and mode == "muse":
+        # The driver's answer to a forfeit (tool_link): recorded for the test; refused while reconnect-refuse exists.
+        assert p["sessionId"] == session and p["server"] == "nexus"
+        with open(home / "reconnects.jsonl", "a") as f:
+            f.write(json.dumps(p) + "\n")
+        if (home / "reconnect-refuse").exists():
+            print(json.dumps({"id": msg["id"], "error": {"code": -32000, "message": "server failed to start"}}),
+                  flush=True)
+            continue
+        result = {"reconnected": True}
     elif m == "session/set_model" or m == "session/setModel":
         chose(p.get("modelId", p.get("model")))
     elif acp_held is not None and (m == "_x.ai/interject" or (m == "session/prompt" and mode == "antigravity")):
@@ -272,10 +284,19 @@ for line in sys.stdin:
             result = {"commandId": p["commandId"], "status": "accepted", "turnId": "t"}
     elif m in {"session/prompt", "turn/start"}:
         parts = p.get("input", p.get("prompt"))
-        if mode == "grok":
+        # The AI's standing instructions go to Grok and Muse with the first prompt of a conversation the driver began,
+        # and with no other: each prompt says whether it carried them, for the test to compare.
+        carried = False
+        if mode == "grok" and parts[0].get("type") == "resource":
             check_context(parts[0]["resource"]["text"])
-        if mode == "muse":
+            carried = True
+        if mode == "muse" and len(parts) > 1:
             check_context(parts[0]["text"])
+            carried = True
+        if mode in {"grok", "muse"}:
+            with open(home / "contexts.jsonl", "a") as f:
+                f.write(json.dumps({"began": began, "carried": carried}) + "\n")
+            began = False
         texts = [x["text"] for x in parts if x.get("type") == "text"]
         prompt = texts[-1].split(" incoming/")[0]
         assert prompt in ("Example?", "hold", "hold-tool", "steer-wait", "steer-refuse") or (home / "any-prompt").exists()

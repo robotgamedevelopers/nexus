@@ -305,6 +305,10 @@ The server computes the wall each time it starts a driver and puts it in the dri
 The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
 MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another
 session's socket or reach it through a grant, and each sandbox is allowed its own sockets by name.
+The RPC drivers' project shell writes the project, its private scratch (its TMPDIR) and the machine's `/tmp` as it
+resolves (`/private/tmp` on macOS), where scripts and tools write by name; `/tmp` comes with nexus-sandbox's
+`--deny-sockets` on the same directory, so its files are written and none of its unix sockets (tmux's, the ssh
+agent's, another session's) is reached (`drivers/rpc/nexus_rpc/project_tools.py` `shell_command`).
 The one other place in `/var/tmp` an AI's command writes is nova-reserve's machine directory, `/var/tmp/nova-reserve`
 (by its real path, `/private/var/tmp/nova-reserve` on macOS, and only when it is a directory, never a link): a
 reservation taken inside the wall opens its `gate`, `all` and slot locks there to write. The RPC drivers' project shell
@@ -341,6 +345,7 @@ To widen it for your machine, add a directory to `process_wall.work_roots` (read
 | Client `text_zoom` | Integer `current` text scale step, signed key `delta`, inclusive `min` and `max` supported by the renderer | An integer in range. On an invalid answer the window keeps the current scale and reports the error. |
 | Server `account_after_limit` | `current` account name, `linked` names in configuration order, and `eligible` names of other signed-in linked subscriptions that have not exhausted this request | An eligible name, or `None` to stay. An invalid answer keeps the session on its current account and adds a notice. |
 | Server `long_turn_seconds` | none | A whole number of seconds from 0 to 86400: a turn that ran at least this long marks its session "needs you" when it ends (`src/sync/attention.h`); 0 turns it off. Stock policy reads `attention.long_turn_seconds`, 120 by default. Any other answer reads 120. |
+| Server `credits_reuse_seconds` | none | A whole number of seconds from 0 to 86400: how long what the server knows of an account's credits is used again without asking, so that switching back to an account shows its state at once (`src/sync/credit_checks.h`, "Credits at a switch" below); 0 uses nothing again. It never makes a usage lookup more often than once per account per five minutes: that is the rule, not a setting. Stock policy reads `credits.reuse_seconds`, 300 by default. Any other answer reads 300. |
 | Server `app.notice` kind `driver_error` | `id` (a message id, `src/server/driver_messages.h`), `ai`, `harness` (its display name), `harness_id`, `cause` (the error's cause as a sentence) | The plain sentence the transcript shows for a driver's or the server's error, ahead of its technical text (shown one click away). Stock policy words each id in `driver_messages` (`{AI}` the AI's name capitalised, `{ai}` as it is, `{harness}`, `{cause}`) and maps a harness id to a name through `harness_names` when given. A sentence over the transcript's limit, or a failing policy, leaves the technical text alone. |
 | Server `process_wall` | `home`, `ai_dirs` (each AI's directory on this machine), `temp` (TMPDIR as given and resolved, the login's temporary directory, `/tmp`, `/private/tmp`), `install` (this build's directory), `harness_state` (`~/.nexus/server/harness`) | `{read, write, harness}`, each a list of absolute directories: what every process the server starts may read and write (see "The process wall" below). The server drops what no policy may grant; a failing policy grants nothing. |
 | Server `model_after_limit` | `ai`, concrete `account`, current `model` after a Claude Fable limit | The model to offer on the same account, or `None` to omit this choice. Stock policy reads `fable_fallback_model`, defaulting to the Claude `opus` alias. The server resumes only when the person selects an available option. |
@@ -745,8 +750,9 @@ in one line that lists the choices, and nothing changes.
 bounded transcript handoff. `/goal <text>` stores the goal (a setting) and sends its text as the person's prompt, so
 while out of credits that prompt is the check, as any prompt of the person's is. `/usage` while out of credits shows
 what the server already knows of the account; Nexus sends no usage request of its own to the provider for it (AGENTS.md,
-"Nexus uses a provider's paid account as the client the provider expects": a lookup only when the person asks, at most
-once per five minutes per account). There is no `/status`: that is a harness's command, and passes to the AI.
+"Nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
+`/usage` or by switching a session to the account, at most once per five minutes per account, and once more after the
+account's reset time arrived). There is no `/status`: that is a harness's command, and passes to the AI.
 
 Every server answer is a notice marked `answer` (`Hub::applyMessage`, `Hub::set`: `/info`, `/usage`, the `/model` and
 `/effort` lists, a setting changed, `/goal`'s status, "Context compacted", a native service's reply, and the reason a
@@ -916,6 +922,57 @@ again. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, 
 `window_functional_out_of_credits` test it. The hold is in memory too: a swap keeps it (the reset time travels with
 the credits; the account is the session's), a restart forgets it with the bubble.
 
+#### Credits at a switch
+
+Glenn, 2026-12-01: "when you switch, could you please check to see if the account has credits -- and if it does, go to
+a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for the latest selected account." and
+"This will fix the common case where one sub runs out, and then i want to quickly scrub my other accounts to switch to
+one that has credits available, see". A person's switch of a session's account (`/switch`, `/select`, Up or Down on an
+empty prompt, the picker) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
+account. yes. correct."). The server answers it from what it knows, or looks the account's usage up
+(`src/sync/credit_checks.h`, `Hub::set`, `Hub::usageLooked`):
+
+- **Ready, or out, at once.** The account has credits, or nothing is known of it: the session is ready, the blue cursor
+  and no bubble. The account is out: the "Out of credits" bubble above shows for the newly selected account, with its
+  email and its own "Resets at" line when a reset time was given, without a prompt sent to reach the limit first.
+  While a lookup runs nothing is drawn of it: the tab is ready until the answer says otherwise.
+- **Never another account's bubble.** The bubble is the session's current account's, always. The bubble of the account
+  just left goes in the same step as the switch, and an answer for an account the session has left never draws
+  anything, however late it arrives. So scrubbing through accounts never flickers: no bubble appears for a few frames
+  and goes.
+- **What is known.** A lookup's answer, or a turn's own evidence: a harness reported the account's usage limit (out,
+  with its reset time when it gave one), or a turn on it was answered with no error (it has credits). An answer is
+  used again for `credits.reuse_seconds` (300 by default), so switching back within that time shows the state with no
+  new lookup. A bubble already shown stays until a newer answer, a switch, or its reset time.
+- **The reset time.** Glenn, 2026-12-01: "the exception being I think if the account reset time has arrived! edge-y but
+  yes :)". An "out" answer stands only until the reset time it came with: at that time the bubble goes, the account is
+  unknown again, and the next lookup a person asks for runs even within the five minutes, once per reset. "Out" with
+  no reset time keeps the plain reuse time.
+- **Which accounts are looked up.** A verified Claude subscription (the helper's `usage`, which never renews the login)
+  and a Codex subscription on the standard RPC driver (`nexus_rpc.usage`): one lookup in flight per account, off the
+  server's loop, at most once per account per five minutes. Claude is out when its five-hour or its weekly window is
+  used up; a Fable-only limit is a model limit, never out of credits; with extra usage on nothing is claimed. Codex is
+  out when a window is used up and the account has no credits. The reset time is the latest reset of the used-up
+  windows, and "Resets at" is not drawn when the answer gives none. Every other account is never looked up, and shows
+  only what its own turns said: a legacy Claude slot with no email, Grok, Muse, Antigravity (an API-billed account has
+  no included usage and never shows the bubble from here). Nothing newer can be had of those without a turn, so a
+  turn's "out" with a reset time is used until that time, and one with none for the reuse time. A lookup that fails
+  claims nothing: the tab stays ready, never a false "Out of credits".
+- **It holds nothing.** A bubble shown from an answer puts no hold on the account: the person's prompt goes and is the
+  check, a turn answered with no error removes the bubble, and a wake or a bus message that reaches the limit takes
+  the rules above ("Out of credits").
+- **The server's own switch.** The rotation at a limit asks nothing of the account it moves to, and never moves a
+  session to an account known to be out (until its reset time, or for the reuse time when none was given). With
+  every other account known out, the session stays, out of credits, and the server log says so once, with the
+  soonest reset known; the transcript says nothing more, as above.
+
+`models/OutOfCredits.tla` holds the rules (`BubbleOnItsAccount`, `ShownIsKnownOut`, `NeverOutWithCredits`,
+`NoBubblePastReset`, `FreshOutIsShown`, `CheckEnds`, with reversed witnesses for a stale result painting the bubble,
+no bubble until a prompt reaches the limit, a failed lookup painting it, and an "out" shown past its reset time);
+`credits_walk` binds them to the hub and the supervisor together. What the server knows of an account's credits is
+held in memory only: a server that starts again, or is swapped, knows nothing of it, so the tab is ready until the
+next switch or the next turn says otherwise.
+
 ### Editing motion in the client profile
 
 Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays when an empty Enter interrupts a working AI to read its queued prompts, in place of the send blip for the prompt that opens its next turn: a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
@@ -943,7 +1000,7 @@ The client profile's `clear_draft_keys` binds the `clear_composer` action, which
 
 Set `hold_on_enter` for client-side message staging. Enter holds the current draft in memory for that tab. Each additional Enter appends a line to the same bubble. Empty Enter sends the combined message. Command-Enter appends the current draft and sends it. Messages reach the server only on release. Slash commands execute directly.
 
-Pasting a file, clipboard image, or at least 4096 bytes of text into an AI prompt, or dropping files on the window lists each as an attachment in a strip above the prompt's text, loading at once while its bytes are read, converted and checked off the frame thread, then ready or failed; typing goes on below it meanwhile (`docs/ui-configuration.md`, the `attachment_*` words). The contents are held in client memory until send. Enter or Command-Enter sends the ready attachments with the text and leaves a loading or failed one above the prompt for the next message. Releasing the bubble uploads each attachment over SSH to the server helper `~/.local/bin/nexus-receive` (Python 3 and Git). The helper resolves the AI’s configured instance and stores the bytes under `incoming/<unique directory>/<original basename>` inside its working directory. The AI receives that relative path, one line per attachment ahead of the text, and an image sent shows in the person's message from the window's own copy. Clipboard images use `pasted-image.png` and text uses `pasted.txt`. The client accepts up to 32 MiB per attachment and 128 MiB staged across tabs. An interrupted upload keeps the bubble available to retry during the current run.
+Pasting a file, clipboard image, or at least 4096 bytes of text into an AI prompt, or dropping files on the window lists each as an attachment in a strip above the prompt's text, loading at once while its bytes are read, converted and checked off the frame thread, then ready or failed; typing goes on below it meanwhile (`docs/ui-configuration.md`, the `attachment_*` words). The contents are held in client memory until send. Enter or Command-Enter sends the ready attachments with the text and leaves a loading or failed one above the prompt for the next message. Releasing the bubble uploads each attachment over SSH to the server helper `~/.local/bin/nexus-receive` (Python 3 and Git). The helper resolves the AI’s configured instance and stores the bytes under `incoming/<unique directory>/<original basename>` inside its working directory. The AI receives that relative path, one line per attachment ahead of the text, and an image sent shows in the person's message from the window's own copy, inset from the bubble's corner as its text is, one paragraph gap above the text, as wide as the bubble allows where its pixels do (never larger than it is). Clipboard images use `pasted-image.png` and text uses `pasted.txt`. The client accepts up to 32 MiB per attachment and 128 MiB staged across tabs. An interrupted upload keeps the bubble available to retry during the current run.
 
 A pasted image reaches the AI as an image. The AI's driver reads each `incoming/<24 hex digits>/<name>` path the prompt names, from its own working directory alone (a regular file of one name, not through a symlink), and gives each that is a PNG, JPEG, GIF or WebP by its bytes to the harness as an image with the prompt, the path kept in the text: Claude as an image block, Codex as an image input, Antigravity and Grok as an ACP image when the agent says it takes images. An image past 3.75 MiB, past 8000 pixels a side, damaged, or past 20 in one prompt, and every image for a harness that takes none (Muse), is not attached: the prompt tells the AI its path and why, and the person sees a notice saying the same. The upload needs the repository's `tools/nexus-receive` on the server login's PATH; an older copy that reads `friends.json` refuses every upload with `nexus-receive: Command '['git', ... 'HEAD:friends.json']' returned non-zero exit status 128`, and the window shows that line.
 

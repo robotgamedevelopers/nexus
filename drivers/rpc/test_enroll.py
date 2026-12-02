@@ -362,6 +362,47 @@ print('private-native-transcript', flush=True)
             self.assertFalse(list(home.glob(".signin-*")))
             self.assertFalse(list(home.glob(".login-bin-*")))
 
+    def test_a_killed_helpers_stage_is_swept_by_the_next(self):
+        # A helper killed before its cleanup (SIGKILL after the runner's grace, a crash) left its stage, with the
+        # login its vendor wrote, and its bin directory. Nothing removed them, and every abandoned try added more
+        # (models/EnrollJournal.tla NoStageLeak, witness WEnrollNoSweep). The next helper sweeps them under its lock.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            home = root / ".nexus/server/harness/codex/fixture"
+            home.mkdir(mode=0o700, parents=True)
+            for part in (root / ".nexus", root / ".nexus/server", root / ".nexus/server/harness", home.parent):
+                part.chmod(0o700)
+            stale = home / ".signin-killed1"
+            (stale / ".codex").mkdir(mode=0o700, parents=True)
+            stale.chmod(0o700)
+            (stale / ".codex/auth.json").write_text("{}")
+            (home / ".login-bin-killed1").mkdir(mode=0o700)
+            foreign = home / ".signin-notours"
+            foreign.mkdir(mode=0o755)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                sock = str(root / "flow")
+                listener.bind(sock)
+                listener.listen(1)
+                listener.settimeout(4)
+                cmd = [sys.executable, "-m", "nexus_rpc.enroll", "codex", "--binary", sys.executable,
+                       "--account", "fixture"]
+                env = {"HOME": str(root), "NEXUS_SIGNIN_SOCKET": sock, "NEXUS_SIGNIN_FLOW": "test",
+                       "PATH": os.defpath}
+                with subprocess.Popen(cmd, cwd=Path(__file__).resolve().parent, env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                    try:
+                        with listener.accept()[0]:
+                            pass
+                        proc.terminate()
+                        self.assertEqual(proc.communicate(timeout=3), (b"", b""))
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+            self.assertFalse(stale.exists())
+            self.assertFalse((home / ".login-bin-killed1").exists())
+            self.assertTrue(foreign.exists())
+            self.assertFalse([p for p in home.glob(".signin-*") if p != foreign])
+
     def test_unsafe_links_never_enter_browser_state(self):
         for candidate in [
             "http://accounts.google.com/auth",

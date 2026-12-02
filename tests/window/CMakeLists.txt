@@ -405,6 +405,16 @@ if(NEXUS_WINDOW)
         tlc_test(tlc_window_account_picker_trace AccountPickerTrace AccountPickerTrace.cfg pass PICKERTRACE)
         tlc_test(tlc_window_account_picker_trace_cancel_rejected AccountPickerTrace AccountPickerTrace.cfg
             invariant PROPERTY Matches PICKERTRACE FAULTY cancel)
+        # The window's account state for a conversation (models/WindowLogin.tla): FrameHost walked over a fake server
+        # and link, each trace a behaviour of the spec.
+        add_executable(window_login_walk window_login_walk.cpp)
+        target_compile_options(window_login_walk PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(window_login_walk PRIVATE nexus_frame)
+        add_dependencies(model_checks window_login_walk)
+        foreach(seed 1 2 3)
+            tlc_test(tlc_window_login_trace_seed_${seed} WindowLoginTrace WindowLoginTrace.cfg pass
+                     SIMPLEWALK window_login_walk DATA WindowLoginTraceData SEED ${seed} STEPS 400)
+        endforeach()
     endif()
 
     # The frame budget (test_frames.cpp): the window's real frame code (src/frame_host.h) driven against slow fakes, each
@@ -475,6 +485,13 @@ if(NEXUS_WINDOW)
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/help_screenshot
             "-DEXTRA=--help-sheet;--help-scroll;300;--size;1280x800" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_help_screenshot PROPERTIES LABELS functional TIMEOUT 60)
+        # A person's message holding a pasted image followed by text (--demo-image, fixtures/benchmarks.png, 1600 x 900):
+        # the image inset from the bubble's corner as its text is, one paragraph gap above the text.
+        add_test(NAME window_image_bubble_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
+            -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/busy.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/image_bubble_screenshot
+            "-DEXTRA=--demo-image;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/benchmarks.png;--size;1280x1200"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
+        set_tests_properties(window_image_bubble_screenshot PROPERTIES LABELS functional TIMEOUT 60)
         # The help sheet with its banner at its top, at a laptop's, a MacBook's and a large display's sizes, a narrow
         # window (cropped from the right), a very narrow one and a short one (capped at a fifth of the height).
         foreach(size 1280x800 1728x1117 2560x1440 860x1117 480x900 1728x600)

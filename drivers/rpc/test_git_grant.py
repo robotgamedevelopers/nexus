@@ -136,7 +136,11 @@ class Grant(unittest.TestCase):
         pairs = {(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))}
         base = "url.ext::/bin/sh /private/var/tmp/nexus-git-x/git-connect /private/var/tmp/nexus-git-x %S .insteadOf"
         self.assertIn(("protocol.ext.allow", "user"), pairs)
-        for url in ("git@github.com:", "https://github.com/", "ssh://git@github.com/"):
+        # Every way git spells a GitHub URL goes to the grant, never to ssh in the wall, which has no key and cannot
+        # read ~/.ssh/known_hosts (Johnny, 2026-12-01: "hostkeys_foreach failed for ~/.ssh/known_hosts").
+        for url in ("git@github.com:", "https://github.com/", "ssh://git@github.com/", "github.com:",
+                    "ssh://github.com/", "git://github.com/", "http://github.com/", "git+ssh://git@github.com/",
+                    "ssh+git://git@github.com/"):
             self.assertIn((base, url), pairs)
 
 
@@ -182,6 +186,21 @@ class Broker(unittest.TestCase):
                     ["pr", "list", "-q", "env.GH_TOKEN"], ["api", "user", "--jq=$ENV.HOME"]):
             with self.assertRaises(ValueError, msg=bad):
                 broker_tools.gh_argv(bad, gh="/gh", home=home, cwd=cwd)
+
+    def test_gh_takes_at_me_for_author_and_assignee_only(self):
+        # gh's own spelling of "my login" (2026-12-01, Emma: --author @me was refused as an @file). Exactly @me, and only
+        # as the value of --author, --assignee, -A or -a: any other @ argument is still a file gh would read.
+        for good in (["pr", "list", "--repo", "o/r", "--author", "@me"], ["pr", "list", "--repo", "o/r", "--author=@me"],
+                     ["issue", "list", "--repo", "o/r", "--assignee", "@me"], ["issue", "list", "-R", "o/r", "-a", "@me"],
+                     ["pr", "list", "-R", "o/r", "-A", "@me"], ["search", "prs", "--assignee=@me", "is:open"],
+                     ["pr", "create", "--repo", "o/r", "--title", "t", "--body", "b", "--assignee", "@me"]):
+            self.assertEqual(broker_tools.gh_argv(good, gh="/gh")[1:], good, msg=good)
+        for bad in (["pr", "list", "--repo", "o/r", "--author", "@me/x"], ["pr", "list", "--author", "@/etc/hosts"],
+                    ["pr", "list", "--search", "@me"], ["pr", "view", "@me"], ["api", "user", "-f", "x=@me"],
+                    ["pr", "list", "--label=@me"], ["pr", "list", "--author", "x", "@me"],
+                    ["api", "user", "-F", "@me"], ["pr", "list", "--author=@mee"]):
+            with self.assertRaises(ValueError, msg=bad):
+                broker_tools.gh_argv(bad, gh="/gh")
 
     def test_gh_api_is_the_work_and_never_keys_hooks_secrets_or_settings(self):
         for bad in (["api", "repos/o/r/keys"], ["api", "-X", "POST", "repos/o/r/keys", "-f", "key=x"],
@@ -664,7 +683,9 @@ class GrantFunctional(unittest.TestCase):
             async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)) as grant:
                 env = {**os.environ, **grant.env, "GIT_CONFIG_GLOBAL": "/dev/null"}
                 for args in (["push", "-q", "git@github.com:o/r.git", "main"],
-                             ["fetch", "-q", "https://github.com/o/r", "main"]):
+                             ["fetch", "-q", "https://github.com/o/r", "main"],
+                             ["fetch", "-q", "github.com:o/r.git", "main"],
+                             ["fetch", "-q", "ssh://github.com/o/r", "main"]):
                     proc = await asyncio.create_subprocess_exec(*git, *args, env=env, stderr=asyncio.subprocess.PIPE)
                     _, err = await asyncio.wait_for(proc.communicate(), 30)
                     self.assertEqual(proc.returncode, 0, err)
@@ -676,7 +697,7 @@ class GrantFunctional(unittest.TestCase):
         asyncio.run(run())
         head = subprocess.run(["git", "-C", str(bare), "rev-parse", "main"], capture_output=True, text=True).stdout
         self.assertEqual(head, subprocess.run([*git, "rev-parse", "main"], capture_output=True, text=True).stdout)
-        self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack", "git-upload-pack"])
+        self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack"] + ["git-upload-pack"] * 3)
 
 
 class GrantDirectory(unittest.TestCase):

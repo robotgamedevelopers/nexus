@@ -123,6 +123,9 @@ if(NOT WIN32)
         add_test(NAME claude_auth_verified COMMAND ${Python3_EXECUTABLE} -I
                  ${CMAKE_CURRENT_SOURCE_DIR}/claude_auth_helper_test.py ${CMAKE_BINARY_DIR}/nexus-claude-auth)
         set_tests_properties(claude_auth_verified PROPERTIES LABELS functional TIMEOUT 120)
+        add_test(NAME claude_auth_renewal COMMAND ${Python3_EXECUTABLE} -I
+                 ${CMAKE_CURRENT_SOURCE_DIR}/claude_auth_renewal_test.py ${CMAKE_BINARY_DIR}/nexus-claude-auth)
+        set_tests_properties(claude_auth_renewal PROPERTIES LABELS functional TIMEOUT 60)
         if(NEXUS_LINK)
             add_test(NAME managed_services_functional COMMAND ${Python3_EXECUTABLE} -I
                 ${CMAKE_CURRENT_SOURCE_DIR}/managed_services_functional.py ${NEXUS_SERVER_PROGRAM})
@@ -201,7 +204,7 @@ add_executable(signin_test signin_test.cpp)
 target_link_libraries(signin_test PRIVATE nexus_durable)
 target_compile_options(signin_test PRIVATE ${warnings})
 target_include_directories(signin_test PRIVATE ${CMAKE_SOURCE_DIR}/tests)
-foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_older leak leak_scan paste)
+foreach(group urls desk opener gate scanner codecs hub hub_switch hub_late hub_check_login hub_older leak leak_scan paste)
     add_test(NAME signin_unit_${group} COMMAND signin_test ${group})
     set_tests_properties(signin_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -640,7 +643,7 @@ tlc_test(tlc_bus_mail_trace_faulty_untracked_rejected BusMailTrace BusMailTrace.
 add_executable(builds_test builds_test.cpp)
 target_link_libraries(builds_test PRIVATE nexus_builds)
 target_compile_options(builds_test PRIVATE ${warnings})
-foreach(group sha manifest evidence formats names prune program)
+foreach(group sha manifest evidence formats names prune program helper)
     add_test(NAME builds_unit_${group} COMMAND builds_test ${group})
     set_tests_properties(builds_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1330,15 +1333,20 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
          SIMPLEWALK grey_cursor_walk DATA GreyCursorTraceData SEED 1 STEPS 1000 FAULTY lost-solid)
 
 # OutOfCreditsTrace.tla: the real out-of-credits path (Supervisor with server/credits.h, shownInTranscript,
-# sync::withCredits) checked against OutOfCredits.tla on four seeds, and the walks of the four ways it can break
-# rejected (a deadlock): a bubble per limit, a limit told in the transcript while out, the bubble kept once answered,
-# a turn the person did not type opened before the reset time, a limit with no time writing over the known reset time
-# (lost), and a switch of account keeping the old account's credits and hold (switch).
-foreach(seed 1 2 3 4)
+# sync::withCredits, and the hub over it with sync/credit_checks.h: the check of an account's credits at a person's
+# switch, the lookups' results however late, the rotation, the reset times) checked against OutOfCredits.tla on four
+# seeds, and the walks of the ways it can break rejected (a deadlock): a bubble per limit, a limit told in the
+# transcript while out, the bubble kept once answered, a turn the person did not type opened before the reset time, a
+# limit with no time writing over the known reset time (lost), a switch of account keeping the old account's credits
+# and hold (switch), a lookup's result given to the account the session is on by then (stale), no bubble drawn from
+# what is known (blind: the window before the check), and an "out" answer kept past its reset time (reset).
+# Seeds whose walks reach every part (the walk fails one that does not: seed 3 never switches to an account with no
+# lookup whose "out" is past the reuse time).
+foreach(seed 1 2 4 5)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent lost switch red)
+foreach(fault stack said stays sent lost switch red stale blind reset)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()

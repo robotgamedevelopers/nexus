@@ -1,0 +1,4 @@
+Nexus.app/Contents/MacOS/Nexus:
+	/System/Library/Frameworks/LocalAuthentication.framework/Versions/A/LocalAuthentication (compatibility version 1.0.0, current version 2319.40.43)
+	/System/Library/Frameworks/CoreAudio.framework/Versions/A/CoreAudio (compatibility version 1.0.0, current version 1.0.0)
+	@rpath/libfoo.dylib (compatibility version 1.0.0, current version 1.0.0)

@@ -285,6 +285,50 @@ foreach(fault no-sweep pending-only)
              PROPERTY TraceMatches PYWALK PYSCRIPT muse_roster_walk.py DATA MuseRosterTraceData SEED 1 STEPS 600
              FAULTY ${fault})
 endforeach()
+# The AI's connection to its Nexus tools across a harness's forfeit (models/ToolLink.tla; drivers/rpc/nexus_rpc/
+# tool_link.py, driver.Rpc.read, driver.Turn.run, project_tools.serve): Muse forfeits the tools when a call passes its
+# deadline and reconnects only when told; the driver tells it, asks again after a refusal, and replaces a host whose
+# tools stay down at the next turn. The spec per commit; a reversed witness for the driver before it, which read past
+# every forfeit (Known: a Muse AI's tools were closed for hours on 2026-12-01), and for one that takes any answer as the
+# latest's; and the binding, the driver's own walk (drivers/rpc/tool_link_walk.py), each fault shown rejected.
+tlc_test(tlc_rpc_tool_link ToolLink ToolLink.cfg pass)
+tlc_test(tlc_rpc_tool_link_witness_deaf WToolLinkDeaf WToolLinkDeaf.cfg invariant PROPERTY Known)
+tlc_test(tlc_rpc_tool_link_witness_stale WToolLinkStale WToolLinkStale.cfg invariant PROPERTY Known)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_rpc_tool_link_trace_seed_${seed} ToolLinkTrace ToolLinkTrace.cfg pass PYWALK
+             PYSCRIPT tool_link_walk.py DATA ToolLinkTraceData SEED ${seed} STEPS 150)
+endforeach()
+foreach(fault deaf stale)
+    tlc_test(tlc_rpc_tool_link_trace_faulty_${fault}_rejected ToolLinkTrace ToolLinkTrace.cfg invariant
+             PROPERTY TraceMatches PYWALK PYSCRIPT tool_link_walk.py DATA ToolLinkTraceData SEED 1 STEPS 150
+             FAULTY ${fault})
+endforeach()
+# The enrollment helper's journal (models/EnrollJournal.tla; drivers/rpc/nexus_rpc/enroll.py prepare, recover,
+# sweep_stages, Login.commit): a sign-in the person never finishes, cancels, or that a kill cuts anywhere leaves the
+# account's login as it was, no stage behind, and a later sign-in that works. The spec per commit; a reversed witness
+# per rule (the helper before 2026-12-01, which swept no stage a killed helper left; an abandon that keeps the record;
+# a promote that does not compare the account's login with the record's); and the binding, the helper's own walk
+# (drivers/rpc/enroll_walk.py, over a real directory), each fault of the code shown rejected (a deadlock: no step).
+tlc_test(tlc_enroll_journal_spec EnrollJournal EnrollJournal.cfg pass)
+tlc_test(tlc_enroll_journal_witness_no_sweep EnrollJournal witnesses/WEnrollNoSweep.cfg invariant
+         PROPERTY NoStageLeak)
+tlc_test(tlc_enroll_journal_witness_keep_pending EnrollJournal witnesses/WEnrollKeepPending.cfg invariant
+         PROPERTY PendingResolved)
+tlc_test(tlc_enroll_journal_witness_unchecked EnrollJournal witnesses/WEnrollUnchecked.cfg action
+         PROPERTY NeverOverwriteNewer)
+# 60 steps (about 140 records) keep each check under 5 s; every step kind but a refused publish shows up across the
+# three seeds. Each fault's seed is one whose walk reaches the faulty code (seed 6 abandons a record twice).
+foreach(seed 1 2 3)
+    tlc_test(tlc_enroll_journal_trace_seed_${seed} EnrollJournalTrace EnrollJournalTrace.cfg pass PYWALK
+             PYSCRIPT enroll_walk.py DATA EnrollJournalTraceData SEED ${seed} STEPS 60)
+endforeach()
+foreach(row "no-sweep;1" "keep-pending;6")
+    list(GET row 0 fault)
+    list(GET row 1 seed)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_enroll_journal_trace_faulty_${name}_rejected EnrollJournalTrace EnrollJournalTrace.cfg deadlock
+             PYWALK PYSCRIPT enroll_walk.py DATA EnrollJournalTraceData SEED ${seed} STEPS 60 FAULTY ${fault})
+endforeach()
 # The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped

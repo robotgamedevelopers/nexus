@@ -41,6 +41,7 @@
 #include "accounts/registry.h"
 #include "policy/host.h"
 #include "sync/actions.h"
+#include "sync/credit_checks.h"
 #include "sync/secrets.h"
 #include "sync/sessions.h"
 
@@ -494,9 +495,30 @@ public:
     // not usable as it lies, say its mode) nothing is asked: the account's sessions are told why and the fix. Nothing
     // is asked while a request for the account is open or its value held.
     void setVerifiedQuota(const std::string& account, int weekly, int fable, int shortWindow, bool credits = false);
-    // The accounts a person asked about with /usage since the last call: the server looks up their usage then, and
-    // never on a timer, so an account no one uses or asks about is never contacted (the owner, 2026-11-30).
-    std::set<std::string> takeUsageAsked() { return std::exchange(usageAsked_, {}); }
+    // The accounts a person asked about since the last call, with /usage in a session using one or by switching a
+    // session to one (Glenn, 2026-12-01: "My own switch is an ask for the credits on teh account. yes. correct."): the
+    // server looks up their usage then, each at most once per five minutes (but once more after its reset time
+    // arrived), and never on a timer, so an account no one uses or asks about is never contacted (the owner,
+    // 2026-11-30). Each account taken is in flight until usageLooked says how its lookup ended (sync/credit_checks.h).
+    std::set<std::string> takeUsageAsked() { return checks_.takeAsked(); }
+    // The lookup of `account` taken with takeUsageAsked ended: with a reading, or with none (it failed, could not
+    // start, or its account changed meanwhile). The reading shows on the next /usage, and says whether the account
+    // has credits: a session a person switched to it shows the "Out of credits" bubble at once when it is out, and
+    // nothing when it has credits or the reading says neither (models/OutOfCredits.tla Result). True when what a
+    // window gets changed.
+    bool usageLooked(const std::string& account, const std::optional<UsageReading>& reading);
+    // A turn's own evidence of its account's credits (Drivers): its harness reported the account's usage limit, with
+    // the reset time when it gave one (Unix seconds; 0: none), or the turn of session `id` was answered with no error.
+    // What is known of the account follows, for the sessions a person switched to it and for the server's own choice
+    // of account at a limit, which never moves a session to an account known to be out (nextSubscription).
+    bool reportLimit(const std::string& account, std::uint64_t resetAt);
+    bool reportAnswered(SessionId id, const std::string& account);
+    // The reset times that have arrived: the bubbles shown from an answer they belonged to go (Glenn, 2026-12-01: "the
+    // exception being I think if the account reset time has arrived!"). The server calls it each pass; the time is the
+    // hub's clock (goalsWith). True when what a window gets changed.
+    bool creditsTick();
+    // What is known of each account's credits and what each session shows of it, for the walk and the tests.
+    const CreditChecks& creditChecks() const { return checks_; }
     // The AIs the person prompted (sent or queued) since the last call: the server checks again one its health check
     // shows not ready (ReadinessBook::prompted).
     std::set<std::string> takePrompted() { return std::exchange(prompted_, {}); }
@@ -538,6 +560,10 @@ public:
     // The server retires any idle driver holding this exact login and forgets its grants under the account lock.
     void signOutWith(std::function<std::string(const accounts::Account&)> hook) { signOut_ = std::move(hook); }
     void probeSignInWith(std::function<bool(const accounts::Account&)> probe) { probe_ = std::move(probe); }
+    // Before a driver's "no credential" signs an account out: whether the server checks the stored login first (a
+    // verified Claude login it can renew: the refused token may be only an ended access token). True: it checks, and
+    // the account stays signed in until the check says the login is gone (needsSignIn). Set by the server.
+    void checkLoginWith(std::function<bool(const accounts::Account&)> check) { checkLogin_ = std::move(check); }
     // Who a Claude sign-in with no email set signed in as: the email Claude reported for that login (empty: none). The
     // hub records it as the account's email, or refuses the login when another account has it (signInEnrolled).
     void identityWith(std::function<std::string(const accounts::Account&)> identity) { identity_ = std::move(identity); }
@@ -546,8 +572,9 @@ public:
     using NativeService = std::function<std::string(const std::string&)>;
     void registerService(std::string name, NativeService handler) { services_[std::move(name)] = std::move(handler); }
     // Preview the policy's next signed-in subscription, skipping payers already tried on this turn.
+    // `knownOut` gets the accounts passed over because they are known to be out of credits (credit_checks.h).
     std::string nextSubscription(SessionId id, const std::vector<std::string>& exhausted, std::string& reason,
-                                 const std::string& provider = {}) const;
+                                 const std::string& provider = {}, std::vector<std::string>* knownOut = nullptr) const;
     // Commit an automatic move. noEligible distinguishes a settled refusal from a failed store write.
     bool rotate(SessionId id, std::string* why = nullptr, const std::vector<std::string>& exhausted = {},
                 bool* noEligible = nullptr);
@@ -604,6 +631,10 @@ public:
     void signInCodeWanted(const std::string& account, std::uint64_t id);
     void signInPrinted(const std::string& account, const SecretValue& token);
     void signInEnrolled(const std::string& account, const std::string& provider, std::uint64_t id);
+    // The flow (id), started for asked, ended with a login that is actual's and is kept under actual: actual is
+    // signed in, and every session that was waiting on asked's sign-in, or sat on asked signed out, moves to it.
+    void signInEnrolledAs(const std::string& asked, const std::string& actual, const std::string& provider,
+                          std::uint64_t id);
     void signInExited(const std::string& account, std::uint64_t id, const std::string& why);
     // A window's link ended: the flows it held (by its claim token) are let go of.
     void signInWindowGone(const std::string& opener);
@@ -731,11 +762,18 @@ private:
     std::map<std::string, std::map<std::pair<unsigned, std::string>, QuotaSample>> quota_;
     std::set<std::string> creditsAvailable_;
     std::set<std::string> prompted_;
-    std::set<std::string> usageAsked_;
+    CreditChecks checks_;                    // each account's credits as known, each session's bubble from it
+    std::set<SessionId> allOutSaid_;         // sessions whose "every account is out" line the log already has
+    bool lookable(const std::string& account) const;
+    void refreshAll(const std::vector<SessionId>& ids);
+    // The time for the credits (the hub's clock), with the policy's reuse time taken as it is now.
+    std::uint64_t creditsNow();
+    std::string resetText(std::uint64_t resetAt) const;
     std::set<std::string> signedIn_;
     std::map<std::string, Health> health_;   // by AI name: the health check's last word (setHealth)
     std::string newAIMachine_, newAIHome_;   // placeNewAIs
     std::function<bool(const accounts::Account&)> probe_;
+    std::function<bool(const accounts::Account&)> checkLogin_;
     std::function<std::string(const accounts::Account&)> identity_;
     std::function<std::string(const accounts::Account&)> signOut_;
     // A login switch (/login to another linked account): each account being signed in, and the sessions that move

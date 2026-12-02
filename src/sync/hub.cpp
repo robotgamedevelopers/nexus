@@ -443,6 +443,8 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     open_.erase(id);
     activity_.erase(id);
     credits_.erase(id);
+    checks_.closed(id);
+    allOutSaid_.erase(id);
     busHistory_.erase(id);
     askTimes_.erase(id);
     for (auto& [account, sessions] : switchOnSignIn_) sessions.erase(id);
@@ -968,7 +970,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 state.creditsAvailable = creditsAvailable_.contains(row->name);
                 // The person looks: the server looks the account's usage up now (Server::refreshSubscriptionUsage),
                 // and the next /usage shows what it found.
-                usageAsked_.insert(row->name);
+                // Any signed-in subscription is handed over, as before; the server answers at once for one that has
+                // no lookup (Server::usageCommand).
+                if (signedIn_.contains(row->name)) checks_.ask(row->name, creditsNow());
                 const auto sample = quota_.find(row->name);
                 if (sample == quota_.end() || sample->second.empty()) {
                     state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});
@@ -1240,6 +1244,10 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         info.effort = action.text;
     }
     std::vector<SessionChange> changes;
+    // Read before the commit, which replaces the stored session.
+    const bool switched = refused.empty() && action.kind == ActionKind::SetAccount &&
+        session->info.account != info.account;
+    const bool turnOpen = session->driver.openTurn != 0;
     if (!refused.empty()) {
         changes.push_back(SessionChange{answer(refused), {}});
     } else if (!(info == session->info)) {
@@ -1264,6 +1272,16 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
             *why = "session " + std::to_string(action.session) + ": " + refused;
         }
         return false;
+    }
+    if (switched) {
+        // The person's switch (Glenn, 2026-12-01: "My own switch is an ask for the credits on teh account."): the old
+        // account's bubble goes in this step, and the new account's credits are what is known of it, or asked for
+        // (sync/credit_checks.h; OutOfCredits.tla Switch). The supervisor drops its own at configured(), below.
+        credits_.erase(action.session);
+        allOutSaid_.erase(action.session);
+        const auto busy = activity_.find(action.session);
+        const bool idle = !turnOpen && (busy == activity_.end() || busy->second.first == Activity::Down);
+        checks_.switched(action.session, info.account, idle, lookable(info.account), creditsNow());
     }
     if (action.kind == ActionKind::SetAccount && signsIn(info.account)) {
         needSignIn(info.account);
@@ -1416,10 +1434,18 @@ bool Hub::moveTo(SessionId id, const SessionInfo& info, const std::string& notic
     std::vector<SessionChange> changes{infoChange(info)};
     if (!notice.empty()) changes.push_back({entry(EntryKind::Notice, notice), {}});
     const auto& previous = store_.find(id)->info.account;
+    const bool moved = previous != info.account;
     if (!previous.empty() && !info.account.empty() && previous != info.account)
         changes.push_back({switchNotice(info.account), {}});
     if (!store_.commit(id, changes, std::string(), 0, &failed)) {
         return false;
+    }
+    if (moved) {
+        // The server's own move (a rotation, a roster edit): the old account's bubble goes with it, and nothing is
+        // asked of the new one (no person asked: sync/credit_checks.h).
+        credits_.erase(id);
+        allOutSaid_.erase(id);
+        checks_.left(id);
     }
     refresh(id);
     if (responder_ != nullptr) {
@@ -1758,6 +1784,13 @@ void Hub::take(accounts::Registry next) {
         const auto* current = accounts_->account(item.first);
         return !current || !was || !sameLogin(was->account(item.first), *current);
     });
+    // What was known of an account's credits goes with its login, as its quota does, and a bubble drawn from it.
+    if (was) {
+        for (const accounts::Account& before : was->accounts) {
+            const auto* current = accounts_->account(before.name);
+            if (!current || !sameLogin(&before, *current)) refreshAll(checks_.forget(before.name));
+        }
+    }
     for (auto it = signedIn_.begin(); it != signedIn_.end();) {
         const auto* current = accounts_->account(*it);
         const auto* previous = was ? was->account(*it) : nullptr;
@@ -1817,6 +1850,89 @@ void Hub::reportQuota(const std::string& account, unsigned minutes, unsigned per
         windows[window] = {percent, goalClock_()};
 }
 
+// An account whose usage can be looked up outside a turn (Server::usageCommand): a signed-in Claude subscription with
+// a verified email, or a Codex one. A Claude slot with no email, Grok, Muse and Antigravity say what they say only on
+// their own turns, and an API-billed account has no included usage: none is asked at a switch (docs/accounts.md,
+// "Credits at a switch").
+bool Hub::lookable(const std::string& account) const {
+    const auto* row = accounts_ ? accounts_->account(account) : nullptr;
+    return row && row->billing == accounts::Billing::Subscription && signedIn_.contains(account) &&
+        (row->requiresVerifiedEmail() || row->provider == "codex");
+}
+
+std::uint64_t Hub::creditsNow() {
+    checks_.reuseFor(std::uint64_t(policy::creditsReuseSeconds(application_, bundlePath_())) * 1000);
+    return goalClock_();
+}
+
+void Hub::refreshAll(const std::vector<SessionId>& ids) {
+    for (SessionId id : ids) {
+        if (store_.find(id) != nullptr) refresh(id);
+    }
+}
+
+bool Hub::usageLooked(const std::string& account, const std::optional<UsageReading>& reading) {
+    const auto* row = accounts_ ? accounts_->account(account) : nullptr;
+    CreditVerdict verdict = CreditVerdict::Unknown;
+    std::uint64_t resetAt = 0;
+    if (reading && lookable(account)) {
+        const bool codex = row->provider == "codex";
+        setVerifiedQuota(account, reading->weekly, reading->fable, reading->shortWindow, codex && reading->beyond);
+        const auto read = [](int value) { return value >= 0 && value <= 100; };
+        const bool any = read(reading->weekly) || read(reading->shortWindow);
+        // Out is the account's own windows used up: the weekly one or the short one. A Fable-only limit is a model
+        // limit, never out of credits. Past its included usage, a Codex account with credits still runs; a Claude
+        // account with extra usage may or may not, so nothing is claimed of it.
+        const bool used = (read(reading->weekly) && reading->weekly >= 100) ||
+            (read(reading->shortWindow) && reading->shortWindow >= 100);
+        if (used && reading->beyond) verdict = codex ? CreditVerdict::Available : CreditVerdict::Unknown;
+        else if (used) verdict = CreditVerdict::Out;
+        else if (any) verdict = CreditVerdict::Available;
+        if (verdict == CreditVerdict::Out) resetAt = reading->resetAt;
+    }
+    const auto changed = checks_.answered(account, verdict, resetAt, creditsNow(), true);
+    refreshAll(changed);
+    return !changed.empty();
+}
+
+bool Hub::reportLimit(const std::string& account, std::uint64_t resetAt) {
+    const auto* row = accounts_ ? accounts_->account(account) : nullptr;
+    if (!row || row->billing != accounts::Billing::Subscription) return false;
+    const auto changed = checks_.answered(account, CreditVerdict::Out, resetAt, creditsNow(), false);
+    refreshAll(changed);
+    return !changed.empty();
+}
+
+bool Hub::reportAnswered(SessionId id, const std::string& account) {
+    allOutSaid_.erase(id);
+    const auto changed = checks_.turnAnswered(id, account, creditsNow());
+    refreshAll(changed);
+    return !changed.empty();
+}
+
+bool Hub::creditsTick() {
+    const auto changed = checks_.tick(goalClock_());
+    refreshAll(changed);
+    return !changed.empty();
+}
+
+// A reset time in words for the log: UTC, to the minute.
+std::string Hub::resetText(std::uint64_t resetAt) const {
+    if (resetAt == 0 || resetAt > CreditChecks::kMaxResetAt) return "no reset time known";
+    const std::uint64_t minutes = resetAt / 60, days = minutes / 1440;
+    // Civil date from days since 1970 (Howard Hinnant's days_to_civil): no clock, no time zone database.
+    const std::uint64_t z = days + 719468, era = z / 146097, doe = z - era * 146097;
+    const std::uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const std::uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    const std::uint64_t day = doy - (153 * mp + 2) / 5 + 1, month = mp < 10 ? mp + 3 : mp - 9;
+    const std::uint64_t year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+    char text[40];
+    std::snprintf(text, sizeof text, "%04llu-%02llu-%02llu %02llu:%02llu UTC", static_cast<unsigned long long>(year),
+        static_cast<unsigned long long>(month), static_cast<unsigned long long>(day),
+        static_cast<unsigned long long>(minutes % 1440 / 60), static_cast<unsigned long long>(minutes % 60));
+    return text;
+}
+
 void Hub::reportSignedIn(const std::string& account, bool signedIn) {
     if (accounts_ && accounts_->account(account) == nullptr) {
         return;
@@ -1834,8 +1950,12 @@ void Hub::reportSignedIn(const std::string& account, bool signedIn) {
         }
         return;
     }
+    // A verified Claude login the server can renew is checked before anyone is asked to sign in: an ended access
+    // token is no lost login (docs/secrets.md "Renewing a Claude login").
+    if (accountRow && accountRow->requiresVerifiedEmail() && checkLogin_ && checkLogin_(*accountRow)) return;
     creditsAvailable_.erase(account);
     quota_.erase(account);
+    refreshAll(checks_.forget(account));
     if (signedIn_.erase(account) && accounts_) stateAIs();
     // An account whose provider signs in in the app: a flow, one browser sign-in, unless one is live or a login for it
     // is held already.
@@ -1865,6 +1985,7 @@ void Hub::needsSignIn(const std::string& account, const std::string& why) {
     }
     creditsAvailable_.erase(account);
     quota_.erase(account);
+    refreshAll(checks_.forget(account));
     if (signedIn_.erase(account) && accounts_) stateAIs();
     if (signsIn(account)) {
         needSignIn(account);
@@ -2095,6 +2216,49 @@ void Hub::signInEnrolled(const std::string& account, const std::string& provider
     }
 }
 
+// The person signed in as another of the accounts here than the one the sign-in was started for. The login is that
+// account's and the helper kept it there, so that account is signed in and the conversations that asked move to it:
+// nothing is refused and nothing is asked again (Glenn, 2026-12-01: "nexus says 'sign in with this account', i go to
+// the browser and sign in to that account. the end." and "Stop with the silly cross-account shit.").
+void Hub::signInEnrolledAs(const std::string& asked, const std::string& actual, const std::string& provider,
+                           std::uint64_t id) {
+    const auto flow = signIns_.flowOf(asked);
+    const accounts::Account* a = accounts_ ? accounts_->account(asked) : nullptr;
+    if (!flow || flow->first != id || !signInRunning(flow->second) || a == nullptr || a->provider != provider) {
+        return;
+    }
+    const accounts::Account* b = accounts_->account(actual);
+    if (b == nullptr || actual == asked || b->provider != provider || !probe_ || !probe_(*b)) {
+        signInExited(asked, id, "the login could not be kept under the account it belongs to; sign in again");
+        return;
+    }
+    // Who moves: the sessions waiting on asked's sign-in to switch, and those on asked itself, which has no login.
+    std::set<SessionId> moving;
+    if (const auto it = switchOnSignIn_.find(asked); it != switchOnSignIn_.end()) {
+        moving = std::move(it->second);
+        switchOnSignIn_.erase(it);
+    }
+    if (signedIn_.count(asked) == 0) {
+        for (SessionId session : store_.ids()) {
+            const StoredSession* s = store_.find(session);
+            if (s != nullptr && s->info.account == asked) moving.insert(session);
+        }
+    }
+    if (!moving.empty()) switchOnSignIn_[actual].insert(moving.begin(), moving.end());
+    // asked's flow ends without a word: nothing failed.
+    auto effects = signIns_.exited(asked, id, "its login is " + actual + "'s, kept there");
+    effects.notes.clear();
+    signInEffects(effects);
+    reportSignedIn(actual, true);
+    if (responder_ != nullptr) {
+        responder_->signedIn(actual);
+    }
+    if (const accounts::Account* now = accounts_->account(actual); now && !now->email.empty() &&
+            signedIn_.contains(actual)) {
+        noteAccount(actual, "Signed in to " + actual + " as " + now->email + ".");
+    }
+}
+
 void Hub::signInExited(const std::string& account, std::uint64_t id, const std::string& why) {
     auto effects = signIns_.exited(account, id, why);
     const auto* a = accounts_ ? accounts_->account(account) : nullptr;
@@ -2201,6 +2365,7 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
     }
     if (error.empty()) {
         quota_.erase(name);
+        refreshAll(checks_.forget(name));
         signedIn_.erase(name);
         stateAIs();
     }
@@ -2668,7 +2833,7 @@ void Hub::secretEffects(const SecretEffects& effects) {
 }
 
 std::string Hub::nextSubscription(SessionId id, const std::vector<std::string>& exhausted, std::string& reason,
-                                  const std::string& provider) const {
+                                  const std::string& provider, std::vector<std::string>* knownOut) const {
     reason.clear();
     const auto* session = store_.find(id);
     const auto* who = session && accounts_ ? accounts_->aiNamed(session->info.aiName) : nullptr;
@@ -2678,10 +2843,18 @@ std::string Hub::nextSubscription(SessionId id, const std::vector<std::string>& 
     }
     const auto& current = session->info.account;
     std::vector<std::string> eligible;
+    const std::uint64_t now = goalClock_();
     for (const auto& name : subscriptionsFor(who->name)) {
         if ((provider.empty() || harnessOf(name, {}) == provider) && name != current && signedIn_.contains(name) &&
-                std::find(exhausted.begin(), exhausted.end(), name) == exhausted.end())
-            eligible.push_back(name);
+                std::find(exhausted.begin(), exhausted.end(), name) == exhausted.end()) {
+            // Never to an account known to be out (Glenn, 2026-12-01; credit_checks.h knownOut): what a turn or a
+            // lookup said of it stands until its reset time, or for the reuse time when it gave none.
+            if (checks_.knownOut(name, now)) {
+                if (knownOut) knownOut->push_back(name);
+            } else {
+                eligible.push_back(name);
+            }
+        }
     }
     const auto next = policy::accountAfterLimit(application_, bundlePath_(), current, who->accounts, eligible, reason);
     if (reason.empty() && next.empty() && !eligible.empty())
@@ -2704,16 +2877,36 @@ bool Hub::rotate(SessionId id, std::string* why, const std::vector<std::string>&
     }
     const std::string was = info.account;
     std::string policyReason;
-    const auto next = nextSubscription(id, exhausted, policyReason);
+    creditsNow();   // the reuse time as the policy has it now
+    std::vector<std::string> knownOut;
+    const auto next = nextSubscription(id, exhausted, policyReason, {}, &knownOut);
     if (next.empty()) {
         // Out of credits: the window's one "Out of credits" bubble says it, and nothing more goes in the transcript
         // (Glenn, 2026-11-30: "once this is up, i don't want to see additional reports or text about being out of
         // credits, just keep the cursor red."). Why, and what to do, go to the server log (Drivers).
         if (noEligible) *noEligible = true;
+        // Every other account passed over because it is known to be out: said once, with the soonest reset known,
+        // until the session's account changes or a turn is answered.
+        std::string allOut;
+        if (policyReason.empty() && !knownOut.empty() && allOutSaid_.insert(id).second) {
+            std::string soonest;
+            std::uint64_t at = 0;
+            knownOut.push_back(was);
+            for (const auto& name : knownOut) {
+                const auto known = checks_.known(name);
+                if (known.verdict == CreditVerdict::Out && known.resetAt != 0 && (at == 0 || known.resetAt < at)) {
+                    at = known.resetAt;
+                    soonest = name;
+                }
+            }
+            allOut = "; every account of " + info.aiName + " is known to be out of credits, and none was tried again: " +
+                (at == 0 ? "no reset time is known" : "the soonest reset is " + creditsAccountText(soonest) + " at " +
+                 resetText(at));
+        }
         return refuse("session " + std::to_string(id) + ": " + (!policyReason.empty() ? "account policy: " +
             policyReason + " (docs/policy.md)" : "the account " + was + " reached its usage limit, and " + info.aiName +
             " has no other signed-in account available for this turn; link another account to " + info.aiName +
-            " in ais.json, or sign in one it has (docs/accounts.md)"));
+            " in ais.json, or sign in one it has (docs/accounts.md)") + allOut);
     }
     info.account = next;
     info.harness = harnessOf(next, info.harness);
@@ -2876,6 +3069,9 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
     if (store_.find(id) == nullptr) {
         return false;
     }
+    // A turn that runs is the check of its account's credits: no later answer paints over it (credit_checks.h).
+    if (activity == Activity::Busy || activity == Activity::Working) checks_.turnOpened(id);
+    else checks_.turnClosed(id);
     auto it = activity_.find(id);
     const auto was = it == activity_.end() ? std::pair{Activity::Idle, std::uint32_t(0)} : it->second;
     if (was == std::pair{activity, agents}) {
@@ -2921,10 +3117,13 @@ bool Hub::setCredits(SessionId id, Credits credits) {
     }
     if (!credits.out) credits = {};
     credits.account = creditsAccountText(credits.account);
+    // The supervisor's own bubble (its turn reached the limit) is the one bubble: one shown from an answer goes.
+    const bool superseded = credits.out && checks_.superseded(id);
     auto it = credits_.find(id);
     const Credits was = it == credits_.end() ? Credits{} : it->second;
     if (was == credits) {
-        return false;
+        if (superseded) refresh(id);
+        return superseded;
     }
     if (credits.out) {
         credits_[id] = credits;
@@ -3053,6 +3252,12 @@ void Hub::refresh(SessionId id) {
     view.activeAgents = activity == activity_.end() ? 0 : activity->second.second;
     auto credits = credits_.find(id);
     view.credits = credits == credits_.end() ? Credits{} : credits->second;
+    if (!view.credits.out) {
+        // No limit of its own turn: what is known of the account a person switched it to, while it is on that account
+        // and the reset time has not come (credit_checks.h; OutOfCredits.tla BubbleOnItsAccount, NoBubblePastReset).
+        if (const auto shown = checks_.shown(id, stored->info.account, goalClock_()))
+            view.credits = Credits{true, shown->resetAt, creditsAccountText(shown->account)};
+    }
     view.attention = attention_.mark(id);
     auto fresh = std::make_shared<const SessionView>(std::move(view));
     std::vector<SessionRef> sessions = state_.sessions();

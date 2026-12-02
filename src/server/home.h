@@ -16,6 +16,8 @@
 //                     (docs/secrets.md, "The token wall")
 //   harness/claude/<name>/  the Claude driver's own state for that account (its CLAUDE_CONFIG_DIR), kept apart from
 //                     the login so that the logins can be walled whole
+//   ais/<name>/memory/  the AI's own memory, the same on every account (aiMemoryDir), when ais.json names none; the
+//                     Claude driver makes it at its start and lets that AI, and no other, read and write it
 //
 // ~/.nexus is made mode 0700 by whichever of the window and the server starts first; the server makes ~/.nexus/server,
 // mode 0700, itself. Pure.
@@ -27,6 +29,10 @@
 #include <vector>
 
 #include "sync/dashboards.h"
+
+namespace nexus::accounts {
+struct Registry;
+}
 
 namespace nexus::server {
 
@@ -78,6 +84,23 @@ std::string accountsDir(const std::string& home);
 
 // The variable the Claude driver finds the sandbox's bwrap and socat by on Linux (drivers/claude/src/tools.ts).
 inline const char* const kSandboxBinVariable = "NEXUS_SANDBOX_BIN";
+
+// Where nexus keeps each AI's own state under HOME, whatever --dir says: ais/<name>/, and in it memory/, the AI's
+// memory when ais.json names none (drivers/claude/src/memory.ts kAIsUnderHome, held to this line by its unit test).
+inline const char* const kAIsUnderHome = ".nexus/server/ais";
+
+// The AI `name`'s memory directory (docs/accounts.md, "Where an AI's memory lives"): ais.json's "memory" for it when
+// `registry` gives one, else `home` with kAIsUnderHome/<name>/memory. One directory per AI, the same on every account
+// it runs on and in every directory it works in. Empty when there is neither (no absolute home, or not a name).
+std::string aiMemoryDir(const std::string& home, const accounts::Registry* registry, const std::string& name);
+
+// The harnesses whose driver takes the AI's memory directory as `--memory-dir <dir>`: Claude's (drivers/claude).
+// Another harness keeps its memory its own way, per account (docs/accounts.md, "Where an AI's memory lives").
+inline const char* const kMemoryHarness = "claude";
+
+// `command` (a driver's) with `--memory-dir <dir>` added when `harness` takes it and `dir` is not empty; a value the
+// command already gives is replaced, so the AI's own memory is the one a driver starts with.
+void addMemoryDir(std::vector<std::string>* command, const std::string& harness, const std::string& dir);
 
 // The one program (launch_mode.h) inside its macOS application, below the folder that holds it: a build's
 // Nexus.app/Contents/MacOS/Nexus (docs/builds.md "The layout").

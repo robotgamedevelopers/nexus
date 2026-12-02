@@ -280,6 +280,20 @@ def gh_operation(args):
     return " ".join(args[:1] if GH_SUBCOMMANDS[args[0]] is None else args[:2])
 
 
+# The flags whose value may be gh's own "@me", the caller's login: never a file, so the @file guard lets exactly it pass.
+GH_AT_ME_FLAGS = {"--author", "--assignee", "-A", "-a"}
+
+
+def is_at_me(args, i):
+    """Whether args[i] is exactly gh's @me as the value of --author or --assignee (or -A, -a): `--author @me` or
+    `--author=@me`. Anything else starting with @ is still a file gh would read."""
+    arg = args[i]
+    if arg == "@me":
+        return i > 0 and args[i - 1] in GH_AT_ME_FLAGS
+    flag, eq, value = arg.partition("=")
+    return bool(eq) and value == "@me" and flag in GH_AT_ME_FLAGS and flag.startswith("--")
+
+
 def gh_argv(args, gh=None, *, home=None, cwd=None):
     """gh's argv for an AI's arguments, or ValueError saying why it is refused. A release's files are copied from the
     AI's home into `cwd`, the call's own folder."""
@@ -292,7 +306,9 @@ def gh_argv(args, gh=None, *, home=None, cwd=None):
         raise ValueError(f"gh {' '.join(args[:2])} is not offered. Name the subcommand right after '{args[0]}' (flags "
                          f"such as --repo after it); the subcommands are {', '.join(sorted(offered))}.")
     short = GH_FILE_SHORT | ({"T"} if args[:2] == ["pr", "create"] else set())
-    for arg in args:
+    for i, arg in enumerate(args):
+        if is_at_me(args, i):
+            continue
         flag = arg.split("=", 1)[0]
         letters = re.match(r"-([A-Za-z]+)", arg)
         if (flag in GH_FILE_FLAGS or (letters and short & set(letters.group(1))) or arg.startswith("@") or "=@" in arg

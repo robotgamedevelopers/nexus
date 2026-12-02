@@ -50,6 +50,12 @@ add_executable(queue_frames_test queue_frames_test.cpp)
 target_link_libraries(queue_frames_test PRIVATE nexus_sync)
 target_compile_options(queue_frames_test PRIVATE ${warnings})
 
+# The credits check at a switch of account (src/sync/credit_checks.h) and the hub's part in it: logic only, the clock
+# an argument, the lookups the test's own answers.
+add_executable(credit_checks_test credit_checks_test.cpp)
+target_link_libraries(credit_checks_test PRIVATE nexus_sync)
+target_compile_options(credit_checks_test PRIVATE ${warnings})
+
 add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test queue_frames_test)
 
 # A measurement, not a test: encode and decode times of the sessions diff and the actions in each format
@@ -129,6 +135,8 @@ add_test(NAME sync_unit_redial COMMAND redial_test)
 set_tests_properties(sync_unit_redial PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_attention COMMAND attention_test)
 set_tests_properties(sync_unit_attention PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_credit_checks COMMAND credit_checks_test)
+set_tests_properties(sync_unit_credit_checks PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
 set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_formats COMMAND formats_test)
@@ -398,6 +406,16 @@ tlc_test(tlc_out_of_credits_witness_reset_lost WCreditsResetLost witnesses/WCred
 tlc_test(tlc_out_of_credits_witness_reset_unheld WCreditsResetUnheld witnesses/WCreditsResetUnheld.cfg invariant PROPERTY BrokenHeld)
 tlc_test(tlc_out_of_credits_witness_switch WCreditsSwitch witnesses/WCreditsSwitch.cfg invariant PROPERTY BrokenSwitch)
 tlc_test(tlc_out_of_credits_witness_blocked WCreditsBlocked witnesses/WCreditsBlocked.cfg invariant PROPERTY BrokenBlocked)
+# The check at a switch (Glenn, 2026-12-01; src/sync/credit_checks.h): a check ends (every lookup in flight is
+# answered), and its reversed witnesses: a lookup's result for the account the session left painting its bubble
+# (BubbleOnItsAccount), the server before the check, which drew nothing until a prompt reached the limit
+# (FreshOutIsShown), a lookup that claims nothing painting the bubble (ShownIsKnownOut), and an "out" answer and its
+# bubble kept past the reset time (NoBubblePastReset).
+tlc_test(tlc_out_of_credits_check_ends OutOfCredits OutOfCreditsLive.cfg pass)
+tlc_test(tlc_out_of_credits_witness_stale WCreditsStale witnesses/WCreditsStale.cfg invariant PROPERTY BrokenStale)
+tlc_test(tlc_out_of_credits_witness_blind WCreditsBlind witnesses/WCreditsBlind.cfg invariant PROPERTY BrokenBlind)
+tlc_test(tlc_out_of_credits_witness_unknown WCreditsUnknown witnesses/WCreditsUnknown.cfg invariant PROPERTY BrokenUnknown)
+tlc_test(tlc_out_of_credits_witness_past_reset WCreditsPastReset witnesses/WCreditsPastReset.cfg invariant PROPERTY BrokenPastReset)
 
 # QueueFrames.tla (models/QueueFrames.tla): a queue of any length reaching a window in frames (src/sync/pacer.h), with
 # every property on two instances, its reversed witnesses (the state sent with no pacer, as main before it; a diff that

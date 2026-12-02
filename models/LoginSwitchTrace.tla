@@ -22,13 +22,13 @@
 (* Each record names the step and the code's state after it: each         *)
 (* session's account, the accounts signed in, each account's sign-in       *)
 (* running or not, the switches waiting on each account                    *)
-(* (Hub::switchesWaiting), and each session's driver. `by` is the spec's   *)
-(* own. A step no action of the spec takes to the code's state is a        *)
+(* (Hub::switchesWaiting), and each session's driver. `by` and `login` are *)
+(* the spec's own. A step no action of the spec takes to the code's state is a *)
 (* deadlock; the model's invariants are checked on the trace.              *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, LoginSwitchTraceData
 
-VARIABLES on, by, signedIn, flow, pending, driver, i
+VARIABLES on, by, signedIn, flow, pending, driver, login, i
 
 Q == INSTANCE LoginSwitch WITH Accounts <- TraceAccounts, Sessions <- TraceSessions, None <- "none"
 
@@ -38,6 +38,7 @@ Step(r) ==
     CASE r.op = "claim"  -> Q!Claim(r.s, r.a)
       [] r.op = "ok"     -> Q!SignInOk(r.a)
       [] r.op = "fail"   -> Q!SignInFail(r.a)
+      [] r.op = "as"     -> Q!SignInAs(r.a, r.c)
       [] r.op = "start"  -> Q!Start(r.s)
       [] r.op = "retire" -> Q!Retire(r.s)
       [] r.op = "logout" -> Q!Logout(r.s, r.a)
@@ -51,7 +52,7 @@ TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
         on = r.on /\ signedIn = r.signedIn /\ flow = r.flow /\ pending = r.pending /\ driver = r.driver
 
-traceVars == <<on, by, signedIn, flow, pending, driver, i>>
+traceVars == <<on, by, signedIn, flow, pending, driver, login, i>>
 
 \* The code's start: each session's account and the accounts signed in are the walk's first state.
 TraceInit == Q!Init /\ on = TraceOn /\ signedIn = TraceSignedIn /\ i = 1
@@ -67,4 +68,5 @@ TypeOK == Q!TypeOK
 SwitchLandsSignedIn == Q!SwitchLandsSignedIn
 WaitsWhereItIs == Q!WaitsWhereItIs
 DriverOnSignedIn == Q!DriverOnSignedIn
+LoginIsItsAccounts == Q!LoginIsItsAccounts
 =============================================================================

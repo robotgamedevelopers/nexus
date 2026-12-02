@@ -70,6 +70,9 @@ public:
         std::function<void(const std::string& account, std::uint64_t id, const std::string& why)> exited;
         std::function<void(const std::string& line)> log;
         std::function<void(const std::string& account, const std::string& provider, std::uint64_t id)> enrolled;
+        // The flow (id), started for account, ended with a login that is actual's, kept under actual by the helper.
+        std::function<void(const std::string& account, const std::string& actual, const std::string& provider,
+                           std::uint64_t id)> enrolledAs;
     };
 
     SignInRunner(Options options, Events events);

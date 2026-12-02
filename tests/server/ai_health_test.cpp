@@ -265,6 +265,16 @@ void subjects() {
     for (const auto& a : argv) joined += a + " ";
     CHECK(has(joined, "--cwd /Volumes/data/ai/juno --limit cwd --check"));
     CHECK(has(joined, "--account grok-main"));
+    CHECK(!has(joined, "--memory-dir"));    // Grok keeps its memory its own way (docs/accounts.md)
+    // A Claude AI's check takes its memory directory as a start does: nexus's own place for it, or ais.json's.
+    std::string rowanArgs;
+    for (const auto& a : health::probeArgv(s[1])) rowanArgs += a + " ";
+    CHECK(has(rowanArgs, "--memory-dir /Users/me/.nexus/server/ais/rowan/memory "));
+    accounts::Registry rm = r;
+    rm.ais[1].memory = "/Volumes/nova/ai/rowan/memory";
+    std::string keptArgs;
+    for (const auto& a : health::probeArgv(health::subjects(world(rm, kDrivers))[1])) keptArgs += a + " ";
+    CHECK(has(keptArgs, "--memory-dir /Volumes/nova/ai/rowan/memory ") && !has(keptArgs, "ais/rowan/memory"));
     CHECK(health::fingerprint(s[0]) != health::fingerprint(s[1]));
     // A sign-in is a change: the fingerprint moves.
     health::World w2 = w;

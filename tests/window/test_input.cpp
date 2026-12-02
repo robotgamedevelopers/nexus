@@ -1404,6 +1404,8 @@ void switchNoticeBubble() {
     const std::string email = "subscriber@example.test";
     const auto end = static_cast<std::uint32_t>(prefix.size() + email.size());
     h.model.append(0, Entry{EntryKind::Notice, prefix + email + " (work)", end});
+    // The person's prompt between them: each switch is then its own event (switchRunIsOneBubble has the run).
+    h.model.append(0, Entry{EntryKind::Person, "carry on"});
     h.model.append(0, Entry{EntryKind::Notice, prefix + "spare", static_cast<std::uint32_t>(prefix.size())});
     const std::string line = prefix + email;
     const PrRect notice = [&] {
@@ -1431,6 +1433,49 @@ void switchNoticeBubble() {
                   std::abs(fill.b - 0.690f) < 0.004f && fill.a == 1);
             CHECK(near(h.bounds(h.findText(h.window(), text)).left, notice.left));
         }
+    }
+}
+
+// A run of account switches with nothing shown between them is one bubble, the latest (Glenn, 2026-12-01, of ten
+// "Switched to ..." bubbles stacked from going back and forth: "can you make them just a status notification that
+// replaces the previous one, not stacking like this?"). A switch the person then works after stays in the history
+// ("if I actually type some stuff and engage with the AI and the AI works then yes, sure stick it in the history").
+// Plant: drop the pop in itemsOf; every switch of the run shows.
+void switchRunIsOneBubble() {
+    const std::string prefix(kAccountSwitchPrefix);
+    for (const bool hide : {true, false}) {
+        Harness h;
+        h.view.hideMode = hide;
+        const auto switched = [&](const std::string& email) {
+            const auto end = static_cast<std::uint32_t>(prefix.size() + email.size());
+            h.model.append(0, Entry{EntryKind::Notice, prefix + email + " (work)", end});
+        };
+        const auto shows = [&](const std::string& email) {
+            return h.findText(h.window(), prefix + email) != kPrLayoutNodeNone;
+        };
+        const auto frames = [&] { for (int i = 0; i < 3; ++i) h.frame(); };
+        h.model.append(0, Entry{EntryKind::Person, "hello"});
+        switched("a@example.test");
+        frames();
+        CHECK(shows("a@example.test"));
+        // Back and forth, one at a time as the person does it: each replaces the one before.
+        switched("b@example.test");
+        frames();
+        CHECK(!shows("a@example.test") && shows("b@example.test"));
+        switched("a@example.test");
+        switched("c@example.test");
+        frames();
+        CHECK(!shows("a@example.test") && !shows("b@example.test") && shows("c@example.test"));
+        // The person types and the AI works: that switch is history now, and the next one is a bubble of its own.
+        h.model.append(0, Entry{EntryKind::Person, "do it"});
+        h.model.append(0, Entry{EntryKind::AI, "done"});
+        switched("d@example.test");
+        frames();
+        CHECK(shows("c@example.test") && shows("d@example.test"));
+        switched("e@example.test");
+        frames();
+        CHECK(shows("c@example.test") && !shows("d@example.test") && shows("e@example.test"));
+        CHECK(h.findText(h.window(), "do it") != kPrLayoutNodeNone && h.findText(h.window(), "done") != kPrLayoutNodeNone);
     }
 }
 
@@ -3463,6 +3508,79 @@ void outOfCreditsBubbleShowsInHideMode() {
         state = CursorState::Busy;
         h.frame();
         CHECK(count(first) == 0 && count(account) == 0);
+    }
+}
+
+// The check at a switch, frame by frame (Glenn, 2026-12-01: "when you switch, could you please check to see if the
+// account has credits -- and if it does, go to a blue prompt (knight rider), otherwise, update the 'Out of credits' red
+// dialog for the latest selected account."; and his standing rule, no flicker ever). The server's states of a session
+// scrubbed through its accounts, as the hub sends them (sync/credit_checks.h: the bubble only ever the current
+// account's, nothing while a lookup runs): every frame draws exactly the state it was given. The bubble of the account
+// just left is gone in the very frame the state changes (nothing fades, nothing lingers over the new account), the new
+// account's bubble is whole in the frame its state arrives, with its own email and its own reset time, and a state
+// with no bubble draws the cursor again at once.
+void switchChecksCreditsFrameByFrame() {
+    Harness h;
+    hideModeTranscript(h.model, 0);
+    std::optional<CreditsShown> credits;
+    h.view.outOfCredits = [&](std::size_t id) { return id == h.model.tab(0).id ? credits : std::nullopt; };
+    CursorState state = CursorState::Idle;
+    h.view.cursor = [&](std::size_t) { return state; };
+    const auto count = [&](const std::string& text) {
+        std::function<int(PrLayoutNode)> walk = [&](PrLayoutNode node) {
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const PrStringView t = prLayoutNodeText(h.tree, node);
+                return t.data && std::string_view(t.data, t.size) == text ? 1 : 0;
+            }
+            int n = 0;
+            for (PrLayoutNode c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone;
+                 c = prLayoutNodeNextSibling(h.tree, c)) n += walk(c);
+            return n;
+        };
+        return walk(h.window());
+    };
+    const std::string first(kOutOfCredits);
+    const std::string a = "work@example.com", b = "home@example.com", c = "spare@example.com";
+    const std::uint64_t atA = 1796090400, atB = 1796176800;
+    const std::string resetsA = resetsAtLine(atA), resetsB = resetsAtLine(atB);
+    CHECK(!resetsA.empty() && !resetsB.empty() && resetsA != resetsB);
+    // One state of the server's, drawn for a few frames: each frame shows that state and nothing of any other.
+    const auto shows = [&](const std::optional<CreditsShown>& now) {
+        credits = now;
+        // The server shows a session out of credits with no cursor, and one with credits idle (sync::withCredits).
+        state = now ? CursorState::None : CursorState::Idle;
+        for (int frame = 0; frame < 3; ++frame) {
+            h.frame();
+            CHECK(count(first) == (now ? 1 : 0));
+            for (const std::string& account : {a, b, c}) {
+                CHECK(count(account) == (now && now->account == account ? 1 : 0));
+            }
+            CHECK(count(resetsA) == (now && now->resetAt == atA ? 1 : 0));
+            CHECK(count(resetsB) == (now && now->resetAt == atB ? 1 : 0));
+            CHECK(!h.view.breathing);       // nothing animates in or out
+        }
+        return h.entries().size();
+    };
+    for (const bool hide : {true, false}) {
+        h.view.hideMode = hide;
+        // On a, out: its bubble. The rows under the transcript with a bubble and with the idle cursor, to compare.
+        const std::size_t withBubble = shows(CreditsShown{atA, a});
+        // The person presses Down: on b, its lookup running. No bubble at all: a's is gone this frame, the cursor back.
+        const std::size_t ready = shows(std::nullopt);
+        // b's answer: out, with b's own email and reset time.
+        CHECK(shows(CreditsShown{atB, b}) == withBubble);
+        // Down again: c has credits (or nothing is known of it): ready, the blue cursor, no bubble.
+        CHECK(shows(std::nullopt) == ready);
+        // Scrubbing back and forth with everything known: each state at once, never the other account's.
+        for (int i = 0; i < 4; ++i) {
+            CHECK(shows(CreditsShown{atA, a}) == withBubble);
+            CHECK(shows(CreditsShown{atB, b}) == withBubble);
+            CHECK(shows(std::nullopt) == ready);
+        }
+        // Out with no reset time said: no "Resets at" line is made up.
+        shows(CreditsShown{0, c});
+        CHECK(!h.findTextStarting(h.window(), "Resets at"));
+        shows(std::nullopt);
     }
 }
 
@@ -7189,6 +7307,80 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(host.attachments().of(h.active().id).empty());
 }
 
+// A PNG of `width` by `height` grey pixels, as a pasted image is encoded (main.cpp encodePng).
+std::string greyPng(int width, int height) {
+    std::vector<uint8_t> pixels(std::size_t(width) * std::size_t(height) * 4, 0x80);
+    std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(prCompressCodecSetCreateDefault(),
+        prCompressCodecSetDestroy);
+    const PrPixelView image{pixels.data(), uint32_t(width) * 4, {uint32_t(width), uint32_t(height)}};
+    std::string png(prPngEncode(image, 0, codecs.get(), nullptr, 0), '\0');
+    prPngEncode(image, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), png.size());
+    return png;
+}
+
+// An image in a person's bubble stands in from the bubble's top as far as from its left, the text's inset
+// (bubble_padding_x), and from its bottom too when nothing follows it; text below it starts one paragraph gap
+// (line_pitch) under it, from the image to its paragraph's line box, as an AI's reply spaces its images. An image larger than the bubble's room fills the bubble's
+// text width, its ratio kept; a small one keeps its own size (Glenn, 2026-12-01: "Please get proper spacing in the top
+// left for the image, and please make it so there is a clear vertical spacing between the image and the text below it."
+// and "no point having an image smaller than the space available, if it is actualyl larger than that... use it").
+// Plant: the bubble's padding alone (top inset bubble_padding_y, the text touching the image), or the 640 cap.
+void sentImageStandsInFromTheCorner() {
+    Harness h;
+    const std::size_t tab = h.active().id;
+    const float ratio = std::max(1.f, h.display.pixelRatio);
+    const float inset = h.look.ui.bubble_padding_x;
+    const float gap = h.look.ui.line_pitch;
+    h.view.keepSentPicture(tab, "incoming/u1/wide.png", std::make_shared<const std::string>(greyPng(2000, 1000)));
+    h.view.keepSentPicture(tab, "incoming/u2/small.png", std::make_shared<const std::string>(greyPng(100, 50)));
+    h.view.keepSentPicture(tab, "incoming/u3/alone.png", std::make_shared<const std::string>(greyPng(100, 50)));
+    h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u1/wide.png\nHere are benchmarks Eris is "
+        "running on her erisinky with results, a line long enough to wrap the bubble to its widest."});
+    h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u2/small.png\nSmall one."});
+    h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u3/alone.png"});
+    for (int i = 0; i < 4; ++i) h.frame();
+    const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.0f; };
+    const auto entries = h.entries();
+    CHECK(entries.size() >= 3);
+    if (entries.size() < 3) return;
+    // Each entry's bubble, its pictures' box first in it, the picture first in that box.
+    const auto parts = [&](PrLayoutNode entry) {
+        const auto bubble = prLayoutNodeFirstChild(h.tree, entry);
+        const auto box = bubble ? prLayoutNodeFirstChild(h.tree, bubble) : kPrLayoutNodeNone;
+        const auto image = box ? prLayoutNodeFirstChild(h.tree, box) : kPrLayoutNodeNone;
+        return std::pair{h.bounds(bubble), image ? h.bounds(image) : PrRect{}};
+    };
+    {
+        const auto entry = entries[entries.size() - 3];
+        const auto [bubble, image] = parts(entry);
+        const auto text = h.findTextStarting(entry, "Here are benchmarks");
+        CHECK(text != kPrLayoutNodeNone);
+        CHECK(near(image.top - bubble.top, inset));
+        CHECK(near(image.left - bubble.left, inset));
+        CHECK(near(image.top - bubble.top, image.left - bubble.left));
+        CHECK(near(h.bounds(prLayoutNodeParent(h.tree, text)).top - image.bottom, gap));
+        // 2000 px is more than the bubble has: the image fills its text width, ratio kept.
+        CHECK(near(image.right - image.left, bubble.right - bubble.left - 2 * inset));
+        CHECK(near((image.bottom - image.top) * 2, image.right - image.left));
+    }
+    {
+        const auto entry = entries[entries.size() - 2];
+        const auto [bubble, image] = parts(entry);
+        const auto text = h.findTextStarting(entry, "Small one.");
+        CHECK(text != kPrLayoutNodeNone);
+        CHECK(near(image.top - bubble.top, inset) && near(image.left - bubble.left, inset));
+        CHECK(near(h.bounds(prLayoutNodeParent(h.tree, text)).top - image.bottom, gap));
+        // 100 px stays its own size: never drawn larger than it is.
+        CHECK(near(image.right - image.left, 100 / ratio) && near(image.bottom - image.top, 50 / ratio));
+    }
+    {
+        // An image alone: the same inset on every side.
+        const auto [bubble, image] = parts(entries.back());
+        CHECK(near(image.top - bubble.top, inset) && near(image.left - bubble.left, inset));
+        CHECK(near(bubble.bottom - image.bottom, inset) && near(bubble.right - image.right, inset));
+    }
+}
+
 // Session isolation (roadmap session-isolation): an error belongs to the session of the tab it was written for. An
 // upload that fails after the person moved to another AI's tab says why on its own tab, never in the other's
 // transcript, and a prompt refused on one tab leaves no line on another; each shows again when its tab does. Plant:
@@ -8445,6 +8637,7 @@ void headerSeparatorIsOneUniformLine(const char* png) {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 4 && std::string(argv[1]) == "--prompt-quote-shot") return promptQuoteShot(argv[2], argv[3]);
     if (argc == 4 && std::string(argv[1]) == "--transcript-quote-shot") return transcriptQuoteShot(argv[2], argv[3]);
@@ -8493,6 +8686,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--pips-shot") return pipsShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--out-of-credits") {
         outOfCreditsBubbleShowsInHideMode();
+        switchChecksCreditsFrameByFrame();
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--cursor-states") {
@@ -8767,15 +8961,15 @@ int main(int argc, char** argv) {
         CHECK(h.hasText(h.view.accountMenu, "Please sign in to ChatGPT"));
         CHECK(h.view.transcript != kPrLayoutNodeNone);
         CHECK(link.sent.size() == sent && h.active().draft == "draft kept again");
-        // The runner's refusal names the email that signed in beside the account's (signin_runner.cpp claudeEmailDiffers).
+        // The card carries no status text (Glenn, 2026-12-01: "Stop showing me status text in the popup"): a sign-in's
+        // failure is a notice in the conversation, never a caption in the card.
         const std::string failure = "Could not sign in to c@example.test. You signed in to Claude as other@example.test, "
-                                    "but this account is c@example.test. In the browser, switch Claude to c@example.test "
-                                    "(claude.ai \u203a your initials \u203a Log out, or switch account), then pick the "
-                                    "account again.";
+                                    "and no account here has that email.";
         h.model.append(h.model.active(), {EntryKind::Notice, failure});
         h.model.append(h.model.active(), {EntryKind::Notice, "c needs signing in: try again"});
         h.frame();
-        CHECK(h.hasText(h.view.accountMenu, failure));
+        CHECK(h.view.accountMenu != kPrLayoutNodeNone && !h.hasText(h.view.accountMenu, failure));
+        CHECK(!h.hasText(h.view.accountMenu, "Could not sign in") && !h.hasText(h.view.accountMenu, "Signing in to"));
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
         CHECK(h.active().draft == "draft kept again" && h.view.accountMenu != kPrLayoutNodeNone);
@@ -9108,6 +9302,7 @@ int main(int argc, char** argv) {
     severalPastesInFlight();
     trayStampsAreStillAndShowNoNames();
     sendCarriesTheLoadingOnesOver();
+    sentImageStandsInFromTheCorner();
     problemStaysWithItsTab();
     escapeHidesAndCommandEscapeStops();
     forwardedCommandEscapeStops();
@@ -9130,6 +9325,7 @@ int main(int argc, char** argv) {
     aPromptShownFirstIsBoldInItsFirstFrame();
     noModelUnderThePrompt();
     switchNoticeBubble();
+    switchRunIsOneBubble();
     noAttentionDotOnTabs();
     driverErrorShowsItsDetailOneClickAway();
     namedBusBubbles();

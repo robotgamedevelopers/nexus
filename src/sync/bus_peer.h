@@ -55,15 +55,6 @@ inline std::vector<std::string> outsideBusAs(std::string_view ai, bool prefixed)
     return words;
 }
 
-// Whether a prompt is another AI's message as the server gives it to the AI: a Nexus AI's native send ("Nexus message
-// from <name> (id nx-...)") or a message from the message bus ("Message from <name> on the message bus (id ...)").
-inline bool busPrompt(std::string_view prompt) {
-    const auto line = prompt.substr(0, prompt.find('\n'));
-    return (line.starts_with("Nexus message from ") || line.starts_with("Message from ")) &&
-           line.find(" (id ") != line.npos && line.ends_with(")") &&
-           (line.starts_with("Nexus ") || line.find(" on the message bus (id ") != line.npos);
-}
-
 // The line every delivered message's header carries with the time it was sent, in UTC: "Sent: 2026-12-01T14:03:07Z".
 // The time it arrives is not the time it was sent: an hours-old queued message read as fresh beside live replies
 // (Emma, 2026-12-01). A time not known (0) says so.
@@ -101,6 +92,15 @@ inline std::string busInboxPrompt(std::string_view from, std::string_view id, st
     if (!replyTo.empty()) prompt += "\nIn reply to: " + std::string(replyTo);
     if (!subject.empty()) prompt += "\nSubject: " + std::string(subject);
     return prompt + "\n\n" + std::string(body);
+}
+
+// Whether a prompt is another AI's message as the server gives it to the AI: a Nexus AI's native send ("Nexus message
+// from <name> (id nx-...)") or a message from the message bus ("Message from <name> on the message bus (id ...)").
+inline bool busPrompt(std::string_view prompt) {
+    const auto line = prompt.substr(0, prompt.find('\n'));
+    return (line.starts_with("Nexus message from ") || line.starts_with("Message from ")) &&
+           line.find(" (id ") != line.npos && line.ends_with(")") &&
+           (line.starts_with("Nexus ") || line.find(" on the message bus (id ") != line.npos);
 }
 
 // Whether a line nova-bus printed says it does not know kNexusServerFlag: a nova-bus older than the prefixed names.
