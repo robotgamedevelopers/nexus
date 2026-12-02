@@ -3255,6 +3255,101 @@ void personBubblesWrapFromTheRight() {
     }
 }
 
+// The line boxes of the text `text` in `entry` at the last layout, one for each line it wraps to, each its first box.
+std::vector<PrRect> textLines(const Harness& h, PrLayoutNode entry, const std::string& text) {
+    std::vector<PrRect> out;
+    const auto leaf = h.findText(entry, text);
+    if (!leaf) return out;
+    PrLayoutRect boxes[16]{};
+    const auto count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(text.size()),
+        PrLayoutCoordinates_Viewport, boxes, 16);
+    for (uint32_t i = 0; i < count && i < 16; ++i) {
+        const auto box = prLayoutRectToPx(boxes[i]);
+        // A space a line breaks after hangs past it in a box of its own on the same line: not a line, nor its width.
+        if (!out.empty() && near(box.top, out.back().top)) continue;
+        out.push_back(box);
+    }
+    return out;
+}
+
+// The first start of a sentence, a word at a time, that a sent bubble in a window `extent` wide wraps: one word
+// past the bubble's widest line.
+std::string justPastTheWidest(float extent) {
+    const std::string words[] = {"When", "I", "type", "a", "line", "just", "over", "the", "widest", "bubble,", "it",
+        "should", "sit", "as", "a", "nice", "balanced", "two", "liner", "rather", "than", "one", "full", "line",
+        "and", "a", "short", "tail", "under", "it,", "the", "way", "a", "headline", "is", "set", "in", "print",
+        "when", "the", "page", "is", "laid", "out", "with", "care", "by", "hand."};
+    Harness h;
+    h.extent = h.view.extent = {extent, 1400};
+    std::string text;
+    for (const auto& word : words) {
+        text += (text.empty() ? "" : " ") + word;
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        if (textLines(h, h.entries().back(), text).size() > 1) return text;
+    }
+    return {};
+}
+
+// A sent line just past the bubble's widest wraps to two lines of near-equal width, as CSS's text-wrap: balance does,
+// and its bubble is as wide as they are; a one-liner is as it was (Glenn, 2026-12-02: "When I type a line just over the
+// max bubble size, it would be much nice if it were split more evenly (or close to it) so it sits as a nice balanced 2
+// liner."). Near-equal: the shorter line at least 80% of the longer; unbalanced, the tail is one word.
+void sentBubblesBalanceTheirLines() {
+    for (const float viewport : {1000.0f, 1600.0f}) {
+        const std::string text = justPastTheWidest(viewport);
+        CHECK(!text.empty());
+        if (text.empty()) continue;
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        const std::string shortLine = "Thanks, that works.";
+        h.model.append(0, {EntryKind::Person, shortLine});
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 2);
+        if (entries.size() != 2) continue;
+        const float pad = h.look.ui.bubble_padding_x * h.look.ui.scale(h.look.textSteps);
+
+        // The one-liner: one line, its bubble its text and padding wide, at the row's right.
+        const auto one = textLines(h, entries[0], shortLine);
+        const auto oneBubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        CHECK(one.size() == 1);
+        if (one.size() == 1) CHECK(std::abs((oneBubble.right - oneBubble.left) - (one[0].right - one[0].left + 2 * pad)) <= 1);
+        CHECK(near(oneBubble.right, h.bounds(entries[0]).right));
+
+        // The line just past the widest: two lines of near-equal width, inside a bubble as wide as the longer.
+        const auto two = textLines(h, entries[1], text);
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[1]));
+        CHECK(two.size() == 2);
+        if (two.size() != 2) continue;
+        const float first = two[0].right - two[0].left, second = two[1].right - two[1].left;
+        CHECK(std::min(first, second) >= 0.8f * std::max(first, second));
+        CHECK((bubble.right - bubble.left) <= std::max(first, second) + 2 * pad + 2);
+        CHECK(near(bubble.right, h.bounds(entries[1]).right));
+        for (const auto& line : two) CHECK(line.left >= bubble.left + pad - 1 && line.right <= bubble.right - pad + 1);
+    }
+}
+
+// `nexus_input_tests --balanced-shot FILE`: sent bubbles at 2x as the window draws them (offscreen.h): a one-liner, a
+// line just past the widest bubble (two balanced lines), and a longer message that keeps the widest bubble.
+int balancedShot(const char* path) {
+    const float width = 1200;
+    const std::string text = justPastTheWidest(width);
+    Harness h;
+    h.extent = h.view.extent = {width, 900};
+    h.model.append(0, {EntryKind::Person, "Thanks, that works."});
+    h.model.append(0, {EntryKind::Person, text});
+    std::string longer;
+    for (int i = 0; i < 4; ++i) longer += text + " ";
+    h.model.append(0, {EntryKind::Person, longer});
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
 void workLinesClipAtReplyWidth() {
     for (const float viewport : {650.f, 1000.f, 1600.f}) {
         Harness h;
@@ -5426,7 +5521,7 @@ int alignShot(const char* dir) {
     int status = 0;
     for (const float width : {1000.f, 1700.f}) {
         Harness h;
-        h.extent = h.view.extent = {width, 640};
+        h.extent = h.view.extent = {width, 900};
         h.model.append(0, Entry{EntryKind::AI, "Finished."});
         h.view.cursor = [](std::size_t) { return CursorState::Working; };
         h.view.activeAgents = [](std::size_t) { return 4u; };
@@ -9347,6 +9442,8 @@ int promptMarkdownCost() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
+    if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
@@ -10075,6 +10172,7 @@ int main(int argc, char** argv) {
     toolLinesShowLinks();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
+    sentBubblesBalanceTheirLines();
     workLinesClipAtReplyWidth();
     warningsUseReplyWidthFromTheLeft();
     conversationBubblesAndSignInCard();
