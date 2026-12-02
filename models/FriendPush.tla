@@ -172,7 +172,7 @@ NextWith(F) ==
 
 Next == NextWith({})
 
-Fairness == \A a \in AIs : WF_vars(Close({}, a)) /\ WF_vars(Kids({}, a, 0)) /\ SF_vars(Give({}, a))
+Fairness == \A a \in AIs : SF_vars(Give({}, a))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -202,6 +202,7 @@ HeldBounded == \A r \in AIs : Len(held[r]) <= MaxHeld
 \* A child coming or going that leaves what friends see as it was holds nothing.
 PipsQuiet == [][\A a \in AIs : (kids'[a] /= kids[a] /\ st[a] = "working") => (held' = held /\ joined' = joined)]_vars
 
-\* A new AI's note reaches every AI it waits for: given, or the AI turned ai-added off.
-JoinedGiven == \A r \in AIs : joined[r] /= <<>> ~> joined[r] = <<>>
+\* A new AI's note reaches every AI it waits for (given, or the AI turned ai-added off), once that AI is idle again and
+\* again: one whose turns and children never rest is never interrupted for it.
+JoinedGiven == \A r \in AIs : ([]<>~Shown(r)) => (joined[r] /= <<>> ~> joined[r] = <<>>)
 =============================================================================
