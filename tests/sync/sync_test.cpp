@@ -2711,7 +2711,15 @@ void mirror_marks_entries_not_received() {
     CHECK(tr[0].kind == EntryKind::Notice && tr[0].text == notShownNotice(7));
     CHECK(tr[1].text == "7" && tr[3].text == "9");
     CHECK(notShownNotice(1) == "1 earlier entry not shown");
+    // The person holds a bubble while the window has the tail only (a reconnect after a restart): the whole history
+    // arriving redraws the transcript and never eats the held bubble (Glenn, 2026-12-02: "sometimems the bubble gets
+    // eaten"). Planted: mirror.cpp clearing with clear_transcript, and this fails.
+    m.set_draft(1, "line one");
+    CHECK(m.hold_draft(1));
+    m.set_draft(1, "line two");
+    CHECK(m.hold_draft(1));
     CHECK(mirror.apply(m, stateOf("bo", t, {})));
+    CHECK(m.tab(1).held == "line one\nline two");
     CHECK(!mirror.missingHistory(m.tab(1).id) && tr.size() == 10);
     for (unsigned i = 0; i < 10; ++i) CHECK(tr[i].text == std::to_string(i));
 }
