@@ -743,14 +743,14 @@ int soak(const std::string& binary, const std::string& dir, int clients, int pro
 
 // `nexus-server serve --dir <dir>` as this test's child, its output to the server's log, so the test can kill it; its
 // HOME is `dir`/home, as the bootstrap's is, never the machine's.
-pid_t startServe(const std::string& binary, const std::string& dir) {
+pid_t startServe(const std::string& binary, const std::string& dir, const std::string& verb = "serve") {
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
     const std::string log = dir + "/server.log";
     posix_spawn_file_actions_addopen(&files, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
     posix_spawn_file_actions_adddup2(&files, 1, 2);
-    std::vector<std::string> args = {binary, "serve", "--dir", dir};
+    std::vector<std::string> args = {binary, verb, "--dir", dir};
     std::vector<char*> argv;
     for (std::string& a : args)
         argv.push_back(a.data());
@@ -2496,6 +2496,10 @@ namespace {
 struct ThisProcessJob final : server::install::Manager {
     int starts = 0;
     bool keepsSwap = true;
+    // install_rollback_supervised: the job's process is a real `nexus-server supervise` of the build before, this
+    // test's child, whose child the server is (as the studio's launch agent's was); whether it keeps a swap is read off
+    // its build, as install reads a real job's.
+    pid_t supervisorPid = 0;
     std::string serves;   // the server directory a start serves, or empty: a start is refused
     std::atomic<pid_t> started{0};
     std::atomic<int> resumed{-1};   // the resume's exit
@@ -2504,6 +2508,9 @@ struct ThisProcessJob final : server::install::Manager {
         if (supervisor.joinable()) supervisor.join();
     }
     std::optional<server::install::Job> find(std::string*) override {
+        if (supervisorPid > 0) {
+            return server::install::Job{"test", "this test's supervisor", true, true, supervisorPid, std::nullopt};
+        }
         server::install::Job j{"test", "this test's process", true, true, ::getpid(), keepsSwap};
         return j;
     }
@@ -2623,7 +2630,7 @@ bool handoverFree(const std::string& dir) {
 // (the server's `processes` names it retired at idle), and the install keeps the swap. Before the fix the confirm
 // read bo's driver as one that "did not go on through the swap" and rolled the install back.
 int installSwap(const std::string& binary, const std::string& dir, const std::string& fake, bool stale,
-                bool interrupt = false, bool idle = false) {
+                bool interrupt = false, bool idle = false, bool rollback = false) {
     Server stopper(binary, dir);
     CHECK(::mkdir(dir.c_str(), 0700) == 0);
     CHECK(::mkdir((dir + "/home").c_str(), 0700) == 0);
@@ -2680,11 +2687,22 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     // config says (docs/builds.md, retire-at-idle).
     CHECK(writeFile(dir + "/config", "retire-at-idle fake\n"));
 
-    const pid_t pid = startServe(dir + "/current/bin/nexus-server", dir);
-    CHECK(pid > 0);
+    // rollback: a real supervisor of the first build, as the service manager's job runs one, starts the server as its
+    // child; otherwise the server is this test's child.
+    const pid_t supervisor = rollback ? startServe(dir + "/current/bin/nexus-server", dir, "supervise") : 0;
+    const pid_t served = rollback ? 0 : startServe(dir + "/current/bin/nexus-server", dir);
+    CHECK(rollback ? supervisor > 0 : served > 0);
     CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
     if (failures != 0) return 1;
     std::unique_ptr<server::install::Control> control = server::install::makeControl(dir);
+    pid_t pid = served;
+    if (rollback) {
+        server::ServerSeen first;
+        CHECK(control->status(&first).is_ok() && first.serving && first.pid > 0);
+        pid = first.pid;
+        CHECK(server::install::makeOs()->parent(pid) == supervisor);
+        if (failures != 0) return 1;
+    }
 
     // The window's own link thread, as the app runs it: the swap ends its link session with the old image (a link is
     // not carried across the exec), and it reconnects to the same process by itself, as after any takeover.
@@ -2787,6 +2805,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     ::setenv("HOME", (dir + "/home").c_str(), 1);
     ThisProcessJob job;
     job.keepsSwap = !stale;
+    job.supervisorPid = supervisor;
     if (interrupt) job.serves = dir;
     // The server before is this process's child: reaped when it ends, with its status.
     std::atomic<int> beforeExit{-1};
@@ -2809,6 +2828,9 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         if (const char* plant = std::getenv("NEXUS_E2E_PLANT"); plant != nullptr && std::string(plant) == "retired-lost") {
             options.fault = server::install::Fault::RetiredLost;
         }
+        // install_rollback_supervised forces the rollback the studio's install took on 2026-12-02 the same way: the
+        // confirm before #704 reads bo's driver, retired at idle by the target, as lost.
+        if (rollback) options.fault = server::install::Fault::RetiredLost;
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
     });
@@ -2858,6 +2880,48 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         return failures == 0 ? 0 : 1;
     }
     reaper.join();
+    if (rollback) {
+        // Rolled back by a swap: the same server process serves the first build again, under the same supervisor,
+        // which was never ended; the job was never asked to start anything; ada's turn, open through both swaps, goes
+        // on to its done with every word, sent once, and nothing in the log says a turn was cut.
+        watching = false;
+        staleSupervisor.join();
+        const bool supervisorAlive = ::kill(supervisor, 0) == 0;
+        std::printf("install exit %d, the job asked to start %d times, its supervisor %s\n", rc, job.starts,
+                    supervisorAlive ? "still running" : "ended");
+        CHECK(rc == server::install::kExitRolledBack);
+        CHECK(job.starts == 0);
+        CHECK(supervisorAlive);
+        bool saidRolledBack = false;
+        for (const std::string& line : result.out) saidRolledBack = saidRolledBack || line.find("rolled back to " + hashA) == 0;
+        CHECK(saidRolledBack);
+        server::ServerSeen seen;
+        CHECK(control->status(&seen).is_ok() && seen.serving && seen.build == hashA && seen.pid == pid);
+        server::install::Processes after;
+        CHECK(control->processes(&after, &known, &why));
+        CHECK(after.pid == pid && after.drivers.count(sid("ada")) == 1 && after.drivers.at(sid("ada")) == driver);
+        CHECK(after.services.count("board") == 1 && after.services.at("board") == board);
+        CHECK(until([&] {
+            const sync::SessionView* v = adaView();
+            return v != nullptr && adaText().find(lastWord) != std::string::npos && v->activity == sync::Activity::Idle;
+        }));
+        CHECK(adaText() == words);
+        CHECK(::kill(pid, 0) == 0 && ::kill(supervisor, 0) == 0);
+        const std::string sentText = readFile(sent);
+        CHECK(count(sentText, "send ") == 1 && count(sentText, "\ngo\n") == 1);
+        const std::string log = readFile(dir + "/server.log");
+        CHECK(log.find("swapped from " + hashA) != std::string::npos && log.find("swapped from " + hashB) != std::string::npos);
+        CHECK(log.find("turn cut short") == std::string::npos);
+        // The supervisor this test started ends with its server: stopped, then waited for (only that process).
+        (void)runCommand(Command{binary, {"stop", "--dir", dir}, "stop"}, 30);
+        int status = 0;
+        if (!waitFor([&] { return ::waitpid(supervisor, &status, WNOHANG) == supervisor; }, kStallSeconds)) {
+            ::kill(supervisor, SIGKILL);
+            (void)::waitpid(supervisor, &status, 0);
+        }
+        std::printf("install_rollback_supervised: %s\n", failures == 0 ? "ok" : "FAILED");
+        return failures == 0 ? 0 : 1;
+    }
     if (stale) {
         // Not swapped: drained, the turn outlasted the drain, deferred; the same process serves the first build.
         CHECK(rc == server::install::kExitDeferred);
@@ -3081,6 +3145,9 @@ int main(int argc, char** argv) {
     if (argc == 5 && std::strcmp(argv[3], "install_swap_idle") == 0) {
         return installSwap(argv[1], argv[2], argv[4], false, false, true);
     }
+    if (argc == 5 && std::strcmp(argv[3], "install_rollback_supervised") == 0) {
+        return installSwap(argv[1], argv[2], argv[4], false, false, true, true);
+    }
     if (argc == 5 && std::strcmp(argv[3], "install_stale_supervisor") == 0) {
         return installSwap(argv[1], argv[2], argv[4], true);
     }
@@ -3092,7 +3159,7 @@ int main(int argc, char** argv) {
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
                          "signin <fake claude> [leaky] | helper-signin <python> <fixture> <provider> <fake vendor> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
                          "       install_swap <nexus-fake-driver> | install_swap_idle <nexus-fake-driver> |\n"
-                         "       install_stale_supervisor <nexus-fake-driver> |\n"
+                         "       install_stale_supervisor <nexus-fake-driver> | install_rollback_supervised <nexus-fake-driver> |\n"
                          "       install_interrupt <nexus-fake-driver>\n"
                          "       link_e2e <nexus-server> stop <dir>...\n");
     return 2;
