@@ -224,9 +224,11 @@ void encode_refusals() {
         "input_tokens"));
     CHECK(!encodeError(Text{1, "bad\xff"}).empty());
     // A child's label is one line within its bound, and there are never more labels than children.
-    CHECK(contains(encodeError(ChildAgents{1, {"a", "b"}}), "\"labels\""));
-    CHECK(contains(encodeError(ChildAgents{1, {"two\nlines"}}), "label"));
-    CHECK(contains(encodeError(ChildAgents{1, {std::string(kMaxChildLabel + 1, 'a')}}), "label"));
+    // The encoder writes no label the server would not read as written: more labels than children, a line break, a label
+    // past its bound.
+    CHECK(contains(encodeError(ChildAgents{1, {"a", "b"}}), "read back"));
+    CHECK(contains(encodeError(ChildAgents{1, {"two\nlines"}}), "read back"));
+    CHECK(contains(encodeError(ChildAgents{1, {std::string(kMaxChildLabel + 1, 'a')}}), "read back"));
     CHECK(encode(DriverMessage(ChildAgents{1, {std::string(kMaxChildLabel, 'a')}})).error.empty());
     // The server never refuses a child-agents line over a label (a refusal ends the driver): a bad label reads as none,
     // labels past the count or 64 are let go, and labels of the wrong type are dropped; the count stands.
