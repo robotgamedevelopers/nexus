@@ -356,8 +356,9 @@ Tabs
   configuration.", "Same with fleet."). The help sheet lists what a person uses; nothing is added to it, or to the
   command table, for something that is configuration (`/account` and `/secrets` work typed and are unlisted). Handling
   secrets by talking never puts a secret's value in the chat: a secret is entered only in the vault's own field.
-  One listed form a command (`/select <email>`, `/login <email>`, `/model <model> <effort>` with the effort optional,
-  `/goal clear`; owner: "Standardize on /select <account>", "remove switch", "Use /select <email>", "don't duplicate
+  One listed form a command (`/select <email>`, `/model <model> <effort>` with the effort optional, `/goal clear`;
+  owner: "Standardize on /select <account>", "remove switch", "Use /select <email>", "Maybe there is no need to have
+  two separate commands" (of /login and /select: /login is gone), "don't duplicate
   /goal off/clear -- /goal clear", "make sure to document /model <model> <effort>"). The sheet lists no window
   commands (`/help`, `/restart`, `/close`, `/quit` work typed; owner: "these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal" ("there is no close tab!", "only the fucking terminal"). The groups are

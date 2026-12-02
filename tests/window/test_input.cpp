@@ -8532,7 +8532,7 @@ void helpIsASheet() {
         }
     CHECK(rows >= 30);
     const std::string help = helpText(sheet);
-    for (const char* word : {"/goal <text>", "/login", "/loud", "Command+Escape", "Shift+Enter", "click-drag",
+    for (const char* word : {"/goal <text>", "/select <email>", "/loud", "Command+Escape", "Shift+Enter", "click-drag",
                              "Command+Backspace", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
     CHECK(h.view.help.layer != kPrLayoutNodeNone);
@@ -10209,12 +10209,12 @@ int main(int argc, char** argv) {
         h.frame();
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
-        h.type("/login");
+        h.type("/select");
         h.enter();
         h.frame();
-        // /login opens the sign-in dialog of the account menu, never the account picker.
+        // /select opens the account card of the account menu, never the account picker.
         CHECK(h.active().draft.empty() && !h.view.accountPicker);
-        CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Login);
+        CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Select);
         CHECK(link.sent.size() == sent);
         const int hidesBeforeEscape = h.hides;
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
@@ -10230,7 +10230,7 @@ int main(int argc, char** argv) {
         CHECK(h.view.help.open);
         CHECK(helpText(h.view.help.sheet).find("Hide or show AI chatter") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("Open terminal") != std::string::npos);
-        CHECK(helpText(h.view.help.sheet).find("/login") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("/select <email>") != std::string::npos);
         CHECK(h.hasText(h.view.help.layer, "Essentials") && h.hasText(h.view.help.layer, "/goal <text>"));
         closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
         h.frame();

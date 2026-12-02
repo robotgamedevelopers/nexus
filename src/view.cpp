@@ -161,7 +161,7 @@ std::string compactToolLabel(std::string_view format, std::string_view detail) {
 constexpr PrKitTextRole kSelectedTabRole = PrKitTextRole_MonoStrong;
 constexpr PrKitTextRole kTabRole = PrKitTextRole_MonoNum;
 constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
-// The text of a menu item in the kit's dialogs (the /account and /login rows), and the room kept either side of a dialog
+// The text of a menu item in the kit's dialogs (the /account and /select rows), and the room kept either side of a dialog
 // whose rows are cut to fit (accountDialog).
 constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
 
@@ -1113,12 +1113,9 @@ struct Builder {
             // The choice went as its command; the draft the person had typed before the key comes back.
             if (!kept.empty() && model.tab(active).draft.empty())
                 model.set_draft(active, kept);
-        } else if (action == "open_slot_login" && view.accounts.dialog == AccountMenuView::Dialog::Select) {
-            openAccountDialog(view, AccountMenuView::Dialog::SelectLogin);
         } else if (action.starts_with("login:") && view.accounts.slotPicker()) {
-            auto& choose = view.accounts.dialog == AccountMenuView::Dialog::Login ? view.loginAccount : view.selectAccount;
             view.accounts.dialog = AccountMenuView::Dialog::None;
-            if (choose) choose(action.substr(6));
+            if (view.selectAccount) view.selectAccount(action.substr(6));
         } else if (action.starts_with("switch:") && view.switchAccount) {
             view.switchAccount(action.substr(7));
         } else if (view.accountAction) {
@@ -5571,8 +5568,9 @@ struct Builder {
         }
     }
 
-    // The /account, /login and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
-    // signed-in accounts, the current one checked, and look.words.sign_in_another; /login all linked accounts; /logout asks to confirm, naming the email. Closing one changes nothing.
+    // The /account, /select and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
+    // signed-in accounts, the current one checked, and look.words.sign_in_another; /select all linked accounts, signed in
+    // or not; /logout asks to confirm, naming the email. Closing one changes nothing.
     void accountDialog(PrLayoutNode window) {
         auto& menu = view.accounts;
         using Dialog = AccountMenuView::Dialog;
@@ -5631,11 +5629,10 @@ struct Builder {
             const auto count = menu.dialogRows.size();
             if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
             std::vector<AccountItem> items{{menu.dialog == Dialog::Select ? look.words.account_title : view.windowApp.signInHeading, "", false}};
-            if (!count) items.push_back({menu.dialog == Dialog::SelectLogin ? look.words.no_signed_out_accounts : look.words.no_linked_accounts, "", false});
+            if (!count) items.push_back({look.words.no_linked_accounts, "", false});
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];
-                items.push_back({row.signIn ? look.words.sign_in_another : row.text,
-                                 row.signIn ? "open_slot_login" : "login:" + row.account, i == menu.loginHighlighted});
+                items.push_back({row.text, "login:" + row.account, i == menu.loginHighlighted});
             }
             accountSelector(body, items, true);
             return;
@@ -5665,7 +5662,7 @@ struct Builder {
         if (!chosen) return;
         menu.dialog = Dialog::None;
         if (chosen->signIn) {
-            openAccountDialog(view, Dialog::Login);
+            openAccountDialog(view, Dialog::Select);
         } else if (!chosen->current && view.switchAccount) {
             if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
             view.switchAccount(chosen->account);
@@ -5877,9 +5874,9 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
-        // What /select and /login take after them, as the /login card shows it: Tab completes it (window.star).
+        // What /select takes after it, as the /select card shows it: Tab completes it (window.star).
         if (active && active->kind == TabKind::AI && view.accountLoginRows) {
-            const auto rows = view.accountLoginRows(false);
+            const auto rows = view.accountLoginRows();
             if (!rows.empty()) {
                 prJsonWriterKey(w, sv("login_accounts"));
                 prJsonWriterBeginArray(w);
@@ -6086,11 +6083,6 @@ struct Builder {
                 break;
             case WindowCommand::AccountPicker:
                 if (view.pickerCommand) view.pickerCommand(key.type);
-                if (key.type == "open" && model.tab_count() && model.tab(model.active()).draft == "/login") {
-                    if (view.accountPicker) model.set_draft(model.active(), {});
-                    else view.problem = look.words.connect_configured_account;
-                    pickerInput = true;
-                }
                 break;
             case WindowCommand::AccountCommand:
                 if (view.accountCommand) view.accountCommand(key.type);
@@ -6098,17 +6090,17 @@ struct Builder {
             case WindowCommand::AccountMenu: {
                 using Dialog = AccountMenuView::Dialog;
                 pickerInput = true;
-                if ((key.type == "select" || key.type == "login") && model.tab_count()) {
+                if (key.type == "select" && model.tab_count()) {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    if (key.type == "select" && command != "/select") break;
-                    if (!address.empty() && (key.type == "select" || command == "/login")) {
-                        // /select <account> switches to it; /login <account> starts its sign-in, the one the /login
-                        // card's row starts (FrameHost::startLogin), and the card shows it as the one signing in.
-                        auto& act = key.type == "select" ? view.selectAccount : view.loginAccount;
+                    if (command != "/select") break;
+                    if (!address.empty()) {
+                        // /select <account> switches to it, signing in to it first when it is signed out, the same as
+                        // the /select card's row (FrameHost::startLogin), and the card shows it as the one signing in.
+                        auto& act = view.selectAccount;
                         if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
-                        const auto rows = view.accountLoginRows ? view.accountLoginRows(false) : std::vector<AccountMenuRow>{};
+                        const auto rows = view.accountLoginRows ? view.accountLoginRows() : std::vector<AccountMenuRow>{};
                         const auto match = accountNamed(rows, address);
                         if (!match || !act) {
                             // Nothing is sent and the draft stays: the problem names the accounts there are.
@@ -6121,7 +6113,7 @@ struct Builder {
                         break;
                     }
                 }
-                const auto dialog = key.type == "select" ? Dialog::Select : key.type == "login" ? Dialog::Login : key.type == "logout" ? Dialog::Logout : Dialog::Account;
+                const auto dialog = key.type == "select" ? Dialog::Select : key.type == "logout" ? Dialog::Logout : Dialog::Account;
                 if (openAccountDialog(view, dialog) && model.tab_count()) model.set_draft(model.active(), {});
                 break;
             }
@@ -7280,13 +7272,9 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
                 view.look->words.connect_choose_account;
             return false;
         }
-        menu.dialogRows = *rows;
-    } else if (dialog == Dialog::Login || dialog == Dialog::SelectLogin) {
-        if (!view.accountLoginRows) {
-            view.problem = view.look->words.connect_sign_in;
-            return false;
-        }
-        menu.dialogRows = view.accountLoginRows(dialog == Dialog::SelectLogin);
+        // /select lists every linked account, signed in or not (the /login card folded in: Glenn, 2026-12-02, "They
+        // both need to the same thing exactly"); /account the signed-in ones and the row that opens /select.
+        menu.dialogRows = dialog == Dialog::Select && view.accountLoginRows ? view.accountLoginRows() : *rows;
     } else if (dialog == Dialog::Logout) {
         if (!view.logoutTarget || !view.logoutTarget(menu.logoutAccount, menu.logoutShown, menu.logoutNext)) {
             if (view.problem.empty()) view.problem = view.look->words.connect_sign_out;
@@ -7369,7 +7357,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                     view.model->tab(view.model->active()).id == menu.tab) {
                 const auto& row = rows[*step.chosen];
                 if (row.signIn) {
-                    openAccountDialog(view, AccountMenuView::Dialog::SelectLogin);
+                    openAccountDialog(view, AccountMenuView::Dialog::Select);
                 } else if (!row.current && view.switchAccount) {
                     if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
                     view.switchAccount(row.account);
