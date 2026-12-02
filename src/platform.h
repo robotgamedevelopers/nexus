@@ -37,8 +37,9 @@ bool appendStderrTo(const std::string& path);
 #endif
 
 // Shows `text` to the person, for the one failure that launch must explain because nothing else would (the hotkey that
-// did not register). On Windows a message box, which also names the error log; on macOS nothing more than the line on
-// stderr, which the caller has written already.
+// did not register). On Windows a message box, which also names the error log; on Linux a desktop notification
+// (desktop_notify.h), since the login item gives the window no terminal; on macOS nothing more than the line on stderr,
+// which the caller has written already.
 void showLaunchError(const std::string& text);
 
 // Gives the window behind `surface` (prAppWindowSurface) the whole frame of the screen with the pointer on it, or of
@@ -88,14 +89,17 @@ void watchOtherPrograms(const PrSurface& surface, std::function<void()> activate
 
 bool coverScreen(const PrSurface& surface);
 
-// macOS system notifications (UserNotifications), for the sessions that need the person (frame_host.h FrameHost::notify,
-// docs/ui-configuration.md "Attention"). notificationsStart, once at launch: the delegate that takes a click, and
-// `wake`, called on any thread when one arrives. postNotification shows one for `session` (replacing that session's
-// earlier one); the first post asks the person's permission, once, and a refusal is said once on stderr.
-// withdrawNotification takes a session's away (its mark was read on some window). takeNotificationClicks: the sessions
-// whose notification the person clicked since the last call, oldest first. Nothing happens in a process with no bundle
-// identifier (a test binary), which the notification centre refuses.
-#if NEXUS_MACOS
+// System notifications, for the sessions that need the person (frame_host.h FrameHost::notify,
+// docs/ui-configuration.md "Attention"). notificationsStart, once at launch: `wake`, called on any thread when a click
+// arrives. postNotification shows one for `session` (replacing that session's earlier one). withdrawNotification takes
+// a session's away (its mark was read on some window). takeNotificationClicks: the sessions whose notification the
+// person clicked since the last call, oldest first.
+// On macOS UserNotifications, whose delegate notificationsStart sets: the first post asks the person's permission, once,
+// and a refusal is said once on stderr; nothing happens in a process with no bundle identifier (a test binary), which
+// the notification centre refuses. On Linux the desktop's notification service over
+// the session bus (desktop_notify.h), connected at the first post: no permission is asked (the desktop has none to
+// ask), a click is the notice's default action, and a desktop with no notification server is said once on stderr.
+#if NEXUS_MACOS || defined(__linux__)
 void notificationsStart(std::function<void()> wake);
 void postNotification(std::uint64_t session, const std::string& title, const std::string& body);
 void withdrawNotification(std::uint64_t session);

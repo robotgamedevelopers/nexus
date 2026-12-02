@@ -722,9 +722,10 @@ if(NEXUS_PROGRAM_CLIENT)
             MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # The Linux window: a Wayland client over Prax's Wayland backend (src/platform_linux.cpp). The same program is
-        # the server (`nexus server ...`, nexus-server), as on macOS.
+        # the server (`nexus server ...`, nexus-server), as on macOS. Its notifications go to the desktop over the session
+        # bus, by the little of D-Bus they need (src/desktop_notify.h): no D-Bus library is linked.
         add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp
-            src/overlay_toggle.cpp)
+            src/overlay_toggle.cpp src/desktop_notify.cpp)
     else()
         add_executable(nexus WIN32 src/nexus_main.cpp src/main.cpp src/platform_win.cpp src/lock_win.cpp)
         # The window's link on Windows: nexus-link-relay inside WSL2, over wsl.exe (src/relay/relay_port.h).
