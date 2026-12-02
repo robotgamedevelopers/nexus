@@ -450,6 +450,44 @@ void popupOverADimmedWindow() {
     CHECK(w.view.help.open && std::fabs(helpDim(w) - 0.8f) < 0.01f);
 }
 
+// The sheet is full modal, and says so with the modal outline (Glenn, 2026-12-02: "Please do a pulsing orange thick
+// outline, like the cursor OK?" / "This indicates full modal."): transcript_style.modal_outline_width, shipped and by
+// default 3 points, drawn in the prompt caret's lamp (promptLamp), so its colour is the caret's orange and its light is
+// the caret's pulse at the frame's time. The time is the frame's, made up. Plants: the old one-pixel rule outline; a
+// pulse on a clock or curve of its own; a colour of its own.
+void modalOutlineIsTheCaret() {
+    CHECK(TranscriptStyle{}.modalOutlineWidth == 3);
+    Window w(PrVec2{1728, 1117});
+    const auto& style = w.look.transcriptStyle;
+    CHECK(style.modalOutlineWidth == 3);
+    w.commandQuestion();
+    w.frame();
+    CHECK(w.view.help.open);
+    const PipPulse pulse{&style.scannerCurve, style.scannerSeconds, style.scannerPulseFloor, style.scannerMotion};
+    std::set<int> levels;
+    for (const double at : {1000.0, 1000.375, 1000.75}) {
+        w.time = at;
+        w.frame();
+        const auto& drawn = w.view.modalOutlineDrawn;
+        // Thick: 3 points times the scale, never the one-pixel rule.
+        CHECK(drawn.width >= 3);
+        // The caret's light at that time: the one-pip pulse, half a cycle opposite the scanner's.
+        // The caret's clock is the active tab's scanner's (scannerClock): the seconds since it started.
+        const auto found = w.view.scanners.find(w.ai().id);
+        CHECK(found != w.view.scanners.end());
+        const double clock = w.view.time - (found == w.view.scanners.end() ? 0 : found->second.started);
+        const auto expected = int(std::lround(pulse.opposite(clock) * 255));
+        CHECK(drawn.level == expected);
+        levels.insert(drawn.level);
+        // The caret's orange: red over green over blue, as the caret's ink #ff801f is, at any light.
+        CHECK(drawn.ink.r >= drawn.ink.g && drawn.ink.g >= drawn.ink.b && drawn.ink.r > drawn.ink.b);
+    }
+    CHECK(levels.size() >= 2);   // it pulses
+    w.escape();
+    w.frame();
+    CHECK(!w.view.help.open);
+}
+
 // Open, held, closed: the first frame after the key shows the whole sheet, every frame while it is held is that frame
 // again, and the first frame after Escape shows the page again, with no sheet. Plants: build the sheet's rows a frame
 // after its layer; plan it a frame late; let a held frame move (a scroll reset each frame).
@@ -1294,6 +1332,7 @@ int main(int argc, char** argv) {
     introIsTrue();
     sheetFollowsTheConfig();
     shippedEssentialsAndNoReload();
+    modalOutlineIsTheCaret();
 #if defined(__APPLE__)
     keysAsOnAMac();
 #endif

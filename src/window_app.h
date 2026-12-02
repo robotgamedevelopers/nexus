@@ -135,6 +135,9 @@ struct TranscriptStyle {
     // A prompt the server holds in its queue (sent, not yet taken by the AI): the held bubble's dashes, still, thinner
     // and fainter (queued_outline_width points, queued_outline_opacity of the selection ink); 0 wide draws none.
     float queuedOutlineWidth = 1.5f, queuedOutlineOpacity = 0.55f;
+    // The outline of every card that takes all input, the whole window's or its tab's (View modalOutline): this wide
+    // (modal_outline_width points before text scaling; 0 draws none), in the prompt caret's colour and pulse.
+    float modalOutlineWidth = 3;
     bool idleAnimations = true;
     float batteryAnimationIdleSeconds = 0;
     // The active goal over the output area (Builder::goalOverlay): only its text, bold, in goal_ink, inside an outline in
