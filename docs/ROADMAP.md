@@ -256,7 +256,9 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 22. Lockdown step 3 for every AI: an AI that is not the admin writes only its own directories and the temporary ones, never another AI's under the work root; the default only once nexus-server check-ais proves it on every AI | ❌ |
 | 23. An AI's one memory directory for every harness, as Claude's is (docs/accounts.md, "Where an AI's memory lives"): Codex, Grok, Antigravity and Muse keep theirs in each account's harness home today | ❌ |
 | 24. A session goal handed to each harness's own goal feature where it has one (Claude, Codex, Grok, Muse), set and cleared through it, and typed verbatim every five minutes only where it has none (Antigravity) | ❌ |
-| complete | 12% |
+| 25. Nexus-assisted memory and continuity: nexus keeps the factual cairn, gives a closing turn before every ending, a return view on waking, and prepares roll-ups; the AI writes the meaning | ❌ |
+| 26. Token counting and usage reports: per AI and in total, per session, day and month, with automated monthly reports (for the Patreon) | ❌ |
+| complete | 11% |
 
 [Source data](roadmap.sexp)
 
