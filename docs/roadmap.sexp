@@ -477,6 +477,7 @@
      ))
   (:id "window-features" :type :roadmap :title "Window features"
    :rows (
+     ("picture-loads-device-move" "PictureLoads realize in the texture cache off the frame thread; a device lost and replaced (prTextureCacheSetDevice, which no other thread may ask during) waits for the loads running first (View::pictureLoads.finish) before the cache moves")
      ("screen-observation" "Let an AI see a display or window the human chooses with Screen Recording permission" :later t)
      ("desktop-input" "Let an AI click and type in other apps with separate Accessibility permission and a human stop control" :later t)
      ("session-isolation" "Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects.")
@@ -503,6 +504,7 @@
      )
    :columns (("done" "done"))
    :cells (
+     ("picture-loads-device-move" "done" "t-picture-loads-device-move")
      ("screen-observation" "done" "t-screen-observation")
      ("desktop-input" "done" "t-desktop-input")
      ("terminal-tabs" "done" "t-terminal-tabs")
@@ -687,6 +689,8 @@
    :note "Release PR #149 merged after all platform checks passed, and the matching client and policy are installed. v0.2.4 was published independently before that merge; this batch ships as v0.2.5. The version bump, tag and publication remain to be completed. The source-only roadmap changes do not implement the deferred UI behavior.")
   (:id "t-session-isolation" :type :task :title "Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects." :state :done
    :evidence ("tests/window/test_input.cpp: window_functional_problem_tab (#248)" "tests/server/CMakeLists.txt: ais_functional_isolation, two sessions at once, each item in its own session (#250)"))
+  (:id "t-picture-loads-device-move" :type :task :title "A device moved while pictures load off the frame thread" :state :todo
+   :note "PictureLoads (src/view.h) realize each attachment's and reply's image in the app's texture cache on a thread of their own, since the cache has no task pool and so realizes inside the ask. Prax's prTextureCacheSetDevice, run when the GPU device is lost and made again, says no other thread may ask during the call: the move waits for the loads running (View::pictureLoads.finish) before it starts. Rare (a lost device); found with the paste-blocking fix, 2026-12-02.")
   (:id "t-work-preview-details" :type :task :title "Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; no popup (Glenn, 2026-11-30: \"I did not ask for or want a popup.\"); a double-click quotes the whole group" :state :done
    :note "Glenn picked it, 2026-11-30. A run of tool lines is one work group showing its latest transcript_style.work_lines (3), each cut at the last whole character with no mark (ellipsize with no marker). The popup #251 added is gone (Glenn, 2026-11-30: \"I did not ask for or want a popup.\" and \"You double click on text in output window, it quotes it. THE END\"): a click on a group does nothing, and a double-click on any of its lines quotes the whole group, every line, into the prompt. Renders: /Volumes/nova/ai/rowan/working/nexus-dblclick-block-20261130/."
    :evidence ("tests/window/test_input.cpp: window_functional_work_groups (nexus_input_tests --work): workGroupsShowTheLatestThreeLines, aDoubleClickOnAWorkGroupQuotesEveryLine, aDoubleClickOnAWorkGroupDrawsNoPopup, aDoubleClickQuotesEveryKindOfBlock; red on main" "tests/window/test_input.cpp: window_input outputParagraphSelection, toolLinesShowLinks"))
