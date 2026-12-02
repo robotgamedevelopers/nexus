@@ -117,6 +117,7 @@
 #include "no_core.h"
 #include "offscreen.h"
 #include "overlay.h"
+#include "overlay_fade.h"
 #include "platform.h"
 #if NEXUS_MACOS
 #include "key_forward.h"
@@ -204,6 +205,7 @@ struct App {
     PrAppHotkey registeredHotkey{};
     void* keyForward = nullptr;     // the Command-Escape monitor (key_forward.h), macOS only
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
+    OverlayFade fade;               // Windows: the overlay's fade in and out (overlay_fade.h); AppKit fades on macOS
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
     std::unique_ptr<PraxTerminals> terminals;   // over the window's kit, from open() to close()
@@ -311,6 +313,9 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     if ((act == OverlayAct::Hide) == bool(prAppWindowIsVisible(window))) prioritizeOverlayTransition(a.view.windowApp.surface.flags.foreground_priority);
 #endif
     if (act == OverlayAct::Hide) {
+#if defined(_WIN32)
+        if (a.fade.phase() == FadePhase::Out) return;   // hiding already
+#endif
         a.host.secrets.closeVault();
         PrSurface focusSurface{};
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
@@ -323,11 +328,27 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
         if (prAppWindowIsVisible(window)) a.play(a.view.windowApp.surface.closeChirp);
         // Read before the hide, which takes the keyboard from the window.
         const bool hadKeyboard = prAppWindowIsVisible(window) && prAppWindowIsActive(window);
-        prAppWindowSetVisible(window, false);
-#if NEXUS_MACOS
+#if defined(_WIN32)
+        // Win32 hides a window at once, so the overlay fades out as AppKit's panel does (overlay_fade.h): trace()
+        // steps the opacity at each frame and hides the window when the fade ends. The keyboard goes back now, as the
+        // fade starts, so that no key typed during it reaches the overlay. One whose first frame has not shown yet
+        // (still at opacity 0) hides at once.
+        if (prAppWindowIsVisible(window) && a.fade.phase() != FadePhase::Hidden) {
+            a.fade.fadeOut(lockNow());
+            prAppWindowRequestFrame(window);
+        } else {
+            a.fade.hide();
+            prAppWindowSetVisible(window, false);
+        }
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
 #else
+        prAppWindowSetVisible(window, false);
+#endif
+#if NEXUS_MACOS
+        if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
+            returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
+#elif !defined(_WIN32)
         (void)hadKeyboard;
         (void)handOff;
 #endif
@@ -338,7 +359,7 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     if (a.lock && !a.lock->requestReveal(lockNow())) return;
 #endif
     PrSurface surface{};
-#if NEXUS_MACOS
+#if NEXUS_MACOS || defined(_WIN32)
     if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
 #endif
     if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
@@ -357,13 +378,25 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
         if (!a.lock || a.lock->drawsContent()) a.host.signIn.shown();
         return;
     }
+#if defined(_WIN32)
+    // The hotkey during a fade out turns it round: the overlay fades in again from where it is (overlay_fade.h).
+    if (a.fade.phase() == FadePhase::Out) {
+        a.fade.fadeIn(lockNow());
+        prAppWindowRequestFrame(window);
+    }
+#endif
     if (!a.preparingReveal) {
         prAppWindowFocus(window);
         prAppTimerSet(app, kKeyCheckTag, kKeyCheckSeconds, 0);
     }
 }
 
+// On Windows an overlay that is fading out counts as hidden already: the rules see the hide they asked for, so the
+// hotkey pressed during the fade shows it again (turning the fade round) and Escape does nothing more.
 bool overlayVisible(const App& a) {
+#if defined(_WIN32)
+    if (a.fade.phase() == FadePhase::Out) return false;
+#endif
     return a.window != nullptr && prAppWindowIsVisible(prStudioWindowAppWindow(a.window));
 }
 
@@ -849,9 +882,13 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
         return;
     }
     if (a.overlay) {
+        bool protect = a.view.windowApp.surface.flags.protect_overlay_focus;
+#if defined(_WIN32)
+        protect = protect && overlayVisible(a);   // not while it fades out: the keyboard has gone back
+#endif
         PrSurface focusSurface{};
         if (prAppWindowSurface(prStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
-            protectOverlayFocus(focusSurface, a.view.windowApp.surface.flags.protect_overlay_focus, a.rules.keyed());
+            protectOverlayFocus(focusSurface, protect, a.rules.keyed());
     }
     // A change of the window's visibility or keyboard asks for a frame, so each one is seen here.
     if (a.overlay && a.view.windowApp.surface.flags.hide_on_blur)
@@ -1098,7 +1135,14 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
                 prAppWindowSetOpacity(window, 1);
             } else {
                 // The completed frame must be visible before AppKit is asked to give the panel the keyboard.
+#if defined(_WIN32)
+                // Windows fades it in from here (overlay_fade.h), stepped below at each frame.
+                a.fade.fadeIn(lockNow());
+                prAppWindowSetOpacity(window, a.fade.step(lockNow()));
+                prAppWindowRequestFrame(window);
+#else
                 prAppWindowSetOpacity(window, 1);
+#endif
                 prAppWindowFocus(window);
                 a.play(a.view.windowApp.surface.openChirp);
                 prAppTimerSet(prStudioWindowApp(a.window), kKeyCheckTag, kKeyCheckSeconds, 0);
@@ -1110,6 +1154,18 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
             prAppWindowRequestFrame(window);
         }
     }
+#if defined(_WIN32)
+    // The overlay's fade (overlay_fade.h), one step at each frame's end, frames asked for until it ends; at the end of a
+    // fade out the window hides.
+    if (a.overlay && a.window != nullptr && a.fade.fading()) {
+        PrAppWindow* window = prStudioWindowAppWindow(a.window);
+        prAppWindowSetOpacity(window, a.fade.step(lockNow()));
+        if (a.fade.phase() == FadePhase::Hidden)
+            prAppWindowSetVisible(window, false);
+        else if (a.fade.fading())
+            prAppWindowRequestFrame(window);
+    }
+#endif
     HitchDetector& hitch = a.hitch;
     if (hitch.inFrame()) {
         hitch.add(Phase::Layout, t->build);

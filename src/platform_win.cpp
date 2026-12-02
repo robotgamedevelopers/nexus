@@ -1,5 +1,7 @@
 #include "platform.h"
 
+#include "overlay.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -29,7 +31,43 @@ std::wstring wide(const std::string& text) {
     return out;
 }
 
+// The window that had the keyboard when the overlay last showed (rememberOverlayFocusOwner), to give it back at the hide.
+HWND gFocusOwner = nullptr;
+
+HWND overlayWindowOf(const PrSurface& surface) {
+    if (surface.kind != PrSurfaceKind_Hwnd) return nullptr;
+    const HWND window = static_cast<HWND>(surface.handle);
+    return window != nullptr && IsWindow(window) != FALSE ? window : nullptr;
+}
+
+ScreenRect screenRectOf(const RECT& r) {
+    return ScreenRect{r.left, r.top, r.right, r.bottom};
+}
+
 } // namespace
+
+void rememberOverlayFocusOwner(const PrSurface& surface) {
+    const HWND window = overlayWindowOf(surface);
+    const HWND foreground = GetForegroundWindow();
+    // A show while the overlay already has the keyboard (a fade out turned round) keeps the owner from before.
+    if (window == nullptr || foreground == nullptr || foreground == window) return;
+    gFocusOwner = foreground;
+}
+
+void returnOverlayFocus(const PrSurface& surface, bool giveBack) {
+    const HWND window = overlayWindowOf(surface);
+    const HWND owner = gFocusOwner;
+    gFocusOwner = nullptr;
+    if (!giveBack || window == nullptr || owner == nullptr || owner == window) return;
+    if (IsWindow(owner) == FALSE || IsWindowVisible(owner) == FALSE) {
+        std::fprintf(stderr, "nexus: the overlay hid and the window that had the keyboard before it is gone\n");
+        return;
+    }
+    // nexus has the foreground while the overlay has the keyboard, so Windows lets it hand the foreground on.
+    if (IsIconic(owner) != FALSE) ShowWindow(owner, SW_RESTORE);
+    if (SetForegroundWindow(owner) == FALSE)
+        std::fprintf(stderr, "nexus: the keyboard could not be given back to the window from before the overlay showed\n");
+}
 
 std::string startErrorLog(const std::string& home) {
     // A redirected stderr (nexus.exe 2> file, or a test harness's pipe) is kept.
@@ -96,11 +134,8 @@ void protectOverlayFocus(const PrSurface& surface, bool enabled, bool restore) {
 }
 
 bool coverScreen(const PrSurface& surface) {
-    if (surface.kind != PrSurfaceKind_Hwnd) {
-        return false;
-    }
-    HWND window = static_cast<HWND>(surface.handle);
-    if (window == nullptr || IsWindow(window) == FALSE) {
+    const HWND window = overlayWindowOf(surface);
+    if (window == nullptr) {
         return false;
     }
     POINT pointer{};
@@ -112,9 +147,15 @@ bool coverScreen(const PrSurface& surface) {
         return false;
     }
     // rcMonitor is the display's whole frame, taskbar included (rcWork is the area Prax holds an overlay to).
-    const RECT& frame = info.rcMonitor;
-    return SetWindowPos(window, nullptr, frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top,
-               SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+    const ScreenRect frame = overlayFrame(screenRectOf(info.rcMonitor), screenRectOf(info.rcWork));
+    if (frame.empty()) {
+        return false;
+    }
+    // At the top of the topmost windows, above the taskbar (itself topmost): a window that fills its display's frame is
+    // one the shell takes for fullscreen, and it keeps the taskbar below. A borderless popup at the display's size, not
+    // a change of display mode. SWP_NOACTIVATE: the keyboard is prAppWindowFocus's to give.
+    return SetWindowPos(window, HWND_TOPMOST, int(frame.left), int(frame.top), int(frame.right - frame.left),
+               int(frame.bottom - frame.top), SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
 }
 
 } // namespace nexus

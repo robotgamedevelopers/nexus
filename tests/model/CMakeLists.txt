@@ -15,6 +15,11 @@ add_executable(overlay_test overlay_test.cpp)
 target_link_libraries(overlay_test PRIVATE nexus_model)
 target_compile_options(overlay_test PRIVATE ${warnings})
 
+# The overlay's fade on Windows (src/overlay_fade.h) and where it goes on a display (overlay.h overlayFrame).
+add_executable(overlay_fade_test overlay_fade_test.cpp)
+target_link_libraries(overlay_fade_test PRIVATE nexus_model)
+target_compile_options(overlay_fade_test PRIVATE ${warnings})
+
 # The client lock's rules (src/client_lock.h): their unit tests, and the walk whose traces ClientLockTrace.tla checks.
 add_executable(client_lock_test client_lock_test.cpp)
 target_link_libraries(client_lock_test PRIVATE nexus_model)
@@ -37,7 +42,7 @@ target_link_libraries(prompt_quotes_test PRIVATE nexus_model)
 target_compile_options(prompt_quotes_test PRIVATE ${warnings})
 
 # Every program the tests run, to build without the rest of the project: cmake --build <dir> --target model_checks
-add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test prompt_quotes_test
+add_custom_target(model_checks DEPENDS model_test overlay_test overlay_fade_test client_lock_test attachments_test prompt_quotes_test
     reload_attempts_test)
 
 # The walks whose traces TLC checks, which run on Linux and macOS only: a native Windows build has no TLC tests
@@ -66,6 +71,12 @@ if(NEXUS_SERVER_PARTS)
     add_executable(glide_walk glide_walk.cpp)
     target_link_libraries(glide_walk PRIVATE nexus_scroll)
     target_compile_options(glide_walk PRIVATE ${warnings})
+
+    # The overlay fade's walk (src/overlay_fade.h), for OverlayFadeTrace.tla.
+    add_executable(overlay_fade_walk overlay_fade_walk.cpp)
+    target_link_libraries(overlay_fade_walk PRIVATE nexus_model)
+    target_compile_options(overlay_fade_walk PRIVATE ${warnings})
+    add_dependencies(model_checks overlay_fade_walk)
 
     add_executable(overlay_walk overlay_walk.cpp)
     target_link_libraries(overlay_walk PRIVATE nexus_model)
@@ -164,6 +175,8 @@ add_test(NAME model_unit COMMAND model_test)
 set_tests_properties(model_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME overlay_unit COMMAND overlay_test)
 set_tests_properties(overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME overlay_fade_unit COMMAND overlay_fade_test)
+set_tests_properties(overlay_fade_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME client_lock_unit COMMAND client_lock_test)
 set_tests_properties(client_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME attachments_unit COMMAND attachments_test)
@@ -739,6 +752,18 @@ tlc_test(tlc_overlay_trace_faulty_hotkey_hides_rejected OverlayTrace OverlayTrac
          OVERLAY SEED 1 STEPS 1000 FAULTY hotkey-hides)
 tlc_test(tlc_overlay_trace_faulty_strand_rejected OverlayTrace OverlayTrace.cfg invariant PROPERTY TraceMatches
          OVERLAY SEED 1 STEPS 1000 FAULTY strand)
+
+# The overlay's fade on Windows (OverlayFade.tla, src/overlay_fade.h): every property; a fade in that restarts from
+# clear when it turns a fade out round, rejected (NoJump); the code's traces, each a behaviour of the spec; and the
+# code with that restart, rejected (no step of the spec reaches its next state: a deadlock).
+tlc_test(tlc_overlay_fade_spec OverlayFade OverlayFade.cfg pass)
+tlc_test(tlc_overlay_fade_witness_restart OverlayFade witnesses/WOverlayFadeRestart.cfg action PROPERTY NoJump)
+foreach(seed 1 2 3)
+    tlc_test(tlc_overlay_fade_trace_seed_${seed} OverlayFadeTrace OverlayFadeTrace.cfg pass SIMPLEWALK overlay_fade_walk
+             DATA OverlayFadeTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_overlay_fade_trace_faulty_restart_rejected OverlayFadeTrace OverlayFadeTrace.cfg deadlock
+         SIMPLEWALK overlay_fade_walk DATA OverlayFadeTraceData SEED 1 STEPS 600 FAULTY restart)
 
 # The client lock (ClientLock.tla): the whole state space, a witness per property, code traces, and faulty traces
 # rejected.

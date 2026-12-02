@@ -45,6 +45,12 @@ bool overlayReturnsFocus(bool hadKeyboard, bool handOff) {
     return hadKeyboard && !handOff;
 }
 
+ScreenRect overlayFrame(const ScreenRect& monitor, const ScreenRect& work) {
+    if (!monitor.empty()) return monitor;
+    if (!work.empty()) return work;
+    return {};
+}
+
 bool overlayCloseFailed(bool opened, bool stopping) {
     return !opened && !stopping;
 }

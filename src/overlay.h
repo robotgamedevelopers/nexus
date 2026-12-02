@@ -61,4 +61,18 @@ bool overlayMayRestoreFocus(bool enabled, bool visible, bool keyed, bool yielded
 // with no click. Model: Overlay.tla HideReturnsKeyboard and HideKeepsOthers.
 bool overlayReturnsFocus(bool hadKeyboard, bool handOff);
 
+// A rectangle on the desktop, in its pixels: left and top inside, right and bottom past the edge (Win32's RECT).
+struct ScreenRect {
+    long left = 0;
+    long top = 0;
+    long right = 0;
+    long bottom = 0;
+    bool empty() const { return right <= left || bottom <= top; }
+};
+
+// Where the overlay goes on a display: its whole frame (`monitor`), the taskbar or the menu bar included, never only
+// its work area (`work`), which is what Prax holds an overlay to (platform.h). The work area only when the display
+// reports no frame; empty when it reports neither, and then the overlay is not moved.
+ScreenRect overlayFrame(const ScreenRect& monitor, const ScreenRect& work);
+
 } // namespace nexus
