@@ -1018,7 +1018,9 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
     auto context = std::string("{\"tab\":\"") + tab + "\",\"type\":\"" + type + "\",\"prompt_open\":" + (promptOpen ? "true" : "false") +
         ",\"has_status\":" + (hasStatus ? "true" : "false") + ",\"active_tab\":" + std::to_string(activeTab) +
         ",\"account_picker_open\":" + (pickerOpen ? "true" : "false") +
-        ",\"needs_sign_in\":" + (account.name.empty() ? "false" : "true") + ",\"tab_count\":" + std::to_string(tabCount) + ",\"group\":\"" + escapedGroup + "\"}";
+        ",\"needs_sign_in\":" + (account.name.empty() ? "false" : "true") + ",\"tab_count\":" + std::to_string(tabCount) + ",\"group\":\"" + escapedGroup + "\"" +
+        // The keyboard the limit card's buttons name their keys for (window.star _help_config, style.h).
+        ",\"platform\":\"" + style::kKeyboardPlatform + "\"}";
     context.pop_back();
     context += ",\"ui\":" + ui + "}";
     prepareStockClient();   // the fallback below, made off the frame from the first update on

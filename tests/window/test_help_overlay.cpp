@@ -920,11 +920,12 @@ void sheetFollowsTheConfig() {
                 }
     const HelpSheet everyKey = sheetWith(everyKeySettings());
     const HelpRow* every = rowOf(everyKey, "stop");
-    // 36 keys, Backspace and Delete one key on a Mac ("delete").
+    // 36 keys, Backspace and Delete one key on a Mac ("delete"). On a PC keyboard, with Shift held, "?" is the "/" key
+    // and "+" the "=" key (window.star _HELP_PC_SHIFTED), so those two pairs are one key each.
 #if defined(__APPLE__)
     CHECK(every && every->keys.size() == 35);
 #else
-    CHECK(every && every->keys.size() >= 35);
+    CHECK(every && every->keys.size() == 34);
 #endif
 }
 
@@ -1179,15 +1180,78 @@ void keysAsOnAMac() {
 }
 #endif
 
+// On Linux and Windows keys read as a PC keyboard prints them (Glenn, 2026-12-02: "Make sure the windows help and linux
+// help are translated to the actual typical PC keyboards, not mac."): words joined by "+", Command as Alt (style.h, by
+// key position), never a Mac symbol or the Mac's "return", "delete" or "esc", every row listed back (help.unlisted []);
+// the word keys are Ctrl's there (Alt's arrows and Backspace are the window's), the help key is the "/" key, and the Mac's
+// Command-Q row, which nothing binds on a PC, is not shown. macOS and iPad get the very sheet the window had before
+// it named its platform. Plants: one table of names for every platform; join PC keys with nothing between them; drop
+// _HELP_PC_SHIFTED; word keys on Alt on a PC; hide_app on a PC; "ios" read as a PC.
+void keysNamedForPlatform() {
+    auto sheetOn = [](const char* platform) {
+        policy::Host host("client");
+        std::string why;
+        CHECK(host.adoptLayer("./help-overlay-test.bundle.json", R"({"version":1,"settings":{"help":{"unlisted":[]}}})",
+            why) != 0 && why.empty());
+        HelpSheet sheet;
+        CHECK(helpSheetOf(host, sheet, why, platform));
+        return sheet;
+    };
+    for (const char* platform : {"linux", "windows"}) {
+        const HelpSheet sheet = sheetOn(platform);
+        for (const auto& [where, text] : sheetStrings(sheet)) {
+            const bool key = where == "intro" || (where.size() > 4 && where.compare(where.size() - 4, 4, " key") == 0);
+            if (!key) continue;
+            for (const char* mac : {"⌘", "⌥", "⇧", "⌃", "◆", "↩", "⌫", "⌦", "⎋", "return", "delete", "esc", "page "})
+                if (text.find(mac) != std::string::npos) {
+                    std::fprintf(stderr, "%s: %s \"%s\" draws the Mac's %s\n", platform, where.c_str(), text.c_str(), mac);
+                    CHECK(false);
+                }
+        }
+        auto keys = [&](const char* id) {
+            const HelpRow* row = rowOf(sheet, id);
+            return row ? row->keys : std::vector<std::string>{};
+        };
+        using Keys = std::vector<std::string>;
+        CHECK(keys("overlay") == Keys{"Alt+`"});
+        CHECK(keys("help") == Keys{"Alt+Shift+/"});
+        CHECK(keys("stop") == Keys{"Alt+Esc"});
+        CHECK(keys("hold") == Keys{"Enter"} && keys("send_now") == Keys{"Alt+Enter"});
+        CHECK(keys("newline") == Keys{"Shift+Enter"});
+        CHECK(keys("clear_draft") == (Keys{"Alt+Backspace", "Alt+Del"}));
+        CHECK(keys("word_move") == (Keys{"Ctrl+←", "Ctrl+→"}));
+        CHECK(keys("word_delete") == (Keys{"Ctrl+Backspace", "Ctrl+Del"}));
+        CHECK(keys("tab_select") == Keys{"Alt+1 … Alt+0"});
+        CHECK(keys("tab_move") == (Keys{"Alt+Shift+PgUp", "Alt+Shift+PgDn"}));
+        CHECK(keys("clipboard") == (Keys{"Alt+C", "Alt+X", "Alt+V"}));
+        CHECK(keys("scroll_page") == (Keys{"PgUp", "PgDn"}));
+        CHECK(rowOf(sheet, "hide_app") == nullptr);
+        CHECK(sheet.closeKeys == Keys{"Esc"});
+        CHECK(sheet.intro == "Type to talk to this tab's AI: Enter queues, Alt+Enter sends.");
+    }
+    // The Mac's sheet is the one asked for with no platform, on macOS and on iPad alike.
+    policy::Host host("client");
+    std::string why;
+    const std::string none = host.decide({}, "app.help", "{}", why);
+    CHECK(why.empty() && !none.empty());
+    for (const char* platform : {"macos", "ios"})
+        CHECK(host.decide({}, "app.help", std::string(R"({"platform":")") + platform + R"("})", why) == none);
+    const HelpSheet mac = sheetOn("macos");
+    CHECK(rowOf(mac, "help") && rowOf(mac, "help")->keys == std::vector<std::string>{"⌘⇧?"});
+    CHECK(rowOf(mac, "word_move") && rowOf(mac, "word_move")->keys == (std::vector<std::string>{"⌥←", "⌥→"}));
+    CHECK(rowOf(mac, "hide_app") != nullptr && mac.closeKeys == std::vector<std::string>{"esc"});
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-    // --print: the shipped sheet as text, for a person or a log to read.
-    if (argc == 2 && std::strcmp(argv[1], "--print") == 0) {
+    // --print [PLATFORM]: the shipped sheet as text, for a person or a log to read, its keys named for this machine's
+    // keyboard or PLATFORM's (macos, ios, linux, windows).
+    if ((argc == 2 || argc == 3) && std::strcmp(argv[1], "--print") == 0) {
         policy::Host host("client");
         HelpSheet sheet;
         std::string why;
-        if (!helpSheetOf(host, sheet, why)) return 1;
+        if (!helpSheetOf(host, sheet, why, argc == 3 ? argv[2] : style::kKeyboardPlatform)) return 1;
         std::printf("%s\n%s\n", sheet.intro.c_str(), helpText(sheet).c_str());
         return 0;
     }
@@ -1211,6 +1275,7 @@ int main(int argc, char** argv) {
 #if defined(__APPLE__)
     keysAsOnAMac();
 #endif
+    keysNamedForPlatform();
     if (failures) {
         std::fprintf(stderr, "help overlay tests: %d failure(s)\n", failures);
         return 1;

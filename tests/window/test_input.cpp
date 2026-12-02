@@ -7458,6 +7458,11 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     // idea about the at a limit ones"). Plant: the chord's config spelling, "(Command+Shift+O)".
 #if defined(__APPLE__)
     CHECK(h.hasText(h.window(), "Use Opus  ⌘⇧O") && h.view.windowApp.limitAccountLabel == "Switch to second  ⌘⇧A");
+#else
+    // On Linux and Windows the PC keyboard's words (style.h kKeyboardPlatform). Plant: drop "platform" from the
+    // window event's state (the Mac's ⌘⇧ comes back).
+    CHECK(h.hasText(h.window(), "Use Opus  Alt+Shift+O") &&
+          h.view.windowApp.limitAccountLabel == "Switch to second  Alt+Shift+A");
 #endif
     CHECK(h.view.promptBox == kPrLayoutNodeNone && h.active().draft == "unsent draft");
     h.enter();

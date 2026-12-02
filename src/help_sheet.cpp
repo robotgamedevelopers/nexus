@@ -240,8 +240,8 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why) 
     return true;
 }
 
-bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why) {
-    const auto answer = host.decide({}, "app.help", "{}", why);
+bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why, const char* platform) {
+    const auto answer = host.decide({}, "app.help", std::string(R"({"platform":")") + platform + R"("})", why);
     if (!why.empty()) return false;
     return readHelpSheet(answer, sheet, why);
 }
