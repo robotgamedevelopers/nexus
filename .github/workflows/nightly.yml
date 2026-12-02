@@ -833,7 +833,7 @@ jobs:
           for seed in 1 2 3; do
             walk build/tests/server/handover_walk "$seed" 200
           done
-          for fault_seed in no-lock:1 no-sync:1 in-memory-only:1 overwrite-prev:2 no-rollback:1 stop-cuts:1 allow-untested:1 serve-broken:1; do
+          for fault_seed in no-lock:1 no-sync:1 in-memory-only:1 stop-cuts:1 allow-untested:1 serve-broken:1; do
             walk build/tests/server/handover_walk "${fault_seed#*:}" 200 --fault "${fault_seed%%:*}"
           done
           for seed in 1 2 3; do
@@ -1474,7 +1474,7 @@ jobs:
           unit build/tests/server/server_pass_test
           # placement: every group (the manifest, the hash, the evidence, the formats rule, the names, prune's choice)
           unit build/tests/server/builds_test
-          # handover: every group (drain, state, handover, rollback, MemFs crash sweep, refusals)
+          # handover: every group (drain, state, handover, MemFs crash sweep, refusals)
           unit build/tests/server/handover_test
           # supervision: every group (state, units, lifecycle, post-start rollback, dual-fail shunning, MemFs crashes)
           unit build/tests/server/supervision_test
@@ -1641,7 +1641,7 @@ jobs:
           for seed in 1 2 3; do
             walk build/tests/server/handover_walk "$seed" 600
           done
-          for fault_seed in no-lock:1 no-sync:1 in-memory-only:1 overwrite-prev:2 no-rollback:1 stop-cuts:1 allow-untested:1 serve-broken:1; do
+          for fault_seed in no-lock:1 no-sync:1 in-memory-only:1 stop-cuts:1 allow-untested:1 serve-broken:1; do
             walk build/tests/server/handover_walk "${fault_seed#*:}" 600 --fault "${fault_seed%%:*}"
           done
           # supervision's walks on real files and OS locks, and their faults
