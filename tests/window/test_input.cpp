@@ -499,40 +499,72 @@ void enterHoldsAndEmptyEnterSendsExactlyTheText() {
 }
 
 // An empty Enter while the AI works with prompts queued, and nothing held, asks the server to stop the turn and read the
-// queue (View::takeQueue; Glenn, 2026-11-30: "stop what you are doing and read any queued up prompts"). Idle, with
-// nothing queued, or with something held (which the empty Enter releases), it asks nothing; text in the prompt is held.
-// The take's sound, the nudge, is the frame host's (frame_host.cpp takeQueue, test_frame_host.cpp): the view plays none
-// of its own for it, and the hold keeps its own sound.
+// queue (View::takeQueue; Glenn, 2026-11-30: "stop what you are doing and read any queued up prompts"). It is a send:
+// the view plays no sound for it, and the merged prompt blips when it shows (frame_host.cpp, test_frame_host.cpp). With
+// nothing queued the empty Enter is the nudge: the beep-boop (sounds.nudge) and the scanner's flash, nothing sent
+// (Glenn, 2026-12-02: "the nudge is only when i go enter with empty prompt and nothing queued"). Each is one press:
+// holding Enter (the key's repeats) does it once ("it should correspond to a press, not a hold of enter"). Idle, or
+// with something held (which the empty Enter releases), neither; text in the prompt is held.
 void emptyEnterWhileWorkingTakesTheQueue() {
     Harness h;
     int takes = 0;
     h.view.takeQueue = [&] { ++takes; };
-    std::vector<const Chirp*> played;
-    h.view.playChirp = [&](const Chirp& cue) { played.push_back(&cue); };
+    const auto& sounds = h.view.windowApp.surface;
+    std::vector<std::string> played;
+    h.view.playChirp = [&](const Chirp& cue) {
+        played.push_back(&cue == &sounds.nudgeChirp ? "nudge" : &cue == &sounds.sendChirp ? "send" :
+            &cue == &sounds.holdChirp ? "hold" : "other");
+    };
     CursorState cursor = CursorState::Working;
     h.view.cursor = [&](std::size_t) { return cursor; };
-    h.enter();                                      // working, nothing queued: nothing
+    // Enter held down: its press, then the key's repeats, then its release.
+    const auto holdEnter = [&](int repeats) {
+        h.push(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Enter, PrAppKeyCode_Enter));
+        h.frame();
+        for (int i = 0; i < repeats; ++i) {
+            auto repeat = keyEvent(PrAppEventKind_KeyDown, PrAppKey_Enter, PrAppKeyCode_Enter);
+            repeat.keyboard.repeat = true;
+            h.push(repeat);
+            h.frame();
+        }
+        h.push(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Enter, PrAppKeyCode_Enter));
+        h.frame();
+    };
+    const auto tab = h.active().id;
+    h.view.scanners[tab].started = 1;
+    h.enter();                                      // working, nothing queued: the nudge, and nothing sent
     CHECK(takes == 0 && h.stops == 0 && h.active().transcript.empty());
+    CHECK((played == std::vector<std::string>{"nudge"}));
+    CHECK(h.view.scanners[tab].nudged != -100);     // the scanner flashes, its sweep from the left
+    played.clear();
+    holdEnter(4);                                   // held: one nudge, however long
+    CHECK(takes == 0 && (played == std::vector<std::string>{"nudge"}));
+    played.clear();
     h.model.set_draft(0, "q1");
     CHECK(h.model.queue(0));
     h.model.set_draft(0, "q2");
     CHECK(h.model.queue(0));
     CHECK(h.active().queue.size() == 2 && h.active().draft.empty());
-    h.enter();                                      // working, two queued: the take
+    h.enter();                                      // working, two queued: the take, and no sound of the view's
     CHECK(takes == 1 && h.stops == 0 && h.active().transcript.empty() && h.active().held.empty());
     CHECK(played.empty());
+    holdEnter(4);                                   // held: one take, however long
+    CHECK(takes == 2 && played.empty());
     h.type("   ");
     h.enter();                                      // whitespace only is empty
-    CHECK(takes == 2 && h.active().draft.empty() && h.active().held.empty());
+    CHECK(takes == 3 && h.active().draft.empty() && h.active().held.empty() && played.empty());
     h.type("later");
     h.enter();                                      // text is held, as ever
-    CHECK(takes == 2 && h.active().held == "later");
-    CHECK(played.size() == 1 && played[0] == &h.view.windowApp.surface.holdChirp);
+    CHECK(takes == 3 && h.active().held == "later");
+    CHECK((played == std::vector<std::string>{"hold"}));
     h.enter();                                      // something held: the empty Enter releases it
-    CHECK(takes == 2 && h.active().held.empty());
+    CHECK(takes == 3 && h.active().held.empty() && (played == std::vector<std::string>{"hold"}));
     cursor = CursorState::Idle;
     h.enter();                                      // idle, queue or not: nothing
-    CHECK(takes == 2);
+    CHECK(takes == 3 && (played == std::vector<std::string>{"hold"}));
+    while (!h.active().queue.empty()) h.model.take_queued(0);
+    h.enter();
+    CHECK(takes == 3 && (played == std::vector<std::string>{"hold"}));
 }
 
 void logoutRequiresAnExplicitEnterAndNeverBecomesChat() {

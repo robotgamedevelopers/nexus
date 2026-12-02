@@ -4338,6 +4338,18 @@ struct Builder {
             }
             return;
         }
+        if (plan.delivery == policy::Delivery::Nudge) {
+            // An empty Enter while the AI works with nothing queued: the nudge, a sound of its own that says "hey,
+            // look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), and the scanner flashes, its sweep from
+            // the left. Nothing is sent. A take-queue is a send and makes the send blip instead (frame_host.cpp).
+            if (model.tab(active).kind == TabKind::AI) {
+                model.set_draft(active, {});
+                view.chirp(view.windowApp.surface.nudgeChirp);
+                view.nudgeScanner(model.tab(active).id);
+                view.problem.clear();
+            }
+            return;
+        }
         if (plan.delivery == policy::Delivery::CloseSession) {
             // The server decides whether the session closes (it refuses one the AI works in, and says why).
             if (model.tab(active).kind == TabKind::AI && view.closeSession) {
@@ -5064,8 +5076,10 @@ struct Builder {
             if (!list.empty() && at.anchor == 0 && at.caret == 0 && uiKey(box, view.windowApp.surface.keys.remove_attachment))
                 view.removeAttachment(list.back()->id);
         }
-        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit);
-        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue);
+        // Each is one press: a held key's repeats are captured and dropped, so holding Enter sends, takes the queue or
+        // nudges once (Glenn, 2026-12-02: "it should correspond to a press, not a hold of enter").
+        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit) && !prUiKeyRepeated(ui);
+        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue) && !prUiKeyRepeated(ui);
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
         // and hands it on in one event.
         if (!pickerInput && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
