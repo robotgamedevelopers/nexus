@@ -1438,9 +1438,10 @@ endforeach()
 # with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42); seed 61
 # outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken; seed
 # 225 under the job, a swap taken, the target's drivers stopping an AI; seed 1 under the job, a swap taken, a second
-# driver idle at it and retired by the target.
+# driver idle at it and retired by the target; seed 954 under the job's supervisor of another build, a swap taken, the
+# confirm failing, the swap back's answer lost with work running.
 foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30 keep-unreader:61
-        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1)
+        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
