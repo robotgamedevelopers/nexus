@@ -161,7 +161,7 @@ std::string compactToolLabel(std::string_view format, std::string_view detail) {
 constexpr PrKitTextRole kSelectedTabRole = PrKitTextRole_MonoStrong;
 constexpr PrKitTextRole kTabRole = PrKitTextRole_MonoNum;
 constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
-// The text of a menu item in the kit's dialogs (the /account and /login rows), and the room kept either side of a dialog
+// The text of a menu item in the kit's dialogs (the /account and /select rows), and the room kept either side of a dialog
 // whose rows are cut to fit (accountDialog).
 constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
 
@@ -1113,12 +1113,9 @@ struct Builder {
             // The choice went as its command; the draft the person had typed before the key comes back.
             if (!kept.empty() && model.tab(active).draft.empty())
                 model.set_draft(active, kept);
-        } else if (action == "open_slot_login" && view.accounts.dialog == AccountMenuView::Dialog::Select) {
-            openAccountDialog(view, AccountMenuView::Dialog::SelectLogin);
         } else if (action.starts_with("login:") && view.accounts.slotPicker()) {
-            auto& choose = view.accounts.dialog == AccountMenuView::Dialog::Login ? view.loginAccount : view.selectAccount;
             view.accounts.dialog = AccountMenuView::Dialog::None;
-            if (choose) choose(action.substr(6));
+            if (view.selectAccount) view.selectAccount(action.substr(6));
         } else if (action.starts_with("switch:") && view.switchAccount) {
             view.switchAccount(action.substr(7));
         } else if (view.accountAction) {
@@ -2401,9 +2398,12 @@ struct Builder {
         return widest - 2 * look.ui.bubble_padding_x * k();
     }
 
-    // Narrowest border-box max-width that keeps a sent bubble's line count, for two to four lines (CSS text-wrap:
-    // balance). Zero keeps today's cap: one line, five or more, a quote (its bar indents the text), or a word already
-    // wider than the cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
+    // The border-box max-width of a sent bubble, CSS text-wrap: balance over all its lines at once: the one width that
+    // balances all its paragraphs best, among those that give no paragraph a line more (Glenn, 2026-12-02: "what width
+    // balances all paras best", "the most aesthetically pleasing wrap", "considering all lines"). It applies when some
+    // paragraph (the text between line feeds) wraps and none wraps to more than four lines. Zero keeps today's cap: no
+    // paragraph wraps, one wraps to five or more, a quote (its bar indents the text), or a word already wider than the
+    // cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
     // per text, face and room (View::balancedWidths): a round that draws the bubble again makes no text layout.
     float balancedSentMaxWidth(const Tab& tab, std::string_view text) {
         if (text.empty() || text.starts_with('>') || text.find("\n>") != std::string_view::npos) return 0;
@@ -2441,9 +2441,16 @@ struct Builder {
             ++view.typesetLayouts;
             return prTextLayoutLineCount(tabLayout.get());
         };
-        // The line count first: a bubble of one line or of five and more is settled by one layout.
+        // The line count first, and each paragraph's from the same layout: a bubble with no paragraph that wraps, or
+        // one that wraps to five lines and more, is settled by one layout.
         const uint32_t lines = linesAt(innerCap);
-        if (lines < 2 || lines > 4) return 0;
+        uint32_t most = 0, run = 0;
+        for (uint32_t i = 0; i < lines; ++i) {
+            const auto end = prTextLayoutLine(tabLayout.get(), i).end;
+            most = std::max(most, ++run);
+            if (end == 0 || end >= text.size() || text[end - 1] == '\n') run = 0;
+        }
+        if (most < 2 || most > 4) return 0;
         float longest = 0;
         for (size_t i = 0; i < text.size();) {
             size_t j = i;
@@ -2457,15 +2464,34 @@ struct Builder {
             i = j < text.size() ? j + 1 : j;
         }
         if (longest > innerCap + 0.5f) return 0;
-        int lo = std::max(1, int(std::ceil(longest)));
-        int hi = std::max(lo, int(std::floor(innerCap)));
-        while (lo < hi) {
-            const int mid = lo + (hi - lo) / 2;
-            if (linesAt(float(mid)) <= lines) hi = mid;
-            else lo = mid + 1;
+        // The wraps the text can take at one width, widest first: a wrap changes only when the width drops below its
+        // widest line, so each step sets the text half a pixel under the last wrap's widest line, until a line is added or a
+        // word would split. Each wrap is costed at its own width (its widest line), over every line of every paragraph
+        // that wraps: the room each line leaves, squared, the last line's three times over, since a short tail is what
+        // looks worst. One-line paragraphs cost nothing. The cheapest wins; a tie goes to the narrower.
+        float best = innerCap, bestCost = std::numeric_limits<float>::max();
+        float width = innerCap;
+        for (int step = 0; step < 64 && width >= longest - 0.5f; ++step) {
+            if (linesAt(width) != lines) break;
+            float widest = 0;
+            for (uint32_t i = 0; i < lines; ++i) widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            float cost = 0;
+            for (uint32_t i = 0, first = 0; i < lines; ++i) {
+                const auto line = prTextLayoutLine(tabLayout.get(), i);
+                const bool last = line.end == 0 || line.end >= text.size() || text[line.end - 1] == '\n';
+                if (!last) continue;
+                if (i > first)
+                    for (uint32_t j = first; j <= i; ++j) {
+                        const float room = widest - prTextLayoutLine(tabLayout.get(), j).width;
+                        cost += room * room * (j == i ? 3 : 1);
+                    }
+                first = i + 1;
+            }
+            if (cost <= bestCost) { bestCost = cost; best = widest; }
+            width = std::min(width, widest) - 0.5f;
         }
         // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
-        const float inner = std::min(innerCap, float(lo) + 1.f);
+        const float inner = std::min(innerCap, std::ceil(best) + 1.f);
         if (inner >= innerCap - 0.5f) return 0;
         return inner + 2 * pad;
     }
@@ -5391,8 +5417,12 @@ struct Builder {
                 (view.serverChoice && view.serverChoice->asking())) return;
         std::vector<Shortcut> pressed;
         for (const auto& binding : view.windowApp.shortcuts) {
+            // The account commands typed in the prompt are bound over the card's keys (client/window.star: a Nexus
+            // command runs signed out too), so they fire with the card up; dropping them here left /select <email>
+            // with no key at all while the card showed (Glenn, 2026-12-02: "/select glenn@spacegame.dev" did nothing).
             if (view.selectorVisible() && binding.command != WindowCommand::SelectTab &&
-                    binding.command != WindowCommand::AccountAction && binding.command != WindowCommand::AccountPicker)
+                    binding.command != WindowCommand::AccountAction && binding.command != WindowCommand::AccountPicker &&
+                    binding.command != WindowCommand::AccountMenu)
                 continue;
             if (view.secrets && view.secrets->showing()) continue;
             const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers);
@@ -5567,8 +5597,9 @@ struct Builder {
         }
     }
 
-    // The /account, /login and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
-    // signed-in accounts, the current one checked, and look.words.sign_in_another; /login all linked accounts; /logout asks to confirm, naming the email. Closing one changes nothing.
+    // The /account, /select and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
+    // signed-in accounts, the current one checked, and look.words.sign_in_another; /select all linked accounts, signed in
+    // or not; /logout asks to confirm, naming the email. Closing one changes nothing.
     void accountDialog(PrLayoutNode window) {
         auto& menu = view.accounts;
         using Dialog = AccountMenuView::Dialog;
@@ -5627,11 +5658,10 @@ struct Builder {
             const auto count = menu.dialogRows.size();
             if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
             std::vector<AccountItem> items{{menu.dialog == Dialog::Select ? look.words.account_title : view.windowApp.signInHeading, "", false}};
-            if (!count) items.push_back({menu.dialog == Dialog::SelectLogin ? look.words.no_signed_out_accounts : look.words.no_linked_accounts, "", false});
+            if (!count) items.push_back({look.words.no_linked_accounts, "", false});
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];
-                items.push_back({row.signIn ? look.words.sign_in_another : row.text,
-                                 row.signIn ? "open_slot_login" : "login:" + row.account, i == menu.loginHighlighted});
+                items.push_back({row.text, "login:" + row.account, i == menu.loginHighlighted});
             }
             accountSelector(body, items, true);
             return;
@@ -5661,7 +5691,7 @@ struct Builder {
         if (!chosen) return;
         menu.dialog = Dialog::None;
         if (chosen->signIn) {
-            openAccountDialog(view, Dialog::Login);
+            openAccountDialog(view, Dialog::Select);
         } else if (!chosen->current && view.switchAccount) {
             if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
             view.switchAccount(chosen->account);
@@ -5873,9 +5903,9 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
-        // What /select and /login take after them, as the /login card shows it: Tab completes it (window.star).
+        // What /select takes after it, as the /select card shows it: Tab completes it (window.star).
         if (active && active->kind == TabKind::AI && view.accountLoginRows) {
-            const auto rows = view.accountLoginRows(false);
+            const auto rows = view.accountLoginRows();
             if (!rows.empty()) {
                 prJsonWriterKey(w, sv("login_accounts"));
                 prJsonWriterBeginArray(w);
@@ -6082,11 +6112,6 @@ struct Builder {
                 break;
             case WindowCommand::AccountPicker:
                 if (view.pickerCommand) view.pickerCommand(key.type);
-                if (key.type == "open" && model.tab_count() && model.tab(model.active()).draft == "/login") {
-                    if (view.accountPicker) model.set_draft(model.active(), {});
-                    else view.problem = look.words.connect_configured_account;
-                    pickerInput = true;
-                }
                 break;
             case WindowCommand::AccountCommand:
                 if (view.accountCommand) view.accountCommand(key.type);
@@ -6094,17 +6119,17 @@ struct Builder {
             case WindowCommand::AccountMenu: {
                 using Dialog = AccountMenuView::Dialog;
                 pickerInput = true;
-                if ((key.type == "select" || key.type == "login") && model.tab_count()) {
+                if (key.type == "select" && model.tab_count()) {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    if (key.type == "select" && command != "/select") break;
-                    if (!address.empty() && (key.type == "select" || command == "/login")) {
-                        // /select <account> switches to it; /login <account> starts its sign-in, the one the /login
-                        // card's row starts (FrameHost::startLogin), and the card shows it as the one signing in.
-                        auto& act = key.type == "select" ? view.selectAccount : view.loginAccount;
+                    if (command != "/select") break;
+                    if (!address.empty()) {
+                        // /select <account> switches to it, signing in to it first when it is signed out, the same as
+                        // the /select card's row (FrameHost::startLogin), and the card shows it as the one signing in.
+                        auto& act = view.selectAccount;
                         if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
-                        const auto rows = view.accountLoginRows ? view.accountLoginRows(false) : std::vector<AccountMenuRow>{};
+                        const auto rows = view.accountLoginRows ? view.accountLoginRows() : std::vector<AccountMenuRow>{};
                         const auto match = accountNamed(rows, address);
                         if (!match || !act) {
                             // Nothing is sent and the draft stays: the problem names the accounts there are.
@@ -6117,7 +6142,7 @@ struct Builder {
                         break;
                     }
                 }
-                const auto dialog = key.type == "select" ? Dialog::Select : key.type == "login" ? Dialog::Login : key.type == "logout" ? Dialog::Logout : Dialog::Account;
+                const auto dialog = key.type == "select" ? Dialog::Select : key.type == "logout" ? Dialog::Logout : Dialog::Account;
                 if (openAccountDialog(view, dialog) && model.tab_count()) model.set_draft(model.active(), {});
                 break;
             }
@@ -7276,13 +7301,9 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
                 view.look->words.connect_choose_account;
             return false;
         }
-        menu.dialogRows = *rows;
-    } else if (dialog == Dialog::Login || dialog == Dialog::SelectLogin) {
-        if (!view.accountLoginRows) {
-            view.problem = view.look->words.connect_sign_in;
-            return false;
-        }
-        menu.dialogRows = view.accountLoginRows(dialog == Dialog::SelectLogin);
+        // /select lists every linked account, signed in or not (the /login card folded in: Glenn, 2026-12-02, "They
+        // both need to the same thing exactly"); /account the signed-in ones and the row that opens /select.
+        menu.dialogRows = dialog == Dialog::Select && view.accountLoginRows ? view.accountLoginRows() : *rows;
     } else if (dialog == Dialog::Logout) {
         if (!view.logoutTarget || !view.logoutTarget(menu.logoutAccount, menu.logoutShown, menu.logoutNext)) {
             if (view.problem.empty()) view.problem = view.look->words.connect_sign_out;
@@ -7365,7 +7386,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                     view.model->tab(view.model->active()).id == menu.tab) {
                 const auto& row = rows[*step.chosen];
                 if (row.signIn) {
-                    openAccountDialog(view, AccountMenuView::Dialog::SelectLogin);
+                    openAccountDialog(view, AccountMenuView::Dialog::Select);
                 } else if (!row.current && view.switchAccount) {
                     if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
                     view.switchAccount(row.account);

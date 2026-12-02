@@ -3322,6 +3322,268 @@ void personBubblesWrapFromTheRight() {
     }
 }
 
+// The line boxes of the text `text` in `entry` at the last layout, one for each line it wraps to, each its first box.
+std::vector<PrRect> textLines(const Harness& h, PrLayoutNode entry, const std::string& text) {
+    std::vector<PrRect> out;
+    const auto leaf = h.findText(entry, text);
+    if (!leaf) return out;
+    PrLayoutRect boxes[16]{};
+    const auto count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(text.size()),
+        PrLayoutCoordinates_Viewport, boxes, 16);
+    for (uint32_t i = 0; i < count && i < 16; ++i) {
+        const auto box = prLayoutRectToPx(boxes[i]);
+        // A space a line breaks after hangs past it in a box of its own on the same line: not a line, nor its width.
+        if (!out.empty() && near(box.top, out.back().top)) continue;
+        out.push_back(box);
+    }
+    return out;
+}
+
+// The first start of a sentence, a word at a time, that a sent bubble in a window `extent` wide wraps: one word
+// past the bubble's widest line.
+std::string justPastTheWidest(float extent) {
+    const std::string words[] = {"When", "I", "type", "a", "line", "just", "over", "the", "widest", "bubble,", "it",
+        "should", "sit", "as", "a", "nice", "balanced", "two", "liner", "rather", "than", "one", "full", "line",
+        "and", "a", "short", "tail", "under", "it,", "the", "way", "a", "headline", "is", "set", "in", "print",
+        "when", "the", "page", "is", "laid", "out", "with", "care", "by", "hand."};
+    Harness h;
+    h.extent = h.view.extent = {extent, 1400};
+    std::string text;
+    for (const auto& word : words) {
+        text += (text.empty() ? "" : " ") + word;
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        if (textLines(h, h.entries().back(), text).size() > 1) return text;
+    }
+    return {};
+}
+
+void sentParagraphsBalanceTogether();
+void sentWrappedParagraphsBalanceTogether();
+
+// A sent line just past the bubble's widest wraps to two lines of near-equal width, as CSS's text-wrap: balance does,
+// and its bubble is as wide as they are; a one-liner is as it was (Glenn, 2026-12-02: "When I type a line just over the
+// max bubble size, it would be much nice if it were split more evenly (or close to it) so it sits as a nice balanced 2
+// liner."). Near-equal: the shorter line at least 80% of the longer; unbalanced, the tail is one word.
+void sentBubblesBalanceTheirLines() {
+    for (const float viewport : {1000.0f, 1600.0f}) {
+        const std::string text = justPastTheWidest(viewport);
+        CHECK(!text.empty());
+        if (text.empty()) continue;
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        const std::string shortLine = "Thanks, that works.";
+        h.model.append(0, {EntryKind::Person, shortLine});
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 2);
+        if (entries.size() != 2) continue;
+        const float pad = h.look.ui.bubble_padding_x * h.look.ui.scale(h.look.textSteps);
+
+        // The one-liner: one line, its bubble its text and padding wide, at the row's right.
+        const auto one = textLines(h, entries[0], shortLine);
+        const auto oneBubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        CHECK(one.size() == 1);
+        if (one.size() == 1) CHECK(std::abs((oneBubble.right - oneBubble.left) - (one[0].right - one[0].left + 2 * pad)) <= 1);
+        CHECK(near(oneBubble.right, h.bounds(entries[0]).right));
+
+        // The line just past the widest: two lines of near-equal width, inside a bubble as wide as the longer.
+        const auto two = textLines(h, entries[1], text);
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[1]));
+        CHECK(two.size() == 2);
+        if (two.size() != 2) continue;
+        const float first = two[0].right - two[0].left, second = two[1].right - two[1].left;
+        CHECK(std::min(first, second) >= 0.8f * std::max(first, second));
+        CHECK((bubble.right - bubble.left) <= std::max(first, second) + 2 * pad + 2);
+        CHECK(near(bubble.right, h.bounds(entries[1]).right));
+        for (const auto& line : two) CHECK(line.left >= bubble.left + pad - 1 && line.right <= bubble.right - pad + 1);
+    }
+    sentParagraphsBalanceTogether();
+    sentWrappedParagraphsBalanceTogether();
+}
+
+// The three prompts of Glenn's merged bubble (2026-12-02), queued one at a time, and the one prompt the take-queue makes
+// of them, joined by the server's take_queue join (policy/rules/config.json, a blank line).
+const std::string kMergedPrompts[] = {"you can comment", "I allow it.",
+    "My friend Chad says \"Doing 8-bit attention is what got me back intelligence that erisinky seemed to nerf\""};
+std::string mergedPrompt() { return kMergedPrompts[0] + "\n\n" + kMergedPrompts[1] + "\n\n" + kMergedPrompts[2]; }
+
+// The bubble of `entry` holding the paragraphs of `kMergedPrompts`: the lines of each paragraph and the bubble's box.
+struct ParagraphBubble { std::vector<PrRect> lines[3]; PrRect bubble{}; PrRect row{}; };
+ParagraphBubble paragraphBubble(const Harness& h, PrLayoutNode entry) {
+    ParagraphBubble out;
+    for (int i = 0; i < 3; ++i) out.lines[i] = textLines(h, entry, kMergedPrompts[i]);
+    out.bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
+    out.row = h.bounds(entry);
+    return out;
+}
+
+// The entry of the transcript column whose bubble holds `text` as one of its leaves.
+PrLayoutNode entryWith(const Harness& h, const std::string& text) {
+    for (const auto entry : h.entries())
+        if (h.hasText(entry, text)) return entry;
+    return kPrLayoutNodeNone;
+}
+
+// A wrapped paragraph's lines are near equal: its last line, the one a greedy wrap leaves short, at least 80% of its
+// longest. Printed, so a failure shows the widths.
+bool evenLines(const std::vector<PrRect>& lines) {
+    if (lines.size() < 2) return false;
+    float longest = 0;
+    std::printf("  lines");
+    for (const auto& line : lines) {
+        longest = std::max(longest, line.right - line.left);
+        std::printf(" %.1f", line.right - line.left);
+    }
+    std::printf("\n");
+    return lines.back().right - lines.back().left >= 0.8f * longest;
+}
+
+// A sent bubble of several paragraphs is balanced over all its lines at once: one width for the bubble, the narrowest
+// that gives no paragraph a line more than the widest bubble does, so a paragraph that wraps comes out as near-equal
+// lines rather than a full line and a short tail (Glenn, 2026-12-02: "It's the long last line not being balanced into
+// two closer sized lines.", "Basically, the idea is to present the most aesthetically pleasing wrap", "considering all
+// lines"). His bubble was three queued prompts merged by the empty-Enter take-queue (the nudge): the merged text is
+// balanced afresh at that merge, as a fresh bubble of the same text would be, never at a width of the three before it.
+void sentParagraphsBalanceTogether() {
+    const std::string merged = mergedPrompt();
+    for (const float viewport : {1000.0f, 1600.0f}) {
+        // A fresh bubble of the merged text, as typed.
+        Harness fresh;
+        fresh.extent = fresh.view.extent = {viewport, 1400};
+        fresh.model.append(0, {EntryKind::Person, merged});
+        fresh.frame(); fresh.frame();
+        CHECK(fresh.entries().size() == 1);
+        if (fresh.entries().size() != 1) continue;
+        const auto typed = paragraphBubble(fresh, fresh.entries().front());
+        const float pad = fresh.look.ui.bubble_padding_x * fresh.look.ui.scale(fresh.look.textSteps);
+        std::printf("viewport %.0f: lines %zu %zu %zu, bubble %.1f\n", viewport, typed.lines[0].size(),
+            typed.lines[1].size(), typed.lines[2].size(), typed.bubble.right - typed.bubble.left);
+        // The short paragraphs stay one line; the long one wraps to near-equal lines; the bubble sits at the right.
+        CHECK(typed.lines[0].size() == 1 && typed.lines[1].size() == 1);
+        CHECK(typed.lines[2].size() >= 2);
+        CHECK(evenLines(typed.lines[2]));
+        float longest = 0;
+        for (const auto& line : typed.lines[2]) longest = std::max(longest, line.right - line.left);
+        CHECK((typed.bubble.right - typed.bubble.left) <= longest + 2 * pad + 2);
+        CHECK(near(typed.bubble.right, typed.row.right));
+
+        // The same three prompts queued while the AI works, each a bubble balanced on its own, then the nudge.
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        CursorState cursor = CursorState::Working;
+        h.view.cursor = [&](std::size_t) { return cursor; };
+        // The take as the window sees it (src/sync/mirror.cpp): the queued prompts leave the queue and the server's one
+        // prompt, joined, comes back as the transcript's sent entry.
+        h.view.takeQueue = [&] {
+            const auto taken = h.active().queue.size();
+            for (std::size_t i = 0; i < taken; ++i) h.model.take_queued(0);
+            h.model.append(0, {EntryKind::Person, merged});
+        };
+        for (const auto& prompt : kMergedPrompts) {
+            h.model.set_draft(0, prompt);
+            CHECK(h.model.queue(0));
+        }
+        h.frame(); h.frame();
+        // Each queued prompt is a bubble of its own (the working AI's scanner follows them); the long one balanced alone.
+        const auto queuedLong = entryWith(h, kMergedPrompts[2]);
+        CHECK(entryWith(h, kMergedPrompts[0]) != kPrLayoutNodeNone && entryWith(h, kMergedPrompts[1]) != kPrLayoutNodeNone);
+        CHECK(queuedLong != kPrLayoutNodeNone);
+        if (queuedLong != kPrLayoutNodeNone) CHECK(evenLines(textLines(h, queuedLong, kMergedPrompts[2])));
+        h.enter();                                  // the nudge: the empty Enter takes the queue
+        h.frame(); h.frame();
+        CHECK(h.active().queue.empty() && h.active().transcript.size() == 1);
+        const auto after = entryWith(h, kMergedPrompts[2]);
+        CHECK(after != kPrLayoutNodeNone && after == entryWith(h, kMergedPrompts[0]));
+        if (after == kPrLayoutNodeNone) continue;
+        const auto taken = paragraphBubble(h, after);
+        const auto settled = h.view.typesetLayouts;          // a still frame reshapes nothing: the balance is cached
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(h.view.typesetLayouts == settled);
+        CHECK(near(taken.bubble.left, typed.bubble.left) && near(taken.bubble.right, typed.bubble.right));
+        for (int i = 0; i < 3; ++i) {
+            CHECK(taken.lines[i].size() == typed.lines[i].size());
+            for (std::size_t j = 0; j < std::min(taken.lines[i].size(), typed.lines[i].size()); ++j)
+                CHECK(near(taken.lines[i][j].right - taken.lines[i][j].left, typed.lines[i][j].right - typed.lines[i][j].left));
+        }
+        cursor = CursorState::Idle;
+    }
+}
+
+// The second paragraph of a bubble whose two paragraphs both wrap (sentWrappedParagraphsBalanceTogether, the render).
+const std::string kSecondParagraph =
+    "A second paragraph that wraps as well, so the one width of the bubble is chosen over the lines of both of them together.";
+
+// The worst tail of the wrapped paragraphs of `entry`: the least, over each of `paragraphs` that wraps, of its last
+// line's width over its longest line's. 1 when none wraps.
+float worstTail(const Harness& h, PrLayoutNode entry, const std::vector<std::string>& paragraphs) {
+    float worst = 1;
+    for (const auto& paragraph : paragraphs) {
+        const auto lines = textLines(h, entry, paragraph);
+        if (lines.size() < 2) continue;
+        float longest = 0;
+        for (const auto& line : lines) longest = std::max(longest, line.right - line.left);
+        worst = std::min(worst, (lines.back().right - lines.back().left) / longest);
+        std::printf("  paragraph of %zu lines:", lines.size());
+        for (const auto& line : lines) std::printf(" %.1f", line.right - line.left);
+        std::printf("\n");
+    }
+    return worst;
+}
+
+// Two paragraphs that both wrap share the bubble's one width, the width that balances all paragraphs best (Glenn,
+// 2026-12-02: "what width balances all paras best", "you should wholistically balance the whole thing"). Every wrap
+// one width can give these at 1200 without a line more, as the measure found them (2026-12-02; first paragraph |
+// second): 527.6 14.2 | 530.5 490.3 347.0, then 527.6 14.2 | 486.9 490.3 390.7, 435.9 105.9 | 486.9 490.3 390.7,
+// 435.9 105.9 | 486.9 434.3 446.7, and 435.9 105.9 | 453.2 467.9 446.7. A width under the last gives the second
+// paragraph a fourth line. So the first paragraph's tail is a quarter of its line at best: a wider width leaves it
+// shorter, never longer. The best of these is the last, and the check is that the bubble takes it: no paragraph gains
+// a line, the second comes out even, and the first keeps that tail (0.24 of its line as drawn) and no worse.
+void sentWrappedParagraphsBalanceTogether() {
+    constexpr float viewport = 1200;
+    const std::string first = justPastTheWidest(viewport);
+    CHECK(!first.empty());
+    if (first.empty()) return;
+    Harness h;
+    h.extent = h.view.extent = {viewport, 1400};
+    h.model.append(0, {EntryKind::Person, first + "\n\n" + kSecondParagraph});
+    h.frame(); h.frame();
+    const auto entries = h.entries();
+    CHECK(entries.size() == 1);
+    if (entries.size() != 1) return;
+    const float worst = worstTail(h, entries[0], {first, kSecondParagraph});
+    std::printf("two wrapped paragraphs at %.0f: worst tail %.2f\n", viewport, worst);
+    CHECK(textLines(h, entries[0], first).size() == 2);
+    CHECK(textLines(h, entries[0], kSecondParagraph).size() == 3);
+    CHECK(evenLines(textLines(h, entries[0], kSecondParagraph)));
+    CHECK(worst >= 0.23f);
+    const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+    CHECK(near(bubble.right, h.bounds(entries[0]).right));
+}
+
+// `nexus_input_tests --balanced-shot FILE`: sent bubbles at 2x as the window draws them (offscreen.h): a one-liner, a
+// line just past the widest bubble (two balanced lines), Glenn's merged bubble of three paragraphs (kMergedPrompts), two
+// paragraphs that both wrap, and a longer message that keeps the widest bubble.
+int balancedShot(const char* path) {
+    const float width = 1200;
+    const std::string text = justPastTheWidest(width);
+    Harness h;
+    h.extent = h.view.extent = {width, 1500};
+    h.model.append(0, {EntryKind::Person, "Thanks, that works."});
+    h.model.append(0, {EntryKind::Person, text});
+    h.model.append(0, {EntryKind::Person, mergedPrompt()});
+    h.model.append(0, {EntryKind::Person, text + "\n\n" + kSecondParagraph});
+    std::string longer;
+    for (int i = 0; i < 4; ++i) longer += text + " ";
+    h.model.append(0, {EntryKind::Person, longer});
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
 // Line boxes of the first text under `entry`: one line per distinct top, its width the span of its boxes.
 struct BubbleWrap {
     int lines = 0;
@@ -5717,7 +5979,7 @@ int alignShot(const char* dir) {
     int status = 0;
     for (const float width : {1000.f, 1700.f}) {
         Harness h;
-        h.extent = h.view.extent = {width, 640};
+        h.extent = h.view.extent = {width, 900};
         h.model.append(0, Entry{EntryKind::AI, "Finished."});
         h.view.cursor = [](std::size_t) { return CursorState::Working; };
         h.view.activeAgents = [](std::size_t) { return 4u; };
@@ -8532,7 +8794,7 @@ void helpIsASheet() {
         }
     CHECK(rows >= 30);
     const std::string help = helpText(sheet);
-    for (const char* word : {"/goal <text>", "/login", "/loud", "Command+Escape", "Shift+Enter", "click-drag",
+    for (const char* word : {"/goal <text>", "/select <email>", "/loud", "Command+Escape", "Shift+Enter", "click-drag",
                              "Command+Backspace", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
     CHECK(h.view.help.layer != kPrLayoutNodeNone);
@@ -9844,6 +10106,8 @@ int promptMarkdownCost() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
+    if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
@@ -10209,12 +10473,12 @@ int main(int argc, char** argv) {
         h.frame();
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
-        h.type("/login");
+        h.type("/select");
         h.enter();
         h.frame();
-        // /login opens the sign-in dialog of the account menu, never the account picker.
+        // /select opens the account card of the account menu, never the account picker.
         CHECK(h.active().draft.empty() && !h.view.accountPicker);
-        CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Login);
+        CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Select);
         CHECK(link.sent.size() == sent);
         const int hidesBeforeEscape = h.hides;
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
@@ -10230,7 +10494,7 @@ int main(int argc, char** argv) {
         CHECK(h.view.help.open);
         CHECK(helpText(h.view.help.sheet).find("Hide or show AI chatter") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("Open terminal") != std::string::npos);
-        CHECK(helpText(h.view.help.sheet).find("/login") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("/select <email>") != std::string::npos);
         CHECK(h.hasText(h.view.help.layer, "Essentials") && h.hasText(h.view.help.layer, "/goal <text>"));
         closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
         h.frame();
@@ -10585,6 +10849,7 @@ int main(int argc, char** argv) {
     longReplyFirstLineSitsOnTheBubble();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
+    sentBubblesBalanceTheirLines();
     sentBubblesBalanceShortWraps();
     sentBalanceMeasuresOnce();
     workLinesClipAtReplyWidth();

@@ -213,7 +213,7 @@ int main() {
     // "/switch glenn.fiedler@gmail.com" never ran): Enter is still the account menu's select, not the card's sign-in
     // and never a send. Plant: guard the account-command block in window.star with `not window.get("account_items")`
     // again.
-    for (const char* draft : {"/select a2@example.test", "/select", "/login", "/account"}) {
+    for (const char* draft : {"/select a2@example.test", "/select", "/account"}) {
         nexus::WindowApplication window;
         nexus::SignInAccount account{"a1", "A1", "a1@example.test"};
         const std::string ui = R"({"tabs":[{"kind":"ai","label":"rowan","group":"","type":""}],)"

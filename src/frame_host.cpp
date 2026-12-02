@@ -883,7 +883,7 @@ void FrameHost::selectSignInAccount() {
     signIn.activeAccount = signInTarget().value_or(std::string{});
 }
 
-// The account whose sign-in page this window opens for the AI that shows: one /login signs in, else the account the
+// The account whose sign-in page this window opens for the AI that shows: one /select or the card signs in, else the account the
 // AI's session is on.
 std::optional<std::string> FrameHost::signInTarget() const {
     if (const auto it = pendingLogins_.find(selectedSession()); it != pendingLogins_.end())
@@ -1185,7 +1185,7 @@ void FrameHost::settleLogin(sync::SessionId id) {
         if (landedElsewhere) {
             signInFeedback_.end(id);
         } else {
-            signInFeedback_.outcome(id, "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /login for this account.");
+            signInFeedback_.outcome(id, "The sign-in to " + accountShownAs(*choice) + " did not finish. Retry /select for this account.");
         }
     }
 }
@@ -1198,9 +1198,11 @@ void FrameHost::wireAccountMenu() {
         if (!roster || !session || accountSelections_.contains(session->id)) return std::nullopt;
         return accountMenuRows(*roster, session->info.account);
     };
-    view->accountLoginRows = [this](bool onlySignedOut) -> std::vector<AccountMenuRow> {
+    view->accountLoginRows = [this]() -> std::vector<AccountMenuRow> {
         const auto* roster = phase == sync::LinkPhase::Connected ? activeAccountRoster() : nullptr;
-        return roster ? accountLoginRows(*roster, onlySignedOut) : std::vector<AccountMenuRow>{};
+        if (!roster) return {};
+        const auto* session = model->tab_count() ? accountState_.find(mirror.session(model->tab(model->active()).id)) : nullptr;
+        return accountLoginRows(*roster, session ? session->info.account : std::string());
     };
     view->switchAccount = [this](const std::string& account) {
         if (phase != sync::LinkPhase::Connected || !model->tab_count()) return;

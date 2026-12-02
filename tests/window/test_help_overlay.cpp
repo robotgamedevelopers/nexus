@@ -951,10 +951,11 @@ void shippedEssentialsAndNoReload() {
     // screen dummy."), and the set row says no more than it sets ("Remove (repeated every 5m)").
     CHECK(text.find("/goal <text>  Set goal\n") != std::string::npos && text.find("/goal clear  Clear goal") != std::string::npos);
     CHECK(text.find("Show goal") == std::string::npos && text.find("repeated") == std::string::npos);
-    CHECK(text.find("/select <email>  Select account") != std::string::npos && text.find("/login <email>  Sign in") != std::string::npos);
-    // /switch is gone (Glenn: "Standardize on /select <account>", "remove switch"); /secrets is configuration ("Secrets are
-    // handled by talking with you. That's configuration.").
-    for (const char* gone : {"/account", "/switch", "/secrets"}) {
+    CHECK(text.find("/select <email>  Select account") != std::string::npos);
+    // /switch and /login are gone (Glenn: "Standardize on /select <account>", "remove switch"; "Maybe there is no need to
+    // have two separate commands"); /secrets is configuration ("Secrets are handled by talking with you. That's
+    // configuration.").
+    for (const char* gone : {"/account", "/switch", "/login", "/secrets"}) {
         if (text.find(gone) != std::string::npos) std::fprintf(stderr, "the sheet lists %s\n", gone);
         CHECK(text.find(gone) == std::string::npos);
     }
@@ -977,7 +978,7 @@ void shippedEssentialsAndNoReload() {
         {"Prompt", {"hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag"}},
         {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},
         {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
-        {"Model and account", {"/select", "/model", "/effort", "/login", "/logout", "/usage", "/info"}},
+        {"Model and account", {"/select", "/model", "/effort", "/logout", "/usage", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
     for (const auto& group : all.groups) {

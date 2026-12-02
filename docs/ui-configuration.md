@@ -481,8 +481,9 @@ What the sheet lists, and how it names keys:
   talking with you. That's configuration." "Same with fleet."). `/account` and `/secrets` work when typed and are not
   listed (`_UNLISTED_COMMANDS`). A secret is still entered only in the vault's own field, never in the chat. One row a
   command, its argument shown: `/model <model> <effort>` (the effort optional: `/model fable high` or `/model fable`;
-  Glenn, 2026-12-02: "since that will be common path"), `/select <email>`, `/login <email>`. `/switch` is gone: typed,
-  it answers "Use /select <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
+  Glenn, 2026-12-02: "since that will be common path"), `/select <email>`. `/switch` and `/login` are gone (`/login`:
+  Glenn, 2026-12-02, "Maybe there is no need to have two separate commands"): typed, each answers "Use /select
+  <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
   left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
   terminal", "cmd-w").
@@ -552,7 +553,7 @@ focused; `Command+Enter` stays `/select`'s. While the find bar is open its `Ente
 last: Enter steps instead of holding or sending, and Escape closes the bar before it would hide the overlay. Terminal and
 dashboard tabs bind none of these.
 
-**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/select <email>`, `/login <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
+**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/select <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
 
 ```
 Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+ArrowDown": 1}'
@@ -624,7 +625,7 @@ marks a new client run. The last partial batch is flushed on normal shutdown. Re
 reported to inspect the preceding frames, rather than starting a profiler after it has passed. The native limits
 bound diagnostic memory/disk usage. Set the flag to false to stop collecting; existing recordings remain available.
 
-User messages, including held and sending messages, are right aligned and wrap at two-thirds of the conversation width. On desktop and laptop their additional maximum is half the window width (`ui_style.desktop_person_viewport_percent`). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. AI replies use `transcript_style.reply_width` from the left.
+User messages, including held and sending messages, are right aligned and wrap at two-thirds of the conversation width. On desktop and laptop their additional maximum is half the window width (`ui_style.desktop_person_viewport_percent`). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message whose paragraphs wrap is balanced over all its lines at once, as CSS's `text-wrap: balance`: its bubble takes the one width that balances all its paragraphs best, among those that give no paragraph a line more, so each paragraph that wraps comes out as near-equal lines rather than full lines and a short last one. This applies when some paragraph wraps and none wraps to more than four lines, and is worked out afresh for the text a bubble shows, so prompts merged by taking the queue are balanced as one; a message with a picture, a quote, or a word wider than the bubble keeps the width above. AI replies use `transcript_style.reply_width` from the left.
 
 `ui_flags.protect_overlay_focus` protects an open desktop overlay against unsolicited focus changes. macOS attempts
 keyboard recovery before hide-on-blur; observed Command–Tab, clicks outside the overlay, sleep/session switching and
