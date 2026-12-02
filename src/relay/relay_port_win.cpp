@@ -254,15 +254,7 @@ void RelayPort::run() {
             std::lock_guard<std::mutex> lock(mutex_);
             // Every reason there is, none hiding another: the protocol's refusal, the exit code, the last line of its
             // standard error, and what it wrote before its Hello.
-            why = broken.empty() ? "nexus-link-relay in WSL2 ended" : "nexus-link-relay in WSL2 was ended: " + broken;
-            why += " (exit " + std::to_string(code) + ")";
-            if (!lastLine.empty()) why += ": " + lastLine;
-            if (!helloRead) {
-                const std::string text = plainText(beforeHello);
-                if (!text.empty()) why += "; before its hello its output was \"" + text + "\"";
-            }
-            if (code == 127)
-                why += "; install nexus in WSL2 so that ~/.local/bin holds nexus-link-relay";
+            why = relayEnded(broken, code, lastLine, beforeHello, helloRead);
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);

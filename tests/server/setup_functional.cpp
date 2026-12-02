@@ -876,6 +876,34 @@ int window(const std::string& program, const std::string& root) {
     CHECK(run(ctx, o, ports, noMime) == kExitOk);
     CHECK(has(joined(noMime.out), "browser: xdg-open is missing (sudo apt install xdg-utils)"));
 
+    // --no-login-item (no systemd user manager): the window's login item is left out and nothing else. GNOME's
+    // shortcut is still bound and the browser still checked, since a window started by hand needs both (the cold
+    // Linux run, 2026-12-02: with both inside the login item's block, Alt-` did nothing).
+    hasXdgMime = true;
+    ctx.desktop.clear();
+    settings = {
+        {"org.gnome.settings-daemon.plugins.media-keys custom-keybindings", "@as []"},
+        {"org.gnome.desktop.wm.keybindings switch-group", "['<Super>Alt_Tab']"},
+        {"org.gnome.desktop.wm.keybindings cycle-windows", "@as []"},
+    };
+    const int registeredBefore = windowRegistered;
+    Options manual = o;
+    manual.loginItem = false;
+    Result noItem;
+    CHECK(run(ctx, manual, ports, noItem) == kExitOk);
+    std::fprintf(stderr, "--no-login-item:\n%s%s", joined(noItem.out).c_str(), joined(noItem.err).c_str());
+    CHECK(windowRegistered == registeredBefore);
+    CHECK(settings[keySchema + " command"] == "'" + toggle + "'");
+    CHECK(settings[keySchema + " binding"] == "'<Alt>grave'");
+    CHECK(has(joined(noItem.out), "browser: this desktop has no default web browser"));
+    CHECK(has(joined(noItem.out), "next: run " + ctx.serverDir + "/current/bin/nexus in your desktop session") &&
+          has(joined(noItem.out), "press Alt-`"));
+    // Another desktop with --no-login-item: its line to bind.
+    gnome = false;
+    Result noItemOther;
+    CHECK(run(ctx, manual, ports, noItemOther) == kExitOk);
+    CHECK(has(joined(noItemOther.out), "hotkey: bind Alt-`") && has(joined(noItemOther.out), toggle));
+
     stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
     return failures ? 1 : 0;
 }

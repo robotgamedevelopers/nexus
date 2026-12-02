@@ -5509,9 +5509,11 @@ struct Builder {
             // The account commands typed in the prompt are bound over the card's keys (client/window.star: a Nexus
             // command runs signed out too), so they fire with the card up; dropping them here left /select <email>
             // with no key at all while the card showed (Glenn, 2026-12-02: "/select glenn@spacegame.dev" did nothing).
+            // Help opens over the card too: the card is a new person's first screen (the cold runs, 2026-12-02); once
+            // open, the sheet takes every key (FrameHost::route), so the card's Escape and Enter wait under it.
             if (view.selectorVisible() && binding.command != WindowCommand::SelectTab &&
                     binding.command != WindowCommand::AccountAction && binding.command != WindowCommand::AccountPicker &&
-                    binding.command != WindowCommand::AccountMenu)
+                    binding.command != WindowCommand::AccountMenu && binding.command != WindowCommand::Help)
                 continue;
             if (view.secrets && view.secrets->showing()) continue;
             const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers);
