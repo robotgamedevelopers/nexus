@@ -16,7 +16,9 @@ public:
     virtual State poll() = 0;
 };
 
+// The forward of `port` on `host`'s loopback to this machine's (command.h signInForwardCommand): ssh here, or with
+// `wsl` (Windows) ssh inside WSL2 through it. Its poll is Failed at once for a command it refuses.
 std::unique_ptr<SignInForward> forwardSignInPage(const std::string& host, std::uint16_t port, bool codexCallback,
-                                                std::function<void()> wake);
+                                                std::function<void()> wake, const std::string& wsl = std::string());
 
 } // namespace nexus

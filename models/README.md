@@ -520,6 +520,22 @@ There is no trace binding yet: `tests/window/test_ui_audio_session.cpp` drives t
 
 The binding: `tests/model/overlay_walk.cpp` (`overlay_walk <seed> <steps> [--faulty-hide-unkeyed | --faulty-hotkey-hides] <out.tla>`) drives the real rules with a seeded random walk over a stand-in window that carries out their answers as `carryOut` does, and writes `OverlayTraceData.tla`. `OverlayTrace.tla` takes the `Overlay` action each record names, with the OS's answer to a show from the record, and `TraceMatches` requires the spec's state and act to equal the code's; every `Overlay` safety property is checked on the trace. Three seeds of 1000 steps run per commit; `--faulty-hide-unkeyed` (a frame hides any shown overlay without the keyboard) and `--faulty-hotkey-hides` (the hotkey hides any shown overlay) must each be rejected with `TraceMatches` violated. `held` is not in the walk: its stand-in window exists from the start, as `start()`'s does, and the trace check requires `held` throughout; that `start()` creates the window is read from the code, not traced.
 
+## NoticeTray.tla: the Windows notification's balloon and icon
+
+`NoticeTray.tla` is `nexus::NoticeTray` in `src/notice_tray.h`, which `src/platform_win.cpp` drives: on Windows a session's notification is a balloon on one notification-area icon (`Shell_NotifyIcon`), which stands for the per-session notifications macOS's notification centre keeps. Variables: `out` (the sessions with a notice posted and not withdrawn, oldest first), `balloon` (the session whose balloon the shell shows; 0 none), `icon` (whether the shell holds the icon, as the code's Changes told it) and `last` (the operation and a click's answer). Actions: `Post(s)`, `Withdraw(s)` (of any session, with a notice or not), `Click` (the balloon), `IconClick`, `Gone` (the shell's timeout or a dismissal).
+
+| Property | Kind | What it says |
+|---|---|---|
+| `TypeOK` | invariant | every variable has its type |
+| `OutOnce` | invariant | each session is outstanding once |
+| `IconWhileOutstanding` | invariant | the icon stands exactly while a notice is outstanding |
+| `BalloonOutstanding` | invariant | a balloon up is an outstanding session's: a withdrawn notice's balloon never stays |
+| `ClickOutstanding` | invariant | a click answers an outstanding session or none |
+| `IconClickNewest` | invariant | the icon's click answers the newest outstanding session |
+| `PostShows` | invariant | after a post its session's balloon shows, on the icon |
+
+`NoticeTray.cfg` checks them on three sessions. Witnesses: `WNoticeTrayStale` (Fault `stale`: a withdrawal leaves its balloon up; `BalloonOutstanding`) and `WNoticeTrayKeepIcon` (Fault `keepicon`: the last withdrawal leaves the icon; `IconWhileOutstanding`). The binding: `tests/model/notice_tray_walk.cpp` (`notice_tray_walk <seed> <steps> <out.tla> [--faulty-stale | --faulty-keepicon]`) drives the real class over a stand-in shell that applies each Change as `platform_win.cpp` does, and `NoticeTrayTrace.tla` replays it, `TraceMatches` requiring the outstanding sessions, the shell's balloon and icon and each click's answer to equal the spec's; three seeds of 600 steps, and both faulty trays rejected with `TraceMatches` violated.
+
 ## ClientLock.tla: the client lock
 
 `ClientLock.tla` is the lock every window keeps (`docs/security.md`): `nexus::ClientLock` in `src/client_lock.h`, with the system's authenticator and the OS around it. Variables: `state` (`locked`, `prompting` while the system's prompt is up for the current attempt, `unlocked`), `why` (what the lock screen says: `launch`, a relock event, `idle`, a refusal; `none` while unlocked), `attempt` (the number of the last prompt), `pending` (attempts whose answer has not come back: the authenticator answers every attempt it was given, late ones included), `idle` (seconds without input while unlocked), `granted` (the attempt whose grant unlocked it) and `last`, the step just taken with its argument, its attempt, the seconds it let pass, and what the code answered (a frame: whether it drew content; input: whether it was delivered). Actions: `Prompt` (from `locked` only; `PromptIgnored` otherwise), `Answer(n, a)` (`granted`, `failed`, `cancelled`, `unavailable`; only the current attempt's, while it is asked, counts), `Relock(r)` (`sleep`, `screen`, `switch`, `background`, from any state), `Tick(d)`, `Input` and `Frame`. `Spec` has weak fairness on the answers: the system answers what it is asked.

@@ -81,6 +81,37 @@ Command receiveCommand(const std::string& host, bool local, const std::string& w
     return Command{"ssh", {"-T", "-o", "BatchMode=yes", "--", host, receive}, "attachment upload"};
 }
 
+bool signInForwardCommand(const std::string& host, unsigned port, bool codexCallback, const std::string& wsl,
+    Command* out) {
+    if (port < 1024 || port > 65535 || host.empty() || host.front() == '-') return false;
+    const std::string address = "127.0.0.1:" + std::to_string(port);
+    // LocalCommand runs after authentication and successful listener setup. An occupied local
+    // port must fail before the browser receives the one-time path. Only the port enters argv.
+    std::vector<std::string> args{"-T", "-S", "none", "-o", "ControlMaster=no",
+        "-o", "ForkAfterAuthentication=no", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        "-o", "ConnectTimeout=8", "-o", "GatewayPorts=no", "-o", "ExitOnForwardFailure=yes", "-o", "PermitLocalCommand=yes",
+        "-o", "LocalCommand=echo ready", "-o", "StdinNull=no", "-o", "RemoteCommand=none",
+        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+        "-L", address + ":" + address};
+    if (codexCallback) {
+        // The unmodified Codex CLI owns this callback on the server. Its response also serves
+        // the browser's final success page. Bind both localhost families before opening the browser.
+        for (const auto* loopback : {"127.0.0.1", "[::1]"}) {
+            args.emplace_back("-L");
+            args.push_back(std::string(loopback) + ":1455:127.0.0.1:1455");
+        }
+    }
+    // The SSH session ends on stdin EOF, including when the client process disappears.
+    args.insert(args.end(), {"--", host, "exec cat >/dev/null"});
+    if (wsl.empty()) {
+        *out = Command{"/usr/bin/ssh", std::move(args), "ssh -L " + address + " " + host};
+    } else {
+        args.insert(args.begin(), {"-e", "ssh"});
+        *out = Command{wsl, std::move(args), "wsl.exe -e ssh -L " + address + " " + host};
+    }
+    return true;
+}
+
 std::string commandProblem(const Command& command, const CommandResult& r, int timeoutSeconds) {
     const std::string cmd = "`" + command.shown + "`";
     const std::string fix = "put the full path of nova-config in nexus's client config (a line `nova-config <path>` in "

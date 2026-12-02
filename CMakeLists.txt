@@ -282,7 +282,7 @@ include(cmake/policy.cmake)
 # The non-drawing logic: tabs, transcripts, drafts, send and queue, and when the overlay shows and hides (overlay.h).
 # No OS, no time.
 add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/cursor.cpp src/credits_bubble.cpp src/client_lock.cpp src/attachments.cpp
-    src/prompt_quotes.cpp src/client_reload_attempts.cpp)
+    src/prompt_quotes.cpp src/client_reload_attempts.cpp src/notice_tray.cpp)
 target_include_directories(nexus_model PUBLIC src)
 target_compile_options(nexus_model PRIVATE ${NEXUS_WARNINGS})
 
@@ -512,6 +512,10 @@ if(NEXUS_WINDOW_LOGIC)
     target_include_directories(nexus_window_logic PUBLIC src)
     target_compile_options(nexus_window_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::core_cpp)
+    if(WIN32)
+        # /restart's new window's command line, quoted as the relay's is (src/relay/relay_words.h windowsCommandLine).
+        target_link_libraries(nexus_window_logic PUBLIC nexus_relay_wire)
+    endif()
 endif()
 
 if(NEXUS_WINDOW)
@@ -734,8 +738,9 @@ if(NEXUS_PROGRAM_CLIENT)
         if(MSVC)
             target_link_options(nexus PRIVATE /ENTRY:mainCRTStartup)
         endif()
-        # Windows Hello (UserConsentVerifier, C++/WinRT) and the session notices (lock_win.cpp).
-        target_link_libraries(nexus PRIVATE windowsapp wtsapi32)
+        # Windows Hello (UserConsentVerifier, C++/WinRT) and the session notices (lock_win.cpp); the notifications'
+        # icon and balloon (Shell_NotifyIcon, platform_win.cpp).
+        target_link_libraries(nexus PRIVATE windowsapp wtsapi32 shell32)
     endif()
     # The client lock (client_lock.h): the system's authenticator, or with NEXUS_TEST_AUTHENTICATOR (a test build that
     # checks no one, for running and screenshotting the window where no one can touch the sensor; never a release) the
