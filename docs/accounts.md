@@ -5,6 +5,8 @@ every field, what it may hold, an example of each file, the commands, and what t
 settings screen. You change these files by talking with your AI, and the AI edits them, checks them and applies them
 with the commands below.
 
+To change the account layer's code (sign-in, a stored login and its renewal, switching, sign-out), start from [its map of state machines](account-layer.md).
+
 ## Creating an AI
 
 Tell your AI, “I’d like to create an AI.” It should offer you two ways to begin. You can set up an AI directly, choosing its harness, account and working directory. Or you can use Nova Seed to explore a name, written memory and a working agreement together.
