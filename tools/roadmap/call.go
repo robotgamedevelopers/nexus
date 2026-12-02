@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,8 +93,11 @@ func mcpCall(input io.Reader, out, diagnostic io.Writer, project string) int {
 		return exitRefused
 	}
 	var r request
-	if err := json.Unmarshal(data, &r); err != nil {
-		fmt.Fprintln(diagnostic, "Invalid roadmap request")
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil {
+		// What it takes, so the next call is right (Emma, 2026-12-02: a field it does not take got a bare refusal, or none).
+		fmt.Fprintf(diagnostic, "Invalid roadmap request (%v): nexus_roadmap takes action, topic, data, dataPath, page, pagePath, source and evidence\n", err)
 		return exitRefused
 	}
 	r.project = project

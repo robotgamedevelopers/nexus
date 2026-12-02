@@ -69,3 +69,14 @@ func TestRoadmapPathsInTheProject(t *testing.T) {
 		}
 	}
 }
+
+// A field nexus_roadmap does not take is refused with the ones it does, the project among the refused: it is the
+// driver's, never the request's.
+func TestRoadmapRefusesAFieldItDoesNotTake(t *testing.T) {
+	for _, body := range []string{`{"action":"render","file":"docs/roadmap.sexp"}`, `{"action":"check","dataPath":"x","project":"/"}`} {
+		var out, diag strings.Builder
+		if code := mcpCall(strings.NewReader(body), &out, &diag, ""); code != exitRefused || !strings.Contains(diag.String(), "takes action, topic, data, dataPath") {
+			t.Errorf("%s: exit %d, %q", body, code, diag.String())
+		}
+	}
+}
