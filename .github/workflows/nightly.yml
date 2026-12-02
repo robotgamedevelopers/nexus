@@ -1105,6 +1105,24 @@ jobs:
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
 
+  # The Linux path of docs/setup.md as a newcomer's AI follows it (Glenn, 2026-12-02: "Let's get nexus building on linux
+  # and windows"): nexus is never shipped built, so the page is the product's install. A fresh ubuntu:24.04 container
+  # (rootless podman on the runner), nothing cached, the page's own step 1 and 2 commands read out of it and run as a
+  # person with sudo, then setup (no systemd in a container: --no-login-item, the page's fallback) and SERVING
+  # (.github/from-source-linux.sh says each step). The build is the page's own (Release, no NEXUS_* options), so its
+  # unit tests, which setup runs, keep their own per-test caps; this job adds no limit of its own. Nightly only, never
+  # per pull request.
+  linux-from-source:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' linux-from-source '))
+    runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: docs/setup.md, Linux, on a fresh Ubuntu 24.04
+        run: bash .github/from-source-linux.sh .
+
   # The agents soak (tests/link/agents_soak.cpp, label soak): the real nexus-server, five AIs on the soak driver and a
   # headless window, driven through 45 minutes of prompts, queues, empty Enters, Command-Escapes, late sub-agents,
   # crashes, out of credits, server restarts and reconnects, checking the state cursor and the transcript against
