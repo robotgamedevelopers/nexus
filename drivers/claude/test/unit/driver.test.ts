@@ -12,7 +12,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { busSendTool, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
+import { busSendTool, nativeBusStatus, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
 import {
     Driver, type HarnessStart, kSecretMcpToolName, kSecretToolName, parseArguments, secretMcpServer, toolSummary,
 } from '../../src/driver.js';
@@ -1468,4 +1468,26 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
     await nativeBusTool(send, legacy, () => true).handler(native, {});
     assert.deepEqual(sent, [native]);
     assert.equal(legacyCalls.length, 1);
+});
+
+void test('nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave', async () => {
+    const asked: string[] = [];
+    const status = nativeBusStatus(action => {
+        asked.push(action);
+        return Promise.resolve({receipt: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.', error: ''});
+    });
+    const schema = status.inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}} | undefined>;
+    assert.ok(schema['action']?.safeParse('delivery').success);
+    const idSchema = schema['id'];
+    assert.ok(idSchema?.safeParse('nx-3-' + 'a'.repeat(32)).success);
+    for (const id of ['1796003958742-0', 'nx-3-' + 'a'.repeat(32) + ' who', 'nx-0-' + 'a'.repeat(32)])
+        assert.equal(idSchema.safeParse(id).success, false, id);
+    const sent = 'nx-3-' + 'a'.repeat(32);
+    const answer = await status.handler({action: 'delivery', id: sent}, {});
+    assert.deepEqual(asked, ['delivery ' + sent]);
+    assert.deepEqual(answer.content, [{type: 'text', text: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.'}]);
+    assert.ok(!answer.isError);
+    assert.ok((await status.handler({action: 'delivery', id: undefined}, {})).isError);
+    assert.ok((await status.handler({action: 'who', id: sent}, {})).isError);
+    assert.deepEqual(asked, ['delivery ' + sent]);
 });

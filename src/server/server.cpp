@@ -2182,6 +2182,8 @@ PassOrder::Outcome Server::apply(std::string* why) {
     if (!drain_.draining() && !stopping_ && healthServe(nowMs())) changed = true;
     // Process explicit goal cancellation above before admitting reminders in this same pass.
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveGoals()) changed = true;
+    // Nexus AIs' messages held for a recipient that could not take them go on once it can (Hub::deliverHeld).
+    if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->deliverHeld()) changed = true;
     if (hub_->failed()) {
         // What reached the disk is unknown: stop before acknowledging anything more. A restart reopens the store from
         // what is durable, and the windows reconnect.

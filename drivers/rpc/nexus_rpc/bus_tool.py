@@ -52,10 +52,25 @@ def native_args(args):
         rest["body"] = "In reply to message bus id " + args["reply_to"] + "\n\n" + rest["body"]
     return rest
 STATUS = "nexus_bus_status"
-ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake"]
-STATUS_TOOL = {"name":STATUS,"description":"See Nexus peers and delivery status for this conversation.",
-               "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":ACTIONS}},
+ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery"]
+NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
+STATUS_TOOL = {"name":STATUS,"description":"See Nexus peers and delivery status for this conversation, or ask where a "
+               "message you sent is (action delivery, with the id its send receipt gave): queued, delivered in a turn, "
+               "or wake failed, with the time of each.",
+               "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":ACTIONS},
+                                                             "id":{"type":"string","pattern":"^" + NATIVE_ID + "$"}},
                               "required":["action"],"additionalProperties":False}}
+
+
+def status_action(args):
+    """The status query's action line, or None for an invalid query: delivery takes the id of a sent message."""
+    if not isinstance(args, dict) or args.get("action") not in ACTIONS:
+        return None
+    if args["action"] == "delivery":
+        if set(args) != {"action", "id"} or not isinstance(args["id"], str) or not re.fullmatch(NATIVE_ID, args["id"]):
+            return None
+        return "delivery " + args["id"]
+    return args["action"] if set(args) == {"action"} else None
 
 NATIVE_TOOL = {"name": TOOL, "description": "Send to another AI: an AI of this Nexus by its name (or nexus/<name>), or an "
                "AI outside Nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original "
