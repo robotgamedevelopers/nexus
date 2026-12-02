@@ -49,6 +49,9 @@ def _transcript_style(config):
     # speed, an instant bounce). Glenn, 2026-11-30, of linear: "the constant time looks terrible. Please go back to ease-in".
     if "scanner_motion" not in style:
         style["scanner_motion"] = "ease"
+    # Line length of an AI reply, in characters, shared by paragraphs and bullets. Unset means 75.
+    if "reply_measure" not in style:
+        style["reply_measure"] = 75
     return style
 
 # What each slash command does, one idea a row, as /help shows it (_help_sheet): the forms typed (each drawn as a key),
@@ -69,7 +72,6 @@ _COMMAND_HELP = [
     (["/model <model> <effort>"], "/model", "Switch model"),
     (["/effort <level>"], "/effort", "Set effort"),
     (["/select <email>"], "/select", "Select account"),
-    (["/login <email>"], "/login", "Sign in"),
     (["/logout"], "/logout", "Sign out"),
     (["/usage"], "/usage", "Show usage"),
     (["/info"], "/info", "Show info"),
@@ -90,8 +92,9 @@ _COMMAND_HELP = [
 _UNLISTED_COMMANDS = ["/account", "/secrets"]
 
 # Commands taken out, and the one line a person who types one is told instead (never sent to the AI). Glenn,
-# 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>".
-_REMOVED_COMMANDS = {"/switch": "Use /select <email>."}
+# 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>"; of /login and /select, "Maybe
+# there is no need to have two separate commands. They both need to the same thing exactly".
+_REMOVED_COMMANDS = {"/switch": "Use /select <email>.", "/login": "Use /select <email>."}
 
 # Forms the sheet leaves out because what they show is already on the screen (Glenn, 2026-12-02: "show goal is not
 # needed.... it's on the screen dummy."). Typed, they still work.
@@ -137,7 +140,7 @@ def _command_problem(words):
     name = words[0]
     if name in _COMMAND_PROBLEMS:
         return _COMMAND_PROBLEMS[name]
-    if name in ["/account", "/login", "/select"]:
+    if name in ["/account", "/select"]:
         # Their keys bind whenever the prompt is open and no picker is (handle, "window"): a picker is up.
         return "Close the open picker first, then press Enter on " + name + "."
     usage = _command_usage(name)
@@ -164,10 +167,9 @@ _COMMANDS = {
     "/help": ("window", False),
     "/info": ("server", False),
     "/usage": ("server", False),
-    # The way out: another account, a sign-in, a sign-out.
+    # The way out: another account (signed in, or signed in to first: /select), a sign-out.
     "/account": ("window", False),
     "/select": ("window", False),
-    "/login": ("window", False),
     "/logout": ("window", False),
     # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
     # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
@@ -275,7 +277,7 @@ _HELP_GROUPS = [
      "items": ["tab_select", "tab_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
     # /select first: "It's the first thing you should know about." (Glenn, 2026-12-02)
-    {"title": "Model and account", "items": ["/select", "/model", "/effort", "/login", "/logout", "/usage", "/info"]},
+    {"title": "Model and account", "items": ["/select", "/model", "/effort", "/logout", "/usage", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,
@@ -872,11 +874,11 @@ def handle(event, state, config):
                                  "ArrowDown": "point:" + values[(index+1) % len(values)], "Enter": "choose:" + values[index]})
                 for chord, operation in keys.items():
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", operation])
-            # Tab completes an account's email after /select and /login from this AI's linked accounts, the
-            # /login card's rows in server order (ui.login_accounts, src/view.cpp).
+            # Tab completes an account's email after /select from this AI's linked accounts, the /select card's rows
+            # in server order (ui.login_accounts, src/view.cpp).
             accounts = ui.get("login_accounts", [])
             completions = [("/model ", order), ("/effort ", efforts),
-                           ("/select ", accounts), ("/login ", accounts)]
+                           ("/select ", accounts)]
             if len(words) >= 2 and words[0] == "/model" and words[1] in models:
                 completions.append(("/model " + words[1] + " ", models[words[1]]))
             for command, choices in completions:
@@ -902,13 +904,14 @@ def handle(event, state, config):
         # reminder's card does not (_COMMANDS: a Nexus command runs signed out too), so they bind with the card up.
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not state.get("ui", {}).get("choice_kind"):
             command = state.get("ui", {}).get("draft", "").strip()
-            # Words after one are the window's too: /login <email or name> signs in to that account (src/view.cpp
-            # AccountMenu, the /login card's own sign-in), and /account <anything> opens the account dialog, as alone.
+            # Words after one are the window's too: /select <email or name> switches to that account, signing in to it
+            # first when it is signed out (src/view.cpp AccountMenu, FrameHost::startLogin), and /account <anything>
+            # opens the account dialog, as alone.
             verb = command.split()[:1]
             if verb == ["/select"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
-            elif verb in [["/account"], ["/login"]]:
+            elif verb == ["/account"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", verb[0][1:]])
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):

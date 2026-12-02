@@ -19,7 +19,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 0.2.19 LANGUAGES C CXX)
+project(nexus VERSION 0.2.20 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -315,7 +315,7 @@ if(NEXUS_SERVER_PARTS)
     # state machine; the drivers file (src/server/driver_table.h); and the server's home and config
     # (src/server/home.h). No OS, no time, no processes.
     add_library(nexus_supervisor STATIC src/server/supervisor.cpp src/server/driver_table.cpp src/server/home.cpp
-        src/server/driver_messages.cpp src/server/swap_record.cpp)
+        src/server/driver_messages.cpp src/server/swap_record.cpp src/server/driver_jobs.cpp)
     target_include_directories(nexus_supervisor PUBLIC src)
     target_compile_options(nexus_supervisor PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_supervisor PUBLIC nexus_sync nexus_driver nexus_config)
@@ -563,7 +563,7 @@ if(NEXUS_LINK)
         COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
                 ${NEXUS_GO} build -trimpath -buildvcs=false -o ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap .
         WORKING_DIRECTORY ${roadmap_src}
-        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
+        DEPENDS ${roadmap_src}/go.mod ${roadmap_src}/call.go ${roadmap_src}/main.go ${roadmap_src}/paths.go ${roadmap_src}/roadmap.go ${roadmap_src}/sexp.go
         VERBATIM)
     add_custom_target(nexus_roadmap_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap)
     set(cairn_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/cairn)

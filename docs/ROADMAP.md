@@ -367,6 +367,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside Nexus asked three quest
 | One bus name for Rowan: rowan-code is the Claude Code session outside Nexus (Johnny) | ❌ |
 | Nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01) | ❌ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
+| Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build (Rowan, Stella, the owner, 2026-12-02; docs/continuity.md) | ❌ |
 | complete | 3% |
 
 [Source data](roadmap.sexp)

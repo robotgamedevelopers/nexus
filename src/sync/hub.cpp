@@ -463,6 +463,14 @@ std::string primaryReceipt(SessionId id) {
     // The receipt and the new session share a store step. Older servers allowed arbitrary names in Create.
     return "nexus:primary:" + std::to_string(id);
 }
+
+// How long a message has waited, in milliseconds, as nexus_bus_status says it: "40s", "18m", "2h 5m".
+std::string busAge(std::uint64_t ms) {
+    const std::uint64_t s = ms / 1000;
+    if (s < 60) return std::to_string(s) + "s";
+    if (s < 3600) return std::to_string(s / 60) + "m";
+    return std::to_string(s / 3600) + "h " + std::to_string(s % 3600 / 60) + "m";
+}
 }
 
 bool Hub::ensurePrimary(const SessionInfo& binding, std::string* why) {
@@ -537,7 +545,8 @@ bool Hub::receiveBus(const std::string& recipient, const std::string& id, const 
     return deliverBus(recipient, busReceiptKey(recipient, id), sender, displayBody, promptBody, why);
 }
 
-std::string Hub::busStatus(SessionId from, const std::string& action) const {
+std::string Hub::busStatus(SessionId from, const std::string& action,
+                           const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held) const {
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) return {};
     if (action == "show agents" || action == "show codex-agents")
@@ -566,19 +575,38 @@ std::string Hub::busStatus(SessionId from, const std::string& action) const {
         return line.empty() ? "No message with that id was sent from this conversation's AI." : line;
     }
     if (action != "pending" && action != "show codex-wake") return {};
-    std::size_t count = 0;
-    std::string items;
-    for (const auto& waiting : source->driver.waiting) {
+    // One bus message's line ("Nexus message from <who>  <subject>"), or none for a prompt that is not a bus message.
+    const auto line = [&](const std::string& prompt) -> std::optional<std::string> {
         const auto match = std::find_if(source->busPrompts.begin(), source->busPrompts.end(),
-            [&](const auto& item) { return item.second == waiting; });
-        if (match == source->busPrompts.end() || !waiting.starts_with("Nexus message from ")) continue;
-        const auto header = waiting.find('\n'), subject = waiting.find("\nSubject: ");
-        if (header == waiting.npos || subject == waiting.npos) continue;
-        auto end = waiting.find('\n', subject + 10);
+            [&](const auto& item) { return item.second == prompt; });
+        if (match == source->busPrompts.end() || !prompt.starts_with("Nexus message from ")) return std::nullopt;
+        const auto header = prompt.find('\n'), subject = prompt.find("\nSubject: ");
+        if (header == prompt.npos || subject == prompt.npos) return std::nullopt;
+        const auto end = prompt.find('\n', subject + 10);
+        return prompt.substr(0, header) + "  " + prompt.substr(subject + 10, end - subject - 10);
+    };
+    // Written into the open turn and not yet taken in by the harness: the driver holds it, as Antigravity's did while
+    // its sub-agents ran (Emma, 2026-12-02). Counted, first, with its age, so pending never says 0 while mail is held.
+    std::size_t count = 0, inDriver = 0;
+    std::optional<std::uint64_t> oldest;
+    std::string items;
+    for (const auto& [prompt, age] : held) {
+        const auto said = line(prompt);
+        if (!said) continue;
         ++count;
-        if (count <= 100) items += "\n" + waiting.substr(0, header) + "  " + waiting.substr(subject + 10, end - subject - 10);
+        ++inDriver;
+        if (age && (!oldest || *age > *oldest)) oldest = age;
+        if (count <= 100) items += "\n" + *said + "  (held in the driver" + (age ? ", " + busAge(*age) : "") + ")";
+    }
+    for (const auto& waiting : source->driver.waiting) {
+        const auto said = line(waiting);
+        if (!said) continue;
+        ++count;
+        if (count <= 100) items += "\n" + *said;
     }
     std::string result = "Waiting " + std::to_string(count);
+    if (inDriver != 0)
+        result += " (" + std::to_string(inDriver) + " in driver" + (oldest ? ", oldest " + busAge(*oldest) : "") + ")";
     if (action == "show codex-wake") result = std::string(source->driver.openTurn ? "Active turn" : "Idle") + "\n" + result;
     if (count > 100) items += "\nShowing the first 100.";
     return result + items;

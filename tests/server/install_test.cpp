@@ -278,7 +278,9 @@ struct Rig {
                 }
                 if (w.serving) {
                     if (w.work && !interrupt) return handover::kExitDeferred;
-                    w.work = false;   // --interrupt: the work outlasting the grace is stopped
+                    // --interrupt: the work outlasting the grace is stopped, and the handover says so (handover.cpp).
+                    if (w.work) out->push_back(handover::kInterruptStoppedWork);
+                    w.work = false;
                     w.serving = false;   // drained at a quiet point
                     w.drivers.clear();
                 }
@@ -464,6 +466,18 @@ void testEngine() {
         CHECK(!g.w.jobSupEndedWhileServing);
         CHECK(g.w.starts == 1 && g.w.build == kNew);
         CHECK(has(r.out, "--interrupt: no swap"));
+        // Work was cut: never reported as a quiet point (Rowan, 2026-12-02: an scp cut at 73 of 104 MB under "no turn
+        // or background agent was open").
+        CHECK(has(r.out, "handed over by --interrupt: the work still running after the grace was stopped"));
+        CHECK(!has(r.out, "handed over at a quiet point"));
+    }
+    // --interrupt with nothing running: a quiet point, said as one.
+    {
+        Rig g(true);
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(has(r.out, "handed over at a quiet point"));
+        CHECK(!has(r.out, "handed over by --interrupt"));
     }
     {
         Rig g(true);

@@ -207,3 +207,63 @@ void test('busy: the driver\'s end stops the background commands first, and leav
     assert.deepEqual(host.harness.calls, ['stopTask sh', 'close']);
     assert.equal(host.exitCode, 0);
 });
+
+void test('busy: a task started without is_backgrounded (a Monitor) counts until it ends, and the end stops it', async () => {
+    // The SDK sets is_backgrounded only for agents and shells (sdk.d.ts SDKTaskStartedMessage); a Monitor that waits on
+    // a log or a remote run outlives its call, so the AI shows working while it waits and a quiet point waits for it
+    // (2026-12-02: a restart cut Monitors with nothing counted, and an AI waiting on remote work showed grey).
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    host.harness.emit(
+        { ...base, subtype: 'task_started', task_id: 'mon', run_id: 'r1', task_type: 'monitor', description: 'watch the profile' } as SDKMessage,
+        result(S));
+    await settle();
+    assert.deepEqual(activity(host.take()), ['count 1', 'done 1']);
+    host.harness.calls.length = 0;
+    driver.end();
+    await settle();
+    assert.deepEqual(host.harness.calls, ['stopTask mon', 'close']);
+});
+
+void test('busy: background_tasks_changed is the running set: a missed end clears, a missed start counts', async () => {
+    // The SDK's level signal (sdk.d.ts SDKBackgroundTasksChangedMessage: "REPLACE semantics"): a Monitor whose
+    // task_notification never came no longer holds the AI working or a drain open once the level leaves it out
+    // (cold review 2026-12-02), and a task in the level whose task_started was missed counts.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    host.harness.emit(
+        { ...base, subtype: 'task_started', task_id: 'mon', run_id: 'r1', task_type: 'monitor', description: 'watch' } as SDKMessage,
+        result(S));
+    await settle();
+    assert.deepEqual(activity(host.take()), ['count 1', 'done 1']);
+    host.harness.emit({ ...base, subtype: 'background_tasks_changed', tasks: [] } as SDKMessage);
+    await settle();
+    assert.deepEqual(activity(host.take()), ['count 0']);
+    host.harness.emit({ ...base, subtype: 'background_tasks_changed', tasks: [
+        { task_id: 'sh', run_id: 'r2', task_type: 'local_bash', description: 'tail the log' },
+        { task_id: 'w', run_id: 'r3', task_type: 'monitor', description: 'live update', ambient: true },
+    ] } as SDKMessage);
+    await settle();
+    assert.deepEqual(activity(host.take()), ['count 1']);
+    // Its start, arriving after the level (the SDK's order is unspecified), changes nothing.
+    host.harness.emit({ ...base, subtype: 'task_started', task_id: 'sh', run_id: 'r2', task_type: 'local_bash', description: 'tail the log', is_backgrounded: true } as SDKMessage);
+    await settle();
+    assert.deepEqual(activity(host.take()), []);
+    host.harness.calls.length = 0;
+    driver.end();
+    await settle();
+    assert.deepEqual(host.harness.calls, ['stopTask sh', 'close']);
+});
+
+void test('busy: an ambient task never counts, with or without is_backgrounded', async () => {
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    host.harness.emit(
+        { ...base, subtype: 'task_started', task_id: 'w', run_id: 'r1', task_type: 'monitor', description: 'live update', ambient: true } as SDKMessage,
+        result(S));
+    await settle();
+    assert.deepEqual(activity(host.take()), ['done 1']);
+});

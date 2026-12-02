@@ -1,6 +1,13 @@
 # The tests of the window's code. Those of its logic need NEXUS_WINDOW_LOGIC (CMakeLists.txt: it starts processes
 # through Prax's lib/process); the hitch detector's, the settings files' and the board scroller's build everywhere, native
 # Windows included; those that draw or set text need NEXUS_WINDOW.
+# Reply paragraphs do not leave one short word on the last line (src/reply_orphan.h). Pure logic, no window.
+add_executable(nexus_reply_orphan_tests test_reply_orphan.cpp)
+target_include_directories(nexus_reply_orphan_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(nexus_reply_orphan_tests PRIVATE ${NEXUS_WARNINGS})
+add_test(NAME reply_orphan_unit COMMAND nexus_reply_orphan_tests)
+set_tests_properties(reply_orphan_unit PROPERTIES LABELS unit)
+
 if(NEXUS_WINDOW_LOGIC)
     # The window's unit tests: pure logic only (no OS, no clock, no window, no network).
     add_executable(nexus_window_tests test_window.cpp)
@@ -271,9 +278,21 @@ if(NEXUS_WINDOW)
         -P "${PROJECT_SOURCE_DIR}/tests/policy/group_close.cmake")
     set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_input COMMAND nexus_input_tests)
+    add_test(NAME window_functional_reply_measure COMMAND nexus_input_tests --reply-measure)
+    set_tests_properties(window_functional_reply_measure PROPERTIES LABELS functional TIMEOUT 60)
+    # Sent bubbles of 2-4 lines use the narrowest width that keeps that line count.
+    add_test(NAME window_functional_sent_balance COMMAND nexus_input_tests --balance)
+    set_tests_properties(window_functional_sent_balance PROPERTIES LABELS functional TIMEOUT 60)
+    # A closed AI reply paragraph never ends on one short word alone; the streaming one keeps the greedy wrap; each
+    # break is shaped once (view.cpp orphanBreak).
+    add_test(NAME window_functional_reply_orphans COMMAND nexus_input_tests --reply-orphans)
+    set_tests_properties(window_functional_reply_orphans PROPERTIES LABELS functional TIMEOUT 60)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
     # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
     add_test(NAME window_functional_edges COMMAND nexus_input_tests --edges)
+    # A long AI reply's first line sits on the bubble's content top.
+    add_test(NAME window_functional_reply_band COMMAND nexus_input_tests --reply-band)
+    set_tests_properties(window_functional_reply_band PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_functional_notch PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_functional_edges PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_header_line COMMAND nexus_input_tests --header-line)
@@ -299,8 +318,12 @@ if(NEXUS_WINDOW)
     # arrows and a selection, the same bytes sent, several in the order added (Glenn, 2026-11-30).
     add_test(NAME window_functional_prompt_quotes COMMAND nexus_input_tests --prompt-quotes)
     set_tests_properties(window_functional_prompt_quotes PROPERTIES LABELS functional TIMEOUT 30)
+    # The person's own text is the regular weight in the prompt and in the sent bubble. Markdown strong stays bold.
+    # A quote stays the regular weight.
+    add_test(NAME window_functional_sent_weight COMMAND nexus_input_tests --sent-weight)
+    set_tests_properties(window_functional_sent_weight PROPERTIES LABELS functional TIMEOUT 30)
     # Markdown renders in the prompt as it is typed, as the sent bubble draws it (Glenn, 2026-12-01: "the idea is that
-    # markdown renders as it's typed"): emphasis italic at the prompt's weight, strong, inline code, its markers dimmed;
+    # markdown renders as it's typed"): emphasis italic at the prompt's regular weight, strong, inline code, its markers dimmed;
     # no jump, the caret and the selection exact. The shot draws his sentence in the bubble and the prompt.
     add_test(NAME window_functional_prompt_markdown COMMAND nexus_input_tests --prompt-markdown)
     set_tests_properties(window_functional_prompt_markdown PROPERTIES LABELS functional TIMEOUT 30)
@@ -367,7 +390,7 @@ if(NEXUS_WINDOW)
     set_tests_properties(keyboard_frames_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # Switching an AI's account (src/account_menu.h): the menu a press on the active AI's tab opens under its highlight,
-    # its gesture, layout and still frames, and the /account, /login and /logout commands, over the real frame code, a
+    # its gesture, layout and still frames, and the /account, /select and /logout commands, over the real frame code, a
     # kit with no window and a fake link. The system's fonts, made-up time.
     add_executable(nexus_account_menu_tests test_account_menu.cpp)
     target_compile_options(nexus_account_menu_tests PRIVATE ${NEXUS_WARNINGS})

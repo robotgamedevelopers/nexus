@@ -49,6 +49,12 @@ constexpr int kExitBusy = 4;        // another handover held the lock on handove
 constexpr int kExitRolledBack = 5;  // the target build failed to reach SERVING; rolled back to `previous`, now serving
 constexpr int kExitDeferred = 6;    // work outlasted the drain (it withdrew): nothing cut, the old build serves on
 
+// The line a handover writes when `--interrupt` stopped work that was still running (a turn, a background agent,
+// shell or monitor), so that no report after it says the handover came at a quiet point (install's "handed over").
+inline constexpr const char* kInterruptStoppedWork =
+    "--interrupt: work still running after the grace was stopped (an open turn or background work); each AI with "
+    "background work is told what was ended at its next prompt";
+
 constexpr std::uint64_t kLockWaitMs = 60'000;
 constexpr std::uint64_t kLockRetryMs = 10;
 constexpr std::uint64_t kStartMs = 30'000;

@@ -439,6 +439,20 @@ class Broker(unittest.TestCase):
             with self.assertRaises(ValueError):
                 broker_tools.fleet_machines(("/v",))
 
+    def test_a_field_nexus_ssh_does_not_take_is_named_with_the_ones_it_does(self):
+        # Emma, 2026-12-02: localPath and remotePath (for path and remote) got a refusal that named neither.
+        async def runner(argv, cwd):
+            raise AssertionError("ssh ran")
+
+        with tempfile.TemporaryDirectory() as root, mock.patch("sys.stderr"):
+            result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "copy_to", "host": "hetzner2",
+                                                                 "localPath": "a", "remotePath": "/tmp/a"},
+                                                   ai="stella", home=root, registry=None, runner=runner))
+        self.assertTrue(result["isError"])
+        text = result["content"][0]["text"]
+        self.assertIn("localPath, remotePath", text)
+        self.assertIn("path, remote", text)
+
     def test_this_machine_by_its_names_and_its_addresses(self):
         class Probe:
             local = ()

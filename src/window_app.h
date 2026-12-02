@@ -177,6 +177,7 @@ struct TranscriptStyle {
     float glyphPeak = 1, glyphSeconds = 0.4f, glyphStagger = 0.055f;
     float personFlashPeak = 1, personFlashSeconds = 0.45f;
     float replyWidth = 100.0f / 1.5f;
+    float replyMeasure = 75.f; // characters; AI reply paragraphs and bullets share this line (reply_measure)
     std::optional<unsigned> scannerInk;
     float highlightEnergy = 2.5f, highlightSeconds = 4, flashSeconds = 0.22f;
     MotionCurve scannerCurve{{0, 0}, {0.5, 1}, {1, 0}};
@@ -192,6 +193,12 @@ struct TranscriptStyle {
     bool conversationPanel = true;
     bool operator==(const TranscriptStyle&) const = default;
 };
+
+// Pixel width of `chars` body-face characters. Those characters are about half the body size wide (view.cpp heightOf).
+inline float replyMeasurePx(float chars, float bodySize, float scale) {
+    const float n = chars < 1.f ? 1.f : chars;
+    return n * 0.5f * bodySize * scale;
+}
 
 // A transcript_style object, as the window policy gives it (docs/policy.md): false, with the reason, when malformed.
 bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why);

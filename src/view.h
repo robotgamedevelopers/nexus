@@ -215,11 +215,11 @@ struct HideAnchor {
     float into = 0;
 };
 
-// The account menu that drops from the active AI's tab, and the /account, /login and /logout dialogs (account_menu.h,
+// The account menu that drops from the active AI's tab, and the /account, /select and /logout dialogs (account_menu.h,
 // docs/accounts.md "Switching accounts"). The menu's gesture is fed the pointer by routeAccountMenu before the tab strip
 // sees it; the menu draws below the tab's highlight and changes nothing about the tab.
 struct AccountMenuView {
-    enum class Dialog : std::uint8_t { None, Account, Login, Select, SelectLogin, Logout };
+    enum class Dialog : std::uint8_t { None, Account, Select, Logout };
     AccountMenuGesture gesture;
     std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it is open
     std::vector<AccountMenuRow> rows;           // the rows it opened with
@@ -231,7 +231,7 @@ struct AccountMenuView {
     std::vector<PrLayoutNode> rowTexts;         // each row's text
     Dialog dialog = Dialog::None;               // the dialog that shows
     std::size_t loginHighlighted = 0;           // keyboard selection in the centered sign-in card
-    bool slotPicker() const { return dialog == Dialog::Login || dialog == Dialog::Select || dialog == Dialog::SelectLogin; }
+    bool slotPicker() const { return dialog == Dialog::Select; }
     bool dialogShown = false;                   // a dialog showed last round
     std::size_t dialogTab = ~std::size_t(0);    // the Tab::id it was opened on
     std::vector<AccountMenuRow> dialogRows;     // its rows
@@ -291,9 +291,12 @@ struct View {
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
     // down, or a switch is on its way.
     std::function<std::optional<std::vector<AccountMenuRow>>()> accountMenuRows;
-    std::function<std::vector<AccountMenuRow>(bool onlySignedOut)> accountLoginRows;
+    // The /select card's rows: every account linked to the active AI, signed in or not, the current one marked.
+    std::function<std::vector<AccountMenuRow>()> accountLoginRows;
     std::function<void(const std::string&)> switchAccount;          // the active AI's session goes to this account
+    // Signs in to the account and leaves the session where it is (the sign-in card's own sign-in, FrameHost::startLogin).
     std::function<void(const std::string&)> loginAccount;
+    // /select: the session goes to the account, signed in to first when it is signed out (FrameHost::startLogin).
     std::function<void(const std::string&)> selectAccount;
     // /logout: the active AI's current account, its email, and where the AI goes after (empty: the sign-in prompt).
     std::function<bool(std::string&, std::string&, std::string&)> logoutTarget;
@@ -385,8 +388,17 @@ struct View {
     std::vector<PrLayoutNode> promptQuoteBars;  // the bars drawn beside the prompt's quotes this round, in draft order
     // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
     std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
+    // A sent bubble's balanced width (balancedSentMaxWidth) by its text, face and room, emptied past 512, so a bubble is
+    // measured once, not per round: a round that draws it again only looks it up.
+    std::unordered_map<std::string, float> balancedWidths;
+    // An AI paragraph's orphan break (view.cpp orphanBreak) by its text, faces and width, emptied past 512: the shaping
+    // runs once per paragraph and width, never per round.
+    std::unordered_map<std::string, std::size_t> orphanBreaks;
+    // Text layouts made to typeset bubbles (balance, orphans) since the view began; a round served from the caches adds
+    // none (window_functional_sent_balance, window_functional_reply_orphans).
+    std::size_t typesetLayouts = 0;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
-    // Faces a run's look needs that no kit role has (the prompt's bold, bold italic for emphasis in bold text), each
+    // Faces a run's look needs that no kit role has (a bold prompt, bold italic for emphasis in bold text), each
     // made once for its family and style (madeFace).
     struct MadeFace {
         const PrFontFamily* family;
@@ -728,7 +740,7 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
 // active AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a press
 // at the origin and the movement; a lift on a row chooses it.
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event);
-// Opens a dialog on the active AI's tab: Account (/account), Login (/login) or Logout (/logout). False, with
+// Opens a dialog on the active AI's tab: Account (/account), Select (/select) or Logout (/logout). False, with
 // view.problem saying why, when there is nothing to show.
 bool openAccountDialog(View& view, AccountMenuView::Dialog dialog);
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent);

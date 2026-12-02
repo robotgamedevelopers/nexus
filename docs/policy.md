@@ -145,16 +145,16 @@ style, never bigger; a long email is cut with "…", never wrapped.
 | `padding_x` | 14 | points either side of a row's text |
 | `radius` | 10 | the menu's corner radius |
 | `max_width_em` | 22 | the widest the menu grows, in the tab label's em |
-| `dialog_text_em` | 16 | the widest a row's text is in the `/account` and `/login` dialogs, in their text's em; longer is cut with "…" |
+| `dialog_text_em` | 16 | the widest a row's text is in the `/account` and `/select` dialogs, in their text's em; longer is cut with "…" |
 | `tab_move_threshold` | 12 | points sideways from the press past which the press becomes the tab's move |
 | `fill`, `ink` | `#2a2a2a`, `#ffffff` | the menu and its text |
 | `hover_fill`, `hover_opacity` | `#86c5ff`, 0.5 | the row under the finger |
 | `mark`, `mark_ink` | `✓`, `#86c5ff` | the current account's mark |
 
-`/account` and `/login` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
-argument is `account`, `login` or `logout`, with or without words after them. The window's `ui` carries
-`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/select ` and
-`/login `.
+`/account` and `/select` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
+argument is `account`, `select` or `logout`, with or without words after them; they fire with the sign-in card up
+too. The window's `ui` carries `login_accounts`, the `/select` card's rows as shown (emails), which Tab completes
+after `/select `.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -320,7 +320,9 @@ slot in the host's one ledger, counted with every other build on the machine, an
 
 - Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
-  (the whole disk). A limited AI keeps `:minimal` and its own directory.
+  (the whole disk). A limited AI keeps `:minimal` and its own directory. Both read the system perl runtime
+  (`/System/Library/Perl`, read only), which `:minimal` leaves out and `/usr/bin/shasum` and the other `/usr/bin` perl
+  scripts need to start.
 - Claude, for an AI that is not limited (`drivers/claude/src/wall.ts` `processWallDirs`): its sandbox and file tools
   get a limited AI's reads and writes, widened to the wall's directories, never all of the home directory. A wall
   directory that holds or is inside a path the driver protects (the session's own `.claude` settings, `~/.nexus`, a
@@ -376,7 +378,7 @@ appearance by tab. The shipped profile uses these defaults:
 }
 ```
 
-`fill` colors the sender’s bubble and `ink` colors the reply text. The conversation panel uses the tab strip fill and the prompt width. Set `reply_width` to a percentage from 1 to 100 (default two thirds). Set `conversation_panel` or `markdown` to false to disable the panel or Markdown rendering. Set `person_ink` to give sent and queued
+`fill` colors the sender’s bubble and `ink` colors the reply text. The conversation panel uses the tab strip fill and the prompt width. Set `reply_width` to a percentage from 1 to 100 (default two thirds). Set `reply_measure` to the line length of an AI reply in characters, from 1 to 400 (default 75 when unset). Paragraphs and bullets both wrap at that measure, never wider than `reply_width`. `reply_width` still sizes code blocks, tables, images, tool lines and notice bubbles. Set `conversation_panel` or `markdown` to false to disable the panel or Markdown rendering. Set `person_ink` to give sent and queued
 messages their own text color. Omitting it uses `ink` for both speakers. `notice_ink` sets the notice color and
 `status_ink` sets the status text color, including the words around the address in an account-switch notice.
 `switch_email_ink` set the address color in that notice; the shipped window now draws an account switch as a light blue bubble in bold white (docs/accounts.md), so it no longer applies. Colors accept six hexadecimal digits after `#`. The corner radius
@@ -698,7 +700,7 @@ window's `prompt_command` (which keeps the account reminder's Enter and the wind
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
 A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
-account commands (`/select`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
+account commands (`/select`, `/account`) bind Enter and Command-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
 is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
 command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
@@ -709,8 +711,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 |:--|:--|
 | `/help <anything>` | opens help |
 | `/account <anything>` | opens the account dialog |
-| `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
-| `/login <email>` | starts that account's sign-in, as choosing it on the card does; none of this AI's: the same line |
+| `/select <email>` | switches to that account (its email or name), signing in to it first when it is signed out, as choosing it on the card does; none of this AI's: "No account x here. Accounts: a, b" |
 | `/logout <anything>` | one line: it takes nothing after it |
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
 | `/loud <anything>` | one line: it takes nothing after it |
@@ -719,6 +720,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/close <anything>` | one line: type `/close` alone, it asks first |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
 | `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /select <email>.", never sent |
+| `/login <anything>` | removed (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the same thing exactly"): one line, "Use /select <email>.", never sent |
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
@@ -726,8 +728,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/info` | server | no | answers | answers |
 | `/usage` | server | no | answers what is known | answers what is known |
 | `/account` | window | no | opens its dialog | opens its dialog |
-| `/select`, `/select <email>` | window | no | dialog, or switches to the email given | dialog, or switches |
-| `/login`, `/login <email>` | window | no | opens its card, or signs in to the account given | opens its card, or signs in |
+| `/select`, `/select <email>` | window | no | its card, or switches to the email given (signing in first) | its card, or switches |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
 | `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
@@ -994,8 +995,8 @@ The scanner takes `scanner_pause` seconds before collapsing, uses `scanner_ease`
 Set `prompt_style.caret_gap` to the trailing space in points between typed text and the prompt cursor. The keyboard profile uses 2 points.
 
 The basic inline styles render in the prompt as they are typed, as the person's bubble will draw them once sent:
-`*emphasis*` and `_emphasis_` in italic at the prompt's own weight (bold italic in the bold prompt, and so in the
-person's bold bubble), `**strong**` in bold, `***strong emphasis***` in bold italic (in an AI's reply too), and inline
+`*emphasis*` and `_emphasis_` in italic at the prompt's own weight (the regular weight, and so in the
+person's bubble), `**strong**` in bold, `***strong emphasis***` in bold italic (in an AI's reply too), and inline
 code in the bubble's monospace face on `transcript_style.code_fill`, from the frame the closing marker is typed. A
 finished span's markers are hidden; they come back, dimmed by `ui_style.prompt_markup_opacity`, while the caret is
 in the span or on either edge of it, or a selection overlaps it (the caret that just typed the closing marker leaves
@@ -1012,7 +1013,7 @@ Strikethrough is drawn nowhere: `~~` is plain text in the bubbles and the prompt
 
 The window policy can return a `sounds` object with `tab` and `confirm` cues. Each has `from_hz`, `to_hz`, `duration_ms`, and `gain` (0–1). Omit a cue or set its gain to zero to silence it.
 
-`prompt_style.text_peak` sets steady HDR brightness for the entire draft, capped by display headroom. The keyboard profile uses `prompt_style.bold` for the editor and `transcript_style.person_bold` for the person's messages. In `transcript_style`, `person_flash_peak` and `person_flash_seconds` set the initial brightness and fade of a submitted message. `glyph_peak`, `glyph_seconds`, and `glyph_stagger` control an optional short-lived glow of newly streamed reply text. The shipped `glyph_peak` is 1, so new AI text has no HDR flash. Peak brightness is a linear-light multiplier capped by the display's available HDR headroom. A peak of 1 disables the corresponding effect. Reduced Motion disables both.
+`prompt_style.text_peak` sets steady HDR brightness for the entire draft, capped by display headroom. The keyboard profile ships `prompt_style.bold` and `transcript_style.person_bold` off, so the person's own text is the regular weight in the editor and in the person's messages; either flag still turns that text bold, and markdown bold stays bold. In `transcript_style`, `person_flash_peak` and `person_flash_seconds` set the initial brightness and fade of a submitted message. `glyph_peak`, `glyph_seconds`, and `glyph_stagger` control an optional short-lived glow of newly streamed reply text. The shipped `glyph_peak` is 1, so new AI text has no HDR flash. Peak brightness is a linear-light multiplier capped by the display's available HDR headroom. A peak of 1 disables the corresponding effect. Reduced Motion disables both.
 
 The client profile's `clear_draft_keys` binds the `clear_composer` action, which clears the active AI's draft and all its locally staged bubbles in one press. The defaults cover Command with either the Mac Delete key (Backspace) or forward Delete.
 

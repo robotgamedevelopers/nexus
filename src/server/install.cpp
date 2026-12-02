@@ -557,8 +557,16 @@ int Engine::run(const std::string& hash, Result& r) {
                             std::to_string(before_.processes.services.size()) +
                             " services went on, the same processes");
         } else if (before_.serving) {
-            r.out.push_back("handed over at a quiet point: no turn or background agent was open; drivers start again at "
-                            "the next prompt, and services were started again by the new server");
+            // Said only when it is true: a handover whose --interrupt stopped running work said so (its own line,
+            // above), and this line says the same, never "a quiet point" (Rowan, 2026-12-02: an scp cut at 73 of 104
+            // MB under "no turn or background agent was open").
+            const bool cut = std::find(r.out.begin(), r.out.end(), handover::kInterruptStoppedWork) != r.out.end();
+            r.out.push_back(cut ? "handed over by --interrupt: the work still running after the grace was stopped; "
+                                  "drivers start again at the next prompt, and services were started again by the new "
+                                  "server"
+                                : "handed over at a quiet point: no turn or background work (agent, shell or monitor) "
+                                  "was running; drivers start again at the next prompt, and services were started "
+                                  "again by the new server");
         }
         r.exit = kExitOk;
         emit("confirmed");

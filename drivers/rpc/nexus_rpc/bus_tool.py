@@ -62,6 +62,10 @@ STATUS_TOOL = {"name":STATUS,"description":"See Nexus peers and delivery status 
                               "required":["action"],"additionalProperties":False}}
 
 
+STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS) + "; delivery also takes id, the "
+                  "nx-... id its send receipt gave, and the others take nothing else.")
+
+
 def status_action(args):
     """The status query's action line, or None for an invalid query: delivery takes the id of a sent message."""
     if not isinstance(args, dict) or args.get("action") not in ACTIONS:

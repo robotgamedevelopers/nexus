@@ -3,8 +3,9 @@ steer_answer, steered_end, reap, end_tree; nexus_rpc.backends: codex, codex_prom
 walk, and writes its trace as a TLA+ module (TurnStopTraceData.tla) for models/TurnStopTrace.tla, under which TLC
 checks that the trace is a behaviour of models/TurnStop.tla.
 
-    python3 turn_walk.py <seed> <steps> <out.tla> [--faulty-ends-unanswered | --faulty-interrupt-kills |
-                                                   --faulty-tool-survives]
+    python3 turn_walk.py <seed> <steps> <out.tla> [--antigravity] [--faulty-ends-unanswered |
+                                                   --faulty-interrupt-kills | --faulty-tool-survives |
+                                                   --faulty-held-behind-agents]
 
 The walk plays Codex's app server in this process (wake_walk.App, as recorded in fixtures/codex-0.167.2-*.json): the
 harness's turn, a tool command it runs in a process group of its own (a row of the process table the driver reads,
@@ -28,6 +29,15 @@ into the turn (TurnStop.tla "endsunanswered"); --faulty-interrupt-kills one that
 interrupting the turn, which ends the harness and its sub-agents ("interruptkills"); --faulty-tool-survives one that
 ends the harness's group only, so a tool command in a group of its own outlives the stopped turn ("toolsurvives").
 TLC must reject each one's trace: the binding can fail.
+
+--antigravity, a seed above 100, or the fault held-behind-agents walks Antigravity's backend instead (TurnStop.tla
+Queues; driver.QUEUES), over its ACP server as child_agents_walk.Harness plays it, which holds each session/prompt
+open as agy holds one while its sub-agents run (fixtures/antigravity-1.5.16-subagent-prompt-during.json): the turn's
+own prompt and each message written into the turn as a prompt of its own, answered in order, the oldest unanswered
+the one the harness runs. Its sub-agents are that open prompt (agy reports no end of one), so the walk spawns none.
+--faulty-held-behind-agents walks the driver before 2026-12-02, which, once the turn's own prompt was answered, held
+every message the server wrote until the prompts written into the turn were answered, that is until agy's sub-agents
+ended ("heldbehindagents").
 """
 
 import argparse
@@ -41,13 +51,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+from child_agents_walk import Harness, Provider as AcpProvider
 from nexus_rpc import backends, codex_account, driver
 from wake_walk import App, Clock, Provider
 
 AGENTS = [f"a{i}" for i in range(1, 201)]
 MAX_QUEUE = 200     # TurnStop.tla MaxQueue: the queue's bound and the messages written into turns, in all
 TOOL_PID = 990001   # the tool command's process, in a group of its own: a row of the walk's process table only
-FAULTS = ("ends-unanswered", "interrupt-kills", "tool-survives")
+FAULTS = ("ends-unanswered", "interrupt-kills", "tool-survives", "held-behind-agents")
 
 
 class SteeredApp(App):
@@ -69,6 +80,39 @@ class SteeredApp(App):
             self.send({"id": f"{driver.STEER}{ident}", "result": {}})
         else:
             self.send({"id": f"{driver.STEER}{ident}", "error": {"code": -32600, "message": "no active turn to steer"}})
+
+
+class QueuedApp(Harness):
+    """Antigravity's ACP server: each session/prompt held open until the walk answers it, the turn's own (`ahead`) and
+    each the driver writes into the turn, which agy runs in the order written."""
+
+    def __init__(self, rng):
+        super().__init__("antigravity", rng)
+        self.steers = []    # the steer prompts written to this server, unanswered, oldest first
+        self.ahead = False  # the turn's own prompt is unanswered
+
+    def request(self, msg):
+        if msg.get("method") == "session/prompt" and isinstance(msg.get("id"), str):
+            self.steers.append(int(msg["id"].removeprefix(driver.STEER)))
+            return
+        if msg.get("method") == "session/prompt":
+            self.ahead = True
+        super().request(msg)
+
+    def running(self):
+        """The steer the harness runs: the oldest unanswered, once the turn's own prompt is answered."""
+        return None if self.ahead or not self.steers else self.steers[0]
+
+    def complete(self):
+        self.ahead = False
+        self.finish_turn(True)
+
+    def reply(self, ident, ok):
+        self.steers.remove(ident)
+        if ok:
+            self.send({"id": f"{driver.STEER}{ident}", "result": {"stopReason": "end_turn"}})
+        else:
+            self.send({"id": f"{driver.STEER}{ident}", "error": {"code": -32603, "message": "prompt refused"}})
 
 
 class Signals:
@@ -94,7 +138,9 @@ class Signals:
 
 
 class Walk:
-    def __init__(self, seed, steps, faulty, room):
+    def __init__(self, seed, steps, faulty, room, harness="codex"):
+        self.harness_name = harness
+        self.queues = harness in driver.QUEUES
         self.rng = random.Random(seed)
         self.steps = steps
         self.faulty = faulty
@@ -140,19 +186,23 @@ class Walk:
         return "dead" if self.dead else "up"
 
     def msgs(self):
+        """The messages waiting in the driver, written and not taken in, refused, and (QUEUES) taken in and running,
+        their answer not yet come: written, out of the queue, unanswered."""
         t = self.turn
         if not self.running or t is None:   # after its done the queue is the server's
-            return 0, 0, 0
-        flight, refused = len(t.flight), len(t.refused)
-        return len(t.steers) - flight - refused, flight, refused
+            return 0, 0, 0, 0
+        queued = {i for i, _ in t.steers}
+        running = len([i for i in t.flight if i not in queued])
+        flight, refused = len(t.flight) - running, len(t.refused)
+        return len(t.steers) - flight - refused, flight, refused, running
 
     def record(self, op, a=""):
-        inbox, flight, refused = self.msgs()
+        inbox, flight, refused, running = self.msgs()
         self.records.append({
             "op": op, "a": a, "turn": self.s_turn, "asked": self.asked, "driver": self.d(),
             "harness": self.harness(), "tool": "running" if self.tool else "none", "queue": self.queue,
             "agents": "running" if self.turn is not None and self.turn.children > 0 else "none",
-            "inbox": inbox, "flight": flight, "refused": refused})
+            "inbox": inbox, "flight": flight, "refused": refused, "running": running})
 
     def flush(self):
         """Records the step under way as the state stands: called before a step of the driver's own that it led to."""
@@ -194,10 +244,10 @@ class Walk:
 
     def start_driver(self):
         args = argparse.Namespace(
-            harness="codex", binary="/walk/codex", account="walk", cwd=str(self.room), project_root=None,
-            limit=None, write_dir=[], keep_out=[], no_sandbox=True, bus_sender=None, git_alias=None, resume=None,
-            model=None, effort=None, provider=Provider, work_routes=None, instructions="Walk.",
-            account_home=self.room)
+            harness=self.harness_name, binary=f"/walk/{self.harness_name}", account="walk", cwd=str(self.room),
+            project_root=None, limit=None, write_dir=[], keep_out=[], no_sandbox=True, bus_sender=None, git_alias=None,
+            resume=None, model=None, effort=None, provider=AcpProvider if self.queues else Provider, work_routes=None,
+            instructions="Walk.", account_home=self.room)
         self.reader = asyncio.StreamReader(limit=driver.LIMIT + 1)
         self.serving = asyncio.ensure_future(driver.serve(args, self.reader))
 
@@ -247,12 +297,14 @@ class Walk:
             real_end_tree(tree, keep)
 
         async def subprocess_exec(*command, **kwargs):
-            walk.app = SteeredApp()
+            walk.app = QueuedApp(walk.rng) if walk.queues else SteeredApp()
             return walk.app.proc
 
         async def to_thread(f, *a, **k):
             return f(*a, **k)
 
+        if walk.faulty == "held-behind-agents":
+            driver.QUEUES = set()   # the driver before 2026-12-02: nothing written into the turn once its prompt ends
         driver.Turn.__init__, driver.Turn.run, driver.Turn.steered_end = init, run, steered_end
         driver.Turn.reaped, driver.Turn.steer_answer = reaped, steer_answer
         driver.reap, driver.end_tree = reap, end_tree
@@ -292,7 +344,7 @@ class Walk:
             c += [(("tool", ""), 2)] if not self.tool else []
             c += [(("complete", ""), 3)] if not self.tool else []
             fresh = [a for a in AGENTS if a not in self.spawned]
-            c += [(("spawn", fresh[0]), 1)] if fresh and self.turn.children == 0 else []
+            c += [(("spawn", fresh[0]), 1)] if fresh and self.turn.children == 0 and not self.queues else []
         if self.tool:
             c += [(("tool-ends", ""), 2)]
         # A sub-agent ends while the driver reads the harness's events: in its turn, or on the host kept for it after
@@ -301,7 +353,12 @@ class Walk:
             c += [(("agent-ends", a), 1) for a in self.agents()]
         if self.s_turn == "running" and self.written < MAX_QUEUE:
             c += [(("steer", ""), 4)]
-        if self.app is not None and self.app.alive and d in ("working", "ending"):
+        if self.queues and self.app is not None and self.app.alive and d in ("working", "ending"):
+            # The steer agy runs is answered (once its sub-agents end); one behind it may be refused.
+            running = self.app.running()
+            c += [(("answer", str(running)), 3)] if running is not None and d == "ending" else []
+            c += [(("refuse", str(ident)), 1) for ident in self.app.steers if ident != running]
+        elif self.app is not None and self.app.alive and d in ("working", "ending"):
             for ident in sorted(self.app.steers):
                 c += [(("accept", str(ident)), 3), (("refuse", str(ident)), 1)]
         if self.s_turn == "running" and not self.asked:
@@ -330,7 +387,10 @@ class Walk:
         elif op == "tool-ends":
             self.tool = False
         elif op == "complete":
-            self.app.end_turn("completed")
+            if self.queues:
+                self.app.complete()
+            else:
+                self.app.end_turn("completed")
         elif op == "spawn":
             self.spawned.add(a)
             self.app.spawn(a)
@@ -340,6 +400,8 @@ class Walk:
             self.ident += 1
             self.written += 1
             self.feed({"kind": "steer", "turn": self.last, "id": self.ident, "text": f"Steer {self.ident}"})
+        elif op in ("accept", "refuse", "answer") and self.queues:
+            self.app.reply(int(a), op != "refuse")
         elif op in ("accept", "refuse"):
             self.app.answer(int(a), op == "accept")
         elif op == "press":
@@ -378,16 +440,18 @@ def tla(value):
     return json.dumps(value)
 
 
-FIELDS = ("op", "turn", "asked", "driver", "harness", "tool", "queue", "agents", "inbox", "flight", "refused")
+FIELDS = ("op", "turn", "asked", "driver", "harness", "tool", "queue", "agents", "inbox", "flight", "refused",
+          "running")
 
 
-def write(records, out):
+def write(records, out, queues=False):
     rows = ["[" + ", ".join(f"{k} |-> {tla(r[k])}" for k in FIELDS) + "]" for r in records]
     Path(out).write_text(
         "------------------------- MODULE TurnStopTraceData -------------------------\n"
         "\\* Written by drivers/rpc/turn_walk.py: a trace of the real rpc driver's turn, steering and stop, for\n"
         "\\* TurnStopTrace.tla.\n"
         f"TraceMaxQueue == {MAX_QUEUE}\n"
+        f"TraceQueues == {tla(queues)}\n"
         "Trace == <<\n    " + ",\n    ".join(rows) + "\n>>\n"
         "=============================================================================\n")
 
@@ -395,20 +459,24 @@ def write(records, out):
 def main():
     logging.disable(logging.WARNING)     # the fake app server has no model catalog (backends.refresh_choices says so)
     seed, steps, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-    faulty = None
+    faulty, harness = None, "codex"
     for arg in sys.argv[4:]:
-        if arg.removeprefix("--faulty-") in FAULTS and arg.startswith("--faulty-"):
+        if arg == "--antigravity":
+            harness = "antigravity"
+        elif arg.removeprefix("--faulty-") in FAULTS and arg.startswith("--faulty-"):
             faulty = arg.removeprefix("--faulty-")
         else:
             raise SystemExit(f"turn_walk.py: unknown argument {arg}")
+    if seed > 100 or faulty == "held-behind-agents":
+        harness = "antigravity"     # how tests/driver/CMakeLists.txt asks for it: tlc.cmake passes a seed and a fault
     with tempfile.TemporaryDirectory(dir=Path(out).resolve().parent) as room:
-        walk = Walk(seed, steps, faulty, Path(room))
+        walk = Walk(seed, steps, faulty, Path(room), harness)
         loop = asyncio.new_event_loop()
         try:
             loop.run_until_complete(walk.main())
         finally:
             loop.close()
-    write(walk.records, out)
+    write(walk.records, out, walk.queues)
     kinds = {}
     for r in walk.records:
         kinds[r["op"]] = kinds.get(r["op"], 0) + 1

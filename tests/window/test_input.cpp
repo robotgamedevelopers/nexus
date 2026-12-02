@@ -1663,7 +1663,8 @@ Edges transcriptEdges(Harness& h, bool held) {
     // The reply's parts by name: a heading, paragraphs and the code block start on the edge.
     for (const auto* text : {"The roadmap", "The paper is on the roadmap as a new row in the Width area.",
              "The roadmap page is regenerated and its check passes.", "nova-roadmap check"}) {
-        const auto found = h.findTextStarting(h.window(), text);
+        // By its first words: an orphan break draws a paragraph as two leaves, the first of them its opening.
+        const auto found = h.findTextStarting(h.window(), std::string(text).substr(0, 24));
         CHECK(found);
         if (found) {
             const float at = h.bounds(found).left;
@@ -2747,7 +2748,7 @@ float caretX(const Harness& h) {
 // The owner's sentence typed into the prompt (Glenn, 2026-12-01: "This is testing markdown *cursive*. Notice how it
 // doesn't work in prompt.", "Can you fix this please.", "the idea is that markdown renders as it's typed" and "I thought
 // you would just remove or hide the extra characters and just render the markdown"): from the very frame the closing
-// marker is typed, "cursive" is italic at the prompt's own weight (bold italic) and both asterisks are out of sight;
+// marker is typed, "cursive" is italic at the prompt's own weight (the regular weight) and both asterisks are out of sight;
 // nothing on the line moves up or down, the text before the word does not move, and the prompt keeps its height. The
 // draft, and so what is sent, is what was typed, the asterisks in it.
 void promptDrawsEmphasisAsTyped() {
@@ -2755,13 +2756,13 @@ void promptDrawsEmphasisAsTyped() {
     h.frame();
     h.frame();
     using List = std::vector<std::string>;
-    CHECK(h.look.prompt.bold && h.look.transcriptStyle.markdown);
-    const float bold = h.look.ui.bold_weight;
+    CHECK(!h.look.prompt.bold && h.look.transcriptStyle.markdown);
+    const float regular = h.look.ui.normal_weight;
     const std::string upTo = "This is testing markdown *cursive";
     h.type(upTo.c_str());
     auto faces = promptFaces(h);
     // Unclosed, the asterisk is text, in sight, and nothing is italic.
-    CHECK(faces.size() == 1 && upright(faces.front()) && faces.front().style.weight == bold);
+    CHECK(faces.size() == 1 && upright(faces.front()) && faces.front().style.weight == regular);
     CHECK(markupRanges(h, promptPaint(h)).empty());
     const auto line = faces.front().box;
     const auto prompt = h.bounds(h.view.prompt);
@@ -2770,8 +2771,8 @@ void promptDrawsEmphasisAsTyped() {
     CHECK(promptText(faces) == upTo + "*");
     CHECK((hiddenTexts(faces) == List{"*", "*"}));
     const auto lead = faceFor(faces, "This is testing markdown "), word = faceFor(faces, "cursive");
-    CHECK(upright(lead) && lead->style.weight == bold);
-    CHECK(italic(word) && word->style.weight == bold);
+    CHECK(upright(lead) && lead->style.weight == regular);
+    CHECK(italic(word) && word->style.weight == regular);
     if (!lead || !word) return;
     for (const auto& f : faces) {
         if (outOfSight(f)) continue;
@@ -2819,6 +2820,7 @@ void promptFacesMatchTheBubble() {
     h.frame();
     using List = std::vector<std::string>;
     const float bold = h.look.ui.bold_weight;
+    const float regular = h.look.ui.normal_weight;
     const auto paint = [&](const std::string& text) {
         h.model.set_draft(0, text);
         h.frame();
@@ -2836,10 +2838,10 @@ void promptFacesMatchTheBubble() {
         return leaf ? std::optional<LeafFace>(leafFace(h, leaf)) : std::nullopt;
     };
     auto faces = paint("an _italic_ word");
-    CHECK(italic(faceFor(faces, "italic")) && faceFor(faces, "italic")->style.weight == bold);
+    CHECK(italic(faceFor(faces, "italic")) && faceFor(faces, "italic")->style.weight == regular);
     CHECK((hiddenTexts(faces) == List{"_", "_"}));
     auto bubble = sent(EntryKind::Person, "an _italic_ word", "italic");
-    CHECK(italic(bubble) && bubble->style.weight == bold);
+    CHECK(italic(bubble) && bubble->style.weight == regular);
     faces = paint("a *half");
     CHECK(!h.view.promptBuffer && faces.size() == 1 && upright(faces.front()));
     faces = paint("a _half and a **half");
@@ -3026,7 +3028,7 @@ void promptMarkersShowWhileEditingThere() {
         FrameHost host;
         host.ui = h.ui; host.model = &h.model; host.view = &h.view;
         const PrVec2 at{r.left + (r.right - r.left) * 0.3f, (r.top + r.bottom) / 2};
-        for (auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+        for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_PointerDown), PrAppEventKind(PrAppEventKind_PointerUp)}) {
             const auto e = pointerEvent(kind, at);
             if (!host.event(e)) h.push(e);
             h.frame();
@@ -3040,7 +3042,7 @@ void promptMarkersShowWhileEditingThere() {
             CHECK(prLayoutNodeTextRangeBoxes(h.tree, word->node, 3, 4, PrLayoutCoordinates_Viewport, &box, 1) == 1);
             const auto w = prLayoutRectToPx(box);
             const PrVec2 on{w.left + (w.right - w.left) * 0.3f, (w.top + w.bottom) / 2};
-            for (auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+            for (const PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_PointerDown), PrAppEventKind(PrAppEventKind_PointerUp)}) {
                 const auto e = pointerEvent(kind, on);
                 if (!host.event(e)) h.push(e);
                 h.frame();
@@ -3177,6 +3179,65 @@ void toolLinesShowLinks() {
     CHECK(opened.size() == 3);
 }
 
+// A long AI reply's first line sits on the bubble's content top: no empty band above it.
+void longReplyFirstLineSitsOnTheBubble() {
+    Harness h;
+    h.extent = h.view.extent = {1200, 900};
+    const std::string shortReply = "Hi";
+    const std::string longReply =
+        "Alpha starts this long reply and keeps going with enough words that the paragraph wraps inside the bubble.\n\n"
+        "Beta is the second paragraph, still in the same bubble.";
+    h.model.append(0, {EntryKind::AI, shortReply});
+    h.model.append(0, {EntryKind::AI, longReply});
+    h.frame();
+    const auto entries = h.entries();
+    CHECK(entries.size() == 2);
+    if (entries.size() != 2) return;
+    const auto gapOf = [&](PrLayoutNode entry, const std::string& prefix) {
+        const PrLayoutNode bubble = prLayoutNodeFirstChild(h.tree, entry);
+        const PrLayoutNode leaf = h.findTextStarting(entry, prefix);
+        CHECK(bubble != kPrLayoutNodeNone && leaf != kPrLayoutNodeNone);
+        if (bubble == kPrLayoutNodeNone || leaf == kPrLayoutNodeNone) return 0.f;
+        const PrStringView whole = prLayoutNodeText(h.tree, leaf);
+        PrLayoutRect lines[8]{};
+        const uint32_t count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(whole.size),
+            PrLayoutCoordinates_Viewport, lines, 8);
+        CHECK(count >= 1);
+        if (count < 1) return 0.f;
+        const float bubbleTop = h.bounds(bubble).top;
+        const float lineTop = prLayoutUnitToPx(lines[0].top);
+        return lineTop - bubbleTop;
+    };
+    const float shortGap = gapOf(entries[0], shortReply);
+    const float longGap = gapOf(entries[1], "Alpha");
+    CHECK(near(shortGap, 0));
+    CHECK(near(longGap, 0));
+    // A long reply that is one plain paragraph (one label at the measure) sits on the top as well, broken before an
+    // orphan or not: at 2400 wide, 16 words then "end." takes the orphan break (replyOrphansInTheWindow), 17 does not.
+    for (const int words : {16, 17}) {
+        Harness p;
+        p.extent = p.view.extent = {2400, 1600};
+        std::string plain;
+        for (int i = 0; i < words; ++i) plain += "word ";
+        plain += "end.";
+        p.model.append(0, {EntryKind::AI, plain});
+        p.frame();
+        const auto plainEntries = p.entries();
+        CHECK(plainEntries.size() == 1);
+        if (plainEntries.size() != 1) continue;
+        const PrLayoutNode bubble = prLayoutNodeFirstChild(p.tree, plainEntries[0]);
+        const PrLayoutNode leaf = p.findTextStarting(plainEntries[0], "word");
+        PrLayoutRect lines[8]{};
+        const uint32_t count = leaf ? prLayoutNodeTextRangeBoxes(p.tree, leaf, 0, 4, PrLayoutCoordinates_Viewport, lines, 8) : 0;
+        CHECK(count >= 1);
+        if (count < 1) continue;
+        const float gap = prLayoutUnitToPx(lines[0].top) - p.bounds(bubble).top;
+        if (!near(gap, 0)) std::fprintf(stderr, "reply band: plain reply of %d words starts %g below its bubble\n", words, gap);
+        CHECK(near(gap, 0));
+        CHECK((p.findText(plainEntries[0], "word end.") != kPrLayoutNodeNone) == (words == 16));
+    }
+}
+
 void longInlineCommandWrapsInTheReply() {
     const std::string lead = "The hook works.";
     const std::string prose = " I started it under Monitor with the full stream, using the new build's wrapper:";
@@ -3188,7 +3249,10 @@ void longInlineCommandWrapsInTheReply() {
         Harness h;
         h.extent = h.view.extent = {layout.width, 1400};
         h.view.askedTextSteps = layout.zoom;
-        h.model.append(0, {EntryKind::AI, intro});
+        // The reference runs on past "wrapper:" for lines more, so its last line (where the orphan rule may move a
+        // word) is far from it in both; up to "wrapper:" the two wrap word for word alike.
+        h.model.append(0, {EntryKind::AI, intro + " and then it ran on for a good while longer than anyone thought it would, "
+            "line after line of the same words, until it stopped at last on its own."});
         // A single LF before the backtick is a Markdown soft break. The paragraph's last word still fits
         // exactly where it would have appeared without the following inline command.
         h.model.append(0, {EntryKind::AI, intro + "\n`" + command + "`"});
@@ -3201,7 +3265,7 @@ void longInlineCommandWrapsInTheReply() {
         CHECK(entries.size() == 2);
         if (entries.size() != 2) continue;
         const auto wrapperPosition = [&](PrLayoutNode entry, const std::string& text) {
-            const auto body = h.findText(entry, text);
+            const auto body = h.findTextStarting(entry, text);
             const auto heading = h.findText(entry, lead);
             PrLayoutRect word{};
             CHECK(body && heading);
@@ -3222,9 +3286,12 @@ void longInlineCommandWrapsInTheReply() {
             PrLayoutCoordinates_Viewport, lines, 64);
         CHECK(count > 1 && count < 64);
         const auto reply = h.bounds(prLayoutNodeFirstChild(h.tree, entries[1]));
+        // Inline code sits in the paragraph, so it wraps at reply_measure, inside reply_width.
+        const float scale = h.look.ui.scale(h.look.textSteps);
+        const float edge = std::min(reply.right, reply.left + replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, scale));
         for (unsigned i = 0; i < count && i < 64; ++i) {
             const auto line = prLayoutRectToPx(lines[i]);
-            CHECK(line.left >= reply.left - 1 && line.right <= reply.right + 1);
+            CHECK(line.left >= reply.left - 1 && line.right <= edge + 1);
         }
     }
 }
@@ -3253,6 +3320,419 @@ void personBubblesWrapFromTheRight() {
         CHECK(near(held.right, heldRow.right));
         CHECK(near(held.right - held.left, std::min(viewport / 2, (heldRow.right - heldRow.left) * 2 / 3)));
     }
+}
+
+// The line boxes of the text `text` in `entry` at the last layout, one for each line it wraps to, each its first box.
+std::vector<PrRect> textLines(const Harness& h, PrLayoutNode entry, const std::string& text) {
+    std::vector<PrRect> out;
+    const auto leaf = h.findText(entry, text);
+    if (!leaf) return out;
+    PrLayoutRect boxes[16]{};
+    const auto count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(text.size()),
+        PrLayoutCoordinates_Viewport, boxes, 16);
+    for (uint32_t i = 0; i < count && i < 16; ++i) {
+        const auto box = prLayoutRectToPx(boxes[i]);
+        // A space a line breaks after hangs past it in a box of its own on the same line: not a line, nor its width.
+        if (!out.empty() && near(box.top, out.back().top)) continue;
+        out.push_back(box);
+    }
+    return out;
+}
+
+// The first start of a sentence, a word at a time, that a sent bubble in a window `extent` wide wraps: one word
+// past the bubble's widest line.
+std::string justPastTheWidest(float extent) {
+    const std::string words[] = {"When", "I", "type", "a", "line", "just", "over", "the", "widest", "bubble,", "it",
+        "should", "sit", "as", "a", "nice", "balanced", "two", "liner", "rather", "than", "one", "full", "line",
+        "and", "a", "short", "tail", "under", "it,", "the", "way", "a", "headline", "is", "set", "in", "print",
+        "when", "the", "page", "is", "laid", "out", "with", "care", "by", "hand."};
+    Harness h;
+    h.extent = h.view.extent = {extent, 1400};
+    std::string text;
+    for (const auto& word : words) {
+        text += (text.empty() ? "" : " ") + word;
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        if (textLines(h, h.entries().back(), text).size() > 1) return text;
+    }
+    return {};
+}
+
+void sentParagraphsBalanceTogether();
+void sentWrappedParagraphsBalanceTogether();
+
+// A sent line just past the bubble's widest wraps to two lines of near-equal width, as CSS's text-wrap: balance does,
+// and its bubble is as wide as they are; a one-liner is as it was (Glenn, 2026-12-02: "When I type a line just over the
+// max bubble size, it would be much nice if it were split more evenly (or close to it) so it sits as a nice balanced 2
+// liner."). Near-equal: the shorter line at least 80% of the longer; unbalanced, the tail is one word.
+void sentBubblesBalanceTheirLines() {
+    for (const float viewport : {1000.0f, 1600.0f}) {
+        const std::string text = justPastTheWidest(viewport);
+        CHECK(!text.empty());
+        if (text.empty()) continue;
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        const std::string shortLine = "Thanks, that works.";
+        h.model.append(0, {EntryKind::Person, shortLine});
+        h.model.append(0, {EntryKind::Person, text});
+        h.frame(); h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 2);
+        if (entries.size() != 2) continue;
+        const float pad = h.look.ui.bubble_padding_x * h.look.ui.scale(h.look.textSteps);
+
+        // The one-liner: one line, its bubble its text and padding wide, at the row's right.
+        const auto one = textLines(h, entries[0], shortLine);
+        const auto oneBubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+        CHECK(one.size() == 1);
+        if (one.size() == 1) CHECK(std::abs((oneBubble.right - oneBubble.left) - (one[0].right - one[0].left + 2 * pad)) <= 1);
+        CHECK(near(oneBubble.right, h.bounds(entries[0]).right));
+
+        // The line just past the widest: two lines of near-equal width, inside a bubble as wide as the longer.
+        const auto two = textLines(h, entries[1], text);
+        const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[1]));
+        CHECK(two.size() == 2);
+        if (two.size() != 2) continue;
+        const float first = two[0].right - two[0].left, second = two[1].right - two[1].left;
+        CHECK(std::min(first, second) >= 0.8f * std::max(first, second));
+        CHECK((bubble.right - bubble.left) <= std::max(first, second) + 2 * pad + 2);
+        CHECK(near(bubble.right, h.bounds(entries[1]).right));
+        for (const auto& line : two) CHECK(line.left >= bubble.left + pad - 1 && line.right <= bubble.right - pad + 1);
+    }
+    sentParagraphsBalanceTogether();
+    sentWrappedParagraphsBalanceTogether();
+}
+
+// The three prompts of Glenn's merged bubble (2026-12-02), queued one at a time, and the one prompt the take-queue makes
+// of them, joined by the server's take_queue join (policy/rules/config.json, a blank line).
+const std::string kMergedPrompts[] = {"you can comment", "I allow it.",
+    "My friend Chad says \"Doing 8-bit attention is what got me back intelligence that erisinky seemed to nerf\""};
+std::string mergedPrompt() { return kMergedPrompts[0] + "\n\n" + kMergedPrompts[1] + "\n\n" + kMergedPrompts[2]; }
+
+// The bubble of `entry` holding the paragraphs of `kMergedPrompts`: the lines of each paragraph and the bubble's box.
+struct ParagraphBubble { std::vector<PrRect> lines[3]; PrRect bubble{}; PrRect row{}; };
+ParagraphBubble paragraphBubble(const Harness& h, PrLayoutNode entry) {
+    ParagraphBubble out;
+    for (int i = 0; i < 3; ++i) out.lines[i] = textLines(h, entry, kMergedPrompts[i]);
+    out.bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
+    out.row = h.bounds(entry);
+    return out;
+}
+
+// The entry of the transcript column whose bubble holds `text` as one of its leaves.
+PrLayoutNode entryWith(const Harness& h, const std::string& text) {
+    for (const auto entry : h.entries())
+        if (h.hasText(entry, text)) return entry;
+    return kPrLayoutNodeNone;
+}
+
+// A wrapped paragraph's lines are near equal: its last line, the one a greedy wrap leaves short, at least 80% of its
+// longest. Printed, so a failure shows the widths.
+bool evenLines(const std::vector<PrRect>& lines) {
+    if (lines.size() < 2) return false;
+    float longest = 0;
+    std::printf("  lines");
+    for (const auto& line : lines) {
+        longest = std::max(longest, line.right - line.left);
+        std::printf(" %.1f", line.right - line.left);
+    }
+    std::printf("\n");
+    return lines.back().right - lines.back().left >= 0.8f * longest;
+}
+
+// A sent bubble of several paragraphs is balanced over all its lines at once: one width for the bubble, the narrowest
+// that gives no paragraph a line more than the widest bubble does, so a paragraph that wraps comes out as near-equal
+// lines rather than a full line and a short tail (Glenn, 2026-12-02: "It's the long last line not being balanced into
+// two closer sized lines.", "Basically, the idea is to present the most aesthetically pleasing wrap", "considering all
+// lines"). His bubble was three queued prompts merged by the empty-Enter take-queue (the nudge): the merged text is
+// balanced afresh at that merge, as a fresh bubble of the same text would be, never at a width of the three before it.
+void sentParagraphsBalanceTogether() {
+    const std::string merged = mergedPrompt();
+    for (const float viewport : {1000.0f, 1600.0f}) {
+        // A fresh bubble of the merged text, as typed.
+        Harness fresh;
+        fresh.extent = fresh.view.extent = {viewport, 1400};
+        fresh.model.append(0, {EntryKind::Person, merged});
+        fresh.frame(); fresh.frame();
+        CHECK(fresh.entries().size() == 1);
+        if (fresh.entries().size() != 1) continue;
+        const auto typed = paragraphBubble(fresh, fresh.entries().front());
+        const float pad = fresh.look.ui.bubble_padding_x * fresh.look.ui.scale(fresh.look.textSteps);
+        std::printf("viewport %.0f: lines %zu %zu %zu, bubble %.1f\n", viewport, typed.lines[0].size(),
+            typed.lines[1].size(), typed.lines[2].size(), typed.bubble.right - typed.bubble.left);
+        // The short paragraphs stay one line; the long one wraps to near-equal lines; the bubble sits at the right.
+        CHECK(typed.lines[0].size() == 1 && typed.lines[1].size() == 1);
+        CHECK(typed.lines[2].size() >= 2);
+        CHECK(evenLines(typed.lines[2]));
+        float longest = 0;
+        for (const auto& line : typed.lines[2]) longest = std::max(longest, line.right - line.left);
+        CHECK((typed.bubble.right - typed.bubble.left) <= longest + 2 * pad + 2);
+        CHECK(near(typed.bubble.right, typed.row.right));
+
+        // The same three prompts queued while the AI works, each a bubble balanced on its own, then the nudge.
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        CursorState cursor = CursorState::Working;
+        h.view.cursor = [&](std::size_t) { return cursor; };
+        // The take as the window sees it (src/sync/mirror.cpp): the queued prompts leave the queue and the server's one
+        // prompt, joined, comes back as the transcript's sent entry.
+        h.view.takeQueue = [&] {
+            const auto taken = h.active().queue.size();
+            for (std::size_t i = 0; i < taken; ++i) h.model.take_queued(0);
+            h.model.append(0, {EntryKind::Person, merged});
+        };
+        for (const auto& prompt : kMergedPrompts) {
+            h.model.set_draft(0, prompt);
+            CHECK(h.model.queue(0));
+        }
+        h.frame(); h.frame();
+        // Each queued prompt is a bubble of its own (the working AI's scanner follows them); the long one balanced alone.
+        const auto queuedLong = entryWith(h, kMergedPrompts[2]);
+        CHECK(entryWith(h, kMergedPrompts[0]) != kPrLayoutNodeNone && entryWith(h, kMergedPrompts[1]) != kPrLayoutNodeNone);
+        CHECK(queuedLong != kPrLayoutNodeNone);
+        if (queuedLong != kPrLayoutNodeNone) CHECK(evenLines(textLines(h, queuedLong, kMergedPrompts[2])));
+        h.enter();                                  // the nudge: the empty Enter takes the queue
+        h.frame(); h.frame();
+        CHECK(h.active().queue.empty() && h.active().transcript.size() == 1);
+        const auto after = entryWith(h, kMergedPrompts[2]);
+        CHECK(after != kPrLayoutNodeNone && after == entryWith(h, kMergedPrompts[0]));
+        if (after == kPrLayoutNodeNone) continue;
+        const auto taken = paragraphBubble(h, after);
+        const auto settled = h.view.typesetLayouts;          // a still frame reshapes nothing: the balance is cached
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(h.view.typesetLayouts == settled);
+        CHECK(near(taken.bubble.left, typed.bubble.left) && near(taken.bubble.right, typed.bubble.right));
+        for (int i = 0; i < 3; ++i) {
+            CHECK(taken.lines[i].size() == typed.lines[i].size());
+            for (std::size_t j = 0; j < std::min(taken.lines[i].size(), typed.lines[i].size()); ++j)
+                CHECK(near(taken.lines[i][j].right - taken.lines[i][j].left, typed.lines[i][j].right - typed.lines[i][j].left));
+        }
+        cursor = CursorState::Idle;
+    }
+}
+
+// The second paragraph of a bubble whose two paragraphs both wrap (sentWrappedParagraphsBalanceTogether, the render).
+const std::string kSecondParagraph =
+    "A second paragraph that wraps as well, so the one width of the bubble is chosen over the lines of both of them together.";
+
+// The worst tail of the wrapped paragraphs of `entry`: the least, over each of `paragraphs` that wraps, of its last
+// line's width over its longest line's. 1 when none wraps.
+float worstTail(const Harness& h, PrLayoutNode entry, const std::vector<std::string>& paragraphs) {
+    float worst = 1;
+    for (const auto& paragraph : paragraphs) {
+        const auto lines = textLines(h, entry, paragraph);
+        if (lines.size() < 2) continue;
+        float longest = 0;
+        for (const auto& line : lines) longest = std::max(longest, line.right - line.left);
+        worst = std::min(worst, (lines.back().right - lines.back().left) / longest);
+        std::printf("  paragraph of %zu lines:", lines.size());
+        for (const auto& line : lines) std::printf(" %.1f", line.right - line.left);
+        std::printf("\n");
+    }
+    return worst;
+}
+
+// Two paragraphs that both wrap share the bubble's one width, the width that balances all paragraphs best (Glenn,
+// 2026-12-02: "what width balances all paras best", "you should wholistically balance the whole thing"). Every wrap
+// one width can give these at 1200 without a line more, as the measure found them (2026-12-02; first paragraph |
+// second): 527.6 14.2 | 530.5 490.3 347.0, then 527.6 14.2 | 486.9 490.3 390.7, 435.9 105.9 | 486.9 490.3 390.7,
+// 435.9 105.9 | 486.9 434.3 446.7, and 435.9 105.9 | 453.2 467.9 446.7. A width under the last gives the second
+// paragraph a fourth line. So the first paragraph's tail is a quarter of its line at best: a wider width leaves it
+// shorter, never longer. The best of these is the last, and the check is that the bubble takes it: no paragraph gains
+// a line, the second comes out even, and the first keeps that tail (0.24 of its line as drawn) and no worse.
+void sentWrappedParagraphsBalanceTogether() {
+    constexpr float viewport = 1200;
+    const std::string first = justPastTheWidest(viewport);
+    CHECK(!first.empty());
+    if (first.empty()) return;
+    Harness h;
+    h.extent = h.view.extent = {viewport, 1400};
+    h.model.append(0, {EntryKind::Person, first + "\n\n" + kSecondParagraph});
+    h.frame(); h.frame();
+    const auto entries = h.entries();
+    CHECK(entries.size() == 1);
+    if (entries.size() != 1) return;
+    const float worst = worstTail(h, entries[0], {first, kSecondParagraph});
+    std::printf("two wrapped paragraphs at %.0f: worst tail %.2f\n", viewport, worst);
+    CHECK(textLines(h, entries[0], first).size() == 2);
+    CHECK(textLines(h, entries[0], kSecondParagraph).size() == 3);
+    CHECK(evenLines(textLines(h, entries[0], kSecondParagraph)));
+    CHECK(worst >= 0.23f);
+    const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+    CHECK(near(bubble.right, h.bounds(entries[0]).right));
+}
+
+// `nexus_input_tests --balanced-shot FILE`: sent bubbles at 2x as the window draws them (offscreen.h): a one-liner, a
+// line just past the widest bubble (two balanced lines), Glenn's merged bubble of three paragraphs (kMergedPrompts), two
+// paragraphs that both wrap, and a longer message that keeps the widest bubble.
+int balancedShot(const char* path) {
+    const float width = 1200;
+    const std::string text = justPastTheWidest(width);
+    Harness h;
+    h.extent = h.view.extent = {width, 1500};
+    h.model.append(0, {EntryKind::Person, "Thanks, that works."});
+    h.model.append(0, {EntryKind::Person, text});
+    h.model.append(0, {EntryKind::Person, mergedPrompt()});
+    h.model.append(0, {EntryKind::Person, text + "\n\n" + kSecondParagraph});
+    std::string longer;
+    for (int i = 0; i < 4; ++i) longer += text + " ";
+    h.model.append(0, {EntryKind::Person, longer});
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
+// Line boxes of the first text under `entry`: one line per distinct top, its width the span of its boxes.
+struct BubbleWrap {
+    int lines = 0;
+    float bubble = 0;
+    float row = 0;
+    float bubbleRight = 0;
+    float rowRight = 0;
+    float widest = 0;
+    float last = 0;
+};
+
+BubbleWrap bubbleWrap(const Harness& h, PrLayoutNode entry) {
+    BubbleWrap w;
+    const auto row = h.bounds(entry);
+    const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
+    w.bubble = bubble.right - bubble.left;
+    w.row = row.right - row.left;
+    w.bubbleRight = bubble.right;
+    w.rowRight = row.right;
+    const auto leaf = h.findTextStarting(entry, "");
+    if (!leaf) return w;
+    const auto raw = prLayoutNodeText(h.tree, leaf);
+    PrLayoutRect boxes[64]{};
+    const auto count = std::min<uint32_t>(64, prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, uint32_t(raw.size),
+        PrLayoutCoordinates_Viewport, boxes, 64));
+    float top[64]{};
+    float left[64]{};
+    float right[64]{};
+    for (uint32_t i = 0; i < count; ++i) {
+        const float t = prLayoutUnitToPx(boxes[i].top);
+        const float l = prLayoutUnitToPx(boxes[i].left);
+        const float r = prLayoutUnitToPx(boxes[i].right);
+        int line = -1;
+        for (int j = 0; j < w.lines; ++j)
+            if (std::abs(top[j] - t) < 0.5f) { line = j; break; }
+        if (line < 0) {
+            line = w.lines;
+            top[w.lines] = t;
+            left[w.lines] = l;
+            right[w.lines] = r;
+            ++w.lines;
+        } else {
+            left[line] = std::min(left[line], l);
+            right[line] = std::max(right[line], r);
+        }
+    }
+    for (int j = 0; j < w.lines; ++j) {
+        const float span = right[j] - left[j];
+        w.widest = std::max(w.widest, span);
+        w.last = span;
+    }
+    return w;
+}
+
+// A sent bubble of up to 4 lines takes the narrowest width that keeps that line count. A longer one keeps the cap.
+// An AI reply of the same words stays at the reply width. The counts 2, 3, 4 and 5+ all occur for n from 1 to 16 at 1200.
+void sentBubblesBalanceShortWraps() {
+    constexpr float viewport = 1200.f;
+    bool seen[6]{};
+    const std::string unit = "alpha bravo charlie delta ";
+    for (int n = 1; n <= 16; ++n) {
+        Harness h;
+        h.extent = h.view.extent = {viewport, 2000};
+        std::string text;
+        for (int i = 0; i < n; ++i) text += unit;
+        text += "zz";
+        h.model.append(0, {EntryKind::Person, text});
+        h.model.append(0, {EntryKind::AI, text});
+        h.frame();
+        h.frame();
+        const auto entries = h.entries();
+        CHECK(entries.size() == 2);
+        if (entries.size() != 2) continue;
+        const auto person = bubbleWrap(h, entries[0]);
+        const auto ai = bubbleWrap(h, entries[1]);
+        const float cap = std::min(viewport / 2, person.row * 2 / 3);
+        std::printf("n=%d person lines=%d bubble=%.1f cap=%.1f widest=%.1f last=%.1f ai lines=%d bubble=%.1f row=%.1f\n",
+            n, person.lines, person.bubble, cap, person.widest, person.last, ai.lines, ai.bubble, ai.row);
+        CHECK(near(person.bubbleRight, person.rowRight));
+        CHECK(std::abs(ai.bubble - ai.row * 2.f / 3.f) < 1.f);
+        // Balancing never changes the line count, so person.lines is the count at the cap. Which n gives which count
+        // depends on the face (the regular weight is narrower than the bold this test was first written for), so the
+        // checks go by the count: two to four lines balanced (no stub: the last line most of the widest, the bubble
+        // inside the cap), five and more on the cap, one line its own width.
+        if (person.lines >= 2 && person.lines <= 4) {
+            seen[person.lines] = true;
+            CHECK(person.bubble <= cap + 1.f);
+            CHECK(person.last >= person.widest * 0.6f);
+        }
+        if (person.lines >= 5) {
+            seen[5] = true;
+            CHECK(near(person.bubble, cap));
+        }
+        if (n == 1) CHECK(person.lines == 1 && person.bubble < cap - 24);
+    }
+    CHECK(seen[2] && seen[3] && seen[4] && seen[5]);
+    Harness one;
+    one.extent = one.view.extent = {viewport, 800};
+    one.model.append(0, {EntryKind::Person, "Hi"});
+    one.frame();
+    one.frame();
+    const auto hi = bubbleWrap(one, one.entries().front());
+    const float hiCap = std::min(viewport / 2, hi.row * 2 / 3);
+    std::printf("hi lines=%d bubble=%.1f cap=%.1f\n", hi.lines, hi.bubble, hiCap);
+    CHECK(hi.lines == 1);
+    CHECK(hi.bubble < hiCap - 24);
+    CHECK(near(hi.bubbleRight, hi.rowRight));
+    Harness held;
+    held.extent = held.view.extent = {viewport, 800};
+    std::string shortText;
+    for (int i = 0; i < 2; ++i) shortText += unit;
+    shortText += "zz";
+    held.model.set_draft(0, shortText);
+    held.model.hold_draft(0);
+    held.frame();
+    held.frame();
+    const auto waiting = bubbleWrap(held, held.entries().back());
+    const float heldCap = std::min(viewport / 2, waiting.row * 2 / 3);
+    std::printf("held lines=%d bubble=%.1f cap=%.1f\n", waiting.lines, waiting.bubble, heldCap);
+    CHECK(waiting.lines == 2);
+    CHECK(waiting.bubble < heldCap - 24);
+    CHECK(near(waiting.bubbleRight, waiting.rowRight));
+}
+
+// A balanced bubble is measured once: the rounds after the first that draw the same bubbles at the same width make no
+// text layout for the balance (View::balancedWidths). A new width measures again, once. Red when the balance measures per
+// round (its binary search lays the text out about ten times a bubble).
+void sentBalanceMeasuresOnce() {
+    Harness h;
+    h.extent = h.view.extent = {1200, 2000};
+    std::string text;
+    for (int i = 0; i < 2; ++i) text += "alpha bravo charlie delta ";
+    text += "zz";
+    for (int i = 0; i < 6; ++i) h.model.append(0, {EntryKind::Person, text + " " + std::to_string(i)});
+    h.frame();
+    h.frame();
+    const auto first = h.view.typesetLayouts;
+    for (int i = 0; i < 4; ++i) h.frame();
+    const auto again = h.view.typesetLayouts;
+    std::fprintf(stderr, "balance layouts: first frames %zu, four more frames %zu\n", first, again - first);
+    CHECK(first > 0);
+    CHECK(again == first);
+    h.extent = h.view.extent = {1000, 2000};
+    h.frame();
+    h.frame();
+    const auto resized = h.view.typesetLayouts;
+    for (int i = 0; i < 4; ++i) h.frame();
+    CHECK(resized > again);
+    CHECK(h.view.typesetLayouts == resized);
 }
 
 void workLinesClipAtReplyWidth() {
@@ -4178,7 +4658,8 @@ void hideModeKeepsTheTopEntryInPlace() {
     }
     h.frame();
     h.frame();
-    // The text of the item at the top of the view: the first that reaches below the view's top.
+    // The text of the item at the top of the view: the first that reaches below the view's top. Hide mode shows
+    // notices, so the entry there may be one.
     const auto topText = [&] {
         for (PrLayoutNode n : h.entries()) {
             const PrRect b = h.bounds(n);
@@ -4186,7 +4667,8 @@ void hideModeKeepsTheTopEntryInPlace() {
             for (int i = 0; i < 60; ++i) {
                 const std::string reply = "Reply " + std::to_string(i) + ": a few words from the AI about it.";
                 const std::string question = "Question " + std::to_string(i) + "?";
-                for (const auto& text : {reply, question})
+                const std::string notice = "Notice " + std::to_string(i) + ".";
+                for (const auto& text : {reply, question, notice})
                     if (const auto leaf = h.findText(n, text)) return std::pair{text, h.bounds(leaf).top};
             }
             return std::pair{std::string(), 0.0f};
@@ -4818,7 +5300,7 @@ void leavesUnder(const Harness& h, PrLayoutNode node, std::vector<PrLayoutNode>&
 
 // Quoted text is the regular weight, in the prompt and in the person's sent bubble, as in the AI's (Glenn, 2026-11-30:
 // "Please do not do quoted text in bold when i double click in my prompt window, nor in my bubble after i go enter");
-// what the person types outside the quote stays bold. One style (view.cpp quoteLook) gives it to all three.
+// what the person types outside the quote is the regular weight too. One style (view.cpp quoteLook) gives the quote to all three.
 void quoteTextIsTheRegularWeight() {
     QuoteHarness q;
     auto& h = q.h;
@@ -4838,13 +5320,81 @@ void quoteTextIsTheRegularWeight() {
     CHECK(sent && sentReply && ai);
     if (!sent || !sentReply || !ai) return;
     const auto inBubble = weightOf(h, sent), reply = weightOf(h, sentReply), inAI = weightOf(h, ai);
-    if (!(inPrompt < typed && inBubble < reply && inBubble == inAI && inPrompt == inAI))
+    if (!(inPrompt == typed && inBubble == reply && inBubble == inAI && inPrompt == inAI))
         std::fprintf(stderr, "  weights: prompt quote %g, typed %g, sent quote %g, sent reply %g, AI quote %g\n",
                      double(inPrompt), double(typed), double(inBubble), double(reply), double(inAI));
-    CHECK(inPrompt < typed);        // the typed text is bold, the quote is not
-    CHECK(inBubble < reply);        // so in the sent bubble
+    CHECK(inPrompt == typed);       // the typed text is the regular weight, as the quote is
+    CHECK(inBubble == reply);       // so in the sent bubble
     CHECK(inBubble == inAI);        // and the AI's quote and the person's are one weight
     CHECK(inPrompt == inAI);        // as is the prompt's
+}
+
+// The person's own text is the regular weight in the prompt and in the sent bubble. A markdown strong span in each
+// stays bold. A quote stays the regular weight (quoteRole).
+void personTextIsTheRegularWeight() {
+    QuoteHarness q;
+    auto& h = q.h;
+    q.doubleClick("First paragraph of words.");
+    h.type("plain **strong** tail");
+    h.frame();
+    h.frame();
+    const float regular = h.look.ui.normal_weight;
+    const float bold = h.look.ui.bold_weight;
+    const auto faces = promptFaces(h);
+    const auto quoted = faceFor(faces, "First paragraph of words.");
+    const auto plain = faceFor(faces, "\nplain ");
+    const auto strong = faceFor(faces, "strong");
+    const auto tail = faceFor(faces, " tail");
+    auto say = [&](const char* where, const std::optional<LeafFace>& face) {
+        if (!face) std::fprintf(stderr, "  %s missing\n", where);
+        else std::fprintf(stderr, "  %s weight %g slope %d\n", where, double(face->style.weight), int(face->style.slope));
+    };
+    if (!(quoted && plain && strong && tail &&
+          quoted->style.weight == regular && upright(quoted) &&
+          plain->style.weight == regular && upright(plain) &&
+          strong->style.weight == bold && upright(strong) &&
+          tail->style.weight == regular && upright(tail))) {
+        say("prompt quote", quoted);
+        say("prompt plain", plain);
+        say("prompt strong", strong);
+        say("prompt tail", tail);
+        std::fprintf(stderr, "  prompt leaves:");
+        for (const auto& f : faces) std::fprintf(stderr, " [%s]", f.text.c_str());
+        std::fprintf(stderr, "\n");
+    }
+    CHECK(quoted && quoted->style.weight == regular && upright(quoted));
+    CHECK(plain && plain->style.weight == regular && upright(plain));
+    CHECK(strong && strong->style.weight == bold && upright(strong));
+    CHECK(tail && tail->style.weight == regular && upright(tail));
+    h.model.append(0, {EntryKind::Person, "> Quoted line.\n\nplain **strong** tail"});
+    h.frame();
+    h.frame();
+    const auto sentQuote = h.findText(h.view.transcript, "Quoted line.");
+    const auto sentPlain = h.findText(h.view.transcript, "plain ");
+    const auto sentStrong = h.findText(h.view.transcript, "strong");
+    const auto sentTail = h.findText(h.view.transcript, " tail");
+    auto sayNode = [&](const char* where, PrLayoutNode node) {
+        if (!node) std::fprintf(stderr, "  %s missing\n", where);
+        else {
+            const auto face = leafFace(h, node);
+            std::fprintf(stderr, "  %s weight %g slope %d\n", where, double(face.style.weight), int(face.style.slope));
+        }
+    };
+    const bool sentOk = sentQuote && sentPlain && sentStrong && sentTail &&
+        weightOf(h, sentQuote) == regular && upright(leafFace(h, sentQuote)) &&
+        weightOf(h, sentPlain) == regular && upright(leafFace(h, sentPlain)) &&
+        weightOf(h, sentStrong) == bold && upright(leafFace(h, sentStrong)) &&
+        weightOf(h, sentTail) == regular && upright(leafFace(h, sentTail));
+    if (!sentOk) {
+        sayNode("sent quote", sentQuote);
+        sayNode("sent plain", sentPlain);
+        sayNode("sent strong", sentStrong);
+        sayNode("sent tail", sentTail);
+    }
+    CHECK(sentQuote && weightOf(h, sentQuote) == regular && upright(leafFace(h, sentQuote)));
+    CHECK(sentPlain && weightOf(h, sentPlain) == regular && upright(leafFace(h, sentPlain)));
+    CHECK(sentStrong && weightOf(h, sentStrong) == bold && upright(leafFace(h, sentStrong)));
+    CHECK(sentTail && weightOf(h, sentTail) == regular && upright(leafFace(h, sentTail)));
 }
 
 // The quote's bar stands on the prompt's one left edge, the caret's, and nothing sits in the padding left of it; the
@@ -4949,7 +5499,10 @@ void quoteLinesAreSpacedAsBodyText() {
     int seen = 0;
     for (const auto leaf : all) {
         const auto t = prLayoutNodeText(h.tree, leaf);
-        if (std::string_view(t.data, t.size) != words) continue;
+        // The quoted words, or their opening when an orphan break draws the AI's quote as two leaves (its first holds
+        // every line but the last, more than enough to measure the pitch).
+        const std::string_view text(t.data, t.size);
+        if (text.size() < words.size() / 2 || !std::string_view(words).starts_with(text)) continue;
         ++seen;
         const auto pitch = linePitch(h, leaf), want = fontSizeOf(h, leaf) * h.look.ui.quote_line_pitch;
         if (!near(pitch, want)) std::fprintf(stderr, "  a quote's line pitch is %g, quote_line_pitch makes it %g\n", double(pitch), double(want));
@@ -5426,7 +5979,7 @@ int alignShot(const char* dir) {
     int status = 0;
     for (const float width : {1000.f, 1700.f}) {
         Harness h;
-        h.extent = h.view.extent = {width, 640};
+        h.extent = h.view.extent = {width, 900};
         h.model.append(0, Entry{EntryKind::AI, "Finished."});
         h.view.cursor = [](std::size_t) { return CursorState::Working; };
         h.view.activeAgents = [](std::size_t) { return 4u; };
@@ -8241,7 +8794,7 @@ void helpIsASheet() {
         }
     CHECK(rows >= 30);
     const std::string help = helpText(sheet);
-    for (const char* word : {"/goal <text>", "/login", "/loud", "Command+Escape", "Shift+Enter", "click-drag",
+    for (const char* word : {"/goal <text>", "/select <email>", "/loud", "Command+Escape", "Shift+Enter", "click-drag",
                              "Command+Backspace", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
     CHECK(h.view.help.layer != kPrLayoutNodeNone);
@@ -8686,6 +9239,198 @@ void regularWidthNarrowsThePromptAndTheColumn() {
             narrow.right, column.left, column.right, narrowColumn.left, narrowColumn.right);
 }
 
+// An AI reply's paragraphs and its bullets wrap at transcript_style.reply_measure (default 75 characters),
+// the same width. A paragraph that still runs near the column, or a bullet that still wraps at reply_width, fails.
+void replyParagraphsAndBulletsShareTheMeasure() {
+    CHECK(TranscriptStyle{}.replyMeasure == 75.f);
+    TranscriptStyle style;
+    std::string why;
+    CHECK(readTranscriptStyleJson("{}", style, why) && style.replyMeasure == 75.f);
+    CHECK(readTranscriptStyleJson(R"({"reply_measure":40})", style, why) && style.replyMeasure == 40.f);
+    why.clear();
+    CHECK(!readTranscriptStyleJson(R"({"reply_measure":0})", style, why));
+    why.clear();
+    CHECK(!readTranscriptStyleJson(R"({"reply_measure":401})", style, why));
+    why.clear();
+    CHECK(!readTranscriptStyleJson(R"({"reply_line":75})", style, why));
+
+    std::string paragraph, bullet;
+    for (int i = 0; i < 40; ++i) {
+        paragraph += "nana ";
+        bullet += "item ";
+    }
+    const std::string source = paragraph + "\n\n- " + bullet;
+    auto lineWidth = [](Harness& h, const char* prefix) {
+        const auto leaf = h.findTextStarting(h.window(), prefix);
+        const auto raw = leaf ? prLayoutNodeText(h.tree, leaf) : PrStringView{};
+        PrLayoutRect lines[8]{};
+        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(raw.size),
+                                                         PrLayoutCoordinates_Viewport, lines, 8)
+                            : 0u;
+        if (!leaf || n < 2) {
+            std::fprintf(stderr, "reply measure: no wrap for %s (lines %u)\n", prefix, n);
+            return -1.f;
+        }
+        return prLayoutUnitToPx(lines[0].right) - prLayoutUnitToPx(lines[0].left);
+    };
+
+    Harness h;
+    h.extent = h.view.extent = {2400, 1600};
+    h.model.append(0, {EntryKind::AI, source});
+    h.frame();
+    h.frame();
+    const float para = lineWidth(h, "nana");
+    const float bull = lineWidth(h, "item");
+    const PrRect columnBox = h.bounds(h.view.items[h.active().id].column);
+    const float column = columnBox.right - columnBox.left;
+    const float k = h.look.ui.scale(h.look.textSteps);
+    const float measure = replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, k);
+    const float oldBullet = column * (100.f / 1.5f) / 100.f;
+    const float word = h.look.ui.body_size * k * 3.f;
+    std::fprintf(stderr, "reply measure default: para %g bullet %g measure %g column %g oldBullet %g word %g\n",
+        para, bull, measure, column, oldBullet, word);
+    CHECK(para > 0 && bull > 0);
+    CHECK(std::fabs(para - bull) <= word);
+    CHECK(std::fabs(para - measure) <= word && std::fabs(bull - measure) <= word);
+    CHECK(std::fabs(para - column) > 200.f);
+    CHECK(std::fabs(bull - oldBullet) > 200.f && std::fabs(para - oldBullet) > 200.f);
+
+    h.view.windowApp.transcriptStyle.replyMeasure = 40.f;
+    h.frame();
+    h.frame();
+    const float para40 = lineWidth(h, "nana");
+    const float bull40 = lineWidth(h, "item");
+    const float measure40 = replyMeasurePx(40.f, h.look.ui.body_size, h.look.ui.scale(h.look.textSteps));
+    std::fprintf(stderr, "reply measure 40: para %g bullet %g measure %g\n", para40, bull40, measure40);
+    CHECK(std::fabs(para40 - bull40) <= word);
+    CHECK(std::fabs(para40 - measure40) <= word && std::fabs(bull40 - measure40) <= word);
+    CHECK(para40 < para - 200.f && bull40 < bull - 200.f);
+}
+
+// The measure is the prose's alone. A fenced code block in the same reply keeps the reply's whole width (reply_width),
+// as it had before the measure, and wraps there; a reply that is one plain paragraph (no Markdown, drawn as one label)
+// takes the measure as a Markdown paragraph does. Red when the measure narrows the code or misses the plain reply.
+void replyMeasureLeavesCodeWholeAndTakesPlainReplies() {
+    std::string prose, code, plain;
+    for (int i = 0; i < 40; ++i) {
+        prose += "nana ";
+        code += "code_" + std::to_string(i) + " = 1; ";
+        plain += "plain ";
+    }
+    const auto firstLine = [](Harness& h, const char* prefix) {
+        const auto leaf = h.findTextStarting(h.window(), prefix);
+        const auto raw = leaf ? prLayoutNodeText(h.tree, leaf) : PrStringView{};
+        PrLayoutRect lines[16]{};
+        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(raw.size),
+                                                         PrLayoutCoordinates_Viewport, lines, 16)
+                            : 0u;
+        if (!leaf || n < 2) {
+            std::fprintf(stderr, "reply measure: no wrap for %s (lines %u)\n", prefix, n);
+            return -1.f;
+        }
+        return prLayoutUnitToPx(lines[0].right) - prLayoutUnitToPx(lines[0].left);
+    };
+    Harness h;
+    h.extent = h.view.extent = {2400, 1600};
+    h.model.append(0, {EntryKind::AI, prose + "\n\n```\n" + code + "\n```"});
+    h.frame();
+    h.frame();
+    const float k = h.look.ui.scale(h.look.textSteps);
+    const float measure = replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, k);
+    const float word = h.look.ui.body_size * k * 3.f;
+    const auto entries = h.entries();
+    CHECK(entries.size() == 1);
+    if (entries.size() != 1) return;
+    const auto reply = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+    const float replyWidth = reply.right - reply.left;
+    const float para = firstLine(h, "nana");
+    const float codeLine = firstLine(h, "code_0");
+    std::fprintf(stderr, "reply measure code: para %g code %g measure %g reply %g\n", para, codeLine, measure, replyWidth);
+    CHECK(para > 0 && std::fabs(para - measure) <= word);
+    // The code's first line runs to the reply's own width, well past the measure.
+    CHECK(codeLine > measure + 200.f);
+    CHECK(codeLine <= replyWidth + 1.f && codeLine > replyWidth - word * 2);
+
+    Harness one;
+    one.extent = one.view.extent = {2400, 1600};
+    plain.pop_back();   // no trailing space: the source is the one plain paragraph, drawn as one label
+    one.model.append(0, {EntryKind::AI, plain});
+    one.frame();
+    one.frame();
+    const float plainLine = firstLine(one, "plain");
+    std::fprintf(stderr, "reply measure plain: line %g measure %g\n", plainLine, measure);
+    CHECK(plainLine > 0 && std::fabs(plainLine - measure) <= word);
+}
+
+// The orphan rule in the window: a closed AI reply paragraph at the measure never ends on one short word alone. Words
+// run on "word word ... end." for every count from 8 to 40, more than two lines' worth, so some counts leave "end." alone
+// in the greedy wrap; there the break puts "word end." on the last line, as a leaf of its own. Both paths are covered:
+// a reply that is one plain label and a Markdown paragraph. The open (streaming) entry keeps the greedy wrap, so no word
+// moves down and back up as the text grows. Each break is found once: further rounds make no text layout. Red when an
+// orphan is left, when the growing text breaks, or when a round shapes again.
+void replyOrphansInTheWindow() {
+    const auto lastTwoOnOneLine = [](Harness& h, PrLayoutNode under) {
+        PrLayoutNode leaf = h.findText(under, "word end.");
+        if (!leaf) {
+            // No break: the paragraph is one leaf, ending in "word end.".
+            leaf = h.findTextStarting(under, "word");
+        }
+        if (!leaf) return false;
+        const auto raw = prLayoutNodeText(h.tree, leaf);
+        if (raw.size < 9) return false;
+        PrLayoutRect boxes[8]{};
+        const auto n = prLayoutNodeTextRangeBoxes(h.tree, leaf, uint32_t(raw.size - 9), uint32_t(raw.size),
+            PrLayoutCoordinates_Viewport, boxes, 8);
+        if (n == 0) return false;
+        for (uint32_t i = 1; i < n && i < 8; ++i)
+            if (std::abs(prLayoutUnitToPx(boxes[i].top) - prLayoutUnitToPx(boxes[0].top)) > 0.5f) return false;
+        return true;
+    };
+    int broken = 0, brokenMarkdown = 0;
+    std::vector<int> orphaned;
+    for (int words = 8; words <= 40; ++words) {
+        std::string paragraph;
+        for (int i = 0; i < words; ++i) paragraph += "word ";
+        paragraph += "end.";
+        for (const bool markdown : {false, true}) {
+            Harness h;
+            h.extent = h.view.extent = {2400, 1600};
+            h.model.append(0, {EntryKind::AI, markdown ? paragraph + "\n\nA *second* paragraph." : paragraph});
+            h.frame();
+            h.frame();
+            const auto entries = h.entries();
+            CHECK(entries.size() == 1);
+            if (entries.size() != 1) continue;
+            const bool split = h.findText(entries[0], "word end.") != kPrLayoutNodeNone;
+            if (split) (markdown ? brokenMarkdown : broken) += 1;
+            if (!lastTwoOnOneLine(h, entries[0])) {
+                std::fprintf(stderr, "reply orphan: %d words (%s) end on one word alone\n", words, markdown ? "markdown" : "plain");
+                CHECK(false);
+            }
+            const auto layouts = h.view.typesetLayouts;
+            for (int i = 0; i < 3; ++i) h.frame();
+            CHECK(h.view.typesetLayouts == layouts);
+            if (split && !markdown) orphaned.push_back(words);
+        }
+    }
+    std::fprintf(stderr, "reply orphan: %d plain and %d Markdown paragraphs took the break\n", broken, brokenMarkdown);
+    CHECK(broken > 0 && brokenMarkdown > 0);
+    // The same words still streaming: greedy, no break, so nothing moves as the next word arrives.
+    for (const int words : orphaned) {
+        std::string live;
+        for (int i = 0; i < words; ++i) live += "word ";
+        live += "end.";
+        Harness h;
+        h.extent = h.view.extent = {2400, 1600};
+        h.view.growing = [&](std::size_t id) -> const std::string* { return id == h.model.tab(0).id ? &live : nullptr; };
+        h.model.append(0, {EntryKind::Person, "go"});
+        h.frame();
+        h.frame();
+        CHECK(h.findText(h.window(), "word end.") == kPrLayoutNodeNone);
+        CHECK(h.findTextStarting(h.window(), "word word") != kPrLayoutNodeNone);
+    }
+}
+
 // An iPhone's compact width (View::fullWidthReplies): an AI's reply takes the transcript column's whole width, where
 // the policy's reply_width (two thirds by default) wraps it at about half the screen. The column holds the panel's
 // padding, so the whole width is the panel's inside: a reply half as wide again, and most of the column.
@@ -8699,13 +9444,30 @@ void compactWidthRepliesTakeTheWholeColumn() {
     h.frame();
     const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.f; };
     const auto widths = [&](float* text, float* column) {
+        // The reply's lines, across every leaf it is drawn in (an orphan break draws a paragraph as two leaves).
         const auto entries = h.entries();
-        const PrLayoutNode body = entries.empty() ? kPrLayoutNodeNone : h.findText(entries.back(), reply);
-        CHECK(body != kPrLayoutNodeNone);
-        if (body == kPrLayoutNodeNone) return;
-        const PrRect r = h.bounds(body);
+        const PrLayoutNode first = entries.empty() ? kPrLayoutNodeNone : h.findTextStarting(entries.back(), "The nightly");
+        CHECK(first != kPrLayoutNodeNone);
+        if (first == kPrLayoutNodeNone) return;
+        float left = 1e9f, right = -1e9f;
+        std::vector<PrLayoutNode> stack{entries.back()};
+        while (!stack.empty()) {
+            const auto node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                const auto raw = prLayoutNodeText(h.tree, node);
+                PrLayoutRect lines[16]{};
+                const auto n = prLayoutNodeTextRangeBoxes(h.tree, node, 0, uint32_t(raw.size), PrLayoutCoordinates_Viewport, lines, 16);
+                for (uint32_t i = 0; i < n && i < 16; ++i) {
+                    left = std::min(left, prLayoutUnitToPx(lines[i].left));
+                    right = std::max(right, prLayoutUnitToPx(lines[i].right));
+                }
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
         const PrRect c = h.bounds(h.view.items[h.active().id].column);
-        *text = r.right - r.left;
+        *text = right - left;
         *column = c.right - c.left;
     };
     float text = 0, column = 0;
@@ -8878,9 +9640,10 @@ void activeGoalOverlay() {
         auto branch = h.view.transcript;
         while (branch != kPrLayoutNodeNone && prLayoutNodeParent(h.tree, branch) != prLayoutNodeParent(h.tree, layer))
             branch = prLayoutNodeParent(h.tree, branch);
-        bool after = false;
-        for (auto n = branch; n != kPrLayoutNodeNone && !after; n = prLayoutNodeNextSibling(h.tree, n)) after = n == layer;
-        CHECK(branch != kPrLayoutNodeNone && after);
+        bool layerAfter = false;   // not `after`, a name the test already has (MSVC C4456)
+        for (auto n = branch; n != kPrLayoutNodeNone && !layerAfter; n = prLayoutNodeNextSibling(h.tree, n))
+            layerAfter = n == layer;
+        CHECK(branch != kPrLayoutNodeNone && layerAfter);
     }
     // The outline is the prompt caret's orange, pulsing, past SDR on a display with headroom.
     auto borderColor = [&] {
@@ -9347,6 +10110,11 @@ int promptMarkdownCost() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--balanced-bubbles") { sentBubblesBalanceTheirLines(); return failures ? 1 : 0; }
+    if (argc == 3 && std::string(argv[1]) == "--balanced-shot") return balancedShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
@@ -9367,6 +10135,11 @@ int main(int argc, char** argv) {
     }
     if (argc == 4 && std::string(argv[1]) == "--prompt-quote-shot") return promptQuoteShot(argv[2], argv[3]);
     if (argc == 4 && std::string(argv[1]) == "--transcript-quote-shot") return transcriptQuoteShot(argv[2], argv[3]);
+    if (argc == 2 && std::string(argv[1]) == "--sent-weight") {
+        personTextIsTheRegularWeight();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--prompt-quotes") {
         promptQuoteRendersAsAQuote();
         promptQuoteDeletesWhole();
@@ -9452,6 +10225,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string(argv[1]) == "--reload") { commandRReloadsOnlyTheDashboard(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--reply-band") { longReplyFirstLineSitsOnTheBubble(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--no-ais") { noAIsShowsTheNotice(); return failures ? 1 : 0; }
@@ -9703,12 +10477,12 @@ int main(int argc, char** argv) {
         h.frame();
         h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
         h.frame();
-        h.type("/login");
+        h.type("/select");
         h.enter();
         h.frame();
-        // /login opens the sign-in dialog of the account menu, never the account picker.
+        // /select opens the account card of the account menu, never the account picker.
         CHECK(h.active().draft.empty() && !h.view.accountPicker);
-        CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Login);
+        CHECK(h.view.accounts.dialog == AccountMenuView::Dialog::Select);
         CHECK(link.sent.size() == sent);
         const int hidesBeforeEscape = h.hides;
         h.key(PrAppKey_Escape, PrAppKeyCode_Escape);
@@ -9724,7 +10498,7 @@ int main(int argc, char** argv) {
         CHECK(h.view.help.open);
         CHECK(helpText(h.view.help.sheet).find("Hide or show AI chatter") != std::string::npos);
         CHECK(helpText(h.view.help.sheet).find("Open terminal") != std::string::npos);
-        CHECK(helpText(h.view.help.sheet).find("/login") != std::string::npos);
+        CHECK(helpText(h.view.help.sheet).find("/select <email>") != std::string::npos);
         CHECK(h.hasText(h.view.help.layer, "Essentials") && h.hasText(h.view.help.layer, "/goal <text>"));
         closeHelp(h.view);   // as Escape does (FrameHost: test_help_overlay.cpp)
         h.frame();
@@ -10071,10 +10845,17 @@ int main(int argc, char** argv) {
     markdownTablesFitANarrowWindow();
     usageReportBubble();
     markdownListsAndLinks();
+    replyParagraphsAndBulletsShareTheMeasure();
+    replyMeasureLeavesCodeWholeAndTakesPlainReplies();
+    replyOrphansInTheWindow();
     promptShowsLinksAsTyped();
     toolLinesShowLinks();
+    longReplyFirstLineSitsOnTheBubble();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
+    sentBubblesBalanceTheirLines();
+    sentBubblesBalanceShortWraps();
+    sentBalanceMeasuresOnce();
     workLinesClipAtReplyWidth();
     warningsUseReplyWidthFromTheLeft();
     conversationBubblesAndSignInCard();

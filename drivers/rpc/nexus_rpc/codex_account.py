@@ -46,6 +46,10 @@ def user_temp_dir():
 CREDENTIAL_STORES = (".config/gh", ".git-credentials", ".netrc", "_netrc", ".config/git/credentials", ".config/nova-secrets")
 
 
+# The macOS perl runtime /usr/bin/perl links (CORE/libperl.dylib) and its modules (permission_settings).
+SYSTEM_PERL = Path("/System/Library/Perl")
+
+
 # Under HOME, single files a shell and git read at every start (the Claude driver's kLimitedReadsUnderHome).
 HOME_SETTINGS = (".gitconfig", ".config/git/config", ".config/git/ignore", ".config/git/attributes", ".profile",
                  ".bash_profile", ".bashrc", ".zshrc", ".zshenv", ".zprofile", ".inputrc")
@@ -123,6 +127,12 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     # names (the AIs' work directories, the temporary ones, the system's roots and this build), never the whole disk:
     # a command walking the home directory put up macOS's Music and Photos prompts (2026-11-30).
     access = {":minimal": "read", ":workspace_roots": "write"}
+    # The system perl runtime, read only, limited or not: :minimal holds /usr/bin/perl but not the libperl.dylib it
+    # links or the modules it loads, so shasum, pod2text and every other /usr/bin perl script died in dyld (Stella,
+    # 2026-12-02: shasum exited 134, libperl.dylib "(blocked by sandbox)"). It is part of the OS, sealed and
+    # read-only, and holds nothing of the person's.
+    if SYSTEM_PERL.is_dir():
+        access[str(SYSTEM_PERL)] = "read"
     if not limited:
         for path in wall_reads():
             if path.is_dir() and not any(c in str(path) for c in "*?[]") and not any(

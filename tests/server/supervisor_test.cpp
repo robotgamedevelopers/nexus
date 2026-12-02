@@ -3108,8 +3108,13 @@ void testSteering() {
         o = s.message(driver::Queue{1, {1}, {2}}, kStart + 4);
         CHECK(o.commands.empty() && (s.reported() == driver::Queue{1, {1}, {2}}));
         CHECK(!s.taken(1) && !s.taken(2));
+        // Each one the harness has not taken in is held, with how long ago it was written (nexus_bus_status pending).
+        CHECK((s.held(kStart + 4) == std::vector<std::pair<std::string, std::optional<Millis>>>{
+            {"go left", 2}, {"then run the tests", 1}}));
         s.message(driver::Queue{1, {}, {2}}, kStart + 5);
         CHECK(s.taken(1) && !s.taken(2));
+        CHECK((s.held(kStart + 65000) == std::vector<std::pair<std::string, std::optional<Millis>>>{
+            {"then run the tests", 65000 - 3}}));
         s.message(driver::Queue{1, {}, {}}, kStart + 6);
         CHECK(s.taken(2));
         o = s.message(Settled{1, false}, kStart + 7);
