@@ -104,6 +104,13 @@ struct Registry {
 // An account's or an AI's name: 1 to 64 letters, digits, '-', '_' or '.', not starting with '.' or '-' (the Claude
 // driver's rule for an account, drivers/claude/src/account.ts). A provider's: 1 to 32 lowercase letters, digits or '-'.
 bool isName(std::string_view name);
+// The name an AI added with none gets (docs/accounts.md, "An AI's name"): the product a person knows its harness by
+// (product_names.h productName: Claude, ChatGPT, Gemini, Grok, Muse; "AI" for another), and when an AI of that name is
+// there, "<Product>-2", "-3" ... the first one free. Always a name isName takes. A name is there when an AI's name is
+// it in any case (an AI "claude" and a new "Claude" would share ~/NexusWorkspaces/claude on a Mac's disk, which ignores
+// case), and the product itself is there when the primary conversation runs that harness (primaryHarness): its tab
+// is called it, and setup's workspace for it is ~/NexusWorkspaces/<harness>.
+std::string defaultAIName(const Registry& registry, std::string_view harness, std::string_view primaryHarness = {});
 bool isProvider(std::string_view provider);
 // Optional display labels and email addresses are single lines of up to 254 bytes.
 bool isAccountText(std::string_view value);

@@ -244,15 +244,17 @@ inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "accoun
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
     "terminal_problem", "no_tabs", "help"};
 
-// The help sheet (help_sheet.h) while it is open: a full-window overlay over the whole page, the strip included, modal.
-// Opened by /help or the policy's help_keys (Command-?), closed by Escape or the same keys; the draft stays as it was
+// The help sheet (help_sheet.h) while it is open: a popup card in the window's middle over a layer darkening the whole
+// window, the strip included (help.dim), fully modal.
+// Opened by /help or the policy's help_keys (Command-?), closed by Escape alone; the draft stays as it was
 // (but for a typed /help, which ran). While it is open no input reaches the prompt, the transcript, the dashboard or a
 // terminal (FrameHost::event gives every input event to helpInput); it scrolls when it does not fit.
 struct HelpOverlay {
     bool open = false;
     HelpSheet sheet;
     std::optional<float> scrollTo;          // a scroll asked for before the sheet had a layout (top when it opens)
-    PrLayoutNode layer = kPrLayoutNodeNone; // the overlay, as the last round built it
+    PrLayoutNode layer = kPrLayoutNodeNone; // the dimmed layer over the whole window, as the last round built it
+    PrLayoutNode card = kPrLayoutNodeNone;  // the popup in its middle
     PrLayoutNode scroller = kPrLayoutNodeNone;
     PrLayoutNode content = kPrLayoutNodeNone;
     // The plan (help_sheet.h planHelp) for the last size, scale and sheet: made again only when one of them changes,
@@ -364,6 +366,13 @@ struct View {
     // The prompt's Markdown placed in its text (chatSourceRuns), parsed again only when the text the prompt shows changes.
     std::string promptMarkdownText;
     std::vector<ChatSourceRun> promptRuns;
+    std::vector<ChatInlineSpan> promptSpans;   // its spans of emphasis, strong and code (chatInlineSpans)
+    std::size_t promptStyledTo = 0;     // the end of the last span the prompt draws in its faces (promptStyleRuns)
+    bool promptParsed = false;
+    std::uint64_t promptParses = 0;            // how many times it was parsed: once for each text it showed
+    // The caret the person's last edit left, while it stays there: a span whose closing marker that edit typed renders
+    // at once, though the caret stands on its edge.
+    std::optional<std::uint32_t> promptSettled;
     // The draft as the prompt shows it, its quotes rendered and each one unit (prompt_quotes.h), made again only when
     // the draft changes (promptShownOf); the caret the prompt takes after an edit that changed more than the area did
     // (a quote removed whole), in what shows; and the selection the prompt had at the end of the last round, which a
@@ -376,11 +385,20 @@ struct View {
     // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
     std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
-    std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> promptFont{nullptr, prTextFontRelease};
-    // The prompt's text while it holds a quote: a buffer of the view's own, so a quote's text is a style run of it (the
-    // regular weight, quoteLook); with no quote the area edits the value, as it always did.
+    // Faces a run's look needs that no kit role has (the prompt's bold, bold italic for emphasis in bold text), each
+    // made once for its family and style (madeFace).
+    struct MadeFace {
+        const PrFontFamily* family;
+        std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> font;
+    };
+    std::vector<MadeFace> madeFaces;
+    // The prompt's text while it holds a quote or Markdown that sets a face (emphasis, strong, inline code): a buffer
+    // of the view's own, so each is a style run of it (promptStyledBuffer); with neither the area edits the value, as
+    // it always did.
     std::unique_ptr<PrTextEditBuffer, decltype(&prTextEditBufferDestroy)> promptBuffer{nullptr, prTextEditBufferDestroy};
     double promptBufferMade = -1;   // the frame time that made it
+    std::size_t promptStyledTab = 0;    // the tab (Tab::id) whose prompt the last round styled
+    std::uint64_t promptRestyles = 0;   // the key of the point read to run one more round (promptRestyleRound)
     ChatSelection selection;
     bool promptPointerDown = false;
     std::optional<uint32_t> marginAnchor;
@@ -620,6 +638,7 @@ struct View {
     uint32_t promptRows = 1;                    // lines of text the prompt showed at the last layout
     PrLayoutNode prompt = kPrLayoutNodeNone;    // the prompt's text area, as the last round built it
     PrLayoutNode promptBox = kPrLayoutNodeNone; // the rounded box that holds the text area
+    PrLayoutNode goalBox = kPrLayoutNodeNone;   // the active goal's outlined box over the output area, this round (goalOverlay)
     PrLayoutNode conversation = kPrLayoutNodeNone;
     PrLayoutNode transcript = kPrLayoutNodeNone; // the transcript's scroller, as the last round built it
     PrLayoutNode boardBox = kPrLayoutNodeNone;  // the box that holds the sprint tab's page, as the last round built it
@@ -656,7 +675,7 @@ const PrTextureSource* helpBannerSource(View& view);
 // saying why, when the policy gives none. Closes it.
 bool openHelp(View& view);
 void closeHelp(View& view);
-// An input event while the help sheet is open (FrameHost::event): Escape and the help keys close it; the arrows, Page
+// An input event while the help sheet is open (FrameHost::event): Escape alone closes it; the arrows, Page
 // Up and Down, Home and End, the space bar and a wheel or trackpad scroll it; everything else goes nowhere. True: the
 // sheet took it (always, for input).
 bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);

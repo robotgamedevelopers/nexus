@@ -328,6 +328,9 @@ public:
 
     static constexpr std::uint64_t kGoalIntervalMs = 5 * 60 * 1000;
     void goalsWith(std::function<std::uint64_t()> clock) { goalClock_ = std::move(clock); }
+    // Where a goal's life is told (server.log): set, a reminder sent or passed over, stopped. Each line names the session
+    // and its AI and gives the goal's length, never its text, as no prompt's text goes to the log (docs/goals.md).
+    void goalsLogWith(std::function<void(const std::string&)> log) { goalLog_ = std::move(log); }
     bool serveGoals(); // due reminders, without reinterpreting their text as application commands
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
@@ -469,6 +472,13 @@ public:
     std::optional<SessionId> primarySession() const { return primary_; }
     bool isPrimary(SessionId id) const { return primary_ && *primary_ == id; }
     std::optional<AccountChoice> primaryChoice() const;
+    // The name the primary conversation's AI goes by (the drivers file's primary-name, setup --name; docs/accounts.md,
+    // "An AI's name"), which its tab shows; empty, the tab shows its harness's product. Display only: never a path, a
+    // bus name or part of the conversation's identity, so a rename keeps the conversation.
+    // A change is published to windows at once.
+    void setPrimaryName(std::string name);
+    // The primary conversation's harness, or "" with none.
+    std::string primaryHarness() const;
 
     // After accounts.json was first made from the drivers file (the accounts its lines passed with --account): each
     // session on no account whose AI now has a default takes it, told, so that it runs on the account it ran on
@@ -752,6 +762,7 @@ private:
     Sessions state_;
     std::vector<Dashboard> dashboards_;
     std::optional<SessionId> primary_;
+    std::string primaryName_;
     std::optional<accounts::Registry> accounts_;
     AccountsKeeper* keeper_ = nullptr;
     std::map<std::string, NativeService> services_;
@@ -812,6 +823,8 @@ private:
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;   // each asker's asks in the last kSecretAskWindowMs
     std::function<LoginAsk(const accounts::Account&)> loginAsk_;
     std::function<void(const std::string&)> settleLog_;
+    std::function<void(const std::string&)> goalLog_;
+    void logGoal(const char* what, SessionId id, const std::string& ai, std::size_t length) const;
     std::deque<std::pair<std::string, std::string>> reask_;     // nexus's own asks to make again: account, what
     SignInDesk signIns_;
     std::optional<SignInHooks> signInHooks_;

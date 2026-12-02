@@ -126,6 +126,27 @@ void checks() {
     driven.store.reject = true;
     CHECK(!driven.command("/goal off") && !driven.info().goal.empty());
 
+    // The server log tells a goal's life (set, each reminder, stopped) by session and length, never its text: the log
+    // showed nothing when a goal was set (2026-12-02). Plant: a logGoal call removed, or the text logged, and this goes red.
+    {
+        Fixture logged;
+        std::vector<std::string> lines;
+        logged.hub->goalsLogWith([&](const std::string& l) { lines.push_back(l); });
+        CHECK(logged.command("/goal private words"));
+        logged.now = logged.info().goalNextMs; CHECK(logged.hub->serveGoals());
+        sync::DriverState held; held.waiting = {"private words"};
+        CHECK(logged.store.commit(1, {{nullptr, {}, held}}, {}, 0, nullptr));
+        logged.now = logged.info().goalNextMs; CHECK(logged.hub->serveGoals());
+        CHECK(logged.command("/goal") && logged.command("/goal clear"));
+        const std::vector<std::string> expected = {
+            "session 1 (test): goal set, 13 bytes",
+            "session 1 (test): goal reminder handed to its driver, 13 bytes",
+            "session 1 (test): goal reminder passed over (the goal is already waiting), 13 bytes",
+            "session 1 (test): goal stopped, 13 bytes"};
+        CHECK(lines == expected);
+        for (const auto& l : lines) CHECK(l.find("private") == std::string::npos);
+    }
+
     store::MemFs fs;
     for (const bool compact : {false, true}) {
         const auto dir = compact ? "compact" : "journal";
@@ -152,7 +173,7 @@ void checks() {
     CHECK(help.delivery == policy::Delivery::Help);
     const std::string all = client.decide({}, "app.help", "{}", why);
     CHECK(why.empty());
-    for (const auto* word : {"/goal <text>", "/goal off", "/login", "/info", "Command+Escape", "Command+Delete",
+    for (const auto* word : {"/goal <text>", "/goal clear", "/login", "/info", "Command+Escape", "Command+Delete",
                            "Shift+Enter", "PageUp", "Command+Shift+ArrowLeft", "Command+Enter"})
         CHECK(all.find(word) != std::string::npos);
 }
@@ -187,8 +208,17 @@ void trace(const std::string& path, const std::string& fault) {
 }
 }
 int main(int argc, char** argv) {
-    if (argc == 3 && std::string(argv[1]) == "--state") {
-        Fixture f; f.command("/goal Keep improving the client and verify each change.");
+    // --state FILE [GOAL [QUEUED]]: a state with an active goal (with GOAL, after a dozen prompts, and a queued prompt), for the window's screenshots of the
+    // goal (docs/goals.md).
+    if (argc >= 3 && argc <= 5 && std::string(argv[1]) == "--state") {
+        Fixture f;
+        f.command("/goal " + std::string(argc >= 4 ? argv[3] : "Keep improving the client and verify each change."));
+        if (argc >= 4) for (int i = 0; i < 12; ++i) f.command("Reply " + std::to_string(i) + ": the work goes on, line after line of it.");
+        if (argc == 5) {
+            sync::Action a;
+            a.kind = sync::ActionKind::Queue; a.session = 1; a.text = argv[4];
+            CHECK(f.hub->apply(a, nullptr));
+        }
         std::ofstream out(argv[2], std::ios::binary); out << sync::stateFile(f.hub->state());
     } else if (argc == 3) trace(argv[2], argv[1]); else checks();
     return failures ? 1 : 0;

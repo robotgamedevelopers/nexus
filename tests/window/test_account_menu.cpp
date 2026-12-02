@@ -659,7 +659,11 @@ void loginMouseClickDoesNotSelectTheTranscript() {
     CHECK(w.switches() == std::vector<std::string>{"7:a3"});
 }
 
-void arrowsSelectOnlySavedSlots() {
+// Up and Down switch no account in any state (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too
+// easy for a casual user to accidentally do it, unintended."): an empty prompt, a draft of one line or several. With a
+// draft they move the caret as a text area does, and the draft is untouched; /select then still switches. Plant: put
+// "account_switch_keys": {"ArrowUp": -1, "ArrowDown": 1} back in policy/rules/config.json.
+void arrowsSwitchNoAccount() {
     Window w;
     auto arrow = [&](PrAppKey key, PrAppKeyCode code) {
         w.send(keyEvent(PrAppEventKind_KeyDown, key, code));
@@ -667,19 +671,23 @@ void arrowsSelectOnlySavedSlots() {
         w.frame();
     };
     arrow(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.switches().empty());
+    for (const char* draft : {"one line", "first line\nsecond line"}) {
+        w.model.set_draft(w.model.active(), draft);
+        w.view.prompted = ~std::size_t(0);
+        w.frame();
+        arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+        arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+        arrow(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+        arrow(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+        CHECK(w.switches().empty());
+        CHECK(w.model.tab(w.model.active()).draft == draft);
+    }
+    w.model.set_draft(w.model.active(), "");
+    w.frame();
+    w.command("/select " + kLong);
     CHECK(w.switches() == std::vector<std::string>{"set:7:a2"});
-    w.current = "a2";
-    w.publish();
-    w.frame();
-    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
-    CHECK((w.switches() == std::vector<std::string>{"set:7:a2", "set:7:a1"}));
-    w.current = "a1";
-    w.publish();
-    w.model.set_draft(w.model.active(), "first line\nsecond line");
-    w.view.prompted = ~std::size_t(0);
-    w.frame();
-    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
-    CHECK(w.switches().size() == 2);
 }
 
 void selectChoosesTheSessionSlot() {
@@ -715,17 +723,18 @@ void selectChoosesTheSessionSlot() {
 }
 
 // Out of credits on a1, every way of choosing another account still sends the switch (Glenn, 2026-11-30: "I really need
-// the ability to switch accounts while out of credits." and, of /switch, "switching did not work"): /switch and /select
-// with an email, /switch and /select alone (the keyboard list), and Up/Down on an empty prompt. The server then clears
+// the ability to switch accounts while out of credits." and "switching did not work"): /select with an email, and
+// /select alone (the keyboard list); Up/Down on an empty prompt switch nothing (Glenn, 2026-12-02: no fast up/down
+// switching). The server then clears
 // the credits and takes the queued prompts on the new account (Supervisor::setAccount, supervisor_unit_credits_switch).
-// Plant: drop "/switch" from the policy's command words, or from AccountMenu's match in view.cpp.
+// Plant: drop "/select" from the policy's command words, or from AccountMenu's match in view.cpp.
 void switchWorksOutOfCredits() {
     auto outOfCredits = [](Window& w) {
         w.credits = sync::Credits{true, 1764720000, "person@home.test"};
         w.publish();
         w.frame();
     };
-    for (const char* verb : {"/switch", "/select"}) {
+    for (const char* verb : {"/select"}) {
         Window direct;
         outOfCredits(direct);
         direct.command(std::string(verb) + " " + kLong);
@@ -756,13 +765,13 @@ void switchWorksOutOfCredits() {
     arrows.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Down, PrAppKeyCode_ArrowDown));
     arrows.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Down, PrAppKeyCode_ArrowDown));
     arrows.frame();
-    CHECK(arrows.switches() == std::vector<std::string>{"set:7:a2"});
+    CHECK(arrows.switches().empty());
 }
 
 // /login <email> or /login <name> starts that account's sign-in at once, the one the /login card's row starts, and the
 // card is that account's; nothing goes to the AI and no notice says it was a command (Glenn, 2026-12-01, of the generic
 // line a typed "/login <email>" got: "Please do not show me noise like this"). An account that is not this AI's gets one short line naming the ones that are, and the draft
-// stays; the line goes on the next key. Tab completes the email after /login and /switch. Plants: bind /login only
+// stays; the line goes on the next key. Tab completes the email after /login and /select. Plants: bind /login only
 // alone (window.star), or drop "/login" from AccountMenu's argument path (view.cpp): no claim is sent; drop the
 // problem's clear in FrameHost::event: the line sticks.
 void loginWithAnAccountStartsItsSignIn() {
@@ -791,7 +800,7 @@ void loginWithAnAccountStartsItsSignIn() {
     unknown.frame();
     CHECK(unknown.view.problem.empty());
 
-    for (const char* verb : {"/login ", "/switch "}) {
+    for (const char* verb : {"/login ", "/select "}) {
         Window tab;
         tab.model.set_draft(tab.model.active(), std::string(verb) + "sp");
         tab.view.prompted = ~std::size_t(0);
@@ -812,7 +821,7 @@ void loginWithAnAccountStartsItsSignIn() {
 // the generic was-not-sent answer in window.star prompt_key, or bind /account only alone.
 void windowCommandsTakeAWordAfterThem() {
     using D = AccountMenuView::Dialog;
-    for (const char* text : {"/help me", "/account x", "/select x", "/switch x", "/login x", "/logout x", "/quiet x",
+    for (const char* text : {"/help me", "/account x", "/select x", "/login x", "/logout x", "/quiet x",
                              "/quiet on", "/loud x", "/secrets a b c", "/stop now", "/close x", "/restart x", "/quit x"}) {
         Window w;
         int quits = 0, restarts = 0;
@@ -877,9 +886,7 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
         {"/secrets set TOKEN", Does::Secrets},
         {"/account", Does::Dialog, D::Account},
         {"/select", Does::Dialog, D::Select},
-        {"/switch", Does::Dialog, D::Select},
         {"/select EMAIL", Does::Switch},     // EMAIL: the other account, a1 out of credits on a2, a2 signed out of a1
-        {"/switch EMAIL", Does::Switch},
         {"/login", Does::Dialog, D::Login},
         {"/logout", Does::Dialog, D::Logout},
         {"/quiet", Does::Quiet},
@@ -1034,7 +1041,7 @@ int main() {
     loginCardUsesTheOriginalLayout();
     overlayKeepsDialogsInsideItsWindow();
     loginMouseClickDoesNotSelectTheTranscript();
-    arrowsSelectOnlySavedSlots();
+    arrowsSwitchNoAccount();
     selectChoosesTheSessionSlot();
     switchWorksOutOfCredits();
     loginWithAnAccountStartsItsSignIn();

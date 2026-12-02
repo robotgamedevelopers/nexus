@@ -39,11 +39,13 @@ if(NEXUS_WINDOW_LOGIC)
         set_tests_properties(ui_layer_unit PROPERTIES LABELS unit)
 
         # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
-        # account switching on the arrows, output selection on Shift+arrows, /select. Pure logic.
+        # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /select. Pure
+        # logic; a person's layer is given as text, and the absent bundle it names is in its own working directory.
         add_executable(nexus_travel_keys_tests travel_keys_test.cpp)
         target_compile_options(nexus_travel_keys_tests PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(nexus_travel_keys_tests PRIVATE nexus_view)
-        add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/travel_keys)
+        add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/travel_keys)
         set_tests_properties(travel_keys_unit PROPERTIES LABELS unit)
 
         # The model and effort keys in the shipped profile (model_effort_keys_test.cpp): Command+M and Command+E open
@@ -297,6 +299,19 @@ if(NEXUS_WINDOW)
     # arrows and a selection, the same bytes sent, several in the order added (Glenn, 2026-11-30).
     add_test(NAME window_functional_prompt_quotes COMMAND nexus_input_tests --prompt-quotes)
     set_tests_properties(window_functional_prompt_quotes PROPERTIES LABELS functional TIMEOUT 30)
+    # Headless, offscreen at 2x: a person's message quoting an AI's line with the reply under it, a quote alone, and the
+    # prompt holding the same line quoted by a double-click with a word typed under it: one quote gap under each quote
+    # (Glenn, 2026-12-01: "This is too much vertical space").
+    add_test(NAME window_quote_gap_screenshot COMMAND nexus_input_tests --quote-gap-shot ${CMAKE_CURRENT_BINARY_DIR}/quote_gap.png)
+    set_tests_properties(window_quote_gap_screenshot PROPERTIES LABELS functional TIMEOUT 30)
+    # Markdown renders in the prompt as it is typed, as the sent bubble draws it (Glenn, 2026-12-01: "the idea is that
+    # markdown renders as it's typed"): emphasis italic at the prompt's weight, strong, inline code, its markers dimmed;
+    # no jump, the caret and the selection exact. The shot draws his sentence in the bubble and the prompt.
+    add_test(NAME window_functional_prompt_markdown COMMAND nexus_input_tests --prompt-markdown)
+    set_tests_properties(window_functional_prompt_markdown PROPERTIES LABELS functional TIMEOUT 30)
+    add_test(NAME window_functional_prompt_markdown_shot COMMAND nexus_input_tests --prompt-markdown-shot
+        ${CMAKE_CURRENT_BINARY_DIR}/prompt_markdown.png)
+    set_tests_properties(window_functional_prompt_markdown_shot PROPERTIES LABELS functional TIMEOUT 30)
     # No AIs: the notice alone, in the whole window's middle (#212).
     add_test(NAME window_functional_no_ais COMMAND nexus_input_tests --no-ais)
     set_tests_properties(window_functional_no_ais PROPERTIES LABELS functional TIMEOUT 30)

@@ -95,7 +95,7 @@ The client window event supplies `active_tab` (zero-based) and `tab_count` in cu
 end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
-On an AI tab, Command-Up and Command-Down scroll to the transcript edges. The default `account_switch_keys` map binds ArrowUp to -1 and ArrowDown to 1. With an empty prompt or output focus, these cycle through signed-in accounts in roster order for the current session. In a populated, focused prompt they move the caret. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
+On an AI tab, Command-Up and Command-Down scroll to the transcript edges. Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
 
 When the server offers automatic selection for an AI with multiple linked accounts, the first menu row is
 **auto**. The tab caption also shows the concrete account currently in use. The sign-in card always identifies
@@ -153,8 +153,8 @@ style, never bigger; a long email is cut with "…", never wrapped.
 
 `/account` and `/login` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
 argument is `account`, `login` or `logout`, with or without words after them. The window's `ui` carries
-`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/login `, `/switch ` and
-`/select `.
+`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/select ` and
+`/login `.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -219,7 +219,7 @@ The legacy `lock` event and `lock_idle_minutes` value are retained for compatibi
 component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
-Type `/help` in an AI tab, or press Command-? on any tab, to open the help sheet: a full-window overlay over the whole page, tabs included, that Escape (or Command-? again) closes with the draft untouched. It works while signed out. It shows the slash commands and the keyboard side by side (stacked when the window is narrow), each in groups by function, one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
+Type `/help` in an AI tab, or press Command-? on any tab, to open the help sheet: a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keyboard side by side (stacked when the window is narrow), each in groups by function, one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
 
 `/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
 handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
@@ -697,8 +697,8 @@ any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/clien
 window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
-A window row is never sent, in any state (Glenn, 2026-12-01: `/switch glenn.fiedler@gmail.com` went to the AI). The
-account commands (`/select`, `/switch`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
+A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
+account commands (`/select`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
 is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
 command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
@@ -709,7 +709,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 |:--|:--|
 | `/help <anything>` | opens help |
 | `/account <anything>` | opens the account dialog |
-| `/switch <email>`, `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
+| `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
 | `/login <email>` | starts that account's sign-in, as choosing it on the card does; none of this AI's: the same line |
 | `/logout <anything>` | one line: it takes nothing after it |
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
@@ -718,6 +718,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/stop <anything>` | stops |
 | `/close <anything>` | one line: type `/close` alone, it asks first |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
+| `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /select <email>.", never sent |
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
@@ -725,11 +726,11 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/info` | server | no | answers | answers |
 | `/usage` | server | no | answers what is known | answers what is known |
 | `/account` | window | no | opens its dialog | opens its dialog |
-| `/select`, `/switch` | window | no | dialog, or switches to the email given | dialog, or switches |
+| `/select`, `/select <email>` | window | no | dialog, or switches to the email given | dialog, or switches |
 | `/login`, `/login <email>` | window | no | opens its card, or signs in to the account given | opens its card, or signs in |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
-| `/goal`, `/goal clear`, `/goal off` | server | no | answers, stops | answers, stops |
+| `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
 | `/goal <text>` | server | no (its text is a prompt) | sets the goal; the text goes as the person's prompt | refused with the reason: sign in first |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
@@ -824,11 +825,11 @@ effort, home repository and working directories. The AI-driver wrapper publishes
 metadata from nova-config and its launch arguments. An unavailable field is identified in the notice.
 
 The prompt insertion point is a rounded orange segment drawn as a one-pip scanner lamp: the scanner's lamp, glow and
-rim in `prompt_style.caret_ink`, its brightness the one-pip scanner's pulse (`transcript_style.scanner_curve`,
+rim in `prompt_style.caret_ink` (the active goal's outline is drawn in the same lamp, its glow and its pulse), its brightness the one-pip scanner's pulse (`transcript_style.scanner_curve`,
 `scanner_seconds`, `scanner_pulse_floor`, `scanner_peak`; `ui_style` `scanner_glow_*` and `scanner_core`) half a cycle
 out of phase with the scanner's, on the scanner's clock, so when the blue pip is bright the orange is dim (Glenn,
 2026-11-30; `PipPulse` in `src/scanner_glow.h`). Its width is `prompt_style.caret_aspect` times its height (default 0.618034). Positive `caret_offset_y` lowers the cursor in points before zoom. Set `caret_height` (1–28 points before zoom) and `caret_radius` (0–32 points) in the same object.
-`caret_peak`, `caret_seconds` (0.4–10 seconds per pulse), `caret_curve`, `caret_hold` and `caret_fall_ratio` set the orange pulse of the active goal's outline, the selection and the connecting label: it rises for two thirds of the moving part of each cycle, holds at both maximum and minimum brightness for `caret_hold` seconds each (default 0.1, capped at 45% of the cycle per hold), and fades over `caret_fall_ratio` times the rise duration (default 0.5).
+`caret_peak`, `caret_seconds` (0.4–10 seconds per pulse), `caret_curve`, `caret_hold` and `caret_fall_ratio` set the orange pulse of the selection and the connecting label: it rises for two thirds of the moving part of each cycle, holds at both maximum and minimum brightness for `caret_hold` seconds each (default 0.1, capped at 45% of the cycle per hold), and fades over `caret_fall_ratio` times the rise duration (default 0.5).
 The scanner reads the same height, aspect and corner radius. The prompt cursor starts at the prompt’s typing inset.
 Return these settings in `prompt_style` from the Starlark `window` event, or set them in the client profile and apply it. Reduced motion keeps the cursor steady.
 
@@ -927,8 +928,8 @@ the credits; the account is the session's), a restart forgets it with the bubble
 Glenn, 2026-12-01: "when you switch, could you please check to see if the account has credits -- and if it does, go to
 a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for the latest selected account." and
 "This will fix the common case where one sub runs out, and then i want to quickly scrub my other accounts to switch to
-one that has credits available, see". A person's switch of a session's account (`/switch`, `/select`, Up or Down on an
-empty prompt, the picker) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
+one that has credits available, see". A person's switch of a session's account (`/select <email>`, the picker, or keys
+the person bound) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
 account. yes. correct."). The server answers it from what it knows, or looks the account's usage up
 (`src/sync/credit_checks.h`, `Hub::set`, `Hub::usageLooked`):
 
@@ -992,6 +993,23 @@ The scanner takes `scanner_pause` seconds before collapsing, uses `scanner_ease`
 
 Set `prompt_style.caret_gap` to the trailing space in points between typed text and the prompt cursor. The keyboard profile uses 2 points.
 
+The basic inline styles render in the prompt as they are typed, as the person's bubble will draw them once sent:
+`*emphasis*` and `_emphasis_` in italic at the prompt's own weight (bold italic in the bold prompt, and so in the
+person's bold bubble), `**strong**` in bold, `***strong emphasis***` in bold italic (in an AI's reply too), and inline
+code in the bubble's monospace face on `transcript_style.code_fill`, from the frame the closing marker is typed. A
+finished span's markers are hidden; they come back, dimmed by `ui_style.prompt_markup_opacity`, while the caret is
+in the span or on either edge of it, or a selection overlaps it (the caret that just typed the closing marker leaves
+them hidden until it moves). The markers stay part of the text sent, so the bytes sent, a copy, the caret and a
+selection are unchanged, and a marker that does not pair yet is plain text. Only the bubble's own parse makes a span,
+so `*.cpp and *.h` and `snake_case_name` hide nothing. Links keep `transcript_style.link_ink` with their source in
+sight. Italic is the UI family's own italic face where the system has one (the macOS system font does), else Prax's
+slant, as every reply's emphasis. The parse runs once per change of the text, never per caret move: about 0.7 ms at
+the prompt's 32 KiB limit (larger pastes become attachments). The first 64 spans take their faces and any after them
+show as typed, markers dimmed, so a draft full of Markdown stays as quick to edit as plain text. Quotes, pasted images
+and large pastes show as before.
+Headings, lists, code blocks, rules and tables are not drawn in the prompt; their markers show dimmed.
+Strikethrough is drawn nowhere: `~~` is plain text in the bubbles and the prompt alike.
+
 The window policy can return a `sounds` object with `tab` and `confirm` cues. Each has `from_hz`, `to_hz`, `duration_ms`, and `gain` (0–1). Omit a cue or set its gain to zero to silence it.
 
 `prompt_style.text_peak` sets steady HDR brightness for the entire draft, capped by display headroom. The keyboard profile uses `prompt_style.bold` for the editor and `transcript_style.person_bold` for the person's messages. In `transcript_style`, `person_flash_peak` and `person_flash_seconds` set the initial brightness and fade of a submitted message. `glyph_peak`, `glyph_seconds`, and `glyph_stagger` control an optional short-lived glow of newly streamed reply text. The shipped `glyph_peak` is 1, so new AI text has no HDR flash. Peak brightness is a linear-light multiplier capped by the display's available HDR headroom. A peak of 1 disables the corresponding effect. Reduced Motion disables both.
@@ -1046,4 +1064,4 @@ first seen (a handover's new server is heard sooner, so it shows nothing), never
 the frame the link is heard again; the link reconnects by itself meanwhile (`src/sync/disconnected.h`,
 `models/Disconnected.tla`).
 
-The client’s `quote_style` accepts `show_marks` (default false) and `outline_width` (0–12 logical points, default 3): the width of the bar beside every quote, in the prompt and in each message of the transcript alike (the name is kept from when a message drew its quote in an outlined box). Forks can override `app.quote_marks` and `app.quote_width`. The `output_selection_keys` map binds Shift-Up, Shift-Down, Escape and Enter to `previous`, `next`, `dismiss` and `quote` while an AI paragraph is selected; `quote` inserts the selection into the prompt as a Markdown quote through `Model::insert_text`. The reading keys (`find_keys`, `find_bar_keys`, `copy_message_keys`) bind the window commands `find` (`open`, `next`, `previous`, `close`) and `copy_message`, and the panel `find` stands before `transcript` while the find bar is open (`docs/ui-configuration.md`, "Reading the transcript").
+The client’s `quote_style` accepts `show_marks` (default false) and `outline_width` (0–12 logical points, default 3): the width of the bar beside every quote, in the prompt and in each message of the transcript alike (the name is kept from when a message drew its quote in an outlined box). A quote stands one `ui_style` `bubble_padding_y` (the space a bubble leaves above a quote that starts it) from the text, image or table above and below it, never a paragraph's blank line, in the prompt as in every message, and the prompt's line under a quote starts right after that gap, as the bubble it is sent in shows it. Forks can override `app.quote_marks` and `app.quote_width`. The `output_selection_keys` map binds Shift-Up, Shift-Down, Escape and Enter to `previous`, `next`, `dismiss` and `quote` while an AI paragraph is selected; `quote` inserts the selection into the prompt as a Markdown quote through `Model::insert_text`. The reading keys (`find_keys`, `find_bar_keys`, `copy_message_keys`) bind the window commands `find` (`open`, `next`, `previous`, `close`) and `copy_message`, and the panel `find` stands before `transcript` while the find bar is open (`docs/ui-configuration.md`, "Reading the transcript").

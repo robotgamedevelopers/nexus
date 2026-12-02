@@ -312,7 +312,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     for (auto i = prJsonFirst(d, obj); i != kPrJsonMissing; i = prJsonAfter(d, obj, i)) {
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
-                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
+                key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" &&
                 key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
@@ -324,13 +324,14 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             return false;
         }
     }
+    // goal_label, goal_gap, goal_max_height_percent and goal_min_height are read and no longer used: the goal shows its
+    // text alone (Builder::goalOverlay), and a profile that still names them is not refused for it.
     const auto goalLabel = prJsonMember(d, obj, {"goal_label", 10});
     if (goalLabel != kPrJsonMissing) {
         if (prJsonKind(d, goalLabel) != PrJsonKind_String || stringAt(d, goalLabel).size() > 256) {
             why = "goal_label must be a string of at most 256 bytes";
             return false;
         }
-        style.goalLabel = stringAt(d, goalLabel);
     }
     if (Motion motion{}; !readMotion(d, obj, {"scanner_motion", 14}, motion)) {
         why = "transcript_style.scanner_motion must be \"ease\" or \"linear\"";
@@ -429,13 +430,19 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             target.emplace(name, stringAt(d, value));
         }
     }
+    float retired = 0;
     const bool valid =
         readFlag(d, obj, {"idle_animations", 15}, style.idleAnimations) &&
         readPoints(d, obj, {"battery_animation_idle_seconds", 30}, style.batteryAnimationIdleSeconds, 0, 3600) &&
         readPoints(d, obj, {"goal_outline_width", 18}, style.goalOutlineWidth, 0, 16) &&
-        readPoints(d, obj, {"goal_gap", 8}, style.goalGap, 0, 128) &&
-        readPoints(d, obj, {"goal_max_height_percent", 23}, style.goalMaxHeightPercent, 1, 80) &&
-        readPoints(d, obj, {"goal_min_height", 15}, style.goalMinHeight, 0, 1024) &&
+        readPoints(d, obj, {"goal_gap", 8}, retired, 0, 128) &&
+        readPoints(d, obj, {"goal_max_height_percent", 23}, retired, 1, 80) &&
+        readPoints(d, obj, {"goal_min_height", 15}, retired, 0, 1024) &&
+        readPoints(d, obj, {"goal_padding", 12}, style.goalPadding, 0, 64) &&
+        readPoints(d, obj, {"goal_max_width_fraction", 23}, style.goalMaxWidthFraction, 0.05, 1) &&
+        readPoints(d, obj, {"goal_max_height_fraction", 24}, style.goalMaxHeightFraction, 0.05, 1) &&
+        readColor(d, obj, {"goal_ink", 8}, style.goalInk) &&
+        readOptionalColor(d, obj, {"goal_fill", 9}, style.goalFill) &&
         readPoints(d, obj, {"caption_padding_x", 17}, style.captionPaddingX, 0, 128) &&
         readPoints(d, obj, {"caption_padding_y", 17}, style.captionPaddingY, 0, 128) &&
         readPoints(d, obj, {"tool_gap", 8}, style.toolGap, 0, 128) &&
@@ -1054,6 +1061,9 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         field({"email", 5}, signInAccount.email);
         field({"provider", 8}, signInAccount.provider);
         field({"ai", 2}, signInAccount.aiName);
+        // The product a person knows the harness by (accounts/product_names.h), for the card's "Please sign in to
+        // Claude" (docs/accounts.md, "An AI's name").
+        field({"product", 7}, std::string(accounts::productName(signInAccount.provider)));
         prJsonWriterEndObject(json.get());
         const auto text = prJsonWriterText(json.get());
         context.append(text.data, text.size);

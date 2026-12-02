@@ -172,8 +172,20 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why) 
         }
         out.banner = kind == PrJsonKind_True;
     }
+    if (const auto at = member(d, 0, "dim"); at != kPrJsonMissing) {
+        const double v = prJsonNumber(d, at, std::numeric_limits<double>::quiet_NaN());
+        if (prJsonKind(d, at) != PrJsonKind_Number || !std::isfinite(v) || v < 0 || v > 1) {
+            why = "help.dim must be a number from 0 to 1";
+            return false;
+        }
+        out.dim = float(v);
+    }
     if (!readStrings(d, member(d, 0, "ungrouped"), out.ungrouped)) {
         why = "help: ungrouped is a list of row ids";
+        return false;
+    }
+    if (!readStrings(d, member(d, 0, "unlisted"), out.unlisted)) {
+        why = "help: unlisted is a list of chords";
         return false;
     }
     if (const auto l = member(d, 0, "layout"); l != kPrJsonMissing) {
@@ -368,7 +380,8 @@ HelpPlan planHelp(const HelpSheet& sheet, const HelpMeasure& measured, PrVec2 ex
         plan.keyColumn[i] = std::ceil(measured.keyWidth[i]);
         plan.column = std::max(plan.column, std::ceil(plan.keyColumn[i] + plan.keyGap + measured.textWidth[i]));
     }
-    const float room = std::max(1.0f, extent.x - 2 * plan.margin);
+    // A popup card: the margin inside it, and the same again between it and the window's edge.
+    const float room = std::max(1.0f, extent.x - 4 * plan.margin);
     const int most = std::max(1, int(s.maxColumns));
     plan.columns = std::clamp(int(std::floor((room + plan.columnGap) / (plan.column + plan.columnGap))), 1, most);
     const float groupGap = s.groupGap * em;
@@ -394,7 +407,7 @@ HelpPlan planHelp(const HelpSheet& sheet, const HelpMeasure& measured, PrVec2 ex
         plan.stacked = true;
         plan.columns = 1;
         plan.column = std::min(plan.column, room);
-        for (auto& key : plan.keyColumn) key = std::min(key, plan.column * 0.45f);
+        for (auto& key : plan.keyColumn) key = std::min(key, plan.column * 0.55f);
         float height = header;
         for (std::size_t i = 0; i < sections; ++i) {
             height += sectionHead + partition(heights[i], 1, groupGap, plan.groupColumn[i]);

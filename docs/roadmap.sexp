@@ -451,6 +451,7 @@
      ("model-effort-keys" "Hotkeys to choose an AI's model and effort, in place of the model name that stood under the prompt: Command-M and Command-E open the pickers, and a repeat steps through the choices")
      ("hdr" "HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white" :later t)
      ("window-reattach-takeover" "The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next)")
+     ("prompt-block-markdown" "Not planned for now: headings, code blocks, rules and tables drawn in the prompt as typed; the prompt draws only the basic inline styles (Glenn, 2026-12-01: \"I really don't need full markup.\" \"I was just hoping for the basics, bold, cursive etc.\")" :later t)
      )
    :columns (("done" "done"))
    :cells (
@@ -476,6 +477,7 @@
      ("model-effort-keys" "done" "t-model-effort-keys")
      ("hdr" "done" "t-hdr")
      ("window-reattach-takeover" "done" "t-window-reattach-takeover")
+     ("prompt-block-markdown" "done" "t-prompt-block-markdown")
      ))
   (:id "configuration" :type :roadmap :title "Configuration through your AI"
    :rows (
@@ -496,6 +498,7 @@
      ("server-config-json" "The server's key-value config and its drivers file become documented JSON in nexus-config, with a version, check, reload and history like accounts.json")
      ("config-remote-signin" "Pushing the config repository to a remote stays opt-in (built: `nexus-server config remote`); later, an in-app GitHub sign-in for the pushes, through the secret dialog, in place of the git credentials of the user nexus-server runs as" :later t)
      ("sprint-tab-from-config" "Dashboard tabs, what is left: the saved order and selection keyed by dashboard name (every dashboard saves as `sprint` today, src/tab_order.cpp keyOf), and nothing a person has vanishes on upgrade (a server that served a board gets its `dashboard` line in the same deploy)" :later t)
+     ("ai-default-names" "An AI with no name is called by its harness's product (Glenn, 2026-12-01: \"Claude\", \"ChatGPT\", \"Gemini\", \"Grok\", \"Muse\"): a fresh install's one tab, an AI added unnamed (a second \"Claude-2\", shown \"Claude 2\") and the sign-in card; the installing AI gives setup its name (--name) or none, from what it knows or by asking its person (docs/accounts.md, \"An AI's name\")")
      ("ai-rename" "Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md)" :later t)
      ("config-history-pruning" "Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed" :later t)
      ("limited-ai-github" "A limited AI pushes its own branches, opens and updates pull requests and reads CI status through a Nexus-brokered tool: the operation runs in nexus-server with the credential from nexus-secrets, scoped to the AI's repositories and logged, the token never in any AI process; tags and merges only where policy grants them; readiness reports can push / can open PRs per AI; tested against a fake GitHub. Today such an AI hands those steps to another AI (2026-11-29). The pull request after the AI health check" :later t)
@@ -519,6 +522,7 @@
      ("server-config-json" "done" "t-server-config-json")
      ("config-remote-signin" "done" "t-config-remote-signin")
      ("sprint-tab-from-config" "done" "t-sprint-tab-from-config")
+     ("ai-default-names" "done" "t-ai-default-names")
      ("ai-rename" "done" "t-ai-rename")
      ("config-history-pruning" "done" "t-config-history-pruning")
      ("limited-ai-github" "done" "t-limited-ai-github")
@@ -672,6 +676,8 @@
   (:id "t-limited-ai-github" :type :task :title "Brokered git and GitHub for a limited AI: push, pull requests, CI status; no token in any AI process" :state :todo)
   (:id "t-sprint-tab-from-config" :type :task :title "Dashboard tabs from nexus-server's config, none by default, every address validated, nothing lost on upgrade" :state :doing
    :evidence ("tests/sync/sync_test.cpp: sessions_dashboards_appended" "tests/server/home_test.cpp: dashboard lines" "tests/window/test_frame_host.cpp: dashboards"))
+  (:id "t-ai-default-names" :type :task :title "Default names by harness product; the installing AI's own name through setup --name" :state :done
+   :evidence ("src/accounts/product_names.h kProducts" "tests/sync/sync_test.cpp: primary_tab_named_for_its_harness_or_its_ai" "tests/accounts: accounts_unit_hub_unnamed_ais, accounts_unit_hub_primary_name" "tests/server/setup_test.cpp: setup_unit_name" "tests/window/test_input.cpp: primaryChatUsesTheOrdinaryComposer, the sign-in card's \"Please sign in to ChatGPT\"" "tests/server/setup_functional.cpp: setup_functional_docs (About you)"))
   (:id "t-ai-rename" :type :task :title "Rename an AI as one change: sessions, tab, saved order and draft" :state :todo)
   (:id "t-tab-kinds-data" :type :task :title "Tab kinds as data, chosen per machine in the client config" :state :todo)
   (:id "t-tab-groups" :type :task :title "Tab groups (dashboards, AIs, terminals; later more) as config, each with its own close, new-tab and drag rules" :state :done
@@ -686,6 +692,7 @@
    :note "2026-11-25: Prax's Win32 lib/app compiles at the pin (87bcd16); what kept the window off Windows was nexus's own code at /W4 /WX, now fixed. mosh's transport, compiled unmodified, cannot run natively on Windows (its sender reads /dev/urandom for every datagram's chaff, src/crypto/prng.h), so the window's link runs as the Linux build inside WSL2 (nexus-link-relay) and the native window talks to it over wsl.exe's pipes: private to the two processes, no port, no key, no network setting. The Link and Reconnect models are unchanged: the relay's link is the window's link. The relays' life is models/RelayLife.tla, bound to RelayLife by trace: one relay at a time, a backoff of 1 s doubling to 10 s, the window's numbers across relays, and a relay that ends is a new link, as a new launch of the window is: its unacknowledged actions are cut, never sent again (nothing applied twice) and shown to the person, a message among them back in its tab. wsl2-link kills the relay across the real boundary and checks the window shows it, starts the next, and goes on. Not yet on Windows: attachment upload (ssh from Windows) and drafts kept across launches (src/tab_order.cpp).")
   (:id "t-terminal-tabs" :type :task :title "Terminal tabs: a shell per tab after the AIs" :state :done
    :evidence ("tests/window/test_terminal.cpp" "tests/model: tlc_witness_add_before_ai, tlc_trace_faulty_close_rejected"))
+  (:id "t-prompt-block-markdown" :type :task :title "Not planned for now: headings, code blocks, rules and tables drawn in the prompt as typed" :state :todo)
   (:id "t-window-reattach-takeover" :type :task :title "Window: reconnect by itself when its server stops or crashes" :state :done
    :evidence ("models/Reconnect.tla: ctest -L model tlc_reconnect_*" "tests/sync/redial_test.cpp: ctest -L unit sync_unit_redial" "tests/link/link_e2e.cpp: ctest -L functional link_e2e_takeover"))
   (:id "t-sprint-tab" :type :task :title "Dashboard tabs first and Cmd-1, pinned (the sprint board is a dashboard)" :state :done
@@ -857,6 +864,7 @@
      ("mh-file-tool-race" "21. Claude's file tools judged at the open, not before it: one OS wall around Claude's whole process, so a link swapped in between the hook's check and the open is refused by the kernel (docs/secrets.md, the file tools' race)")
      ("mh-own-dir-only" "22. Lockdown step 3 for every AI: an AI that is not the admin writes only its own directories and the temporary ones, never another AI's under the work root; the default only once nexus-server check-ais proves it on every AI")
      ("mh-memory-other-harnesses" "23. An AI's one memory directory for every harness, as Claude's is (docs/accounts.md, \"Where an AI's memory lives\"): Codex, Grok, Antigravity and Muse keep theirs in each account's harness home today")
+     ("mh-native-goal" "24. A session goal handed to each harness's own goal feature where it has one (Claude, Codex, Grok, Muse), set and cleared through it, and typed verbatim every five minutes only where it has none (Antigravity)")
      )
    :columns (("done" "done"))
    :cells (
@@ -883,7 +891,10 @@
      ("mh-file-tool-race" "done" "t-mh-file-tool-race")
      ("mh-own-dir-only" "done" "t-mh-own-dir-only")
      ("mh-memory-other-harnesses" "done" "ai-memory-other-harnesses")
+     ("mh-native-goal" "done" "t-mh-native-goal")
      ))
+  (:id "t-mh-native-goal" :type :task :title "A session goal through each harness's own goal feature" :state :todo
+   :note "Glenn, 2026-12-02, after his first goal: \"Seems like we might need to hook into the goal per-harness still\", \"so each harness gets an actual goal impl\", \"and if the harness doesn't have /goal\", \"then we make our own!!!\" and \"which is that we literally stick it in like I type it, every 5 minutes.\" Today every harness gets the goal as an ordinary prompt, sent at once and again every five minutes (Hub::serveGoals, Drivers::remind), steered into a running turn. Read off the vendor programs on the Mac Studio (strings only, no session): Claude 2.1.333 has /goal <condition> (it checks after each turn and keeps working; refused when hooks are restricted or the workspace is untrusted); Codex 0.153.4 has thread/goal/set, get and clear in its app-server (features.goals); Grok 1.0.92 advertises an ACP command goal (<objective> | status | pause | resume | clear); Muse has goal/set, edit, clear, pause and resume, and the driver now removes its goal tools (muse_account.py); Antigravity shows none. A harness whose own goal persists and repeats by itself is not also sent the five-minute text, or it gets the goal twice: the server keeps the schedule only for a harness without one. Each needs a live recording of its goal requests before it is wired (none exists offline). Measure: in drivers/rpc's and drivers/claude's tests, a set, a reminder and a clear reach each harness exactly once by its own mechanism, and Antigravity's by the verbatim text, with the display and /goal unchanged.")
   (:id "ai-memory-other-harnesses" :type :task :title "An AI's one memory directory for Codex, Grok, Antigravity and Muse" :state :todo
    :note "Rowan living inside Nexus, 2026-12-01: an AI woke with an empty memory after an account switch. Claude now takes the AI's own directory (--memory-dir, autoMemoryDirectory). The RPC harnesses run with HOME set to the account's harness home (drivers/rpc/nexus_rpc/account_runtime.py home_for, process_env), so whatever memory each keeps (Codex under CODEX_HOME, Antigravity's saved memory under ~/.gemini, Grok under GROK_HOME) is per account. Each needs its own way in: a setting or variable naming where its memory is, where the harness has one, else a link in each account's home to the AI's directory, made at the driver's start and never a copy; and its sandbox profile opened to that one directory. Measure: memory written on one account is read on the next, for each harness, in drivers/rpc's tests.")
   (:id "t-mh-wake" :type :task :title "The wake: its TLA+ model and the rule in docs/policy.md" :state :done

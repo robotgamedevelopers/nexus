@@ -663,6 +663,7 @@ bool Server::restoreAll(std::string* why) {
     drivers_->attach(*hub_);
     hub_->placeNewAIs(machine, paths_.home);
     hub_->settlesLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: config: %s\n", l.c_str()); });
+    hub_->goalsLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
     makeBus();
@@ -827,6 +828,7 @@ bool Server::restoreAll(std::string* why) {
         if (table.primary && table.errors.empty() && table.primaryDrivers.contains(table.primary->harness)) {
             const auto& binding = *table.primary;
             std::string problem;
+            hub_->setPrimaryName(binding.name);
             if (!hub_->ensurePrimary({kPrimaryChat, binding.harness, binding.account, {}, {}, binding.instance()}, &problem))
                 std::fprintf(stderr, "nexus-server: primary chat: %s\n", problem.c_str());
         }
@@ -3433,8 +3435,8 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
         text << in.rdbuf();
         const DriverTable table = parseDriverTable(text.str(), p.home);
         if (table.primary)
-            std::printf("primary conversation: %s on the account %s in %s (not listed above: its sign-in shows in %s; "
-                        "docs/accounts.md adds AIs)\n",
+            std::printf("primary conversation: %s (%s) on the account %s in %s (not listed above: its sign-in shows in "
+                        "%s; docs/accounts.md adds AIs)\n", table.primary->shownName().c_str(),
                         table.primary->harness.c_str(), table.primary->account.c_str(), table.primary->cwd.c_str(),
                         p.log.c_str());
     }
