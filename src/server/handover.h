@@ -228,10 +228,10 @@ public:
     Handover(const Handover&) = delete;
     Handover& operator=(const Handover&) = delete;
 
-    // Hands over to placed build `hash`: switches `builds/active`, drains the running server, starts `hash`, and rolls
-    // back to `previous` if `hash` fails to reach SERVING within `start_wait_ms`. A drain the server withdraws (work
-    // outlasted its deadline) defers the handover: `builds/active` goes back to the build still serving and nothing is
-    // stopped (kExitDeferred), unless `interrupt` (`--interrupt`, the operator's override) stops it then.
+    // Hands over to placed build `hash`: switches `builds/active`, drains the running server, starts `hash`, and fails
+    // if `hash` does not reach SERVING within `start_wait_ms` (`hash` stays current; nothing is put back). A drain the
+    // server withdraws (work outlasted its deadline) defers the handover: `builds/active` goes back to the build still
+    // serving and nothing is stopped (kExitDeferred), unless `interrupt` (`--interrupt`, the operator's override) stops it then.
     int to(const std::string& hash, Result& r, bool interrupt = false);
     // Finishes any interrupted handover in `handover/state`, or ensures `builds/active`'s current build is serving.
     int resume(Result& r);
