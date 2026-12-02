@@ -3053,11 +3053,24 @@ struct Builder {
         return prTextLayoutExtent(tabLayout.get()).x;
     }
 
+    // The advance of a piece of a line in `font`. A layout's extent leaves out the white space that ends its text, which
+    // is right for the line's last piece, but a piece the line goes on past (the words before an inline code chip) takes
+    // that space on the line: then its width is measured with a letter after it, less the letter.
+    float pieceAdvance(std::string_view text, PrTextFont* font, bool lineGoesOn) {
+        if (!lineGoesOn || text.empty() || (text.back() != ' ' && text.back() != '\t')) return shapedAdvance(text, font);
+        std::string held(text);
+        held += 'x';
+        return shapedAdvance(held, font) - shapedAdvance("x", font);
+    }
+
     // A stretch of a paragraph's drawn text, [begin, end), in the face it is drawn in.
+    // `inset` is the width the piece's box adds around its text: an inline code chip's padding on both sides, which the
+    // layout counts on the line and the advance of its text alone does not.
     struct OrphanPiece {
         std::size_t begin;
         std::size_t end;
         PrTextFont* font;
+        float inset = 0;
     };
 
     // The byte to break `drawn` at so its last line is not one short word alone (replyOrphanBreak), wrapped at `width`
@@ -3075,6 +3088,7 @@ struct Builder {
             put(piece.begin);
             put(piece.end);
             put(piece.font);
+            put(piece.inset);
             if (piece.font) {
                 const auto face = prTextFontStyle(piece.font);
                 put(face.size);
@@ -3094,7 +3108,7 @@ struct Builder {
                 if (piece.end <= from || piece.begin >= to) continue;
                 const std::size_t a = std::max(piece.begin, from);
                 const std::size_t b = std::min(piece.end, to);
-                advance += shapedAdvance(std::string_view(base + a, b - a), piece.font);
+                advance += pieceAdvance(std::string_view(base + a, b - a), piece.font, b < to) + piece.inset;
             }
             return advance;
         });
@@ -3471,8 +3485,11 @@ struct Builder {
                     const bool emphasized = !quoted && (run.emphasized || (bold && run.role == PrKitTextRole_BodyItalic));
                     const std::size_t begin = drawn.size();
                     drawn.append(content);
+                    // A code chip's padding is on the line too (inlineCodeLook): left out, the count fits more on a line
+                    // than the layout does, its lines run ahead of the drawn ones, and the break lands mid-line.
                     pieces.push_back(OrphanPiece{begin, drawn.size(),
-                        replyRunFont(static_cast<PrKitTextRole>(role), run.inlineCode && !quoted, emphasized)});
+                        replyRunFont(static_cast<PrKitTextRole>(role), run.inlineCode && !quoted, emphasized),
+                        run.inlineCode && !quoted ? 2.f * look.transcriptStyle.codePadding * k() : 0.f});
                 }
                 // The text wraps at the measure (placeReplyMeasure below), so the break is found at that width.
                 orphanAt = orphanBreak(drawn, pieces, replyMeasureWidth(tab, proseIndent(paragraph, quoted)));
