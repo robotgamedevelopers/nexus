@@ -63,6 +63,17 @@ void drivers() {
     CHECK(cmd.size() == 6 && cmd[0] == p.launcher && cmd[1] == "launch" && cmd[2] == "primary-driver" &&
           cmd[3] == "claude" && cmd[4] == p.node && cmd[5] == p.claudeMain);
     CHECK(!has(text, "nexus_policy"));
+    // With no launcher given, the Python one, as setup wrote before the one program had it: the text a second run
+    // recognises as its own.
+    DriverPaths py = p;
+    py.launcher.clear();
+    const DriverTable pt = parseDriverTable(driversText(o, "/h/NexusWorkspaces/claude", py), "/h");
+    CHECK(pt.errors.empty() && pt.primaryDrivers.count("claude") == 1);
+    if (pt.primaryDrivers.count("claude") == 1) {
+        const auto& pc = pt.primaryDrivers.at("claude");
+        CHECK(pc.size() == 8 && pc[0] == p.python && pc[1] == "-I" && pc[2] == "-m" && pc[3] == "nexus_policy" &&
+              pc[4] == "primary-driver" && pc[5] == "claude" && pc[6] == p.node && pc[7] == p.claudeMain);
+    }
     CHECK(t.drivers.count("claude") == 1 && has(text, "--account main"));
     CHECK(t.signins.empty());
 

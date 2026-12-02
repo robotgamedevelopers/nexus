@@ -32,6 +32,7 @@ supervision_functional_spawn_sees_swapped   pr       NEXUS_SERVER_PARTS  # the s
 setup_functional_first                      pr       NEXUS_LINK          # the first install: tested, placed, serving; a second run changes nothing; refusals
 setup_functional_docs                       pr       NEXUS_LINK          # every command in docs/setup.md exists
 server_functional_launcher_corpus           pr       NEXUS_LINK+UNIX     # the AI launcher answers the shared corpus as the reference does
+builds_functional_drivers_file              pr       NEXUS_SERVER_PARTS+UNIX  # a build without the launcher is never switched to while the drivers file uses it
 link_e2e_install_swap                       pr       NEXUS_LINK          # install mid-turn: swapped in place, the same driver and service, the turn done after (11.7 s Linux Debug)
 link_e2e_install_stale_supervisor           pr       NEXUS_LINK          # install under a supervisor from before the swap: no swap, nothing drained or killed, deferred (the studio, 2026-11-30)
 bus_listener_functional                     pr       NEXUS_LINK          # a bus hook released and waited for, never killed while it releases; a hung one killed and said

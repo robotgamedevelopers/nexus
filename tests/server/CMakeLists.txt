@@ -634,7 +634,7 @@ if(NOT WIN32)
     target_link_libraries(builds_functional PRIVATE nexus_builds)
     target_compile_options(builds_functional PRIVATE ${warnings})
     foreach(case place_and_switch crash_place crash_switch crash_prune two_places two_switches refusals
-                 prune_in_use disk_full unkept_locks hold help one_program)
+                 prune_in_use disk_full unkept_locks hold help one_program drivers_file)
         add_test(NAME builds_functional_${case} COMMAND builds_functional ${case}
                  ${CMAKE_CURRENT_BINARY_DIR}/builds-${case})
         set_tests_properties(builds_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)
@@ -1169,6 +1169,12 @@ if(NOT WIN32)
                        invariant PROPERTY RollbackReadable)
     migration_tlc_test(tlc_migration_witness_stuck_lock_file witnesses/MStuckLockFile.cfg Migration temporal
                        PROPERTY CutAnywhereResumes)
+
+    # The drivers file against a switch (DriversFormat.tla): 25 states, <1 s; and its reversed witness, a switch that
+    # does not read the file.
+    migration_tlc_test(tlc_migration_drivers DriversFormat.cfg DriversFormat pass WORKERS 1)
+    migration_tlc_test(tlc_migration_witness_drivers_blind witnesses/MDriversBlind.cfg DriversFormat invariant
+                       PROPERTY CurStartsDrivers WORKERS 1)
 
     # Trace binding: walks on real POSIX files and locks checked against Migration.tla (seed 1: live old server on
     # server.sock; seed 2: live old process holding store flock; seed 3: cold migration + switches/rollbacks; seed 4:

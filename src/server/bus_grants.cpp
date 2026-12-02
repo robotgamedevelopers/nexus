@@ -108,14 +108,15 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs, const std:
     std::map<Program, std::map<std::string, std::string>> wanted;
     std::map<std::string, Program> routes;
     for (const auto& [name, entry] : table.ais) {
-        const auto driver = table.drivers.find(entry.harness);
-        if (driver == table.drivers.end()) continue;
-        const auto& argv = driver->second;
+        // The line the AI starts on, as its driver is started (resolveDriver: its placeholders filled), so the roster
+        // is asked of the launcher that starts it.
+        const ResolvedDriver driver = resolveDriver(table, name, std::string());
+        if (!driver.problem.empty()) continue;
+        const auto& argv = driver.command;
         const auto query = queryFor(argv);
         const Launcher l = launcherIn(argv);
         const std::size_t ai = l.at + l.words + 2;
-        if (!query.empty() && (argv[ai] == "{ai}" || argv[ai] == kOldAIPlaceholder || argv[ai] == name) &&
-                              (argv[ai + 1] == "{harness}" || argv[ai + 1] == entry.harness)) {
+        if (!query.empty() && argv[ai] == name && argv[ai + 1] == entry.harness) {
             wanted[query][name] = entry.harness;
             routes.emplace(name, query);
         }

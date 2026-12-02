@@ -113,7 +113,8 @@ struct DriverPaths {
     std::string node;        // claude: the node program
     std::string claudeMain;  // claude: <dir>/current/drivers/claude/dist/src/main.js
     std::string binary;      // other harnesses: their program
-    std::string launcher;    // the AI launcher, the one program: <dir>/current/bin/nexus-server (docs/launcher.md)
+    std::string launcher;    // the AI launcher, the one program: <dir>/current/bin/nexus-server (docs/launcher.md);
+                             // empty: the Python launcher, python -I -m nexus_policy, as setup wrote before it
 };
 std::string driversText(const Options& o, const std::string& workspace, const DriverPaths& p);
 

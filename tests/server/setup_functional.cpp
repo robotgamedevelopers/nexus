@@ -263,7 +263,9 @@ int first(const std::string& program, const std::string& root) {
     CHECK(seen.serving && seen.build == rec.build);
     const std::string drivers = read(ctx.serverDir + "/drivers");
     CHECK(has(drivers, "primary claude main " + root + "/work\n"));
-    CHECK(has(drivers, ctx.serverDir + "/venv/bin/python") && has(drivers, "/current/drivers/claude/dist/src/main.js"));
+    // The AI starts through the one program's launcher, by the stable path (docs/launcher.md), never Python's.
+    CHECK(has(drivers, "[\"" + ctx.serverDir + "/current/bin/nexus-server\",\"launch\",\"primary-driver\"") &&
+          !has(drivers, "nexus_policy") && has(drivers, "/current/drivers/claude/dist/src/main.js"));
     CHECK(read(ctx.serverDir + "/config") == "claude " + root + "/fake/claude\n");
     CHECK(fs::exists(unitFile) && has(read(unitFile), ctx.serverDir));
     CHECK(fs::is_directory(root + "/work"));
@@ -284,6 +286,27 @@ int first(const std::string& program, const std::string& root) {
     CHECK(code2 == kExitOk);
     CHECK(f.ctest == 1 && f.npm == 3 && f.uv == 2 && f.registered == 1 && f.started == 0);
     CHECK(snapshot(ctx.serverDir) == before);
+
+    // A drivers file an earlier setup wrote, with the Python launcher: left as it is, and said to be setup's own.
+    {
+        const auto when = fs::last_write_time(ctx.serverDir + "/drivers");
+        const std::string native = "\"" + ctx.serverDir + "/current/bin/nexus-server\",\"launch\"";
+        std::string python = drivers;
+        const auto at = python.find(native);
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) {
+            python.replace(at, native.size(),
+                           "\"" + ctx.serverDir + "/venv/bin/python\",\"-I\",\"-m\",\"nexus_policy\"");
+            write(ctx.serverDir + "/drivers", python);
+            Result older;
+            CHECK(run(ctx, o, ports, older) == kExitOk);
+            CHECK(read(ctx.serverDir + "/drivers") == python);
+            CHECK(has(joined(older.out), "as setup wrote it with the Python launcher: left as it is"));
+            CHECK(!has(joined(older.out), "setup did not write it"));
+            write(ctx.serverDir + "/drivers", drivers);
+            fs::last_write_time(ctx.serverDir + "/drivers", when);
+        }
+    }
     CHECK(snapshot(home) == homeBefore);
     // The second run only confirms and says the next step (on Linux, with the note on staying up while logged out).
     for (const std::string& line : again.out)

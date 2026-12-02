@@ -225,8 +225,10 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
     std::string out = "# Made by `nexus server setup` (docs/setup.md): the installing harness as the primary conversation,\n"
                       "# on the account " + o.account + ", in " + workspace + ". docs/accounts.md says how to add AIs.\n";
     out += "primary " + o.harness + " " + o.account + " " + workspace + "\n";
-    // The one program's launcher (docs/launcher.md); a drivers file written before it keeps the Python one.
-    const std::vector<std::string> launcher = {p.launcher, "launch", "primary-driver", o.harness};
+    // The one program's launcher (docs/launcher.md); with none given, the Python one, as setup wrote before it.
+    const std::vector<std::string> launcher =
+        p.launcher.empty() ? std::vector<std::string>{p.python, "-I", "-m", "nexus_policy", "primary-driver", o.harness}
+                           : std::vector<std::string>{p.launcher, "launch", "primary-driver", o.harness};
     std::vector<std::string> driver;
     if (o.harness == "claude") {
         driver = {p.node, p.claudeMain};
@@ -587,6 +589,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                 workspace);
             else if (!writeFile(dir + "/drivers", text, 0600, &why)) return s.fail(kExitFailed, why);
             else s.did("wrote " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " + workspace);
+        } else if (had != text && had == driversText(o, workspace, DriverPaths{p.python, p.node, p.claudeMain, p.binary, ""})) {
+            s.note(dir + "/drivers is as setup wrote it with the Python launcher: left as it is (docs/launcher.md, "
+                   "\"Switching\", moves its lines to `nexus-server launch`)");
         } else if (had != text) {
             s.note(dir + "/drivers is there and setup did not write it as it is now: left as it is");
         }
