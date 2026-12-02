@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -29,6 +30,7 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
+#include <tuple>
 
 namespace fs = std::filesystem;
 
@@ -339,8 +341,10 @@ std::string hotkeyStep(const std::string& desktop, const std::string& toggle) {
     if (is("hyprland"))
         return "add `bind = ALT, grave, exec, " + toggle + "` to ~/.config/hypr/hyprland.conf (Hyprland reloads it)";
     if (is("kde"))
-        return "in System Settings, Keyboard, Shortcuts, Add New, Command or Script: `" + toggle +
-               "`, then give it Alt-` (the key left of 1)";
+        return "KWin's shortcut service did not answer, so nothing was bound: run setup again from a terminal in the "
+               "Plasma session (it binds Alt-` there), or in System Settings, Keyboard, Shortcuts, take Alt-` from "
+               "KWin's \"Walk Through Windows of Current Application\", then Add New, Command or Script: `" + toggle +
+               "`, and give it Alt-` (the key left of 1)";
     if (is("river"))
         return "add `riverctl map normal Alt grave spawn '" + toggle + "'` to ~/.config/river/init";
     if (is("labwc"))
@@ -386,7 +390,227 @@ std::string gvariantList(const std::string& had, const std::string& item, bool a
     return out + "]";
 }
 
+// KDE's shortcut service (kdeHotkey): kglobalaccel's D-Bus interface, the KWin pair setup takes its keys from, and
+// Nexus's own shortcut. A key sequence is up to four Qt key codes (QKeySequence on the bus, `ai`); Alt-` is
+// Qt::ALT | Qt::Key_QuoteLeft and Alt-~ Qt::ALT | Qt::Key_AsciiTilde, as KWin's tabbox names them.
+const char* const kKdeWalk = "Walk Through Windows of Current Application";
+const char* const kKdeWalkReverse = "Walk Through Windows of Current Application (Reverse)";
+const char* const kKdeSignature = "asa(ai)";
+constexpr long long kKdeAlt = 0x08000000;
+constexpr long long kKdeAltGrave = kKdeAlt | 0x60;
+constexpr long long kKdeAltTilde = kKdeAlt | 0x7e;
+// kglobalaccel's setShortcutKeys flags: SetPresent (the shortcut is live now, as a running program's is) and
+// NoAutoloading (the keys given, not ones kept from before).
+constexpr int kKdeSetPresentNoAutoloading = 2 | 4;
+
+using KeySequences = std::vector<std::vector<long long>>;
+
+std::vector<std::string> kdeWalkId(const char* action) { return {"kwin", action, "KWin", action}; }
+std::vector<std::string> kdeNexusId() { return {kKdeDesktopFile, "_launch", "Nexus", "Show or hide Nexus"}; }
+
+// `busctl --user call` of kglobalaccel's `method` with these words after the signature.
+std::vector<std::string> kdeCall(const std::string& busctl, const char* method, const std::string& signature,
+                                 const std::vector<std::string>& words) {
+    std::vector<std::string> argv = {busctl, "--user", "call", "org.kde.kglobalaccel", "/kglobalaccel",
+                                     "org.kde.KGlobalAccel", method, signature};
+    argv.insert(argv.end(), words.begin(), words.end());
+    return argv;
+}
+
+// An action id (`as`): its count, then its words.
+std::vector<std::string> kdeIdWords(const std::vector<std::string>& id) {
+    std::vector<std::string> words = {std::to_string(id.size())};
+    words.insert(words.end(), id.begin(), id.end());
+    return words;
+}
+
+// Key sequences (`a(ai)`) as busctl's words: their count, then each one's length and codes.
+std::vector<std::string> kdeKeyWords(const KeySequences& keys) {
+    std::vector<std::string> words = {std::to_string(keys.size())};
+    for (const auto& sequence : keys) {
+        words.push_back(std::to_string(sequence.size()));
+        for (const long long code : sequence) words.push_back(std::to_string(code));
+    }
+    return words;
+}
+
+// busctl's answer `a(ai) 2 4 268435552 0 0 0 4 134217824 0 0 0` as its key sequences. False when it is not one.
+bool kdeParseKeys(const std::string& out, KeySequences* keys) {
+    std::istringstream in(out);
+    std::string type;
+    long long count = -1;
+    if (!(in >> type >> count) || type != "a(ai)" || count < 0) return false;
+    keys->clear();
+    for (long long i = 0; i < count; ++i) {
+        long long length = -1;
+        if (!(in >> length) || length < 0) return false;
+        std::vector<long long> sequence;
+        for (long long j = 0; j < length; ++j) {
+            long long code = 0;
+            if (!(in >> code)) return false;
+            sequence.push_back(code);
+        }
+        keys->push_back(sequence);
+    }
+    return true;
+}
+
+// Whether `sequence` is the one key `code` (kglobalaccel pads a sequence with zeros to four).
+bool kdeIsKey(const std::vector<long long>& sequence, long long code) {
+    if (sequence.empty() || sequence[0] != code) return false;
+    return std::all_of(sequence.begin() + 1, sequence.end(), [](long long c) { return c == 0; });
+}
+
+KeySequences kdeWithout(const KeySequences& keys, long long code) {
+    KeySequences left;
+    for (const auto& sequence : keys)
+        if (!kdeIsKey(sequence, code)) left.push_back(sequence);
+    return left;
+}
+
+// A word for a shell line: as it is when it holds nothing a shell reads, else in single quotes.
+std::string shellWord(const std::string& word) {
+    const bool plain = !word.empty() && std::all_of(word.begin(), word.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == '/' || c == '.' || c == '_' || c == '-' || c == ':' || c == '=' || c == '+' ||
+               c == ',' || c == '@';
+    });
+    if (plain) return word;
+    std::string out = "'";
+    for (const char c : word) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    return out + "'";
+}
+
+std::string shellLine(const std::vector<std::string>& argv) {
+    std::string out;
+    for (const std::string& word : argv) out += (out.empty() ? "" : " ") + shellWord(word);
+    return out;
+}
+
 } // namespace
+
+std::string kdeDesktopEntry(const std::string& toggle) {
+    // Exec: each word quoted where it must be (a space, or a reserved character), with ", `, $ and \ escaped inside
+    // the quotes, and % doubled, as the Desktop Entry Specification says; toggle is "<program> --toggle".
+    std::string exec;
+    const std::string flag = " --toggle";
+    const bool hasFlag = toggle.size() > flag.size() && toggle.compare(toggle.size() - flag.size(), flag.size(), flag) == 0;
+    const std::string program = hasFlag ? toggle.substr(0, toggle.size() - flag.size()) : toggle;
+    const bool quote = std::any_of(program.begin(), program.end(), [](char c) {
+        return c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '\\' || c == '>' || c == '<' || c == '~' ||
+               c == '|' || c == '&' || c == ';' || c == '$' || c == '*' || c == '?' || c == '#' || c == '(' ||
+               c == ')' || c == '`';
+    });
+    if (quote) exec += '"';
+    for (const char c : program) {
+        if (c == '%') exec += "%%";
+        else if (quote && c == '\\') exec += "\\\\\\\\";
+        else if (quote && (c == '"' || c == '`' || c == '$')) exec += std::string("\\\\") + c;
+        else exec += c;
+    }
+    if (quote) exec += '"';
+    if (hasFlag) exec += flag;
+    std::string out;
+    out += "[Desktop Entry]\n";
+    out += "Type=Application\n";
+    out += "Name=Nexus\n";
+    out += "Comment=Show or hide Nexus (Alt-`, bound by nexus server setup)\n";
+    out += "Exec=" + exec + "\n";
+    out += "NoDisplay=true\n";
+    // `nexus --toggle` opens no window of its own: without this, each press shows Plasma's launch feedback (a busy
+    // cursor and a task-bar entry) until it times out.
+    out += "StartupNotify=false\n";
+    return out;
+}
+
+KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const std::string& toggle,
+                    const std::function<Run(const std::vector<std::string>& argv)>& run) {
+    KdeHotkey k;
+    const auto read = [&](const std::vector<std::string>& id, KeySequences* keys) {
+        const Run r = run(kdeCall(busctl, "shortcutKeys", "as", kdeIdWords(id)));
+        return r.code == 0 && kdeParseKeys(trimmed(r.out), keys);
+    };
+    KeySequences walk, reverse, ours;
+    if (busctl.empty() || !read(kdeWalkId(kKdeWalk), &walk) || !read(kdeWalkId(kKdeWalkReverse), &reverse) ||
+        !read(kdeNexusId(), &ours))
+        return k;
+    k.reached = true;
+
+    const std::string file = home + "/.local/share/applications/" + kKdeDesktopFile;
+    const std::string entry = kdeDesktopEntry(toggle);
+    const KeySequences wanted = {{kKdeAltGrave, 0, 0, 0}};
+    const KeySequences walkLeft = kdeWithout(walk, kKdeAltGrave);
+    const KeySequences reverseLeft = kdeWithout(reverse, kKdeAltTilde);
+    std::string had;
+    const bool fileSame = readFile(file, &had) && had == entry;
+    const bool oursSame = ours.size() == 1 && kdeIsKey(ours[0], kKdeAltGrave);
+
+    std::vector<std::vector<std::string>> undo;   // the undo's commands, in the order they run
+    bool removeFile = false;                      // the undo ends by removing the desktop entry
+    const auto finish = [&] {
+        if (removeFile) undo.push_back({"rm", "-f", file});
+        std::string line;
+        for (const auto& argv : undo) line += (line.empty() ? "" : " && ") + shellLine(argv);
+        k.undo = line;
+        return k;
+    };
+    const auto set = [&](const char* method, const std::string& signature, std::vector<std::string> words) {
+        const Run r = run(kdeCall(busctl, method, signature, words));
+        if (r.code != 0) k.fail = std::string("kglobalaccel refused ") + method + " (busctl exited " +
+                                  std::to_string(r.code) + ":" + lastLines(r.out, 3) + ")";
+        return r;
+    };
+    const auto join = [](std::vector<std::string> a, const std::vector<std::string>& b) {
+        a.insert(a.end(), b.begin(), b.end());
+        return a;
+    };
+
+    // KWin's pair first: kglobalaccel gives a key to one shortcut only.
+    if (walkLeft.size() != walk.size() || reverseLeft.size() != reverse.size()) {
+        for (const auto& [action, left, before] : {std::tuple{kKdeWalk, walkLeft, walk},
+                                                   std::tuple{kKdeWalkReverse, reverseLeft, reverse}}) {
+            if (left.size() == before.size()) continue;
+            if (set("setForeignShortcutKeys", kKdeSignature, join(kdeIdWords(kdeWalkId(action)), kdeKeyWords(left)))
+                    .code != 0)
+                return finish();
+            undo.push_back(kdeCall(busctl, "setForeignShortcutKeys", kKdeSignature,
+                                   join(kdeIdWords(kdeWalkId(action)), kdeKeyWords(before))));
+        }
+        std::string taken;
+        if (walkLeft.size() != walk.size()) taken = "Alt-` from KWin's \"" + std::string(kKdeWalk) + "\"";
+        if (reverseLeft.size() != reverse.size())
+            taken += (taken.empty() ? "" : " and ") + std::string("Alt-~ from \"") + kKdeWalkReverse + "\"";
+        k.did.push_back("took " + taken + "; their other keys stay (Meta-` and Meta-~ by default)");
+    }
+    if (!fileSame) {
+        std::string why;
+        if (!writeFile(file, entry, 0644, &why)) {
+            k.fail = why;
+            return finish();
+        }
+        removeFile = true;
+        k.did.push_back("wrote " + file + ", which runs `" + toggle + "`");
+    }
+    if (!oursSame || !fileSame) {
+        if (set("doRegister", "as", kdeIdWords(kdeNexusId())).code != 0) return finish();
+        const Run r = set("setShortcutKeys", std::string(kKdeSignature) + "u",
+                          join(join(kdeIdWords(kdeNexusId()), kdeKeyWords(wanted)),
+                               {std::to_string(kKdeSetPresentNoAutoloading)}));
+        if (r.code != 0) return finish();
+        undo.insert(undo.begin(), kdeCall(busctl, "unRegister", "as", kdeIdWords(kdeNexusId())));
+        removeFile = true;
+        KeySequences got;
+        if (!kdeParseKeys(trimmed(r.out), &got) || got != wanted) {
+            k.fail = "kglobalaccel did not give Alt-` to Nexus (it answered " + trimmed(r.out) + "): another " +
+                     "shortcut may hold it, in System Settings, Keyboard, Shortcuts";
+            return finish();
+        }
+        k.did.push_back("bound Alt-` in KDE to `" + toggle + "` (System Settings, Keyboard, Shortcuts: Nexus)");
+    }
+    return finish();
+}
 
 std::string windowUnit(const std::string& program, const std::string& home, const std::string& path) {
     std::string out;
@@ -952,7 +1176,20 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             const bool named = !desktop.empty();
             const bool gnome = (!named || desktop.find("gnome") != std::string::npos) && !gsettings.empty() &&
                 ports.run({gsettings, "get", kGnomeKeysSchema, "custom-keybindings"}, "/", true).code == 0;
-            if (!gnome) {
+            const bool kde = desktop.find("kde") != std::string::npos;
+            if (kde && o.dryRun) {
+                s.did("bind Alt-` in KDE to `" + toggle + "` (kglobalaccel), and take Alt-` and Alt-~ from KWin's \"" +
+                      kKdeWalk + "\" and its reverse");
+            } else if (kde) {
+                const KdeHotkey k = kdeHotkey(ports.which("busctl"), home, toggle,
+                                              [&](const std::vector<std::string>& argv) { return ports.run(argv, "/", true); });
+                for (const std::string& line : k.did) s.did(line);
+                if (!k.reached) s.note("hotkey: " + hotkeyStep(desktop, toggle));
+                if (!k.undo.empty()) s.note("hotkey: to undo this, run: " + k.undo);
+                if (!k.fail.empty())
+                    return s.fail(kExitFailed, "KDE's shortcut for Alt-` could not be set: " + k.fail + "; bind Alt-` "
+                                  "to `" + toggle + "` in System Settings, Keyboard, Shortcuts, and run setup again");
+            } else if (!gnome) {
                 s.note("hotkey: " + hotkeyStep(desktop, toggle));
             } else if (o.dryRun) {
                 s.did("bind Alt-` in GNOME to `" + toggle + "` (gsettings), and take Alt-` and Alt-Escape from GNOME's window keys");

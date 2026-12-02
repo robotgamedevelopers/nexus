@@ -78,7 +78,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | 12. Linux cold proof: a clean Ubuntu 24.04 desktop, the docs' packages only, `nexus-server setup`, the hotkey and the sign-in card | ✅ |
 | 13. A per-PR Linux window CI job (Wayland, fontconfig, libdecor on the runners by a nova-fleet play), within 2 minutes, never a skip | ❌ |
 | 14. sway and other wlroots desktops: the overlay survives its first show (libdecor 0.2.2's 0x0 geometry), and a layer-shell overlay covers bars and panels as on GNOME | ❌ |
-| 15. The hotkey on every Linux desktop: bound by setup on GNOME, the one line printed for sway, Hyprland, KDE, river and labwc; the GlobalShortcuts portal once Prax speaks it | ❌ |
+| 15. The hotkey on every Linux desktop: bound by setup on GNOME and KDE Plasma (KWin's walk through an application's windows gives up Alt-` and Alt-~, with the one undo line printed), the one line printed for sway, Hyprland, river and labwc; the GlobalShortcuts portal on Hyprland | ❌ |
 | 16. A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL | ✅ |
 | 17. Linux first ten minutes: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU | ❌ |
 | 18. An automated new-user run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup from the docs (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept | ❌ |

@@ -1508,7 +1508,10 @@ endif()
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads, ctest's summary (a failure or no test run is
 #               never a pass), the build tree's refusals, the command line, WSL1 refused before any step, macOS
-#               outside the desktop session refused before any step (launchctl faked). No time, files, processes or sockets.
+#               outside the desktop session refused before any step (launchctl faked); KDE's hotkey (setup_unit_kde)
+#               against a fake kglobalaccel and a fake HOME in its working directory: KWin's walk loses Alt-` and Alt-~
+#               only, Nexus gets Alt-`, the printed undo puts it all back, a second run changes nothing. No time,
+#               processes or sockets, and no file outside the working directory.
 #   functional  setup_functional_first: in a directory of its own with HOME inside it, a build tree made around a copy of
 #               the real program, with ctest, npm and uv faked and the login item's registration faked (the fake starts
 #               the supervisor, as the service manager would): tested, placed, configured, SERVING; a second run
@@ -1529,7 +1532,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers ctest tree usage name wsl1 desktop)
+foreach(group record drivers ctest tree usage name wsl1 desktop kde)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

@@ -49,7 +49,9 @@ int unit() {
           "/org/freedesktop/portal/desktop/request/1_42/nexus_7_create");
     CHECK(portalRequestPath(":12.3.4", "t") == "/org/freedesktop/portal/desktop/request/12_3_4/t");
     CHECK(portalHotkeyWanted(nullptr));
-    CHECK(portalHotkeyWanted("KDE"));
+    CHECK(!portalHotkeyWanted("KDE"));
+    CHECK(!portalHotkeyWanted("KDE:plasma"));
+    CHECK(portalHotkeyWanted("KDE-like"));
     CHECK(portalHotkeyWanted("Hyprland"));
     CHECK(portalHotkeyWanted("sway:wlroots"));
     CHECK(!portalHotkeyWanted("GNOME"));

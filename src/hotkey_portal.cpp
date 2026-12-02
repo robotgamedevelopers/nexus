@@ -289,7 +289,7 @@ bool portalHotkeyWanted(const char* currentDesktop) {
     while (at <= list.size()) {
         const std::size_t end = list.find(':', at);
         const std::string name = list.substr(at, end == std::string::npos ? std::string::npos : end - at);
-        if (name == "GNOME") return false;
+        if (name == "GNOME" || name == "KDE") return false;
         if (end == std::string::npos) break;
         at = end + 1;
     }
