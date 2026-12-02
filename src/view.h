@@ -663,6 +663,13 @@ struct View {
     // "Disconnected" card (disconnectedCard, its node in the last round; none, kPrLayoutNodeNone).
     bool disconnected = false;
     PrLayoutNode disconnectedCard = kPrLayoutNodeNone;
+    // The last modal outline drawn (Builder::modalOutline): its width in pixels, its colour, and the caret's light level
+    // it was drawn at. Read by the tests.
+    struct ModalOutline {
+        float width = 0;
+        PrColor ink{};
+        uint8_t level = 0;
+    } modalOutlineDrawn;
     // Every popup drawn in the last round, by its kind and its card's node: each one is in the window's middle (view.cpp
     // popupLayer, and Prax's centred dialogs).
     struct Popup {

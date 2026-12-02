@@ -1115,6 +1115,26 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
 
+    // The look of every card that takes all input, whole window or its tab (Glenn, 2026-12-02: "Please do a pulsing
+    // orange thick outline, like the cursor OK?" / "This indicates full modal."; "or that should have the same
+    // treatment?" / "(modal including tabs)"): a solid outline, transcript_style.modal_outline_width points, inside the
+    // card's edge so its size does not change, in the prompt caret's lamp (promptLamp: its colour and its pulse, so the two
+    // breathe together). Reduced motion holds it lit. 0 wide draws none.
+    void modalOutline(PrLayoutNode card) {
+        if (card == kPrLayoutNodeNone || look.transcriptStyle.modalOutlineWidth <= 0) return;
+        const auto [lamp, level] = promptLamp();
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+        auto& group = record.groups[PrLayoutGroup_Decoration];
+        auto decoration = prLayoutDecorationStyleRecord(tree, group);
+        decoration.outlineStyle = PrDrawBorderStyle_Solid;
+        decoration.outlineColor = prColor16FromColor(lamp.body);
+        decoration.outlineWidth = prLayoutUnitFromPx(look.transcriptStyle.modalOutlineWidth * k());
+        decoration.outlineOffset = -decoration.outlineWidth;
+        group = prLayoutDecorationStyleIntern(tree, &decoration);
+        prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
+        view.modalOutlineDrawn = {look.transcriptStyle.modalOutlineWidth * k(), lamp.body, level};
+    }
+
     // Prax places an embedded dialog immediately after its input-blocking cover in the overlay.
     void dimDialogBackdrop(PrLayoutNode body) {
         if (body == kPrLayoutNodeNone || prUiNodeViewport(ui, body) != kPrUiViewportMain) return;
@@ -1158,6 +1178,7 @@ struct Builder {
             group = prLayoutBoxStyleIntern(tree, &box);
             prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
         }
+        modalOutline(card);     // modal: the account picker's modal card, or the signed-out selector (modal within its tab)
         view.accountMenu = card;
         element(card, Part::SelectorBackground);
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
@@ -5506,7 +5527,10 @@ struct Builder {
         dialog.title = sv(title);
         const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
-        if (body != kPrLayoutNodeNone) popupShown("secret", prLayoutNodeParent(tree, body));
+        if (body != kPrLayoutNodeNone) {
+            popupShown("secret", prLayoutNodeParent(tree, body));
+            modalOutline(prLayoutNodeParent(tree, body));
+        }
         if (body == kPrLayoutNodeNone) {
             // The person closed it (Escape, the close button, a press outside): the request is cancelled.
             view.secretField = kPrLayoutNodeNone;
@@ -5652,6 +5676,7 @@ struct Builder {
         const auto card = prKitButton(kit, popupLayer(false), {.key = prHashString(sv("lock-screen"), 0)}, {});
         popupShown("lock", card);
         prLayoutTreeFrameSetStyle(tree, card, style(ui, look, Part::MessageCard));
+        modalOutline(card);
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         label(card, view.lockScreen->title, large);
@@ -5798,8 +5823,10 @@ struct Builder {
             prKitModal(kit, window, {.key = dialog.key}, typedDialogStyle().modal) :
             prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
-        if (body != kPrLayoutNodeNone)
+        if (body != kPrLayoutNodeNone) {
             popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutNodeParent(tree, body));
+            if (!menu.slotPicker()) modalOutline(prLayoutNodeParent(tree, body));   // the slot picker's card is outlined in accountSelector
+        }
         if (body == kPrLayoutNodeNone) {
             if (!fresh) {
                 menu.dialog = Dialog::None;
@@ -5993,7 +6020,10 @@ struct Builder {
         dialog.title = sv(look.words.server_title);
         const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
-        if (body != kPrLayoutNodeNone) popupShown("server", prLayoutNodeParent(tree, body));
+        if (body != kPrLayoutNodeNone) {
+            popupShown("server", prLayoutNodeParent(tree, body));
+            modalOutline(prLayoutNodeParent(tree, body));
+        }
         if (body == kPrLayoutNodeNone) {
             if (!fresh) choice->cancel();
             view.serverShown = false;
@@ -6472,6 +6502,7 @@ struct Builder {
     // for the wire format (View::refusal, sync/formats.h) is the same card with its line in place of the label.
     void disconnectedCard() {
         const auto card = element(popupLayer(true), Part::MessageCard);
+        modalOutline(card);     // modal within its tab
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         const bool refused = !view.refusal.empty();
@@ -6896,12 +6927,8 @@ struct Builder {
             flex.shrink = 0;
             d.background = prColor16FromColor(c.background);
             radius(d, look.messageCard.radius * k());
-            // Its edge in the sheet's rule colour, so the card stands off the darkened page.
-            d.outlineStyle = PrDrawBorderStyle_Solid;
-            d.outlineColor = prColor16FromColor(c.rule);
-            d.outlineWidth = prLayoutUnitFromPx(std::max(1.0f, k()));
-            d.outlineOffset = prLayoutUnitFromPx(-std::max(1.0f, k()));
         });
+        modalOutline(card);     // full modal: the caret's thick pulsing outline
         help.card = card;
         popupShown("help", card);
         const auto scroller = helpBox(card, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {

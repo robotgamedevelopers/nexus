@@ -17,6 +17,7 @@
     "reserve_width": true
   },
   "transcript_style": {
+    "modal_outline_width": 3,
     "pending_outline_width": 3,
     "sent_outline_width": 0,
     "person_bold": false,
