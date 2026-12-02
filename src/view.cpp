@@ -3204,7 +3204,9 @@ struct Builder {
         if (paragraphs.empty() || !paragraphs.front().image.empty() || !paragraphs.front().tableRows.empty()) return;
         const auto& runs = paragraphs.front().runs;
         if (runs.empty()) return;
-        const bool quoted = runs.front().text.starts_with("\u2502 ");
+        // The bar as raw UTF-8, as chat_markdown.cpp writes it: a universal-character-name in a narrow literal is
+        // mapped through the code page by MSVC (C4566 at /W4 /WX, 1252 has no bar).
+        const bool quoted = runs.front().text.starts_with("│ ");
         PrKitTextRole role = PrKitTextRole_Body;
         for (const auto& run : runs) {
             if (run.decoration || run.text.empty()) continue;
