@@ -341,6 +341,7 @@
      ("install-from-ci" "9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host")
      ("install-client" "10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state")
      ("install-functional" "11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run")
+     ("install-no-protobuf" "No package manager's library at run time: mosh's one protobuf message (Instruction) written by nexus, byte for byte protobuf's wire format, so protobuf and abseil leave the build on every platform; Nexus.app loaded 80 Homebrew dylibs, so a brew upgrade could stop an installed nexus; CI refuses a build that loads a library outside the system's")
      )
    :columns (("done" "done"))
    :cells (
@@ -349,6 +350,7 @@
      ("install-from-ci" "done" "t-install-from-ci")
      ("install-client" "done" "t-install-client")
      ("install-functional" "done" "t-install-functional")
+     ("install-no-protobuf" "done" "t-install-no-protobuf")
      ))
   (:id "t-install-agent-handover" :type :task :title "Handover through the service manager without deadlock" :state :done
    :note "Found 2026-11-29 by Rowan: src/server/handover.cpp spawnServer kickstarts the agent while holding handover/'s flock, and the agent's supervisor waits in Step::Check (src/server/supervision.cpp) for that lock; the 2026-11-28 21:39 install timed out and its rollback did too. Branch rowan/handover-agent-deadlock. Layers settled with Glenn 2026-11-29. Fixed 2026-11-29: a handover whose start the launch agent takes releases handover's lock and awaits the agent's supervisor (Handover.tla Await, StartServes); 2026-11-30 install (t-install-command) starts the target through launchd or systemd only, never forking."
@@ -359,6 +361,9 @@
   (:id "t-install-from-ci" :type :task :title "Install CI-built, tested, signed builds by hash" :state :todo)
   (:id "t-install-client" :type :task :title "Client updates offered by the server, signature-checked, side by side, relaunch when idle" :state :todo)
   (:id "t-install-functional" :type :task :title "The whole install, failure and rollback tested against real launchd in CI" :state :todo)
+  (:id "t-install-no-protobuf" :type :task :title "No protobuf or abseil: mosh's Instruction by nexus's own codec; the system's libraries only, checked in CI" :state :done
+   :note "2026-12-01 (the owner, live: \"we absolutely should have our own bench and source for all the tools we use in nexus\"). Before: Nexus.app and nexus-server (one program) loaded libprotobuf-lite and 79 abseil dylibs from /opt/homebrew, and the build's minimum macOS was raised to Homebrew protobuf's (27.0); Linux linked Ubuntu's protobuf statically; iOS built protobuf 3.21.12 and downloaded protoc. After: none of it; the program loads only /usr/lib and /System/Library on macOS (minimum macOS 26.0), and on Linux names only libc, libm, libstdc++, libgcc_s, the loader, zlib and libcrypto. The same bytes cross the link, so windows and servers from before and after link both ways (checked by hand with link_e2e roundtrip across a build of each)."
+   :evidence ("src/link/instruction/transportinstruction.pb.h, transportinstruction.cpp" "tests/link/fixtures/instruction/corpus.txt, made by protobuf 36.2 (make_corpus.cpp)" "tests/link/instruction_unit.cpp: ctest -L unit instruction_unit" ".github/system-libraries.sh: ci.yml macos and linux, nightly.yml macos-release; planted listings tests/ci/system-libraries" "docs/formats.md Under every format: mosh's Instruction"))
   (:id "layers" :type :roadmap :title "Layers"
    :rows (
      ("window" "1. Window: tabs, transcript and prompt draw and take input")
