@@ -968,10 +968,11 @@ void shippedEssentialsAndNoReload() {
     // hotkey and ESC and show help.", "So maybe \"Prompt\" and \"AI\" is better.", "cmd-H and double click are the
     // only real things to do in output window mate", "and click drag."), in one section with no heading ("Slash
     // commands" and "Keyboard" are gone: the balance). The selection keys and the copy key stay bound, off the sheet.
+    // No account-switch row: no key is bound to it by default (Glenn, 2026-12-02: no fast up/down switching).
     // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
     const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
         {"Essentials", {"overlay", "escape", "help"}},
-        {"AI", {"model", "effort", "stop", "hide_mode", "account_switch"}},
+        {"AI", {"model", "effort", "stop", "hide_mode"}},
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag"}},
         {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},

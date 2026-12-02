@@ -17,6 +17,7 @@
 //   - Command+Shift+C copies a message (copy_message_keys).
 // Pure logic: no files, no clock, no network. tests/window/test_account_menu.cpp drives /select through the window.
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -126,16 +127,18 @@ int main() {
         CHECK(is(bound(window, "Command+ArrowUp"), WindowCommand::ScrollTranscript, "top"));
         CHECK(is(bound(window, "Command+ArrowDown"), WindowCommand::ScrollTranscript, "bottom"));
     }
-    // The help sheet names no account-switch key when none is bound, and still names Up/Down as the prompt's line keys.
+    // The help sheet names no account-switch key when none is bound, and still accounts for Up/Down as the prompt's
+    // line keys and the picker's keys: off the sheet, in its unlisted keys (help.unlisted, Glenn, 2026-12-02).
     {
         nexus::HelpSheet sheet;
         std::string why;
         CHECK(nexus::helpSheetOf(host, sheet, why) && why.empty());
         CHECK(helpRow(sheet, "account_switch") == nullptr);
-        const auto* lines = helpRow(sheet, "line_move");
-        CHECK(lines != nullptr && lines->chords == std::vector<std::string>({"ArrowUp", "ArrowDown"}));
-        const auto* picker = helpRow(sheet, "picker");
-        CHECK(picker != nullptr && picker->chords.size() == 4);
+        auto unlisted = [&](const char* chord) {
+            return std::find(sheet.unlisted.begin(), sheet.unlisted.end(), chord) != sheet.unlisted.end();
+        };
+        CHECK(unlisted("ArrowUp") && unlisted("ArrowDown"));
+        CHECK(unlisted("Enter") && unlisted("Escape"));
     }
     // A person's own keys for the previous and next account (account_switch_keys in their layer, docs/ui-configuration.md
     // "Keys for the previous and next account"): they switch on an empty prompt, wrapping, never to the account in use;
