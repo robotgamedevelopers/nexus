@@ -287,7 +287,9 @@ include(cmake/policy.cmake)
 # No OS, no time.
 add_library(nexus_model STATIC src/model.cpp src/overlay.cpp src/cursor.cpp src/credits_bubble.cpp src/client_lock.cpp src/attachments.cpp
     src/prompt_quotes.cpp src/client_reload_attempts.cpp src/notice_tray.cpp)
-target_include_directories(nexus_model PUBLIC src)
+# The words it puts on screen (the lock's, the credits bubble's) default to the shipped profile (cmake/ui_defaults.cmake).
+include(cmake/ui_defaults.cmake)
+target_include_directories(nexus_model PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_model PRIVATE ${NEXUS_WARNINGS})
 
 # The accounts and AIs nexus-server holds (src/accounts/registry.h): their rules, their JSON files' text (with
@@ -481,7 +483,6 @@ target_compile_options(nexus_ui_audio_cue PRIVATE ${NEXUS_WARNINGS})
 
 # The sprint board's scrolling (src/scroll_glide.h): the curves and the scroller over its page. No OS, no time, no
 # Prax, so that the model job builds its trace walk alone.
-include(cmake/ui_defaults.cmake)
 add_library(nexus_scroll STATIC src/scroll_glide.cpp)
 target_include_directories(nexus_scroll PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(nexus_scroll PRIVATE ${NEXUS_WARNINGS})

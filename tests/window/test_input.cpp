@@ -4499,11 +4499,11 @@ void outOfCreditsBubbleShowsInHideMode() {
     const PrRect notice = h.bounds(h.findText(h.window(), "Usage limit reached."));
     CHECK(count("Out of credits") == 0);
     const std::uint64_t at = 1796090400;
-    const std::string resets = resetsAtLine(at);
+    const std::string resets = resetsAtLine(at, UiText{}.credits_resets_at, UiClockNames{});
     // Three lines (Glenn, 2026-11-30: "Please make the email address the second line in the middle, not bold."):
     // "Out of credits" bold, the account that ran out regular, the reset regular.
     const std::string account = "ada@example.com";
-    const std::string first(kOutOfCredits);
+    const std::string first(UiText{}.credits_out);
     // The rows the window draws under the transcript with no cursor: a cursor drawn adds one (cursorLook).
     const auto rowsWith = [&](CursorState s) {
         const CursorState was = state;
@@ -4606,10 +4606,11 @@ void switchChecksCreditsFrameByFrame() {
         };
         return walk(h.window());
     };
-    const std::string first(kOutOfCredits);
+    const std::string first(UiText{}.credits_out);
     const std::string a = "work@example.com", b = "home@example.com", c = "spare@example.com";
     const std::uint64_t atA = 1796090400, atB = 1796176800;
-    const std::string resetsA = resetsAtLine(atA), resetsB = resetsAtLine(atB);
+    const std::string resetsA = resetsAtLine(atA, UiText{}.credits_resets_at, UiClockNames{}),
+        resetsB = resetsAtLine(atB, UiText{}.credits_resets_at, UiClockNames{});
     CHECK(!resetsA.empty() && !resetsB.empty() && resetsA != resetsB);
     // One state of the server's, drawn for a few frames: each frame shows that state and nothing of any other.
     const auto shows = [&](const std::optional<CreditsShown>& now) {
@@ -10292,6 +10293,72 @@ int stellaShot(const char* path) {
     return failures ? 1 : 0;
 }
 
+// The profile's knobs reach what the window draws (Glenn: "The more minimal the binary is on client and server, the
+// more customizable we can be, without having to redeploy it."): with nothing set it draws today's words, colours and
+// hidden tools (the shipped profile, config.json); a profile's ui_text, ui_colors, ui_style and
+// transcript_style.hidden_tool_prefixes replace them. Plant: put back any of the literals (kOutOfCredits, the bubble's
+// OKLCH fill, 0xffffff, the C++ day names, the four tool prefixes, an image notice); its check here fails.
+void profileKnobsReachTheWindow() {
+    Harness h;
+    h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});
+    h.model.append(0, Entry{EntryKind::Tool, "Agent: scout the bench"});
+    h.model.append(0, Entry{EntryKind::Tool, "Custom: hidden by the profile"});
+    std::optional<CreditsShown> credits = CreditsShown{1796090400, "ada@example.com"};
+    h.view.outOfCredits = [&](std::size_t id) { return id == h.model.tab(0).id ? credits : std::nullopt; };
+    h.view.cursor = [](std::size_t) { return CursorState::None; };
+    const auto frames = [&] { for (int i = 0; i < 3; ++i) h.frame(); };
+    const auto fillAround = [&](PrLayoutNode text) {
+        PrColor fill{};
+        for (auto n = prLayoutNodeParent(h.tree, text); n != h.window() && fill.a == 0; n = prLayoutNodeParent(h.tree, n))
+            fill = fillOf(h, n);
+        return fill;
+    };
+    const auto near8 = [](PrColor c, unsigned hex) {
+        const PrColor want = style::rgb(hex);
+        return std::abs(c.r - want.r) < 0.004f && std::abs(c.g - want.g) < 0.004f && std::abs(c.b - want.b) < 0.004f;
+    };
+    frames();
+    // Shipped: today's words and colours.
+    const UiText shipped;
+    const auto out = h.findText(h.window(), shipped.credits_out);
+    CHECK(out != kPrLayoutNodeNone && shipped.credits_out == "Out of credits");
+    CHECK(h.findTextStarting(h.window(), "Resets at "));
+    CHECK(near8(fillAround(out), 0x831a18));
+    CHECK(prColorFromColor16(inkOf(h, prLayoutNodeParent(h.tree, out))).r == 1);
+    CHECK(!h.findTextStarting(h.window(), "Agent: "));
+    CHECK(h.findTextStarting(h.window(), "Custom: "));
+
+    // A profile's own.
+    auto& surface = h.view.windowApp.surface;
+    surface.words.credits_out = "Plus de crédits";
+    surface.words.credits_resets_at = "Retour {weekday}|{month}";
+    surface.clockNames.weekdays.fill("jour");
+    surface.clockNames.months.fill("mois");
+    surface.colors.credits_fill = 0x203040;
+    surface.colors.credits_ink = 0x00ff00;
+    h.view.windowApp.transcriptStyle.hiddenToolPrefixes = {"Custom:"};
+    frames();
+    const auto mine = h.findText(h.window(), "Plus de crédits");
+    CHECK(mine != kPrLayoutNodeNone && h.findText(h.window(), shipped.credits_out) == kPrLayoutNodeNone);
+    CHECK(h.findText(h.window(), "Retour jour|mois") != kPrLayoutNodeNone);
+    CHECK(!h.findTextStarting(h.window(), "Resets at "));
+    CHECK(mine != kPrLayoutNodeNone && near8(fillAround(mine), 0x203040));
+    if (mine != kPrLayoutNodeNone) {
+        const PrColor ink = prColorFromColor16(inkOf(h, prLayoutNodeParent(h.tree, mine)));
+        CHECK(ink.r == 0 && ink.g == 1 && ink.b == 0);
+    }
+    CHECK(h.findTextStarting(h.window(), "Agent: "));
+    CHECK(!h.findTextStarting(h.window(), "Custom: "));
+    // An image notice is the profile's too (a reply's image, in a tab with no session).
+    h.model.append(0, Entry{EntryKind::AI, "The chart:\n\n![chart](/ai/alex/c.png)"});
+    frames();
+    CHECK(h.hasText(h.window(), "[Image not shown: chart (/ai/alex/c.png): this tab has no session yet.]"));
+    surface.words.image_named = "{alt} @ {path}";
+    surface.words.image_no_session = "<{image}: pas de session>";
+    frames();
+    CHECK(h.hasText(h.window(), "<chart @ /ai/alex/c.png: pas de session>"));
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--stella-shot") return stellaShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
@@ -10368,6 +10435,10 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--pips-shot") return pipsShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--profile-knobs") {
+        profileKnobsReachTheWindow();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--out-of-credits") {
         outOfCreditsBubbleShowsInHideMode();
         switchChecksCreditsFrameByFrame();

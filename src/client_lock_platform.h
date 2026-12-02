@@ -32,8 +32,9 @@ using LockPost = std::function<void(LockNotice)>;
 class LockAuthenticator {
 public:
     virtual ~LockAuthenticator() = default;
-    // How the lock screen names the system's authentication: "Touch ID or your password", "Windows Hello".
-    virtual std::string method() const = 0;
+    // How the lock screen names the system's authentication, in the profile's words (ui_text lock_method_*): "Touch ID
+    // or your password", "Windows Hello".
+    virtual std::string method(const UiText& words) const = 0;
     // Asks the system to authenticate the device's owner for attempt `attempt`, over the window behind `surface`. The
     // answer (granted, or which refusal, with the system's own words) is posted once, from any thread. A request that
     // cannot even start is posted as Unavailable with why: never nothing.

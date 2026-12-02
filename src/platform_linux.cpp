@@ -66,7 +66,7 @@ void notificationsStart(std::function<void()> wake) {
     gWake = std::move(wake);
 }
 
-void postNotification(std::uint64_t session, const std::string& title, const std::string& body) {
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool, bool) {
     notices().post(session, title, body);
 }
 

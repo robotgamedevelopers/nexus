@@ -173,6 +173,35 @@ void messagesSayWhyAndWhatToDo() {
           std::string::npos);
 }
 
+// The words are the profile's (ui_text lock_*): only the text changes, each reason still its own line with the method,
+// the system's detail and the instruction where its pattern puts them. Plant: a literal back in lockMessage.
+void messagesAreTheProfilesWords() {
+    UiText words;
+    words.lock_title = "Verrouillé";
+    words.lock_again_key = "Entrée pour {method}.";
+    words.lock_sleep = "En veille. {again}";
+    words.lock_detail = " [{detail}]";
+    words.lock_failed = "{method} a refusé{detail}. {again}";
+    words.lock_unavailable = "{method} absent{detail}; {retry}";
+    words.lock_retry_key = "réessayez.";
+    CHECK(lockTitle(LockState::Locked, words) == "Verrouillé");
+    CHECK(lockTitle(LockState::Prompting, words) == UiText{}.lock_title_prompting);
+    CHECK(lockMessage(LockState::Locked, LockReason::Sleep, "Touch ID", "", LockInput::KeyOrClick, words) ==
+          "En veille. Entrée pour Touch ID.");
+    CHECK(lockMessage(LockState::Locked, LockReason::Failed, "Touch ID", "{again} x", LockInput::KeyOrClick, words) ==
+          "Touch ID a refusé [{again} x]. Entrée pour Touch ID.");
+    CHECK(lockMessage(LockState::Locked, LockReason::Unavailable, "Touch ID", "", LockInput::KeyOrClick, words) ==
+          "Touch ID absent; réessayez.");
+    // The shipped words are today's, every reason, word for word.
+    CHECK(lockMessage(LockState::Locked, LockReason::Unavailable, "Windows Hello", "off", LockInput::KeyOrClick) ==
+          "Not unlocked: Windows Hello is not available (off). Set it up in the system's settings, then press Return or "
+          "click here.");
+    CHECK(lockMessage(LockState::Locked, LockReason::Cancelled, "Face ID", "", LockInput::Tap) ==
+          "Not unlocked: the prompt was cancelled. Tap to unlock with Face ID.");
+    CHECK(lockMessage(LockState::Locked, LockReason::Idle, "Face ID", "", LockInput::Tap) ==
+          "Locked after a while without use. Tap to unlock with Face ID.");
+}
+
 // The instruction is the platform's word: a key or a click on the Mac and Windows, a tap on a phone. Every refusal and
 // relock says it the same way, and never the other platform's.
 void instructionIsThePlatformsWord() {
@@ -268,6 +297,7 @@ int main() {
     idleTimeoutLocks();
     timeoutHasAFloor();
     messagesSayWhyAndWhatToDo();
+    messagesAreTheProfilesWords();
     instructionIsThePlatformsWord();
     mailboxAppliesInOrder();
     if (failures != 0) {

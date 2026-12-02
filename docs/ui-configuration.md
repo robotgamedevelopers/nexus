@@ -95,6 +95,8 @@ bubbles retain independently configurable fills. An ordinary window remains opaq
 
 App information is a compact left-aligned Markdown bubble with white text. Routine account/sign-in chatter is hidden
 by `transcript_style.hidden_notice_fragments`, without removing durable history. Actionable failures remain visible.
+`transcript_style.hidden_tool_prefixes` (`["Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"]`,
+at most 32) leaves out every tool line starting with one of them: sub-agent and bus traffic, which shows as its replies.
 File tools use `#aa79dd`, with almost the same OKLCH lightness as shell orange `#dc7334` (approximately 0.666).
 `tool_previews` maps tool names to compact labels. A label can end in `{filename}` for a path, `{selection}` for a tool lookup, or `{tail_file}` for the file watched by a tail command. A literal label omits arguments. Tools without a preview use `tool_prompts` for prefix replacement. `tool_inks` sets their colors. Work bubbles have a
 noninteractive top-left chevron; `tool_chevron` turns it off and the size, gap and ink fields style it.
@@ -118,7 +120,7 @@ outline in the prompt caret's orange lamp (its pulse, glow and HDR headroom). It
 `{weekday} {day} {month} {hour12}:{minute} {ampm}`, for example **Fri 27 Nov 10:45 AM**. It uses the client's local
 calendar, including timezone and daylight-saving changes. `{year}`, `{hour24}` and `{second}` are also supported.
 Weekday labels start on Sunday; supply seven `weekdays` and twelve `months` labels to localize them, with `am` and
-`pm`. The host samples time once a second and when drawing; it does not request frames while the desktop is hidden.
+`pm`; the same names write the out-of-credits bubble's reset time (`ui_text.credits_resets_at`). The host samples time once a second and when drawing; it does not request frames while the desktop is hidden.
 Clock size/margins/vertical offset are in `ui_style`; `ui_colors.clock_ink` sets its color. `show_tabs: false` hides the
 whole header, including the clock.
 
@@ -305,6 +307,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `cursor_lost_chroma` | `0` |
 | `cursor_lost_hue` | `0` |
 | `notification_interval_seconds` | `60` |
+| `credits_outline_width` | `1` (the out-of-credits and account-switch bubbles' outline, in points; at most 16) |
+| `dashboard_retry_seconds` | `10` (how long after a failed load the dashboard tries again; at least 1) |
 
 ## ui_colors
 
@@ -319,6 +323,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `clock_ink` | `"#f3f3f3"` |
 | `find_match` | `"#5c4a12"` (the background of each find-bar match) |
 | `find_current` | `"#c77a1a"` (the background of the current match) |
+| `credits_fill` / `credits_outline` / `credits_ink` | `"#831a18"` / `"#ea3d38"` / `"#ffffff"` (the out-of-credits bubble) |
+| `switch_fill` / `switch_outline` / `switch_ink` | `"#1479b0"` / `"#5cb4ef"` / `"#ffffff"` (the account-switch bubble) |
 
 ## ui_keys
 
@@ -343,6 +349,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notch_aware` | `true` |
 | `performance_recording` | `true` |
 | `notifications` | `true` |
+| `notification_sound` | `true` (macOS: the system's sound with each notification) |
+| `notification_when_active` | `true` (macOS: a banner and sound while nexus is the active app too; off, only the list) |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
 | `hide_on_blur` | `true` |
@@ -472,6 +480,60 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `attachment_more` | `"+{count}"` (stamps beneath the pile's visible ones) |
 | `attachment_failed` | `"Attachment failed: {reason}"` |
 | `attachment_read_failed` | `"Could not read {file}: {reason}"` |
+| `secrets_usage` | `"Use /secrets, /secrets NAME or /secrets set NAME."` |
+| `secrets_needs_account` | `"Select a connected AI account to open its vault."` |
+| `stop_needs_ai` | `"Select an AI conversation to stop its current turn."` |
+| `close_needs_ai` | `"Select an AI conversation connected to its server to close its session."` |
+| `restart_unsupported` | `"/restart is not supported here yet: quit nexus and start it again. The server and the AIs keep running either way."` |
+| `quit_unsupported` | `"This window cannot quit itself."` |
+| `select_usage` | `"Use {command} followed by one account email."` (`{command}`: the command typed) |
+| `help_failed` | `"/help: {reason}"` (`{reason}`: why there is no sheet) |
+| `help_missing` | `"the client policy gives no help sheet"` |
+| `image_more` | `"[More images not shown: one reply shows at most {count}.]"` (`{count}`: the most a reply shows) |
+| `image_named` | `"{alt} ({path})"` (an image named with alt text) |
+| `image_no_session` | `"[Image not shown: {image}: this tab has no session yet.]"` |
+| `image_waiting` | `"[Image {image}: asking the server for it.]"` |
+| `image_not_shown` | `"[Image not shown: {image}: {reason}.]"` (`{image}`; `{reason}`: why) |
+| `image_undecodable` | `"it did not decode ({status})"` (`{status}`: the decoder's) |
+| `credits_out` | `"Out of credits"` |
+| `credits_resets_at` | `"Resets at {weekday} {day} {month}, {hour12}:{minute} {ampm}"` (`{weekday}`, `{day}`, `{month}`, `{year}`, `{hour12}`, `{hour24}`, `{minute}`, `{ampm}`, with `clock`'s names) |
+| `lock_title` | `"nexus is locked"` |
+| `lock_title_prompting` | `"nexus is waiting for you"` |
+| `lock_prompting` | `"Confirm it is you with {method}."` |
+| `lock_again_key` | `"Press Return or click here to unlock with {method}."` |
+| `lock_again_tap` | `"Tap to unlock with {method}."` |
+| `lock_sleep` | `"Locked when this computer went to sleep. {again}"` |
+| `lock_screen_lock` | `"Locked when the screen locked. {again}"` |
+| `lock_session_switch` | `"Locked when another user session took the screen. {again}"` |
+| `lock_background` | `"Locked when nexus went to the background. {again}"` |
+| `lock_idle` | `"Locked after a while without use. {again}"` |
+| `lock_detail` | `" ({detail})"` (the system's words, as `{detail}` in the lock lines) |
+| `lock_failed` | `"Not unlocked: {method} did not confirm you{detail}. {again}"` (lock lines also take `{method}`, `{again}`, `{retry}`) |
+| `lock_cancelled` | `"Not unlocked: the prompt was cancelled{detail}. {again}"` |
+| `lock_unavailable` | `"Not unlocked: {method} is not available{detail}. Set it up in the system's settings, then {retry}"` |
+| `lock_retry_key` | `"press Return or click here."` |
+| `lock_retry_tap` | `"tap here."` |
+| `lock_method_macos` | `"Touch ID or your password"` (`{method}` on macOS) |
+| `lock_method_windows` | `"Windows Hello"` |
+| `lock_method_linux` | `"your desktop's own screen lock"` |
+| `sign_in_locked` | `"Unlock nexus to sign in."` |
+| `sign_in_other_tab` | `"Continue this sign-in in the tab that started it."` |
+| `sign_in_other_window` | `"This sign-in is open in another nexus window."` |
+| `sign_in_opening` | `"Opening the sign-in page…"` |
+| `sign_in_bad_address` | `"The sign-in address failed validation."` |
+| `sign_in_server_machine` | `"Open nexus on the server machine to sign in."` |
+| `sign_in_callback_gone` | `"The sign-in callback is no longer waiting. Retry when this attempt ends."` |
+| `sign_in_code_name` | `"sign-in code"` |
+| `sign_in_code_hint` | `"Paste the code the sign-in page showed after you signed in, then press Enter."` |
+| `vault_title` | `"Secrets"` |
+| `vault_enter_value` | `"Enter the value, then press Return to save."` |
+| `vault_saving` | `"Saving…"` |
+| `vault_opening` | `"Opening…"` |
+| `vault_save_failed` | `"Could not save. Press Return to retry."` |
+| `vault_unavailable` | `"The vault is unavailable. Close and try again."` |
+| `vault_failed` | `"The vault request failed."` |
+| `vault_saved` | `"Saved."` |
+| `vault_empty` | `"No stored secrets. Use /secrets set NAME to add one."` |
 
 A paste of 4 KiB of text or more, a clipboard image, a clipboard file, and a
 file dropped on the window each become an attachment: a stamp in one small bubble above the prompt's text, in paste

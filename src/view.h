@@ -115,6 +115,7 @@ struct Board {
     virtual void hidden() = 0;                  // the sprint tab does not show this round
     virtual void setScrollStyle(const UiScroll&) {}
     virtual void setBackgroundUpdates(bool) {}
+    virtual void setRetrySeconds(double) {}     // how long after a failed load it tries again (ui_style)
     virtual void setTextScale(float k) = 0;     // the page's zoom, at the text scale k
     // The sprint tab was chosen, by its Command key or a click on its tab, whether or not it showed already: a page
     // that has left the board goes back to it.
