@@ -2137,7 +2137,7 @@ bool editKeyTaken(const View& view, PrUi* ui, const PrAppEvent& e) {
     if (focus == view.prompt) {
         const auto& keys = view.windowApp.surface.keys;
         for (const std::string_view chord : {std::string_view(keys.paste), std::string_view(keys.copy),
-                 std::string_view(keys.cut), std::string_view(keys.submit), std::string_view(keys.queue),
+                 std::string_view(keys.cut), std::string_view(keys.submit), std::string_view(keys.queue), std::string_view(keys.force_send),
                  std::string_view(keys.remove_attachment)})
             if (is(chord)) return false;
     }
