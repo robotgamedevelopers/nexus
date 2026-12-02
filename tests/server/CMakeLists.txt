@@ -1504,13 +1504,16 @@ endif()
 
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads, ctest's summary (a failure or no test run is
-#               never a pass), the build tree's refusals, the command line, WSL1 refused before any step. No time, files, processes or sockets.
+#               never a pass), the build tree's refusals, the command line, WSL1 refused before any step, macOS
+#               outside the desktop session refused before any step (launchctl faked). No time, files, processes or sockets.
 #   functional  setup_functional_first: in a directory of its own with HOME inside it, a build tree made around a copy of
 #               the real program, with ctest, npm and uv faked and the login item's registration faked (the fake starts
 #               the supervisor, as the service manager would): tested, placed, configured, SERVING; a second run
 #               changes no file and runs nothing; a dry run says nothing to do; a directory holding a server setup did
 #               not make is refused, pointing to install, and left as it was; a login item of that name loaded from
 #               another file is refused before anything is done; not a build tree is refused.
+#               setup_functional_macwindow: the Mac window's login item, registered after the server's (a window's
+#               that does not load leaves the server serving), and a dry run says both.
 #               setup_functional_docs: every command in docs/setup.md's shell blocks exists: nexus's verbs run (setup
 #               as a dry run, the rest against an empty directory: never a usage error) and every other command is a
 #               prerequisite the page names.
@@ -1520,7 +1523,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers ctest tree usage name wsl1)
+foreach(group record drivers ctest tree usage name wsl1 desktop)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1537,6 +1540,12 @@ if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
         add_test(NAME setup_functional_window COMMAND setup_functional window $<TARGET_FILE:nexus>
                  ${CMAKE_CURRENT_BINARY_DIR}/setup-window)
         set_tests_properties(setup_functional_window PROPERTIES LABELS functional TIMEOUT 120)
+    endif()
+    if(APPLE)
+        # The Mac window's login item: registered after the server's, said by a dry run, launchctl faked.
+        add_test(NAME setup_functional_macwindow COMMAND setup_functional macwindow $<TARGET_FILE:nexus>
+                 ${CMAKE_CURRENT_BINARY_DIR}/setup-macwindow)
+        set_tests_properties(setup_functional_macwindow PROPERTIES LABELS functional TIMEOUT 120)
     endif()
     add_test(NAME setup_functional_docs COMMAND setup_functional docs $<TARGET_FILE:nexus>
              ${PROJECT_SOURCE_DIR}/docs/setup.md ${CMAKE_CURRENT_BINARY_DIR}/setup-docs)
