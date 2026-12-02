@@ -1813,7 +1813,7 @@ int promptShot(const char* path) {
 int queueShot(const char* path, bool before) {
     Harness h;
     h.extent = h.view.extent = {1000, 720};
-    if (before) h.look.transcriptStyle.queuedOutlineWidth = h.view.windowApp.transcriptStyle.queuedOutlineWidth = 0;
+    (void)before;
     h.view.cursor = [](std::size_t) { return CursorState::Working; };
     h.model.append(0, {EntryKind::Person, "Sent: the AI has this one."});
     h.model.append(0, {EntryKind::AI, "Working on it."});
@@ -4474,7 +4474,7 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     link.sent.clear();
     h.type("look at this");
     h.enter();                                            // held
-    CHECK(h.active().held == "look at this" && h.view.queuedBubbles.empty());
+    CHECK(h.active().held == "look at this");
     played.clear();
     h.enter();                                            // dashed + Enter: sent, waiting unread, no interrupt
     CHECK(h.active().held.empty() && h.active().draft.empty());
@@ -4486,7 +4486,6 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     queue.push_back("look at this");                      // the server holds it, unread
     publish();
     h.frame();
-    CHECK(h.view.queuedBubbles.size() == 1);              // shown queued
     CHECK(h.hasText(h.window(), "look at this"));
     for (int i = 0; i < 30; ++i) h.frame();
     played.clear();
@@ -4501,7 +4500,7 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     publish();
     for (int i = 0; i < 4; ++i) {
         h.frame();
-        CHECK(h.view.queuedBubbles.empty() && h.hasText(h.window(), "look at this"));
+        CHECK(h.hasText(h.window(), "look at this"));
     }
     CHECK((played == std::vector<std::string>{"nudge"}));
     for (int i = 0; i < 30; ++i) h.frame();
@@ -4511,12 +4510,6 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     CHECK((played == std::vector<std::string>{"nudge"}));
     CHECK(h.view.scanners[tab].nudged > flashed);
     CHECK(link.sent.size() == 2);                         // nothing sent, nothing stopped
-    // The look is the profile's: queued_outline_width 0 draws no queued outline (beginWindowFrame takes the profile's).
-    h.view.windowApp.transcriptStyle.queuedOutlineWidth = 0;
-    queue.push_back("later");
-    publish();
-    h.frame();
-    CHECK(h.view.queuedBubbles.empty() && h.hasText(h.window(), "later"));
 }
 
 // An image an AI's reply names by its path shows in the transcript as the server sent it (docs/policy.md "Images in
@@ -9769,12 +9762,6 @@ void replyParagraphsAndBulletsShareTheMeasure() {
     std::string why;
     CHECK(readTranscriptStyleJson("{}", style, why) && style.replyMeasure == 160.f);
     CHECK(readTranscriptStyleJson(R"({"reply_measure":40})", style, why) && style.replyMeasure == 40.f);
-    // The queued bubble's outline (transcript_style queued_outline_width, queued_outline_opacity), in range only.
-    CHECK(readTranscriptStyleJson("{}", style, why) && style.queuedOutlineWidth == 1.5f && style.queuedOutlineOpacity == 0.55f);
-    CHECK(readTranscriptStyleJson(R"({"queued_outline_width":0,"queued_outline_opacity":1})", style, why) &&
-        style.queuedOutlineWidth == 0 && style.queuedOutlineOpacity == 1);
-    CHECK(!readTranscriptStyleJson(R"({"queued_outline_width":9})", style, why));
-    CHECK(!readTranscriptStyleJson(R"({"queued_outline_opacity":1.5})", style, why));
     why.clear();
     CHECK(!readTranscriptStyleJson(R"({"reply_measure":0})", style, why));
     why.clear();

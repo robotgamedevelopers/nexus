@@ -848,14 +848,12 @@ constexpr PrKitTone kPersonTone = PrKitTone_AxisW;
 constexpr PrKitTone kNoticeTone = PrKitTone_AxisY;
 constexpr PrKitTone kStatusTone = PrKitTone_AxisZ;
 
-// The dashed outline of a bubble not yet in the conversation: a held one (pending_outline_width, its dashes marching),
-// or with `queued`, one the server holds in its queue, sent and not yet taken by the AI (queued_outline_width and
-// queued_outline_opacity: the same dashes, still, thinner and fainter).
-void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list, bool queued) {
+// The dashed outline of the held bubble, not yet sent (pending_outline_width, its dashes marching).
+void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list) {
     const auto& look = *view.look;
     const auto& settings = look.transcriptStyle;
     const float scale = look.ui.scale(look.textSteps);
-    const float width = (queued ? settings.queuedOutlineWidth : settings.pendingOutlineWidth) * scale;
+    const float width = settings.pendingOutlineWidth * scale;
     const float inset = width * 0.5f;
     if (size.x <= width || size.y <= width || width <= 0) return;
     const float pattern[] = {look.ui.pending_dash_length * width, look.ui.pending_dash_gap * width};
@@ -863,22 +861,18 @@ void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list, bool qu
     stroke.shape.width = width;
     stroke.shape.dashes = pattern;
     stroke.shape.dashCount = 2;
-    stroke.shape.dashOffset = queued ? 0 : -5 * width * view.pendingDashStep / 64;
+    stroke.shape.dashOffset = -5 * width * view.pendingDashStep / 64;
     PrDrawPaint paint{};
-    paint.color = prColor16FromColor(queued ? faded(rgb(look.prompt.caretInk), settings.queuedOutlineOpacity)
-                                            : rgb(look.prompt.caretInk));
+    paint.color = prColor16FromColor(rgb(look.prompt.caretInk));
     paint.stroke = &stroke;
     prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
         std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
 }
 
 void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
-    paintBubbleOutline(*static_cast<View*>(context), size, list, false);
+    paintBubbleOutline(*static_cast<View*>(context), size, list);
 }
 
-void paintQueuedOutline(void* context, PrVec2 size, PrDrawList* list) {
-    paintBubbleOutline(*static_cast<View*>(context), size, list, true);
-}
 
 // The Lost cursor (cursor.h CursorLook::Outline): the idle cell's size and place, hollow, a kLostOutlinePoints stroke
 // in the prompt's grey (the idle cell's fill), with the caret's corner radius, steady. Never filled, so it is never
@@ -4247,7 +4241,7 @@ struct Builder {
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
-        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline, paintQueuedOutline); `revision` is what
+        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline); `revision` is what
         // its drawing depends on beyond the bubble's size.
         const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
             auto box = prLayoutBoxStyleDefault();
@@ -4285,11 +4279,8 @@ struct Builder {
             outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
                 prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
         };
-        // A prompt the server holds in its queue: sent, waiting, not yet taken by the AI, so the next empty Enter hands
-        // it over (Glenn, 2026-12-02: "Keep the queue, show it."). The sent bubble as it will be once taken, in the same
-        // place, with a still, quieter version of the held bubble's dashes over it (transcript_style
-        // queued_outline_width, queued_outline_opacity): when the AI takes it, only the outline goes.
-        view.queuedBubbles.clear();
+        // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
+        // 2026-12-02: "an extra state was invented for the bubble").
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
             const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
@@ -4297,13 +4288,6 @@ struct Builder {
             const auto left = sentPictures(bubble, tab, text, shown);
             if (left == shown) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
-            const auto& settings = look.transcriptStyle;
-            if (settings.queuedOutlineWidth > 0) {
-                outlineBubble(bubble, paintQueuedOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk,
-                    std::hash<float>{}(settings.queuedOutlineOpacity)), prHashMixKeys(
-                    std::hash<float>{}(settings.queuedOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
-                view.queuedBubbles.push_back(bubble);
-            }
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;

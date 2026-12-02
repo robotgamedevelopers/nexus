@@ -323,8 +323,6 @@ struct View {
     std::vector<SentFlash> sentFlashes;
     struct OutgoingBubble { size_t tab; uint64_t action; std::string text; };
     std::vector<OutgoingBubble> outgoing;
-    // The bubbles of prompts the server holds in its queue that the last round outlined as queued (queued_outline_width).
-    std::vector<PrLayoutNode> queuedBubbles;
     std::map<std::pair<size_t, std::string>, std::string> attachmentLabels;
     bool dialogVisible = false, savingPower = false;
     double lastInput = -100;
