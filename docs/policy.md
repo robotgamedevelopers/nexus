@@ -927,8 +927,8 @@ the credits; the account is the session's), a restart forgets it with the bubble
 Glenn, 2026-12-01: "when you switch, could you please check to see if the account has credits -- and if it does, go to
 a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for the latest selected account." and
 "This will fix the common case where one sub runs out, and then i want to quickly scrub my other accounts to switch to
-one that has credits available, see". A person's switch of a session's account (`/switch`, `/select`, the picker, or
-keys the person bound) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
+one that has credits available, see". A person's switch of a session's account (`/select <email>`, the picker, or keys
+the person bound) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
 account. yes. correct."). The server answers it from what it knows, or looks the account's usage up
 (`src/sync/credit_checks.h`, `Hub::set`, `Hub::usageLooked`):
 

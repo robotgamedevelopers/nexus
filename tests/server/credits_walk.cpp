@@ -441,7 +441,7 @@ int main(int argc, char** argv) {
                 }
                 break;
             case 9: case 10: case 11:
-                // The session's account changes while nothing runs. The person's switch (/switch, /select, the picker: pinned),
+                // The session's account changes while nothing runs. The person's switch (/select, the picker: pinned),
                 // the person's choice of Auto (the first signed-in account, which may be the one it is on), or the
                 // server's rotation of a session in Auto, which never goes to an account known to be out.
                 if (idle()) {

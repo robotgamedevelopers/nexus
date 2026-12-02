@@ -257,12 +257,12 @@ When the account has no configured email, the bubble shows its short name.
 
 ### Credits at a switch
 
-Switching a conversation's account yourself (`/switch`, `/select`, the picker) checks
+Switching a conversation's account yourself (`/select <email>`, the picker) checks
 the new account's credits (Glenn, 2026-12-01: "when you switch, could you please check to see if the account has
 credits -- and if it does, go to a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for
 the latest selected account."). An account with credits is ready: the blue cursor, no bubble. An account that is out
 shows the red "Out of credits" bubble at once, with its email and its own reset time, before any prompt is sent. So
-when one subscription runs out you can scrub through the others in the picker (`/switch` or `/select`, then Up or
+when one subscription runs out you can scrub through the others in the picker (`/select`, then Up or
 Down and Enter) and stop on one that has credits.
 
 | Account | Checked at a switch | Ready when | "Out of credits" when |
@@ -354,7 +354,7 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 ### Switching accounts
 
-Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/switch`, `/select`, `/login <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
+Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/select <email>`, `/login <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
 
 Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 

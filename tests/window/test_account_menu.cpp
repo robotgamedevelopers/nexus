@@ -661,7 +661,7 @@ void loginMouseClickDoesNotSelectTheTranscript() {
 
 // Up and Down switch no account in any state (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too
 // easy for a casual user to accidentally do it, unintended."): an empty prompt, a draft of one line or several. With a
-// draft they move the caret as a text area does, and the draft is untouched; /switch then still switches. Plant: put
+// draft they move the caret as a text area does, and the draft is untouched; /select then still switches. Plant: put
 // "account_switch_keys": {"ArrowUp": -1, "ArrowDown": 1} back in policy/rules/config.json.
 void arrowsSwitchNoAccount() {
     Window w;
@@ -686,7 +686,7 @@ void arrowsSwitchNoAccount() {
     }
     w.model.set_draft(w.model.active(), "");
     w.frame();
-    w.command("/switch " + kLong);
+    w.command("/select " + kLong);
     CHECK(w.switches() == std::vector<std::string>{"set:7:a2"});
 }
 

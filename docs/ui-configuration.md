@@ -491,7 +491,7 @@ focused; `Command+Enter` stays `/select`'s. While the find bar is open its `Ente
 last: Enter steps instead of holding or sending, and Escape closes the bar before it would hide the overlay. Terminal and
 dashboard tabs bind none of these.
 
-**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/switch`, `/select`, `/login <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
+**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/select <email>`, `/login <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
 
 ```
 Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+ArrowDown": 1}'
