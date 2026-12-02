@@ -306,6 +306,40 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(refused["isError"], refused)
 
 
+    async def test_tmpdir_is_the_conversations_own_and_another_conversations_is_refused(self):
+        # Johnny, 2026-12-01 18:55Z, carried into the inside review of 2026-12-02: "/tmp writes from the shell tool are
+        # refused". Fixed for /tmp by name before release (v0.2.17); this holds the temp-directory contract whole: the
+        # shell's TMPDIR is its own conversation's scratch, where mktemp (plain, -d and -t) and a here-document land,
+        # and /tmp is written by name; another conversation's scratch and the home directory are not.
+        import asyncio
+        from nexus_rpc.codex_account import user_temp_dir
+        from nexus_rpc.project_tools import shell
+
+        wall = _wall()
+        with tempfile.TemporaryDirectory(dir=user_temp_dir()) as tmp, \
+                tempfile.TemporaryDirectory(dir="/tmp", prefix="nexus-t") as shared:
+            base = Path(tmp).resolve()
+            root, scratch, theirs, home = (base / n for n in ("project", "nx-work-mine", "nx-work-theirs", "home"))
+            for folder in (root, scratch, theirs, home):
+                folder.mkdir()
+            script = ('echo "TMPDIR=$TMPDIR"; mktemp; mktemp -d; '
+                      'mktemp -t nexus; '
+                      f'cat <<EOF\nheredoc\nEOF\necho kept > {shared}/f && cat {shared}/f')
+            ok = await asyncio.wait_for(shell(wall, root, scratch, script), 60)
+            self.assertFalse(ok["isError"], ok)
+            text = ok["content"][0]["text"].splitlines()
+            lines = text[text.index(f"TMPDIR={scratch}"):]
+            for made in lines[1:4]:
+                self.assertTrue(made.startswith(str(scratch) + "/"), lines)
+            self.assertEqual(lines[4:6], ["heredoc", "kept"])
+            for command in (f"echo x > {theirs}/f", f"ls {theirs}", f"echo x > {home}/f"):
+                with self.subTest(command=command):
+                    refused = await asyncio.wait_for(shell(wall, root, scratch, command), 60)
+                    self.assertTrue(refused["isError"], refused)
+                    self.assertIn("Operation not permitted", refused["content"][0]["text"])
+            self.assertEqual(list(theirs.iterdir()), [])
+
+
 MINE = "0b7e4c1a-1111-4222-8333-444455556666"
 THEIRS = "9d1a780f-f85f-46e6-9a74-4e1b5cbabf34"
 
