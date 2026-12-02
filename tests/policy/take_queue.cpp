@@ -34,7 +34,8 @@ int main() {
     CHECK(!nexus::policy::takeQueue(server, {}, false, 0, join, why));
     CHECK(why.empty());
     // The client's prompt_key (policy/rules/client/window.star): an empty Enter, working, with prompts queued and
-    // nothing held, is the take; otherwise it is what it was (release, hold).
+    // nothing held, is the take; with nothing queued, the nudge (Glenn, 2026-12-02); otherwise it is what it was
+    // (release, hold).
     nexus::policy::Host client("client");
     const auto plan = [&](const char* key, const std::string& text, std::size_t queued, bool busy, bool held) {
         const std::string ai = "rowan", model = "m";
@@ -49,7 +50,9 @@ int main() {
     using nexus::policy::Delivery;
     CHECK(plan("Enter", "", 2, true, false) == Delivery::TakeQueue);
     CHECK(plan("Enter", "  \n ", 1, true, false) == Delivery::TakeQueue);
-    CHECK(plan("Enter", "", 0, true, false) == Delivery::Release);
+    CHECK(plan("Enter", "", 0, true, false) == Delivery::Nudge);       // nothing queued: the nudge, nothing sent
+    CHECK(plan("Enter", " ", 0, true, false) == Delivery::Nudge);
+    CHECK(plan("Enter", "", 0, false, false) == Delivery::Release);    // idle: no nudge
     CHECK(plan("Enter", "", 2, false, false) == Delivery::Release);
     CHECK(plan("Enter", "", 2, true, true) == Delivery::Release);
     CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold);

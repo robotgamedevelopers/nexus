@@ -448,9 +448,6 @@ private:
     bool attentionChanged_ = true;          // a new state since the notifications were last worked out
     sync::SessionId attended_ = 0;
     std::map<sync::SessionId, std::uint64_t> accountSelections_; // wait for the exact server result
-    // Take-queues sent (view->takeQueue), by session, with the action's number: the prompt each opens the next turn
-    // with makes no send blip, the nudge having sounded for it.
-    std::map<sync::SessionId, std::uint64_t> nudges_;
     struct LimitSelection { uint64_t request, action; };
     std::map<sync::SessionId, LimitSelection> limitSelections_;
     LimitOffer currentLimit() const;
