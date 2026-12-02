@@ -1641,7 +1641,10 @@ export class Driver {
             if (this.text(t, e.delta.text)) {
                 this.record('delta');
             }
-        } else if (e.type === 'content_block_stop' || e.type === 'message_stop') {
+        } else if (e.type === 'message_stop') {
+            // A content_block_stop is not the reply's end. Claude closes a block mid-word and the next
+            // block continues it; text-end on that stop stores a second entry and the window draws a
+            // paragraph gap. The block stays open until message_stop, a tool, or the turn's end.
             this.closeText(t);
             this.record('block-end');
         }

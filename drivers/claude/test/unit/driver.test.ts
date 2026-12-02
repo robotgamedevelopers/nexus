@@ -21,6 +21,8 @@ import {
     assistant,
     blockStop,
     init,
+    messageStop,
+    moreText,
     kSubscription,
     openText,
     rateLimit,
@@ -707,6 +709,28 @@ void test('whole characters: a pair split across deltas is written together', as
     const texts = host.take().flatMap((m) => (m.kind === 'text' ? [m.delta] : []));
     assert.deepEqual(texts, ['hi ', face + '!']);
     assert.ok(texts.every((t) => t.isWellFormed()));
+});
+
+void test('a content_block_stop mid-word does not split the reply into two text blocks', async () => {
+    // Claude closes a content block in the middle of a word and continues it in the next one
+    // ("sc" | "oring"). That stop is not a paragraph: one text block is stored, so the window
+    // has no second entry to draw a gap between.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    host.harness.emit(
+        ...openText(S, 'm1', 'her count needs the sc'),
+        blockStop(S),
+        ...moreText(S, 'oring receipts'),
+        messageStop(S),
+        result(S),
+    );
+    await settle();
+    assert.deepEqual(host.take().flatMap((m) => (m.kind === 'text' || m.kind === 'text-end' ? [m] : [])), [
+        { kind: 'text', turn: 1, delta: 'her count needs the sc' },
+        { kind: 'text', turn: 1, delta: 'oring receipts' },
+        { kind: 'text-end', turn: 1 },
+    ]);
 });
 
 void test('a subagent\'s stream is dropped; Claude\'s messages after a turn\'s result never reach that turn but wake the AI', async () => {
