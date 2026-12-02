@@ -33,6 +33,21 @@ import (
 	"syscall"
 )
 
+// Every launcher starts with standard input, output and error and nothing else, as the server starts it, whatever
+// this program inherited (ctest on Linux leaves a descriptor open): each above 2 is closed at every exec.
+func closeStrayDescriptors() {
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "launcher-corpus: cannot list /dev/fd:", err)
+		os.Exit(1)
+	}
+	for _, e := range entries {
+		if fd, err := strconv.Atoi(e.Name()); err == nil && fd > 2 {
+			syscall.CloseOnExec(fd)
+		}
+	}
+}
+
 func main() {
 	// Every launcher and driver starts with the same mask, whatever this program was started with (the stand-ins'
 	// and ai-info's modes are the launcher's own).
@@ -43,6 +58,7 @@ func main() {
 	case "nova-config":
 		os.Exit(registry())
 	}
+	closeStrayDescriptors()
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: launcher-corpus check|record|record-native|compare --corpus FILE [--python PY] [--native NEXUS] [--only TEXT]")
 		os.Exit(2)
