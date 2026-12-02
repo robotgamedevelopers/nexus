@@ -3358,6 +3358,8 @@ std::string justPastTheWidest(float extent) {
     return {};
 }
 
+void sentParagraphsBalanceTogether();
+
 // A sent line just past the bubble's widest wraps to two lines of near-equal width, as CSS's text-wrap: balance does,
 // and its bubble is as wide as they are; a one-liner is as it was (Glenn, 2026-12-02: "When I type a line just over the
 // max bubble size, it would be much nice if it were split more evenly (or close to it) so it sits as a nice balanced 2
@@ -3395,6 +3397,115 @@ void sentBubblesBalanceTheirLines() {
         CHECK((bubble.right - bubble.left) <= std::max(first, second) + 2 * pad + 2);
         CHECK(near(bubble.right, h.bounds(entries[1]).right));
         for (const auto& line : two) CHECK(line.left >= bubble.left + pad - 1 && line.right <= bubble.right - pad + 1);
+    }
+    sentParagraphsBalanceTogether();
+}
+
+// The three prompts of Glenn's merged bubble (2026-12-02), queued one at a time, and the one prompt the take-queue makes
+// of them, joined by the server's take_queue join (policy/rules/config.json, a blank line).
+const std::string kMergedPrompts[] = {"you can comment", "I allow it.",
+    "My friend Chad says \"Doing 8-bit attention is what got me back intelligence that erisinky seemed to nerf\""};
+std::string mergedPrompt() { return kMergedPrompts[0] + "\n\n" + kMergedPrompts[1] + "\n\n" + kMergedPrompts[2]; }
+
+// The bubble of `entry` holding the paragraphs of `kMergedPrompts`: the lines of each paragraph and the bubble's box.
+struct ParagraphBubble { std::vector<PrRect> lines[3]; PrRect bubble{}; PrRect row{}; };
+ParagraphBubble paragraphBubble(const Harness& h, PrLayoutNode entry) {
+    ParagraphBubble out;
+    for (int i = 0; i < 3; ++i) out.lines[i] = textLines(h, entry, kMergedPrompts[i]);
+    out.bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entry));
+    out.row = h.bounds(entry);
+    return out;
+}
+
+// The entry of the transcript column whose bubble holds `text` as one of its leaves.
+PrLayoutNode entryWith(const Harness& h, const std::string& text) {
+    for (const auto entry : h.entries())
+        if (h.hasText(entry, text)) return entry;
+    return kPrLayoutNodeNone;
+}
+
+// A wrapped paragraph's lines are near equal: its last line, the one a greedy wrap leaves short, at least 80% of its
+// longest. Printed, so a failure shows the widths.
+bool evenLines(const std::vector<PrRect>& lines) {
+    if (lines.size() < 2) return false;
+    float longest = 0;
+    std::printf("  lines");
+    for (const auto& line : lines) {
+        longest = std::max(longest, line.right - line.left);
+        std::printf(" %.1f", line.right - line.left);
+    }
+    std::printf("\n");
+    return lines.back().right - lines.back().left >= 0.8f * longest;
+}
+
+// A sent bubble of several paragraphs is balanced over all its lines at once: one width for the bubble, the narrowest
+// that gives no paragraph a line more than the widest bubble does, so a paragraph that wraps comes out as near-equal
+// lines rather than a full line and a short tail (Glenn, 2026-12-02: "It's the long last line not being balanced into
+// two closer sized lines.", "Basically, the idea is to present the most aesthetically pleasing wrap", "considering all
+// lines"). His bubble was three queued prompts merged by the empty-Enter take-queue (the nudge): the merged text is
+// balanced afresh at that merge, as a fresh bubble of the same text would be, never at a width of the three before it.
+void sentParagraphsBalanceTogether() {
+    const std::string merged = mergedPrompt();
+    for (const float viewport : {1000.0f, 1600.0f}) {
+        // A fresh bubble of the merged text, as typed.
+        Harness fresh;
+        fresh.extent = fresh.view.extent = {viewport, 1400};
+        fresh.model.append(0, {EntryKind::Person, merged});
+        fresh.frame(); fresh.frame();
+        CHECK(fresh.entries().size() == 1);
+        if (fresh.entries().size() != 1) continue;
+        const auto typed = paragraphBubble(fresh, fresh.entries().front());
+        const float pad = fresh.look.ui.bubble_padding_x * fresh.look.ui.scale(fresh.look.textSteps);
+        std::printf("viewport %.0f: lines %zu %zu %zu, bubble %.1f\n", viewport, typed.lines[0].size(),
+            typed.lines[1].size(), typed.lines[2].size(), typed.bubble.right - typed.bubble.left);
+        // The short paragraphs stay one line; the long one wraps to near-equal lines; the bubble sits at the right.
+        CHECK(typed.lines[0].size() == 1 && typed.lines[1].size() == 1);
+        CHECK(typed.lines[2].size() >= 2);
+        CHECK(evenLines(typed.lines[2]));
+        float longest = 0;
+        for (const auto& line : typed.lines[2]) longest = std::max(longest, line.right - line.left);
+        CHECK((typed.bubble.right - typed.bubble.left) <= longest + 2 * pad + 2);
+        CHECK(near(typed.bubble.right, typed.row.right));
+
+        // The same three prompts queued while the AI works, each a bubble balanced on its own, then the nudge.
+        Harness h;
+        h.extent = h.view.extent = {viewport, 1400};
+        CursorState cursor = CursorState::Working;
+        h.view.cursor = [&](std::size_t) { return cursor; };
+        // The take as the window sees it (src/sync/mirror.cpp): the queued prompts leave the queue and the server's one
+        // prompt, joined, comes back as the transcript's sent entry.
+        h.view.takeQueue = [&] {
+            const auto taken = h.active().queue.size();
+            for (std::size_t i = 0; i < taken; ++i) h.model.take_queued(0);
+            h.model.append(0, {EntryKind::Person, merged});
+        };
+        for (const auto& prompt : kMergedPrompts) {
+            h.model.set_draft(0, prompt);
+            CHECK(h.model.queue(0));
+        }
+        h.frame(); h.frame();
+        // Each queued prompt is a bubble of its own (the working AI's scanner follows them); the long one balanced alone.
+        const auto queuedLong = entryWith(h, kMergedPrompts[2]);
+        CHECK(entryWith(h, kMergedPrompts[0]) != kPrLayoutNodeNone && entryWith(h, kMergedPrompts[1]) != kPrLayoutNodeNone);
+        CHECK(queuedLong != kPrLayoutNodeNone);
+        if (queuedLong != kPrLayoutNodeNone) CHECK(evenLines(textLines(h, queuedLong, kMergedPrompts[2])));
+        h.enter();                                  // the nudge: the empty Enter takes the queue
+        h.frame(); h.frame();
+        CHECK(h.active().queue.empty() && h.active().transcript.size() == 1);
+        const auto after = entryWith(h, kMergedPrompts[2]);
+        CHECK(after != kPrLayoutNodeNone && after == entryWith(h, kMergedPrompts[0]));
+        if (after == kPrLayoutNodeNone) continue;
+        const auto taken = paragraphBubble(h, after);
+        const auto settled = h.view.typesetLayouts;          // a still frame reshapes nothing: the balance is cached
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(h.view.typesetLayouts == settled);
+        CHECK(near(taken.bubble.left, typed.bubble.left) && near(taken.bubble.right, typed.bubble.right));
+        for (int i = 0; i < 3; ++i) {
+            CHECK(taken.lines[i].size() == typed.lines[i].size());
+            for (std::size_t j = 0; j < std::min(taken.lines[i].size(), typed.lines[i].size()); ++j)
+                CHECK(near(taken.lines[i][j].right - taken.lines[i][j].left, typed.lines[i][j].right - typed.lines[i][j].left));
+        }
+        cursor = CursorState::Idle;
     }
 }
 
