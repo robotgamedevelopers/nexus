@@ -401,17 +401,17 @@ void LinkSignIn::choose(const std::string& account) {
 }
 
 std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
-    const auto& words = text();
-    if (locked) return words.sign_in_locked;
-    if (!ownsActiveSession(offer.account)) return words.sign_in_other_tab;
+    const auto& say = text();
+    if (locked) return say.sign_in_locked;
+    if (!ownsActiveSession(offer.account)) return say.sign_in_other_tab;
     askCodeAgain(offer.id);
-    if (offer.opener != opener.token()) return words.sign_in_other_window;
-    if (offer.url.empty() || !opener.opened().contains(offer.id)) return words.sign_in_opening;
+    if (offer.opener != opener.token()) return say.sign_in_other_window;
+    if (offer.url.empty() || !opener.opened().contains(offer.id)) return say.sign_in_opening;
     sync::SignInTarget target;
     if (!sync::parseOfferedSignInUrl(offer.provider, offer.url.bytes(), &target))
-        return words.sign_in_bad_address;
+        return say.sign_in_bad_address;
     if (sync::usesLocalSignInPage(offer.provider) && target.port && !loopback) {
-        if (!canOpenPage(offer.provider)) return words.sign_in_server_machine;
+        if (!canOpenPage(offer.provider)) return say.sign_in_server_machine;
         problem.clear();
         auto& page = forwards_[offer.id];
         if (!page.connection || page.connection->poll() == SignInForward::State::Failed)
@@ -421,7 +421,7 @@ std::string LinkSignIn::reopen(const sync::SignInOffer& offer) {
         return problem;
     }
     if (!browserCanReachPage(offer, this) && opener.gate() != offer.id)
-        return words.sign_in_callback_gone;
+        return say.sign_in_callback_gone;
     if (openUrl) openUrl(browserUrl(offer.provider, offer.account, offer.url.bytes()));
     return {};
 }
