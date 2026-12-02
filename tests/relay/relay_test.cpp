@@ -496,6 +496,30 @@ void words_default() {
         std::vector<std::string>{"/tmp/r.sh", "--local", "--", "x"}));
 }
 
+// --server-command (or the config's server-command) on Windows: `-- WORDS` after the host, for the relay to run in place
+// of nexus-server new, split as serverCommandWords splits it elsewhere. Plant: drop the "--" and the relay refuses the
+// words as arguments (usage, exit 2).
+void words_server_command() {
+    std::string why;
+    std::vector<std::string> relay;
+    CHECK(relayWithServerCommand(&relay, "  /usr/bin/env HOME=/tmp/h\tnexus-server new --dir d ", &why));
+    CHECK((relay == std::vector<std::string>{"", "--", "/usr/bin/env", "HOME=/tmp/h", "nexus-server", "new", "--dir",
+        "d"}));
+    CHECK((relayCommand("box", relay) == std::vector<std::string>{"/bin/sh", "-c", kDefaultRelayScript,
+        "nexus-link-relay", "--server", "box", "--", "/usr/bin/env", "HOME=/tmp/h", "nexus-server", "new", "--dir",
+        "d"}));
+    // A relay program of the test's (NEXUS_WSL_RELAY) keeps its program and takes the command after its own words.
+    std::vector<std::string> own{"/tmp/r.sh", "-v"};
+    CHECK(relayWithServerCommand(&own, "fake", &why));
+    CHECK((relayCommand("localhost", own) == std::vector<std::string>{"/tmp/r.sh", "--local", "-v", "--", "fake"}));
+    // Refused, never dropped: no word, or a second command.
+    std::vector<std::string> empty;
+    CHECK(!relayWithServerCommand(&empty, " \t ", &why) && why.find("empty") != std::string::npos && empty.empty());
+    std::vector<std::string> twice{"/tmp/r.sh", "--", "x"};
+    CHECK(!relayWithServerCommand(&twice, "fake", &why) && why.find("NEXUS_WSL_RELAY") != std::string::npos &&
+          twice.size() == 3);
+}
+
 // Each word quoted as CommandLineToArgvW reads it back.
 void words_quoted() {
     CHECK(windowsCommandLine({"wsl.exe", "-e", "plain"}) == "wsl.exe -e plain");
@@ -538,6 +562,7 @@ void words_plain() {
 
 int main() {
     words_default();
+    words_server_command();
     words_quoted();
     words_plain();
     frames_cut_anywhere();

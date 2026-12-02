@@ -52,8 +52,8 @@ A client runs the mock's command on the server's machine in place of `nexus-serv
   window does. Its ssh key runs behind `tools/nexus-ios-gate`, which has to let the mock's command through too.
 - **Apple Watch** (the `watch/client` branch): the phone's relay takes the command as `nr_host_new`'s `command`
   (`watch/host/nexus_relay.h`), as the Mac's relay host in its simulator test already does with a server of its own.
-- **Windows** (the `port/windows` branch): the relay in WSL2 runs the window's link with `--server HOST`; it needs to
-  pass `--server-command` on to it.
+- **Windows**: `--server-command` and the config's `server-command` go to the relay in WSL2 as `-- COMMAND`
+  (`relay/relay_words.h` `relayWithServerCommand`), which runs them in place of `nexus-server new`.
 
 A screenshot needs neither ssh nor a display: `nexus-mock state --out FILE` connects as a client and writes the state
 the server sends, and the window draws it as it shows it (`--tab N` picks the tab; the first is the sprint tab):

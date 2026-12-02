@@ -512,6 +512,10 @@ if(NEXUS_WINDOW_LOGIC)
     target_include_directories(nexus_window_logic PUBLIC src)
     target_compile_options(nexus_window_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::core_cpp)
+    if(WIN32)
+        # /restart's new window's command line, quoted as the relay's is (src/relay/relay_words.h windowsCommandLine).
+        target_link_libraries(nexus_window_logic PUBLIC nexus_relay_wire)
+    endif()
 endif()
 
 if(NEXUS_WINDOW)
