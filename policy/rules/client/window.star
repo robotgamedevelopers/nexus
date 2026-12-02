@@ -60,7 +60,7 @@ def _transcript_style(config):
 _COMMAND_HELP = [
     (["/clear"], "/clear", "Clear conversation"),
     (["/compact"], "/compact", "Compact conversation"),
-    (["/goal <text>"], "/goal", "Set goal (repeated every 5m)"),
+    (["/goal <text>"], "/goal", "Set goal"),   # Glenn, 2026-12-02: "Remove (repeated every 5m)"
     (["/goal"], "/goal", "Show goal"),
     (["/goal clear"], "/goal", "Clear goal"),
     (["/stop"], "/stop", "Stop AI"),
@@ -93,6 +93,10 @@ _UNLISTED_COMMANDS = ["/account", "/secrets"]
 # 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>".
 _REMOVED_COMMANDS = {"/switch": "Use /select <email>."}
 
+# Forms the sheet leaves out because what they show is already on the screen (Glenn, 2026-12-02: "show goal is not
+# needed.... it's on the screen dummy."). Typed, they still work.
+_UNLISTED_FORMS = ["/goal"]
+
 def _command_rows(config):
     # Each row of _COMMAND_HELP, with command_help's rewording of a form it shows and its new forms after them.
     extra = dict(config.get("command_help", {}))
@@ -101,6 +105,9 @@ def _command_rows(config):
         for form in forms:
             if form in extra:
                 text = extra.pop(form)
+        # A form left off the sheet still works typed, and keeps its usage line (_command_usage).
+        if [f for f in forms if f in _UNLISTED_FORMS]:
+            continue
         # A command a fork took out of _COMMANDS leaves the sheet with it.
         if command in _COMMANDS:
             rows.append({"id": command, "keys": list(forms), "chords": [], "text": text})

@@ -934,6 +934,10 @@ void shippedEssentialsAndNoReload() {
     // document /model <model> <effort>"); /account is configuration, done by talking with your AI, and is not listed (it still works typed).
     const std::string text = helpText(sheet);
     CHECK(text.find("/model <model> <effort>  Switch model") != std::string::npos);
+    // /goal alone shows what is already on the screen (Glenn, 2026-12-02: "show goal is not needed.... it's on the
+    // screen dummy."), and the set row says no more than it sets ("Remove (repeated every 5m)").
+    CHECK(text.find("/goal <text>  Set goal\n") != std::string::npos && text.find("/goal clear  Clear goal") != std::string::npos);
+    CHECK(text.find("Show goal") == std::string::npos && text.find("repeated") == std::string::npos);
     CHECK(text.find("/select <email>  Select account") != std::string::npos && text.find("/login <email>  Sign in") != std::string::npos);
     // /switch is gone (Glenn: "Standardize on /select <account>", "remove switch"); /secrets is configuration ("Secrets are
     // handled by talking with you. That's configuration.").
