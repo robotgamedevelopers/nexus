@@ -149,7 +149,11 @@ One robust way to put a new server and client in place, built on the takeover la
 | Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md) (later) | ❌ |
 | Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed (later) | ❌ |
 | A limited AI pushes its own branches, opens and updates pull requests and reads CI status through a Nexus-brokered tool: the operation runs in nexus-server with the credential from nexus-secrets, scoped to the AI's repositories and logged, the token never in any AI process; tags and merges only where policy grants them; readiness reports can push / can open PRs per AI; tested against a fake GitHub. Today such an AI hands those steps to another AI (2026-11-29). The pull request after the AI health check (later) | ❌ |
-| complete | 9% |
+| v1.1: slash commands decided in window.star: the binary keeps a fixed table of actions, the policy maps verbs, parses arguments and words the problems, so renaming or merging a command needs no new binary | ❌ |
+| v1.1: per-dashboard style and script in config (dashboards.<name>.style, script, fit_selector), the sprint board shipping today’s CSS and JS; no dashboard gets sprint’s injected code by default | ❌ |
+| v1.1: terminal tabs from config: shell, args, start directory, scrollback, theme, the WSL2 shell; defaults equal today | ❌ |
+| v1.1: find options (case, start, wrap; FindCursor.tla extended), hide-mode always_show kinds (Glenn’s 2026-11-30 list the default) and the attachment reference template in policy | ❌ |
+| complete | 8% |
 
 [Source data](roadmap.sexp)
 

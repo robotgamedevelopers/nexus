@@ -55,6 +55,16 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/travel_keys)
         set_tests_properties(travel_keys_unit PROPERTIES LABELS unit)
 
+        # Mac mode (edit_keys_test.cpp, src/edit_keys.h): every editing chord of a text field with the setting on and off,
+        # for Linux and Windows, macOS unchanged; and the shipped policy's keys in each mode. Pure logic; a person's layer
+        # is given as text, and the absent bundle it names is in its own working directory.
+        add_executable(nexus_edit_keys_tests edit_keys_test.cpp)
+        target_compile_options(nexus_edit_keys_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_edit_keys_tests PRIVATE nexus_view)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/edit_keys)
+        add_test(NAME edit_keys_unit COMMAND nexus_edit_keys_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/edit_keys)
+        set_tests_properties(edit_keys_unit PROPERTIES LABELS unit)
+
         # The model and effort keys in the shipped profile (model_effort_keys_test.cpp): Command+M and Command+E open
         # the pickers, and a repeat steps through the choices. Pure logic.
         add_executable(nexus_model_effort_keys_tests model_effort_keys_test.cpp)
@@ -141,16 +151,16 @@ if(NEXUS_WINDOW_LOGIC)
     set_tests_properties(tab_order_file PROPERTIES LABELS functional TIMEOUT 30)
 
     # The kept drafts' file and its lock (tab_order.h KeptDraftsStore): real files in a directory of the test's own,
-    # two windows of one server, two servers, and processes changing the file at once. Not on Windows, which keeps none.
+    # two windows of one server, two servers, and processes changing the file at once, on every desktop.
+    add_executable(nexus_kept_drafts_functional kept_drafts_functional.cpp)
+    target_compile_options(nexus_kept_drafts_functional PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_kept_drafts_functional PRIVATE nexus_window_logic nexus_sync)
+    foreach(case two_windows two_servers racing)
+        add_test(NAME window_functional_kept_drafts_${case} COMMAND nexus_kept_drafts_functional
+                 ${CMAKE_CURRENT_BINARY_DIR}/kept-drafts-${case} ${case})
+        set_tests_properties(window_functional_kept_drafts_${case} PROPERTIES LABELS functional TIMEOUT 30)
+    endforeach()
     if(NOT WIN32)
-        add_executable(nexus_kept_drafts_functional kept_drafts_functional.cpp)
-        target_compile_options(nexus_kept_drafts_functional PRIVATE ${NEXUS_WARNINGS})
-        target_link_libraries(nexus_kept_drafts_functional PRIVATE nexus_window_logic nexus_sync)
-        foreach(case two_windows two_servers racing)
-            add_test(NAME window_functional_kept_drafts_${case} COMMAND nexus_kept_drafts_functional
-                     ${CMAKE_CURRENT_BINARY_DIR}/kept-drafts-${case} ${case})
-            set_tests_properties(window_functional_kept_drafts_${case} PROPERTIES LABELS functional TIMEOUT 30)
-        endforeach()
         # The file's change synced with its name, seen by the preloaded shim (tests/fs_fault_shim.c): Linux only.
         if(TARGET nexus_fs_fault_shim)
             add_dependencies(nexus_kept_drafts_functional nexus_fs_fault_shim)
@@ -201,9 +211,30 @@ endif()
 # of WSL2 means, from made-up results. Pure logic, on every platform.
 add_executable(nexus_terminal_launch_tests test_terminal_launch.cpp)
 target_compile_options(nexus_terminal_launch_tests PRIVATE ${NEXUS_WARNINGS})
-target_link_libraries(nexus_terminal_launch_tests PRIVATE nexus_terminal_launch)
+target_link_libraries(nexus_terminal_launch_tests PRIVATE nexus_terminal_launch nexus_foreground)
 add_test(NAME terminal_launch_unit COMMAND nexus_terminal_launch_tests)
 set_tests_properties(terminal_launch_unit PROPERTIES LABELS unit)
+
+# What a terminal tab's label reads of its shell's foreground process (src/foreground.h, src/wsl_foreground.h): a /proc
+# stat line, a cmdline, and the life of the WSL2 helper that reads them on Windows. Pure logic, on every platform.
+add_executable(nexus_foreground_tests test_foreground.cpp)
+target_compile_options(nexus_foreground_tests PRIVATE ${NEXUS_WARNINGS})
+target_link_libraries(nexus_foreground_tests PRIVATE nexus_foreground)
+add_test(NAME foreground_unit COMMAND nexus_foreground_tests)
+set_tests_properties(foreground_unit PROPERTIES LABELS unit)
+
+# The foreground process of a real pseudoterminal, on macOS (sysctl) and Linux (/proc): real processes and real time.
+# Windows' is read through WSL2 in wsl2_terminal.
+if(NOT WIN32)
+    add_executable(nexus_foreground_functional foreground_functional.cpp)
+    target_compile_options(nexus_foreground_functional PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_foreground_functional PRIVATE nexus_foreground)
+    if(NOT APPLE)
+        target_link_libraries(nexus_foreground_functional PRIVATE util)
+    endif()
+    add_test(NAME foreground_functional COMMAND nexus_foreground_functional)
+    set_tests_properties(foreground_functional PROPERTIES LABELS functional TIMEOUT 30)
+endif()
 
 # Synchronization of a terminal tab's foreground process group between the background poll thread and the frame thread
 # (src/terminal_watch.h, models/TerminalWatch.tla). Pure logic, on every platform.
@@ -221,7 +252,7 @@ set_tests_properties(terminal_watch_unit PROPERTIES LABELS unit)
 if(WIN32)
     add_executable(nexus_wsl2_terminal_tests test_wsl2_terminal.cpp)
     target_compile_options(nexus_wsl2_terminal_tests PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_wsl2_terminal_tests PRIVATE nexus_terminal_launch prax::process prax::core)
+    target_link_libraries(nexus_wsl2_terminal_tests PRIVATE nexus_terminal_launch nexus_foreground prax::process prax::core)
     add_test(NAME wsl2_terminal COMMAND nexus_wsl2_terminal_tests)
     set_tests_properties(wsl2_terminal PROPERTIES LABELS "functional;wsl2_terminal" TIMEOUT 120)
 endif()

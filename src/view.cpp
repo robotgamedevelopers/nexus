@@ -979,30 +979,29 @@ struct Builder {
         return capture ? prUiKeyCaptured(ui, node, key, modifiers) : prUiKeyPressed(ui, node, key, modifiers);
     }
 
-    // Off macOS Command is Alt (style.h), and Prax's text area takes select-all, copy, cut, undo and redo on Super or
-    // Control only, reading Alt as a word step (pr/text_edit_command.h, prTextEditCommandFromKey). So in the prompt
-    // Command-A, the copy and cut keys (ui_keys), Command-Z and Command-Shift-Z are captured and handed to the area as
-    // the same keys with Control in place of Command, which it reads, in their place in the order of events (the next
-    // frame takes them). Paste is nexus's own (view.paste), and so are the copy and cut of a selection that holds a
-    // quote (`quoteSelected`, above).
-    void commandEditsAsControl(PrLayoutNode box, bool quoteSelected) {
-        if (pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
+    // Off macOS Command is Alt (style.h), and Prax's text area reads the Mac's Command as Super (pr/text_edit_command.h,
+    // prTextEditCommandFromKey). Every other editing key reaches the area as mac mode has it (FrameHost::editKeyTaken,
+    // edit_keys.h), but the copy and cut keys (ui_keys) are the prompt's own captures and pass as they came: so here,
+    // when they hold Command and the selection holds no quote (`quoteSelected`, above), they are captured and handed to
+    // the area as the same keys with Super in place of Command, which it reads, in their place in the order of events
+    // (the next frame takes them). Paste is nexus's own (view.paste). With mac mode off the keys are Control's
+    // (window.star _ui_keys), which the area reads as they come.
+    void commandCopyAsSuper(PrLayoutNode box, bool quoteSelected) {
+        if (quoteSelected || pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
                 prUiTextEditIsComposing(ui, view.prompt)) return;
         const auto& keys = view.windowApp.surface.keys;
-        const std::string_view chords[] = {"Command+A", quoteSelected ? std::string_view{} : std::string_view{keys.copy},
-            quoteSelected ? std::string_view{} : std::string_view{keys.cut}, "Command+Z", "Command+Shift+Z"};
-        for (const std::string_view chord : chords) {
+        for (const std::string_view chord : {std::string_view(keys.copy), std::string_view(keys.cut)}) {
             PrAppKey key{};
             PrAppModifierFlags modifiers{};
             if (chord.empty() || !uiChord(chord, key, modifiers) || (modifiers & style::kCommand) == 0) continue;
             if (!prUiKeyCaptured(ui, box, key, modifiers)) continue;
-            const auto control = PrAppModifierFlags((modifiers & ~style::kCommand) | PrAppModifierFlag_Control);
+            const auto super = PrAppModifierFlags((modifiers & ~style::kCommand) | PrAppModifierFlag_Super);
             const PrAppEventKind kinds[] = {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)};
             for (const PrAppEventKind kind : kinds) {
                 PrAppEvent e{};
                 e.kind = kind;
                 e.time = view.time;
-                e.modifiers = control;
+                e.modifiers = super;
                 e.keyboard.key = key;
                 prUiPushEvent(ui, kPrUiViewportMain, &e);
             }
@@ -5124,7 +5123,7 @@ struct Builder {
                 }
             }
         }
-        if constexpr (style::kCommand != PrAppModifierFlag_Super) commandEditsAsControl(box, quoteSelected);
+        if constexpr (style::kCommand != PrAppModifierFlag_Super) commandCopyAsSuper(box, quoteSelected);
         view.promptRows = promptRows();
 
         PrKitTextArea area{};
