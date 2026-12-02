@@ -510,6 +510,7 @@ export class Driver {
     private readonly nested = new Set<string>();              // tasks an agent started (parent_task_id)
     private readonly foreground = new Map<string, string | undefined>();   // shells and the like, until backgrounded
     private readonly described = new Map<string, string>();   // each counted task's description, for the wake
+    private readonly labels = new Map<string, string>();      // each task's own description, for who (writeChildren)
     private finished: string[] = [];             // the agents that ended since the last turn or wake, with results
     private commands = 0;                        // and how many of those are background commands, not agents
     // Claude has results it will give the AI: a background task ended (not stopped) and no request has begun since.
@@ -770,6 +771,16 @@ export class Driver {
         return false;
     }
 
+    /** The count of child-agents, with what each works on: its task's own description as Claude reported it at
+     * task_started (cut to one line of 120 characters; "" for none, or a shell backgrounded with none), only when one
+     * has a label (docs/driver-protocol.md, child-agents labels). */
+    private writeChildren(): void {
+        const labels = [...this.children.keys()].map((id) => cut(this.labels.get(id) ?? '', 120));
+        this.write(labels.some((label) => label !== '')
+            ? {kind: 'child-agents', count: this.children.size, labels}
+            : {kind: 'child-agents', count: this.children.size});
+    }
+
     private launch(resume: string | undefined): void {
         if (this.children.size) {
             this.children.clear();
@@ -781,6 +792,7 @@ export class Driver {
         this.nested.clear();
         this.foreground.clear();
         this.described.clear();
+        this.labels.clear();
         this.finished = [];
         this.commands = 0;
         this.held = undefined;
@@ -1539,10 +1551,13 @@ export class Driver {
                     if (agent || m.is_backgrounded === true) {
                         this.children.set(m.task_id, m.run_id);
                         this.described.set(m.task_id, (agent ? 'a' : 'c') + oneLine(m.description));
+                        this.labels.set(m.task_id, oneLine(m.description));
                         if (m.is_backgrounded === true && !this.nested.has(m.task_id)) this.background.add(m.task_id);
                     } else {
                         this.children.delete(m.task_id);
                         this.foreground.set(m.task_id, m.run_id);
+                        // Kept for the moment it moves to the background: its label then (writeChildren).
+                        this.labels.set(m.task_id, oneLine(m.description));
                     }
                 } else if (m.subtype === 'task_updated' && m.patch.is_backgrounded === true) {
                     // A foreground task moved to the background: it now outlives the turn.
@@ -1567,11 +1582,14 @@ export class Driver {
                         // for it. A stopped task's does not (recorded: no turn follows a stopped shell).
                         if (this.background.delete(m.task_id) && m.status !== 'stopped') this.queued = true;
                     }
-                    if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) this.nested.delete(m.task_id);
+                    if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) {
+                        this.nested.delete(m.task_id);
+                        this.labels.delete(m.task_id);
+                    }
                 }
                 // Rising before falling: the server never reads a count of zero ahead of the busy that follows it.
                 this.syncBusy();
-                if (this.children.size !== before) this.write({kind: 'child-agents', count: this.children.size});
+                if (this.children.size !== before) this.writeChildren();
                 if (m.subtype === 'init' && m.apiKeySource !== 'none') {
                     this.write({ kind: 'credential', billing: 'api-key', ...(this.plan === '' ? {} : { plan: this.plan }) });
                     this.refuseCredential(`Claude started a turn billing an API key (apiKeySource ${m.apiKeySource}), not the subscription login; nexus runs Claude only on a subscription`,

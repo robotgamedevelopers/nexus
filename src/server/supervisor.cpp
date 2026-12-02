@@ -835,6 +835,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
     } else if (const auto* agents = std::get_if<ChildAgents>(&message)) {
         childAgents_ = agents->count;
+        childLabels_ = agents->labels;
     } else if (const auto* busy = std::get_if<Busy>(&message)) {
         harnessBusy_ = busy->busy;
     } else if (const auto* w = std::get_if<Wake>(&message)) {
@@ -1088,6 +1089,7 @@ Output Supervisor::closed(const std::string& what, Millis now) {
 
 Output Supervisor::exited(const std::string& how, Millis now) {
     childAgents_ = 0;
+    childLabels_.clear();
     harnessBusy_ = false;
     if (phase_ == Phase::None) {
         return finish();
@@ -1274,6 +1276,7 @@ void Supervisor::startDriver(Millis now) {
         return;
     }
     childAgents_ = 0;
+    childLabels_.clear();
     harnessBusy_ = false;
     // A harness resume ID belongs to the account that reported it. A legacy ID with no recorded owner
     // cannot be attributed after an earlier account switch. Seed a fresh session from the Nexus transcript.

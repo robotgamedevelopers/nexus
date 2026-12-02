@@ -52,24 +52,44 @@ def native_args(args):
         rest["body"] = "In reply to message bus id " + args["reply_to"] + "\n\n" + rest["body"]
     return rest
 STATUS = "nexus_bus_status"
-ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery"]
+ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status"]
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
-STATUS_TOOL = {"name":STATUS,"description":"See Nexus peers and delivery status for this conversation, or ask where a "
-               "message you sent is (action delivery, with the id its send receipt gave): queued, delivered in a turn, "
-               "or wake failed, with the time of each.",
+WHO_HELP = ("Action who lists every Nexus AI, one line each: name, state (working, idle, down or configured), pips "
+            "(the cells of its working strip: its turn plus each child agent or background program) and how long it "
+            "has been in that state; then a line per child agent saying what it works on (the label its harness gave "
+            "it, or unlabelled); then the AIs outside Nexus your message bus roster names. Give name with who for one "
+            "AI in full: also its goal, model and effort, account and credits left, the tool it runs, the messages "
+            "waiting for it, its restarts today, what it says of itself, its seat and the messages you sent it with "
+            "their stages. Lines are tab-separated. Action status sets what friends read of you: text (what you work "
+            "on, one line) or taking (open or busy for new work, or clear for both).")
+STATUS_TOOL = {"name":STATUS,"description":"See what your friends in Nexus are doing, inspect delivery status for this "
+               "conversation, or ask where a message you sent is (action delivery, with the id its send receipt gave): "
+               "queued, delivered in a turn, or wake failed, with the time of each. " + WHO_HELP,
                "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":ACTIONS},
-                                                             "id":{"type":"string","pattern":"^" + NATIVE_ID + "$"}},
+                                                             "id":{"type":"string","pattern":"^" + NATIVE_ID + "$"},
+                                                             "name":{"type":"string","pattern":"^" + NAME + "$"},
+                                                             "text":{"type":"string","pattern":"^[^\\r\\n\\t]{1,200}$"},
+                                                             "taking":{"type":"string","enum":["open","busy","clear"]}},
                               "required":["action"],"additionalProperties":False}}
 
 
 def status_action(args):
-    """The status query's action line, or None for an invalid query: delivery takes the id of a sent message."""
+    """The status query's action line, or None for an invalid query: delivery takes the id of a sent message, and who
+    may take the name of one AI."""
     if not isinstance(args, dict) or args.get("action") not in ACTIONS:
         return None
     if args["action"] == "delivery":
         if set(args) != {"action", "id"} or not isinstance(args["id"], str) or not re.fullmatch(NATIVE_ID, args["id"]):
             return None
         return "delivery " + args["id"]
+    if args["action"] == "status":
+        if set(args) == {"action", "text"} and isinstance(args["text"], str) and re.fullmatch(r"[^\r\n\t]{1,200}", args["text"]):
+            return "status text " + args["text"]
+        if set(args) == {"action", "taking"} and args["taking"] in ("open", "busy", "clear"):
+            return "status " + args["taking"]
+        return None
+    if args["action"] == "who" and set(args) == {"action", "name"}:
+        return "who " + args["name"] if isinstance(args["name"], str) and re.fullmatch(NAME, args["name"]) else None
     return args["action"] if set(args) == {"action"} else None
 
 NATIVE_TOOL = {"name": TOOL, "description": "Send to another AI: an AI of this Nexus by its name (or nexus/<name>), or an "

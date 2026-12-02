@@ -312,6 +312,7 @@ private:
         explicit Slot(Supervisor s) : sup(std::move(s)) {}
         Supervisor sup;
         std::unique_ptr<Process> proc;
+        mutable int recoveries = 0;   // the supervisor's recoveries the hub was told of (showOpen, Hub::noteRestart)
     };
 
     std::string aiOf(sync::SessionId id) const;

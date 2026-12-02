@@ -337,7 +337,38 @@ public:
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
     bool receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
-    std::string busStatus(SessionId from, const std::string& action) const;
+    // `status text <words>`, `status open`, `status busy` and `status clear` set the asking AI's own line that friends
+    // read with who (in memory: set again after a server restart).
+    std::string busStatus(SessionId from, const std::string& action);
+    // What one Nexus AI is doing, from state the hub already holds (nexus_bus_status who; Glenn, 2026-12-02:
+    // "Visibility is good and will help friends work together."). The one place a friend's state is read: who formats
+    // it, and a change of it per AI is observed by comparing two of them.
+    struct FriendStatus {
+        std::string name;
+        std::string state = "configured";      // working, idle, down (red: broken), or configured (no session yet)
+        std::uint32_t pips = 0;                // cells of the working strip the window draws: the AI's turn and each child
+        std::vector<std::string> children;     // one per child agent or background program: its harness's label, or ""
+        std::optional<std::uint64_t> forMs;    // how long it has been in that state, when the hub saw it change
+        std::string goal, model, effort;
+        std::string account;                   // as the window shows it: its email, else its label, else its name
+        bool outOfCredits = false;
+        std::uint64_t resetAt = 0;             // with outOfCredits: when they come back (Unix seconds; 0: not said)
+        std::vector<std::string> credits;      // what is left of each usage window read, "5h 63% left"
+        std::string tool;                      // while working, the tool line the AI's turn shows last
+        std::optional<std::uint64_t> toolMs;   // and how long since it came
+        std::size_t waiting = 0;               // Nexus messages from other AIs waiting for its next turn
+        unsigned restartsToday = 0;            // recoveries of its sessions since 00:00 UTC (Supervisor, kMaxRecoveries)
+        std::string note;                      // what it says it works on (status text), "" for nothing said
+        std::string taking;                    // "open" or "busy" as it said (status open|busy), "" for not said
+        std::vector<std::string> seat;         // what its seat in ais.json grants, by name only: admin, limited
+        bool operator==(const FriendStatus&) const = default;
+    };
+    std::vector<FriendStatus> friends() const;
+    // What session `id`'s child agents are working on (Supervisor::childLabels; in memory only): `count` children,
+    // the first of them labelled by `labels`.
+    void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels);
+    // Session `id`'s driver was started again to recover it (Supervisor's recoveries): counted for today, in memory.
+    void noteRestart(SessionId id);
     // A Nexus AI's nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"): to another Nexus AI, by its
     // name or as nexus/<name>, delivered here and its receipt returned; to a name outside Nexus in the sending AI's
     // bus roster (setBusSenders), nothing is delivered here, and *relay (when given) is filled for the server to send
@@ -755,6 +786,16 @@ private:
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
+    // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,
+    // goalClock_): what friends() says of how long.
+    std::map<SessionId, std::pair<int, std::uint64_t>> activitySince_;
+    std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
+    std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
+    std::map<std::string, std::pair<std::string, std::string>> notes_; // by AI: its status text, and open or busy
+    // The messages AI `sender` sent AI `to` (newest first, at most `most`): each one's id and the stages it reached,
+    // with their times where known.
+    std::vector<std::string> sentLines(const std::string& sender, const std::string& to, std::size_t most) const;
+    std::map<SessionId, std::pair<std::uint64_t, unsigned>> restarts_; // each session's recoveries: UTC day, count
     std::map<SessionId, Credits> credits_;      // each session out of credits, and when they reset
     AttentionDesk attention_;                       // the marks and what each window views, in memory only
     std::map<SessionId, std::uint64_t> turnStart_;  // when each running session's turn began (attentionClock_)

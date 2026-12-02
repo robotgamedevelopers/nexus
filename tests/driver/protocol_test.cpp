@@ -82,6 +82,8 @@ std::vector<DriverMessage> driverMessages() {
         Session{"5f0c2a8e-1d34-4b7e-9a51-3c6f2b0d9e77"},
         Session{std::string(256, '~')},
         ChildAgents{3}, ChildAgents{0}, TextEnd{3},
+        ChildAgents{3, {"Review the parser fix", "", "caf\xc3\xa9 \xe2\x9c\x93"}},
+        ChildAgents{2, {"hostname probe"}},
         Tool{3, "Bash", "ls -la src"},
         Tool{3, "Read", ""},
         Tool{3, "Edit", "caf\xc3\xa9 \xe2\x9c\x93"},
@@ -220,6 +222,16 @@ void encode_refusals() {
     CHECK(contains(encodeError(Done{1, Outcome::Ok, std::nullopt, Usage{kMaxInteger + 1, {}, {}, {}}}),
         "input_tokens"));
     CHECK(!encodeError(Text{1, "bad\xff"}).empty());
+    // A child's label is one line within its bound, and there are never more labels than children.
+    CHECK(contains(encodeError(ChildAgents{1, {"a", "b"}}), "\"labels\""));
+    CHECK(contains(encodeError(ChildAgents{1, {"two\nlines"}}), "label"));
+    CHECK(contains(encodeError(ChildAgents{1, {std::string(kMaxChildLabel + 1, 'a')}}), "label"));
+    CHECK(encode(DriverMessage(ChildAgents{1, {std::string(kMaxChildLabel, 'a')}})).error.empty());
+    CHECK(contains(driverError("{\"kind\":\"child-agents\",\"count\":1,\"labels\":[1]}"), "\"labels\""));
+    CHECK(contains(driverError("{\"kind\":\"child-agents\",\"count\":1,\"labels\":\"x\"}"), "\"labels\""));
+    // An older driver's count alone is read as before: no labels.
+    const Decoded<DriverMessage> old = decodeDriverMessage("{\"kind\":\"child-agents\",\"count\":2}");
+    CHECK(old.message && *old.message == DriverMessage(ChildAgents{2}));
     CHECK(!encodeError(Credential{Billing(7), ""}).empty());
     CHECK(!encodeError(Done{1, Outcome(9), std::nullopt, std::nullopt}).empty());
 }

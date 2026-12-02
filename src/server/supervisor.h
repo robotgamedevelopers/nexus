@@ -425,6 +425,9 @@ public:
     bool driverFollowsUp() const { return driverFollowsUp_; }
     bool driverSettles() const { return driverSettles_; }
     std::uint32_t activeAgents() const { return childAgents_ + (state_.openTurn != 0); }
+    // What each child agent is working on, as its harness labelled it (ChildAgents::labels): at most childAgents_ of
+    // them, in memory only (a server swap keeps the count, and the labels come back with the driver's next count).
+    const std::vector<std::string>& childLabels() const { return childLabels_; }
     // Whether this session holds work a handover must wait for (Drivers::busy; Handover.tla Work): an open turn, a
     // driver starting, or a background agent its driver reports.
     bool holdsWork() const {
@@ -588,6 +591,7 @@ private:
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
     std::uint32_t childAgents_ = 0;
+    std::vector<std::string> childLabels_;
     // The driver's last busy line (driver::Busy): its harness does work of its own with no turn open, or will wake the
     // AI. Reset, with the count, when the driver exits. models/RpcWake.tla sBusy, GreyMeansStopped.
     bool harnessBusy_ = false;

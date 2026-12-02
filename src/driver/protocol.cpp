@@ -266,7 +266,10 @@ struct DriverEncoder {
         w.str("kind", "quota").num("minutes", m.minutes).num("used_percent", m.usedPercent);
         if (!m.model.empty()) w.str("model", m.model);
     }
-    void operator()(const ChildAgents& m) { w.str("kind", "child-agents").num("count", m.count); }
+    void operator()(const ChildAgents& m) {
+        w.str("kind", "child-agents").num("count", m.count);
+        if (!m.labels.empty()) w.strings("labels", m.labels);
+    }
     void operator()(const Tool& m) { w.str("kind", "tool").turn(m.turn).str("name", m.name).str("summary", m.summary); }
     void operator()(const Done& m) {
         w.str("kind", "done").turn(m.turn).str("outcome", outcomeName(m.outcome));
@@ -715,8 +718,16 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "quota")
         return result<DriverMessage>(Quota{unsigned(f.integer("minutes", true, 1, 525600).value_or(0)),
             unsigned(f.integer("used_percent", true, 0, INT32_MAX).value_or(0)), f.str("model", false, true)}, f);
-    if (kind == "child-agents")
-        return result<DriverMessage>(ChildAgents{static_cast<std::uint32_t>(f.integer("count", true, 0, UINT32_MAX - 1).value_or(0))}, f);
+    if (kind == "child-agents") {
+        ChildAgents m{static_cast<std::uint32_t>(f.integer("count", true, 0, UINT32_MAX - 1).value_or(0))};
+        m.labels = f.strings("labels", false);
+        if (m.labels.size() > m.count || m.labels.size() > kMaxChildLabels)
+            f.fail("has more \"labels\" than its \"count\", or more than 64");
+        for (const auto& label : m.labels)
+            if (breaksTheLine(label) || label.size() > kMaxChildLabel)
+                f.fail("has a label with a control character or a line break, or longer than 480 bytes; a label is one line");
+        return result<DriverMessage>(std::move(m), f);
+    }
     if (kind == "tool") {
         Tool m;
         m.turn = f.turn();

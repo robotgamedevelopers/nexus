@@ -1377,6 +1377,10 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
     const sync::Activity shown = t.sup.shownActivity();
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
+    // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
+    hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels());
+    for (; t.recoveries < t.sup.recoveries(); ++t.recoveries) hub_->noteRestart(id);
+    t.recoveries = t.sup.recoveries();
     const bool credits = hub_->setCredits(id, t.sup.credits());
     return open || activity || credits;
 }
