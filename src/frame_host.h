@@ -470,6 +470,9 @@ private:
     bool attentionChanged_ = true;          // a new state since the notifications were last worked out
     sync::SessionId attended_ = 0;
     std::map<sync::SessionId, std::uint64_t> accountSelections_; // wait for the exact server result
+    // Sessions an empty Enter's take-queue was sent for: the next person's prompt that shows in each is the take's,
+    // which sounded the nudge, and makes no send blip (pollLink). A prompt the person sends drops the mark.
+    std::set<sync::SessionId> takes_;
     struct LimitSelection { uint64_t request, action; };
     std::map<sync::SessionId, LimitSelection> limitSelections_;
     LimitOffer currentLimit() const;

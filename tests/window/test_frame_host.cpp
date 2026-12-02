@@ -1221,11 +1221,11 @@ void notificationFlagsAreCarried() {
 }
 
 // One sound per person action, by which sound it is (Glenn, 2026-12-02: "I'm hearing sort of a double sound when i send
-// a queued bubble", and "the nudge is only when i go enter with empty prompt and nothing queued"). A queued bubble that
-// goes, whether an empty Enter takes the queue (view->takeQueue) or the turn's end takes it by itself, makes the send
-// blip once, when its prompt shows, and never the nudge: one queued prompt, three merged into one bubble, and a server
-// state that comes over several polls (the take applied before its entry lands) alike. The nudge is the view's, for an
-// empty Enter with nothing queued (test_input.cpp emptyEnterWhileWorkingTakesTheQueue).
+// a queued bubble"; "Both, as feedback"). A queued bubble the turn's end takes by itself makes the send blip once, when
+// its prompt shows. One an empty Enter takes (view->takeQueue) sounded the nudge as the view planned it (test_input.cpp
+// emptyEnterWhileWorkingTakesTheQueue), so its merged prompt makes no blip: one queued prompt, three merged into one
+// bubble, and a server state that comes over several polls (the take applied before its entry lands) alike. Plant:
+// drop the takes_ mark in FrameHost::pollLink, and the blip comes after the nudge.
 struct SoundWindow {
     Window w{"ada"};
     std::vector<std::string> played;
@@ -1284,7 +1284,7 @@ void queuedBubbleSentByTheEmptyEnterSoundsOneSend() {
         std::printf("take of %zu queued, one state: played %zu:", queued, s.played.size());
         for (const auto& p : s.played) std::printf(" %s", p.c_str());
         std::printf("\n");
-        CHECK((s.played == std::vector<std::string>{"send"}));
+        CHECK(s.played.empty());                    // the take's one sound was the nudge
 
         // Over several polls: the take applied first (a driver that does not steer stops the turn, and the prompt
         // goes at its end), then the queue leaves, then the merged prompt lands.
@@ -1303,6 +1303,12 @@ void queuedBubbleSentByTheEmptyEnterSoundsOneSend() {
         std::printf("take of %zu queued, several polls: played %zu:", queued, t.played.size());
         for (const auto& p : t.played) std::printf(" %s", p.c_str());
         std::printf("\n");
+        CHECK(t.played.empty());
+        // The next prompt the person sends blips as ever.
+        t.w.model.set_draft(t.w.model.active(), "next");
+        t.w.view.submit(t.w.model.active(), false);
+        t.persons = 2;
+        t.publish(t.applied());
         CHECK((t.played == std::vector<std::string>{"send"}));
     }
 }
@@ -1326,7 +1332,8 @@ void queuedBubbleSentAtTheTurnsEndSoundsOneSend() {
     s.publish(s.applied());
     s.publish(s.applied());
     CHECK((s.played == std::vector<std::string>{"send"}));
-    // An empty Enter's take sent just before the turn's end took the queue itself: still one send, never the nudge.
+    // An empty Enter's take sent just before the turn's end took the queue itself: the prompt that shows is the take's
+    // (its nudge sounded), and the person's next prompt blips as ever.
     s.played.clear();
     s.queue = {"q3"};
     s.publish(s.applied());
@@ -1337,8 +1344,8 @@ void queuedBubbleSentAtTheTurnsEndSoundsOneSend() {
     s.publish(take);                                // the turn's end took it before the take arrived
     s.publish(take + 1);                            // the take, applied, found nothing
     s.persons = 4;
-    s.publish(take + 1);                            // the next prompt the person sends blips as ever
-    CHECK((s.played == std::vector<std::string>{"send", "send"}));
+    s.publish(take + 1);                            // the next prompt to show blips as ever
+    CHECK((s.played == std::vector<std::string>{"send"}));
 }
 
 int main() {

@@ -1063,14 +1063,17 @@ def handle(event, state, config):
         if (state["key"] in ["Enter", "Command+Enter"] and words and
                 _COMMANDS.get(words[0], ("", False))[0] == "window"):
             return [{"op": "notice", "text": _command_problem(words)}]
-        # An empty Enter while the AI works with prompts queued, and nothing held to release: stop what it is doing and
-        # read the queue (Glenn, 2026-11-30). The server stops the turn and opens the next with every queued prompt.
-        # With nothing queued it is the nudge (Glenn, 2026-12-02: "the nudge is only when i go enter with empty prompt
-        # and nothing queued"): its own sound, the beep-boop, and the scanner's flash; nothing is sent.
+        # An empty Enter while the AI works, nothing held (Glenn, 2026-12-02: "When I press enter, and messages are
+        # queued up in the bubble with the orange dashed outline. send them." ... "if the ai is busy, and hasn't read
+        # the stuff i have sent to it." ... "enter again, NUDGES IT"). With prompts sent and still unread on the
+        # server: the interrupt, the take (the server stops the turn and opens the next with every queued prompt),
+        # with the nudge's sound and the scanner's flash. With nothing unread: "If there is NOTHING to interrupt the
+        # AI for. play the fucking sound and thing and make it cosmetic. but doen't interrupt the AI": the nudge only,
+        # nothing sent, every press. Something held: the release below sends it (the orange dashed bubble), no more.
         if (state["key"] == "Enter" and not state["text"].strip() and not state.get("held", False) and
                 state.get("busy", False)):
             if state.get("queued", 0) > 0:
-                return [{"op": "take_queue"}]
+                return [{"op": "nudge"}, {"op": "take_queue"}]
             return [{"op": "nudge"}]
         if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):

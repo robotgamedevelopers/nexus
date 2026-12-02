@@ -495,13 +495,14 @@ void enterHoldsAndEmptyEnterSendsExactlyTheText() {
     CHECK(h.active().held.empty() && h.active().draft.empty());
 }
 
-// An empty Enter while the AI works with prompts queued, and nothing held, asks the server to stop the turn and read the
-// queue (View::takeQueue; Glenn, 2026-11-30: "stop what you are doing and read any queued up prompts"). It is a send:
-// the view plays no sound for it, and the merged prompt blips when it shows (frame_host.cpp, test_frame_host.cpp). With
-// nothing queued the empty Enter is the nudge: the beep-boop (sounds.nudge) and the scanner's flash, nothing sent
-// (Glenn, 2026-12-02: "the nudge is only when i go enter with empty prompt and nothing queued"). Each is one press:
-// holding Enter (the key's repeats) does it once ("it should correspond to a press, not a hold of enter"). Idle, or
-// with something held (which the empty Enter releases), neither; text in the prompt is held.
+// An empty Enter while the AI works (Glenn, 2026-12-02, in steps: "When I press enter, and messages are queued up in
+// the bubble with the orange dashed outline. send them.", "enter again, NUDGES IT", "If there is NOTHING to interrupt
+// the AI for. play the fucking sound and thing and make it cosmetic. but doen't interrupt the AI"). With prompts sent
+// and waiting on the server, nothing held, it is the interrupt: the take (View::takeQueue), with the nudge's sound,
+// the beep-boop, and the scanner's flash (its merged prompt makes no blip: test_frame_host.cpp). With nothing waiting,
+// the nudge as feedback only: its sound and flash, nothing sent, nothing stopped, every press again (three presses,
+// three nudges). Each is one press: holding Enter (the key's repeats) does it once ("it should correspond to a press,
+// not a hold of enter"). Something held: the empty Enter sends it, and no more. Idle: nothing.
 void emptyEnterWhileWorkingTakesTheQueue() {
     Harness h;
     int takes = 0;
@@ -529,41 +530,54 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     };
     const auto tab = h.active().id;
     h.view.scanners[tab].started = 1;
-    h.enter();                                      // working, nothing queued: the nudge, and nothing sent
-    CHECK(takes == 0 && h.stops == 0 && h.active().transcript.empty());
-    CHECK((played == std::vector<std::string>{"nudge"}));
-    CHECK(h.view.scanners[tab].nudged != -100);     // the scanner flashes, its sweep from the left
+    for (int press = 0; press < 3; ++press) {       // working, nothing waiting: the nudge, every press, nothing else
+        played.clear();
+        const double before = h.view.scanners[tab].nudged;
+        for (int i = 0; i < 3; ++i) h.frame();
+        h.enter();
+        CHECK(takes == 0 && h.stops == 0 && h.active().transcript.empty());
+        CHECK((played == std::vector<std::string>{"nudge"}));
+        CHECK(h.view.scanners[tab].nudged > before);    // the scanner flashes again, its sweep from the left
+    }
     played.clear();
     holdEnter(4);                                   // held: one nudge, however long
-    CHECK(takes == 0 && (played == std::vector<std::string>{"nudge"}));
+    CHECK(takes == 0 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
     played.clear();
     h.model.set_draft(0, "q1");
     CHECK(h.model.queue(0));
     h.model.set_draft(0, "q2");
     CHECK(h.model.queue(0));
     CHECK(h.active().queue.size() == 2 && h.active().draft.empty());
-    const double nudgedBefore = h.view.scanners[tab].nudged;
-    h.enter();                                      // working, two queued: the take, and no sound of the view's
-    CHECK(h.view.scanners[tab].nudged == nudgedBefore);     // and no flash: only nothing queued is a nudge
+    for (int i = 0; i < 3; ++i) h.frame();
+    double nudgedBefore = h.view.scanners[tab].nudged;
+    h.enter();                                      // working, two waiting: the take, with the nudge's sound and flash
+    CHECK(h.view.scanners[tab].nudged > nudgedBefore);
     CHECK(takes == 1 && h.stops == 0 && h.active().transcript.empty() && h.active().held.empty());
-    CHECK(played.empty());
+    CHECK((played == std::vector<std::string>{"nudge"}));
+    played.clear();
     holdEnter(4);                                   // held: one take, however long
-    CHECK(takes == 2 && played.empty());
+    CHECK(takes == 2 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
+    played.clear();
     h.type("   ");
     h.enter();                                      // whitespace only is empty
-    CHECK(takes == 3 && h.active().draft.empty() && h.active().held.empty() && played.empty());
+    CHECK(takes == 3 && h.active().draft.empty() && h.active().held.empty() &&
+          (played == std::vector<std::string>{"nudge"}));
+    played.clear();
     h.type("later");
-    h.enter();                                      // text is held, as ever
+    h.enter();                                      // text is held, as ever: the orange dashed bubble
     CHECK(takes == 3 && h.active().held == "later");
     CHECK((played == std::vector<std::string>{"hold"}));
-    h.enter();                                      // something held: the empty Enter releases it
-    CHECK(takes == 3 && h.active().held.empty() && (played == std::vector<std::string>{"hold"}));
+    for (int i = 0; i < 3; ++i) h.frame();
+    nudgedBefore = h.view.scanners[tab].nudged;
+    h.enter();                                      // something held: the empty Enter sends it, and no more
+    CHECK(takes == 3 && h.stops == 0 && h.active().held.empty() && (played == std::vector<std::string>{"hold"}));
+    CHECK(h.view.scanners[tab].nudged == nudgedBefore);
     cursor = CursorState::Idle;
     h.enter();                                      // idle, queue or not: nothing
-    CHECK(takes == 3 && (played == std::vector<std::string>{"hold"}));
+    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"hold"}));
     while (!h.active().queue.empty()) h.model.take_queued(0);
     h.enter();
-    CHECK(takes == 3 && (played == std::vector<std::string>{"hold"}));
+    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"hold"}));
 }
 
 void logoutRequiresAnExplicitEnterAndNeverBecomesChat() {
@@ -1790,6 +1804,27 @@ int promptShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+// `nexus_input_tests --queue-shot FILE [before]`: a sent bubble, a bubble the server holds in its queue, and a held
+// bubble, at 2x as the window draws them (offscreen.h), the AI at work. With `before`, the queued bubble as it was
+// drawn before it had a look of its own (queued_outline_width 0: as a sent one).
+int queueShot(const char* path, bool before) {
+    Harness h;
+    h.extent = h.view.extent = {1000, 720};
+    if (before) h.look.transcriptStyle.queuedOutlineWidth = h.view.windowApp.transcriptStyle.queuedOutlineWidth = 0;
+    h.view.cursor = [](std::size_t) { return CursorState::Working; };
+    h.model.append(0, {EntryKind::Person, "Sent: the AI has this one."});
+    h.model.append(0, {EntryKind::AI, "Working on it."});
+    h.model.set_draft(0, "Queued: sent, waiting for the AI to take it.");
+    h.model.queue(0);
+    h.model.set_draft(0, "Held: not sent yet.");
+    h.model.hold_draft(0);
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
 // The owner's sentence (Glenn, 2026-12-01), then a line of every other inline style.
 const std::string kItalicSentence = "This is testing markdown *cursive*. Notice how it doesn't work in prompt.";
 const std::string kInlineStyles = "_under_, **strong**, ***both***, `code`, ~~strike~~ and https://example.com";
@@ -1870,7 +1905,11 @@ void emptyEnterNudgeFlashesTheScanner() {
         CHECK(at.size() == agents);
         if (at.size() != agents) continue;
         for (double v : at) CHECK(v == at[0]);
-        CHECK(at[0] > brightest * 0.9);                       // the flash: every lamp near the head's full light
+        // The flash: every lamp near the head's full light, less the one frame of its fade since the press (with the
+        // shipped 0.3 s fade, eased out, about a tenth of it; ScannerNudge::left).
+        const double since = h.time - nudged, rest = 1 - since / fade;
+        CHECK(since > 0 && since < fade);
+        CHECK(at[0] > brightest * rest * rest * 0.95);
         double last = at[0], unlit = -1;
         bool sawDark = false;
         while (h.time + 1.0 / 60 < nudged + fade + dark) {
@@ -4381,6 +4420,98 @@ void imageNodes(const Harness& h, PrLayoutNode node, std::vector<PrLayoutNode>& 
         out.push_back(node);
     for (PrLayoutNode n = prLayoutNodeFirstChild(h.tree, node); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
         imageNodes(h, n, out);
+}
+
+// Glenn's rule (2026-12-02), step by step through the frame host and the link, with the shipped keys: "When I press
+// enter, and messages are queued up in the bubble with the orange dashed outline. send them." ... "if the ai is busy,
+// and hasn't read the stuff i have sent to it." ... "enter again, NUDGES IT". Enter holds the typed line (the orange
+// dashed bubble); the empty Enter sends it, a queue action, and the server holds it, sent but unread: no interrupt,
+// no nudge, and its bubble shows queued (the still, quieter outline: transcript_style queued_outline_width). The
+// next empty Enter is the interrupt: the take, with the nudge's sound and the scanner's flash, one sound (the merged
+// prompt makes no send blip). Once the AI has it, the bubble shows sent, in every frame between. With nothing left
+// unread, the empty Enter is feedback only ("If there is NOTHING to interrupt the AI for. play the fucking sound and
+// thing and make it cosmetic. but doen't interrupt the AI"): the nudge's sound and flash, nothing sent. Plant: drop
+// the queued outline (view.cpp, view.queuedBubbles), or the nudge on the take (window.star), and this fails.
+void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
+    Harness h(std::vector<AIInfo>{});
+    test::FakeLink link;
+    FrameHost host;
+    host.model = &h.model;
+    host.view = &h.view;
+    host.connect(&link, "test");
+    std::vector<std::string> played;
+    h.view.playChirp = [&](const Chirp& cue) {
+        const auto& s = h.view.windowApp.surface;
+        played.push_back(&cue == &s.nudgeChirp ? "nudge" : &cue == &s.sendChirp ? "send" :
+            &cue == &s.holdChirp ? "hold" : "other");
+    };
+    std::vector<sync::EntryRef> entries;
+    std::vector<std::string> queue;
+    const auto publish = [&] {
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 7;
+        session->info.aiName = "ada";
+        session->activity = sync::Activity::Working;
+        session->entries = entries;
+        session->queue = queue;
+        link.state.phase = sync::LinkPhase::Connected;
+        link.state.sessions = sync::Sessions({session});
+        link.state.sessions.setAIs({sync::ServerAI{"ada"}});
+        link.changed = true;
+        host.pollLink();
+    };
+    publish();
+    h.frame();
+    h.frame();
+    CHECK(h.model.tab_count() == 1);
+    if (h.model.tab_count() != 1) return;
+    for (int i = 0; i < 60; ++i) h.frame();              // ada at work, the scanner sweeping
+    const auto tab = h.active().id;
+    CHECK(h.view.scanners.count(tab) == 1 && h.view.scanners[tab].nudged == -100);
+    link.sent.clear();
+    h.type("look at this");
+    h.enter();                                            // held
+    CHECK(h.active().held == "look at this" && h.view.queuedBubbles.empty());
+    played.clear();
+    h.enter();                                            // dashed + Enter: sent, waiting unread, no interrupt
+    CHECK(h.active().held.empty() && h.active().draft.empty());
+    CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::Queue && link.sent.back().text == "look at this");
+    CHECK(std::find(played.begin(), played.end(), "nudge") == played.end());
+    CHECK(h.view.scanners[tab].nudged == -100);           // no flash
+    queue.push_back("look at this");                      // the server holds it, unread
+    publish();
+    h.frame();
+    CHECK(h.view.queuedBubbles.size() == 1);              // shown queued
+    CHECK(h.hasText(h.window(), "look at this"));
+    for (int i = 0; i < 30; ++i) h.frame();
+    played.clear();
+    h.enter();                                            // Enter again: the interrupt, with the nudge
+    CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::TakeQueue);
+    CHECK((played == std::vector<std::string>{"nudge"}));
+    CHECK(h.view.scanners[tab].nudged > 1000);            // the flash
+    // The AI takes it: the queue empties and the prompt is in the turn, in one state. The bubble shows sent, and its
+    // arrival makes no send blip: the take's one sound was the nudge.
+    queue.clear();
+    entries.push_back(std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::Person, "look at this", true}));
+    publish();
+    for (int i = 0; i < 4; ++i) {
+        h.frame();
+        CHECK(h.view.queuedBubbles.empty() && h.hasText(h.window(), "look at this"));
+    }
+    CHECK((played == std::vector<std::string>{"nudge"}));
+    for (int i = 0; i < 30; ++i) h.frame();
+    played.clear();
+    const double flashed = h.view.scanners[tab].nudged;
+    h.enter();                                            // nothing unread: feedback only
+    CHECK((played == std::vector<std::string>{"nudge"}));
+    CHECK(h.view.scanners[tab].nudged > flashed);
+    CHECK(link.sent.size() == 2);                         // nothing sent, nothing stopped
+    // The look is the profile's: queued_outline_width 0 draws no queued outline (beginWindowFrame takes the profile's).
+    h.view.windowApp.transcriptStyle.queuedOutlineWidth = 0;
+    queue.push_back("later");
+    publish();
+    h.frame();
+    CHECK(h.view.queuedBubbles.empty() && h.hasText(h.window(), "later"));
 }
 
 // An image an AI's reply names by its path shows in the transcript as the server sent it (docs/policy.md "Images in
@@ -9633,6 +9764,12 @@ void replyParagraphsAndBulletsShareTheMeasure() {
     std::string why;
     CHECK(readTranscriptStyleJson("{}", style, why) && style.replyMeasure == 160.f);
     CHECK(readTranscriptStyleJson(R"({"reply_measure":40})", style, why) && style.replyMeasure == 40.f);
+    // The queued bubble's outline (transcript_style queued_outline_width, queued_outline_opacity), in range only.
+    CHECK(readTranscriptStyleJson("{}", style, why) && style.queuedOutlineWidth == 1.5f && style.queuedOutlineOpacity == 0.55f);
+    CHECK(readTranscriptStyleJson(R"({"queued_outline_width":0,"queued_outline_opacity":1})", style, why) &&
+        style.queuedOutlineWidth == 0 && style.queuedOutlineOpacity == 1);
+    CHECK(!readTranscriptStyleJson(R"({"queued_outline_width":9})", style, why));
+    CHECK(!readTranscriptStyleJson(R"({"queued_outline_opacity":1.5})", style, why));
     why.clear();
     CHECK(!readTranscriptStyleJson(R"({"reply_measure":0})", style, why));
     why.clear();
@@ -10753,7 +10890,8 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
-    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--queue-shot") return queueShot(argv[2], argc == 4);
+    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--scanner-blip-shot") return scannerBlipShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--glow") {
         scannerLampsGlowWithTheirLight();
@@ -11463,6 +11601,7 @@ int main(int argc, char** argv) {
     longUnbrokenTextWraps();
     noAIsShowsTheNotice();
     primaryChatUsesTheOrdinaryComposer();
+    sentWhileWorkingShowsQueuedThenTheSecondEnterNudges();
     replyImagesShowThroughTheServer();
     longTranscriptDeclaresWhatIsInSight();
     promptCutKeepsWholeCharacters();

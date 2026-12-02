@@ -793,13 +793,17 @@ message:
   only when no child agent runs; with child agents running it runs on to its own end, since a stop ends them (Claude
   Code stops its background agents on an interrupt, and the rpc driver ends its harness with every tool it ran).
 
-The take is a send: its sound is the send blip, once, when the merged prompt shows (Glenn, 2026-12-02: "I'm
-hearing sort of a double sound when i send a queued bubble"). With nothing queued and nothing held, the empty Enter
-while the AI works is the nudge: the handler returns the client-only operation `nudge`, and the window plays
-`sounds.nudge` and flashes the scanner; nothing is sent (Glenn, 2026-12-02: "the nudge is only when i go enter with
-empty prompt and nothing queued"). Each is one press of Enter: a held key's repeats are dropped ("it should
-correspond to a press, not a hold of enter"). Command-Escape stays a full stop. Idle, or with something held, the
-empty Enter releases held messages as before.
+The empty Enter while the AI works goes in steps (Glenn, 2026-12-02: "When I press enter, and messages are queued up
+in the bubble with the orange dashed outline. send them." ... "if the ai is busy, and hasn't read the stuff i have
+sent to it." ... "enter again, NUDGES IT"). With something held (the orange dashed bubble) it releases it: a queue
+action, the prompts wait on the server sent but unread, shown with the queued outline, and nothing is interrupted.
+With prompts sent and unread and nothing held, the handler returns `nudge` then `take_queue`: the take above, with
+`sounds.nudge` and the scanner's flash, one sound (the merged prompt makes no send blip). With nothing unread it
+returns `nudge` alone: the sound and flash, cosmetic, nothing sent, nothing stopped ("If there is NOTHING to
+interrupt the AI for. play the fucking sound and thing and make it cosmetic. but doen't interrupt the AI"). `nudge`
+is a client-only operation that may come before a delivery. Each is one press of Enter, every press again: a held
+key's repeats are dropped ("it should correspond to a press, not a hold of enter"). Command-Escape stays a full stop.
+Idle, the empty Enter releases held messages as before, and otherwise does nothing.
 
 `/close` closes the session an AI tab shows, after a confirm. The stock prompt handler answers `/close` with a
 `draft` of `/close confirm` and a notice that says what closing does; Enter on `/close confirm` returns the
@@ -847,7 +851,7 @@ the remaining count numerically. `scanner_gap` sets the space between cells in p
 `highlight_seconds` sets the duration of a complete selection pulse (default 4 seconds). `flash_seconds` sets the selection flash’s exponential decay time (default 0.22 seconds). Idle settles to one cell in the prompt fill. Set `scanner_seconds`
 (0.4–10, default 1.5) for a full sweep, `scanner_peak` (1–8, default 3) for peak linear light,
 and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. The empty Enter that
-nudges a working AI with nothing queued (the nudge, `sounds.nudge`) flashes the whole strip: every cell lights to `scanner_nudge_peak` (0–1,
+nudges a working AI (`sounds.nudge`, with or without a take) flashes the whole strip: every cell lights to `scanner_nudge_peak` (0–1,
 default 1, the head's full light) at once and fades to dark over `scanner_nudge_seconds` (0.05–2, default 0.3; Glenn, 2026-12-01: "make the flash longer for the interrupt prompt. Make it 4X longer.", then 2026-12-02: "reduce the delay after nudge before it goes to scanning again on knight rider to 25% of current time"), easing out; the strip
 stays dark for `scanner_nudge_dark_seconds` (0–2, default 0.055; the fade and the dark together, 0.355 s, still outlast `sounds.nudge`), and then the sweep restarts
 from the left edge, moving right (Glenn, 2026-12-02: "extend the nudge so it flashes, then goes dark, before restarting
@@ -987,7 +991,7 @@ next switch or the next turn says otherwise.
 
 ### Editing motion in the client profile
 
-Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays when an empty Enter nudges a working AI with nothing queued (an empty Enter that takes a queue is a send, and its merged prompt makes the send blip once): a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
+Sent bubbles have no outline by default. To add one, set `transcript_style.sent_outline_width` and `transcript_style.sent_outline_ink`. Pending bubbles use a dashed selection-color outline. Set `transcript_style.pending_dash_seconds` to the time for one dash and gap to travel (default 2 seconds, 0 for stationary). Reduced Motion holds the dashes and text still. The unsent text gently dims and brightens over `pending_text_seconds` (2.8 by default). Set `pending_text_pulse` to zero to disable it. The default is 0.10. Set `sounds.discard` to tune the click when Command-Delete clears the composer. Set `transcript_style.pending_outline_width` from 0 to 8 points before text scaling (default 3). A prompt the server holds in its queue (sent while the AI works, not yet read by it; the next empty Enter interrupts for it) is the sent bubble with the same dashes, still, thinner and fainter: `transcript_style.queued_outline_width` from 0 to 8 points (default 1.5; 0 draws none) and `transcript_style.queued_outline_opacity` from 0 to 1 of the selection color (default 0.55). When the AI takes it, only the outline goes. `sounds.startup` plays once the overlay hotkey registers. Set `synth` to true for a layered tone that swells and fades. `sounds.step` is the quiet tick when the selected menu row changes. `sounds.hold` plays on staging (silent by default), and `sounds.send` plays when a new outgoing message appears in the live server transcript. `sounds.nudge` plays on every empty Enter while the AI works with nothing held: with prompts queued it is the take's one sound (its merged prompt makes no send blip), and with none it is feedback only: a two-note rising sine chime by default (660 then 990 Hz), a little louder than the blip. Set `notes` (1 to 4, a whole number, default 1) on any cue to play that many equal notes, struck one after another, stepping evenly from `from_hz` to `to_hz` instead of one glide (equal pitches make a double tap).
 
 The shipped `transcript_style.tool_previews` displays file operations with an action and filename, tool lookups with the selected name, and task controls with a short label. A tail monitor shows the filename it watches. The stored tool summary keeps the original details.
 
