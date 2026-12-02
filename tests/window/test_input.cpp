@@ -1678,7 +1678,11 @@ Edges transcriptEdges(Harness& h, bool held) {
     const auto marker = [&](PrLayoutNode text) { return prLayoutNodeFirstChild(h.tree, prLayoutNodeParent(h.tree, text)); };
     const auto first = itemText("The source:");
     const auto questions = itemText("The open questions:");
-    const auto nested = itemText("whether the loops can draft usefully;");
+    // By its start: with a wider system font (DejaVu Sans, Linux's default) the item wraps, and its text is a leaf per
+    // line ("whether the loops can ", then the rest).
+    const auto nestedLeaf = h.findTextStarting(h.window(), "whether the loops");
+    CHECK(nestedLeaf);
+    const auto nested = prLayoutNodeParent(h.tree, prLayoutNodeParent(h.tree, nestedLeaf));
     CHECK(near(h.bounds(marker(first)).left, e.left));
     CHECK(h.bounds(first).left > h.bounds(marker(first)).right - 0.5f);
     CHECK(near(h.bounds(marker(questions)).left, e.left));
@@ -2621,6 +2625,14 @@ std::vector<std::string> codeRanges(const Harness& h, const PromptPaint& p) {
     return out;
 }
 
+// The modifier that takes Home and End to the whole text's start and end, as each keyboard's text fields do: Command on
+// a Mac, Control on a PC (Alt-End, Command by key position there, is no text key on Linux or Windows).
+#if defined(__APPLE__)
+constexpr PrAppModifierFlags kWholeText = style::kCommand;
+#else
+constexpr PrAppModifierFlags kWholeText = PrAppModifierFlag_Control;
+#endif
+
 // Markdown in the prompt reads as the bubble will read it: the markup the bubble does not show dimmed (never hidden,
 // so the text is the text sent), inline code on the code fill, and a marker that does not pair yet left as text.
 void promptShowsMarkdownAsTyped() {
@@ -3015,7 +3027,7 @@ void promptMarkersShowWhileEditingThere() {
     const auto all = caret();
     CHECK(std::min(all.anchor, all.caret) == 0 && std::max(all.anchor, all.caret) == kItalicSentence.size() && shows());
     CHECK(h.active().draft.substr(0, kItalicSentence.size()) == kItalicSentence);
-    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    h.key(PrAppKey_End, PrAppKeyCode_End, kWholeText);
     CHECK(caret().caret == kItalicSentence.size() && !shows());
     // A click on a character with the markers out of sight lands on it: the middle of "Notice"'s "o".
     const auto rest = faceFor(promptFaces(h), ". Notice how it doesn't work in prompt.");
@@ -3051,7 +3063,7 @@ void promptMarkersShowWhileEditingThere() {
         }
     }
     // Paste into the span and what is sent: the bytes typed and pasted, in order.
-    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    h.key(PrAppKey_End, PrAppKeyCode_End, kWholeText);
     const std::string more = " **bold** too";
     h.push(textEvent(PrAppEventKind_Paste, PrStringView{more.data(), more.size()}));
     h.frame();
@@ -3077,7 +3089,7 @@ void promptStylesAtMostItsSpanBound() {
     h.model.set_draft(0, draft);
     h.frame();
     h.frame();
-    h.key(PrAppKey_Home, PrAppKeyCode_Home, style::kCommand);
+    h.key(PrAppKey_Home, PrAppKeyCode_Home, kWholeText);
     const auto faces = promptFaces(h);
     CHECK(hiddenTexts(faces).size() == 128);
     CHECK(faces.size() <= 64 * 4 + 4);
@@ -3112,7 +3124,7 @@ void promptParsesOncePerText() {
     const auto parsed = h.view.promptParses;
     for (int i = 0; i < 20; ++i) h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
     CHECK(h.view.promptParses == parsed);
-    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    h.key(PrAppKey_End, PrAppKeyCode_End, kWholeText);
     const auto before = h.view.promptParses;
     h.type("xy");
     // One parse for each text: "…x" and "…xy" (the frame's rounds and the caret's reveal read the kept parse).
