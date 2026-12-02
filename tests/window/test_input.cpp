@@ -7465,6 +7465,80 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(host.attachments().of(h.active().id).empty());
 }
 
+// A PNG of `width` by `height` grey pixels, as a pasted image is encoded (main.cpp encodePng).
+std::string greyPng(int width, int height) {
+    std::vector<uint8_t> pixels(std::size_t(width) * std::size_t(height) * 4, 0x80);
+    std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(prCompressCodecSetCreateDefault(),
+        prCompressCodecSetDestroy);
+    const PrPixelView image{pixels.data(), uint32_t(width) * 4, {uint32_t(width), uint32_t(height)}};
+    std::string png(prPngEncode(image, 0, codecs.get(), nullptr, 0), '\0');
+    prPngEncode(image, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), png.size());
+    return png;
+}
+
+// An image in a person's bubble stands in from the bubble's top as far as from its left, the text's inset
+// (bubble_padding_x), and from its bottom too when nothing follows it; text below it starts one paragraph gap
+// (line_pitch) under it, from the image to its paragraph's line box, as an AI's reply spaces its images. An image larger than the bubble's room fills the bubble's
+// text width, its ratio kept; a small one keeps its own size (Glenn, 2026-12-01: "Please get proper spacing in the top
+// left for the image, and please make it so there is a clear vertical spacing between the image and the text below it."
+// and "no point having an image smaller than the space available, if it is actualyl larger than that... use it").
+// Plant: the bubble's padding alone (top inset bubble_padding_y, the text touching the image), or the 640 cap.
+void sentImageStandsInFromTheCorner() {
+    Harness h;
+    const std::size_t tab = h.active().id;
+    const float ratio = std::max(1.f, h.display.pixelRatio);
+    const float inset = h.look.ui.bubble_padding_x;
+    const float gap = h.look.ui.line_pitch;
+    h.view.keepSentPicture(tab, "incoming/u1/wide.png", std::make_shared<const std::string>(greyPng(2000, 1000)));
+    h.view.keepSentPicture(tab, "incoming/u2/small.png", std::make_shared<const std::string>(greyPng(100, 50)));
+    h.view.keepSentPicture(tab, "incoming/u3/alone.png", std::make_shared<const std::string>(greyPng(100, 50)));
+    h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u1/wide.png\nHere are benchmarks Eris is "
+        "running on her erisinky with results, a line long enough to wrap the bubble to its widest."});
+    h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u2/small.png\nSmall one."});
+    h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u3/alone.png"});
+    for (int i = 0; i < 4; ++i) h.frame();
+    const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.0f; };
+    const auto entries = h.entries();
+    CHECK(entries.size() >= 3);
+    if (entries.size() < 3) return;
+    // Each entry's bubble, its pictures' box first in it, the picture first in that box.
+    const auto parts = [&](PrLayoutNode entry) {
+        const auto bubble = prLayoutNodeFirstChild(h.tree, entry);
+        const auto box = bubble ? prLayoutNodeFirstChild(h.tree, bubble) : kPrLayoutNodeNone;
+        const auto image = box ? prLayoutNodeFirstChild(h.tree, box) : kPrLayoutNodeNone;
+        return std::pair{h.bounds(bubble), image ? h.bounds(image) : PrRect{}};
+    };
+    {
+        const auto entry = entries[entries.size() - 3];
+        const auto [bubble, image] = parts(entry);
+        const auto text = h.findTextStarting(entry, "Here are benchmarks");
+        CHECK(text != kPrLayoutNodeNone);
+        CHECK(near(image.top - bubble.top, inset));
+        CHECK(near(image.left - bubble.left, inset));
+        CHECK(near(image.top - bubble.top, image.left - bubble.left));
+        CHECK(near(h.bounds(prLayoutNodeParent(h.tree, text)).top - image.bottom, gap));
+        // 2000 px is more than the bubble has: the image fills its text width, ratio kept.
+        CHECK(near(image.right - image.left, bubble.right - bubble.left - 2 * inset));
+        CHECK(near((image.bottom - image.top) * 2, image.right - image.left));
+    }
+    {
+        const auto entry = entries[entries.size() - 2];
+        const auto [bubble, image] = parts(entry);
+        const auto text = h.findTextStarting(entry, "Small one.");
+        CHECK(text != kPrLayoutNodeNone);
+        CHECK(near(image.top - bubble.top, inset) && near(image.left - bubble.left, inset));
+        CHECK(near(h.bounds(prLayoutNodeParent(h.tree, text)).top - image.bottom, gap));
+        // 100 px stays its own size: never drawn larger than it is.
+        CHECK(near(image.right - image.left, 100 / ratio) && near(image.bottom - image.top, 50 / ratio));
+    }
+    {
+        // An image alone: the same inset on every side.
+        const auto [bubble, image] = parts(entries.back());
+        CHECK(near(image.top - bubble.top, inset) && near(image.left - bubble.left, inset));
+        CHECK(near(bubble.bottom - image.bottom, inset) && near(bubble.right - image.right, inset));
+    }
+}
+
 // Session isolation (roadmap session-isolation): an error belongs to the session of the tab it was written for. An
 // upload that fails after the person moved to another AI's tab says why on its own tab, never in the other's
 // transcript, and a prompt refused on one tab leaves no line on another; each shows again when its tab does. Plant:
@@ -8721,6 +8795,7 @@ void headerSeparatorIsOneUniformLine(const char* png) {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--quote-gap-shot") return quoteGapShot(argv[2]);
     if (argc == 4 && std::string(argv[1]) == "--prompt-quote-shot") return promptQuoteShot(argv[2], argv[3]);
@@ -9387,6 +9462,7 @@ int main(int argc, char** argv) {
     severalPastesInFlight();
     trayStampsAreStillAndShowNoNames();
     sendCarriesTheLoadingOnesOver();
+    sentImageStandsInFromTheCorner();
     problemStaysWithItsTab();
     escapeHidesAndCommandEscapeStops();
     forwardedCommandEscapeStops();

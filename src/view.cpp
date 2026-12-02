@@ -2310,12 +2310,10 @@ struct Builder {
             return;
         }
         if (!picture(parent, view.pictures[ref], *slot.bytes, slot.facts,
-                prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start))
+                prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start, replyRoom(tab)))
             line("[Image not shown: " + named + ": " + view.pictures[ref].error + ".]", kNoticeTone);
     }
 
-    // An image's picture under `parent`, its texture made from `bytes` the first time: at most 640 by 480 (at the text
-    // scale), its ratio kept, never wider than its message. False, with the picture's error, if it did not decode.
     // A picture's texture, made from `bytes` the first time; false, with the picture's error, if it did not decode.
     bool openPicture(View::Picture& picture, const std::string& bytes) {
         if (picture.source == nullptr && picture.error.empty()) {
@@ -2330,19 +2328,52 @@ struct Builder {
         return picture.source != nullptr;
     }
 
-    bool picture(PrLayoutNode parent, View::Picture& picture, const std::string& bytes, const ImageFacts& facts,
-                 std::uint64_t key, PrKitAlign align) {
-        if (!openPicture(picture, bytes)) return false;
-        const float s = k();
-        float w = std::min(float(facts.width), 640 * s);
+    // An image's size, its ratio kept: as wide as `room` (the width its message has) where the image has the pixels
+    // for it, never wider than its own pixels at the display's ratio (no image is drawn larger than it is), and at most
+    // 480 tall at the text scale (Glenn, 2026-12-01: "no point having an image smaller than the space available, if it is
+    // actualyl larger than that... use it").
+    PrVec2 pictureSize(const ImageFacts& facts, float room) const {
+        const float ratio = std::max(1.f, prUiDisplay(ui).pixelRatio);
+        float w = std::min(float(facts.width) / ratio, std::max(room, 1.f));
         float h = w * float(facts.height) / float(facts.width);
-        if (h > 480 * s) {
-            h = 480 * s;
+        if (h > 480 * k()) {
+            h = 480 * k();
             w = h * float(facts.width) / float(facts.height);
         }
+        return {std::max(w, 1.f), std::max(h, 1.f)};
+    }
+
+    // The width an AI's reply has for an image: its share of the column, as its text wraps at (tableWholeWordColumns).
+    float replyRoom(const Tab& tab) {
+        const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
+        return (itemsOf(tab).width - panelPadding) * look.transcriptStyle.replyWidth / 100;
+    }
+
+    // The width inside a person's bubble at its widest (personBubble's cap, less its padding either side): an image as
+    // wide as that fills the bubble's text width whatever the text.
+    float personRoom(const Tab& tab) {
+        float entry = itemsOf(tab).width;
+        if (look.transcriptStyle.conversationPanel)
+            entry -= leftEdgeInset(look, k()) + caretInset(look.prompt, -look.prompt.caretOffsetY, k());
+        float widest = entry * look.ui.person_bubble_max_percent / 100;
+#if NEXUS_PROCESSES
+        widest = std::min(widest, view.extent.x * look.ui.desktop_person_viewport_percent / 100);
+#endif
+        return widest - 2 * look.ui.bubble_padding_x * k();
+    }
+
+    // The one gap between an image and what stands next to it in a message, text or another image: a paragraph's gap,
+    // the blank line between two paragraphs (Part::Paragraphs), as an AI's reply already puts around its images (Glenn,
+    // 2026-12-01: "make it so there is a clear vertical spacing between the image and the text below it").
+    float imageGap() const { return look.ui.line_pitch * k(); }
+
+    bool picture(PrLayoutNode parent, View::Picture& picture, const std::string& bytes, const ImageFacts& facts,
+                 std::uint64_t key, PrKitAlign align, float room) {
+        if (!openPicture(picture, bytes)) return false;
+        const auto [w, h] = pictureSize(facts, room);
         PrKitImageStyle style{.fit = PrKitImageFit_Contain, .alignX = align};
-        style.place.width = prKitPx(std::max(w, 1.0f));
-        style.place.height = prKitPx(std::max(h, 1.0f));
+        style.place.width = prKitPx(w);
+        style.place.height = prKitPx(h);
         style.place.maxWidth = prKitPercent(100);
         style.place.flex = PrKitFlex_Fixed;
         prKitImage(kit, parent, {.key = key, .image = picture.source}, style);
@@ -2350,7 +2381,9 @@ struct Builder {
     }
 
     // The images a person's message sent as attachments (View::sentPictures), drawn at the top of its bubble, in the
-    // order their lines come, ahead of its text. `keys` is the message as the window sent it (a line per attachment,
+    // order their lines come, ahead of its text. They stand in from the bubble's top as far as from its sides, the text's
+    // inset (bubble_padding_x), and so from its bottom when nothing follows; one imageGap apart, and above the text
+    // (Glenn, 2026-12-01: "Please get proper spacing in the top left for the image"). `keys` is the message as the window sent it (a line per attachment,
     // by its marker while it uploads, by its path in incoming/ once sent); `label` is what the bubble would show
     // (the markers the person's own message was composed with). An image drawn takes its line out of the text, so the
     // bubble never names it; a line whose picture is not held, or did not decode, stays. Returns the text left.
@@ -2371,13 +2404,29 @@ struct Builder {
         if (key.size() != shown.size()) return label;
         std::string rest;
         bool first = true;
+        PrLayoutNode pictures = kPrLayoutNodeNone;
+        const float room = personRoom(tab);
         for (std::size_t i = 0; i < key.size(); ++i) {
             const auto it = view.sentPictures.find({tab.id, key[i]});
-            if (it != view.sentPictures.end() && picture(bubble, it->second.picture, *it->second.bytes, it->second.facts,
-                    prHashMixKeys(std::hash<std::string>{}(key[i]), tab.id), PrKitAlign_End)) continue;
+            if (it != view.sentPictures.end()) {
+                if (pictures == kPrLayoutNodeNone)
+                    pictures = prKitBox(kit, bubble, {}, {.align = PrKitAlign_Start, .gap = imageGap()});
+                if (picture(pictures, it->second.picture, *it->second.bytes, it->second.facts,
+                        prHashMixKeys(std::hash<std::string>{}(key[i]), tab.id), PrKitAlign_Start, room)) continue;
+            }
             if (!first) rest += '\n';
             rest += shown[i];
             first = false;
+        }
+        if (pictures != kPrLayoutNodeNone) {
+            // The bubble's own padding is bubble_padding_y above and below: the box makes up the rest to the side's.
+            const float corner = std::max(0.f, (look.ui.bubble_padding_x - look.ui.bubble_padding_y) * k());
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, pictures));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            box.padding[PrRectSide_Top] = px(corner);
+            box.padding[PrRectSide_Bottom] = px(rest.empty() ? corner : imageGap());
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, pictures, prLayoutStyleIntern(tree, &record));
         }
         return rest;
     }

@@ -34,6 +34,14 @@
 (*             current build; install never forks one                      *)
 (*   Confirm   the new build serves under the job in the login session    *)
 (*             (`healthy`), not draining; or install rolls back            *)
+(*   Canary    each AI's driver of the new build is started far enough to *)
+(*             list its tools and pass its check, with no provider call;   *)
+(*             an AI that was ready before and is not now (`breaks`) and   *)
+(*             the install rolls back, unless --force (`force`). It runs   *)
+(*             the new build's drivers, never the ones the server adopted  *)
+(*             through the swap (`adopted`), which still run the old code  *)
+(*             (Emma, 2026-12-01: a broken schema hid in an adopted driver *)
+(*             until it retired)                                           *)
 (*   Rollback  only by a swap back, the work going on; a swap back that    *)
 (*             never reaches its swap point is given up (Stuck). A server  *)
 (*             that cannot be swapped back is left serving the target:     *)
@@ -54,13 +62,18 @@
 (*   interrupt-swaps --interrupt asks a swap (InterruptNeverSwaps)         *)
 (*   keep-unreader  the job's supervisor of another build is kept to start *)
 (*                  the target: it halts (NeverHalts)                      *)
+(*   no-canary      the confirm's word is taken: a build that stops an AI  *)
+(*                  stays installed (BrokenNeverKept)                      *)
+(*   canary-adopted the canary looks at the drivers the server runs, which *)
+(*                  after a swap are the adopted old ones: a build that    *)
+(*                  stops an AI stays installed (BrokenNeverKept)          *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Fault
 
 ASSUME Fault \in {"none", "fork", "early-stop", "swap-outside", "no-confirm", "swap-stale", "rollback-stop",
-                  "interrupt-swaps", "keep-unreader"}
+                  "interrupt-swaps", "keep-unreader", "no-canary", "canary-adopted"}
 
 VARIABLES pc,       \* install's step: idle, handover, stopsup, start, confirm, rollback, done
           where,    \* the server: "manager" (the job's), "outside", "none" (no server)
@@ -77,12 +90,15 @@ VARIABLES pc,       \* install's step: idle, handover, stopsup, start, confirm, 
           result,   \* none, ok, rolledback, deferred, failed
           intr,     \* install --interrupt
           reads,    \* the job's supervisor is of the target's build: it reads the target's files
-          halted    \* a supervisor started the target, could not read it, and halted: nothing serves
+          halted,   \* a supervisor started the target, could not read it, and halted: nothing serves
+          breaks,   \* the new build's drivers leave an AI that was ready before not ready (one served before)
+          force,    \* install --force: kept even so
+          adopted   \* the server's drivers were adopted through a swap: they run the build before's code
 
 vars == <<pc, where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-          halted>>
+          halted, breaks, force, adopted>>
 
-Pcs == {"idle", "handover", "stopsup", "start", "confirm", "rollback", "done"}
+Pcs == {"idle", "handover", "stopsup", "start", "confirm", "canary", "rollback", "done"}
 
 TypeOK ==
     /\ pc \in Pcs
@@ -93,6 +109,7 @@ TypeOK ==
     /\ forked \in BOOLEAN /\ cut \in BOOLEAN
     /\ result \in {"none", "ok", "rolledback", "deferred", "failed"}
     /\ intr \in BOOLEAN /\ reads \in BOOLEAN /\ halted \in BOOLEAN
+    /\ breaks \in BOOLEAN /\ force \in BOOLEAN /\ adopted \in BOOLEAN
 
 Init ==
     /\ pc = "idle"
@@ -106,30 +123,37 @@ Init ==
     /\ forked = FALSE /\ cut = FALSE
     /\ result = "none"
     /\ intr \in BOOLEAN /\ reads \in BOOLEAN /\ halted = FALSE
+    /\ breaks \in BOOLEAN /\ (breaks => where # "none") /\ force \in BOOLEAN /\ adopted = FALSE
+
+\* What no step changes: the world's verdict on the new build's drivers, and --force.
+fixed == <<breaks, force>>
 
 \* The person's work, whenever a server runs.
 WorkStart == /\ where # "none" /\ ~work /\ work' = TRUE
              /\ UNCHANGED <<pc, where, build, sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result,
-                            intr, reads, halted>>
+                            intr, reads, halted, adopted>> /\ UNCHANGED fixed
 WorkEnd == /\ work /\ work' = FALSE
            /\ UNCHANGED <<pc, where, build, sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result,
-                          intr, reads, halted>>
+                          intr, reads, halted, adopted>> /\ UNCHANGED fixed
 
 Inspect == /\ pc = "idle"
            /\ repair' = (where = "outside")
            /\ pc' = "handover"
            /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, healthy, forked, cut, result, intr,
-                          reads, halted>>
+                          reads, halted, adopted>> /\ UNCHANGED fixed
 
-\* In place: the same process, its work goes on. A stale supervisor (swap-stale only) sees its child serve a build it
-\* did not spawn and drains it.
+\* In place: the same process, its work goes on, and its drivers are adopted: they still run the build before's code
+\* until each retires at idle. A stale supervisor (swap-stale only) sees its child serve a build it did not spawn and
+\* drains it.
 Swap == /\ pc = "handover" /\ where # "none" /\ build = "old" /\ oldSwaps
         /\ (~repair \/ Fault = "swap-outside")
         /\ (~stale \/ Fault = "swap-stale")
         /\ (~intr \/ Fault = "interrupt-swaps")
         /\ build' = "new" /\ pc' = "confirm"
         /\ draining' = stale
+        /\ adopted' = TRUE
         /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, result, intr, reads, halted>>
+        /\ UNCHANGED fixed
 
 \* Whether the server's going leaves a supervisor to end before the job starts the target: one outside the job, the
 \* job's from before the swap, the job's of another build (it would start a target it may not read), or any under
@@ -137,42 +161,45 @@ Swap == /\ pc = "handover" /\ where # "none" /\ build = "old" /\ oldSwaps
 EndsSup == sup \/ stale \/ intr \/ (~reads /\ Fault # "keep-unreader")
 
 Drain == /\ pc = "handover" /\ where # "none" /\ ~work
-         /\ where' = "none" /\ build' = "none"
+         /\ where' = "none" /\ build' = "none" /\ adopted' = FALSE
          /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
          /\ UNCHANGED <<sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, reads,
-                        halted>>
+                        halted>> /\ UNCHANGED fixed
 
 Defer == /\ pc = "handover" /\ where # "none" /\ work /\ ~intr
          /\ pc' = "done" /\ result' = "deferred"
          /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, intr,
-                        reads, halted>>
+                        reads, halted, adopted>> /\ UNCHANGED fixed
 
 NoServer == /\ pc = "handover" /\ where = "none"
             /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
             /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, result,
-                           intr, reads, halted>>
+                           intr, reads, halted, adopted>> /\ UNCHANGED fixed
 
 \* --interrupt: work that outlasts the drain's grace is stopped, as the operator asked; not install's doing (cut).
 Interrupt == /\ pc = "handover" /\ where # "none" /\ work /\ intr
-             /\ where' = "none" /\ build' = "none" /\ work' = FALSE
+             /\ where' = "none" /\ build' = "none" /\ work' = FALSE /\ adopted' = FALSE
              /\ pc' = IF EndsSup THEN "stopsup" ELSE "start"
              /\ UNCHANGED <<sup, stale, oldSwaps, draining, repair, healthy, forked, cut, result, intr, reads, halted>>
+             /\ UNCHANGED fixed
 
 \* The planted bug: the outside supervisor ended while its server serves; its SIGTERM stops the server and its work.
 EarlyStop == /\ Fault = "early-stop" /\ pc = "handover" /\ sup /\ where # "none"
-             /\ sup' = FALSE /\ where' = "none" /\ build' = "none" /\ work' = FALSE
+             /\ sup' = FALSE /\ where' = "none" /\ build' = "none" /\ work' = FALSE /\ adopted' = FALSE
              /\ cut' = (cut \/ work)
              /\ pc' = "start"
              /\ UNCHANGED <<stale, oldSwaps, draining, repair, healthy, forked, result, intr, reads, halted>>
+             /\ UNCHANGED fixed
 
 \* Every supervisor that would bring the server back up outside the job, or keep a swap from it, ended once the server
 \* has gone: nothing it ran ends.
 StopSup == /\ pc = "stopsup" /\ where = "none"
            /\ sup' = FALSE /\ stale' = FALSE /\ reads' = TRUE /\ pc' = "start"
-           /\ UNCHANGED <<where, build, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, halted>>
+           /\ UNCHANGED <<where, build, oldSwaps, draining, work, repair, healthy, forked, cut, result, intr, halted,
+                          adopted>> /\ UNCHANGED fixed
 
-\* The job's supervisor starts the target. One of another build that cannot read it finds it damaged, stops it and halts
-\* (the studio, 2026-11-30): nothing serves.
+\* The job's supervisor starts the target, whose drivers start fresh from it. One of another build that cannot read it
+\* finds it damaged, stops it and halts (the studio, 2026-11-30): nothing serves.
 Start == /\ pc = "start"
          /\ IF reads \/ Fault = "fork"
                THEN /\ where' = IF Fault = "fork" THEN "outside" ELSE "manager"
@@ -180,33 +207,50 @@ Start == /\ pc = "start"
                ELSE /\ where' = "none" /\ build' = "none" /\ halted' = TRUE
          /\ forked' = (forked \/ Fault = "fork")
          /\ pc' = "confirm"
-         /\ stale' = FALSE /\ draining' = FALSE
-         /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, cut, result, intr, reads>>
+         /\ stale' = FALSE /\ draining' = FALSE /\ adopted' = FALSE
+         /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, cut, result, intr, reads>> /\ UNCHANGED fixed
 
 Passes == where = "manager" /\ build = "new" /\ healthy /\ ~draining
 
+\* A build that passes goes on to the canary; the planted no-confirm takes the handover's word for both.
 Confirm == /\ pc = "confirm"
-           /\ IF Passes \/ Fault = "no-confirm"
+           /\ IF Fault = "no-confirm"
                  THEN pc' = "done" /\ result' = "ok"
-                 ELSE pc' = "rollback" /\ result' = result
+                 ELSE IF Passes
+                    THEN pc' = "canary" /\ result' = result
+                    ELSE pc' = "rollback" /\ result' = result
            /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, intr,
-                          reads, halted>>
+                          reads, halted, adopted>> /\ UNCHANGED fixed
+
+\* What the canary sees broken: the new build's drivers, started fresh for it. The planted canary-adopted looks at the
+\* drivers the server runs, which after a swap are the adopted ones, still of the build before: it sees nothing broken.
+SeesBroken == IF Fault = "canary-adopted" THEN breaks /\ ~adopted ELSE breaks
+
+\* Each AI ready before is ready on the new build, or --force keeps it anyway; else the install rolls back. The
+\* planted no-canary keeps it unchecked.
+Canary == /\ pc = "canary"
+          /\ IF ~SeesBroken \/ force \/ Fault = "no-canary"
+                THEN pc' = "done" /\ result' = "ok"
+                ELSE pc' = "rollback" /\ result' = result
+          /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut, intr,
+                         reads, halted, adopted>> /\ UNCHANGED fixed
 
 \* A swap back: the server under the job, its supervisor keeping a swap, and the build before taking one.
 CanSwapBack == where = "manager" /\ ~stale /\ oldSwaps
 
-\* Back to the old build in place: the same process, its work goes on.
+\* Back to the old build in place: the same process, its work goes on, its drivers adopted again.
 RollbackSwap == /\ pc = "rollback" /\ CanSwapBack
-                /\ build' = "old" /\ draining' = FALSE
+                /\ build' = "old" /\ draining' = FALSE /\ adopted' = TRUE
                 /\ pc' = "done" /\ result' = "rolledback"
                 /\ UNCHANGED <<where, sup, stale, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted>>
+                /\ UNCHANGED fixed
 
 \* The swap back never reaches its swap point before its deadline: given up, the target serves on (it hands over at a
 \* quiet point by itself), and install fails saying so.
 RollbackStuck == /\ pc = "rollback" /\ CanSwapBack
                  /\ pc' = "done" /\ result' = "failed"
                  /\ UNCHANGED <<where, build, sup, stale, oldSwaps, draining, work, repair, healthy, forked, cut,
-                                intr, reads, halted>>
+                                intr, reads, halted, adopted>> /\ UNCHANGED fixed
 
 \* A server that serves and cannot be swapped back is left serving the target: nothing is stopped, install fails loudly.
 \* `rollback-stop` hands over anyway: the server is stopped (the drain's start, or a stale supervisor's kill at its
@@ -214,22 +258,23 @@ RollbackStuck == /\ pc = "rollback" /\ CanSwapBack
 RollbackCannot == /\ pc = "rollback" /\ where # "none" /\ ~CanSwapBack
                   /\ IF Fault = "rollback-stop"
                         THEN /\ where' = "manager" /\ build' = "old" /\ work' = FALSE /\ cut' = (cut \/ work)
-                             /\ stale' = FALSE /\ draining' = FALSE /\ result' = "rolledback"
+                             /\ stale' = FALSE /\ draining' = FALSE /\ result' = "rolledback" /\ adopted' = FALSE
                         ELSE /\ result' = "failed"
-                             /\ UNCHANGED <<where, build, work, cut, stale, draining>>
+                             /\ UNCHANGED <<where, build, work, cut, stale, draining, adopted>>
                   /\ pc' = "done"
-                  /\ UNCHANGED <<sup, oldSwaps, repair, healthy, forked, intr, reads, halted>>
+                  /\ UNCHANGED <<sup, oldSwaps, repair, healthy, forked, intr, reads, halted>> /\ UNCHANGED fixed
 
 \* No server serves: the job starts the old build; nothing runs, so nothing is cut.
 RollbackStart == /\ pc = "rollback" /\ where = "none"
-                 /\ where' = "manager" /\ build' = "old" /\ stale' = FALSE /\ draining' = FALSE
+                 /\ where' = "manager" /\ build' = "old" /\ stale' = FALSE /\ draining' = FALSE /\ adopted' = FALSE
                  /\ pc' = "done" /\ result' = "rolledback"
                  /\ UNCHANGED <<sup, oldSwaps, work, repair, healthy, forked, cut, intr, reads, halted>>
+                 /\ UNCHANGED fixed
 
 Rollback == RollbackSwap \/ RollbackStuck \/ RollbackCannot \/ RollbackStart
 
 Step == Inspect \/ Swap \/ Drain \/ Defer \/ Interrupt \/ NoServer \/ EarlyStop \/ StopSup \/ Start \/ Confirm
-        \/ Rollback
+        \/ Canary \/ Rollback
 
 Next == Step \/ WorkStart \/ WorkEnd
 
@@ -242,9 +287,13 @@ NeverForks == ~forked
 NeverCutsWork == ~cut
 \* Installed means serving the new build under the job, confirmed.
 OkIsConfirmed == result = "ok" => Passes
-\* A build that passes the confirm is installed, or deferred while work runs: a server outside the job is repaired,
-\* and a server that serves the target under the job is confirmed (never drained by a supervisor from before the swap).
-HealthyInstalls == (pc = "done" /\ healthy) => result \in {"ok", "deferred"}
+\* A build that passes the confirm and the canary is installed, or deferred while work runs: a server outside the job
+\* is repaired, and a server that serves the target under the job is confirmed (never drained by a supervisor from
+\* before the swap).
+HealthyInstalls == (pc = "done" /\ healthy /\ (~breaks \/ force)) => result \in {"ok", "deferred"}
+\* A build whose drivers stop an AI that was ready is never kept, unless --force: the install rolls back, or fails
+\* saying so (a rollback that cannot swap back never stops work).
+BrokenNeverKept == result = "ok" => (~breaks \/ force)
 \* A supervisor that cannot read the target never starts it: nothing halts for an install.
 NeverHalts == ~halted
 \* install --interrupt never asks a swap: the same process never goes from the build before to the target.

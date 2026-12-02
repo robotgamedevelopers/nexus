@@ -259,7 +259,7 @@
     "tool": "config",
     "verb": "inventory",
     "status": "available",
-    "nexus": "nexus_registry inventory (the fleet's registry); also nexus_config inventory (Nexus's own records)",
+    "nexus": "nexus_registry inventory (the fleet's registry; alone it answers a summary, --group <g> or --hosts a,b just those hosts, --list the whole inventory); also nexus_config inventory (Nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },

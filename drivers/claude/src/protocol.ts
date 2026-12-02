@@ -95,7 +95,7 @@ export interface Usage {
 }
 
 /** The step of a driver's --check that failed (docs/driver-protocol.md, "Checking that a driver can start"). */
-export type CheckStep = 'arguments' | 'definition' | 'home' | 'cwd' | 'account' | 'limit' | 'harness';
+export type CheckStep = 'arguments' | 'definition' | 'home' | 'cwd' | 'account' | 'limit' | 'harness' | 'tools';
 
 /**
  * What a check's error says beyond the cause and fix: the step, and where they apply the path, the errno's symbolic

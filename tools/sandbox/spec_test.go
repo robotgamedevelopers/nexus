@@ -100,6 +100,8 @@ func TestBuildRefusals(t *testing.T) {
 		{"read inside a deny", "darwin", spec{reads: []string{a}, denies: []string{filepath.Dir(a)}}, "bad_read"},
 		{"write inside a deny", "linux", spec{writes: []string{a}, denies: []string{a}}, "bad_write"},
 		{"relative deny", "darwin", spec{denies: []string{"rel"}}, "bad_deny"},
+		{"relative deny-sockets", "darwin", spec{denySockets: []string{"rel"}}, "bad_deny_sockets"},
+		{"deny-sockets of the root", "darwin", spec{denySockets: []string{"/"}}, "bad_deny_sockets"},
 		{"deny of the root", "darwin", spec{denies: []string{"/"}}, "bad_deny"},
 		{"deny inside a grant on Linux", "linux", spec{writes: []string{a}, denies: []string{filepath.Join(a, "keep")}}, "deny_inside"},
 		{"deny inside a system root on Linux", "linux", spec{denies: []string{"/usr/keep"}}, "deny_inside"},

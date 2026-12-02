@@ -24,7 +24,7 @@ cmake --build build-ios -j "$(sysctl -n hw.ncpu)"
 ```
 
 The build also fetches and compiles what the desktop takes from the machine, each a pinned release checked by its
-SHA-256 (`cmake/ios_link.cmake`): protobuf's lite runtime with protoc for the Mac that builds, mbedTLS, and libssh2.
+SHA-256 (`cmake/ios_link.cmake`): mbedTLS and libssh2.
 
 The app is `build-ios*/nexus.app`, signed ad hoc as the simulator requires. The simulator build's tests run on a
 simulator device through Prax's runner (ctest's emulator), which boots an available iOS device unless
