@@ -42,6 +42,10 @@ struct FriendStatus {
     std::vector<std::string> seat;         // what its seat in ais.json grants, by name only: admin, limited
     bool driven = false;                   // a person typed a prompt to it within kDrivenMs
     unsigned contextResets = 0;            // its compactions and clears since the server started
+    // Online, or offline and why (Glenn, 2026-12-02: "who is online, who is offline"): "" online; else "never started",
+    // "driver down since <UTC>", "signed out of <account>", "out of credits, back <time>".
+    std::string offline;
+    std::optional<std::uint64_t> lastOnlineMs;   // when this server last saw it online (in memory: since its start)
     bool operator==(const FriendStatus&) const = default;
 };
 

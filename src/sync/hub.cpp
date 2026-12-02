@@ -623,17 +623,27 @@ std::string Hub::busStatus(SessionId from, const std::string& action) {
                (offList.empty() ? std::string("none") : offList) + ".";
     }
     if (action == "who" || action.starts_with("who ")) {
-        // Every Nexus AI on its first line, with its children (nexus_bus_status who); `who <name>` gives one in full.
-        const std::string named = action == "who" ? std::string{} : action.substr(4);
+        // Every Nexus AI on its first line, with its children (nexus_bus_status who), online first, then offline with
+        // why and when it was last online; `who live` and `who offline` give one half; `who <name>` gives one in full.
+        const std::string rest = action == "who" ? std::string{} : action.substr(4);
+        const bool liveOnly = rest == "live", offlineOnly = rest == "offline";
+        const std::string named = liveOnly || offlineOnly ? std::string{} : rest;
         std::string result;
         const auto line = [&](const std::string& text) { result += (result.empty() ? "" : "\n") + text; };
         const auto roster = busSenders_.find(source->info.aiName);
         const bool outside = roster != busSenders_.end() && roster->second.contains(named) && !accounts_->aiNamed(named);
-        for (const auto& f : friends()) {
+        auto all = friends();
+        std::stable_partition(all.begin(), all.end(), [](const FriendStatus& f) { return f.offline.empty(); });
+        for (const auto& f : all) {
             if (!named.empty() && f.name != named) continue;
+            if ((liveOnly && !f.offline.empty()) || (offlineOnly && f.offline.empty())) continue;
             std::string head = f.name + "\t" + f.state + "\tpips " + std::to_string(f.pips);
             if (f.forMs) head += "\tfor " + std::to_string(*f.forMs / 1000) + "s";
-
+            if (!f.offline.empty()) {
+                head = f.name + "\toffline\t" + f.offline + "\t" + (f.lastOnlineMs
+                    ? "last online " + busSentLine(*f.lastOnlineMs).substr(6)
+                    : "not online since this server started " + busSentLine(startedMs_).substr(6));
+            }
             line(head);
             if (!named.empty()) {
                 line(f.name + "\tgoal\t" + (f.goal.empty() ? "none" : f.goal));
@@ -658,12 +668,13 @@ std::string Hub::busStatus(SessionId from, const std::string& action) {
             for (const auto& child : f.children) line(f.name + "\tchild\t" + (child.empty() ? "unlabelled" : child));
         }
         // The AIs outside Nexus a send reaches: the sending AI's bus roster, less this Nexus's own AIs.
-        if (roster != busSenders_.end())
+        if (roster != busSenders_.end() && !liveOnly && !offlineOnly)
             for (const auto& name : roster->second)
                 if (!accounts_->aiNamed(name) && (named.empty() || name == named))
                     line(name + "\toutside Nexus" + (named.empty() ? "" : "; Nexus holds no status for it"));
         if (!named.empty() && result.empty() && !outside)
             return "No AI named " + named + " is in this Nexus or your message bus roster. nexus_bus_status who lists them.";
+        if (result.empty()) result = liveOnly ? "No Nexus AI is online." : "No Nexus AI is offline.";
         return busSentLine(goalClock_()).replace(0, 6, "As of ") + "\n" + result;
     }
     if (action.starts_with("delivery ")) {
@@ -741,11 +752,24 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
                 f.restartsToday += r2->second.second;
             if (r >= shownRank) { shown = s.get(); shownRank = r; }   // the busiest session, the newest among equals
         }
+        if (!shown) f.offline = "never started";
         if (shown) {
             f.state = shownRank == 3 ? "working" : shownRank == 2 ? "down" : "idle";
-            if (const auto since = activitySince_.find(shown->id); since != activitySince_.end() &&
-                    since->second.second != 0 && now >= since->second.second)
-                f.forMs = now - since->second.second;
+            std::uint64_t since = 0;
+            if (const auto it = activitySince_.find(shown->id); it != activitySince_.end() &&
+                    it->second.second != 0 && now >= it->second.second) {
+                since = it->second.second;
+                f.forMs = now - since;
+            }
+            // Offline, and why: its driver broken, its account signed out, or out of credits.
+            const auto* account = accounts_->account(shown->info.account);
+            if (shownRank == 2)
+                f.offline = since ? "driver down since " + busSentLine(since).substr(6) : "driver down";
+            else if (account && ((account->requiresVerifiedEmail() || signsIn(account->name)) &&
+                                 !signedIn_.contains(account->name)))
+                f.offline = "signed out of " + creditsAccountText(account->name);
+            else if (shown->credits.out)
+                f.offline = "out of credits, back " + resetText(shown->credits.resetAt);
             f.goal = cut(shown->info.goal, 200);
             f.model = shown->info.model;
             f.effort = shown->info.effort;
@@ -778,6 +802,8 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
                     f.toolMs = now - since->second.second;
             }
         }
+        if (f.offline.empty()) lastOnline_[f.name] = now;
+        if (const auto seen = lastOnline_.find(f.name); seen != lastOnline_.end()) f.lastOnlineMs = seen->second;
         out.push_back(std::move(f));
     }
     return out;
@@ -2129,6 +2155,7 @@ std::vector<std::string> Hub::useAccounts(accounts::Registry registry, AccountsK
     if (auto problem = accountRosterProblem(registry); !problem.empty()) {
         return {std::move(problem)};
     }
+    if (startedMs_ == 0) startedMs_ = goalClock_();
     take(std::move(registry));
     keeper_ = keeper;
     std::vector<std::string> report;
@@ -3499,6 +3526,7 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
 
 bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
     friendsChanged();   // what friends read of an AI may have changed (serveFriendNotes)
+    (void)friends();    // who was online is online until now (lastOnline_), before this changes it
     if (store_.find(id) == nullptr) {
         return false;
     }
@@ -3568,6 +3596,7 @@ std::string Hub::creditsAccountText(const std::string& account) const {
 
 bool Hub::setCredits(SessionId id, Credits credits) {
     friendsChanged();   // what friends read of an AI may have changed (serveFriendNotes)
+    (void)friends();    // who was online is online until now (lastOnline_), before this changes it
     if (store_.find(id) == nullptr) {
         return false;
     }

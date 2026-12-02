@@ -15,7 +15,9 @@ export type BusStatus = (action: string) => Promise<{receipt: string; error: str
 export const whoHelp = 'Action who lists every Nexus AI, one line each: name, state (working, idle, down or ' +
     'configured), pips (the cells of its working strip: its turn plus each child agent or background program) and ' +
     'how long it has been in that state; then a line per child agent saying what it works on (the label its harness ' +
-    'gave it, or unlabelled); then the AIs outside Nexus your message bus roster names. Give name with who for one AI ' +
+    'gave it, or unlabelled). Online AIs come first, then the offline ones with why (never started, driver down ' +
+    'since, signed out, out of credits) and when each was last online; name live or offline gives one half. Then the ' +
+    'AIs outside Nexus your message bus roster names. Give name with who for one AI ' +
     'in full: also its goal, model and effort, account and credits left, the tool it runs, the messages waiting for ' +
     'it, its restarts today, what it says of itself, its seat and the messages you sent it with their stages. Lines ' +
     'are tab-separated. Action status sets what friends read of you: text (what you work on, one line) or taking ' +

@@ -797,7 +797,8 @@ void test_friend_status() {
     CHECK(who.starts_with("As of 2026-11-30T00:53:25Z\n"));
     CHECK(has(who, "\nada\tworking\tpips 3\tfor 5s\nada\tchild\tReview the parser fix\nada\tchild\tunlabelled\n"));
     CHECK(has(who, "\nbo\tidle\tpips 0\tfor 5s\n"));
-    CHECK(who.ends_with("\ncy\tconfigured\tpips 0"));
+    // Offline last, with why and when it was last online: cy never started.
+    CHECK(who.ends_with("\ncy\toffline\tnever started\tnot online since this server started 2026-11-30T00:53:20Z"));
     // The short form leaves the detail out.
     CHECK(who.find("\tgoal\t") == std::string::npos);
     // An older driver sends its count alone: every child unlabelled. The last child gone, no child line.
@@ -848,15 +849,29 @@ void test_friend_status() {
     CHECK(hub.busStatus(ada, "who bo").find(sent) == std::string::npos);
     // A name that is no AI here.
     CHECK(has(hub.busStatus(bo, "who zed"), "No AI named zed"));
-    // Down, and back to idle.
+    // Down: offline, since when, and last online then; online first, so bo comes before it. who live and who offline
+    // each give one half (Glenn, 2026-12-02: "who is online, who is offline").
     CHECK(hub.setActivity(ada, Activity::Down, 0));
+    const std::string downAt = busSentLine(now).substr(6);
     now += 2'000;
-    CHECK(has(hub.busStatus(bo, "who"), "\nada\tdown\tpips 0\tfor 2s\n"));
+    who = hub.busStatus(bo, "who");
+    CHECK(has(who, "\nada\toffline\tdriver down since " + downAt + "\tlast online " + downAt + "\n"));
+    CHECK(who.find("\nbo\tidle") < who.find("\nada\toffline") && who.find("\nada\toffline") < who.find("\ncy\toffline"));
+    const auto live = hub.busStatus(bo, "who live");
+    CHECK(has(live, "\nbo\tidle") && live.find("\nada\t") == std::string::npos && live.find("\ncy\t") == std::string::npos);
+    const auto offline = hub.busStatus(bo, "who offline");
+    CHECK(has(offline, "\nada\toffline") && has(offline, "\ncy\toffline") && offline.find("\nbo\t") == std::string::npos);
+    // Out of credits is offline too; then nothing is online.
+    CHECK(hub.setCredits(bo, Credits{true, 0, {}}));
+    CHECK(has(hub.busStatus(bo, "who"), "\nbo\toffline\tout of credits, back "));
+    CHECK(has(hub.busStatus(bo, "who live"), "No Nexus AI is online."));
+    CHECK(hub.setCredits(bo, Credits{}));
     CHECK(hub.setActivity(ada, Activity::Idle, 0));
     CHECK(has(hub.busStatus(bo, "who"), "\nada\tidle\tpips 0\tfor 0s\n"));
     // The one place a friend's state is read: friends() says what who says.
     const auto friends = hub.friends();
-    CHECK(friends.size() == 3 && friends[0].name == "ada" && friends[0].state == "idle" && friends[2].state == "configured");
+    CHECK(friends.size() == 3 && friends[0].name == "ada" && friends[0].state == "idle" && friends[0].offline.empty() &&
+          friends[2].state == "configured" && friends[2].offline == "never started" && !friends[2].lastOnlineMs);
 }
 
 // What each AI is told of its friends without asking (sync/friend_notes.h; models/FriendPush.tla): each change one

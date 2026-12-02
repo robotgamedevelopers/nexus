@@ -788,6 +788,8 @@ private:
     // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,
     // goalClock_): what friends() says of how long.
     std::map<SessionId, std::pair<int, std::uint64_t>> activitySince_;
+    mutable std::map<std::string, std::uint64_t> lastOnline_;  // by AI: when friends() last found it online
+    std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
     std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
     std::map<std::string, std::pair<std::string, std::string>> notes_; // by AI: its status text, and open or busy
