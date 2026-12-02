@@ -334,6 +334,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside Nexus asked three quest
 | feature | done |
 |---|:---:|
 | Nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ❌ |
+| An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook; one that unhooked stays unhooked (Emma, Stella) | ❌ |
 | No warning an AI cannot act on: the UNSEEN line names what an AI in Nexus can do (Rowan; PR 553) | ❌ |
 | A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559) | ❌ |
 | One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550) | ❌ |

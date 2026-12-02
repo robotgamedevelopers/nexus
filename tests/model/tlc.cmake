@@ -81,7 +81,8 @@
 #   GO          with TSWALK or SPRINTWALK: a go command, 1.21 or newer (SPRINTWALK: 1.23)
 #   SPRINTWALK  optional, in place of WALK: tools/sprint, whose walk (walk_test.go TestTraceWalk) runs under GO, offline;
 #               it is run first and writes SprintHookTraceData.tla into WORK, with SEED and STEPS, and FAULTY autohook
-#               for the helper before 2026-12-01, which hooked the AI in on its own
+#               for the helper before 2026-12-01, which hooked the AI in on its own, or norehook for the server
+#               before 2026-12-01, which lost the AI's own hook with every new bus hook
 #   READYWALK   optional, in place of WALK: tests/model's readiness_walk; it is run first and writes
 #               AIReadinessTraceData.tla into WORK, with SEED and STEPS, and FAULTY stale for the book that takes a
 #               verdict whatever generation its check started at, or timed for the book whose every recheck reaches
@@ -297,8 +298,8 @@ elseif(DEFINED SPRINTWALK AND NOT "${SPRINTWALK}" STREQUAL "")
         message(FATAL_ERROR "No go on PATH or in ~/sdk/bin when this build was configured. nexus_sprint's trace checks "
             "run its walk (tools/sprint walk_test.go) with Go 1.23 or newer: install it, configure again.")
     endif()
-    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "" AND NOT FAULTY STREQUAL "autohook")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not autohook")
+    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "" AND NOT FAULTY MATCHES "^(autohook|norehook)$")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not autohook or norehook")
     endif()
     # The module has no dependency: nothing is fetched, and the local Go builds it, with the user's own build cache.
     execute_process(

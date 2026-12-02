@@ -20,7 +20,13 @@ void reportBus(const std::string& reason) {
 
 BusInbox::BusInbox(const std::string& home, const std::string& self, std::string machine, std::string host, int serverDirFd)
     : listeners(home, self, reportBus), serverDirFd_(::fcntl(serverDirFd, F_DUPFD_CLOEXEC, 3)),
-      home_(home), machine_(std::move(machine)), host_(std::move(host)), sprint_({}, {}, {}, {}, reportBus) {}
+      home_(home), machine_(std::move(machine)), host_(std::move(host)), sprint_({}, {}, {}, {}, reportBus) {
+    // A new bus hook for an AI has a new session id: the sprint hook the AI made on the one before is kept by its rehook
+    // (server/bus_sprint.h SprintDesk::rehook; Emma and Stella, 2026-12-01: every server restart unhooked them).
+    listeners.setClaimed([this](const std::string& inbox) {
+        if (inboxes_.contains(inbox)) sprint_.rehook(inbox);
+    });
+}
 
 BusInbox::~BusInbox() {
     writing_.clear(); // wait for the private writers before releasing their directory

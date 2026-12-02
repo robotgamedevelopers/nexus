@@ -55,6 +55,10 @@ public:
     // A test seam: serve's look at whether a hook's process still runs, given waitid's answer, which the check may
     // replace (a test's: an exit seen a moment late, as when the hook exits just after a look).
     void setRunningCheck(std::function<bool(pid_t, bool)> check) { runningCheck_ = std::move(check); }
+    // Called with an inbox's name each time a hook started for it claims the name (nova-bus's HOOK OK: once per hook
+    // process, not on a reconnect). Its bus session id is new then, so the sprint hook the AI made on the one before is
+    // no longer current; BusInbox runs the AI's rehook (server/bus_sprint.h SprintDesk::rehook).
+    void setClaimed(std::function<void(const std::string&)> claimed) { claimed_ = std::move(claimed); }
 
 private:
     struct Hook;
@@ -66,6 +70,7 @@ private:
     std::vector<std::unique_ptr<Hook>> stopping_;
     std::chrono::steady_clock::duration releaseWait_;
     std::function<bool(pid_t, bool)> runningCheck_;
+    std::function<void(const std::string&)> claimed_;
     void reapStopped();
     void park(Hook& hook, const std::string& name);
 };

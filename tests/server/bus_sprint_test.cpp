@@ -8,7 +8,7 @@
 // test says (the spawn holds it). No process, socket, file or clock.
 //
 //   bus_sprint_test           runs every group
-//   bus_sprint_test <group>   runs one: admit sort takeref request taken desk
+//   bus_sprint_test <group>   runs one: admit sort takeref request taken desk rehook
 
 #include <cstdio>
 #include <cstring>
@@ -341,6 +341,47 @@ void testDesk() {
     CHECK(contains(body, "could not be started") && full.taking("bob").empty());
 }
 
+// A new bus hook for an AI (its HOOK OK): the AI's rehook runs off the poll loop, as the server's own mode of the
+// helper, and what it said is logged when it ends (Emma and Stella, 2026-12-01: every server restart unhooked them).
+void testRehook() {
+    Fake f;
+    SprintDesk desk = f.desk();
+    desk.rehook("emma");
+    CHECK(f.held.size() == 1 && f.commands.empty() && f.reports.empty());
+    f.next = exited(0, "REHOOKED emma role=coordinator (its own hook, on the bus hook started again)\n",
+                    "SECRETS EXEC STARTING seat=s keys=1 command=nova-sprint\n");
+    f.end();
+    CHECK(f.commands.size() == 1 && f.commands[0].program == "/usr/bin/env");
+    CHECK((f.commands[0].arguments ==
+           std::vector<std::string>{"-i", "/b/nexus-sprint", "rehook", "emma", "/srv/services.json"}));
+    CHECK(f.inputs[0].empty() && f.deadlines[0] == SprintDesk::kRehookSeconds);
+    CHECK(f.reports.size() == 1 && contains(f.reports[0], "emma: its bus hook claimed the name again") &&
+          contains(f.reports[0], "which exited 0: REHOOKED emma role=coordinator"));
+    // Each claim runs its own rehook; one for another AI runs beside it, and a refusal is said with its status.
+    desk.rehook("emma");
+    desk.rehook("stella");
+    CHECK(f.held.size() == 2);
+    f.next = exited(1, "REHOOK REFUSED emma role=coordinator: SPRINT REFUSED hook: the sprint has a coordinator, rowan\n");
+    f.end();
+    CHECK(contains(f.reports.back(), "emma: its bus hook claimed the name again") &&
+          contains(f.reports.back(), "which exited 1: REHOOK REFUSED emma"));
+    f.next = exited(0, "REHOOK NONE stella: unhooked (role worker kept, no session)\n");
+    f.end();
+    CHECK(contains(f.reports.back(), "stella:") && contains(f.reports.back(), "REHOOK NONE stella"));
+    CHECK(f.commands.size() == 3 && f.commands[2].arguments[3] == "stella");
+
+    // No helper: nothing is run. No thread: said, and nothing is run.
+    Fake none;
+    SprintDesk bare = none.desk("");
+    bare.rehook("emma");
+    CHECK(none.held.empty() && none.commands.empty() && none.reports.empty());
+    Fake busy;
+    busy.failSpawn = true;
+    SprintDesk full = busy.desk();
+    full.rehook("emma");
+    CHECK(busy.commands.empty() && busy.reports.size() == 1 && contains(busy.reports[0], "could not be started"));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -349,7 +390,8 @@ int main(int argc, char** argv) {
         void (*run)();
     };
     const Group groups[] = {{"admit", testAdmit}, {"sort", testSort}, {"takeref", testTakeRef},
-                            {"request", testRequest}, {"taken", testTaken}, {"desk", testDesk}};
+                            {"request", testRequest}, {"taken", testTaken}, {"desk", testDesk},
+                            {"rehook", testRehook}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;
