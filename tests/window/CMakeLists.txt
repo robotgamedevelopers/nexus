@@ -39,11 +39,13 @@ if(NEXUS_WINDOW_LOGIC)
         set_tests_properties(ui_layer_unit PROPERTIES LABELS unit)
 
         # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
-        # account switching on the arrows, output selection on Shift+arrows, /select. Pure logic.
+        # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /select. Pure
+        # logic; a person's layer is given as text, and the absent bundle it names is in its own working directory.
         add_executable(nexus_travel_keys_tests travel_keys_test.cpp)
         target_compile_options(nexus_travel_keys_tests PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(nexus_travel_keys_tests PRIVATE nexus_view)
-        add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/travel_keys)
+        add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/travel_keys)
         set_tests_properties(travel_keys_unit PROPERTIES LABELS unit)
 
         # The model and effort keys in the shipped profile (model_effort_keys_test.cpp): Command+M and Command+E open
