@@ -2560,7 +2560,7 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
     }
 
-    // The quoted text's face: the regular weight, never the person's bold. Apart from quoteLook so that a round with no
+    // The quoted text's face: the regular weight, the same as the person's own text. Apart from quoteLook so that a round with no
     // quote does not read the quote style (a policy that has not loaded yet would be cached as the default).
     static PrKitTextRole quoteRole() { return PrKitTextRole_Body; }
 
@@ -3115,7 +3115,7 @@ struct Builder {
                     quoteLinePitch(span);
                 }
                 if (run.inlineCode && !quoted) inlineCodeLook(span);
-                // Emphasis keeps the weight of the text around it: in the person's bold message it is bold italic, as
+                // Emphasis keeps the weight of the text around it: italic at that weight, as
                 // the prompt draws it while it is typed (promptStyledBuffer); strong emphasis is bold italic everywhere.
                 else if (!quoted && (run.emphasized || (bold && run.role == PrKitTextRole_BodyItalic)))
                     setFace(span, kit->theme.types[PrKitTextRole_Strong].weight, true);
@@ -4716,14 +4716,14 @@ struct Builder {
         // The area's value (its first child) is read off the last layout, so a round that builds the area for the
         // first time (a switch from the Dashboard, which has no prompt, or a tab chosen before the frame) finds none.
         // It reads the area's extent then, which the round's layout changes, so the frame runs another round and
-        // shows the value bold and inked.
+        // shows the value in its weight and inked.
         const auto value = prLayoutNodeFirstChild(tree, edit);
         if (value == kPrLayoutNodeNone) {
             PrVec2 extent{};
             (void)prUiExtent(ui, edit, PrUiAxisFlag_Both, &extent);
         }
         // The prompt's own weight on the text, and not on a quote's (kPromptQuote: the regular weight). Emphasis keeps
-        // the weight around it, so in the bold prompt it is bold italic, as the person's bold bubble draws it.
+        // the weight around it, so it is italic at that weight, as the person's bubble draws it.
         const auto promptFace = [&](PrLayoutNode node, PrTextEditStyle style) {
             if (style == kPromptQuote) return;
             const bool italic = style == kPromptEmphasis || style == kPromptStrongEmphasis;
