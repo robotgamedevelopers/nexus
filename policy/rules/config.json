@@ -498,7 +498,8 @@
     "foreground_priority": true,
     "notch_aware": true,
     "performance_recording": true,
-    "notifications": true
+    "notifications": true,
+    "mac_mode": true
   },
   "ui_fonts": {
     "ui": "",

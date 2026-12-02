@@ -55,6 +55,16 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME travel_keys_unit COMMAND nexus_travel_keys_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/travel_keys)
         set_tests_properties(travel_keys_unit PROPERTIES LABELS unit)
 
+        # Mac mode (edit_keys_test.cpp, src/edit_keys.h): every editing chord of a text field with the setting on and off,
+        # for Linux and Windows, macOS unchanged; and the shipped policy's keys in each mode. Pure logic; a person's layer
+        # is given as text, and the absent bundle it names is in its own working directory.
+        add_executable(nexus_edit_keys_tests edit_keys_test.cpp)
+        target_compile_options(nexus_edit_keys_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_edit_keys_tests PRIVATE nexus_view)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/edit_keys)
+        add_test(NAME edit_keys_unit COMMAND nexus_edit_keys_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/edit_keys)
+        set_tests_properties(edit_keys_unit PROPERTIES LABELS unit)
+
         # The model and effort keys in the shipped profile (model_effort_keys_test.cpp): Command+M and Command+E open
         # the pickers, and a repeat steps through the choices. Pure logic.
         add_executable(nexus_model_effort_keys_tests model_effort_keys_test.cpp)

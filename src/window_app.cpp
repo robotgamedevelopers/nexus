@@ -1009,7 +1009,8 @@ policy::Host* stockClient() {
 }
 
 void WindowApplication::update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen,
-    bool hasStatus, std::size_t activeTab, std::size_t tabCount, const std::string& group, SignInAccount account, bool pickerOpen, LimitOffer offer, const std::string& ui) {
+    bool hasStatus, std::size_t activeTab, std::size_t tabCount, const std::string& group, SignInAccount account, bool pickerOpen, LimitOffer offer, const std::string& ui,
+    const char* platform) {
     std::string escapedGroup;
     for (const char c : group) {
         if (c == '\\' || c == '"') escapedGroup += '\\';
@@ -1019,8 +1020,9 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
         ",\"has_status\":" + (hasStatus ? "true" : "false") + ",\"active_tab\":" + std::to_string(activeTab) +
         ",\"account_picker_open\":" + (pickerOpen ? "true" : "false") +
         ",\"needs_sign_in\":" + (account.name.empty() ? "false" : "true") + ",\"tab_count\":" + std::to_string(tabCount) + ",\"group\":\"" + escapedGroup + "\"" +
-        // The keyboard the limit card's buttons name their keys for (window.star _help_config, style.h).
-        ",\"platform\":\"" + style::kKeyboardPlatform + "\"}";
+        // The keyboard the limit card's buttons name their keys for (window.star _help_config, style.h), and whose
+        // editing keys mac mode maps (window.star _ui_keys).
+        ",\"platform\":\"" + (platform ? platform : style::kKeyboardPlatform) + "\"}";
     context.pop_back();
     context += ",\"ui\":" + ui + "}";
     prepareStockClient();   // the fallback below, made off the frame from the first update on

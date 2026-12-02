@@ -333,7 +333,7 @@ struct FrameHost {
     // An event before the window's tree sees it: true if the host took it. The sprint tab's page takes the events it is
     // routed. Text typed or pasted into the prompt past its room (view.h promptRoom: kPromptBytes less the draft, plus
     // the selection it replaces) is cut to fit and pushed to `ui` in one event in its place, the transcript saying how
-    // much was left out (View::cut).
+    // much was left out (View::cut). A key for a focused text field goes on as mac mode has it (editKeyTaken).
     bool event(const PrAppEvent& e);
     // The input the "Disconnected" card lets past while it holds the tab that shows (view.h disconnectedHolds): the tab
     // strip's presses and the gestures begun there, and the keys bound to choosing a tab, Command-T, Command-W and
@@ -406,6 +406,13 @@ struct FrameHost {
     LoginTrace loginTrace(sync::SessionId session) const;
 
 private:
+    // event's routing, before a key for a focused text field is read for mac mode.
+    bool route(const PrAppEvent& e);
+    // A key on its way to a focused text field (the prompt, the find bar, a dialog's field, a native tab's text area),
+    // read as mac mode has it on a PC keyboard (edit_keys.h editKey, ui_flags.mac_mode): passed on as it came (false),
+    // pushed to `ui` with the modifiers its key position means, or dropped (true). Window shortcuts, and in the prompt
+    // the ui_keys it captures itself, always pass as they came, so they route as on macOS.
+    bool editKeyTaken(const PrAppEvent& e);
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
     // tab as a pending message, and the problem line says what happened. Never silent.
     void showCut(const std::vector<std::uint64_t>& cut);
