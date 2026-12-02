@@ -3381,6 +3381,33 @@ void sentBubblesBalanceShortWraps() {
     CHECK(near(waiting.bubbleRight, waiting.rowRight));
 }
 
+// A balanced bubble is measured once: the rounds after the first that draw the same bubbles at the same width make no
+// text layout for the balance (View::balancedWidths). A new width measures again, once. Red when the balance measures per
+// round (its binary search lays the text out about ten times a bubble).
+void sentBalanceMeasuresOnce() {
+    Harness h;
+    h.extent = h.view.extent = {1200, 2000};
+    std::string text;
+    for (int i = 0; i < 2; ++i) text += "alpha bravo charlie delta ";
+    text += "zz";
+    for (int i = 0; i < 6; ++i) h.model.append(0, {EntryKind::Person, text + " " + std::to_string(i)});
+    h.frame();
+    h.frame();
+    const auto first = h.view.typesetLayouts;
+    for (int i = 0; i < 4; ++i) h.frame();
+    const auto again = h.view.typesetLayouts;
+    std::fprintf(stderr, "balance layouts: first frames %zu, four more frames %zu\n", first, again - first);
+    CHECK(first > 0);
+    CHECK(again == first);
+    h.extent = h.view.extent = {1000, 2000};
+    h.frame();
+    h.frame();
+    const auto resized = h.view.typesetLayouts;
+    for (int i = 0; i < 4; ++i) h.frame();
+    CHECK(resized > again);
+    CHECK(h.view.typesetLayouts == resized);
+}
+
 void workLinesClipAtReplyWidth() {
     for (const float viewport : {650.f, 1000.f, 1600.f}) {
         Harness h;
@@ -9661,7 +9688,7 @@ int promptMarkdownCost() {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
-    if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
@@ -10398,6 +10425,7 @@ int main(int argc, char** argv) {
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
     sentBubblesBalanceShortWraps();
+    sentBalanceMeasuresOnce();
     workLinesClipAtReplyWidth();
     warningsUseReplyWidthFromTheLeft();
     conversationBubblesAndSignInCard();

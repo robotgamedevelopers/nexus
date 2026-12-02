@@ -2400,7 +2400,8 @@ struct Builder {
 
     // Narrowest border-box max-width that keeps a sent bubble's line count, for two to four lines (CSS text-wrap:
     // balance). Zero keeps today's cap: one line, five or more, a quote (its bar indents the text), or a word already
-    // wider than the cap (that wrap still splits inside the word). The face is the one the bubble draws.
+    // wider than the cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
+    // per text, face and room (View::balancedWidths): a round that draws the bubble again makes no text layout.
     float balancedSentMaxWidth(const Tab& tab, std::string_view text) {
         if (text.empty() || text.starts_with('>') || text.find("\n>") != std::string_view::npos) return 0;
         const float pad = look.ui.bubble_padding_x * k();
@@ -2409,6 +2410,23 @@ struct Builder {
         const auto role = look.transcriptStyle.personBold ? PrKitTextRole_Strong : PrKitTextRole_Body;
         PrTextFont* font = kit->fonts[role];
         if (!font) return 0;
+        std::string key;
+        key.reserve(text.size() + 32);
+        const auto face = prTextFontStyle(font);
+        key.append(reinterpret_cast<const char*>(&font), sizeof font);
+        key.append(reinterpret_cast<const char*>(&face.size), sizeof face.size);
+        key.append(reinterpret_cast<const char*>(&face.weight), sizeof face.weight);
+        key.append(reinterpret_cast<const char*>(&innerCap), sizeof innerCap);
+        key.append(reinterpret_cast<const char*>(&pad), sizeof pad);
+        key.append(text);
+        if (const auto found = view.balancedWidths.find(key); found != view.balancedWidths.end()) return found->second;
+        const float width = measureBalancedWidth(text, font, innerCap, pad);
+        if (view.balancedWidths.size() >= 512) view.balancedWidths.clear();
+        view.balancedWidths.emplace(std::move(key), width);
+        return width;
+    }
+
+    float measureBalancedWidth(std::string_view text, PrTextFont* font, float innerCap, float pad) {
         if (!view.windowShaper && !fallbackTabShaper)
             fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
         auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
@@ -2417,8 +2435,12 @@ struct Builder {
         const auto linesAt = [&](float width) {
             const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width};
             prTextLayoutSet(tabLayout.get(), &desc);
+            ++view.typesetLayouts;
             return prTextLayoutLineCount(tabLayout.get());
         };
+        // The line count first: a bubble of one line or of five and more is settled by one layout.
+        const uint32_t lines = linesAt(innerCap);
+        if (lines < 2 || lines > 4) return 0;
         float longest = 0;
         for (size_t i = 0; i < text.size();) {
             size_t j = i;
@@ -2426,13 +2448,12 @@ struct Builder {
             if (j > i) {
                 const PrTextLayoutDesc desc{.text = sv(text.substr(i, j - i)), .font = font, .shaper = shaper};
                 prTextLayoutSet(tabLayout.get(), &desc);
+                ++view.typesetLayouts;
                 longest = std::max(longest, prTextLayoutExtent(tabLayout.get()).x);
             }
             i = j < text.size() ? j + 1 : j;
         }
         if (longest > innerCap + 0.5f) return 0;
-        const uint32_t lines = linesAt(innerCap);
-        if (lines < 2 || lines > 4) return 0;
         int lo = std::max(1, int(std::ceil(longest)));
         int hi = std::max(lo, int(std::floor(innerCap)));
         while (lo < hi) {
