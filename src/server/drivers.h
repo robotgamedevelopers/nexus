@@ -107,6 +107,11 @@ public:
         virtual void killGroup(pid_t pid, int sig) = 0;
         virtual bool exited(pid_t pid) = 0;
         virtual std::string reap(pid_t pid) = 0;
+        // This user's processes, for following each driver's tree (server/driver_jobs.h). A host with no OS
+        // processes (the walks' fakes) lists none, and nothing is followed.
+        virtual std::vector<ProcRow> processes() { return {}; }
+        // One signal to one process (an ended driver's job, by the pid processes() listed).
+        virtual void killOne(pid_t pid, int sig) { (void)pid; (void)sig; }
     };
 
     struct Options {
@@ -307,6 +312,7 @@ private:
         std::optional<Millis> brokenSince;  // its output ended, or its input stopped taking bytes
         std::string broken;             // which: "output" or "input"
         bool brokenTold = false;        // the supervisor was told
+        Tracked tracked;                // every process it started, seen so far (server/driver_jobs.h track)
     };
     struct Slot {
         explicit Slot(Supervisor s) : sup(std::move(s)) {}
@@ -377,6 +383,24 @@ private:
         int sig = 0;
     };
     std::vector<Held> held_;
+    // An ended driver's processes, sent SIGTERM at its exit and SIGKILLed at `deadline` (Timing::termGrace) if
+    // still running (models/DriverEnd.tla Sweep). alive() stays true while one waits, so a stopping server ends them
+    // before it exits.
+    struct Sweep {
+        sync::SessionId id = 0;
+        EndPlan plan;   // what the end signalled (planEnd): its targets are what the sweep may end
+        Millis deadline = 0;
+    };
+    std::vector<Sweep> sweeps_;
+    Millis nextLook_ = 0;       // the next look at the drivers' trees (kJobRefreshMs)
+    // A look at the running drivers' trees now (track): every one's, or `only`'s.
+    void lookAtTrees(Process* only = nullptr);
+    // The driver of `t` (exited, not yet collected) ends: its tree looked at once more, every process of it signalled
+    // SIGTERM (its own group gets SIGKILL from collect), a sweep set for what outlives the grace, one line logged and,
+    // for background jobs outside its group, a notice in the session and a note for the AI's next send.
+    void endTree(sync::SessionId id, Slot& t, Output& out, Millis now);
+    // SIGKILL for every sweep whose grace has passed, or for all of them (`all`: the server is ending them now).
+    void sweep(Millis now, bool all);
     // The drivers' asks for secrets read this round, for the hub once every slot is served.
     struct Ask {
         sync::SessionId id = 0;
