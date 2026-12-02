@@ -1755,7 +1755,7 @@ jobs:
   # The Python tests that need a vendor's own CLI on a real Mac (.github/python-vendor-tests.txt: codex, which the fleet
   # Mac has). Those that need agy, grok or Muse run nowhere: no CI machine carries them
   # (.github/python-no-runner-tests.txt). The Mac tests that need no CLI run on every pull request (ci.yml python-macos),
-  # and server-policy runs every other Python test. No test here needs a key
+  # and server-policy and server-policy-rpc run every other Python test. No test here needs a key
   # or a sign-in. .github/python-tests.py fails on any skip, so a CLI missing from the runner fails this job by name.
   python-native:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' python-native '))

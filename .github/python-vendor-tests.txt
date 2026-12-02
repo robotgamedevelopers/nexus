@@ -1,7 +1,7 @@
 # The Python tests that need a vendor's own CLI on a real Mac: codex, which the fleet's CI Mac has. They run only in the
 # nightly python-native job. The Mac tests that need no CLI are .github/python-mac-tests.txt's (every pull request,
 # python-macos); those that need a harness no CI machine carries (agy, grok, Muse) are
-# .github/python-no-runner-tests.txt's, run by no job; server-policy runs every other test. A test lives in exactly one
+# .github/python-no-runner-tests.txt's, run by no job; server-policy and server-policy-rpc run every other test. A test lives in exactly one
 # list. A row naming a test that does not exist fails the run, and so does any skip. None of these tests needs a key or
 # a sign-in: they use fixture tokens, a local fixture issuer on 127.0.0.1, or a login started in a clean home and
 # abandoned.

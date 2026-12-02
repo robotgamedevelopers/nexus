@@ -1,7 +1,7 @@
 # The Python tests that need a real Mac but no vendor CLI: macOS Seatbelt or a case-insensitive file system (APFS's
 # default). They run on every pull request in ci.yml's python-macos job on the macOS fleet runner; the ones that need a
-# vendor's CLI are .github/python-vendor-tests.txt's (the nightly's python-native job), and server-policy runs every
-# other test on Linux. A test lives in exactly one of the three. .github/python-tests.py reads this file: a row naming
+# vendor's CLI are .github/python-vendor-tests.txt's (the nightly's python-native job), and server-policy and
+# server-policy-rpc run every other test on Linux. A test lives in exactly one of the three. .github/python-tests.py reads this file: a row naming
 # a test that does not exist fails the run, and so does any skip. None of these tests needs a key or a sign-in.
 #
 # <start directory> <unittest id>

@@ -40,7 +40,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `macos`: macOS Debug.
 - `linux`: Linux (nexus-server, the link, the window's logic).
 - `tailscale.yml`: the shim's unit tests, macOS and Linux.
-- `server-policy`: the Python tests.
+- `server-policy` and `server-policy-rpc`: the Python tests, side by side: the policy host's (with the Go helpers' unit tests) and the rpc drivers'. `.github/python-tests.py` runs each test in its own worker process, one per core, and lists the slowest at the end.
 - `python-macos`: the Python tests that need a real Mac and no vendor CLI (`.github/python-mac-tests.txt`).
 - `claude-driver`: the Claude driver's own unit tests.
 - `go-functional`: the Go helpers' tests on Linux: the toolkit's unit tests, and the functional tests (`-tags functional`) of the nova-tools runner, nexus_secrets on a real store and the sandbox's Linux wall. `.github/go-tests.sh` fails a failed, skipped or empty run. `go-functional-macos`: the sandbox's macOS wall.
@@ -82,7 +82,7 @@ a tool the harness refuses for a reason the schema check does not know. So every
 driver against an offline fake of its harness and requires the harness's toolbox to build from the driver's own MCP
 server, with every binding on, and a turn to be answered:
 
-- `drivers/rpc/test_harness_smoke.py` (the `server-policy` job): Codex, Antigravity, Grok and Muse, each the real rpc
+- `drivers/rpc/test_harness_smoke.py` (the `server-policy-rpc` job): Codex, Antigravity, Grok and Muse, each the real rpc
   driver over `fake_harness.py`, which at session open asks the driver's socket `initialize` and `tools/list`, as the
   harness does, and refuses the toolbox as the harness does (arguments that are not an object; for Antigravity a
   pattern Go's regexp lacks), ending the session with Antigravity's own error. Its reversed witness plants the
