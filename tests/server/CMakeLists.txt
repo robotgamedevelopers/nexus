@@ -660,7 +660,7 @@ if(NOT WIN32)
     target_link_libraries(builds_functional PRIVATE nexus_builds)
     target_compile_options(builds_functional PRIVATE ${warnings})
     foreach(case place_and_switch crash_place crash_switch crash_prune two_places two_switches refusals
-                 prune_in_use disk_full unkept_locks hold help one_program)
+                 prune_in_use disk_full unkept_locks hold help one_program stand_in)
         add_test(NAME builds_functional_${case} COMMAND builds_functional ${case}
                  ${CMAKE_CURRENT_BINARY_DIR}/builds-${case})
         set_tests_properties(builds_functional_${case} PROPERTIES LABELS functional TIMEOUT 120)

@@ -6,6 +6,7 @@
 #include "accounts/registry.h"
 #include "driver/protocol.h"
 #include "server/sha256.h"
+#include "server/stand_in_markers.h"
 #include "store/fs.h"
 #include "store/store.h"
 #include "sync/formats.h"
@@ -812,6 +813,56 @@ struct Builds::Run {
         return finish(why);
     }
 
+    // Refuses a tree whose program holds a word of the client lock's stand-in authenticator (stand_in_markers.h): such an
+    // app unlocks with no real check and is never handed out. Every program file the tree has as a file (the app's
+    // executable, bin/nexus, bin/nexus-server) is read whole and searched; a link is the file it leads to.
+    static Status refuseStandIn(int root, const std::string& tree) {
+        const std::vector<std::string> words = standInMarkers();
+        for (const char* program : {kAppProgram, kBinProgram, kProgram}) {
+            struct stat st;
+            if (::fstatat(root, program, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
+                continue;
+            }
+            // Streamed (the program is tens of megabytes), the last words-1 bytes kept across reads.
+            Fd fd(::openat(root, program, O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+            if (fd.get() < 0) {
+                return osError("open", tree + "/" + program);
+            }
+            std::size_t longest = 0;
+            for (const std::string& w : words) {
+                longest = std::max(longest, w.size());
+            }
+            std::string window;
+            char buf[65536];
+            for (;;) {
+                const ssize_t n = ::read(fd.get(), buf, sizeof buf);
+                if (n < 0 && errno == EINTR) {
+                    continue;
+                }
+                if (n < 0) {
+                    return osError("read", tree + "/" + program);
+                }
+                if (n == 0) {
+                    break;
+                }
+                window.append(buf, std::size_t(n));
+                for (const std::string& w : words) {
+                    if (window.find(w) != std::string::npos) {
+                        return Status::refused(tree + "/" + program + " holds the client lock's stand-in "
+                                               "authenticator (stand-in-authenticator: found `" + w + "`), which "
+                                               "unlocks with no real check: it is a build with "
+                                               "NEXUS_TEST_AUTHENTICATOR on, never placed; build it with that "
+                                               "option OFF and place that");
+                    }
+                }
+                if (window.size() >= longest) {
+                    window.erase(0, window.size() - (longest - 1));
+                }
+            }
+        }
+        return Status::ok();
+    }
+
     int place(const std::string& tree, const std::string& evidencePath) {
         // Read before the lock: the tree is there and holds only what a build may; the evidence reads and passed.
         Fd src(::open(tree.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
@@ -820,6 +871,10 @@ struct Builds::Run {
         }
         std::vector<std::string> parts;
         Status s = treeParts(src.get(), tree, &parts, false);
+        if (!s.is_ok()) {
+            return end(s);
+        }
+        s = refuseStandIn(src.get(), tree);
         if (!s.is_ok()) {
             return end(s);
         }
