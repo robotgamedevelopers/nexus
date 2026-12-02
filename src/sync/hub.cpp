@@ -600,10 +600,15 @@ std::string Hub::busStatus(SessionId from, const std::string& action) {
                 named |= bit(*k);
                 at = comma + 1;
             }
-            off = on ? (off & ~named) : (off | named);
-            std::string problem;
-            if (!store_.commit(0, {}, "nexus:notify:" + ai, std::uint64_t(off) + 1, &problem))
-                return "Not kept: " + problem;
+            const KindsOff next = on ? (off & ~named) : (off | named);
+            for (unsigned i = 0; i < static_cast<unsigned>(NoteKind::Count); ++i) {
+                const auto kind = static_cast<NoteKind>(i);
+                if ((off & bit(kind)) == (next & bit(kind))) continue;
+                const std::string key = "nexus:notify:" + ai + ":" + kindName(kind);
+                std::string problem;
+                if (!store_.commit(0, {}, key, store_.applied(key) + 1, &problem)) return "Not kept: " + problem;
+            }
+            off = next;
             friendNotes_.turnedOff(ai, off);
         }
         std::string onList, offList;
@@ -768,8 +773,13 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
 }
 
 KindsOff Hub::notifyOff(const std::string& ai) const {
-    const std::uint64_t stored = store_.applied("nexus:notify:" + ai);
-    return stored == 0 ? 0 : static_cast<KindsOff>(stored - 1);
+    // Each kind's own counter in the store: every turn of it off or back on moves it by one (the store's counters only
+    // go up by one), so an odd count is off.
+    KindsOff off = 0;
+    for (unsigned i = 0; i < static_cast<unsigned>(NoteKind::Count); ++i)
+        if (store_.applied("nexus:notify:" + ai + ":" + kindName(static_cast<NoteKind>(i))) % 2 == 1)
+            off |= bit(static_cast<NoteKind>(i));
+    return off;
 }
 
 bool Hub::sessionWorking(SessionId id) const {

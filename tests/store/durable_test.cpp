@@ -971,21 +971,28 @@ void test_friend_notes() {
         notes.observe(now += 1000, {ada, bo, cy, dee}, {}, offOf);
         const auto wake = notes.toWake([&](const std::string& name) { return name == "bo"; });
         CHECK((wake == std::vector<std::string>{"ada", "cy"}));
-        CHECK(notes.take("ada", now, false) == std::vector<std::string>{"New AI joined: dee. Say hello."});
+        CHECK(notes.take("ada", now, false) == std::vector<std::string>{"New AI joined: dee (model opus). Say hello."});
         CHECK(notes.take("bo", now, true).empty());
         // A message stuck past kStuckMs: to its sender only, once.
         notes.observe(now += 1000, {ada, bo, cy, dee}, {{"nx-1-x", "ada", "bo"}}, offOf);
         notes.observe(now += 1000, {ada, bo, cy, dee}, {{"nx-1-x", "ada", "bo"}}, offOf);
-        CHECK(notes.held().contains("ada") && notes.held().at("ada").events.size() == 1 &&
-              notes.held().at("ada").events[0].kind == NoteKind::Delivery && !notes.held().contains("cy"));
+        const auto kindsHeld = [&](const std::string& to) {
+            std::string out;
+            if (notes.held().contains(to))
+                for (const auto& e : notes.held().at(to).events) out += std::string(sync::kindName(e.kind)) + " ";
+            return out;
+        };
+        CHECK(kindsHeld("ada") == "working delivery ");      // bo's start, and its own message stuck, once
+        CHECK(kindsHeld("cy").find("delivery") == std::string::npos);
         // At most kMaxHeld held, and the note says how many went.
         for (int i = 0; i < 60; ++i) {
             dee.state = i % 2 ? "idle" : "working";
             notes.observe(now += 10, {ada, bo, cy, dee}, {}, offOf);
         }
-        CHECK(notes.held().at("cy").events.size() == sync::kMaxHeld);
-        const auto capped = notes.take("cy", now + sync::kCoalesceMs, false);
+        CHECK(notes.held().at("bo").events.size() == sync::kMaxHeld);
+        const auto capped = notes.take("bo", now + sync::kCoalesceMs, false);
         CHECK(capped.size() == 2 && capped[1].find("earlier changes let go") != std::string::npos);
+        CHECK(capped[0] == "New AI joined: dee (model opus). Say hello.");
     }
     CHECK(sync::kindNamed("credits-low") == NoteKind::CreditsLow && !sync::kindNamed("pips"));
 }
