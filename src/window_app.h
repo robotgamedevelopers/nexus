@@ -186,7 +186,7 @@ struct TranscriptStyle {
     float glyphPeak = 1, glyphSeconds = 0.4f, glyphStagger = 0.055f;
     float personFlashPeak = 1, personFlashSeconds = 0.45f;
     float replyWidth = 100.0f / 1.5f;
-    float replyMeasure = 75.f; // characters; AI reply paragraphs and bullets share this line (reply_measure)
+    float replyMeasure = 160.f; // characters; AI reply paragraphs and bullets share this line (reply_measure)
     std::optional<unsigned> scannerInk;
     float highlightEnergy = 2.5f, highlightSeconds = 4, flashSeconds = 0.22f;
     MotionCurve scannerCurve{{0, 0}, {0.5, 1}, {1, 0}};

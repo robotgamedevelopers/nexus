@@ -908,24 +908,6 @@ struct Builder {
         return prUiElement(ui, parent, key, style(ui, look, p), flags);
     }
 
-    PrLayoutNode personBubble(PrLayoutNode row, Part part) {
-        const auto bubble = element(row, part);
-#if NEXUS_PROCESSES  // Desktop clients, including windowed mode.
-        const PrLayoutCalcNode cap[] = {
-            prLayoutCalcOperation(PrLayoutCalcOp_Min, 2),
-            prLayoutCalcLeaf(PrLayoutCalcLeaf_Percent, look.ui.person_bubble_max_percent),
-            prLayoutCalcLeaf(PrLayoutCalcLeaf_Px, view.extent.x * look.ui.desktop_person_viewport_percent / 100),
-        };
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
-        auto& group = record.groups[PrLayoutGroup_Box];
-        auto box = prLayoutBoxStyleRecord(tree, group);
-        box.maxWidth = prLayoutLengthIntern(tree, cap, 3);
-        group = prLayoutBoxStyleIntern(tree, &box);
-        prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
-#endif
-        return bubble;
-    }
-
     PrLayoutNode label(PrLayoutNode parent, std::string_view text, PrKitTextStyle s) {
         return prKitLabel(kit, parent, PrKitLabel{.key = 0, .text = sv(text)}, s);
     }
@@ -2137,12 +2119,7 @@ struct Builder {
         // Characters of the body face are about half its size wide.
         const float perChar = 0.5f * look.ui.body_size * s;
         const float maxPercent = kind == EntryKind::Person ? look.ui.person_bubble_max_percent : look.ui.bubble_max_percent;
-        float maxWidth = items.width * maxPercent / 100;
-#if NEXUS_PROCESSES
-        if (kind == EntryKind::Person)
-            maxWidth = std::min(maxWidth, view.extent.x * look.ui.desktop_person_viewport_percent / 100);
-#endif
-        const float width = std::max(maxWidth - 2 * look.ui.bubble_padding_x * s, 1.0f);
+        const float width = std::max(items.width * maxPercent / 100 - 2 * look.ui.bubble_padding_x * s, 1.0f);
         const float pad = 2 * look.ui.bubble_padding_y * s;
         const float rows = float(items.lines[i]) + std::floor(float(items.chars[i]) * perChar / width);
         return rows * look.ui.line_pitch * s + pad + gap;
@@ -2381,17 +2358,13 @@ struct Builder {
         return (itemsOf(tab).width - panelPadding) * look.transcriptStyle.replyWidth / 100;
     }
 
-    // The width inside a person's bubble at its widest (personBubble's cap, less its padding either side): an image as
-    // wide as that fills the bubble's text width whatever the text.
+    // The width inside a person's bubble at its widest (Part::PersonBubble's max-width, less its padding either side):
+    // an image as wide as that fills the bubble's text width whatever the text.
     float personRoom(const Tab& tab) {
         float entry = itemsOf(tab).width;
         if (look.transcriptStyle.conversationPanel)
             entry -= leftEdgeInset(look, k()) + caretInset(look.prompt, -look.prompt.caretOffsetY, k());
-        float widest = entry * look.ui.person_bubble_max_percent / 100;
-#if NEXUS_PROCESSES
-        widest = std::min(widest, view.extent.x * look.ui.desktop_person_viewport_percent / 100);
-#endif
-        return widest - 2 * look.ui.bubble_padding_x * k();
+        return entry * look.ui.person_bubble_max_percent / 100 - 2 * look.ui.bubble_padding_x * k();
     }
 
     // The border-box max-width of a sent bubble, balanced over all its lines at once: the one width that balances all
@@ -3671,7 +3644,7 @@ struct Builder {
                     continues(items, i) ? Part::ContinuedReply : Part::ReplyRow, 0, key);
                 const std::string_view switched = switchLine(e);
                 PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
-                    e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) :
+                    e.kind == EntryKind::Person ? element(entry, Part::PersonBubble) :
                     element(entry, switched.empty() ? Part::CaptionBubble : Part::SwitchBubble);
                 if (!switched.empty()) {
                     // The account switch: one line, "Switched to <email>", bold white in the blue bubble (Glenn,
@@ -4233,7 +4206,7 @@ struct Builder {
         }
         const auto pendingBubble = [&](const std::string& text) {
             const auto row = element(column, Part::Entry);
-            const auto bubble = personBubble(row, Part::PendingBubble);
+            const auto bubble = element(row, Part::PendingBubble);
             const auto& settings = look.transcriptStyle;
             const bool animate = idleAnimation(view.lastInput);
             const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
@@ -4267,14 +4240,14 @@ struct Builder {
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
             const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
-            const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
+            const auto bubble = element(element(column, Part::Entry), Part::PersonBubble);
             const auto left = sentPictures(bubble, tab, text, shown);
             if (left == shown) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;
-            const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
+            const auto bubble = element(element(column, Part::Entry), Part::PersonBubble);
             const auto left = sentPictures(bubble, tab, sendingBubble.text, sendingBubble.text);
             if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
@@ -7115,6 +7088,30 @@ PrKitTheme windowTheme(PrFontSet* fonts, bool overlay, int steps, float opacity,
     return theme;
 }
 
+namespace {
+
+// The styles as the policy gives them, at what this screen asks for. The prompt and the column take the share of the
+// prompt width this screen takes (View::columnScale). On iOS and iPadOS the AI's replies and the person's messages take
+// the column's whole width (View::fullWidthMessages); a desktop keeps the policy's two thirds (reply_width,
+// person_bubble_max_percent).
+PromptStyle askedPromptOf(const View& view) {
+    PromptStyle prompt = view.windowApp.surface.prompt;
+    prompt.width *= view.columnScale;
+    return prompt;
+}
+TranscriptStyle askedTranscriptOf(const View& view) {
+    TranscriptStyle transcript = view.windowApp.transcriptStyle;
+    if (view.fullWidthMessages) transcript.replyWidth = 100;
+    return transcript;
+}
+UiMetrics askedUiOf(const View& view) {
+    UiMetrics ui = view.windowApp.surface.ui;
+    if (view.fullWidthMessages) ui.person_bubble_max_percent = 100;
+    return ui;
+}
+
+} // namespace
+
 bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     Look& look = *view.look;
     const auto& surface = view.windowApp.surface;
@@ -7123,23 +7120,19 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         view.board->setBackgroundUpdates(surface.flags.dashboard_background_updates);
         view.board->setRetrySeconds(surface.ui.dashboard_retry_seconds);
     }
-    const bool uiChanged = look.ui != surface.ui || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
-    const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != surface.ui;
+    const UiMetrics askedMetrics = askedUiOf(view);
+    const bool uiChanged = look.ui != askedMetrics || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
+    const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != askedMetrics;
     const bool opacityChanged = look.overlay && look.overlayOpacity != view.windowApp.overlayOpacity;
-    // The prompt as the policy gives it, at the share of its width this screen takes (View::columnScale).
-    PromptStyle askedPrompt = view.windowApp.surface.prompt;
-    askedPrompt.width *= view.columnScale;
-    // The transcript as the policy gives it, with the replies at the column's full width where the view asks for it
-    // (View::fullWidthReplies).
-    TranscriptStyle askedTranscript = view.windowApp.transcriptStyle;
-    if (view.fullWidthReplies) askedTranscript.replyWidth = 100;
+    const PromptStyle askedPrompt = askedPromptOf(view);
+    const TranscriptStyle askedTranscript = askedTranscriptOf(view);
     const bool cardChanged = look.messageCard != view.windowApp.messageCard || look.tabs != view.windowApp.surface.tabs || look.prompt != askedPrompt;
     const bool transcriptChanged = look.transcriptStyle != askedTranscript;
     if (!scaleChanged && !opacityChanged && !cardChanged && !transcriptChanged && !uiChanged) return false;
     if (scaleChanged || cardChanged) view.tabWidths.clear();
     if (opacityChanged || cardChanged || transcriptChanged || uiChanged) {
         if (uiChanged || transcriptChanged) view.items.clear();
-        look.ui = surface.ui;
+        look.ui = askedMetrics;
         look.colors = surface.colors;
         look.words = surface.words;
         if (look.fonts != surface.fonts) { view.clockFont.reset(); view.connectingFont.reset(); }
@@ -7244,9 +7237,9 @@ PrStringView cutText(PrStringView text, std::size_t room) {
 }
 
 bool windowWantsFrame(const View& view) {
-    return view.look->ui != view.windowApp.surface.ui || view.look->colors != view.windowApp.surface.colors ||
+    return view.look->ui != askedUiOf(view) || view.look->colors != view.windowApp.surface.colors ||
            view.look->words != view.windowApp.surface.words || view.look->fonts != view.windowApp.surface.fonts ||
-           view.look->prompt != view.windowApp.surface.prompt || view.look->tabs != view.windowApp.surface.tabs || view.look->transcriptStyle != view.windowApp.transcriptStyle ||
+           view.look->prompt != askedPromptOf(view) || view.look->tabs != view.windowApp.surface.tabs || view.look->transcriptStyle != askedTranscriptOf(view) ||
            view.look->messageCard != view.windowApp.messageCard || view.look->textSteps != view.askedTextSteps ||
            (view.look->overlay && view.look->overlayOpacity != view.windowApp.overlayOpacity) || view.breathing || view.energyAnimating || view.cutComing;
 }
