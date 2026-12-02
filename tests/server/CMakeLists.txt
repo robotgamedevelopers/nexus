@@ -920,7 +920,7 @@ if(NOT WIN32)
                           PROPERTY TraceUnfinished WALK ${seed} 600)
     endforeach()
     foreach(fault_seed no-lock:1 no-sync:1 in-memory-only:1 stop-cuts:1
-                       allow-untested:1 serve-broken:1 cut-at-deadline:1 agents-ignored:7 defer-stops:8)
+                       allow-untested:1 serve-broken:1 cut-at-deadline:1 agents-ignored:13 defer-stops:8)
         string(REPLACE ":" ";" fs "${fault_seed}")
         list(GET fs 0 fault)
         list(GET fs 1 seed)

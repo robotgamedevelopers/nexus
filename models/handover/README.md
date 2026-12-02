@@ -154,7 +154,7 @@ reaches the end): all 11 C++ faults (`tlc_handover_trace_*_rejected`):
 | `stop-cuts` | 1 | 534 | `drain` stops non-legacy server instead of draining |
 | `serve-broken` | 1 | 97 | broken build answers `SERVING` |
 | `cut-at-deadline` | 1 | 536 | the server exits (`srv_exit`) past its deadline with work running |
-| `agents-ignored` | 7 | 286 | the server exits (`srv_exit`) while a background agent runs |
+| `agents-ignored` | 13 | 92 | the server exits (`srv_exit`) while a background agent runs |
 | `defer-stops` | 8 | 159 | `drain_wait` of a plain `to` stops the server after its `withdraw` |
 | `hold-lock-start` (`--agent`) | 1 | 179 | `start` kicks the agent but keeps the lock instead of going to `await` |
 | `stop-marks` (`--agent`) | 10 | 33 | the stop of `drain_wait` leaves `supervise/stopped` and the supervisor does not start |
