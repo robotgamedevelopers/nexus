@@ -78,7 +78,9 @@ constexpr std::size_t kMaxDriverInput = 2 * (driver::kMaxQueued + 2) * driver::k
 // The harnesses a driver adopted from an older build is retired at idle for (Drivers::Options::retireAtIdle): the rpc
 // driver's (drivers/rpc). Its harness's process lives on between turns only while child agents or background programs
 // it counts run, or their results wait, and it says busy all that while; with neither, no process of the harness's is
-// alive, so a retirement cuts nothing (a Codex code-mode cell, which Codex 0.167.2's app server reports to no one,
+// alive but Antigravity's parked one, which runs nothing (the driver ends it the moment it does work of its own:
+// driver.PARKS, models/RpcChildAgents.tla ParkedQuiet), so a retirement cuts nothing (a Codex code-mode cell, which
+// Codex 0.167.2's app server reports to no one,
 // ends with the app server at its turn's end: drivers/rpc/fixtures/codex-0.167.2-code-mode-cell.json). Never
 // Claude: Claude Code keeps Monitor watchers (ambient tasks) and session schedules (CronCreate, ScheduleWakeup, /loop)
 // alive between turns, and its driver reports neither.

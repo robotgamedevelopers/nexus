@@ -8,7 +8,8 @@
 (* RpcChildAgents.tla. The trace is written by                             *)
 (* drivers/rpc/child_agents_walk.py as RpcChildAgentsTraceData.tla beside   *)
 (* this module; each seed walks one harness (seed mod 4: Codex, Grok, Muse, *)
-(* Antigravity), and TraceKeeps says whether that harness keeps its host.  *)
+(* Antigravity), and TraceKeeps and TraceParks say whether that harness    *)
+(* keeps its host for its agents, or parks it.                             *)
 (* Each record names the step and the state after it; TraceMatches        *)
 (* requires the spec's to equal the code's, and a step the spec cannot     *)
 (* take is a deadlock. The model's invariants are checked on the trace.    *)
@@ -35,10 +36,11 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, RpcChildAgentsTraceData
 
-VARIABLES turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up, i
+VARIABLES turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
+          falseRestart, i
 
 M == INSTANCE RpcChildAgents WITH Agents <- TraceAgents, MaxTurn <- TraceMaxTurn, MaxWork <- TraceMaxWork,
-                                  Keeps <- TraceKeeps
+                                  Keeps <- TraceKeeps, Parks <- TraceParks
 
 ASSUME Len(Trace) >= 1
 
@@ -64,7 +66,8 @@ TraceMatches ==
              /\ reported = r.reported /\ busy = r.busy /\ hq = r.hq /\ dq = r.dq /\ sOpen = r.sOpen
              /\ sCount = r.sCount /\ sBusy = r.sBusy
 
-traceVars == <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up, i>>
+traceVars == <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
+               falseRestart, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -82,4 +85,6 @@ DrainSafe == M!DrainSafe
 NeverUnder == M!NeverUnder
 ShownCovers == M!ShownCovers
 ZeroWhenIdle == M!ZeroWhenIdle
+ParkedQuiet == M!ParkedQuiet
+NoFalseRestart == M!NoFalseRestart
 =============================================================================
