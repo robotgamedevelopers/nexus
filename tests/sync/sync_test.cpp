@@ -3319,7 +3319,8 @@ void primary_chat_follows_its_session() {
     CHECK(model.tab_count() == 1);
     if (model.tab_count() != 1) return;
     const auto tabId = model.tab(0).id;
-    CHECK(model.tab(0).name == primary && model.tab(0).displayName() == "Chat");
+    // Named for its harness's product (Glenn, 2026-12-01: "the name according to each harness"), never "Chat".
+    CHECK(model.tab(0).name == primary && model.tab(0).displayName() == "Claude");
     CHECK(sessionOf(model, 0, mirror) == 7 && model.tab(0).transcript.size() == 1 &&
           model.tab(0).transcript.front().text == "Hello");
 
@@ -3394,10 +3395,75 @@ void replacement_primary_starts_with_its_own_transcript() {
     CHECK(model.tab_count() == 1);
     if (model.tab_count() != 1) return;
     const auto& chat = model.tab(0);
-    CHECK(chat.displayName() == "Chat" && mirror.session(chat.id) == 15);
+    CHECK(chat.displayName() == "Claude" && mirror.session(chat.id) == 15);
     CHECK(chat.transcript.size() == 1 && chat.transcript.front().text == "New reply");
     CHECK(chat.draft.empty() && chat.queue.empty());
     CHECK(mirror.seen(chat.id).next == 1 && mirror.open(chat.id) == nullptr);
+}
+
+// The primary conversation's tab (docs/accounts.md, "An AI's name"): a fresh install's one tab is called by its harness's
+// product, "Claude", "ChatGPT", "Gemini", "Grok" or "Muse" (Glenn, 2026-12-01), never "Chat"; by the name its AI goes
+// by when setup was given one (the server's primary_name, through the wire); a rename relabels the same tab and keeps
+// its conversation; a harness nexus does not know keeps "Chat". The tab's name, its identity, stays kPrimaryChat.
+void primary_tab_named_for_its_harness_or_its_ai() {
+    const std::string primary(kPrimaryChat);
+    const std::vector<std::pair<std::string, std::string>> products{
+        {"claude", "Claude"}, {"codex", "ChatGPT"}, {"antigravity", "Gemini"}, {"grok", "Grok"}, {"muse", "Muse"},
+        {"someday", "Chat"}};
+    for (const auto& [harness, shown] : products) {
+        SessionInfo info{primary, harness, "main", {}, {}};
+        Sessions server({std::make_shared<const SessionView>(tailOf(3, info, {}, {}, Tail{}))});
+        server.setAIs({});
+        Sessions received;
+        received.apply_string(server.diff_from(received));
+        Model model({});
+        AIStrip strip;
+        Mirror mirror;
+        takeAIs(strip, model, mirror, received, {});
+        CHECK(model.tab_count() == 1);
+        if (model.tab_count() != 1) return;
+        CHECK(model.tab(0).name == primary && model.tab(0).displayName() == shown);
+    }
+
+    // Named at setup: the tab shows the name, carried by the wire; renamed later, the same tab, the same session.
+    SessionInfo named{primary, "claude", "main", {}, {}};
+    named.primaryName = "Rowan";
+    Sessions server({std::make_shared<const SessionView>(tailOf(4, named, {entry(EntryKind::AI, "Hi")}, {}, Tail{}))});
+    server.setAIs({});
+    Sessions received;
+    received.apply_string(server.diff_from(received));
+    CHECK(received.find(4) != nullptr && received.find(4)->info.primaryName == "Rowan");
+    Model model({});
+    AIStrip strip;
+    Mirror mirror;
+    takeAIs(strip, model, mirror, received, {});
+    mirror.apply(model, received);
+    CHECK(model.tab_count() == 1 && model.tab(0).displayName() == "Rowan");
+    const auto id = model.tab(0).id;
+    named.primaryName = "Ash";
+    Sessions renamed({std::make_shared<const SessionView>(tailOf(4, named, {entry(EntryKind::AI, "Hi")}, {}, Tail{}))});
+    renamed.shareAIs(server);
+    received.apply_string(renamed.diff_from(received));
+    takeAIs(strip, model, mirror, received, {});
+    mirror.apply(model, received);
+    CHECK(model.tab_count() == 1 && model.tab(0).id == id && model.tab(0).displayName() == "Ash");
+    CHECK(mirror.session(id) == 4 && model.tab(0).transcript.size() == 1);
+    // The name taken away: the product again.
+    named.primaryName.clear();
+    Sessions plain({std::make_shared<const SessionView>(tailOf(4, named, {entry(EntryKind::AI, "Hi")}, {}, Tail{}))});
+    plain.shareAIs(server);
+    received.apply_string(plain.diff_from(received));
+    takeAIs(strip, model, mirror, received, {});
+    CHECK(model.tab(0).id == id && model.tab(0).displayName() == "Claude");
+
+    // An AI's tab: its name; a second AI of a product, "Claude-2", shown "Claude 2"; a dashboard as it is.
+    Model ais({{"Rowan", ""}, {"Claude-2", ""}}, {"Gemini-2"});
+    for (std::size_t i = 0; i < ais.tab_count(); ++i) {
+        const Tab& t = ais.tab(i);
+        if (t.name == "Rowan") CHECK(t.displayName() == "Rowan");
+        if (t.name == "Claude-2") CHECK(t.kind == TabKind::AI && t.displayName() == "Claude 2");
+        if (t.name == "Gemini-2") CHECK(t.kind == TabKind::Dashboard && t.displayName() == "Gemini-2");
+    }
 }
 
 // The tab saved as selected waits for its AI: selected when the AI's tab arrives, unless the person chose a
@@ -3707,6 +3773,7 @@ const Case kCases[] = {
     {"strip_takes_only_a_change", strip_takes_only_a_change},
     {"primary_chat_follows_its_session", primary_chat_follows_its_session},
     {"replacement_primary_starts_with_its_own_transcript", replacement_primary_starts_with_its_own_transcript},
+    {"primary_tab_named_for_its_harness_or_its_ai", primary_tab_named_for_its_harness_or_its_ai},
     {"saved_tab_waits_for_its_ai", saved_tab_waits_for_its_ai},
     {"tab_given_waits_for_the_ais", tab_given_waits_for_the_ais},
     {"mirror_forgets_a_removed_tab", mirror_forgets_a_removed_tab},

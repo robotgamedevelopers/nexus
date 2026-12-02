@@ -43,6 +43,11 @@ target_link_libraries(steer_place_walk PRIVATE nexus_supervisor)
 target_include_directories(steer_place_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
 target_compile_options(steer_place_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk steer_place_walk)
+# Messages between AIs held, given and written in a turn by the hub and the recipient's supervisor (models/BusMail.tla).
+add_executable(bus_mail_walk bus_mail_walk.cpp)
+target_link_libraries(bus_mail_walk PRIVATE nexus_supervisor nexus_durable)
+target_compile_options(bus_mail_walk PRIVATE ${warnings})
+add_dependencies(supervisor_walk bus_mail_walk)
 
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
@@ -601,6 +606,27 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_steer_place_trace_faulty_late_rejected SteerPlaceTrace SteerPlaceTrace.cfg deadlock
          SIMPLEWALK steer_place_walk DATA SteerPlaceTraceData SEED 1 STEPS 400 FAULTY late)
+
+# Messages between AIs (models/BusMail.tla; AIs living in Nexus, 2026-12-01): none lost, none twice, in order, the
+# backlog in one turn, each with its send time, the startup text once, the restart notice only after a restart, and
+# what the sender is told true. The spec on three messages; each reversed witness of the code before it rejected (one
+# bug each: drop, busyError, overtake, oneByOne, arrival, everyTurn, kill, untracked); the hub's and the supervisor's
+# walks (bus_mail_walk) checked against the spec, and a walk whose hub is never told what was written rejected.
+tlc_test(tlc_bus_mail BusMail BusMail.cfg pass)
+foreach(pair Drop:NoLoss BusyError:ReceiptTrue Overtake:InOrder OneByOne:OneTurnForTheBacklog Arrival:SentStamped
+             EveryTurn:ContextOnce Kill:NoticeOnlyAfterRestart Untracked:StatusTrue)
+    string(REPLACE ":" ";" parts ${pair})
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
+    string(TOLOWER ${fault} lower)
+    tlc_test(tlc_bus_mail_witness_${lower} BusMail witnesses/WBusMail${fault}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3)
+    tlc_test(tlc_bus_mail_trace_seed_${seed} BusMailTrace BusMailTrace.cfg pass SIMPLEWALK bus_mail_walk
+             DATA BusMailTraceData SEED ${seed} STEPS 120)
+endforeach()
+tlc_test(tlc_bus_mail_trace_faulty_untracked_rejected BusMailTrace BusMailTrace.cfg deadlock
+         SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY untracked)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the
@@ -1491,7 +1517,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers ctest tree usage)
+foreach(group record drivers ctest tree usage name)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

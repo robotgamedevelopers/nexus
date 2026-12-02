@@ -22,6 +22,11 @@ StripTake AIStrip::take(Model& model, const Sessions& state) {
     const std::vector<SessionRef>& sessions = state.sessions();
     const SessionId newest = sessions.empty() ? 0 : sessions.back()->id;
     const SessionId primary = state.primaryChat();
+    // The primary conversation's tab is labelled as the server says now: its AI's own name, else its harness's
+    // product (Tab::displayName), which can change while the conversation stays (a rename, docs/accounts.md).
+    if (primary && primary == primary_) {
+        if (const auto* s = state.find(primary)) model.label_primary(s->info.harness, s->info.primaryName);
+    }
     if (any_ && known == known_ && primary == primary_) {
         if (known && state.aisList() == list_) {
             return out;
@@ -44,7 +49,10 @@ StripTake AIStrip::take(Model& model, const Sessions& state) {
             replacedActive = model.tab_count() && model.tab(model.active()).primaryChat();
             out.removed = model.remove_ais([](const Tab& tab) { return tab.primaryChat(); });
         }
-        if (primary) model.add_ai({kPrimaryChat, state.find(primary)->info.model});
+        if (primary) {
+            const auto& info = state.find(primary)->info;
+            model.add_ai({kPrimaryChat, info.model, info.harness, info.primaryName});
+        }
         primary_ = primary;
     }
     auto visible = aisOf(state, &out.dropped, &out.past);

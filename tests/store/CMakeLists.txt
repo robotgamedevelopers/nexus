@@ -52,7 +52,7 @@ foreach(group codec memfs journal journal_crash store ids store_crash driver mig
     set_tests_properties(store_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()
 foreach(group restart resend crash batch batch_flush take migrate kinds switch_notice_reconnect answer_reconnect bus_reconnect
-              bus_history native_bus bus_sent_time
+              bus_history native_bus bus_sent_time native_bus_held
               native_bus_outside close close_batch)
     add_test(NAME durable_unit_${group} COMMAND durable_test ${group})
     set_tests_properties(durable_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)

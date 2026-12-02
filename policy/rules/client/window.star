@@ -676,7 +676,9 @@ def handle(event, state, config):
         directory = config.get("nova_ais", {})
         ai = directory.get("ais", {}).get(account.get("ai", ""), {})
         provider = provider or ai.get("harness", "")
-        display = directory.get("providers", {}).get(provider, provider)
+        # The person's own word for the provider (nova-config), else the product the host names for it (Claude,
+        # ChatGPT, Gemini, Grok, Muse: accounts/product_names.h), else the provider's own name.
+        display = directory.get("providers", {}).get(provider, "") or account.get("product", "") or provider
         window = {
             "sign_in_heading": "Please sign in to " + display if display else "Please sign in",
             "sounds": config.get("sounds", {}),

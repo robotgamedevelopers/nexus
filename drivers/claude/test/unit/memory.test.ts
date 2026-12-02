@@ -245,7 +245,7 @@ void test('the check refuses a named memory directory that is not there, and mak
         realpath: (p) => p, listDir: () => undefined,
         exists: (p) => p === '/n/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude' || p === '/kept/memory',
         executable: () => undefined, readGrant: () => ({ mode: 0o600, text: '' }),
-        runVersion: () => Promise.resolve({ status: 0 }),
+        runVersion: () => Promise.resolve({ status: 0 }), tools: () => Promise.resolve([]),
     };
     const find = (): Account => accountOf('/Users/person', 'main');
     const run = (memory: string) => checkStart(['--account', 'main', '--cwd', '/work', '--memory-dir', memory, '--check'],
