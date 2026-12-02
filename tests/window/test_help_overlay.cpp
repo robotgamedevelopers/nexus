@@ -467,6 +467,17 @@ void resize() {
     Window w(PrVec2{1728, 1117});
     w.commandQuestion();
     w.frame();
+    // Three columns from the start, so that the narrow sizes below take columns away. How wide three are depends on the
+    // system's font: SF's fit 1728, DejaVu Sans's (Linux's default, a 595-pixel column against Liberation's 514) need
+    // more, so the window starts as wide as three of its measured columns, its gaps and its margins.
+    {
+        const auto& p = w.view.help.plan;
+        const float three = std::ceil(2 * p.margin + 3 * p.column + 2 * p.columnGap + 1);
+        if (three > w.extent.x) {
+            w.extent = PrVec2{three, w.extent.y};
+            w.frame();
+        }
+    }
     const int wide = w.view.help.plan.columns;
     CHECK(wide >= 3 && !w.view.help.plan.stacked);
     for (const PrVec2 size : {PrVec2{860, 1117}, PrVec2{2560, 1440}, PrVec2{1280, 800}, PrVec2{620, 900}}) {
