@@ -89,16 +89,6 @@ SessionId sessionOf(const Model& model, std::size_t i, const Mirror& mirror) {
     return mirror.session(model.tab(i).id);
 }
 
-std::vector<std::string> aisToEnsure(const Model& model) {
-    std::vector<std::string> out;
-    for (std::size_t i = 0; i < model.tab_count(); ++i) {
-        if (model.tab(i).kind == TabKind::AI && !model.tab(i).primaryChat()) {
-            out.push_back(model.tab(i).name);
-        }
-    }
-    return out;
-}
-
 bool aiNameShown(std::string_view name) {
     return accounts::isName(name);
 }

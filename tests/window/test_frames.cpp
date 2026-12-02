@@ -594,17 +594,6 @@ struct Window {
     }
 
     bool prUiFocusIsField() const { return view.secretField != kPrLayoutNodeNone && prUiFocus(ui) == view.secretField; }
-
-    // True if a line of the transcript reads `text` and shows whole in the transcript's view.
-    bool showsLine(const std::string& text) const {
-        const PrLayoutNode n = findText(view.transcript, text);
-        if (n == kPrLayoutNodeNone) {
-            return false;
-        }
-        const PrRect port = prLayoutRectToPx(prLayoutNodeBounds(tree, view.transcript, PrLayoutCoordinates_Viewport));
-        const PrRect b = prLayoutRectToPx(prLayoutNodeBounds(tree, n, PrLayoutCoordinates_Viewport));
-        return b.top >= port.top - 0.5f && b.bottom <= port.bottom + 0.5f;
-    }
 };
 
 // An AI's history of `count` entries, as the mirror leaves it in the model after a long conversation: the person's

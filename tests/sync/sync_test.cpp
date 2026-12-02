@@ -2947,13 +2947,6 @@ void take_prompt_rules() {
     CHECK(blankText("") && blankText(" \r\n\t\v\f") && !blankText(" a"));
 }
 
-void ensure_each_ai() {
-    Model m(ais2(), {"sprint"});
-    m.add_terminal();
-    CHECK((aisToEnsure(m) == std::vector<std::string>{"ada", "bo"}));
-    CHECK(aisToEnsure(Model({}, {"sprint"})).empty());
-}
-
 // ---- the AIs: the server's list over the wire, and the window's tabs from it ----
 
 std::string tabNames(const Model& m) {
@@ -3326,7 +3319,7 @@ void primary_chat_follows_its_session() {
     bound.shareAIs(empty);
     deliver(bound);
     CHECK(received.aisKnown() && received.ais().empty() && received.aisList() == roster);
-    CHECK(sent.empty() && aisToEnsure(model).empty());
+    CHECK(sent.empty());
     CHECK(model.tab_count() == 1);
     if (model.tab_count() != 1) return;
     const auto tabId = model.tab(0).id;
@@ -3767,7 +3760,6 @@ const Case kCases[] = {
     {"sessions_tail_carries_open_apart", sessions_tail_carries_open_apart},
     {"mirror_holds_open_entry_apart", mirror_holds_open_entry_apart},
     {"mirror_queue_follows_the_servers", mirror_queue_follows_the_servers},
-    {"ensure_each_ai", ensure_each_ai},
     {"ais_cross_the_wire", ais_cross_the_wire},
     {"ais_sent_only_when_changed", ais_sent_only_when_changed},
     {"hub_keeps_one_ais_list", hub_keeps_one_ais_list},

@@ -349,11 +349,6 @@ struct Harness {
         return e.empty() ? 0 : height(e.front());
     }
 
-    // The tab strip, the window's first child, and its tabs in order, at the last layout. Outside a drag the strip holds
-    // only its tabs.
-    PrLayoutNode strip() const {
-        return prLayoutNodeFirstChild(tree, window());
-    }
     // The window: the surface's one child (frame).
     PrLayoutNode window() const {
         return prLayoutNodeFirstChild(tree, prLayoutTreeRoot(tree));
