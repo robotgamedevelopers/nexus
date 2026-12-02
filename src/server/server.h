@@ -29,6 +29,10 @@
 
 namespace nexus::server {
 
+namespace install {
+struct AIReady;
+}
+
 struct Paths {
     std::string home;       // $HOME: an AI's ~ in the drivers file
     std::string top;        // $HOME/.nexus, which holds dir, made 0700 first; empty with --dir
@@ -122,6 +126,10 @@ int stale(const Paths& p);   // `nexus-server stale`: the drivers adopted from a
 // process (the same checks; macOS privacy may judge this process differently from the server); --static starts no
 // driver. Exit 0 when every AI is ready, 1 when one is not, 2 when it could not check. `self` is this program's path.
 int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::string& self);
+// install's canary (server/install.h Canary): each AI's driver of the placed build `build` (the drivers file's lines
+// pinned to <dir>/builds/<build>/), started fresh with --check and never --check-provider, all at once; each AI's
+// readiness in *ais. False with why when the AIs or the drivers file do not read.
+bool canaryReadiness(const Paths& p, const std::string& build, std::vector<install::AIReady>* ais, std::string* why);
 // `nexus-server stop-turn <session|ai>`: a stop of that session's current turn, sent through the server.
 int stopTurn(const Paths& p, const std::vector<std::string>& args);
 // Asks the running server whether it serves, and from which build: prints its answer, `SERVING` and then

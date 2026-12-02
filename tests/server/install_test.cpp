@@ -136,6 +136,10 @@ struct World {
     std::vector<std::pair<std::string, bool>> handovers;   // (hash, allowSwap)
     std::vector<bool> interrupts;                          // each handover's --interrupt
     std::vector<std::string> events;
+    // The canary's port: each AI's readiness by the build whose drivers it starts, and the builds it was asked.
+    std::map<std::string, std::vector<AIReady>> readyOn;
+    std::vector<std::string> canaryAsked;
+    bool canaryFails = false;
 };
 
 struct FakeManager final : Manager {
@@ -233,9 +237,22 @@ struct Rig {
     FakeControl control{w};
     std::unique_ptr<Engine> engine;
 
-    explicit Rig(bool interrupt = false) {
+    explicit Rig(bool interrupt = false, bool canary = false, bool force = false, Fault fault = Fault::None) {
         Options o;
         o.interrupt = interrupt;
+        o.force = force;
+        o.fault = fault;
+        if (canary) {
+            o.canary = [this](const std::string& build, std::vector<AIReady>* ais, std::string* why) {
+                w.canaryAsked.push_back(build);
+                if (w.canaryFails && build == kNew) {
+                    *why = "the AIs in /srv/nexus-config do not read";
+                    return false;
+                }
+                *ais = w.readyOn[build];
+                return true;
+            };
+        }
         std::uint64_t t = 0;
         o.now_ms = [t]() mutable { return t += 100; };
         o.sleep_ms = [](std::uint64_t) {};
@@ -498,6 +515,114 @@ void testEngine() {
     }
 }
 
+// The canary (install.h; models/Install.tla Canary, witnesses no-canary and canary-adopted): after the confirm, each
+// AI's driver of the target, started from its build, against each AI's readiness on the build before.
+void testCanary() {
+    const std::vector<AIReady> ready = {{"emma", true, ""}, {"ada", true, ""}};
+    // The breakage of 2026-12-01: a target whose drivers list a tool Antigravity refuses. Swapped in place, the
+    // server's drivers are the adopted ones, of the build before, and still serve: the canary asks the target's own,
+    // which fail, and the install rolls back by a swap, saying which AI and why in one line.
+    {
+        Rig g(false, true);
+        g.w.readyOn[kOld] = ready;
+        g.w.readyOn[kNew] = {{"emma", false, "tools: nexus_sprint: the pattern uses what Go's regexp lacks"},
+                             {"ada", true, ""}};
+        Result r;
+        CHECK(g.run(r) == kExitRolledBack);
+        CHECK(g.w.handovers.size() == 2 && g.w.handovers[0].second && g.w.handovers[1].first == kOld &&
+              g.w.handovers[1].second);
+        CHECK(g.w.pid == 100 && g.w.drivers.count(1) == 1);   // swapped: the same process, its adopted driver alive
+        CHECK((g.w.canaryAsked == std::vector<std::string>{kOld, kNew}));
+        CHECK(g.w.build == kOld);
+        int lines = 0;
+        for (const std::string& l : r.err) {
+            if (l.find("not kept") != std::string::npos) ++lines;
+        }
+        CHECK(lines == 1);
+        CHECK(has(r.err, "not kept: the target stops emma: tools: nexus_sprint"));
+        CHECK(!has(r.err, "ada:"));
+        CHECK(has(r.out, "rolled back to " + kOld));
+        const auto at = [&](const std::string& e) {
+            for (std::size_t i = 0; i < g.w.events.size(); ++i) if (g.w.events[i] == e) return i;
+            return g.w.events.size();
+        };
+        CHECK(at("handed") < at("canary") && at("canary") < at("rollback") && at("rollback") < at("rolled-back"));
+    }
+    // The reversed fault: the canary asks the drivers the server runs, after a swap the adopted ones of the build
+    // before, which are fine; the broken target is kept. So the test above holds only because the target's own
+    // drivers are asked.
+    {
+        Rig g(false, true, false, Fault::CanaryAdopted);
+        g.w.readyOn[kOld] = ready;
+        g.w.readyOn[kNew] = {{"emma", false, "tools"}, {"ada", true, ""}};
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK((g.w.canaryAsked == std::vector<std::string>{kOld, kOld}));
+    }
+    // --force: kept, saying which AI it stops.
+    {
+        Rig g(false, true, true);
+        g.w.readyOn[kOld] = ready;
+        g.w.readyOn[kNew] = {{"emma", false, "tools: nexus_sprint"}, {"ada", true, ""}};
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.build == kNew && g.w.handovers.size() == 1);
+        CHECK(has(r.err, "kept with --force, though the canary found the target stops emma: tools: nexus_sprint"));
+    }
+    // Every AI ready before is ready after: kept. An AI not ready before (not signed in) and not after is not the
+    // target's doing; one the target lists newly is not counted either.
+    {
+        Rig g(false, true);
+        g.w.readyOn[kOld] = {{"emma", true, ""}, {"ada", false, "not signed in"}};
+        g.w.readyOn[kNew] = {{"emma", true, ""}, {"ada", false, "not signed in"}, {"zed", false, "new"}};
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(has(r.out, "canary: every AI ready before is ready on " + kNew + " (3 checked"));
+    }
+    // Replaced at a quiet point (no swap: the server outside the job), the canary asks the target too, and a broken
+    // one is swapped back to the build before.
+    {
+        Rig g(false, true);
+        g.w.parent = 1;
+        g.w.readyOn[kOld] = ready;
+        g.w.readyOn[kNew] = {{"emma", true, ""}};   // ada's line gone from the target's check
+        Result r;
+        CHECK(g.run(r) != kExitOk);
+        CHECK((g.w.canaryAsked == std::vector<std::string>{kOld, kNew}));
+        CHECK(has(r.err, "not kept: the target stops ada: the target's check does not list it"));
+    }
+    // The canary cannot check the target at all: not kept.
+    {
+        Rig g(false, true);
+        g.w.readyOn[kOld] = ready;
+        g.w.canaryFails = true;
+        Result r;
+        CHECK(g.run(r) == kExitRolledBack);
+        CHECK(has(r.err, "the canary could not check the target's drivers: the AIs in /srv/nexus-config do not read"));
+    }
+    // No server before: nothing to compare with, said, and kept; the planted no-canary never asks.
+    {
+        Rig g(false, true);
+        g.w.serving = false;
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(g.w.canaryAsked.empty() && has(r.out, "canary: no build served before"));
+        Rig n(false, true, false, Fault::NoCanary);
+        n.w.readyOn[kNew] = {{"emma", false, "tools"}};
+        CHECK(n.run(r) == kExitOk && n.w.canaryAsked.empty());
+    }
+    // lostReadiness and the drivers file pinned to a build.
+    CHECK(lostReadiness({{"a", true, ""}}, {{"a", false, ""}}) == std::vector<std::string>{"a: not ready"});
+    CHECK(lostReadiness({{"a", false, "x"}}, {{"a", false, "y"}}).empty());
+    const std::string hash(64, 'c');
+    CHECK(pinDriversToBuild("driver claude /n/venv/bin/node /srv/current/drivers/claude/dist/src/main.js\n"
+                            "primary-driver codex [\"/srv/venv/bin/python\",\"/srv/current/bin/x\"]\n",
+                            "/srv/", hash) ==
+          "driver claude /n/venv/bin/node /srv/builds/" + hash + "/drivers/claude/dist/src/main.js\n"
+          "primary-driver codex [\"/srv/venv/bin/python\",\"/srv/builds/" + hash + "/bin/x\"]\n");
+    CHECK(pinDriversToBuild("/other/current/x /srv/currently", "/srv", hash) == "/other/current/x /srv/currently");
+}
+
 void testCommand() {
     Result r;
     CHECK(command("/nonexistent-install-test", "/h", {}, r) == kExitUsage);
@@ -508,6 +633,9 @@ void testCommand() {
     CHECK(command("/nonexistent-install-test", "/h", {kNew, kOld}, r) == kExitUsage);
     // --interrupt reads as a flag, not the target.
     CHECK(command("/nonexistent-install-test", "/h", {kNew, "--interrupt"}, r) == kExitRefused && has(r.err, "is not placed"));
+    // --force too.
+    CHECK(command("/nonexistent-install-test", "/h", {kNew, "--force"}, r) == kExitRefused && has(r.err, "is not placed"));
+    CHECK(command("/nonexistent-install-test", "/h", {"help"}, r) == kExitOk && has(r.out, "--force: kept even so"));
 }
 
 } // namespace
@@ -521,6 +649,7 @@ int main(int argc, char** argv) {
         {"processes", testProcesses},
         {"tools", testTools},
         {"engine", testEngine},
+        {"canary", testCanary},
         {"command", testCommand},
     };
     int ran = 0;

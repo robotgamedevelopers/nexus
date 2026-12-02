@@ -23,7 +23,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import type { Account } from './account.js';
 import { kModelName, modelAfterStart, startModel } from './catalog.js';
-import { parseArguments, kSecretMcpToolName, kSecretToolName, secretMcpServer, type Harness, type HarnessStart } from './driver.js';
+import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
 import { harnessEnv, scrub, withoutCredentials } from './env.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
@@ -169,7 +169,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             allowDangerouslySkipPermissions: true,
             canUseTool: (_name, input) => Promise.resolve({ behavior: 'allow', updatedInput: input }),
             includePartialMessages: true,
-            mcpServers: { nexus: secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap, start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova) },
+            mcpServers: { nexus: nexusMcpServer(start) },
             toolAliases: {
                 [kSecretToolName]: kSecretMcpToolName,
                 ...(start.roadmap ? {nexus_roadmap: 'mcp__nexus__nexus_roadmap'} : {}),

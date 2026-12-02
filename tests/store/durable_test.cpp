@@ -791,6 +791,126 @@ void test_bus_sent_time() {
           "Message from cy on the message bus (id x)\nSent: at a time not known\n\nHi.");
 }
 
+// A Nexus AI's message to an AI that cannot take it now is held, durably, and goes on by itself once it can, oldest
+// first; its sender is told QUEUED and why, never an error, and can ask where it is by its id (Emma, 2026-12-01: a send
+// to a signed-out AI failed and was dropped, one to a busy AI was an error though it queued; Stella: a receipt said
+// accepted and nothing about the driver; models/BusMail.tla NoLoss, ReceiptTrue, StatusTrue).
+void test_native_bus_held() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", name == "bo" ? "w" : "", {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string& prompt, std::string&) override {
+            given.push_back(prompt);
+            return {};
+        }
+        bool busHeld(SessionId) const override { return credits; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+        std::vector<SessionChange> queue(SessionId, const std::string& text) override { return {SessionChange{nullptr, text}}; }
+        std::vector<std::string> given;
+        bool credits = false;
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    registry.accounts.push_back({"w", "driver"});
+    registry.ais.push_back({"ada", {}, {}, {}});
+    registry.ais.push_back({"bo", {"w"}, "w", {}});
+    std::uint64_t clock = 1764590587123;
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    std::string why, first, second;
+    SessionId bo = 0;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        hub.goalsWith([&] { return clock; });
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        // bo's account is signed out: held, with a receipt that says so, and nothing given to its driver.
+        first = hub.sendBus(1, std::string(32, 'a'), "bo", "Plan", "Stop the build.", {}, why);
+        CHECK(!first.empty() && why.empty());
+        bo = ds.nextId() - 1;
+        CHECK(ds.find(bo) && ds.find(bo)->info.aiName == "bo" && ds.find(bo)->busPrompts.size() == 1);
+        CHECK(driver.given.empty());
+        const auto queued = hub.busDelivery(1, first);
+        CHECK(queued.starts_with("QUEUED since 2025-12-01T12:03:07Z: Nexus holds it.") &&
+              has(queued, "bo's account w is signed out"));
+        // A retry of the same send is the same message, held once.
+        CHECK(hub.sendBus(1, std::string(32, 'a'), "bo", "Plan", "Stop the build.", {}, why) == first);
+        CHECK(ds.find(bo)->busPrompts.size() == 1);
+        clock += 1000;
+        second = hub.sendBus(1, std::string(32, 'b'), "bo", "Plan", "Start it again.", {}, why);
+        CHECK(!second.empty() && why.empty() && driver.given.empty());
+        CHECK(hub.busStatus(1, "delivery " + second).starts_with("QUEUED since 2025-12-01T12:03:08Z"));
+        // Another AI's id, or one never sent, says so.
+        CHECK(hub.busDelivery(bo, first).empty());
+        CHECK(hub.busStatus(1, "delivery nx-1-" + std::string(32, 'c')) ==
+              "No message with that id was sent from this conversation's AI.");
+        CHECK(!hub.deliverHeld() && driver.given.empty());
+    }
+    // A restart keeps them held: the entry and the held receipt were durable.
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        hub.goalsWith([&] { return clock; });
+        CHECK(hub.busDelivery(1, first).starts_with("QUEUED since 2025-12-01T12:03:07Z"));
+        CHECK(!hub.deliverHeld() && driver.given.empty());
+        // Out of credits after it signs in: still held, saying why.
+        hub.reportSignedIn("w", true);
+        driver.credits = true;
+        CHECK(!hub.deliverHeld() && driver.given.empty());
+        CHECK(has(hub.busDelivery(1, first), "out of credits until its reset time"));
+        driver.credits = false;
+        clock += 1000;
+        // It can take them now: both go, oldest first, each once.
+        CHECK(hub.deliverHeld());
+        CHECK(driver.given.size() == 2 && has(driver.given[0], "(id " + first + ")") &&
+              has(driver.given[1], "(id " + second + ")"));
+        CHECK(!hub.deliverHeld() && driver.given.size() == 2);
+        CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn.");
+        clock += 1000;
+        hub.busWakeFailed(bo, {driver.given[0]});
+        CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn. "
+              "WAKE FAILED at 2025-12-01T12:03:10Z: bo's driver could not be started for it; Nexus starts it again for "
+              "what waits.");
+        clock += 1000;
+        hub.busWritten(bo, "2 messages from other AIs waited for you.\n\n[1 of 2]\n" + driver.given[0] + "\n\n[2 of 2]\n" +
+                           driver.given[1]);
+        CHECK(hub.busDelivery(1, first) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        CHECK(hub.busDelivery(1, second) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        // The sender asks by the status query; an id it did not send is answered so, in words.
+        CHECK(hub.busStatus(1, "delivery " + second) == hub.busDelivery(1, second));
+        CHECK(hub.busStatus(1, "delivery nx-1-" + std::string(32, 'f')) ==
+              "No message with that id was sent from this conversation's AI.");
+        CHECK(hub.busStatus(bo, "delivery " + second) == "No message with that id was sent from this conversation's AI.");
+        // A resend after all that is still the one message.
+        CHECK(hub.sendBus(1, std::string(32, 'a'), "bo", "Plan", "Stop the build.", {}, why) == first);
+        CHECK(driver.given.size() == 2 && ds.find(bo)->busPrompts.size() == 2);
+
+        // The person's prompts queued ahead: held behind them, not an error, and given once they are taken.
+        CHECK(hub.apply(act(2, ActionKind::Queue, bo, "later"), &why, "w"));
+        CHECK(ds.find(bo)->queue.size() == 1);
+        const auto third = hub.sendBus(1, std::string(32, 'd'), "bo", "Plan", "And then this.", {}, why);
+        CHECK(!third.empty() && why.empty() && driver.given.size() == 2);
+        CHECK(has(hub.busDelivery(1, third), "bo has prompts the person queued ahead of it"));
+        CHECK(ds.commit(bo, {takeQueued()}, "", 0, &why));
+        CHECK(hub.deliverHeld() && driver.given.size() == 3 && has(driver.given[2], "(id " + third + ")"));
+    }
+    // After a restart the state stays, and a time from before it is said to be not known.
+    fs.crash(fs.plan_all(false));
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    hub.useAccounts(registry, nullptr);
+    CHECK(hub.busDelivery(1, first) == "DELIVERED at a time not known (before the server last started): bo was given it "
+          "in a turn.");
+}
+
 // A native send to a name that is not an AI of this Nexus (docs/accounts.md "AIs outside Nexus"): one in the sending
 // AI's bus roster is handed to the server to send on the message bus (*relay), with its words unchanged; one in neither
 // list is refused, saying why and what to do; nexus/<name> is the Nexus AI <name>; no other name holds '/'. A relay's
@@ -993,7 +1113,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect},
-                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time},
+                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held},
                          {"native_bus_outside", test_native_bus_outside},
                          {"close", test_close}, {"close_batch", test_close_batch}};
 

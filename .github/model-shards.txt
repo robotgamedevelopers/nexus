@@ -126,19 +126,22 @@ session-life         pr       ^tlc_session_life_                             -  
 # FrameHost, so it runs in the nightly's model-window).
 account-models       pr       ^tlc_(enroll_journal|window_login)_            -    ^tlc_window_login_spec_full$
 window-login-full    nightly  ^tlc_window_login_spec_full$                   -    -
+# nexus_ssh's jobs (models/SshJob.tla): the spec, its witnesses, and the walk of the real job script, whose calls
+# given up take real time (about 6 s a walk).
+ssh-job              pr       ^tlc_ssh_job_                                  -    -
 # A verified Claude login's renewal (models/Renewal.tla): its spec, eleven reversed witnesses and the helper's walks
 # (tests/server/renewal_walk.py, Python: no build) with its fault.
 renewal              pr       ^tlc_renewal_                                  -    -
 # The rest: every model test no shard above names. Its skip is one alternative per family of shards above; a
 # new family adds its prefix there.
-# The install traces (128 tests, about 115 s of TLC), then the window's traces, take-queue, steering and queue checks
+# The install traces (202 tests since the canary, 2026-12-01: about 180 s of TLC, in four slices), then the window's traces, take-queue, steering and queue checks
 # (about 210 s), each a shard of their own: together with the rest they ran 95 s in one job (PR #350).
 # window-install has tlc_install, the Install spec itself, too: until 2026-12-01 it ran nowhere, the catch-all
 # skipping ^tlc_install and this row asking for ^tlc_install_ (0 of the 255 model jobs of that day ran it).
 window-install       pr       ^tlc_install(_|$)                             -    -
 window-trace         pr       ^tlc_(trace|take|steer|queue)_                 -    -
 window-specs         pr       ^tlc_(attention_spec$|ai_readiness_two$|spec_no_board$|rpc_) -  -
-window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_)
+window               pr       -                                              -    ^tlc_(install|trace|take|steer|queue|supervisor|link|accounts|journal|store_lock|placement|handover|supervision|migration|takeover|claude|witness|secrets|glide|overlay|watch|tailscale|strip_|spec_strip|spec_ais$|signin|reconnect|relay|loop_pass|bus_delivery|client_lock|session_life_|attention_spec$|ai_readiness_two$|spec_no_board$|rpc_|enroll_journal_|window_login_|renewal_|ssh_job_)
 # Packs: shards whose tests are short share one job, which saves each its own job's setup (checkout, configure, the
 # programs' download). Sized from PR #350's measured test steps (runs 46517313880 and 46523969242; a pack's tests take
 # about the sum of its shards', as packed jobs showed: 85 s predicted, 81 s measured) to about 65 s of tests or less,
@@ -188,7 +191,7 @@ pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale
 pack models-sync             signin-rest signin-trace-1 signin-trace-2 placement-rest migration
 pack models-apps             watch-app claude-rest link-rest
-pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest
+pack models-short            witnesses loop-pass-rest glide-overlay takeover-rest tailscale-rest supervision-rest ssh-job
 pack models-handover         handover-rest secrets-rest secrets-trace strip-rest session-life reconnect client-lock bus-delivery
 slices models-supervisor     7
 slices models-apps          4
@@ -197,7 +200,7 @@ slices models-store         3
 slices models-sync          6
 slices models-handover      6
 slices models-short         8
-slices window-install       3
+slices window-install       4
 slices window-trace         4
 slices window-specs         2
 slices window               9

@@ -28,8 +28,14 @@ def registry(context, arguments):
                                                                                "items": items})}]}
 
 
+JOB = "0123456789abcdef"
+
+
 def fleet_ssh_argv(arguments, home, cwd, tmp=()):
-    """ssh_argv with FLEET as the registry's machines, and studio as this machine."""
+    """ssh_argv with FLEET as the registry's machines, and studio as this machine; a run gets the job id JOB, as
+    broker_tools.call gives one."""
+    if arguments.get("action") == "run":
+        arguments = {"job": JOB, **arguments}
     return broker_tools.ssh_argv(arguments, home, cwd, machines=FLEET, local=lambda host: host.startswith("studio"),
                                  tmp=tmp)
 
@@ -294,7 +300,7 @@ class Broker(unittest.TestCase):
         (root / "sub").mkdir()
         argv, finish = fleet_ssh_argv({"action": "run", "host": "hetzner2", "command": "uptime"}, root, cwd)
         self.assertEqual(argv[0], "/usr/bin/ssh")
-        self.assertEqual(argv[-3:], ["--", "hetzner2", "uptime"])
+        self.assertEqual(argv[-3:], ["--", "hetzner2", broker_tools.job_command("run", JOB, 150, "uptime")])
         self.assertIsNone(finish)
         argv, _ = fleet_ssh_argv({"action": "copy_to", "host": "mini-m5", "path": "out.txt", "remote": "/tmp/o"},
                                         root, cwd)
@@ -383,7 +389,7 @@ class Broker(unittest.TestCase):
             seen.append(context)
             return registry(context, arguments)
 
-        async def runner(argv, folder):
+        async def runner(argv, folder, timeout=None):
             return 0, b"up", False
 
         self.assertEqual(set(BACKENDS), {"codex", "antigravity", "grok", "muse"})
@@ -409,7 +415,7 @@ class Broker(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         for host in ("hetzner2", "HETZNER2", "hetzner2.tail1234.ts.net", "100.64.0.2", "hetzner2."):
             argv, _ = fleet_ssh_argv({"action": "run", "host": host, "command": "uptime"}, root, root)
-            self.assertEqual(argv[-2:], [host, "uptime"])
+            self.assertEqual(argv[-2:], [host, broker_tools.job_command("run", JOB, 150, "uptime")])
         for host in ("localhost", "127.0.0.1", "github.com", "evil.example", "hetzner2.evil.example", "studio",
                      "studio.tail1234.ts.net", "hetzner2.a.b.ts.net"):
             with self.assertRaises(ValueError, msg=host):
@@ -489,7 +495,7 @@ class Broker(unittest.TestCase):
         home = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, home)
 
-        async def runner(argv, cwd):
+        async def runner(argv, cwd, timeout=None):
             return 0, b"ok", False
 
         async def ssh(arguments, home, cwd, registry, tmp=()):
@@ -761,3 +767,96 @@ class GrantDirectory(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SshJobs(unittest.TestCase):
+    """nexus_ssh run is a job on the machine that outlives its call (models/SshJob.tla): the call waits up to
+    timeoutSeconds and brings the exit code home, or the job id to wait on; the command is never stopped by the call
+    ending (Johnny, 2026-12-01: a multi-minute build came back "The call did not finish." with the remote make gone;
+    Emma: no timeoutSeconds, a fixed 3 minutes). A fake ssh: the runner answers what the remote script prints. The
+    script itself runs for real in the binding's walk (drivers/rpc/ssh_job_walk.py)."""
+
+    def call(self, arguments, answer):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home)
+        seen = []
+
+        async def runner(argv, cwd, timeout=None):
+            seen.append((argv, timeout))
+            return answer
+
+        async def ssh(arguments, home, cwd, registry, tmp=()):
+            return fleet_ssh_argv(arguments, home, cwd)
+
+        with mock.patch("sys.stderr") as stderr:
+            result = asyncio.run(broker_tools.call("nexus_ssh", arguments, ai="johnny", home=str(home), runner=runner,
+                                                   ssh=ssh, job=lambda: JOB))
+        log = "".join(c.args[0] for c in stderr.write.call_args_list)
+        return result, seen, log
+
+    def test_a_run_that_outlives_its_call_is_a_job_and_is_never_stopped(self):
+        build = "nova-reserve run -- cmake --build build --parallel"
+        result, seen, log = self.call({"action": "run", "host": "hetzner2", "command": build, "timeoutSeconds": 120},
+                                      (None, f"nexus-job-started {JOB}\n".encode(), False))
+        text = result["content"][0]["text"]
+        self.assertFalse(result["isError"], text)
+        self.assertIn(f"job {JOB}", text)
+        self.assertIn("Nothing was stopped", text)
+        self.assertNotIn("did not finish", text)
+        argv, timeout = seen[0]
+        # The command goes to the machine inside the job script, detached, and the call waits its seconds there.
+        self.assertEqual(argv[-1], broker_tools.job_command("run", JOB, 120, build))
+        self.assertIn("nohup", argv[-1])
+        self.assertEqual(timeout, 120 + broker_tools.JOB_SLACK)
+        self.assertIn("tool=nexus_ssh target=hetzner2 command=run result=running", log)
+
+    def test_the_exit_code_comes_home_from_the_run_or_a_later_wait(self):
+        done = f"nexus-job-started {JOB}\nnexus-job-exit {JOB} 2 11\nlink failed\n".encode()
+        result, seen, log = self.call({"action": "run", "host": "hetzner2", "command": "make"}, (0, done, False))
+        self.assertEqual(result, {"content": [{"type": "text", "text": "Exit 2\nlink failed\n"}], "isError": True})
+        self.assertEqual(seen[0][1], broker_tools.JOB_SECONDS + broker_tools.JOB_SLACK)
+        self.assertIn("command=run result=exit 2", log)
+        result, seen, log = self.call({"action": "wait", "host": "hetzner2", "job": JOB, "timeoutSeconds": 0},
+                                      (0, f"nexus-job-exit {JOB} 0 3\nok\n".encode(), False))
+        self.assertEqual(result, {"content": [{"type": "text", "text": "Exit 0\nok\n"}], "isError": False})
+        self.assertEqual(seen[0][0][-1], broker_tools.job_command("wait", JOB, 0))
+        self.assertIn("command=wait result=exit 0", log)
+        result, _, _ = self.call({"action": "wait", "host": "hetzner2", "job": JOB},
+                                 (0, f"nexus-job-running {JOB} 4\nhalf".encode(), False))
+        self.assertFalse(result["isError"])
+        self.assertIn("Its output so far ends:\nhalf", result["content"][0]["text"])
+
+    def test_a_long_output_keeps_its_end_and_says_where_the_rest_is(self):
+        result, _, _ = self.call({"action": "wait", "host": "hetzner2", "job": JOB},
+                                 (0, f"nexus-job-exit {JOB} 0 900000\nthe end\n".encode(), False))
+        self.assertEqual(result["content"][0]["text"],
+                         f"Exit 0\n[earlier output cut: 900000 bytes in all, the whole in ~/.nexus-jobs/{JOB}/out on "
+                         "hetzner2]\nthe end\n")
+
+    def test_an_unknown_job_and_a_failed_ssh_say_so(self):
+        result, _, _ = self.call({"action": "wait", "host": "hetzner2", "job": JOB}, (0, f"nexus-job-unknown {JOB}\n".encode(), False))
+        self.assertTrue(result["isError"])
+        self.assertIn(f"hetzner2 has no job {JOB}", result["content"][0]["text"])
+        result, _, log = self.call({"action": "run", "host": "hetzner2", "command": "x"},
+                                   (255, b"ssh: connect to host hetzner2 port 22: Connection refused\n", False))
+        self.assertEqual(result["content"][0]["text"], "Exit 255\nssh: connect to host hetzner2 port 22: Connection refused\n")
+        self.assertIn("result=exit 255", log)
+        result, _, log = self.call({"action": "run", "host": "hetzner2", "command": "x"}, (None, b"", False))
+        self.assertTrue(result["isError"])
+        self.assertIn(f"job {JOB}, timeoutSeconds 0", result["content"][0]["text"])
+        self.assertIn("result=failed: timeout", log)
+
+    def test_timeout_seconds_and_the_job_are_checked_before_ssh_runs(self):
+        schema = next(t for t in broker_tools.TOOLS if t["name"] == "nexus_ssh")["inputSchema"]["properties"]
+        self.assertEqual((schema["timeoutSeconds"]["minimum"], schema["timeoutSeconds"]["maximum"]), (0, 3600))
+        self.assertIn("wait", schema["action"]["enum"])
+        for bad in ({"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": -1},
+                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": 3601},
+                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": True},
+                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": "60"},
+                    {"action": "wait", "host": "hetzner2"},
+                    {"action": "wait", "host": "hetzner2", "job": "../../etc"},
+                    {"action": "run", "host": "hetzner2", "command": " "}):
+            result, seen, _ = self.call(bad, (0, b"", False))
+            self.assertTrue(result["isError"], bad)
+            self.assertEqual(seen, [], bad)

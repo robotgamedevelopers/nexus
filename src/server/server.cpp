@@ -2181,6 +2181,8 @@ PassOrder::Outcome Server::apply(std::string* why) {
     if (!drain_.draining() && !stopping_ && healthServe(nowMs())) changed = true;
     // Process explicit goal cancellation above before admitting reminders in this same pass.
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveGoals()) changed = true;
+    // Nexus AIs' messages held for a recipient that could not take them go on once it can (Hub::deliverHeld).
+    if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->deliverHeld()) changed = true;
     if (hub_->failed()) {
         // What reached the disk is unknown: stop before acknowledging anything more. A restart reopens the store from
         // what is durable, and the windows reconnect.
@@ -3233,9 +3235,11 @@ bool askLines(const Paths& p, const std::string& request, std::string* reply, st
     return true;
 }
 
-// The rows of a check run in this process, not in the server: the files as they are, each account's login as the
-// server would take it at its start, and (unless `startNothing`) each AI's driver started with --check.
-std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool startNothing, std::string* why) {
+// The rows of a check run in this process, not in the server: the files as they are (the drivers file's text in
+// `drivers`), each account's login as the server would take it at its start, and (unless `startNothing`) each AI's
+// driver started with --check, and with --check-provider when `deep`.
+std::vector<health::Row> checkWith(const Paths& p, const std::string& drivers, const std::string& self, bool startNothing,
+                                   bool deep, std::string* why) {
     std::vector<health::Row> rows;
     ServerSettings settings;
     if (!readConfig(p.config, &settings, why)) return rows;
@@ -3260,7 +3264,7 @@ std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool
     health::World world;
     world.registry = &registry;
     world.tablePath = p.drivers;
-    world.table = parseDriverTable(text(p.drivers), p.home);
+    world.table = parseDriverTable(drivers, p.home);
     for (const accounts::Account& account : registry.accounts) {
         if (health::accountSignedIn(account, p.home, p.accounts, static_cast<std::uint64_t>(wallMs())))
             world.signedIn.insert(account.name);
@@ -3283,8 +3287,8 @@ std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool
                 "driver was not started (--static)", "Run `nexus-server check-ais` without --static to start it.",
                 "static"};
         } else {
-            // A person asked (check-ais): the check goes as far as the provider.
-            probes.start(Ticket{s.name, ++generation, true}, health::probeArgv(s, true), static_cast<Millis>(nowMs()));
+            // A person asked (check-ais): the check goes as far as the provider. An install's canary never.
+            probes.start(Ticket{s.name, ++generation, deep}, health::probeArgv(s, deep), static_cast<Millis>(nowMs()));
         }
     }
     while (probes.running() > 0) {
@@ -3306,7 +3310,39 @@ std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool
     return rows;
 }
 
+std::string fileText(const std::string& path) {
+    std::ifstream in(path);
+    std::ostringstream all;
+    all << in.rdbuf();
+    return all.str();
+}
+
+std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool startNothing, std::string* why) {
+    return checkWith(p, fileText(p.drivers), self, startNothing, true, why);
+}
+
 } // namespace
+
+bool canaryReadiness(const Paths& p, const std::string& build, std::vector<install::AIReady>* ais, std::string* why) {
+    ais->clear();
+    struct stat st{};
+    if (::stat(p.drivers.c_str(), &st) != 0) {
+        *why = "no drivers file at " + p.drivers;
+        return false;
+    }
+    // Each driver line names the build through the stable link (<dir>/current/...): pinned to the build checked, so
+    // its drivers are the ones started, whichever build is current and whatever the server runs.
+    const std::string drivers = install::pinDriversToBuild(fileText(p.drivers), p.dir, build);
+    const std::string self = p.dir + "/builds/" + build + "/bin/nexus-server";
+    const std::vector<health::Row> rows = checkWith(p, drivers, self, false, false, why);
+    if (!why->empty()) {
+        return false;
+    }
+    for (const health::Row& r : rows) {
+        ais->push_back(install::AIReady{r.name, r.state == "ready", r.reason});
+    }
+    return true;
+}
 
 // After a reload or a restore applied: the server checked what changed at once (healthScan from configApply); its
 // verdicts, once they have all come, are said here, so a change that leaves an AI unable to run is told right there,

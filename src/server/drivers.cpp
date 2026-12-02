@@ -737,6 +737,11 @@ std::vector<sync::SessionChange> Drivers::remind(sync::SessionId id, const std::
     return preparePrompt(id, prompt, nullptr, false);
 }
 
+bool Drivers::busHeld(sync::SessionId id) const {
+    const auto it = slots_.find(id);
+    return it != slots_.end() && it->second.sup.creditsHeld();
+}
+
 std::vector<sync::SessionChange> Drivers::prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) {
     why.clear();
     return preparePrompt(id, prompt, &why, false);
@@ -1409,6 +1414,19 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
         if (!(i == 0 && committed) && !commit(id, o, changed)) {
             return false;
         }
+        if (hub_ != nullptr) {
+            // Other AIs' messages written to the driver are delivered; ones that wait when its start failed met a
+            // failed wake (Hub::busWritten, Hub::busWakeFailed; models/BusMail.tla Open, WakeFail).
+            for (const std::string& text : o.busWritten) {
+                hub_->busWritten(id, text);
+            }
+            const Supervisor& sup = slots_.at(id).sup;
+            const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
+                [](const Effect& e) { return !e.problemCode.empty(); });
+            if (failed && sup.state().openTurn == 0 && !sup.state().waiting.empty()) {
+                hub_->busWakeFailed(id, sup.state().waiting);
+            }
+        }
         if (o.credential) {
             log(id, "the driver's credential: " + std::string(driver::billingName(o.credential->billing)) +
                 (o.credential->plan.empty() ? std::string() : " (" + o.credential->plan + ")"));
@@ -1870,6 +1888,10 @@ bool Drivers::serve(Millis now, bool* changed) {
             continue;
         }
         if (changed && !receipt.empty()) *changed = true;
+        // The receipt says where the message is: delivered, or queued and why (Hub::busDelivery).
+        if (!receipt.empty()) {
+            if (const auto state = hub_->busDelivery(send.session, receipt); !state.empty()) receipt += "\n" + state;
+        }
         auto sender = slots_.find(send.session);
         if (sender != slots_.end() && sender->second.proc && sender->second.proc->pid == send.pid)
             tell(*sender->second.proc, driver::encode(driver::BusResult{m.nonce, receipt, why}).line, now);
