@@ -688,6 +688,15 @@ int Engine::rollback(const std::string& hash, const std::optional<Job>& now, Res
         return r.exit;
     }
     const bool swapBack = seen.serving && cannot.empty();
+    // A swap back ends no supervisor: the job's supervisor kept the swap and supervised the build rolled back to before
+    // the install, so it reads it, and the swap needs no start. A start asked in the swap's gap (its answer lost) only
+    // starts the job if it is not running, never restarts it, so the server swapping back and its work go on
+    // (models/Install.tla RollbackSwap, witness rollback-restart; the studio, 2026-12-02: the job's supervisor, of the
+    // build before and so "not the target", was ended mid-swap, its server and three turns with it, and the job
+    // kickstarted).
+    if (swapBack && options_.fault != Fault::RollbackRestart) {
+        before_.otherSupervisor = 0;
+    }
     std::vector<std::string> rout;
     std::vector<std::string> rerr;
     const int rc = handover_(before_.build, swapBack, false, &rout, &rerr);
