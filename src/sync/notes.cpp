@@ -1,0 +1,470 @@
+#include "sync/notes.h"
+#include "sync/bus_envelope.h"
+
+#include <algorithm>
+#include <charconv>
+#include <cstdio>
+
+#include "sync/codec.h"
+
+namespace nexus::sync {
+
+namespace {
+
+// Days from 1970-01-01 to the civil date (Howard Hinnant's days_from_civil).
+std::int64_t daysFromCivil(std::int64_t y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + static_cast<std::int64_t>(doe) - 719468;
+}
+
+void civilFromDays(std::int64_t z, std::int64_t& y, unsigned& m, unsigned& d) {
+    z += 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = static_cast<unsigned>(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    y = static_cast<std::int64_t>(yoe) + era * 400;
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    d = doy - (153 * mp + 2) / 5 + 1;
+    m = mp < 10 ? mp + 3 : mp - 9;
+    y += m <= 2;
+}
+
+bool digits(const std::string& s, std::size_t at, std::size_t n, unsigned& out) {
+    if (at + n > s.size()) return false;
+    out = 0;
+    for (std::size_t i = at; i < at + n; ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        out = out * 10 + static_cast<unsigned>(s[i] - '0');
+    }
+    return true;
+}
+
+std::string firstLine(const std::string& text) {
+    std::string line = text.substr(0, text.find('\n'));
+    if (characters(line) > 100) {
+        std::size_t count = 0, i = 0;
+        for (; i < line.size(); ++i)
+            if ((static_cast<unsigned char>(line[i]) & 0xC0) != 0x80 && ++count > 97) break;
+        line = line.substr(0, i) + "...";
+    }
+    return line;
+}
+
+std::string numbered(Notes& notes, const char* prefix) {
+    return prefix + (notes.epoch.empty() ? std::string() : notes.epoch + "-") + std::to_string(notes.next++);
+}
+
+// ---- The stored form: "nexus-notes 1\n", then fields, each <length>:<bytes>, records starting with a kind field.
+
+void field(std::string& out, const std::string& v) {
+    out += std::to_string(v.size());
+    out += ':';
+    out += v;
+}
+void field(std::string& out, std::uint64_t v) { field(out, std::to_string(v)); }
+
+struct Fields {
+    const std::string& s;
+    std::size_t at;
+    bool ok = true;
+    bool done() const { return at >= s.size(); }
+    std::string str() {
+        const auto colon = s.find(':', at);
+        std::size_t n = 0;
+        if (!ok || colon == s.npos || colon == at ||
+                std::from_chars(s.data() + at, s.data() + colon, n).ptr != s.data() + colon || colon + 1 + n > s.size()) {
+            ok = false;
+            return {};
+        }
+        std::string v = s.substr(colon + 1, n);
+        at = colon + 1 + n;
+        return v;
+    }
+    std::uint64_t num() {
+        const std::string v = str();
+        std::uint64_t n = 0;
+        if (!ok || v.empty() || std::from_chars(v.data(), v.data() + v.size(), n).ptr != v.data() + v.size()) ok = false;
+        return n;
+    }
+};
+
+constexpr const char* kHeader = "nexus-notes 1\n";
+
+} // namespace
+
+std::string utcTime(std::uint64_t unixMs) {
+    if (unixMs == 0) return {};
+    const std::int64_t secs = static_cast<std::int64_t>(unixMs / 1000);
+    std::int64_t y;
+    unsigned m, d;
+    civilFromDays(secs / 86400, y, m, d);
+    const std::int64_t rem = secs % 86400;
+    char text[40];
+    std::snprintf(text, sizeof text, "%04lld-%02u-%02uT%02lld:%02lld:%02lldZ", static_cast<long long>(y), m, d,
+                  static_cast<long long>(rem / 3600), static_cast<long long>(rem / 60 % 60),
+                  static_cast<long long>(rem % 60));
+    return text;
+}
+
+std::string utcMinute(std::uint64_t unixMs) {
+    const std::string t = utcTime(unixMs);   // "YYYY-MM-DDTHH:MM:SSZ"
+    return t.empty() ? t : t.substr(0, 10) + " " + t.substr(11, 5) + " UTC";
+}
+
+std::optional<std::uint64_t> parseUtc(const std::string& s) {
+    unsigned y, mo, d, h, mi, sec = 0;
+    if (!digits(s, 0, 4, y) || s.size() < 17 || s[4] != '-' || !digits(s, 5, 2, mo) || s[7] != '-' ||
+            !digits(s, 8, 2, d) || (s[10] != 'T' && s[10] != ' ') || !digits(s, 11, 2, h) || s[13] != ':' ||
+            !digits(s, 14, 2, mi))
+        return std::nullopt;
+    std::size_t at = 16;
+    if (at < s.size() && s[at] == ':') {
+        if (!digits(s, at + 1, 2, sec)) return std::nullopt;
+        at += 3;
+    }
+    if (at + 1 != s.size() || s[at] != 'Z') return std::nullopt;
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || sec > 59) return std::nullopt;
+    static constexpr unsigned kDays[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    if (d > kDays[mo - 1] || (mo == 2 && d == 29 && !leap)) return std::nullopt;
+    const std::int64_t days = daysFromCivil(y, mo, d);
+    return static_cast<std::uint64_t>((days * 86400 + h * 3600 + mi * 60 + sec) * 1000);
+}
+
+std::optional<std::uint64_t> parseDuration(const std::string& s) {
+    if (s.empty()) return std::nullopt;
+    std::uint64_t total = 0;
+    std::size_t at = 0;
+    while (at < s.size()) {
+        std::uint64_t n = 0;
+        const auto r = std::from_chars(s.data() + at, s.data() + s.size(), n);
+        if (r.ptr == s.data() + at || r.ptr == s.data() + s.size() || n > 1'000'000) return std::nullopt;
+        at = static_cast<std::size_t>(r.ptr - s.data());
+        const char unit = s[at++];
+        const std::uint64_t scale = unit == 's' ? 1000 : unit == 'm' ? 60'000 : unit == 'h' ? 3'600'000 :
+                                    unit == 'd' ? 86'400'000 : 0;
+        if (scale == 0) return std::nullopt;
+        total += n * scale;
+    }
+    if (total == 0) return std::nullopt;
+    return total;
+}
+
+std::size_t characters(const std::string& text) {
+    std::size_t n = 0;
+    for (const char c : text) n += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+    return n;
+}
+
+std::optional<std::uint64_t> wakeTime(const std::string& at, const std::string& in, std::uint64_t now,
+                                      std::string* why) {
+    const auto refuse = [&](const std::string& w) -> std::optional<std::uint64_t> {
+        if (why) *why = w;
+        return std::nullopt;
+    };
+    if (!at.empty() && !in.empty()) return refuse("Give `at` or `in`, not both.");
+    std::uint64_t due = 0;
+    if (!at.empty()) {
+        const auto t = parseUtc(at);
+        if (!t) return refuse("Give `at` as a UTC time, such as 2026-12-02T16:45Z (the Z is required: times are UTC).");
+        if (*t <= now) return refuse("That time, " + utcTime(*t) + ", has passed; it is " + utcTime(now) + " now.");
+        due = *t;
+    } else {
+        const auto d = parseDuration(in);
+        if (!d) return refuse("Give `in` as a duration, such as 40m, 2h, 1h30m or 3d.");
+        due = now + *d;
+    }
+    if (due > now + kMaxWakeAheadMs)
+        return refuse("A wake can be set at most 30 days ahead, so before " + utcTime(now + kMaxWakeAheadMs) + ".");
+    return due;
+}
+
+bool wakeKey(const std::string& key) {
+    return !key.empty() && key.size() <= 64 && key[0] != '-' &&
+           key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos;
+}
+
+std::string postWake(Notes& notes, const std::string& author, const std::string& to, const std::string& subject,
+                     const std::string& body, std::uint64_t due, std::uint64_t now, bool toIsAI, std::string* why,
+                     const std::string& key, std::string* replaced) {
+    const auto refuse = [&](const std::string& w) {
+        if (why) *why = w;
+        return std::string();
+    };
+    if (to != author && !toIsAI)
+        return refuse("A timed message goes to yourself or to one AI of this nexus; " + to + " is not one.");
+    if (!codec::tableText(subject) || !codec::tableText(body)) return refuse("A timed message's text is UTF-8.");
+    if (characters(subject) + characters(body) > kMaxNoteChars)
+        return refuse("A timed message is at most " + std::to_string(kMaxNoteChars) + " characters, subject and text.");
+    if (due <= now || due > now + kMaxWakeAheadMs) return refuse("A wake is due after now and within 30 days.");
+    if (!key.empty() && !wakeKey(key))
+        return refuse("A wake's key is a slug: a-z, 0-9 and -, at most 64 characters, not starting with -.");
+    const auto same = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) {
+        return !key.empty() && w.author == author && w.key == key;
+    });
+    const auto open = std::count_if(notes.wakes.begin(), notes.wakes.end(),
+                                    [&](const Wake& w) { return w.author == author; }) - (same != notes.wakes.end());
+    if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
+        return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " timed messages pending, the most one AI may "
+                      "have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered.");
+    Wake w{numbered(notes, "nw-"), author, to, now, due, subject, body, key};
+    if (same != notes.wakes.end()) {
+        if (replaced) *replaced = same->id;
+        notes.wakes.erase(same);
+    }
+    notes.wakes.push_back(w);
+    return w.id;
+}
+
+std::vector<Wake> dueWakes(const Notes& notes, std::uint64_t now) {
+    std::vector<Wake> due;
+    for (const Wake& w : notes.wakes)
+        if (w.due <= now) due.push_back(w);
+    std::stable_sort(due.begin(), due.end(), [](const Wake& a, const Wake& b) { return a.due < b.due; });
+    return due;
+}
+
+WakeStep wakeStep(bool recipientBusy, bool delivered) {
+    if (delivered) return WakeStep::Done;
+    return recipientBusy ? WakeStep::Wait : WakeStep::Deliver;
+}
+
+bool removeWake(Notes& notes, const std::string& id) {
+    const auto it = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) { return w.id == id; });
+    if (it == notes.wakes.end()) return false;
+    notes.wakes.erase(it);
+    return true;
+}
+
+bool cancelWake(Notes& notes, const std::string& ai, const std::string& id, std::string* why) {
+    const auto it = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) { return w.id == id; });
+    if (it == notes.wakes.end() || (it->author != ai && it->to != ai)) {
+        if (why) *why = "No pending timed message " + id + " of yours: it was delivered, cancelled, or is not yours "
+                        "(nexus_bus_status scheduled lists yours).";
+        return false;
+    }
+    notes.wakes.erase(it);
+    return true;
+}
+
+std::uint64_t waitingUntil(const Notes& notes, const std::string& ai) {
+    std::uint64_t until = 0;
+    for (const Wake& w : notes.wakes)
+        if (w.author == ai && w.to == ai && (until == 0 || w.due < until)) until = w.due;
+    return until;
+}
+
+std::string wakePrompt(const Wake& w) {
+    // Its author's words between the marks of a bus envelope (sync/bus_envelope.h), as any message from an AI: nothing
+    // in a note reads as the person's or as nexus's.
+    return busPrompt(BusEnvelope{"Note from " + w.author + ", set for " + utcTime(w.due) + " (posted " +
+                                     utcTime(w.posted) + "; id " + w.id + ")", w.author, {}, w.subject, w.body, {}, {}});
+}
+
+std::string scheduledText(const Notes& notes, const std::string& ai) {
+    std::string out;
+    std::size_t n = 0;
+    std::vector<const Wake*> mine;
+    for (const Wake& w : notes.wakes)
+        if (w.author == ai || w.to == ai) mine.push_back(&w);
+    std::stable_sort(mine.begin(), mine.end(), [](const Wake* a, const Wake* b) { return a->due < b->due; });
+    for (const Wake* w : mine) {
+        ++n;
+        out += "\n" + w->id + "  " + utcTime(w->due) + "  " +
+               (w->author == ai ? (w->to == ai ? std::string("to yourself") : "to " + w->to) : "from " + w->author) +
+               (w->key.empty() ? std::string() : "  key " + w->key) + "  " + firstLine(w->subject);
+    }
+    return n == 0 ? std::string("No timed messages pending.") : "Pending " + std::to_string(n) + out;
+}
+
+bool sees(const BoardNote& n, const std::string& ai) { return n.to.empty() || n.author == ai || n.to == ai; }
+
+std::string postNote(Notes& notes, const std::string& author, const std::string& to, const std::string& text,
+                     const std::vector<NoteFile>& files, std::uint64_t now, bool toIsAI, std::string* why) {
+    const auto refuse = [&](const std::string& w) {
+        if (why) *why = w;
+        return std::string();
+    };
+    if (!to.empty() && to != author && !toIsAI)
+        return refuse("Post to an AI of this nexus, to yourself, or (no `to`) to the shared board; " + to +
+                      " is not one.");
+    if (text.find_first_not_of(" \t\r\n") == text.npos) return refuse("A note needs text.");
+    if (!codec::tableText(text)) return refuse("A note's text is UTF-8.");
+    if (characters(text) > kMaxNoteChars)
+        return refuse("A note is at most " + std::to_string(kMaxNoteChars) + " characters.");
+    if (files.size() > kMaxFilesPerNote)
+        return refuse("A note carries at most " + std::to_string(kMaxFilesPerNote) + " files.");
+    std::uint64_t total = 0;
+    for (const NoteFile& f : files) {
+        if (f.size > kMaxFileBytes) return refuse(f.name + " is over 10 MB, the most one attached file may be.");
+        total += f.size;
+    }
+    if (total > kMaxNoteBytes) return refuse("The files come to over 50 MB, the most one note may carry.");
+    const auto open = std::count_if(notes.board.begin(), notes.board.end(),
+                                    [&](const BoardNote& b) { return b.author == author && b.takenBy.empty(); });
+    if (static_cast<std::size_t>(open) >= kMaxOpenPerAuthor)
+        return refuse("You have " + std::to_string(kMaxOpenPerAuthor) + " notes on the board, the most one AI may "
+                      "have; take one off (board take <id>) first.");
+    BoardNote b{numbered(notes, "nb-"), author, to == author ? author : to, now, text, files, {}, 0};
+    notes.board.push_back(b);
+    return b.id;
+}
+
+const BoardNote* noteFor(const Notes& notes, const std::string& ai, const std::string& id, std::string* why) {
+    for (const BoardNote& n : notes.board) {
+        if (n.id != id || !sees(n, ai)) continue;
+        if (!n.takenBy.empty()) {
+            if (why) *why = id + " was already taken by " + n.takenBy + " at " + utcTime(n.takenAt) + ".";
+            return nullptr;
+        }
+        return &n;
+    }
+    if (why) *why = "No note " + id + " on your board (nexus_bus_status board lists it).";
+    return nullptr;
+}
+
+bool takeNote(Notes& notes, const std::string& ai, const std::string& id, std::uint64_t now, std::string* why) {
+    // One step: the check and the mark together, so of two takers exactly one wins (models/Notes.tla OneTaker).
+    if (noteFor(notes, ai, id, why) == nullptr) return false;
+    for (BoardNote& n : notes.board) {
+        if (n.id != id) continue;
+        n.takenBy = ai;
+        n.takenAt = now;
+    }
+    return true;
+}
+
+void dropOldTaken(Notes& notes, std::uint64_t now) {
+    std::erase_if(notes.board, [&](const BoardNote& n) { return !n.takenBy.empty() && n.takenAt + kTakenKeptMs < now; });
+}
+
+std::string boardText(const Notes& notes, const std::string& ai, bool all) {
+    std::string shared, forYou, priv, posted;
+    // Newest first: the board is in posting order.
+    std::size_t shown = 0, more = 0;
+    for (auto it = notes.board.rbegin(); it != notes.board.rend(); ++it) {
+        const BoardNote& n = *it;
+        if (!sees(n, ai) || (!all && !n.takenBy.empty())) continue;
+        if (!all && shown == kBoardShown) {
+            ++more;
+            continue;
+        }
+        ++shown;
+        const std::string line = "\n" + n.id + "  " + utcTime(n.posted) + "  from " + n.author +
+            (n.to.empty() || n.to == ai ? std::string() : " to " + n.to) +
+            (n.files.empty() ? std::string() : "  [" + std::to_string(n.files.size()) + " file" +
+             (n.files.size() == 1 ? "" : "s") + "]") +
+            (n.takenBy.empty() ? std::string() : "  taken by " + n.takenBy + " at " + utcTime(n.takenAt)) + "  " +
+            firstLine(n.text);
+        if (n.to.empty()) shared += line;
+        else if (n.author == ai && n.to == ai) priv += line;
+        else if (n.to == ai) forYou += line;
+        else posted += line;
+    }
+    const auto section = [](const char* title, const std::string& lines) {
+        return std::string(title) + (lines.empty() ? "\n(none)" : lines);
+    };
+    std::string out = section("Shared", shared) + "\n\n" + section("For you", forYou) + "\n\n" + section("Private", priv);
+    if (!posted.empty()) out += "\n\n" + section("Posted by you for others", posted);
+    if (more != 0)
+        out += "\n\n" + std::to_string(more) + " more open note" + (more == 1 ? "" : "s") + " not shown; board all " +
+               "lists every note, the taken ones too.";
+    return out;
+}
+
+std::string readText(const BoardNote& n) {
+    std::string out = n.id + " from " + n.author + " " +
+        (n.to.empty() ? std::string("on the shared board") : n.to == n.author ? "(private)" : "to " + n.to) +
+        ", posted " + utcTime(n.posted) + "\n\n" + n.text;
+    if (!n.files.empty()) {
+        out += "\n\nFiles (board save " + n.id + " [<name>] copies them into your work directory):";
+        for (const NoteFile& f : n.files) out += "\n  " + f.name + "  " + std::to_string(f.size) + " bytes";
+    }
+    return out;
+}
+
+std::string encodeNotes(const Notes& notes) {
+    std::string out = kHeader;
+    field(out, "next");
+    field(out, notes.next);
+    field(out, "epoch");
+    field(out, notes.epoch);
+    for (const Wake& w : notes.wakes) {
+        field(out, "wake");
+        for (const std::string* s : {&w.id, &w.author, &w.to}) field(out, *s);
+        field(out, w.posted);
+        field(out, w.due);
+        field(out, w.subject);
+        field(out, w.body);
+        field(out, w.key);
+    }
+    for (const BoardNote& n : notes.board) {
+        field(out, "note");
+        for (const std::string* s : {&n.id, &n.author, &n.to}) field(out, *s);
+        field(out, n.posted);
+        field(out, n.text);
+        field(out, n.takenBy);
+        field(out, n.takenAt);
+        field(out, static_cast<std::uint64_t>(n.files.size()));
+        for (const NoteFile& f : n.files) {
+            field(out, f.name);
+            field(out, f.size);
+        }
+    }
+    return out;
+}
+
+std::optional<Notes> decodeNotes(const std::string& text) {
+    if (!text.starts_with(kHeader)) return std::nullopt;
+    Notes notes;
+    Fields f{text, std::string(kHeader).size()};
+    while (f.ok && !f.done()) {
+        const std::string kind = f.str();
+        if (kind == "next") {
+            notes.next = f.num();
+        } else if (kind == "epoch") {
+            notes.epoch = f.str();
+        } else if (kind == "wake") {
+            Wake w;
+            w.id = f.str();
+            w.author = f.str();
+            w.to = f.str();
+            w.posted = f.num();
+            w.due = f.num();
+            w.subject = f.str();
+            w.body = f.str();
+            w.key = f.str();
+            notes.wakes.push_back(std::move(w));
+        } else if (kind == "note") {
+            BoardNote n;
+            n.id = f.str();
+            n.author = f.str();
+            n.to = f.str();
+            n.posted = f.num();
+            n.text = f.str();
+            n.takenBy = f.str();
+            const std::string at = f.str();
+            if (!at.empty()) std::from_chars(at.data(), at.data() + at.size(), n.takenAt);
+            const std::uint64_t count = f.num();
+            if (count > kMaxFilesPerNote) return std::nullopt;   // never a note this build would post
+            for (std::uint64_t i = 0; f.ok && i < count; ++i) {
+                NoteFile file;
+                file.name = f.str();
+                file.size = f.num();
+                n.files.push_back(std::move(file));
+            }
+            notes.board.push_back(std::move(n));
+        } else {
+            return std::nullopt;
+        }
+    }
+    if (!f.ok) return std::nullopt;
+    return notes;
+}
+
+} // namespace nexus::sync

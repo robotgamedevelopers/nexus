@@ -415,6 +415,16 @@ public:
     // the time of each change is this server's, and one from before it last started is said to be not known. Empty
     // for an id the AI did not send.
     std::string busDelivery(SessionId from, const std::string& id) const;
+    // A wake that is due (sync/notes.h): delivered once as a turn of `recipient`'s first session on its default
+    // instance, never into an open turn. NotNow while that session has a turn open, or cannot take a message now (its
+    // account signed out, the person's queued prompts, out of credits, older held messages): the caller keeps it and
+    // asks again. Delivered also when it was already (its receipt is in the store, so a crash between the delivery and
+    // the notes' write never delivers it twice; models/Notes.tla FiresOnce).
+    enum class NoteDelivery { Delivered, NotNow, Refused };
+    NoteDelivery deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
+                             const std::string& display, const std::string& prompt, std::string* why);
+    // The session a wake to `ai` is delivered in (0: none yet; one is made at delivery).
+    SessionId noteSession(const std::string& ai) const;
     // Held messages go on: each recipient that can take mail now is given its oldest held message first, each in turn,
     // until one cannot be. Returns whether any went. The server calls it on every pass.
     bool deliverHeld();

@@ -546,14 +546,14 @@ class Turn:
         return await self.mail_request("bus-send", args, result)
 
     async def query_bus(self, args, wait=30):
-        from .bus_tool import status_action
+        from .bus_tool import status_query
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
-        action = status_action(args)
-        if action is None:
+        query = status_query(args)
+        if query is None:
             from .bus_tool import STATUS_REFUSAL
             return result(STATUS_REFUSAL, True)
-        return await self.mail_request("bus-query", {"action": action}, result, wait)
+        return await self.mail_request("bus-query", query, result, wait)
 
     async def health(self):
         """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer, and

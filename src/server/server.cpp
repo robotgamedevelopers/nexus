@@ -659,6 +659,11 @@ bool Server::restoreAll(std::string* why) {
     }
     // A usage limit's reset time is the harness's, in Unix seconds: held against the system clock (Supervisor::creditsHeld).
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
+    driverOptions.notesDir = paths_.dir + "/notes";     // the wakes and the board (server/note_store.h)
+    // Whether a wake from another AI may start `ai`'s driver: its notify filter's wake-from-others kind, kept in the store.
+    driverOptions.wakesFromOthers = [this](const std::string& ai) {
+        return hub_ == nullptr || (hub_->notifyOff(ai) & sync::bit(sync::NoteKind::WakeFromOthers)) == 0;
+    };
     // A native send to an AI outside Nexus goes on the message bus as its AI (server/bus_relay.h).
     driverOptions.busRun = runCommandWithInput;
     // The house: the source of the build this server runs, if it holds one, and the AIs' rough edges and answers in

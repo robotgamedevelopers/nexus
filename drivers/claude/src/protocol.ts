@@ -113,6 +113,9 @@ export interface CheckFields {
     account?: string;
 }
 
+// A nexus_bus_status query (bus-sender.ts nativeBusStatus): its action, and the notes verbs' arguments (docs/notes.md).
+export interface BusQueryArgs { action: string; id?: string | undefined; to?: string | undefined; text?: string | undefined; attach?: string[] | undefined; name?: string | undefined }
+
 export type DriverMessage =
     | { kind: 'hello'; protocol: number; harness: string; features?: string[] }
     | { kind: 'credential'; billing: Billing; plan?: string }
@@ -132,8 +135,8 @@ export type DriverMessage =
     | { kind: 'done'; turn: number; outcome: Outcome; session_cost_usd?: number; usage?: Usage }
     | { kind: 'error'; cause: string; fix: string; turn?: number; code: ErrorCode; resets_at?: number } & CheckFields
     | { kind: 'ready' }
-    | { kind: 'bus-query'; turn: number; nonce: string; action: string }
-    | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined }
+    | ({ kind: 'bus-query'; turn: number; nonce: string } & BusQueryArgs)
+    | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined }
     | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string };
 
 // ---- Reading ----

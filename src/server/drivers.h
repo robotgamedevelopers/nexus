@@ -32,6 +32,8 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <atomic>
+#include <future>
 #include <memory>
 #include <optional>
 #include <set>
@@ -42,6 +44,7 @@
 #include "driver/protocol.h"
 #include "server/bus_relay.h"
 #include "server/driver_table.h"
+#include "server/note_store.h"
 #include "server/reply_image.h"
 #include "server/supervisor.h"
 #include "policy/limits.h"
@@ -186,6 +189,16 @@ public:
         std::string source{};
         std::string sourceBuild{};
         std::string sourceVersion{};
+        // Where the wakes and the board are kept (server/note_store.h; the server's <dir>/notes): empty, or no wall
+        // clock, and an AI's timed messages and board verbs are refused, saying so.
+        std::string notesDir{};
+        // Whether timed notes from other AIs wake `ai` (the friend-status notify filter's wake-from-others kind:
+        // Hub::notifyOff(ai) & bit(NoteKind::WakeFromOthers) off). When not, one waits for a driver of its own already
+        // running (its next turn's end), and never starts one. Empty: every AI is woken.
+        std::function<bool(const std::string& ai)> wakesFromOthers{};
+        // Runs a board file copy (in or out) off the loop. Empty: a thread of its own (std::async), joined before
+        // Drivers goes. A test's: held, and run when the test chooses (no thread, no time).
+        std::function<void(std::function<void()>)> runFiles{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -291,6 +304,9 @@ public:
     // "limit_keeps_out" and every other AI instance's directory inside it. False, with why, for a session this server
     // does not hold or whose directory is not here.
     bool imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const;
+    // The same scope, the one function both use: what a session's AI may read or write as files the server handles
+    // for it (reply images; the board's attachments, with the temporary directory added, and saves).
+    bool fileScope(sync::SessionId id, ImageScope* scope, std::string* why) const;
 
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap). swappable(): whether this is a swap
     // point for the drivers: no batch held and nothing kept for one (holding), no send between send() and sent(), no
@@ -457,6 +473,35 @@ private:
         driver::BusSend message;
     };
     std::vector<SendMail> mail_;
+    // The wakes and the board (sync/notes.h, server/note_store.h; docs/notes.md): read at the first use.
+    std::unique_ptr<NoteStore> notes_;
+    bool notesTried_ = false;
+    NoteStore* noteBook();
+    std::uint64_t wallNow() const { return options_.wall ? options_.wall() : 0; }
+    // nexus_bus_status's notes verbs: scheduled, cancel, board, board post | read | save | take. Empty: not one. A verb
+    // that copies files (a post with attachments, a save, a take of a note with files) copies them off the loop: it
+    // sets *later, and its answer goes to the driver when the copy is done (serveFileJobs).
+    std::optional<std::string> notesQuery(sync::SessionId id, const driver::BusQuery& q, std::string* why, bool* later);
+    // A board file copy running off the loop, and what the loop does when it is done: the answer, or empty with why.
+    struct FileJob {
+        sync::SessionId id = 0;
+        pid_t pid = 0;
+        std::string nonce;
+        std::shared_ptr<std::atomic<bool>> done;
+        std::function<std::string(std::string* why)> finish;
+    };
+    std::vector<FileJob> fileJobs_;
+    void startFileJob(sync::SessionId id, const std::string& nonce, std::function<void()> work,
+                      std::shared_ptr<std::atomic<bool>> done, std::function<std::string(std::string*)> finish);
+    void serveFileJobs(Millis now);
+    // The threads copying (Options::runFiles empty): after notes_, so that they are joined before the store goes.
+    std::vector<std::future<void>> fileWorkers_;
+    // A timed nexus_bus_send: held as a wake; its receipt, or empty with why.
+    std::string postWake(sync::SessionId id, const driver::BusSend& m, std::string* why);
+    // Due wakes, each delivered once at a turn boundary of its recipient. True when any went.
+    bool serveWakes(bool* changed);
+    // The cursor of `ai`'s sessions again, after its wakes changed (a pending wake for itself shows it waiting).
+    void showWaiting(const std::string& ai, bool* changed);
     // Native sends to AIs outside Nexus, sent on the message bus; each answer goes back to its driver if it lives.
     BusRelay relay_;
 };
