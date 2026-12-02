@@ -5,7 +5,7 @@
 // startup descriptor, every file the launcher leaves (the ai-info file, the nova-* stand-ins) and every call it made to
 // the AI registry. A case without an answer, or any difference, fails the run.
 //
-//	launcher-corpus check  --corpus tests/launcher/corpus.json (--python PY | --native NEXUS) [--only TEXT]
+//	launcher-corpus check  --corpus tests/launcher/corpus.json (--python PY | --native NEXUS [--installed] [--faults]) [--only TEXT]
 //	launcher-corpus record --corpus tests/launcher/corpus.json --python PY [--only TEXT]
 //	launcher-corpus record-native --corpus tests/launcher/corpus.json --native NEXUS [--only TEXT]
 //	launcher-corpus compare --corpus tests/launcher/corpus.json --python PY --native NEXUS [--only TEXT]
@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,6 +53,8 @@ func main() {
 	native := flags.String("native", "", "the one program, nexus or nexus-server (the native launcher)")
 	only := flags.String("only", "", "run only the cases whose name holds this text")
 	repo := flags.String("repo", "", "the checkout (default: two directories above the corpus)")
+	faults := flags.Bool("faults", false, "--native is the launcher built with its faults (tests/server launcher_faults)")
+	installed := flags.Bool("installed", false, "start --native as a server's drivers file does, <dir>/current/bin/nexus-server launch")
 	_ = flags.Parse(os.Args[2:])
 	if *corpusPath == "" {
 		fail("--corpus is required")
@@ -63,7 +66,7 @@ func main() {
 	if err != nil {
 		fail(err.Error())
 	}
-	everyCase = corpus.Cases
+	everyCase = corpus.known
 	self, err := os.Executable()
 	if err != nil {
 		fail("cannot find this program: " + err.Error())
@@ -75,6 +78,19 @@ func main() {
 	}
 	defer os.RemoveAll(base)
 	env := environment{self: self, repo: *repo, base: base}
+	// Each case runs in a directory of its own: the program by its absolute path.
+	if *native != "" {
+		*native = mustAbs(*native)
+	}
+	if *installed {
+		if *native == "" {
+			fail("--installed takes --native")
+		}
+		if *native, err = install(base, *native); err != nil {
+			fail(err.Error())
+		}
+	}
+	nativeFaults = *faults
 	var picked []*Case
 	for _, c := range corpus.Cases {
 		if *only == "" || strings.Contains(c.Name, *only) {
@@ -132,17 +148,23 @@ func mustAbs(p string) string {
 type launcher struct {
 	engine string // "python" or "native"
 	prefix []string
+	faults bool // built with its faults (--faults)
 }
 
+// --faults: the native launcher given is the one built with its faults.
+var nativeFaults bool
+
 func pythonLauncher(python string) launcher {
-	return launcher{"python", []string{python, "-I", "-m", "nexus_policy"}}
+	return launcher{"python", []string{python, "-I", "-m", "nexus_policy"}, false}
 }
 
 func nativeLauncher(program string) launcher {
-	if filepath.Base(program) == "nexus-server" {
-		return launcher{"native", []string{program, "launch"}}
+	// nexus-server, and the launcher built with its faults, take `launch`; the one program under its own name `server
+	// launch`.
+	if filepath.Base(program) != "nexus" {
+		return launcher{"native", []string{program, "launch"}, nativeFaults}
 	}
-	return launcher{"native", []string{program, "server", "launch"}}
+	return launcher{"native", []string{program, "server", "launch"}, nativeFaults}
 }
 
 func launcherFrom(python, native string) (launcher, error) {
@@ -233,10 +255,11 @@ func compare(env environment, cases []*Case, py, nat launcher) int {
 		}
 		diffs := differences(a[i].obs, b[i].obs)
 		if len(diffs) > 0 && (cases[i].EngineDiagnostic || cases[i].EngineDifference != "") {
-			// A marked case may differ only as its mark allows (engineOverride's rules, against this run's reference).
+			// A marked case may differ only as its mark allows, and only in the spans the corpus records (against
+			// this run's reference).
 			c := *cases[i]
 			c.Expect = a[i].obs
-			if _, err := engineOverride(&c, b[i].obs); err == nil {
+			if o, err := engineOverride(&c, b[i].obs); err == nil && reflect.DeepEqual(o, cases[i].Native) {
 				fmt.Printf("engine %s (the engines differ as marked: docs/launcher.md)\n", cases[i].Name)
 				continue
 			}

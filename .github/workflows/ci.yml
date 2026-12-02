@@ -195,10 +195,13 @@ jobs:
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
           # The AI launcher's shared corpus (tests/launcher, docs/launcher.md "The corpus"): the reference answers every
-          # case here; the one program's launcher answers the same corpus in ctest (server_functional_launcher_corpus).
+          # case here, and every fault through faults.py; the one program's launcher answers the same in ctest
+          # (server_functional_launcher_corpus, server_functional_launcher_faults).
           (cd tests/launcher && CGO_ENABLED=1 GOTOOLCHAIN=local "$go" vet ./... &&
             CGO_ENABLED=1 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/launcher-corpus" .)
-          "$runtime/launcher-corpus" check --corpus tests/launcher/corpus.json --python "$runtime/venv/bin/python"
+          for corpus in corpus faults; do
+            "$runtime/launcher-corpus" check --corpus "tests/launcher/$corpus.json" --python "$runtime/venv/bin/python"
+          done
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
 
   # The Python tests that need a real Mac and no vendor CLI (.github/python-mac-tests.txt: macOS Seatbelt, APFS's
@@ -223,6 +226,12 @@ jobs:
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           "$runtime/venv/bin/python" .github/python-tests.py --tier native --start drivers/rpc --list .github/python-mac-tests.txt
+          # The AI launcher's shared corpus on a Mac (docs/launcher.md "The corpus"): the reference answers every case,
+          # the Mac's own among them, as the one program's launcher does in the macOS build job's ctest.
+          (cd tests/launcher && CGO_ENABLED=1 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/launcher-corpus" .)
+          for corpus in corpus faults corpus-darwin faults-darwin; do
+            "$runtime/launcher-corpus" check --corpus "tests/launcher/$corpus.json" --python "$runtime/venv/bin/python"
+          done
 
 
   # The Go helpers' functional tests (build tag functional: real processes, a real sops store, the real Linux wall) and

@@ -191,7 +191,7 @@ def resolve(config, name, harness=None):
     # Names nova-config's own record ("nova-config friend"), so the word stays at this boundary.
     pieces = [prefix, f"Home checkout: {home}", "nova-config friend: " + json.dumps(definition, ensure_ascii=False)]
     for filename in files:
-        if not isinstance(filename, str) or not all(re.fullmatch(r"[\w.-]+", p, re.ASCII) and p not in (".", "..")
+        if not isinstance(filename, str) or not all(re.fullmatch(r"[\w.-]+", p) and p not in (".", "..")
                                                     for p in filename.split("/")):
             raise ValueError("home files must be relative paths inside the checkout")
         entry = output([*git, "ls-tree", "-z", revision, "--", filename])

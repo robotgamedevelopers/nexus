@@ -439,10 +439,11 @@ private:
 
     static bool digit(char32_t c) { return c >= '0' && c <= '9'; }
 
+    // Arrays and objects nested deeper than this are no JSON to either launcher (the reference's read_json, whatever
+    // its interpreter's own recursion limit): docs/launcher.md.
+    static constexpr int kMaxNesting = 900;
+
     bool value(Json& out, int depth) {
-        // Python's own limit is its recursion depth, which it does not report as a JSON error; deeper than this the
-        // launcher refuses (docs/launcher.md).
-        if (depth > 900) return false;
         if (i_ >= s_.size()) return false;
         const char32_t c = s_[i_];
         if (c == '"') {
@@ -581,6 +582,7 @@ private:
     }
 
     bool object(Json& out, int depth) {
+        if (depth >= kMaxNesting) return false;
         ++i_;
         out = Json::object();
         space();
@@ -613,6 +615,7 @@ private:
     }
 
     bool array(Json& out, int depth) {
+        if (depth >= kMaxNesting) return false;
         ++i_;
         out = Json::array({});
         space();

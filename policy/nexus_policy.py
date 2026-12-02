@@ -64,12 +64,41 @@ def read_profile_file(directory, name):
         raise ValueError(f"{name} is not UTF-8 text") from None
 
 
+# Arrays and objects nested deeper than this are no JSON here, whatever this interpreter's own recursion limit
+# (json.loads raises RecursionError somewhere past it, at a depth its version decides): docs/launcher.md.
+MAX_NESTING = 900
+
+
+def nesting(text):
+    """The deepest arrays and objects go in text, strings skipped."""
+    depth = deepest = 0
+    in_string = escaped = False
+    for c in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == '"':
+                in_string = False
+        elif c == '"':
+            in_string = True
+        elif c in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif c in "]}":
+            depth -= 1
+    return deepest
+
+
 def read_json(text, name):
     """The JSON in text, or the launcher's own words when it is not JSON: Python's decoder words its errors by its
     version, and the native launcher (src/server/launcher.cpp) says the same as this one (docs/launcher.md)."""
+    if nesting(text) > MAX_NESTING:
+        raise ValueError(f"{name} is not valid JSON")
     try:
         return json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ValueError(f"{name} is not valid JSON") from None
 
 
@@ -215,9 +244,11 @@ def cli():
                         routes = read_json(read_profile_file(directory, "work-routes.json"), "work-routes.json")
                     except FileNotFoundError:
                         routes = {}
-                    if not isinstance(routes, dict):
+                    # `ai in routes` of whatever the file holds, as before: a list without the AI, or a string not
+                    # containing its name, starts with no routes; one that holds it, or any other value, is refused.
+                    if not isinstance(routes, (dict, list, str)) or (not isinstance(routes, dict) and args.ai in routes):
                         raise ValueError("work-routes.json must contain a JSON object")
-                    if args.ai in routes:
+                    if isinstance(routes, dict) and args.ai in routes:
                         os.environ["NEXUS_WORK_ROUTES"] = json.dumps(routes[args.ai])
             finally:
                 os.close(directory)
@@ -304,7 +335,9 @@ def cli():
         defaults = [item for key, value in answer.items() if "--" + key not in flags
                     for item in ("--" + key, value)]
         os.execv(args.node, [args.node, args.entry, *defaults, *args.arguments])
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+    # Every failure is reported so: a stand-in hello and the error line, never a traceback and no hello (the native
+    # launcher reports every failure the same way).
+    except Exception as error:  # noqa: BLE001
         cause = "Nexus driver policy: " + " ".join(str(error).splitlines())[:500]
         if args.command in ("driver", "ai-driver", "primary-driver"):
             harness = getattr(args, "harness", "claude")
@@ -314,7 +347,7 @@ def cli():
             features = ["limit", "check"] if checking else ["limit"]
             print(json.dumps({"kind": "hello", "protocol": 1, "harness": harness, "features": features}))
             fix = ("Check the primary driver command in the server configuration and retry." if args.command == "primary-driver"
-                   else "Check the server profile with nexus_policy check and retry.")
+                   else "Check the server profile with the launcher's check command and retry.")
             fields = {}
             if checking:
                 fields["check"] = step

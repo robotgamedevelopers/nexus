@@ -18,12 +18,17 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // The corpus file: its cases in order.
 type Corpus struct {
 	Comment []string `json:"comment,omitempty"`
-	Cases   []*Case  `json:"cases"`
+	// Another corpus file, beside this one, whose cases this one's may be like (their answers are that file's).
+	LikeFrom string  `json:"like_from,omitempty"`
+	Cases    []*Case `json:"cases"`
+	// The cases a case here may be like: like_from's, then this file's.
+	known []*Case
 }
 
 // One start of a launcher. Every path and value may say {root}: the case's own directory.
@@ -39,13 +44,16 @@ type Case struct {
 	Argv []string `json:"argv"`
 	// Over the base environment (docs/launcher.md "The corpus"); a value of null unsets the name.
 	Env map[string]*string `json:"env,omitempty"`
-	// The starlark engines' own words differ here, and only in the error's cause (or the standard error of a command
-	// that is not a driver start): the native launcher's text is Native's, everything else is Expect's.
+	// The starlark engines' own words differ here, and only in an error's cause (a protocol line's "cause", or the
+	// standard error after the launcher's prefix): Native holds the exact span, everything else is Expect's.
 	EngineDiagnostic bool `json:"engine_diagnostic,omitempty"`
-	// A difference between the engines in a value's text, the one kind left (docs/launcher.md "Where the engines
-	// differ"), said here: the native launcher's whole standard output and error are Native's, its status the
-	// reference's.
+	// A difference between the engines in a value's text, said here (docs/launcher.md "Where the engines differ"):
+	// Native holds the exact span on one line of each text, everything else is Expect's.
 	EngineDifference string `json:"engine_difference,omitempty"`
+	// A branch no input reaches on its own, taken on purpose (docs/launcher.md "Faults"): the native launcher built
+	// with its faults (tests/server launcher_faults, --faults) takes it from NEXUS_LAUNCHER_FAULT, the reference from
+	// tests/launcher/faults.py.
+	Fault string `json:"fault,omitempty"`
 	// A command line neither launcher takes: exit 2 and nothing on standard output, each in its own words on standard
 	// error (Python's argparse words its usage by its version), which is not compared.
 	Usage bool `json:"usage,omitempty"`
@@ -53,7 +61,7 @@ type Case struct {
 	ShowStandIns bool `json:"show_stand_ins,omitempty"`
 	// The reference's answer, recorded (`record`) and reviewed.
 	Expect *Observation `json:"expect,omitempty"`
-	// The native launcher's own text where EngineDiagnostic says the engines' words differ (`record-native`).
+	// Where the native launcher's text differs on a marked case, each span exactly (`record-native`).
 	Native *Override `json:"native,omitempty"`
 }
 
@@ -116,11 +124,20 @@ type Probe struct {
 	Directory   string            `json:"directory"`
 }
 
+// Where the native launcher's text differs from the reference's on a marked case: each span exactly, so everything
+// else of the start is compared as it is (status, the other text, the driver, the files, the registry calls).
 type Override struct {
-	Stdout *string `json:"stdout,omitempty"`
-	Stderr *string `json:"stderr,omitempty"`
+	Spans []Span `json:"spans"`
 }
 
+// One difference: in Stream ("stdout" or "stderr"), at byte At of the reference's text, the reference's Reference
+// where the native launcher says Native. A span holds no line break.
+type Span struct {
+	Stream    string `json:"stream"`
+	At        int    `json:"at"`
+	Reference string `json:"reference"`
+	Native    string `json:"native"`
+}
 func readCorpus(path string) (*Corpus, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -133,6 +150,19 @@ func readCorpus(path string) (*Corpus, error) {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
 	names := map[string]*Case{}
+	if c.LikeFrom != "" {
+		base, err := readCorpus(filepath.Join(filepath.Dir(path), c.LikeFrom))
+		if err != nil {
+			return nil, err
+		}
+		if base.LikeFrom != "" {
+			return nil, fmt.Errorf("%s: its like_from %s has a like_from of its own", path, c.LikeFrom)
+		}
+		for _, k := range base.Cases {
+			names[k.Name] = k
+		}
+		c.known = append(c.known, base.Cases...)
+	}
 	for _, k := range c.Cases {
 		if names[k.Name] != nil {
 			return nil, fmt.Errorf("two cases are named %q", k.Name)
@@ -142,6 +172,7 @@ func readCorpus(path string) (*Corpus, error) {
 		}
 		names[k.Name] = k
 	}
+	c.known = append(c.known, c.Cases...)
 	return &c, nil
 }
 
@@ -199,6 +230,9 @@ func (c *Case) resolved(all []*Case) *Case {
 		out.Argv = base.Argv
 	}
 	out.Env = merge(base.Env, c.Env)
+	if c.Fault == "" {
+		out.Fault = base.Fault
+	}
 	return &out
 }
 
@@ -214,78 +248,119 @@ func (c *Case) expected(engine string) (*Observation, error) {
 		return c.Expect, nil
 	}
 	want := *c.Expect
-	if c.Native.Stdout != nil {
-		want.Stdout = *c.Native.Stdout
-	}
-	if c.Native.Stderr != nil {
-		want.Stderr = *c.Native.Stderr
+	// The spans are applied from the last to the first, so each one's place in the reference's text holds.
+	spans := append([]Span{}, c.Native.Spans...)
+	sort.SliceStable(spans, func(i, j int) bool { return spans[i].At > spans[j].At })
+	for _, s := range spans {
+		text := &want.Stdout
+		if s.Stream == "stderr" {
+			text = &want.Stderr
+		} else if s.Stream != "stdout" {
+			return nil, fmt.Errorf("a span of stream %q", s.Stream)
+		}
+		if s.At < 0 || s.At+len(s.Reference) > len(*text) || (*text)[s.At:s.At+len(s.Reference)] != s.Reference {
+			return nil, fmt.Errorf("a span at %d of %s is not the reference's text there", s.At, s.Stream)
+		}
+		*text = (*text)[:s.At] + s.Native + (*text)[s.At+len(s.Reference):]
 	}
 	return &want, nil
 }
 
-// The native launcher's text where the engines' diagnostics differ, refused when anything else differs: every output
-// line but an error's cause is the same, and each cause the launcher's own prefix then the engine's words.
+// The one span where two texts differ: the longest common start and end, at whole characters.
+func spanOf(stream, want, got string) Span {
+	p := 0
+	for p < len(want) && p < len(got) && want[p] == got[p] {
+		p++
+	}
+	for p > 0 && ((p < len(want) && !utf8.RuneStart(want[p])) || (p < len(got) && !utf8.RuneStart(got[p]))) {
+		p--
+	}
+	s := 0
+	for s < len(want)-p && s < len(got)-p && want[len(want)-1-s] == got[len(got)-1-s] {
+		s++
+	}
+	for s > 0 && (!utf8.RuneStart(want[len(want)-s]) || !utf8.RuneStart(got[len(got)-s])) {
+		s--
+	}
+	return Span{Stream: stream, At: p, Reference: want[p : len(want)-s], Native: got[p : len(got)-s]}
+}
+
+// The native launcher's spans on a marked case, refused when it differs beyond its mark: the status and everything
+// but the two texts are the same; each text differs in one span on one line; on a case marked engine_diagnostic that
+// span lies in an error's cause (a protocol line's "cause", or standard error after the launcher's prefix).
 func engineOverride(c *Case, got *Observation) (*Override, error) {
 	want := c.Expect
-	if c.EngineDifference != "" {
-		if got.Status != want.Status {
-			return nil, fmt.Errorf("the native launcher's status differs: %d, the reference's %d", got.Status, want.Status)
-		}
-		if got.Stdout == want.Stdout && got.Stderr == want.Stderr {
-			return nil, nil
-		}
-		return &Override{Stdout: &got.Stdout, Stderr: &got.Stderr}, nil
+	if got.Status != want.Status {
+		return nil, fmt.Errorf("the native launcher's status differs: %d, the reference's %d", got.Status, want.Status)
 	}
-	if !c.EngineDiagnostic {
+	rest := *got
+	rest.Stdout, rest.Stderr = want.Stdout, want.Stderr
+	if d := differences(want, &rest); len(d) > 0 {
+		return nil, fmt.Errorf("the native launcher differs beyond its text: %s", strings.Join(d, "; "))
+	}
+	if !c.EngineDiagnostic && c.EngineDifference == "" {
 		if d := differences(want, got); len(d) > 0 {
 			return nil, fmt.Errorf("the native launcher differs where the engines must agree: %s", strings.Join(d, "; "))
 		}
 		return nil, nil
 	}
-	rest := *got
-	rest.Stdout, rest.Stderr = want.Stdout, want.Stderr
-	if d := differences(want, &rest); len(d) > 0 {
-		return nil, fmt.Errorf("the native launcher differs beyond the engine's words: %s", strings.Join(d, "; "))
-	}
 	const prefix = "Nexus driver policy: "
 	o := &Override{}
-	if got.Stdout != want.Stdout {
-		a, b := strings.Split(want.Stdout, "\n"), strings.Split(got.Stdout, "\n")
-		if len(a) != len(b) {
-			return nil, errors.New("the native launcher's output has other lines than the reference's")
+	for _, stream := range []string{"stdout", "stderr"} {
+		w, g := want.Stdout, got.Stdout
+		if stream == "stderr" {
+			w, g = want.Stderr, got.Stderr
 		}
-		for i := range a {
-			if a[i] == b[i] {
-				continue
+		if w == g {
+			continue
+		}
+		s := spanOf(stream, w, g)
+		if strings.Contains(s.Reference, "\n") || strings.Contains(s.Native, "\n") {
+			return nil, fmt.Errorf("the %s differs across lines", stream)
+		}
+		if c.EngineDiagnostic {
+			// The line the span is on, in the reference's text.
+			start := strings.LastIndex(w[:s.At], "\n") + 1
+			end := strings.Index(w[s.At:], "\n")
+			if end < 0 {
+				end = len(w)
+			} else {
+				end += s.At
 			}
-			var x, y map[string]any
-			if json.Unmarshal([]byte(a[i]), &x) != nil || json.Unmarshal([]byte(b[i]), &y) != nil {
-				return nil, fmt.Errorf("line %d differs and is not a protocol line", i+1)
-			}
-			cx, _ := x["cause"].(string)
-			cy, _ := y["cause"].(string)
-			delete(x, "cause")
-			delete(y, "cause")
-			jx, _ := json.Marshal(x)
-			jy, _ := json.Marshal(y)
-			if !bytes.Equal(jx, jy) || !strings.HasPrefix(cx, prefix) || !strings.HasPrefix(cy, prefix) {
-				return nil, fmt.Errorf("line %d differs beyond its cause", i+1)
+			line := w[start:end]
+			if stream == "stderr" {
+				if !strings.HasPrefix(line, prefix) || s.At-start < len(prefix) {
+					return nil, errors.New("the standard error differs outside the launcher's refusal's cause")
+				}
+			} else {
+				// The cause's string as the line writes it ("cause": "..."), found by its quotes.
+				key := strings.Index(line, "\"cause\": \"")
+				if key < 0 {
+					return nil, errors.New("the output differs on a line with no error's cause")
+				}
+				begin := key + len("\"cause\": \"")
+				j := begin
+				for j < len(line) && line[j] != '"' {
+					if line[j] == '\\' {
+						j++
+					}
+					j++
+				}
+				if !strings.HasPrefix(line[begin:], prefix) || j >= len(line) {
+					return nil, errors.New("the output differs on a protocol line with no launcher's cause")
+				}
+				if s.At < start+begin+len(prefix) || s.At+len(s.Reference) > start+j {
+					return nil, errors.New("the output differs outside the error's cause")
+				}
 			}
 		}
-		o.Stdout = &got.Stdout
+		o.Spans = append(o.Spans, s)
 	}
-	if got.Stderr != want.Stderr {
-		if !strings.HasPrefix(want.Stderr, prefix) || !strings.HasPrefix(got.Stderr, prefix) {
-			return nil, errors.New("the standard error differs and is not the launcher's refusal")
-		}
-		o.Stderr = &got.Stderr
-	}
-	if o.Stdout == nil && o.Stderr == nil {
+	if len(o.Spans) == 0 {
 		return nil, nil
 	}
 	return o, nil
 }
-
 type environment struct {
 	self string // this program: the probe and the registry
 	repo string
@@ -553,6 +628,16 @@ func run(e environment, c *Case, l launcher, root string) (*Observation, error) 
 		}
 	}
 	argv := append([]string{}, l.prefix...)
+	if c.Fault != "" {
+		switch {
+		case l.engine == "python":
+			argv = []string{l.prefix[0], "-I", filepath.Join(e.repo, "tests/launcher/faults.py"), c.Fault}
+		case l.faults:
+			env["NEXUS_LAUNCHER_FAULT"] = c.Fault
+		default:
+			return nil, fmt.Errorf("the case takes the fault %s, and this launcher is not one built with its faults (--faults)", c.Fault)
+		}
+	}
 	for _, a := range c.Argv {
 		argv = append(argv, expand(a, root))
 	}

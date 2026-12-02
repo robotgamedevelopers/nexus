@@ -839,9 +839,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "num-bigint",
+ "regex",
  "serde",
  "serde_json",
  "starlark",
+ "starlark_syntax",
  "tempfile",
 ]
 

@@ -6,6 +6,9 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <langinfo.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
@@ -34,6 +37,8 @@ extern "C" {
 // policy/native/src/driver_start.rs: policy.star's answer to driver_start, described; or null and why.
 char* nexus_star_driver_start_v1(const char* source, const char* context, const char* config, char** err);
 void nexus_star_free_v1(char*);
+// policy/native/src/driver_start.rs: whether a home file's path part takes only word characters, `.` and `-`.
+int nexus_star_home_part_v1(const char* part);
 }
 
 extern char** environ;
@@ -70,6 +75,26 @@ using Problem = std::optional<Failure>;
         if (::nexus::server::Problem p_ = (expr)) \
             return p_;                         \
     } while (0)
+
+// The corpus's faults (tests/launcher/corpus.json, "fault"): a branch no input reaches on its own (a timeout, a full
+// disk, a race), taken on purpose in a test build of this file (tests/server launcher_faults, NEXUS_LAUNCHER_FAULTS),
+// where NEXUS_LAUNCHER_FAULT names the one; tests/launcher/faults.py takes the same in the reference. A real build has
+// none: this is false. The name is read once, at the launcher's start (launchMain), and taken out of the environment,
+// so the driver's environment is the reference's and the evaluator, which starts with none, has it too.
+bool fault(const char* name) {
+#if defined(NEXUS_LAUNCHER_FAULTS)
+    static const std::string named = [] {
+        const char* f = std::getenv("NEXUS_LAUNCHER_FAULT");
+        std::string text = f != nullptr ? f : "";
+        ::unsetenv("NEXUS_LAUNCHER_FAULT");
+        return text;
+    }();
+    return !named.empty() && named == name;
+#else
+    (void)name;
+    return false;
+#endif
+}
 
 Failure valueError(std::string text) {
     Failure f;
@@ -532,20 +557,54 @@ std::vector<std::string> executables(const std::string& program) {
     return out;
 }
 
+// subprocess's close_fds: every descriptor from `lowest` up but `keep`, in the child after fork (this process runs one
+// thread, so listing a directory there is safe). The open ones as the system lists them (/proc/self/fd, /dev/fd), as
+// Python's _posixsubprocess finds them; failing that, every number below the descriptor limit, however high.
 void closeFrom(int lowest, int keep) {
-    const int max = static_cast<int>(::sysconf(_SC_OPEN_MAX) > 0 ? ::sysconf(_SC_OPEN_MAX) : 1024);
-    for (int fd = lowest; fd < max && fd < 65536; ++fd)
-        if (fd != keep) ::close(fd);
+    for (const char* listing : {"/proc/self/fd", "/dev/fd"}) {
+        DIR* d = ::opendir(listing);
+        if (d == nullptr) continue;
+        const int own = ::dirfd(d);
+        std::vector<int> open;
+        while (dirent* e = ::readdir(d)) {
+            char* end = nullptr;
+            const long fd = std::strtol(e->d_name, &end, 10);
+            if (end != e->d_name && *end == 0 && fd >= lowest && fd != keep && fd != own) open.push_back(int(fd));
+        }
+        ::closedir(d);
+        for (int fd : open) ::close(fd);
+        return;
+    }
+    rlimit limit{};
+    const rlim_t max = ::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY ? limit.rlim_cur
+                                                                                                    : rlim_t(1) << 20;
+    for (rlim_t fd = rlim_t(lowest); fd < max; ++fd)
+        if (int(fd) != keep) ::close(int(fd));
 }
+
+// A pipe's two ends, closed when it goes unless taken.
+struct Pipe {
+    int fd[2] = {-1, -1};
+    Pipe() = default;
+    Pipe(const Pipe&) = delete;
+    Pipe& operator=(const Pipe&) = delete;
+    ~Pipe() {
+        for (int f : fd)
+            if (f >= 0) ::close(f);
+    }
+    bool make() { return ::pipe(fd) == 0; }
+    void close(int end) {
+        if (fd[end] >= 0) ::close(fd[end]);
+        fd[end] = -1;
+    }
+};
 
 Problem runProgram(const std::vector<std::string>& argv, std::string& out, int& status) {
     for (const std::string& a : argv)
         if (hasNul(a)) return valueError("embedded null byte");
-    int outPipe[2], errPipe[2], execPipe[2];
-    if (::pipe(outPipe) != 0) return osError(errno);
-    if (::pipe(errPipe) != 0) return osError(errno);
-    if (::pipe(execPipe) != 0) return osError(errno);
-    ::fcntl(execPipe[1], F_SETFD, FD_CLOEXEC);
+    Pipe outPipe, errPipe, execPipe;
+    if (!outPipe.make() || !errPipe.make() || !execPipe.make()) return osError(errno);
+    ::fcntl(execPipe.fd[1], F_SETFD, FD_CLOEXEC);
     std::vector<std::string> tries = executables(argv[0]);
     std::vector<char*> args;
     for (const std::string& a : argv) args.push_back(const_cast<char*>(a.c_str()));
@@ -555,9 +614,9 @@ Problem runProgram(const std::vector<std::string>& argv, std::string& out, int& 
     if (pid == 0) {
         const int devnull = ::open("/dev/null", O_RDONLY);
         ::dup2(devnull, 0);
-        ::dup2(outPipe[1], 1);
-        ::dup2(errPipe[1], 2);
-        closeFrom(3, execPipe[1]);
+        ::dup2(outPipe.fd[1], 1);
+        ::dup2(errPipe.fd[1], 2);
+        closeFrom(3, execPipe.fd[1]);
         // subprocess's restore_signals: what Python ignores, the program gets back.
         ::signal(SIGPIPE, SIG_DFL);
         ::signal(SIGXFSZ, SIG_DFL);
@@ -567,27 +626,25 @@ Problem runProgram(const std::vector<std::string>& argv, std::string& out, int& 
             if (errno != ENOENT && errno != ENOTDIR && saved == 0) saved = errno;
         }
         const int e = saved ? saved : errno;
-        (void)!::write(execPipe[1], &e, sizeof e);
+        (void)!::write(execPipe.fd[1], &e, sizeof e);
         ::_exit(255);
     }
-    ::close(outPipe[1]);
-    ::close(errPipe[1]);
-    ::close(execPipe[1]);
+    outPipe.close(1);
+    errPipe.close(1);
+    execPipe.close(1);
     int execErr = 0;
     ssize_t got = 0;
-    while ((got = ::read(execPipe[0], &execErr, sizeof execErr)) < 0 && errno == EINTR) {
+    while ((got = ::read(execPipe.fd[0], &execErr, sizeof execErr)) < 0 && errno == EINTR) {
     }
-    ::close(execPipe[0]);
+    execPipe.close(0);
     if (got == static_cast<ssize_t>(sizeof execErr)) {
-        ::close(outPipe[0]);
-        ::close(errPipe[0]);
         int ws = 0;
         while (::waitpid(pid, &ws, 0) < 0 && errno == EINTR) {
         }
         return osErrorAt(execErr, argv[0]);
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    pollfd fds[2] = {{outPipe[0], POLLIN, 0}, {errPipe[0], POLLIN, 0}};
+    pollfd fds[2] = {{outPipe.fd[0], POLLIN, 0}, {errPipe.fd[0], POLLIN, 0}};
     int open = 2;
     bool timedOut = false;
     char buf[65536];
@@ -608,14 +665,13 @@ Problem runProgram(const std::vector<std::string>& argv, std::string& out, int& 
             if (n > 0) {
                 if (&p == &fds[0]) out.append(buf, static_cast<size_t>(n));
             } else if (n == 0 || errno != EINTR) {
-                ::close(p.fd);
                 p.fd = -1;
                 --open;
             }
         }
     }
-    for (pollfd& p : fds)
-        if (p.fd >= 0) ::close(p.fd);
+    // The fault: the program has answered, and its time is up as it does (what it did, it did: the registry's calls).
+    timedOut = timedOut || fault("program-timeout");
     if (timedOut) ::kill(pid, SIGKILL);
     int ws = 0;
     while (::waitpid(pid, &ws, 0) < 0 && errno == EINTR) {
@@ -763,7 +819,7 @@ Failure homeUnreadable(const std::string& home, int err, const std::string& word
 
 Problem readableHome(const std::string& name, const std::string& home) {
     if (hasNul(home)) return valueError("listdir: embedded null character in path");
-    DIR* d = ::opendir(home.c_str());
+    DIR* d = fault("home-eperm") ? (errno = EPERM, nullptr) : ::opendir(home.c_str());
     if (d != nullptr) {
         ::closedir(d);
         return std::nullopt;
@@ -899,7 +955,8 @@ Problem resolve(const Json& config, const std::string& name, const std::string* 
                 size_t j = f.find('/', i);
                 if (j == std::string::npos) j = f.size();
                 const std::string part = f.substr(i, j - i);
-                ok = fullMatch(part, "[A-Za-z0-9_.-]+") && part != "." && part != "..";
+                // The reference's `[\w.-]+` on a str: Unicode word characters (docs/launcher.md).
+                ok = !hasNul(part) && nexus_star_home_part_v1(part.c_str()) == 1 && part != "." && part != "..";
                 if (j == f.size()) break;
                 i = j + 1;
             }
@@ -1087,7 +1144,9 @@ Problem tempDirectory(std::string& out) {
         const std::string dir = candidate == "." ? candidate : absPath(candidate);
         for (int attempt = 0; attempt < 100; ++attempt) {
             const std::string file = dir + "/" + randomName(8);
-            const int fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            const int fd = fault("no-temporary-directory")
+                               ? (errno = EACCES, -1)
+                               : ::open(file.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
             if (fd >= 0) {
                 (void)!::write(fd, "blat", 4);
                 ::close(fd);
@@ -1147,7 +1206,9 @@ Problem standIns(std::string& here) {
         Problem failed;
         for (const std::string& command : commands) {
             const std::string path = stage + "/" + command;
-            failed = writeText(path, steerScript(command, here));
+            failed = fault("stand-ins-disk-full") && command != commands.front()
+                         ? Problem(osError(ENOSPC))
+                         : writeText(path, steerScript(command, here));
             if (failed) break;
             if (::chmod(path.c_str(), 0755) != 0) {
                 failed = osErrorAt(errno, path);
@@ -1156,6 +1217,19 @@ Problem standIns(std::string& here) {
         }
         if (!failed) failed = writeText(stage + "/env.sh", "PATH='" + here + "':\"$PATH\"\nexport PATH\n");
         if (!failed && ::chmod(stage.c_str(), 0755) != 0) failed = osErrorAt(errno, stage);
+        // Another launcher placing the same table first (the race): its directory is there, and this one stands down.
+        if (!failed && fault("stand-ins-race")) {
+            const std::string other = root + "/.nexus-nova-other";
+            if (::mkdir(other.c_str(), 0700) == 0) {
+                for (const std::string& command : commands) {
+                    (void)writeText(other + "/" + command, steerScript(command, here));
+                    ::chmod((other + "/" + command).c_str(), 0755);
+                }
+                (void)writeText(other + "/env.sh", "PATH='" + here + "':\"$PATH\"\nexport PATH\n");
+                ::chmod(other.c_str(), 0755);
+                ::rename(other.c_str(), here.c_str());
+            }
+        }
         if (!failed && ::rename(stage.c_str(), here.c_str()) != 0) failed = osError(errno, &stage, &here);
         if (failed) {
             if (DIR* d = ::opendir(stage.c_str())) {
@@ -1195,7 +1269,7 @@ Problem temporaryFile(int& out) {
     std::string dir;
     TRY(tempDirectory(dir));
 #if defined(O_TMPFILE)
-    out = ::open(dir.c_str(), (O_RDWR | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_TMPFILE) & ~O_CREAT, 0600);
+    out = fault("no-o-tmpfile") ? -1 : ::open(dir.c_str(), (O_RDWR | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_TMPFILE) & ~O_CREAT, 0600);
     if (out >= 0) return std::nullopt;
 #endif
     for (int attempt = 0; attempt < 100; ++attempt) {
@@ -1401,6 +1475,19 @@ int evaluate(const std::string& profile, const Json& givenContext) {
     return 0;
 }
 
+// The evaluator's share of memory past what it has at the fork: 256 MiB, the reference's own interpreter's limit.
+constexpr unsigned long long kEvaluatorMemory = 256ull * 1024 * 1024;
+const char* const kEvaluatorMemoryText = "policy.star used more than 256 MiB of memory";
+
+#if defined(__APPLE__)
+// The memory a process holds (its physical footprint), or 0 when it cannot be read.
+unsigned long long footprint(pid_t pid) {
+    rusage_info_v2 info{};
+    if (::proc_pid_rusage(pid, RUSAGE_INFO_V2, reinterpret_cast<rusage_info_t*>(&info)) != 0) return 0;
+    return info.ri_phys_footprint;
+}
+#endif
+
 #if defined(__linux__)
 // The evaluator's address space: what it has at the fork, and 256 MiB more (the reference's own interpreter's limit).
 rlim_t addressSpace() {
@@ -1416,8 +1503,8 @@ rlim_t addressSpace() {
 #endif
 
 Problem decision(const std::string& profile, const Json& context, Json& answer) {
-    int outPipe[2], errPipe[2];
-    if (::pipe(outPipe) != 0 || ::pipe(errPipe) != 0) return osError(errno);
+    Pipe outPipe, errPipe;
+    if (!outPipe.make() || !errPipe.make()) return osError(errno);
 #if defined(__linux__)
     const rlim_t space = addressSpace();
 #endif
@@ -1426,8 +1513,8 @@ Problem decision(const std::string& profile, const Json& context, Json& answer) 
     if (pid == 0) {
         const int devnull = ::open("/dev/null", O_RDONLY);
         ::dup2(devnull, 0);
-        ::dup2(outPipe[1], 1);
-        ::dup2(errPipe[1], 2);
+        ::dup2(outPipe.fd[1], 1);
+        ::dup2(errPipe.fd[1], 2);
         closeFrom(3, -1);
         if (::chdir("/") != 0) ::_exit(1);
         static char* empty[] = {nullptr};
@@ -1438,15 +1525,19 @@ Problem decision(const std::string& profile, const Json& context, Json& answer) 
         rlimit as{space, space};
         ::setrlimit(RLIMIT_AS, &as);
 #endif
+        // The faults: an evaluator that never answers (its time is up at once), and one that ends with nothing said.
+        if (fault("evaluator-timeout")) ::pause();
+        if (fault("evaluator-silent")) ::_exit(3);
         ::_exit(evaluate(profile, context));
     }
-    ::close(outPipe[1]);
-    ::close(errPipe[1]);
+    outPipe.close(1);
+    errPipe.close(1);
     std::string out, err;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    pollfd fds[2] = {{outPipe[0], POLLIN, 0}, {errPipe[0], POLLIN, 0}};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(fault("evaluator-timeout") ? 0 : 3);
+    pollfd fds[2] = {{outPipe.fd[0], POLLIN, 0}, {errPipe.fd[0], POLLIN, 0}};
     int open = 2;
     bool timedOut = false;
+    bool tooBig = false;
     char buf[65536];
     while (open > 0) {
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
@@ -1454,7 +1545,16 @@ Problem decision(const std::string& profile, const Json& context, Json& answer) 
             timedOut = true;
             break;
         }
+#if defined(__APPLE__)
+        // No address-space limit here: the evaluator's memory is read every 10 ms, and past its share it is stopped.
+        if (footprint(pid) > kEvaluatorMemory) {
+            tooBig = true;
+            break;
+        }
+        const int r = ::poll(fds, 2, static_cast<int>(std::min<long long>(left.count(), 10)));
+#else
         const int r = ::poll(fds, 2, static_cast<int>(left.count()));
+#endif
         if (r < 0) {
             if (errno == EINTR) continue;
             break;
@@ -1466,21 +1566,22 @@ Problem decision(const std::string& profile, const Json& context, Json& answer) 
             if (n > 0) {
                 (k == 0 ? out : err).append(buf, static_cast<size_t>(n));
             } else if (n == 0 || errno != EINTR) {
-                ::close(p.fd);
                 p.fd = -1;
                 --open;
             }
         }
     }
-    for (pollfd& p : fds)
-        if (p.fd >= 0) ::close(p.fd);
-    if (timedOut) ::kill(pid, SIGKILL);
+    if (timedOut || tooBig) ::kill(pid, SIGKILL);
     int ws = 0;
     while (::waitpid(pid, &ws, 0) < 0 && errno == EINTR) {
     }
     // The launcher's own words (the reference's exception names its interpreter's path): docs/launcher.md.
     if (timedOut) return valueError("policy.star did not answer within 3 seconds");
     const int status = WIFEXITED(ws) ? WEXITSTATUS(ws) : -WTERMSIG(ws);
+    // Past its memory: stopped here (macOS), or its allocation refused by the address-space limit (Linux), where the
+    // engine's runtime says so and aborts. One refusal in the launcher's words on both (docs/launcher.md).
+    if (tooBig || (status == -SIGABRT && launcher::strip(err).rfind("memory allocation of ", 0) == 0))
+        return valueError(kEvaluatorMemoryText);
     if (status != 0) {
         const std::string said = launcher::prefix(launcher::strip(err), 500);
         return valueError(!said.empty() ? said : "policy evaluator exited " + std::to_string(status));
@@ -1556,8 +1657,18 @@ Problem readIdentities(const Run& run, Json& config) {
             } else {
                 TRY(readJson(routesText, "work-routes.json", routes));
             }
-            if (!routes.isObject()) return valueError("work-routes.json must contain a JSON object");
-            if (const Json* route = routes.get(run.args.positional[1]))
+            // The reference took `ai in routes` of whatever the file holds: a list without the AI, or a string not
+            // containing its name, starts with no routes; one that holds it, or any other value, is refused.
+            const std::string& name = run.args.positional[1];
+            bool holds = false;
+            if (routes.isArray()) {
+                for (const Json& item : routes.items) holds = holds || (item.isString() && item.text == name);
+            } else if (routes.isString()) {
+                holds = routes.text.find(name) != std::string::npos;
+            }
+            if (!routes.isObject() && (holds || !(routes.isArray() || routes.isString())))
+                return valueError("work-routes.json must contain a JSON object");
+            if (const Json* route = routes.isObject() ? routes.get(name) : nullptr)
                 ::setenv("NEXUS_WORK_ROUTES", launcher::dumpJson(*route).c_str(), 1);
         }
     }
@@ -1714,7 +1825,7 @@ int report(const Run& run, const Failure& error) {
     printLine(STDOUT_FILENO, launcher::dumpJson(hello));
     std::string fix = command == "primary-driver"
                           ? "Check the primary driver command in the server configuration and retry."
-                          : "Check the server profile with nexus_policy check and retry.";
+                          : "Check the server profile with the launcher's check command and retry.";
     Json line = Json::object();
     line.set("kind", Json::string("error"));
     line.set("code", Json::string("other"));
@@ -1746,6 +1857,7 @@ int report(const Run& run, const Failure& error) {
 }  // namespace
 
 int launchMain(int argc, char** argv) {
+    (void)fault("");  // the fault this start takes, read now (a test build's alone)
     startAsPythonDoes();
     Run run;
     if (const int status = parse(argc - 2, argv + 2, run.args); status >= 0) return status;

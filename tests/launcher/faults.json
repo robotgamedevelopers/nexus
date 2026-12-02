@@ -1,0 +1,283 @@
+{
+  "comment": [
+    "The launcher's faults (docs/launcher.md \"Faults\"): each case takes one branch no input reaches on its own (a",
+    "timeout, a full disk, a race), the native launcher built with its faults (tests/server launcher_faults) from",
+    "NEXUS_LAUNCHER_FAULT, the reference through faults.py. Cases may be like corpus.json's."
+  ],
+  "like_from": "corpus.json",
+  "cases": [
+    {
+      "name": "fault: the registry's time is up",
+      "like": "ai codex: a seeded AI, its home and standing instructions",
+      "covers": [
+        "ai_identity output: subprocess.TimeoutExpired, an exception outside ValueError and OSError"
+      ],
+      "setup": {},
+      "argv": null,
+      "fault": "program-timeout",
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"codex\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: Command '['{root}/bin/nova-config', 'friend', 'show', 'review', '--json']' timed out after 10 seconds\", \"fix\": \"Check the server profile with the launcher's check command and retry.\"}\n",
+        "stderr": "",
+        "driver": null,
+        "registry_calls": [
+          "[\"friend\",\"show\",\"review\",\"--json\"]"
+        ]
+      }
+    },
+    {
+      "name": "fault: the registry's time is up, checking",
+      "like": "fault: the registry's time is up",
+      "setup": {},
+      "argv": [
+        "ai-driver",
+        "{root}/profile",
+        "review",
+        "codex",
+        "{probe}",
+        "--cwd",
+        "{root}/work",
+        "--check"
+      ],
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"codex\", \"features\": [\"limit\", \"check\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: Command '['{root}/bin/nova-config', 'friend', 'show', 'review', '--json']' timed out after 10 seconds\", \"fix\": \"Check the server profile with the launcher's check command and retry.\", \"check\": \"definition\"}\n",
+        "stderr": "",
+        "driver": null,
+        "registry_calls": [
+          "[\"friend\",\"show\",\"review\",\"--json\"]"
+        ]
+      }
+    },
+    {
+      "name": "fault: the policy's time is up",
+      "like": "check: the example profile",
+      "covers": [
+        "decision: policy.star did not answer within 3 seconds"
+      ],
+      "setup": {},
+      "argv": null,
+      "fault": "evaluator-timeout",
+      "expect": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "Nexus driver policy: policy.star did not answer within 3 seconds\n",
+        "driver": null
+      }
+    },
+    {
+      "name": "fault: the policy's time is up, starting an AI",
+      "like": "ai codex: a seeded AI, its home and standing instructions",
+      "setup": {},
+      "argv": null,
+      "fault": "evaluator-timeout",
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"codex\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: policy.star did not answer within 3 seconds\", \"fix\": \"Check the server profile with the launcher's check command and retry.\"}\n",
+        "stderr": "",
+        "driver": null,
+        "registry_calls": [
+          "[\"friend\",\"show\",\"review\",\"--json\"]"
+        ]
+      }
+    },
+    {
+      "name": "fault: the evaluator ends and says nothing",
+      "like": "check: the example profile",
+      "covers": [
+        "decision: policy evaluator exited N, with nothing on standard error"
+      ],
+      "setup": {},
+      "argv": null,
+      "fault": "evaluator-silent",
+      "expect": {
+        "status": 1,
+        "stdout": "",
+        "stderr": "Nexus driver policy: policy evaluator exited 3\n",
+        "driver": null
+      }
+    },
+    {
+      "name": "fault: no usable temporary directory",
+      "like": "primary claude: the plain AI, no seed and no nova tools",
+      "covers": [
+        "tempfile.gettempdir: No usable temporary directory found in [...]"
+      ],
+      "setup": {},
+      "argv": null,
+      "fault": "no-temporary-directory",
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"claude\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: [Errno 2] No usable temporary directory found in ['{root}/tmp', '/tmp', '/var/tmp', '/usr/tmp', '{root}']\", \"fix\": \"Check the primary driver command in the server configuration and retry.\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "fault: no usable temporary directory, checking",
+      "like": "primary checking starts the driver",
+      "setup": {},
+      "argv": null,
+      "fault": "no-temporary-directory",
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"claude\", \"features\": [\"limit\", \"check\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: [Errno 2] No usable temporary directory found in ['{root}/tmp', '/tmp', '/var/tmp', '/usr/tmp', '{root}']\", \"fix\": \"Check the primary driver command in the server configuration and retry.\", \"check\": \"arguments\", \"errno\": \"ENOENT\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "fault: no usable temporary directory, starting an AI",
+      "like": "ai codex: a seeded AI, its home and standing instructions",
+      "setup": {},
+      "argv": null,
+      "fault": "no-temporary-directory",
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"codex\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: [Errno 2] No usable temporary directory found in ['{root}/tmp', '/tmp', '/var/tmp', '/usr/tmp', '{root}']\", \"fix\": \"Check the server profile with the launcher's check command and retry.\"}\n",
+        "stderr": "",
+        "driver": null,
+        "files": {
+          "server-home/.nexus": "dir 0755",
+          "server-home/.nexus/server": "dir 0755",
+          "server-home/.nexus/server/ai-info": "dir 0700",
+          "server-home/.nexus/server/ai-info/review.json": "file 0600\n{\"pronouns\": \"they/them\", \"repository\": \"\", \"directories\": [\"{root}/work\"], \"model\": \"\", \"effort\": \"\"}"
+        },
+        "registry_calls": [
+          "[\"friend\",\"show\",\"review\",\"--json\"]"
+        ]
+      }
+    },
+    {
+      "name": "fault: the disk fills as the stand-ins are written",
+      "like": "primary claude: the plain AI, no seed and no nova tools",
+      "covers": [
+        "nova_steer stand_ins: a failed write, the staging directory removed"
+      ],
+      "setup": {},
+      "argv": null,
+      "fault": "stand-ins-disk-full",
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"claude\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: [Errno 28] No space left on device\", \"fix\": \"Check the primary driver command in the server configuration and retry.\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "fault: the disk fills as the stand-ins are written, checking",
+      "like": "primary checking starts the driver",
+      "setup": {},
+      "argv": null,
+      "fault": "stand-ins-disk-full",
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"claude\", \"features\": [\"limit\", \"check\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"Nexus driver policy: [Errno 28] No space left on device\", \"fix\": \"Check the primary driver command in the server configuration and retry.\", \"check\": \"arguments\", \"errno\": \"ENOSPC\"}\n",
+        "stderr": "",
+        "driver": null
+      }
+    },
+    {
+      "name": "fault: another launcher places the stand-ins first",
+      "like": "primary claude: the plain AI, no seed and no nova tools",
+      "covers": [
+        "nova_steer stand_ins: the rename refused, this launcher's staging removed, the other's used"
+      ],
+      "setup": {},
+      "argv": null,
+      "fault": "stand-ins-race",
+      "expect": {
+        "status": 0,
+        "stdout": "",
+        "stderr": "",
+        "driver": {
+          "argv": [
+            "{root}/bin/probe",
+            "--cwd",
+            "{root}/work",
+            "--limit",
+            "cwd",
+            "--primary-context-fd",
+            "3"
+          ],
+          "env": {
+            "CLAUDE_ENV_FILE": "{root}/tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572/env.sh",
+            "HOME": "{root}/server-home",
+            "LC_ALL": "C",
+            "NEXUS_NOVA_STAND_INS": "{root}/tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572",
+            "PATH": "{root}/tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572:{root}/bin:/usr/bin:/bin",
+            "TMPDIR": "{root}/tmp",
+            "__CF_USER_TEXT_ENCODING": "{cf-encoding}"
+          },
+          "context": "You are chatting with the user in Nexus. Help with the requests they make in this conversation.\n\nInside Nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that does its work; run as a shell command inside Nexus it only names that tool:\n- `nova-bus send` -> nexus_bus_send\n- `nova-bus who` -> nexus_bus_status\n- `nova-bus pending` -> nexus_bus_status\n- `nova-bus show` -> nexus_bus_status\n- `nova-cairn` -> nexus_cairn\n- `nova-roadmap` -> nexus_roadmap\n- `nova-reserve set` -> nexus_reserve\n- `nova-secrets exec` -> nexus_secrets\n- `nova-config` -> nexus_registry\n- `nova-sprint` -> nexus_sprint\n- `nova-fleet` -> nexus_fleet\n- `nova-sandbox` -> nexus_sandbox\n- `nova-go-cache-clean` -> nexus_go_cache_clean",
+          "descriptors": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "ignored_signals": [
+            "SIGPIPE",
+            "SIGXFSZ"
+          ],
+          "umask": "0022",
+          "directory": "{root}"
+        },
+        "files": {
+          "tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572": "dir 0755, files sha256 37573338f638825c7ddc2ec1eac944c6895764a97b591aad25ad4035c95cb0c6, 7441 bytes"
+        }
+      }
+    },
+    {
+      "name": "fault: no O_TMPFILE",
+      "like": "primary claude: the plain AI, no seed and no nova tools",
+      "covers": [
+        "tempfile.TemporaryFile without O_TMPFILE: a named file, removed at once"
+      ],
+      "setup": {},
+      "argv": null,
+      "fault": "no-o-tmpfile",
+      "expect": {
+        "status": 0,
+        "stdout": "",
+        "stderr": "",
+        "driver": {
+          "argv": [
+            "{root}/bin/probe",
+            "--cwd",
+            "{root}/work",
+            "--limit",
+            "cwd",
+            "--primary-context-fd",
+            "3"
+          ],
+          "env": {
+            "CLAUDE_ENV_FILE": "{root}/tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572/env.sh",
+            "HOME": "{root}/server-home",
+            "LC_ALL": "C",
+            "NEXUS_NOVA_STAND_INS": "{root}/tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572",
+            "PATH": "{root}/tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572:{root}/bin:/usr/bin:/bin",
+            "TMPDIR": "{root}/tmp",
+            "__CF_USER_TEXT_ENCODING": "{cf-encoding}"
+          },
+          "context": "You are chatting with the user in Nexus. Help with the requests they make in this conversation.\n\nInside Nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that does its work; run as a shell command inside Nexus it only names that tool:\n- `nova-bus send` -> nexus_bus_send\n- `nova-bus who` -> nexus_bus_status\n- `nova-bus pending` -> nexus_bus_status\n- `nova-bus show` -> nexus_bus_status\n- `nova-cairn` -> nexus_cairn\n- `nova-roadmap` -> nexus_roadmap\n- `nova-reserve set` -> nexus_reserve\n- `nova-secrets exec` -> nexus_secrets\n- `nova-config` -> nexus_registry\n- `nova-sprint` -> nexus_sprint\n- `nova-fleet` -> nexus_fleet\n- `nova-sandbox` -> nexus_sandbox\n- `nova-go-cache-clean` -> nexus_go_cache_clean",
+          "descriptors": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "ignored_signals": [
+            "SIGPIPE",
+            "SIGXFSZ"
+          ],
+          "umask": "0022",
+          "directory": "{root}"
+        },
+        "files": {
+          "tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572": "dir 0755, files sha256 37573338f638825c7ddc2ec1eac944c6895764a97b591aad25ad4035c95cb0c6, 7441 bytes"
+        }
+      }
+    }
+  ]
+}
