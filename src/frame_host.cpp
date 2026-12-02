@@ -1516,13 +1516,11 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             // prompt for the next message (PromptAttachments::take).
             view->problem.clear();
             model->set_draft(i, std::string());
-            // The queue sent (Command-Enter, or the empty Enter that sends the held bubble) blips on the press, not
+            // The queue sent (Command-Enter, or the empty Enter that sends the held bubble) blipped on the press, not
             // when the AI takes it (Glenn, 2026-12-02: "the send sound for teh bubble that is queued... play it on the
             // send enter (first empty enter)"); the prompt that shows for it later makes no second blip (pollLink).
-            if (queue) {
-                view->chirp(view->windowApp.surface.sendChirp);
-                ++blipped_[session];
-            }
+            // Every prompt the person sends from here blipped on the press (view.cpp): its entry shows silently.
+            if (text.empty() || text.front() != '/') ++blipped_[session];
             sync::Action action;
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;

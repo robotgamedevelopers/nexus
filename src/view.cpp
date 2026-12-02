@@ -4497,6 +4497,10 @@ struct Builder {
             return;
         }
         if (plan.delivery == policy::Delivery::Release) {
+            // The send blip first, on the press itself, before any other work (Glenn, 2026-12-02: "it should
+            // immediately correspond (as with all sound effects) to the input event" / "play it *first*").
+            if (!tab.held.empty() || !tab.draft.empty() || (view.attachments && view.attachments->readyIn(tab.id)))
+                view.chirp(view.windowApp.surface.sendChirp);
             model.hold_draft(active); // Command+Enter puts the current draft last.
             const auto draft = tab.draft;
             if (!tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id))) {
@@ -4516,6 +4520,11 @@ struct Builder {
             const auto sentAt = tab.transcript.size();
             const auto sent = tab.draft;
             const bool queue = plan.delivery == policy::Delivery::Queue;
+            // The send blip first, on the press, never when the server shows the prompt (Glenn, 2026-12-02: "every
+            // effect and sound should be triggered *immediately* not after any action that is done...").
+            if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
+                    ((!sent.empty() && sent.front() != '/') || (view.attachments && view.attachments->readyIn(tab.id))))
+                view.chirp(view.windowApp.surface.sendChirp);
             if (view.submit)
                 view.submit(active, queue);
             else if (queue)

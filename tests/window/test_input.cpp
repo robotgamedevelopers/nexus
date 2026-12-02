@@ -569,15 +569,18 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     CHECK((played == std::vector<std::string>{"hold"}));
     for (int i = 0; i < 3; ++i) h.frame();
     nudgedBefore = h.view.scanners[tab].nudged;
-    h.enter();                                      // something held: the empty Enter sends it, and no more
-    CHECK(takes == 3 && h.stops == 0 && h.active().held.empty() && (played == std::vector<std::string>{"hold"}));
+    h.enter();                                      // something held: the empty Enter sends it, its blip on the press
+    CHECK(takes == 3 && h.stops == 0 && h.active().held.empty() &&
+          (played == std::vector<std::string>{"hold", "send"}));
     CHECK(h.view.scanners[tab].nudged == nudgedBefore);
     cursor = CursorState::Idle;
-    h.enter();                                      // idle, queue or not: nothing
-    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"hold"}));
+    played.clear();
+    h.enter();                                      // idle: the cosmetic nudge, no take ("ai is not working")
+    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
     while (!h.active().queue.empty()) h.model.take_queued(0);
+    played.clear();
     h.enter();
-    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"hold"}));
+    CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
 }
 
 void logoutRequiresAnExplicitEnterAndNeverBecomesChat() {
@@ -4476,7 +4479,9 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     h.enter();                                            // dashed + Enter: sent, waiting unread, no interrupt
     CHECK(h.active().held.empty() && h.active().draft.empty());
     CHECK(link.sent.size() == 1 && link.sent.back().kind == sync::ActionKind::Queue && link.sent.back().text == "look at this");
-    CHECK(std::find(played.begin(), played.end(), "nudge") == played.end());
+    // The send blip plays on the press itself, first, before any frame or server state (Glenn, 2026-12-02: "it should
+    // immediately correspond (as with all sound effects) to the input event" / "play it *first*").
+    CHECK((played == std::vector<std::string>{"send"}));
     CHECK(h.view.scanners[tab].nudged == -100);           // no flash
     queue.push_back("look at this");                      // the server holds it, unread
     publish();
