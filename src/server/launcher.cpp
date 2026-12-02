@@ -9,9 +9,6 @@
 #if defined(__APPLE__)
 #include <libproc.h>
 #endif
-#if defined(__linux__)
-#include <sys/prctl.h>
-#endif
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
@@ -1527,9 +1524,6 @@ Problem decision(const std::string& profile, const Json& context, Json& answer) 
 #if defined(__linux__)
         rlimit as{space, space};
         ::setrlimit(RLIMIT_AS, &as);
-        // Past its memory the engine aborts: a refusal, not a crash. Not dumpable, so no core and no crash
-        // reporter (a core_pattern pipe such as apport's) holds its end past the 3 seconds.
-        ::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 #endif
         // The faults: an evaluator that never answers (its time is up at once), and one that ends with nothing said.
         if (fault("evaluator-timeout")) ::pause();
