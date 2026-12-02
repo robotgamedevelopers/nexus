@@ -134,7 +134,7 @@ The server only: it runs your harness and keeps the conversation; the window on 
 One step needs root, the system packages. If you have no root, ask the machine's admin to run this one line:
 
 ```sh
-sudo apt install clang lld cmake ninja-build zlib1g-dev libssl-dev git curl xz-utils
+sudo apt update && sudo apt install clang lld cmake ninja-build zlib1g-dev libssl-dev git curl xz-utils
 ```
 
 Everything else goes in your home, with no root: Rust, Go (1.26 or newer), Node (20.19 or newer) and uv. On arm64,

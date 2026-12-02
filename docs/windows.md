@@ -70,7 +70,7 @@ In the Ubuntu shell, in the Linux home (not under `/mnt/c`, which is slow). The 
 than Ubuntu's own package:
 
 ```sh
-sudo apt install clang lld cmake ninja-build zlib1g-dev libssl-dev git curl
+sudo apt update && sudo apt install clang lld cmake ninja-build zlib1g-dev libssl-dev git curl
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && . ~/.cargo/env
 mkdir -p ~/.local && curl -fsSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -xz -C ~/.local
 export PATH="$HOME/.local/go/bin:$PATH"
