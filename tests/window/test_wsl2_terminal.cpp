@@ -330,6 +330,8 @@ void wsl2ShellStartsWithItsPrompt(PrProcessLauncher* launcher) {
     CHECK(foregroundGroup(kShell + 1000) == -1);
     shell.type("\x03");
     CHECK(foregroundBecomes(kShell, bash, 20, shell));
+    // The interrupted sleep's status (130) would be exit's: a command that succeeds stands between.
+    shell.type("true\r");
     // exit ends it, as it closes a tab.
     shell.type("exit\r");
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
