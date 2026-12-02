@@ -17,7 +17,7 @@ func TestToolkitDiscovery(t *testing.T) {
 		{"show", "fleet", "audit", "---"},
 		{"plays", "fleet", "", "audit"},
 	} {
-		raw, _ := json.Marshal(request{c.action, c.tool, c.name})
+		raw, _ := json.Marshal(request{Action: c.action, Tool: c.tool, Name: c.name})
 		out, err := call(raw)
 		if err != nil || !strings.Contains(out, c.want) {
 			t.Errorf("%v: output missing %q, error %v", c, c.want, err)

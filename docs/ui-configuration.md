@@ -104,8 +104,12 @@ lines (3; 1 to 20), each one line cut at the last whole character that fits, wit
 hides work groups altogether; this is how they show with it off. A click on a group does nothing (there is no popup), and
 a double-click on any of its lines quotes the whole group, every line of it, into the prompt.
 
-The active goal has its own pinned bubble below the held message and above the prompt. Its label, outline width,
-gap and height limits are in `transcript_style`. Its orange outline uses the cursor's pulse curve and HDR headroom.
+The active goal shows as its text alone, bold, centred at the top of the output area and drawn over it, inside an
+outline in the prompt caret's orange lamp (its pulse, glow and HDR headroom). Its look is in `transcript_style`:
+`goal_outline_width` (4), `goal_padding` (8, between the text and the outline), `goal_ink` (`#ffffff`), `goal_fill`
+(the box's fill, the panel's fill when unset), and `goal_max_width_fraction` and `goal_max_height_fraction` (each
+0.3333 of the output area; a longer goal wraps inside the width and, past the height, ends with "…"). The older
+`goal_label`, `goal_gap`, `goal_max_height_percent` and `goal_min_height` are still read and no longer used.
 `/goal clear` stops it; Command–Delete also clears the composer. See [goals](goals.md).
 
 ## Clock
@@ -542,12 +546,22 @@ leaves them off (above). Every one uses Command, as the overlay's keys do.
 | `find_keys` | `Command+F` (`open`), `Command+G` (`next`), `Command+Shift+G` (`previous`) | Opens the find bar over this tab's transcript and focuses its field; the stepping keys are taken only while it is open. |
 | `find_bar_keys` | `Enter` (`next`), `Shift+Enter` (`previous`), `Escape` (`close`) | While the find bar is open. |
 
-How the keys fit with the others: plain `ArrowUp`/`ArrowDown` keep switching accounts on an empty prompt or a focused
-selection, except while the find bar is open, when they are taken from account switching. `Shift`+arrows stay the
-output selection's. A focused selection's `Enter` (quote) is bound after `/select`'s, so it wins while a selection is
+How the keys fit with the others: plain `ArrowUp`/`ArrowDown` are the prompt's and switch no account (below).
+`Command`+`ArrowUp`/`ArrowDown` scroll to the transcript's top and bottom. `Shift`+arrows stay the output selection's. A focused selection's `Enter` (quote) is bound after `/select`'s, so it wins while a selection is
 focused; `Command+Enter` stays `/select`'s. While the find bar is open its `Enter`, `Shift+Enter` and `Escape` are bound
 last: Enter steps instead of holding or sending, and Escape closes the bar before it would hide the overlay. Terminal and
 dashboard tabs bind none of these.
+
+**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/select <email>`, `/login <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
+
+```
+Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+ArrowDown": 1}'
+```
+
+They switch the conversation to the previous or next signed-in account, wrapping, on an empty prompt only: while the
+draft holds any text they are not bound, whatever has the focus, so a key that edits text never switches. Pick chords
+nothing else uses: a chord bound here takes the place of its other binding on an AI tab (`Command+ArrowUp` would no longer
+scroll to the top). `/help` lists them under "Model and account" once bound. `Nexus ui unset account_switch_keys` removes them.
 
 **Bus messages.** A bus (AI-to-AI) message always shows whole in the conversation (Glenn, 2026-11-29: "I would like AI
 messages sent between them just to show up in full. I don't want to see the expandable summary OK?"), under one short

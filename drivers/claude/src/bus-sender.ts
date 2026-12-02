@@ -13,10 +13,15 @@ export type NativeSend = (args: PeerMessage) => Promise<{receipt: string; error:
 
 export type BusStatus = (action: string) => Promise<{receipt: string; error: string}>;
 export function nativeBusStatus(query: BusStatus) {
-    return tool('nexus_bus_status', 'See configured peers or inspect incoming delivery in this conversation.', {
-        action: z.enum(['who','pending','show agents','show codex-agents','show codex-wake']),
-    }, async ({action}) => {
-        const {receipt,error} = await query(action);
+    return tool('nexus_bus_status', 'See configured peers, inspect incoming delivery in this conversation, or ask ' +
+        'where a message you sent is (action delivery, with the id its send receipt gave): queued, delivered in a ' +
+        'turn, or wake failed, with the time of each.', {
+        action: z.enum(['who','pending','show agents','show codex-agents','show codex-wake','delivery']),
+        id: z.string().regex(/^nx-[1-9]\d*-[a-f0-9]{32}$/u).optional(),
+    }, async ({action, id}) => {
+        if ((action === 'delivery') !== (id !== undefined))
+            return {isError: true, content: [{type:'text' as const, text:'Give an id with the delivery action, and only with it.'}]};
+        const {receipt,error} = await query(id === undefined ? action : `delivery ${id}`);
         return {isError: Boolean(error), content: [{type:'text' as const, text:error || receipt}]};
     });
 }

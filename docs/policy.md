@@ -95,7 +95,7 @@ The client window event supplies `active_tab` (zero-based) and `tab_count` in cu
 end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
-On an AI tab, Command-Up and Command-Down scroll to the transcript edges. The default `account_switch_keys` map binds ArrowUp to -1 and ArrowDown to 1. With an empty prompt or output focus, these cycle through signed-in accounts in roster order for the current session. In a populated, focused prompt they move the caret. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
+On an AI tab, Command-Up and Command-Down scroll to the transcript edges. Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to sign out the active account.
 
 When the server offers automatic selection for an AI with multiple linked accounts, the first menu row is
 **auto**. The tab caption also shows the concrete account currently in use. The sign-in card always identifies
@@ -825,11 +825,11 @@ effort, home repository and working directories. The AI-driver wrapper publishes
 metadata from nova-config and its launch arguments. An unavailable field is identified in the notice.
 
 The prompt insertion point is a rounded orange segment drawn as a one-pip scanner lamp: the scanner's lamp, glow and
-rim in `prompt_style.caret_ink`, its brightness the one-pip scanner's pulse (`transcript_style.scanner_curve`,
+rim in `prompt_style.caret_ink` (the active goal's outline is drawn in the same lamp, its glow and its pulse), its brightness the one-pip scanner's pulse (`transcript_style.scanner_curve`,
 `scanner_seconds`, `scanner_pulse_floor`, `scanner_peak`; `ui_style` `scanner_glow_*` and `scanner_core`) half a cycle
 out of phase with the scanner's, on the scanner's clock, so when the blue pip is bright the orange is dim (Glenn,
 2026-11-30; `PipPulse` in `src/scanner_glow.h`). Its width is `prompt_style.caret_aspect` times its height (default 0.618034). Positive `caret_offset_y` lowers the cursor in points before zoom. Set `caret_height` (1–28 points before zoom) and `caret_radius` (0–32 points) in the same object.
-`caret_peak`, `caret_seconds` (0.4–10 seconds per pulse), `caret_curve`, `caret_hold` and `caret_fall_ratio` set the orange pulse of the active goal's outline, the selection and the connecting label: it rises for two thirds of the moving part of each cycle, holds at both maximum and minimum brightness for `caret_hold` seconds each (default 0.1, capped at 45% of the cycle per hold), and fades over `caret_fall_ratio` times the rise duration (default 0.5).
+`caret_peak`, `caret_seconds` (0.4–10 seconds per pulse), `caret_curve`, `caret_hold` and `caret_fall_ratio` set the orange pulse of the selection and the connecting label: it rises for two thirds of the moving part of each cycle, holds at both maximum and minimum brightness for `caret_hold` seconds each (default 0.1, capped at 45% of the cycle per hold), and fades over `caret_fall_ratio` times the rise duration (default 0.5).
 The scanner reads the same height, aspect and corner radius. The prompt cursor starts at the prompt’s typing inset.
 Return these settings in `prompt_style` from the Starlark `window` event, or set them in the client profile and apply it. Reduced motion keeps the cursor steady.
 
@@ -928,8 +928,8 @@ the credits; the account is the session's), a restart forgets it with the bubble
 Glenn, 2026-12-01: "when you switch, could you please check to see if the account has credits -- and if it does, go to
 a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for the latest selected account." and
 "This will fix the common case where one sub runs out, and then i want to quickly scrub my other accounts to switch to
-one that has credits available, see". A person's switch of a session's account (`/switch`, `/select`, Up or Down on an
-empty prompt, the picker) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
+one that has credits available, see". A person's switch of a session's account (`/select <email>`, the picker, or keys
+the person bound) is an ask for the new account's credits ("My own switch is an ask for the credits on teh
 account. yes. correct."). The server answers it from what it knows, or looks the account's usage up
 (`src/sync/credit_checks.h`, `Hub::set`, `Hub::usageLooked`):
 
@@ -992,6 +992,23 @@ style["scanner_curve"] = [[0, 0], [0.1, 0], [0.5, 1], [0.6, 1], [1, 0]]
 The scanner takes `scanner_pause` seconds before collapsing, uses `scanner_ease` as its expansion and collapse time constant, and fades its last light over `scanner_fade` seconds. Apply the client profile to update a running window (`docs/ui-configuration.md`, "Changing the UI live").
 
 Set `prompt_style.caret_gap` to the trailing space in points between typed text and the prompt cursor. The keyboard profile uses 2 points.
+
+The basic inline styles render in the prompt as they are typed, as the person's bubble will draw them once sent:
+`*emphasis*` and `_emphasis_` in italic at the prompt's own weight (bold italic in the bold prompt, and so in the
+person's bold bubble), `**strong**` in bold, `***strong emphasis***` in bold italic (in an AI's reply too), and inline
+code in the bubble's monospace face on `transcript_style.code_fill`, from the frame the closing marker is typed. A
+finished span's markers are hidden; they come back, dimmed by `ui_style.prompt_markup_opacity`, while the caret is
+in the span or on either edge of it, or a selection overlaps it (the caret that just typed the closing marker leaves
+them hidden until it moves). The markers stay part of the text sent, so the bytes sent, a copy, the caret and a
+selection are unchanged, and a marker that does not pair yet is plain text. Only the bubble's own parse makes a span,
+so `*.cpp and *.h` and `snake_case_name` hide nothing. Links keep `transcript_style.link_ink` with their source in
+sight. Italic is the UI family's own italic face where the system has one (the macOS system font does), else Prax's
+slant, as every reply's emphasis. The parse runs once per change of the text, never per caret move: about 0.7 ms at
+the prompt's 32 KiB limit (larger pastes become attachments). The first 64 spans take their faces and any after them
+show as typed, markers dimmed, so a draft full of Markdown stays as quick to edit as plain text. Quotes, pasted images
+and large pastes show as before.
+Headings, lists, code blocks, rules and tables are not drawn in the prompt; their markers show dimmed.
+Strikethrough is drawn nowhere: `~~` is plain text in the bubbles and the prompt alike.
 
 The window policy can return a `sounds` object with `tab` and `confirm` cues. Each has `from_hz`, `to_hz`, `duration_ms`, and `gain` (0–1). Omit a cue or set its gain to zero to silence it.
 

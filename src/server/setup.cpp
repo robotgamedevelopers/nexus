@@ -2,6 +2,7 @@
 
 #include "server/setup.h"
 
+#include "accounts/product_names.h"
 #include "accounts/registry.h"
 #include "server/build_manifest.h"
 #include "server/builds.h"
@@ -225,6 +226,7 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
     std::string out = "# Made by `nexus server setup` (docs/setup.md): the installing harness as the primary conversation,\n"
                       "# on the account " + o.account + ", in " + workspace + ". docs/accounts.md says how to add AIs.\n";
     out += "primary " + o.harness + " " + o.account + " " + workspace + "\n";
+    if (!o.name.empty()) out += "primary-name " + o.name + "\n";
     const std::vector<std::string> launcher = {p.python, "-I", "-m", "nexus_policy", "primary-driver", o.harness};
     std::vector<std::string> driver;
     if (o.harness == "claude") {
@@ -249,6 +251,12 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
                jsonArray({p.python, "-I", "-m", "nexus_rpc.enroll", o.harness, "--binary", p.binary}) + "\n";
     }
     return out;
+}
+
+std::string tabLine(const Options& o) {
+    if (!o.name.empty()) return "tab: " + o.name;
+    const std::string_view product = accounts::productName(o.harness);
+    return "tab: " + (product.empty() ? o.harness : std::string(product)) + " (no name given)";
 }
 
 std::size_t testsPassed(const std::string& output, std::string* why) {
@@ -585,6 +593,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                 workspace);
             else if (!writeFile(dir + "/drivers", text, 0600, &why)) return s.fail(kExitFailed, why);
             else s.did("wrote " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " + workspace);
+            s.note(tabLine(o));
         } else if (had != text) {
             s.note(dir + "/drivers is there and setup did not write it as it is now: left as it is");
         }
@@ -724,7 +733,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
 
     // next.
     const std::string& acct = o.account;
-    const std::string& harness = o.harness;
+    const std::string_view product = accounts::productName(o.harness);
+    const std::string harness = product.empty() ? o.harness : std::string(product);
     if (ctx.macos) {
         if (o.loginItem && defaultDir) {
             r.out.push_back("next: press Command-` (the key left of 1) to show Nexus, and sign in to your " + harness +
@@ -915,8 +925,8 @@ Ports realPorts(const Context& ctx) {
 }
 
 std::string help() {
-    return "nexus server setup [--harness claude|codex|antigravity|grok|muse] [--account NAME] [--workspace DIR]\n"
-           "                   [--binary PATH] [--no-login-item] [--dry-run] [--dir DIR]\n"
+    return "nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]\n"
+           "                   [--workspace DIR] [--binary PATH] [--no-login-item] [--dry-run] [--dir DIR]\n"
            "  the first install of nexus on this machine, from the build tree you just built (build/nexus-server\n"
            "  setup in the checkout), in one command; a second run changes nothing:\n"
            "  1. check: a build tree; no server here that setup did not make (else exit 3: use `install`); every\n"
@@ -925,7 +935,8 @@ std::string help() {
            "  3. stage and place: the program, its helpers and the Claude driver, placed tested and made current\n"
            "  4. python: the drivers' launcher environment in DIR/venv (uv, else python3 3.11 or newer)\n"
            "  5. config: DIR/drivers for one AI, the installing harness (default claude) on the account NAME\n"
-           "     (default main) in the workspace (default ~/NexusWorkspaces/<harness>)\n"
+           "     (default main) in the workspace (default ~/NexusWorkspaces/<harness>); its tab is called --name NAME,\n"
+           "     the name you go by, else your harness's product (Claude, ChatGPT, Gemini, Grok, Muse)\n"
            "  6. login item: the launch agent (macOS; and the window's, which starts it hidden) or the systemd user\n"
            "     unit (Linux), written under HOME and registered; --no-login-item registers nothing and starts the\n"
            "     server from this session\n"
@@ -946,6 +957,13 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
             return r.exit = kExitOk;
         } else if (a == "--harness" && more) {
             o.harness = args[++i];
+        } else if (a == "--name" && more) {
+            o.name = args[++i];
+            if (!accounts::isName(o.name)) {
+                r.err.push_back("--name \"" + o.name + "\": an AI's name is 1 to 64 letters, digits, '-', '_' or '.', "
+                                "not starting with '.' or '-'");
+                return r.exit = kExitUsage;
+            }
         } else if (a == "--account" && more) {
             o.account = args[++i];
         } else if (a == "--workspace" && more) {
@@ -957,7 +975,7 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
         } else if (a == "--dry-run") {
             o.dryRun = true;
         } else {
-            r.err.push_back("usage: nexus server setup [--harness H] [--account NAME] [--workspace DIR] [--binary PATH]"
+            r.err.push_back("usage: nexus server setup [--harness H] [--name NAME] [--account NAME] [--workspace DIR] [--binary PATH]"
                             " [--no-login-item] [--dry-run] [--dir DIR]   (`nexus server setup help`)");
             return r.exit = kExitUsage;
         }

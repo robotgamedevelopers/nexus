@@ -194,6 +194,9 @@ public:
         why = "The session has no message bus responder.";
         return {};
     }
+    // Whether another AI's message to session `id` waits now for a reason of the responder's: its account is out of
+    // credits until the reset time (Supervisor::creditsHeld). The hub then holds a Nexus AI's message (Hub::sendBus).
+    virtual bool busHeld(SessionId id) const { (void)id; return false; }
     // The changes a queue of `prompt` makes: the prompt at the end of the queue first, then anything that follows (the
     // oldest taken at once, when the AI is free), committed the same way.
     virtual std::vector<SessionChange> queue(SessionId id, const std::string& prompt) = 0;
@@ -325,6 +328,9 @@ public:
 
     static constexpr std::uint64_t kGoalIntervalMs = 5 * 60 * 1000;
     void goalsWith(std::function<std::uint64_t()> clock) { goalClock_ = std::move(clock); }
+    // Where a goal's life is told (server.log): set, a reminder sent or passed over, stopped. Each line names the session
+    // and its AI and gives the goal's length, never its text, as no prompt's text goes to the log (docs/goals.md).
+    void goalsLogWith(std::function<void(const std::string&)> log) { goalLog_ = std::move(log); }
     bool serveGoals(); // due reminders, without reinterpreting their text as application commands
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
@@ -336,9 +342,31 @@ public:
     // name or as nexus/<name>, delivered here and its receipt returned; to a name outside Nexus in the sending AI's
     // bus roster (setBusSenders), nothing is delivered here, and *relay (when given) is filled for the server to send
     // on the message bus as that AI, with an empty receipt and an empty why; to a name in neither, refused in why.
+    //
+    // A message to a Nexus AI that cannot take it now (its account signed out, prompts the person queued, out of
+    // credits, or older held messages to it) is held, durably, and goes on by itself, oldest first, once it can
+    // (deliverHeld): its sender is told QUEUED and why, never an error (Emma, 2026-12-01: a send to a signed-out AI
+    // failed and was dropped, and one to a busy AI was an error though it queued; models/BusMail.tla NoLoss,
+    // ReceiptTrue).
     std::string sendBus(SessionId from, const std::string& nonce, const std::string& to,
                         const std::string& subject, const std::string& body, const std::string& replyTo,
                         std::string& why, BusRelayAsk* relay = nullptr);
+    // Where a Nexus AI's message is, by its id, for the AI that sent it (nexus_bus_status "delivery <id>", and the line
+    // under a send's receipt; Stella, 2026-12-01: a receipt said accepted, not whether the friend's driver was woken):
+    // one line, "DELIVERED ...", "QUEUED ..." (held by Nexus, or given to the recipient's driver for its next turn)
+    // with "WAKE FAILED ..." when its driver could not be started for it, each with its time. The state is the store's;
+    // the time of each change is this server's, and one from before it last started is said to be not known. Empty
+    // for an id the AI did not send.
+    std::string busDelivery(SessionId from, const std::string& id) const;
+    // Held messages go on: each recipient that can take mail now is given its oldest held message first, each in turn,
+    // until one cannot be. Returns whether any went. The server calls it on every pass.
+    bool deliverHeld();
+    // Session `id`'s driver was written `text`, a turn's prompt or a message into its running turn: each Nexus AI's
+    // message in it is delivered, now (Supervisor Output::busWritten).
+    void busWritten(SessionId id, const std::string& text);
+    // Session `id`'s driver could not be started while `waiting` waited for it: each Nexus AI's message among them is
+    // marked, and stays queued for the next start.
+    void busWakeFailed(SessionId id, const std::vector<std::string>& waiting);
     // A filtered (non-AI) delivery handled by a server from before 2026-11-30, which wrote its receipt to the store; a
     // filtered delivery's receipt is now its retained envelope (server/bus_attachment.h), and nothing writes this.
     bool hasIgnoredBusReceipt(const std::string& recipient, const std::string& id, const std::string& source) const;
@@ -444,6 +472,13 @@ public:
     std::optional<SessionId> primarySession() const { return primary_; }
     bool isPrimary(SessionId id) const { return primary_ && *primary_ == id; }
     std::optional<AccountChoice> primaryChoice() const;
+    // The name the primary conversation's AI goes by (the drivers file's primary-name, setup --name; docs/accounts.md,
+    // "An AI's name"), which its tab shows; empty, the tab shows its harness's product. Display only: never a path, a
+    // bus name or part of the conversation's identity, so a rename keeps the conversation.
+    // A change is published to windows at once.
+    void setPrimaryName(std::string name);
+    // The primary conversation's harness, or "" with none.
+    std::string primaryHarness() const;
 
     // After accounts.json was first made from the drivers file (the accounts its lines passed with --account): each
     // session on no account whose AI now has a default takes it, told, so that it runs on the account it ran on
@@ -650,6 +685,12 @@ private:
     bool deliverBus(const std::string& recipient, const std::string& receipt, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why,
                     SessionId target = 0, bool native = false);
+    // The receipt keys of a Nexus AI's message `id` to session `session`: held by Nexus, given to its driver, delivered
+    // in a turn, met a failed start.
+    static std::string heldKey(SessionId session, const std::string& id);
+    static std::string mailKey(SessionId session, const std::string& id);
+    static std::string deliveredKey(SessionId session, const std::string& id);
+    static std::string wakeFailedKey(SessionId session, const std::string& id);
     std::vector<SignInOffer> publicOffers() const;
     void needSignIn(const std::string& account);
     void needAll();
@@ -721,6 +762,7 @@ private:
     Sessions state_;
     std::vector<Dashboard> dashboards_;
     std::optional<SessionId> primary_;
+    std::string primaryName_;
     std::optional<accounts::Registry> accounts_;
     AccountsKeeper* keeper_ = nullptr;
     std::map<std::string, NativeService> services_;
@@ -759,9 +801,30 @@ private:
     std::function<bool()> takers_;
     std::function<std::uint64_t()> clock_;
     std::function<std::uint64_t()> goalClock_ = [] { return std::uint64_t(0); };
+    // Nexus AIs' messages Nexus holds for a recipient that cannot take them yet, oldest first (sendBus, deliverHeld):
+    // read from the store (each held message's transcript entry and receipt) at the first use after a start.
+    struct HeldMail {
+        SessionId session;
+        std::string id, prompt;
+    };
+    std::vector<HeldMail> held_;
+    bool heldRead_ = false;
+    void readHeld();
+    // Why session `id` cannot be given another AI's message now, in words for its sender; empty when it can.
+    // `olderHeld`: a held message to it, older, counts (a new send); the oldest held one itself asks without.
+    std::string holdReason(SessionId id, bool olderHeld = true) const;
+    // When each message was given to its recipient's driver, delivered in a turn, or met a failed start, by
+    // "<session>:<id>": this server's run only.
+    struct MailTimes {
+        std::uint64_t given = 0, delivered = 0, wakeFailed = 0;
+    };
+    std::map<std::string, MailTimes> mailTimes_;
+
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;   // each asker's asks in the last kSecretAskWindowMs
     std::function<LoginAsk(const accounts::Account&)> loginAsk_;
     std::function<void(const std::string&)> settleLog_;
+    std::function<void(const std::string&)> goalLog_;
+    void logGoal(const char* what, SessionId id, const std::string& ai, std::size_t length) const;
     std::deque<std::pair<std::string, std::string>> reask_;     // nexus's own asks to make again: account, what
     SignInDesk signIns_;
     std::optional<SignInHooks> signInHooks_;

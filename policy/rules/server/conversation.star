@@ -52,13 +52,24 @@ def _command(state):
             lines.append("No subscription bound")
         else:
             windows = {}
+            models = []
             for row in rows:
                 if row["percent"] >= 0:
                     minutes = row["minutes"]
                     label = row["model"] or {300: "5-hour", 10080: "Weekly", 43200: "Monthly", 0: "Included"}.get(minutes, str(minutes) + "-minute")
                     windows[label] = "%d%% left" % max(0, 100 - row["percent"])
-            labels = ["Weekly", "Fable"] if rows[0]["harness"] == "claude" else sorted(windows)
-            lines += [_text(label) + " " + windows.get(label, "unavailable") for label in labels]
+                    if row["model"] and label not in models:
+                        models.append(label)
+            # Claude shows the weekly window and then each per-model window its answer carries, by whatever name it
+            # arrives (today Fable): nothing is looked for by name, so a window Anthropic renames or adds still shows. Its
+            # answer leaves a model's window out while the session runs another model (Glenn, 2026-12-01: "if you are
+            # using Opus, it omits the fable measurement." "So if that happens, just omit the fable line entirely."): a
+            # window with no reading has no row; it is not a measured zero.
+            # Every row, for every harness, reads "<window> N% left": whatever a provider reports (used, remaining, a
+            # count) is turned into percent left before it reaches here (Glenn, 2026-12-01: "Just make sure that we
+            # consistently report (translating if need be) so that our language is always x% left").
+            labels = ([label for label in ["Weekly"] if label in windows] + sorted(models)) if rows[0]["harness"] == "claude" else sorted(windows)
+            lines += [_text(label) + " " + windows[label] for label in labels]
             if not labels:
                 # Antigravity's ACP gives its tier and no quota (drivers/rpc backends.acp): it is said so, not
                 # left to read as a reading that has not come yet.

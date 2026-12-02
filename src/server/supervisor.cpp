@@ -1054,6 +1054,9 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         effect(Effect::What::Prompt, text, state_.openTurn);
         written_.push_back(Written{id, followUp, text});
         command(Command::Kind::Write, {}, line.line);
+        if (!person) {
+            out_.busWritten.push_back(text);
+        }
         return finish();
     }
     if (!followUp && phase_ == Phase::Working && !driverSteers_) {
@@ -1402,7 +1405,9 @@ void Supervisor::writeNext() {
         openPrompt_ = std::move(state_.waiting.front());
         state_.waiting.erase(state_.waiting.begin());
         wake = std::exchange(wakeNext_, false);
-        batchBus();
+        if (batchBus() || sync::busPrompt(openPrompt_)) {
+            out_.busWritten.push_back(openPrompt_);
+        }
     }
     state_.summary = false;
     driver::Send send = sendOf(turn, prefix + openPrompt_);
@@ -1423,9 +1428,9 @@ void Supervisor::writeNext() {
 // what waits; each bus message right behind it joins it, while the turn's prompt stays within four of the hub's text
 // limit and a protocol line. A prompt that is not another AI's message (the person's, a system prompt) ends the batch:
 // nothing is taken out of order (models/BusMail.tla OneTurnForTheBacklog, InOrder).
-void Supervisor::batchBus() {
+bool Supervisor::batchBus() {
     if (!sync::busPrompt(openPrompt_) || state_.waiting.empty() || !sync::busPrompt(state_.waiting.front())) {
-        return;
+        return false;
     }
     std::vector<std::string> parts{std::move(openPrompt_)};
     std::size_t size = parts.front().size();
@@ -1450,9 +1455,10 @@ void Supervisor::batchBus() {
             state_.waiting.insert(state_.waiting.begin(), std::move(parts[i]));
         }
         openPrompt_ = std::move(parts.front());
-        return;
+        return false;
     }
     openPrompt_ = std::move(joined);
+    return true;
 }
 
 // With a driver configured, the AI in ais.json, no turn open, nothing waiting and starting not held back, the

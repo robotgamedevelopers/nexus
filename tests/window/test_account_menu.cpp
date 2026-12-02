@@ -659,7 +659,11 @@ void loginMouseClickDoesNotSelectTheTranscript() {
     CHECK(w.switches() == std::vector<std::string>{"7:a3"});
 }
 
-void arrowsSelectOnlySavedSlots() {
+// Up and Down switch no account in any state (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too
+// easy for a casual user to accidentally do it, unintended."): an empty prompt, a draft of one line or several. With a
+// draft they move the caret as a text area does, and the draft is untouched; /select then still switches. Plant: put
+// "account_switch_keys": {"ArrowUp": -1, "ArrowDown": 1} back in policy/rules/config.json.
+void arrowsSwitchNoAccount() {
     Window w;
     auto arrow = [&](PrAppKey key, PrAppKeyCode code) {
         w.send(keyEvent(PrAppEventKind_KeyDown, key, code));
@@ -667,19 +671,23 @@ void arrowsSelectOnlySavedSlots() {
         w.frame();
     };
     arrow(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    CHECK(w.switches().empty());
+    for (const char* draft : {"one line", "first line\nsecond line"}) {
+        w.model.set_draft(w.model.active(), draft);
+        w.view.prompted = ~std::size_t(0);
+        w.frame();
+        arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+        arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+        arrow(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+        arrow(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+        CHECK(w.switches().empty());
+        CHECK(w.model.tab(w.model.active()).draft == draft);
+    }
+    w.model.set_draft(w.model.active(), "");
+    w.frame();
+    w.command("/select " + kLong);
     CHECK(w.switches() == std::vector<std::string>{"set:7:a2"});
-    w.current = "a2";
-    w.publish();
-    w.frame();
-    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
-    CHECK((w.switches() == std::vector<std::string>{"set:7:a2", "set:7:a1"}));
-    w.current = "a1";
-    w.publish();
-    w.model.set_draft(w.model.active(), "first line\nsecond line");
-    w.view.prompted = ~std::size_t(0);
-    w.frame();
-    arrow(PrAppKey_Up, PrAppKeyCode_ArrowUp);
-    CHECK(w.switches().size() == 2);
 }
 
 void selectChoosesTheSessionSlot() {
@@ -716,7 +724,8 @@ void selectChoosesTheSessionSlot() {
 
 // Out of credits on a1, every way of choosing another account still sends the switch (Glenn, 2026-11-30: "I really need
 // the ability to switch accounts while out of credits." and "switching did not work"): /select
-// with an email, /select alone (the keyboard list), and Up/Down on an empty prompt. The server then clears
+// with an email, and /select alone (the keyboard list); Up/Down on an empty prompt switch nothing (Glenn,
+// 2026-12-02: no fast up/down switching). The server then clears
 // the credits and takes the queued prompts on the new account (Supervisor::setAccount, supervisor_unit_credits_switch).
 // Plant: drop "/select" from the policy's command words, or from AccountMenu's match in view.cpp.
 void switchWorksOutOfCredits() {
@@ -756,7 +765,7 @@ void switchWorksOutOfCredits() {
     arrows.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Down, PrAppKeyCode_ArrowDown));
     arrows.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Down, PrAppKeyCode_ArrowDown));
     arrows.frame();
-    CHECK(arrows.switches() == std::vector<std::string>{"set:7:a2"});
+    CHECK(arrows.switches().empty());
 }
 
 // /login <email> or /login <name> starts that account's sign-in at once, the one the /login card's row starts, and the
@@ -1032,7 +1041,7 @@ int main() {
     loginCardUsesTheOriginalLayout();
     overlayKeepsDialogsInsideItsWindow();
     loginMouseClickDoesNotSelectTheTranscript();
-    arrowsSelectOnlySavedSlots();
+    arrowsSwitchNoAccount();
     selectChoosesTheSessionSlot();
     switchWorksOutOfCredits();
     loginWithAnAccountStartsItsSignIn();
