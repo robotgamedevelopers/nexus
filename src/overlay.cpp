@@ -45,6 +45,28 @@ bool overlayReturnsFocus(bool hadKeyboard, bool handOff) {
     return hadKeyboard && !handOff;
 }
 
+void OverlayFocusOwner::otherActivated(std::uintptr_t window, bool overlayShown) {
+    if (window == 0) return;
+    lastOther_ = window;
+    if (overlayShown) owner_ = window;
+}
+
+void OverlayFocusOwner::shown(std::uintptr_t front) {
+    if (front != 0) owner_ = front;
+    else if (owner_ == 0) owner_ = lastOther_;
+}
+
+std::uintptr_t OverlayFocusOwner::hidden(bool giveBack, std::uintptr_t front,
+        const std::function<bool(std::uintptr_t)>& alive) {
+    std::uintptr_t to = owner_;
+    owner_ = 0;
+    if (!giveBack) return 0;
+    for (const std::uintptr_t each : {to, front, lastOther_}) {
+        if (each != 0 && alive(each)) return each;
+    }
+    return 0;
+}
+
 bool overlayCloseFailed(bool opened, bool stopping) {
     return !opened && !stopping;
 }

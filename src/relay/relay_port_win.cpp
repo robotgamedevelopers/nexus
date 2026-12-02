@@ -36,13 +36,6 @@ std::string lastError(const char* what) {
     return std::string(what) + ": " + message + " (error " + std::to_string(code) + ")";
 }
 
-// wsl.exe from System32, not whatever the PATH finds first.
-std::string systemWsl() {
-    char dir[MAX_PATH];
-    const UINT n = GetSystemDirectoryA(dir, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return "wsl.exe";
-    return std::string(dir, n) + "\\wsl.exe";
-}
 
 constexpr DWORD kStopWaitMs = 3000;
 // Of what the relay's process writes before its Hello, kept to show.
@@ -105,6 +98,13 @@ struct RelayPort::Process {
         return true;
     }
 };
+
+std::string systemWsl() {
+    char dir[MAX_PATH];
+    const UINT n = GetSystemDirectoryA(dir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return "wsl.exe";
+    return std::string(dir, n) + "\\wsl.exe";
+}
 
 RelayPort::RelayPort(Options options) : options_(std::move(options)) {
     if (options_.wsl == "wsl.exe") options_.wsl = systemWsl();

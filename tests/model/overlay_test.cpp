@@ -215,7 +215,37 @@ void dismissGivesTheKeyboardBack() {
     CHECK(o.keyCheck() == OverlayAct::Hide && !nexus::overlayReturnsFocus(had, false));
 }
 
+// Windows' hand-back (platform_win.cpp): the window in front at the show takes the keyboard back after a dismiss; one
+// the person went to while the overlay showed takes it instead; with none in front at the show (nexus itself was),
+// the last other window does. One that closed gives way to the window in front, then the last other. Nothing after a
+// hide that gives nothing back, and the owner is forgotten at every hide. Plants: keep the owner after a hide, or
+// prefer the window from before the show over the one the person went to.
+void windowsHandBackGoesToTheRightWindow() {
+    const auto all = [](std::uintptr_t) { return true; };
+    nexus::OverlayFocusOwner f;
+    f.otherActivated(10, false);                 // the person is in window 10
+    f.shown(10);
+    CHECK(f.hidden(true, 0, all) == 10);
+    CHECK(f.owner() == 0);
+    f.shown(10);
+    f.otherActivated(20, true);                  // a click on window 20 while the overlay shows
+    CHECK(f.hidden(true, 0, all) == 20);
+    f.shown(0);                                  // nexus itself was in front: the last other window
+    CHECK(f.owner() == 20);
+    CHECK(f.hidden(false, 0, all) == 0 && f.owner() == 0);
+    f.shown(30);
+    CHECK(f.hidden(true, 40, [](std::uintptr_t w) { return w != 30; }) == 40);
+    f.shown(30);
+    CHECK(f.hidden(true, 0, [](std::uintptr_t w) { return w != 30; }) == 20);
+    f.shown(30);
+    CHECK(f.hidden(true, 0, [](std::uintptr_t) { return false; }) == 0);
+    nexus::OverlayFocusOwner none;
+    none.shown(0);
+    CHECK(none.hidden(true, 0, all) == 0);
+}
+
 int main() {
+    windowsHandBackGoesToTheRightWindow();
     for (int bits = 0; bits < 16; ++bits) {
         CHECK(nexus::overlayMayRestoreFocus(bits & 1, bits & 2, bits & 4, bits & 8) == (bits == 7));
     }
