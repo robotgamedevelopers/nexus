@@ -1070,6 +1070,8 @@ void test_friend_notes_hub() {
         more.ais.push_back({"cy", {}, {}, {}});
         hub.useAccounts(more, nullptr);
         CHECK(hub.serveFriendNotes());
+        if (const auto* stored = ds.find(bo))
+            std::fprintf(stderr, "DEBUG bo queue %zu waiting %zu open %llu\n", stored->queue.size(), stored->driver.waiting.size(), (unsigned long long)stored->driver.openTurn);
         CHECK(has(busText(hub, bo), "nexus/friends\nNew AI joined: cy. Say hello.\n"));
         CHECK(has(busText(hub, ada), "New AI joined: cy. Say hello."));
     }
