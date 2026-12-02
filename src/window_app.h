@@ -133,8 +133,12 @@ struct TranscriptStyle {
     float pendingTextPulse = 0.10f, pendingTextSeconds = 2.8f;
     bool idleAnimations = true;
     float batteryAnimationIdleSeconds = 0;
-    std::string goalLabel;
-    float goalOutlineWidth = 4, goalGap = 8, goalMaxHeightPercent = 25, goalMinHeight = 100;
+    // The active goal over the output area (Builder::goalOverlay): only its text, bold, in goal_ink, inside an outline in
+    // the prompt caret's lamp, padded by goal_padding, on goal_fill (the panel's fill when unset), at most
+    // goal_max_width_fraction of the area's width and goal_max_height_fraction of its height.
+    float goalOutlineWidth = 4, goalPadding = 8, goalMaxWidthFraction = 1.f / 3, goalMaxHeightFraction = 1.f / 3;
+    unsigned goalInk = 0xffffff;
+    std::optional<unsigned> goalFill;
     float captionPaddingX = style::kBubblePadX / 2, captionPaddingY = style::kToolGap, toolGap = style::kToolGap;
     bool toolChevron = false;
     float toolChevronSize = 16, toolChevronGap = 8;

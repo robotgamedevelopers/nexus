@@ -950,6 +950,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     policy::MessagePlan plan;
     std::string refused;
     ActionKind kind = action.kind;
+    std::size_t goalSet = 0;    // the length of a goal this message sets, told in the log once it is committed
+    const std::string ai = session.info.aiName;     // `session` is the store's, which a commit can replace
     const std::string* text = &action.text;
     if (!goalReminder && kind != ActionKind::Stop && text->size() <= limits_.text) {
         policy::MessageState state{*text, session.info.aiName, session.info.model, session.queue.size(),
@@ -1009,7 +1011,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                     }
                     changes.push_back({answer(policy::noticeText(application_, bundlePath_(),
                         plan.text ? "goal_stopped" : "goal_status", {{"goal", session.info.goal}})), {}});
+                    const auto had = session.info.goal.size();     // read before the commit, which can replace `session`
                     const bool ok = commit(changes);
+                    if (ok && plan.text && had) logGoal("stopped", action.session, ai, had);
                     if (ok) refresh(action.session);
                     return ok;
                 }
@@ -1017,6 +1021,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 info.goal = *text;
                 info.goalNextMs = goalClock_() + kGoalIntervalMs;
                 notices.push_back(infoChange(std::move(info)));
+                goalSet = text->size();
             }
             if (plan.delivery == policy::Delivery::SetModel || plan.delivery == policy::Delivery::SetEffort) {
                 Action setting = action;
@@ -1098,6 +1103,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         }
     }
     if (!refused.empty()) {
+        if (goalReminder) logGoal("reminder not sent (refused)", action.session, ai, text->size());
         if (!goalReminder) notices.clear();
         // Why the person's own command or prompt was not taken answers it (a goal's reminder is no act of theirs).
         notices.push_back({goalReminder ? entry(EntryKind::Notice, refused) : answer(refused), {}});
@@ -1134,8 +1140,15 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     if (!committed) {
         return false;
     }
+    if (goalSet) logGoal("set", action.session, ai, goalSet);
+    if (goalReminder) logGoal("reminder handed to its driver", action.session, ai, text->size());
     refresh(action.session);
     return true;
+}
+
+void Hub::logGoal(const char* what, SessionId id, const std::string& ai, std::size_t length) const {
+    if (goalLog_) goalLog_("session " + std::to_string(id) + " (" + ai + "): goal " + what + ", " +
+        std::to_string(length) + " bytes");
 }
 
 bool Hub::serveGoals() {
@@ -1148,6 +1161,7 @@ bool Hub::serveGoals() {
         const auto& text = session->info.goal;
         const auto contains = [&](const auto& list) { return std::find(list.begin(), list.end(), text) != list.end(); };
         if (contains(session->driver.waiting) || contains(session->queue)) {
+            logGoal("reminder passed over (the goal is already waiting)", id, session->info.aiName, text.size());
             auto info = session->info;
             info.goalNextMs = now + kGoalIntervalMs;
             if (!store_.commit(id, {infoChange(std::move(info))}, {}, 0, nullptr)) break;

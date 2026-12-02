@@ -317,8 +317,13 @@ Tabs
   it; `/goal clear`, `/goal off` and Command–Delete stop future reminders. Command–Delete also clears the composer and held message.
 - The server persists and schedules goals, including on headless Linux and while the client is disconnected. Missed
   intervals never cause catch-up bursts, and an identical waiting goal is not duplicated. New sessions inherit no goal.
-- The active goal is pinned below the held message and above the prompt, with a thick solid orange outline using the
-  cursor's pulse and HDR behavior. The server confirms removal; disconnected clients cannot claim a goal is stopped.
+- The active goal shows as its own text alone, bold and white, centred at the top of the output area inside it with the
+  panel's padding from its top line, drawn over the transcript and taking no layout space, in an outline that hugs the
+  text in the prompt caret's glowing orange (its pulse and HDR), at most a third of the area wide and high (owner,
+  2026-12-02: "It should be a visual outline, of ONLY THE GOAL TEXT", "nothing but the text of
+  the goal!!!!", "You know what, put the goal TOP center.", "inside the output window.", "give it spacing if we're close
+  to the line", "bold.", "white.", "outline is the glowing prompt color. (orange)." and "it can be at most 1/3rd of
+  the display."). The server confirms removal; disconnected clients cannot claim a goal is stopped.
 - All shipped commands and keyboard actions are documented in `/help`. Changes to commands or bindings update that
   reference in the same change. Contracts and qualification: `docs/goals.md`, `models/SessionGoal.tla`.
 - Keep the conversation clean: hide routine sign-in and account-switch history in the shipped client profile,
