@@ -299,6 +299,50 @@ void bootstrap_failures_say_why_without_key() {
     CHECK(why.find("did not finish in time") != std::string::npos);
 }
 
+// A server that does not start is said in plain words: the command it ran and what it printed, never the environment
+// the window states to it (NEXUS_HELLO's value, the format, the address), nor the login shell's line around it. The
+// cold run, 2026-12-02: the window started with SHELL unset showed the whole `sh -c exec "$SHELL" ... env
+// NEXUS_HELLO=<hex> ...` line. A shell that echoes the line back has the Hello's value cut from what is quoted.
+void bootstrap_failures_never_show_the_environment() {
+    const std::string hello = sync::helloText(sync::kWindowHello);
+    CHECK(!hello.empty());
+    for (const bool local : {true, false}) {
+        Bootstrap b;
+        b.host = local ? "localhost" : "studio";
+        b.local = local;
+        b.udpAddress = "127.0.0.1";
+        Connect c;
+        std::string why;
+        auto noShell = [](const Command&, int) {
+            return result(CommandResult::End::Exited, 127, "", "sh: 1: exec: : not found\n");
+        };
+        CHECK(!bootstrap(b, noShell, &c, &why));
+        CHECK(why.find("the server did not start") == 0);
+        CHECK(why.find("`nexus-server new`") != std::string::npos);
+        CHECK(why.find("exec: : not found") != std::string::npos);
+        CHECK(why.find(hello) == std::string::npos);
+        for (const char* hidden : {"NEXUS_HELLO", "NEXUS_STATE_FORMAT", "NEXUS_UDP_ADDRESS", "$SHELL", "sh -c", "env "})
+            if (why.find(hidden) != std::string::npos) {
+                std::fprintf(stderr, "%s: \"%s\" shown in: %s\n", local ? "local" : "ssh", hidden, why.c_str());
+                ++failures;
+            }
+        CHECK(why.find(local ? "SHELL names your login shell" : "install nexus-server on studio") != std::string::npos);
+        auto echoes = [&](const Command& command, int) {
+            return result(CommandResult::End::Exited, 1, "", "zsh: no such file: " + command.arguments.back() + "\n");
+        };
+        CHECK(!bootstrap(b, echoes, &c, &why));
+        CHECK(why.find(hello) == std::string::npos && why.find("the server did not start") == 0);
+    }
+    // The command's own words are shown; a leading env and its assignments (a mock's server command) are not.
+    Bootstrap mock;
+    mock.host = "h";
+    std::string why;
+    CHECK(serverCommandWords("/usr/bin/env HOME=/m/home /b/nexus-server new --dir /m/server", &mock.command, &why));
+    const Command shown = bootstrapCommand(mock);
+    CHECK(shown.shown.find("`/b/nexus-server new --dir /m/server`") != std::string::npos);
+    CHECK(shown.shown.find("HOME=") == std::string::npos && shown.shown.find("env") == std::string::npos);
+}
+
 void resolve_host_uses_ssh_hostname() {
     Bootstrap b;
     b.host = "studio";
@@ -370,6 +414,7 @@ const Case kCases[] = {
     {"bootstrap_command_local", bootstrap_command_local},
     {"bootstrap_reads_connect_line", bootstrap_reads_connect_line},
     {"bootstrap_failures_say_why_without_key", bootstrap_failures_say_why_without_key},
+    {"bootstrap_failures_never_show_the_environment", bootstrap_failures_never_show_the_environment},
     {"resolve_host_uses_ssh_hostname", resolve_host_uses_ssh_hostname},
     {"a_host_is_never_an_ssh_option", a_host_is_never_an_ssh_option},
     {"server_logins_stay_under_home", server_logins_stay_under_home},

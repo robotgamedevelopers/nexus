@@ -218,7 +218,10 @@ as the server's login item. On a desktop it also:
 
 On a machine with no systemd user manager (`systemctl --user` fails), run `build/nexus-server setup --no-login-item`:
 it starts the server from this session, and it does not come back after a restart. To keep the server running while
-nobody is logged in, the person (or you) runs `loginctl enable-linger` once; it may ask for their password.
+nobody is logged in, the person (or you) runs `loginctl enable-linger` once; it may ask for their password. On a
+desktop, `--no-login-item` leaves out the window's login item and nothing else: setup still binds the hotkey and checks
+for a browser, as above. Nothing starts the window, so start it with the command setup's `next:` line names, and again
+after each restart.
 
 #### Mac mode (on a desktop)
 

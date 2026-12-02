@@ -907,28 +907,31 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             }
         }
         // Inside WSL the window is the Windows build's (--window, below), never this one.
-        if (!ctx.macos && !ctx.wsl && ctx.window && defaultDir && o.loginItem) {
-            // The Linux window's login item, and the desktop's shortcut that shows it.
+        if (!ctx.macos && !ctx.wsl && ctx.window && defaultDir) {
+            // The Linux window's login item (left out with --no-login-item), and the browser check and the desktop's
+            // shortcut that shows it, which a window started by hand needs as much as one started at login.
             const std::string program = dir + "/" + builds::kStable + "/" + builds::kBinProgram;
-            const std::string clientFile = home + "/.config/systemd/user/" + kWindowUnitName;
-            const std::string clientText = windowUnit(program, home, ctx.path);
-            std::string hadClient;
-            if (!readFile(clientFile, &hadClient)) {
-                if (o.dryRun) s.did("write the window's login item " + clientFile);
-                else if (!writeFile(clientFile, clientText, 0644, &why)) return s.fail(kExitFailed, why);
-                else s.did("wrote the window's login item " + clientFile);
-            } else if (hadClient != clientText) {
-                s.note(clientFile + " is there and differs: left as it is");
-            }
-            if (ports.loadedFrom(kWindowUnitName).empty()) {
-                if (o.dryRun) {
-                    s.did("register the window's login item " + std::string(kWindowUnitName) + " (Nexus starts "
-                          "hidden in each Wayland session)");
-                } else if (!ports.registerItem(clientFile, kWindowUnitName, &why)) {
-                    return s.fail(kExitFailed, "the window's login item did not load: " + why);
-                } else {
-                    s.did("loaded the window's login item: Nexus starts hidden in each Wayland session, and now if one "
-                          "is up");
+            if (o.loginItem) {
+                const std::string clientFile = home + "/.config/systemd/user/" + kWindowUnitName;
+                const std::string clientText = windowUnit(program, home, ctx.path);
+                std::string hadClient;
+                if (!readFile(clientFile, &hadClient)) {
+                    if (o.dryRun) s.did("write the window's login item " + clientFile);
+                    else if (!writeFile(clientFile, clientText, 0644, &why)) return s.fail(kExitFailed, why);
+                    else s.did("wrote the window's login item " + clientFile);
+                } else if (hadClient != clientText) {
+                    s.note(clientFile + " is there and differs: left as it is");
+                }
+                if (ports.loadedFrom(kWindowUnitName).empty()) {
+                    if (o.dryRun) {
+                        s.did("register the window's login item " + std::string(kWindowUnitName) + " (Nexus starts "
+                              "hidden in each Wayland session)");
+                    } else if (!ports.registerItem(clientFile, kWindowUnitName, &why)) {
+                        return s.fail(kExitFailed, "the window's login item did not load: " + why);
+                    } else {
+                        s.did("loaded the window's login item: Nexus starts hidden in each Wayland session, and now if "
+                              "one is up");
+                    }
                 }
             }
             // browser: the sign-in page opens in this machine's default browser, through xdg-open, and its page returns
@@ -1078,6 +1081,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     } else if (ctx.window && o.loginItem && defaultDir) {
         r.out.push_back("next: press Alt-` (Alt and the key left of 1) to show Nexus, and sign in to your " + harness +
                         " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
+    } else if (ctx.window && defaultDir) {
+        // --no-login-item: nothing starts the window, so it is started by hand, and the hotkey setup bound (or named
+        // the line for) shows it.
+        r.out.push_back("next: run " + dir + "/current/bin/nexus in your desktop session (nothing starts it at login), "
+                        "press Alt-` (Alt and the key left of 1) to show it, and sign in to your " + harness +
+                        " account (" + acct + ") in the card it shows.");
     } else if (ctx.window) {
         r.out.push_back("next: run " + dir + "/current/bin/nexus in your desktop session, show it with " + dir +
                         "/current/bin/nexus --toggle, and sign in to your " + harness + " account (" + acct +

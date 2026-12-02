@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <string>
 
 namespace nexus::relay {
 
@@ -136,6 +137,31 @@ std::string plainText(const std::string& bytes) {
         out = out.substr(0, at) + "...";
     }
     return out;
+}
+
+std::string relayEnded(const std::string& broken, unsigned long code, const std::string& lastLine,
+                       const std::string& beforeHello, bool helloRead) {
+    const std::string exit = " (exit " + std::to_string(code) + ")";
+    const std::string install = code == 127 ? "; install nexus in WSL2 so that ~/.local/bin holds nexus-link-relay" : "";
+    // Text where the first frame belongs: its first byte is no frame's kind (relay_wire.h FrameKind, 1 to 4).
+    const std::string text = helloRead ? std::string() : plainText(beforeHello);
+    const unsigned first = beforeHello.empty() ? 0u : static_cast<unsigned char>(beforeHello.front());
+    if (!text.empty() && (first < 1 || first > 4)) {
+        std::string lowered = text;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                       [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
+        if (lowered.find("distribu") != std::string::npos)
+            return "WSL has no Linux distribution, so Nexus cannot start its link there. Install one with `wsl --install "
+                   "-d Ubuntu` in PowerShell, set it up as docs/setup.md says, then open Nexus again. WSL said: \"" +
+                   text + "\"" + exit;
+        return "nexus-link-relay did not start in WSL2: its output began with text, not the relay's hello: \"" + text +
+               "\"" + exit + (lastLine.empty() ? std::string() : ": " + lastLine) + install;
+    }
+    std::string why = broken.empty() ? "nexus-link-relay in WSL2 ended" : "nexus-link-relay in WSL2 was ended: " + broken;
+    why += exit;
+    if (!lastLine.empty()) why += ": " + lastLine;
+    if (!text.empty()) why += "; before its hello its output was \"" + text + "\"";
+    return why + install;
 }
 
 } // namespace nexus::relay

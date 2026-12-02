@@ -1086,7 +1086,55 @@ void rowsFromTheRoster() {
 
 } // namespace
 
+// The sign-in card is a new person's first screen, and help opens over it (the cold runs, 2026-12-02: Command-? did
+// nothing there). Escape closes help and leaves the card up; Enter on the card then still starts the sign-in, and
+// Escape still puts the card aside.
+void helpOpensOverTheSignInCard() {
+    constexpr auto kCommandShift = PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift);
+    auto key = [](Window& w, PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0) {
+        PrAppEvent down = keyEvent(PrAppEventKind_KeyDown, k, code);
+        down.modifiers = modifiers;
+        PrAppEvent up = keyEvent(PrAppEventKind_KeyUp, k, code);
+        up.modifiers = modifiers;
+        w.send(down);
+        w.send(up);
+        w.frame();
+    };
+    for (const PrAppKey help : {PrAppKey('?'), PrAppKey('/')}) {
+        Window w;
+        w.rowan[0].needsSignIn = true;
+        w.publish();
+        for (int i = 0; i < 3; ++i) w.frame();
+        CHECK(w.view.selectorVisible());
+        key(w, help, PrAppKeyCode_Slash, kCommandShift);
+        if (!w.view.help.open) std::fprintf(stderr, "help did not open over the sign-in card (key '%c')\n", char(help));
+        CHECK(w.view.help.open);
+        CHECK(w.switches().empty());
+        // Escape closes help, and the card is still there, its keys its own.
+        key(w, PrAppKey_Escape, PrAppKeyCode_Escape);
+        CHECK(!w.view.help.open && w.view.selectorVisible() && w.switches().empty());
+        // Help again: modal until Escape (the help key again does nothing), Enter not reaching the card under it.
+        key(w, help, PrAppKeyCode_Slash, kCommandShift);
+        CHECK(w.view.help.open);
+        key(w, help, PrAppKeyCode_Slash, kCommandShift);
+        w.enter();
+        CHECK(w.view.help.open && w.switches().empty());
+        key(w, PrAppKey_Escape, PrAppKeyCode_Escape);
+        CHECK(!w.view.help.open && w.view.selectorVisible());
+        if (help == PrAppKey('?')) {
+            // Enter on the card starts the sign-in, as before.
+            w.enter();
+            CHECK(!w.switches().empty());
+        } else {
+            // Escape on the card puts it aside, as before.
+            key(w, PrAppKey_Escape, PrAppKeyCode_Escape);
+            CHECK(!w.view.selectorVisible() && !w.view.help.open && w.switches().empty());
+        }
+    }
+}
+
 int main() {
+    helpOpensOverTheSignInCard();
     rowsFromTheRoster();
     pressOnTheActiveTabOpensTheMenu();
     pressSlideAndLiftSwitches();

@@ -560,8 +560,50 @@ void words_plain() {
     CHECK(cut.size() == 300 + 3 && cut.substr(0, 300) == accents.substr(0, 300));
 }
 
+// WSL with no Linux distribution answers wsl.exe -e with its own message, in UTF-16, where the relay's Hello belongs;
+// read as a frame, its W is "a frame of kind 87". The window's line says what is wrong in plain words, with the fix and
+// WSL's own words, and never calls it a frame (the cold Windows run, 2026-12-02). Text from anything else before the
+// first frame is said as text; a relay that spoke the protocol and then ended is said as before.
+void ended_before_hello() {
+    const std::string wsl = utf16("Windows Subsystem for Linux has no installed distributions.\r\nYou can resolve this "
+                                  "by installing a distribution with the instructions below:\r\n\r\nUse 'wsl.exe --list "
+                                  "--online' to list available distributions\r\nand 'wsl.exe --install <Distro>' to "
+                                  "install.\r\n");
+    for (const std::string& said : {wsl, "\xFF\xFE" + wsl}) {
+        RelayClient window;
+        window.open();
+        std::string broken;
+        CHECK(!window.feed(said.data(), said.size(), &broken) && !broken.empty());
+        const std::string why = relayEnded(broken, 4294967295ul, "", said, window.helloRead());
+        if (why.find("WSL has no Linux distribution") != 0) std::fprintf(stderr, "no distribution: %s\n", why.c_str());
+        CHECK(why.find("WSL has no Linux distribution") == 0);
+        CHECK(why.find("`wsl --install -d Ubuntu`") != std::string::npos);
+        CHECK(why.find("WSL said: \"Windows Subsystem for Linux has no installed distributions.") != std::string::npos);
+        CHECK(why.find("frame") == std::string::npos && why.find("kind") == std::string::npos);
+    }
+    // Other text where the first frame belongs: said as text, not as a frame.
+    const std::string other = "hello from a profile\n";
+    RelayClient window;
+    window.open();
+    std::string broken;
+    CHECK(!window.feed(other.data(), other.size(), &broken));
+    const std::string text = relayEnded(broken, 1, "sh: 1: oops", other, false);
+    CHECK(text.find("nexus-link-relay did not start in WSL2: its output began with text") == 0);
+    CHECK(text.find("\"hello from a profile\"") != std::string::npos && text.find("sh: 1: oops") != std::string::npos);
+    CHECK(text.find("frame") == std::string::npos);
+    // A relay that sent its Hello and then something wrong, or ended without a word: as before.
+    CHECK(relayEnded("nexus-link-relay in WSL2 sent a frame of kind 9, which the relay protocol has not", 0, "",
+                     helloFrame(), true) ==
+          "nexus-link-relay in WSL2 was ended: nexus-link-relay in WSL2 sent a frame of kind 9, which the relay "
+          "protocol has not (exit 0)");
+    CHECK(relayEnded("", 127, "sh: nexus-link-relay: not found", "", false) ==
+          "nexus-link-relay in WSL2 ended (exit 127): sh: nexus-link-relay: not found; install nexus in WSL2 so that "
+          "~/.local/bin holds nexus-link-relay");
+}
+
 int main() {
     words_default();
+    ended_before_hello();
     words_server_command();
     words_quoted();
     words_plain();

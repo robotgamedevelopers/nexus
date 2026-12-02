@@ -183,16 +183,26 @@ Command bootstrapCommand(const Bootstrap& b) {
         command.insert(command.end(), {"--client", b.client, "--next", std::to_string(b.next)});
     }
     const std::string line = remoteLine(command);
+    // What a message names: the server's command alone, never the environment it runs under (NEXUS_HELLO and the rest
+    // are the window's to state, not the person's to read) nor the login shell's line around it.
+    std::string words;
+    bool leading = true;
+    for (const std::string& w : b.command) {
+        const bool env = w == "env" || (w.size() > 4 && w.compare(w.size() - 4, 4, "/env") == 0);
+        if (leading && (env || (w.find('=') != std::string::npos && w.front() != '-'))) continue;
+        leading = false;
+        words += (words.empty() ? "" : " ") + w;
+    }
     Command c;
     if (b.local) {
         c.program = "/bin/sh";
         c.arguments = {"-c", line};
-        c.shown = "sh -c " + line;
+        c.shown = "`" + words + "` (on this machine, in the login shell SHELL names)";
         return c;
     }
     c.program = b.ssh;
     c.arguments = {"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", b.host, line};
-    c.shown = b.ssh + " " + b.host + " " + line;
+    c.shown = "`" + words + "` (on " + b.host + ", over ssh)";
     return c;
 }
 
@@ -240,12 +250,22 @@ bool bootstrap(const Bootstrap& b, const CommandRunner& run, Connect* out, std::
     std::string err = lastLine(r.err);
     if (err.empty() && !malformed)
         err = lastLine(r.out);
-    *why = "`" + c.shown + "` " + ended(r) + (malformed ? " with a CONNECT line that does not parse" :
-        " without a CONNECT line") + (err.empty() ? "" : ": " + err);
-    if (r.end == CommandResult::End::Exited && r.code == 127)
+    *why = "the server did not start: " + c.shown + " " + ended(r) +
+        (malformed ? " with a CONNECT line that does not parse" : " without a CONNECT line") +
+        (err.empty() ? "" : ": " + err);
+    if (r.end == CommandResult::End::Exited && (r.code == 127 || r.code == 126) && b.local)
+        *why += "; start the window where SHELL names your login shell, and install nexus-server where that shell "
+                "finds it (~/.local/bin)";
+    else if (r.end == CommandResult::End::Exited && r.code == 127)
         *why += "; install nexus-server on " + b.host + " where its login shell finds it (~/.local/bin)";
-    else if (r.end == CommandResult::End::Exited && r.code == 255)
+    else if (r.end == CommandResult::End::Exited && r.code == 255 && !b.local)
         *why += "; check that `ssh " + b.host + "` works without a password prompt";
+    // What the command printed is quoted, and a shell may echo its own line in it: the Hello stated is never shown.
+    if (sync::Hello hello; statesHello(b, &hello)) {
+        const std::string stated = sync::helloText(hello);
+        for (std::size_t at = 0; !stated.empty() && (at = why->find(stated, at)) != std::string::npos;)
+            why->replace(at, stated.size(), "...");
+    }
     return false;
 }
 

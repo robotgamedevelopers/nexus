@@ -35,4 +35,13 @@ std::string windowsCommandLine(const std::vector<std::string>& words);
 // relay's output and error) decoded, control bytes and runs of spaces as one space, trimmed, at most 300 bytes.
 std::string plainText(const std::string& bytes);
 
+// Why a relay ended, as the window shows it: `broken` the protocol's refusal of what it wrote (empty if none), `code`
+// its exit code, `lastLine` the last line of its standard error, `beforeHello` what its output held before its Hello
+// was read and `helloRead` whether it was. Text in place of the relay's first frame (whose kind byte is then a letter's,
+// "a frame of kind 87" for the W of WSL's own "Windows Subsystem for Linux has no installed distributions.") is never
+// called a frame: it is wsl.exe speaking, and the line says so with its words; when they name a distribution, the line
+// says WSL has no Linux distribution and gives the fix.
+std::string relayEnded(const std::string& broken, unsigned long code, const std::string& lastLine,
+                       const std::string& beforeHello, bool helloRead);
+
 } // namespace nexus::relay
