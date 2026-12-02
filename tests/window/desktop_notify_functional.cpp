@@ -256,9 +256,9 @@ pid_t startDaemon(const std::string& dir, const std::string& socket) {
 } // namespace
 
 int main() {
-    char cwd[4096];
-    if (!::getcwd(cwd, sizeof cwd)) return 2;
-    const std::string dir = std::string(cwd) + "/desktop_notify_bus";
+    // Relative to the working directory, which the daemon inherits: a socket's path has room for about 100 bytes, and
+    // a build directory's absolute path can be longer.
+    const std::string dir = "bus";
     ::mkdir(dir.c_str(), 0700);
     const std::string socket = dir + "/bus";
     ::unlink(socket.c_str());
