@@ -386,7 +386,7 @@ struct View {
     // Each tool line's links by the line's shown text, emptied past 512 lines, so a line is parsed once, not per round.
     std::unordered_map<std::string, std::vector<ChatLink>> toolLinks;
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> inlineFont{nullptr, prTextFontRelease};
-    // Faces a run's look needs that no kit role has (the prompt's bold, bold italic for emphasis in bold text), each
+    // Faces a run's look needs that no kit role has (a bold prompt, bold italic for emphasis in bold text), each
     // made once for its family and style (madeFace).
     struct MadeFace {
         const PrFontFamily* family;

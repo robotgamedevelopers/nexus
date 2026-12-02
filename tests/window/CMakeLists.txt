@@ -299,8 +299,12 @@ if(NEXUS_WINDOW)
     # arrows and a selection, the same bytes sent, several in the order added (Glenn, 2026-11-30).
     add_test(NAME window_functional_prompt_quotes COMMAND nexus_input_tests --prompt-quotes)
     set_tests_properties(window_functional_prompt_quotes PROPERTIES LABELS functional TIMEOUT 30)
+    # The person's own text is the regular weight in the prompt and in the sent bubble. Markdown strong stays bold.
+    # A quote stays the regular weight.
+    add_test(NAME window_functional_sent_weight COMMAND nexus_input_tests --sent-weight)
+    set_tests_properties(window_functional_sent_weight PROPERTIES LABELS functional TIMEOUT 30)
     # Markdown renders in the prompt as it is typed, as the sent bubble draws it (Glenn, 2026-12-01: "the idea is that
-    # markdown renders as it's typed"): emphasis italic at the prompt's weight, strong, inline code, its markers dimmed;
+    # markdown renders as it's typed"): emphasis italic at the prompt's regular weight, strong, inline code, its markers dimmed;
     # no jump, the caret and the selection exact. The shot draws his sentence in the bubble and the prompt.
     add_test(NAME window_functional_prompt_markdown COMMAND nexus_input_tests --prompt-markdown)
     set_tests_properties(window_functional_prompt_markdown PROPERTIES LABELS functional TIMEOUT 30)

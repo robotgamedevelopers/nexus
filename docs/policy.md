@@ -994,8 +994,8 @@ The scanner takes `scanner_pause` seconds before collapsing, uses `scanner_ease`
 Set `prompt_style.caret_gap` to the trailing space in points between typed text and the prompt cursor. The keyboard profile uses 2 points.
 
 The basic inline styles render in the prompt as they are typed, as the person's bubble will draw them once sent:
-`*emphasis*` and `_emphasis_` in italic at the prompt's own weight (bold italic in the bold prompt, and so in the
-person's bold bubble), `**strong**` in bold, `***strong emphasis***` in bold italic (in an AI's reply too), and inline
+`*emphasis*` and `_emphasis_` in italic at the prompt's own weight (the regular weight, and so in the
+person's bubble), `**strong**` in bold, `***strong emphasis***` in bold italic (in an AI's reply too), and inline
 code in the bubble's monospace face on `transcript_style.code_fill`, from the frame the closing marker is typed. A
 finished span's markers are hidden; they come back, dimmed by `ui_style.prompt_markup_opacity`, while the caret is
 in the span or on either edge of it, or a selection overlaps it (the caret that just typed the closing marker leaves
@@ -1012,7 +1012,7 @@ Strikethrough is drawn nowhere: `~~` is plain text in the bubbles and the prompt
 
 The window policy can return a `sounds` object with `tab` and `confirm` cues. Each has `from_hz`, `to_hz`, `duration_ms`, and `gain` (0–1). Omit a cue or set its gain to zero to silence it.
 
-`prompt_style.text_peak` sets steady HDR brightness for the entire draft, capped by display headroom. The keyboard profile uses `prompt_style.bold` for the editor and `transcript_style.person_bold` for the person's messages. In `transcript_style`, `person_flash_peak` and `person_flash_seconds` set the initial brightness and fade of a submitted message. `glyph_peak`, `glyph_seconds`, and `glyph_stagger` control an optional short-lived glow of newly streamed reply text. The shipped `glyph_peak` is 1, so new AI text has no HDR flash. Peak brightness is a linear-light multiplier capped by the display's available HDR headroom. A peak of 1 disables the corresponding effect. Reduced Motion disables both.
+`prompt_style.text_peak` sets steady HDR brightness for the entire draft, capped by display headroom. The keyboard profile ships `prompt_style.bold` and `transcript_style.person_bold` off, so the person's own text is the regular weight in the editor and in the person's messages; either flag still turns that text bold, and markdown bold stays bold. In `transcript_style`, `person_flash_peak` and `person_flash_seconds` set the initial brightness and fade of a submitted message. `glyph_peak`, `glyph_seconds`, and `glyph_stagger` control an optional short-lived glow of newly streamed reply text. The shipped `glyph_peak` is 1, so new AI text has no HDR flash. Peak brightness is a linear-light multiplier capped by the display's available HDR headroom. A peak of 1 disables the corresponding effect. Reduced Motion disables both.
 
 The client profile's `clear_draft_keys` binds the `clear_composer` action, which clears the active AI's draft and all its locally staged bubbles in one press. The defaults cover Command with either the Mac Delete key (Backspace) or forward Delete.
 
