@@ -196,7 +196,7 @@ struct TranscriptStyle {
     float scannerSeconds = 1.5f, scannerPeak = 3, scannerPulseFloor = 0.12f;
     // The nudge's flash, its fade to dark, and the dark before the sweep restarts (scanner_glow.h ScannerNudge). The dark
     // is the nudge sound's length: sounds.nudge duration_ms, 220 ms shipped.
-    float scannerNudgePeak = 1, scannerNudgeSeconds = 1.2f, scannerNudgeDarkSeconds = 0.22f;
+    float scannerNudgePeak = 1, scannerNudgeSeconds = 0.3f, scannerNudgeDarkSeconds = 0.055f;
     float scannerCountHold = 0.25f;     // a change of the agents working shows once it has held this long (ScannerCount)
     float listItemGapLines = 0.5f;
     float listGap = 0.4f; // em between a list marker and its text
