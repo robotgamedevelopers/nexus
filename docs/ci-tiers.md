@@ -131,5 +131,9 @@ Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on rel
 - `cache-warm.yml`'s `windows`, `ios` and `watch` jobs run by hand only too, so a push to main warms only the macOS and Linux directories.
 - `nightly.yml`'s Windows, WSL2, iOS and watch jobs run by hand only too (Glenn, 2026-11-30: "Do not wait on visual studio. ... MacOS only for now."): `watch-speech`, `wsl2-functional`, `claude-driver-wall-wsl2`, `windows-wsl2-test`, `wsl2-terminal`, `wsl2-link`, `tailscale-windows`, `ios-nightly`, `windows-nightly`. The macOS client, the macOS and Linux server and the Linux jobs stay in the nightly.
 - The workflows, the code and the jobs for them stay as they are; nothing is deleted.
+- Parked is not unbuilt: before a release is cut, both iOS builds of the commit being cut compile on a Mac with Xcode
+  (the device build for `iphoneos` and the simulator build for `iphonesimulator`, as `docs/ios.md` "Building" gives
+  them; `gh workflow run ios.yml --ref <branch>` runs the same two). No per-PR job builds iOS while it is parked, so a
+  desktop change can break it unseen, as mac mode did (`src/edit_keys.h`, before v1.0.0).
 
 They come back once Nexus is feature complete on macOS (Glenn, 2026-11-30), not right after the first release: restore `ios.yml`'s push and pull_request triggers, drop the `if: github.event_name == 'workflow_dispatch'` lines in `ci.yml`, `cache-warm.yml` and `nightly.yml`, warm the runners by hand (`gh workflow run cache-warm.yml --ref main`), and bring each job back inside the 2 minutes before it gates. The roadmap row `platforms-back` (docs/roadmap.sexp) tracks it.

@@ -17,9 +17,11 @@
 
 #include "platform.h"
 #include "board.h"
+// Every build, iOS included: on iPad and iPhone (kKeyboardPlatform "macos") editKey passes every key through and the
+// transcript copies on Command or Control, as before mac mode; a hardware keyboard edits as on a Mac (edit_keys.h).
+#include "edit_keys.h"
 #if NEXUS_PROCESSES
 #include "command.h"
-#include "edit_keys.h"
 #include "launch_paths.h"
 #include "terminals.h"
 #endif
@@ -1838,6 +1840,7 @@ std::uint64_t FrameHost::beginAttachment(std::string name, std::size_t reserve) 
     // An attachment goes to the server through a child process (ssh running nexus-receive, the upload worker above),
     // which this build cannot start (build_parts.h). The in-app ssh (link/inapp_ssh.h) runs only the link's commands.
     view->problem = "Attaching " + name + " is not available on iOS yet; nothing was sent.";
+    (void)reserve;
     return 0;
 #else
     if (name.empty() || name == "." || name == ".." || name.size() > 255 ||
