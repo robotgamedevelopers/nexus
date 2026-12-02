@@ -1556,7 +1556,9 @@ int nexusClientMain(int argc, char** argv) {
     MachineList machines;
     if (shot == nullptr) {
         machines = loadMachines();
-        if (machines.error.empty())
+        if (!machines.calm.empty())
+            std::printf("nexus: %s\n", machines.calm.c_str());
+        else if (machines.error.empty())
             std::printf("nexus: %zu machines from nova-config\n", machines.machines.size());
         else
             std::fprintf(stderr, "nexus: %s\n", machines.error.c_str());
