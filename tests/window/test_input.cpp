@@ -281,9 +281,11 @@ struct Harness {
         }, this);
     }
 
-    // Queues an event as the window does: to the context's main viewport, as it arrives (Caps Lock and all).
+    // Queues an event as the window does: to the context's main viewport, as it arrives (Caps Lock and all), a key for a
+    // focused text field read as mac mode has it first (frame_host.h editKeyTaken, FrameHost::event's last step).
     void push(PrAppEvent e) {
         e.time = time;
+        if (editKeyTaken(view, ui, e)) return;
         prUiPushEvent(ui, kPrUiViewportMain, &e);
     }
 

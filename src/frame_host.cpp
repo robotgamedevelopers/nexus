@@ -2084,12 +2084,11 @@ bool FrameHost::disconnectedPasses(const PrAppEvent& e) {
 
 bool FrameHost::event(const PrAppEvent& e) {
     HitchScope scope(hitch, Phase::Input);
-    return route(e) || editKeyTaken(e);
+    return route(e) || (view != nullptr && editKeyTaken(*view, ui, e));
 }
 
-bool FrameHost::editKeyTaken(const PrAppEvent& e) {
-    if (ui == nullptr || view == nullptr || (e.kind != PrAppEventKind_KeyDown && e.kind != PrAppEventKind_KeyUp))
-        return false;
+bool editKeyTaken(const View& view, PrUi* ui, const PrAppEvent& e) {
+    if (ui == nullptr || (e.kind != PrAppEventKind_KeyDown && e.kind != PrAppEventKind_KeyUp)) return false;
     const PrLayoutNode focus = prUiFocus(ui);
     if (focus == kPrLayoutNodeNone || prUiTextEditView(ui, focus) == nullptr) return false;
     const auto held = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
@@ -2098,16 +2097,16 @@ bool FrameHost::editKeyTaken(const PrAppEvent& e) {
         PrAppModifierFlags modifiers{};
         return !chord.empty() && uiChord(chord, key, modifiers) && key == e.keyboard.key && modifiers == held;
     };
-    for (const auto& binding : view->windowApp.shortcuts)
+    for (const auto& binding : view.windowApp.shortcuts)
         if (binding.key == e.keyboard.key && binding.modifiers == held) return false;
-    if (focus == view->prompt) {
-        const auto& keys = view->windowApp.surface.keys;
+    if (focus == view.prompt) {
+        const auto& keys = view.windowApp.surface.keys;
         for (const std::string_view chord : {std::string_view(keys.paste), std::string_view(keys.copy),
                  std::string_view(keys.cut), std::string_view(keys.submit), std::string_view(keys.queue),
                  std::string_view(keys.remove_attachment)})
             if (is(chord)) return false;
     }
-    const EditKey edit = editKey(style::kKeyboardPlatform, view->windowApp.surface.flags.mac_mode, e.keyboard.key,
+    const EditKey edit = editKey(style::kKeyboardPlatform, view.windowApp.surface.flags.mac_mode, e.keyboard.key,
         e.modifiers);
     if (edit.action == EditKeyAction::Pass) return false;
     if (edit.action == EditKeyAction::Rewrite) {

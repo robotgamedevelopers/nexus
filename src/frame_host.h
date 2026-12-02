@@ -220,6 +220,13 @@ inline bool isModifierKey(PrAppKey key) {
            key == PrAppKey_CapsLock || key == PrAppKey_Fn;
 }
 
+// A key on its way to a focused text field (the prompt, the find bar, a dialog's field, a native tab's text area),
+// read as mac mode has it on a PC keyboard (edit_keys.h editKey, ui_flags.mac_mode): passed on as it came (false),
+// pushed to `ui` with the modifiers its key position means, or dropped (true). Window shortcuts, and in the prompt the
+// ui_keys it captures itself, always pass as they came, so they route as on macOS. FrameHost::event's last step, and
+// what a test that pushes keys straight to the tree runs first, as the window does.
+bool editKeyTaken(const View& view, PrUi* ui, const PrAppEvent& e);
+
 inline constexpr size_t kMaxAttachmentBytes = 32 * 1024 * 1024;
 inline constexpr size_t kMaxAttachmentsHeld = 4 * kMaxAttachmentBytes;
 // The attachment reads that run at once (FrameHost::loadAttachment); the rest wait their turn, in paste order.
@@ -408,11 +415,6 @@ struct FrameHost {
 private:
     // event's routing, before a key for a focused text field is read for mac mode.
     bool route(const PrAppEvent& e);
-    // A key on its way to a focused text field (the prompt, the find bar, a dialog's field, a native tab's text area),
-    // read as mac mode has it on a PC keyboard (edit_keys.h editKey, ui_flags.mac_mode): passed on as it came (false),
-    // pushed to `ui` with the modifiers its key position means, or dropped (true). Window shortcuts, and in the prompt
-    // the ui_keys it captures itself, always pass as they came, so they route as on macOS.
-    bool editKeyTaken(const PrAppEvent& e);
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
     // tab as a pending message, and the problem line says what happened. Never silent.
     void showCut(const std::vector<std::uint64_t>& cut);
