@@ -11,17 +11,21 @@
 (* of the window is.                                                       *)
 (*                                                                         *)
 (* Actions. The window numbers its actions 1, 2, ... across every relay    *)
-(* (Send). Each is written to the live relay once, in order (Write); one   *)
-(* not yet written when a relay ends waits for the next. The server        *)
-(* applies what a relay's link delivered, per link in order, once per link *)
-(* (it skips a number its client sent before: server/server.h); a relay    *)
-(* that ended may still have delivered what was in flight (Apply has no    *)
-(* guard on the relay being live). The live relay's state tells the window *)
-(* how far the server applied that relay's actions (Ack), from its Hello   *)
-(* on. When a relay ends (Death), the actions written to it and not        *)
-(* acknowledged are cut: never written again, and told to the window      *)
-(* (Tell) to show. The window's exit (Stop) writes nothing more and starts *)
-(* no relay; the relay then ends by itself (Exit).                         *)
+(* (Send). Each is written to the live relay once, in order (Write), and   *)
+(* only once the relay's Hello is read and found this build's: before it,  *)
+(* a relay that is missing (wsl.exe running a shell's "not found") or of   *)
+(* another build would take the actions, sign-in steps and secrets with it *)
+(* (HeldUntilHello, NoSwallow). One not yet written when a relay ends      *)
+(* waits for the next. The server applies what a relay's link delivered,   *)
+(* per link in order, once per link (it skips a number its client sent     *)
+(* before: server/server.h); a relay that ended may still have delivered   *)
+(* what was in flight (Apply has no guard on the relay being live). The    *)
+(* live relay's state tells the window how far the server applied that     *)
+(* relay's actions (Ack), from its Hello on. When a relay ends (Death),    *)
+(* the actions written to it and not acknowledged are cut: never written   *)
+(* again, and told to the window (Tell) to show. The window's exit (Stop)  *)
+(* writes nothing more and starts no relay; the relay then ends by itself  *)
+(* (Exit).                                                                 *)
 (*                                                                         *)
 (* State:                                                                  *)
 (*   phase    "wait": no relay, the next after the backoff; "hello": a     *)
@@ -48,6 +52,10 @@
 (*   AppliedOnce    the server applies each action at most once            *)
 (*   AckTrue        every action the window counts acknowledged, the       *)
 (*                  server applied                                         *)
+(*   HeldUntilHello no action is written to a relay before its Hello is    *)
+(*                  read: in "hello", written = base                       *)
+(*   NoSwallow      a relay that ends before its Hello is read cuts        *)
+(*                  nothing                                                *)
 (*   Covered        while the window runs, every action written is         *)
 (*                  acknowledged, cut, or with the live relay: none lost   *)
 (*                  silently                                               *)
@@ -127,13 +135,15 @@ StartWith(Ready) ==
     /\ UNCHANGED <<left, backoff, sent, written, ackHigh, cut, told, wr, ap>>
 Start == StartWith(phase = "wait" /\ left = 0 /\ procs = 0)
 
-\* The next action is written to the live relay (its Hello was written first, before it, as the port does).
-Write ==
-    /\ Live
+\* The next action is written to the live relay (its Hello was written first, before it, as the port does), once the
+\* relay's own Hello is read and found this build's.
+WriteWith(Ready) ==
+    /\ Ready
     /\ written < sent
     /\ written' = written + 1
     /\ wr' = [wr EXCEPT ![written + 1] = @ \cup {gen}]
     /\ UNCHANGED <<phase, procs, gen, left, backoff, sent, base, ackHigh, cut, told, ap>>
+Write == WriteWith(phase = "running")
 
 \* The live relay's Hello is read, and is this build's.
 Hello ==
@@ -236,6 +246,10 @@ AckTrue == \A n \in Acked : ap[n] # {}
 Covered == phase # "stopped" => \A n \in 1 .. written : n \in Acked \/ n \in cut \/ (Live /\ n > base)
 
 BackoffOK == backoff \in Backoffs /\ left \in 0 .. Last
+
+HeldUntilHello == phase = "hello" => written = base
+
+NoSwallow == [][phase = "hello" /\ phase' = "wait" => cut' = cut]_vars
 
 CutOnlyUnacked == [][\A n \in cut' \ cut : n > ackHigh]_vars
 

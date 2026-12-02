@@ -237,6 +237,8 @@ void RelayPort::run() {
                     TerminateProcess(process.info.hProcess, 1);
                     break;
                 }
+                // The relay's Hello read lets the actions that waited for it go: the writer asks again.
+                changed_.notify_all();
                 wake();
             }
             // The relay has ended only once its process has: RelayLife hears of it after, never before.
