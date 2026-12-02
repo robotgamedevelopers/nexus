@@ -290,6 +290,9 @@ if(NEXUS_WINDOW)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
     # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
     add_test(NAME window_functional_edges COMMAND nexus_input_tests --edges)
+    # A long AI reply's first line sits on the bubble's content top.
+    add_test(NAME window_functional_reply_band COMMAND nexus_input_tests --reply-band)
+    set_tests_properties(window_functional_reply_band PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_functional_notch PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_functional_edges PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_header_line COMMAND nexus_input_tests --header-line)

@@ -22,6 +22,7 @@
 #include "pr/compress_select.h"
 #include "pr/kit_input.h"
 #include "pr/kit_menu.h"
+#include "pr/font.h"
 #include "pr/kit_text.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
@@ -323,8 +324,9 @@ struct BoxRecipe {
                 break;
             case Part::AssistantMessage:
                 // Everything from the AI starts on one left edge, the column's, where a command block's box starts: no
-                // margin or inset of its own (docs/policy.md, "One left edge, one right edge").
-                box.display = PrLayoutDisplay_Block;
+                // margin or inset of its own (docs/policy.md, "One left edge, one right edge"). A flow root keeps the
+                // first line's negative margin inside the bubble.
+                box.display = PrLayoutDisplay_FlowRoot;
                 box.width = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
                 break;
             case Part::Conversation:
@@ -3121,6 +3123,77 @@ struct Builder {
         return node;
     }
 
+    // The band above an AI reply's first line. A line box keeps half of (line height - ascent - descent)
+    // above the face's content area, floored to a target pixel, which is where layoutTextExtent puts that area.
+    float firstLineClearance(PrKitTextRole role, float lineHeightPx) const {
+        float ratio = prLayoutTreeTargetPixelRatio(tree);
+        if (!(ratio > 0.f)) ratio = 1.f;
+        PrTextFont* font = kit->fonts[role];
+        const float size = font ? prTextFontStyle(font).size : kit->theme.types[role].size;
+        float ascentPx = size * 0.8f;
+        float descentPx = size * 0.2f;
+        if (font) {
+            const uint32_t first = prTextFontFirst(font);
+            if (first != kPrTextMatchNone) {
+                const PrFontMetrics metrics = prFontMetrics(prTextFontMatchedFont(font, first));
+                ascentPx = metrics.ascent * size;
+                descentPx = metrics.descent * size;
+            }
+        }
+        auto roundToTarget = [&](float px) {
+            const double snapped = std::round(double(px) * double(ratio)) / double(ratio);
+            return prLayoutUnitFromPxFloorDouble(snapped);
+        };
+        const PrLayoutUnit content = roundToTarget(ascentPx) + roundToTarget(descentPx);
+        const PrLayoutUnit height = prLayoutUnitFromPx(lineHeightPx);
+        if (height.raw <= content.raw) return 0.f;
+        PrLayoutUnit half{(height.raw - content.raw) / 2};
+        const float units = float(kPrLayoutUnitsPerPx) / ratio;
+        const int32_t step = units == std::floor(units) && units >= 1.f ? int32_t(units) : 0;
+        if (step != 0) {
+            int32_t below = half.raw % step;
+            if (below < 0) below += step;
+            half.raw -= below;
+        } else {
+            const double px = prLayoutUnitToPxDouble(half);
+            half = prLayoutUnitFromPxFloorDouble(std::floor(px * double(ratio)) / double(ratio));
+        }
+        return half.raw > 0 ? prLayoutUnitToPx(half) : 0.f;
+    }
+
+    // Takes the first line's half-leading back, so the line's text sits on the bubble's content top.
+    void seatFirstLine(PrLayoutNode block, float band) {
+        if (!(band > 0.f)) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, block));
+        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        box.margin[PrRectSide_Top] = px(-band);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, block, prLayoutStyleIntern(tree, &record));
+    }
+
+    // The first line of an AI reply. A quote's line pitch replaces the body strut; any other first line is the taller
+    // of its own face and the body strut the paragraph is set on.
+    void seatReply(PrLayoutNode block, const ChatMarkdown& paragraphs) {
+        if (paragraphs.empty() || !paragraphs.front().image.empty() || !paragraphs.front().tableRows.empty()) return;
+        const auto& runs = paragraphs.front().runs;
+        if (runs.empty()) return;
+        const bool quoted = runs.front().text.starts_with("\u2502 ");
+        PrKitTextRole role = PrKitTextRole_Body;
+        for (const auto& run : runs) {
+            if (run.decoration || run.text.empty()) continue;
+            role = run.role;
+            break;
+        }
+        const auto& bodyType = kit->theme.types[PrKitTextRole_Body];
+        const float lineHeight = quoted ? bodyType.size * look.ui.quote_line_pitch : kit->theme.types[role].lineHeight;
+        float band = firstLineClearance(quoted ? PrKitTextRole_Body : role, lineHeight);
+        if (!quoted) {
+            const float strut = firstLineClearance(PrKitTextRole_Body, bodyType.lineHeight);
+            if (strut > band) band = strut;
+        }
+        seatFirstLine(block, band);
+    }
+
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
             const View::GlyphTrail* trail = nullptr, const Tab* tab = nullptr, size_t entryIndex = SIZE_MAX) {
         const bool cost = (speaker == EntryKind::AI || speaker == EntryKind::Notice) && isCostReport(source);
@@ -3186,13 +3259,16 @@ struct Builder {
             if (speaker == EntryKind::AI && entryIndex != SIZE_MAX) id = ChatSelection::Block{entryIndex, part++};
             view.selection.paragraph(p, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)), id);
         };
-        // An AI's reply with no Markdown in it is one label at the measure, broken before its last line's orphan.
+        // An AI's reply with no Markdown in it is one label at the measure, broken before its last line's orphan, its
+        // first line seated on the bubble's top.
         const auto plainReply = [&] {
             const auto at = plainAiBreak(source);
-            if (at != std::string_view::npos)
-                select(lightBroken(proseMeasure(brokenPlain(parent, source, body, at))));
-            else
-                select(plainLabel(proseMeasure(label(parent, source, body))));
+            const auto node = at != std::string_view::npos ?
+                lightBroken(proseMeasure(brokenPlain(parent, source, body, at))) :
+                plainLabel(proseMeasure(label(parent, source, body)));
+            if (speaker == EntryKind::AI && !usage)
+                seatFirstLine(node, firstLineClearance(PrKitTextRole_Body, kit->theme.types[PrKitTextRole_Body].lineHeight));
+            select(node);
         };
         if (!look.transcriptStyle.markdown) {
             plainReply();
@@ -3447,6 +3523,8 @@ struct Builder {
             // the gutter's, outside the selection, so a double-click, a drag and a copy all leave them out.
             select(text);
         }
+        if (speaker == EntryKind::AI && !usage)
+            seatReply(column, paragraphs);
     }
 
     void switchLabel(PrLayoutNode bubble, const Entry& entry) {

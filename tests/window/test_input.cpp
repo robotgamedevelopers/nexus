@@ -3179,6 +3179,65 @@ void toolLinesShowLinks() {
     CHECK(opened.size() == 3);
 }
 
+// A long AI reply's first line sits on the bubble's content top: no empty band above it.
+void longReplyFirstLineSitsOnTheBubble() {
+    Harness h;
+    h.extent = h.view.extent = {1200, 900};
+    const std::string shortReply = "Hi";
+    const std::string longReply =
+        "Alpha starts this long reply and keeps going with enough words that the paragraph wraps inside the bubble.\n\n"
+        "Beta is the second paragraph, still in the same bubble.";
+    h.model.append(0, {EntryKind::AI, shortReply});
+    h.model.append(0, {EntryKind::AI, longReply});
+    h.frame();
+    const auto entries = h.entries();
+    CHECK(entries.size() == 2);
+    if (entries.size() != 2) return;
+    const auto gapOf = [&](PrLayoutNode entry, const std::string& prefix) {
+        const PrLayoutNode bubble = prLayoutNodeFirstChild(h.tree, entry);
+        const PrLayoutNode leaf = h.findTextStarting(entry, prefix);
+        CHECK(bubble != kPrLayoutNodeNone && leaf != kPrLayoutNodeNone);
+        if (bubble == kPrLayoutNodeNone || leaf == kPrLayoutNodeNone) return 0.f;
+        const PrStringView whole = prLayoutNodeText(h.tree, leaf);
+        PrLayoutRect lines[8]{};
+        const uint32_t count = prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, static_cast<uint32_t>(whole.size),
+            PrLayoutCoordinates_Viewport, lines, 8);
+        CHECK(count >= 1);
+        if (count < 1) return 0.f;
+        const float bubbleTop = h.bounds(bubble).top;
+        const float lineTop = prLayoutUnitToPx(lines[0].top);
+        return lineTop - bubbleTop;
+    };
+    const float shortGap = gapOf(entries[0], shortReply);
+    const float longGap = gapOf(entries[1], "Alpha");
+    CHECK(near(shortGap, 0));
+    CHECK(near(longGap, 0));
+    // A long reply that is one plain paragraph (one label at the measure) sits on the top as well, broken before an
+    // orphan or not: at 2400 wide, 16 words then "end." takes the orphan break (replyOrphansInTheWindow), 17 does not.
+    for (const int words : {16, 17}) {
+        Harness p;
+        p.extent = p.view.extent = {2400, 1600};
+        std::string plain;
+        for (int i = 0; i < words; ++i) plain += "word ";
+        plain += "end.";
+        p.model.append(0, {EntryKind::AI, plain});
+        p.frame();
+        const auto plainEntries = p.entries();
+        CHECK(plainEntries.size() == 1);
+        if (plainEntries.size() != 1) continue;
+        const PrLayoutNode bubble = prLayoutNodeFirstChild(p.tree, plainEntries[0]);
+        const PrLayoutNode leaf = p.findTextStarting(plainEntries[0], "word");
+        PrLayoutRect lines[8]{};
+        const uint32_t count = leaf ? prLayoutNodeTextRangeBoxes(p.tree, leaf, 0, 4, PrLayoutCoordinates_Viewport, lines, 8) : 0;
+        CHECK(count >= 1);
+        if (count < 1) continue;
+        const float gap = prLayoutUnitToPx(lines[0].top) - p.bounds(bubble).top;
+        if (!near(gap, 0)) std::fprintf(stderr, "reply band: plain reply of %d words starts %g below its bubble\n", words, gap);
+        CHECK(near(gap, 0));
+        CHECK((p.findText(plainEntries[0], "word end.") != kPrLayoutNodeNone) == (words == 16));
+    }
+}
+
 void longInlineCommandWrapsInTheReply() {
     const std::string lead = "The hook works.";
     const std::string prose = " I started it under Monitor with the full stream, using the new build's wrapper:";
@@ -4337,7 +4396,8 @@ void hideModeKeepsTheTopEntryInPlace() {
     }
     h.frame();
     h.frame();
-    // The text of the item at the top of the view: the first that reaches below the view's top.
+    // The text of the item at the top of the view: the first that reaches below the view's top. Hide mode shows
+    // notices, so the entry there may be one.
     const auto topText = [&] {
         for (PrLayoutNode n : h.entries()) {
             const PrRect b = h.bounds(n);
@@ -4345,7 +4405,8 @@ void hideModeKeepsTheTopEntryInPlace() {
             for (int i = 0; i < 60; ++i) {
                 const std::string reply = "Reply " + std::to_string(i) + ": a few words from the AI about it.";
                 const std::string question = "Question " + std::to_string(i) + "?";
-                for (const auto& text : {reply, question})
+                const std::string notice = "Notice " + std::to_string(i) + ".";
+                for (const auto& text : {reply, question, notice})
                     if (const auto leaf = h.findText(n, text)) return std::pair{text, h.bounds(leaf).top};
             }
             return std::pair{std::string(), 0.0f};
@@ -9895,6 +9956,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string(argv[1]) == "--reload") { commandRReloadsOnlyTheDashboard(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--align") { promptTextStartsOnTheAIEdge(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--reply-band") { longReplyFirstLineSitsOnTheBubble(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--edges") { transcriptEdgesAreShared(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--notch") { notchAwareHeader(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--no-ais") { noAIsShowsTheNotice(); return failures ? 1 : 0; }
@@ -10519,6 +10581,7 @@ int main(int argc, char** argv) {
     replyOrphansInTheWindow();
     promptShowsLinksAsTyped();
     toolLinesShowLinks();
+    longReplyFirstLineSitsOnTheBubble();
     longInlineCommandWrapsInTheReply();
     personBubblesWrapFromTheRight();
     sentBubblesBalanceShortWraps();
