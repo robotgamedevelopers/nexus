@@ -789,10 +789,7 @@ void test_friend_status() {
         return false;
     };
     // ada works with a tool in flight and two children: one its harness labelled, one it did not.
-    auto tool = std::make_shared<SessionEntry>();
-    tool->kind = EntryKind::Tool;
-    tool->text = "Bash: make test";
-    CHECK(ds.commit(ada, {SessionChange{tool}}, "", 0, &why));
+    CHECK(hub.commit(ada, {SessionChange{entry(EntryKind::Tool, "Bash: make test"), {}}}, &why));
     CHECK(hub.setActivity(ada, Activity::Working, 3));
     hub.setChildren(ada, 2, {"Review the parser fix"});
     now += 5'000;
