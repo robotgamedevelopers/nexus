@@ -2401,9 +2401,9 @@ struct Builder {
         return widest - 2 * look.ui.bubble_padding_x * k();
     }
 
-    // Narrowest border-box max-width that keeps a sent bubble's line count, CSS text-wrap: balance over all its lines at
-    // once: one width for the bubble, so every paragraph that wraps comes out near equal and none gets a line more
-    // (Glenn, 2026-12-02: "the most aesthetically pleasing wrap", "considering all lines"). It applies when some
+    // The border-box max-width of a sent bubble, CSS text-wrap: balance over all its lines at once: the one width that
+    // balances all its paragraphs best, among those that give no paragraph a line more (Glenn, 2026-12-02: "what width
+    // balances all paras best", "the most aesthetically pleasing wrap", "considering all lines"). It applies when some
     // paragraph (the text between line feeds) wraps and none wraps to more than four lines. Zero keeps today's cap: no
     // paragraph wraps, one wraps to five or more, a quote (its bar indents the text), or a word already wider than the
     // cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
