@@ -274,7 +274,8 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
-    {"title": "Model and account", "items": ["/model", "/effort", "/select", "/login", "/logout", "/usage", "/info"]},
+    # /select first: "It's the first thing you should know about." (Glenn, 2026-12-02)
+    {"title": "Model and account", "items": ["/select", "/model", "/effort", "/login", "/logout", "/usage", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,

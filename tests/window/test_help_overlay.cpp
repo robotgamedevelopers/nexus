@@ -977,7 +977,7 @@ void shippedEssentialsAndNoReload() {
         {"Prompt", {"hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag"}},
         {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},
         {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
-        {"Model and account", {"/model", "/effort", "/select", "/login", "/logout", "/usage", "/info"}},
+        {"Model and account", {"/select", "/model", "/effort", "/login", "/logout", "/usage", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
     for (const auto& group : all.groups) {
