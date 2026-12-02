@@ -577,10 +577,16 @@ std::string workDirRefusal(const std::vector<std::string>& argv, const std::stri
     if (cwd.empty() || cwd[0] != '/' || home.empty() || home[0] != '/') return {};
     // As the file system has it: a link, a trailing slash or a .. part does not hide the home directory.
     auto real = [](const std::string& path) {
+#ifdef _WIN32
+        // The server's paths are POSIX ones, and the server never runs on Windows (it runs in WSL2 there), so they are
+        // not this file system's: taken as written, as Windows would make "/Users/u" a drive's "C:\\Users\\u".
+        std::string s = std::filesystem::path(path).lexically_normal().generic_string();
+#else
         std::error_code ec;
         std::filesystem::path p = std::filesystem::weakly_canonical(path, ec);
         if (ec) p = std::filesystem::path(path).lexically_normal();
         std::string s = p.string();
+#endif
         while (s.size() > 1 && s.back() == '/') s.pop_back();
         return s;
     };
