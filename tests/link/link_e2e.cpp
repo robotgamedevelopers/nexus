@@ -2798,6 +2798,11 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         server::install::Options options;
         options.session = server::install::thisSession();
         options.interrupt = interrupt;
+        // NEXUS_E2E_PLANT=retired-lost plants the confirm before 2026-12-02 (install.h Fault::RetiredLost), so a run
+        // by hand shows install_swap_idle red without the fix: the swap rolled back over bo's retired driver.
+        if (const char* plant = std::getenv("NEXUS_E2E_PLANT"); plant != nullptr && std::string(plant) == "retired-lost") {
+            options.fault = server::install::Fault::RetiredLost;
+        }
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
     });
@@ -2884,6 +2889,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     }
     watching = false;
     staleSupervisor.join();
+    std::printf("install exit %d, the job asked to start %d times\n", rc, job.starts);
     CHECK(rc == server::install::kExitOk);
     CHECK(job.starts == 0);
     bool saidSwapped = false;
