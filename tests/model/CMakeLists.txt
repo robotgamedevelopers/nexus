@@ -36,9 +36,15 @@ add_executable(prompt_quotes_test prompt_quotes_test.cpp)
 target_link_libraries(prompt_quotes_test PRIVATE nexus_model)
 target_compile_options(prompt_quotes_test PRIVATE ${warnings})
 
+# The Windows notification's bookkeeping (src/notice_tray.h): its unit tests, and the walk whose traces
+# NoticeTrayTrace.tla checks.
+add_executable(notice_tray_test notice_tray_test.cpp)
+target_link_libraries(notice_tray_test PRIVATE nexus_model)
+target_compile_options(notice_tray_test PRIVATE ${warnings})
+
 # Every program the tests run, to build without the rest of the project: cmake --build <dir> --target model_checks
 add_custom_target(model_checks DEPENDS model_test overlay_test client_lock_test attachments_test prompt_quotes_test
-    reload_attempts_test)
+    reload_attempts_test notice_tray_test)
 
 # The walks whose traces TLC checks, which run on Linux and macOS only: a native Windows build has no TLC tests
 # (tlc_test below) and so no walks (NEXUS_SERVER_PARTS in CMakeLists.txt).
@@ -137,6 +143,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(attachments_walk PRIVATE ${warnings})
     add_dependencies(model_checks attachments_walk)
 
+    # The Windows notification's bookkeeping (src/notice_tray.h), for NoticeTrayTrace.tla.
+    add_executable(notice_tray_walk notice_tray_walk.cpp)
+    target_link_libraries(notice_tray_walk PRIVATE nexus_model)
+    target_compile_options(notice_tray_walk PRIVATE ${warnings})
+    add_dependencies(model_checks notice_tray_walk)
+
     # The find bar's cursor over a growing transcript (src/transcript_find.h), for FindCursorTrace.tla: its one source
     # file over the model alone, so the model shards (no window logic, no Prax) build it too.
     add_executable(find_walk find_walk.cpp ${PROJECT_SOURCE_DIR}/src/transcript_find.cpp)
@@ -164,6 +176,8 @@ add_test(NAME model_unit COMMAND model_test)
 set_tests_properties(model_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME overlay_unit COMMAND overlay_test)
 set_tests_properties(overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME notice_tray_unit COMMAND notice_tray_test)
+set_tests_properties(notice_tray_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME client_lock_unit COMMAND client_lock_test)
 set_tests_properties(client_lock_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME attachments_unit COMMAND attachments_test)
@@ -1173,6 +1187,21 @@ tlc_test(tlc_reload_retry_trace_faulty_seen ReloadRetryTrace ReloadRetryTrace.cf
 # The find bar's cursor over a growing transcript (src/transcript_find.h, models/FindCursor.tla): the spec, its reversed
 # witness (a cursor kept as its place in the list, which history arriving moves), the code's walks on three seeds, and
 # the walk of the finder that keeps its place rejected.
+# The Windows notification's bookkeeping (src/notice_tray.h, models/NoticeTray.tla): the spec, its two reversed
+# witnesses (a withdrawal that leaves the balloon up, one that leaves the icon), the code's walks on three seeds, and the
+# two faulty trays' walks rejected.
+tlc_test(tlc_notice_tray_spec NoticeTray NoticeTray.cfg pass)
+tlc_test(tlc_notice_tray_stale NoticeTray witnesses/WNoticeTrayStale.cfg invariant PROPERTY BalloonOutstanding)
+tlc_test(tlc_notice_tray_keepicon NoticeTray witnesses/WNoticeTrayKeepIcon.cfg invariant PROPERTY IconWhileOutstanding)
+foreach(seed 1 2 3)
+    tlc_test(tlc_notice_tray_trace_${seed} NoticeTrayTrace NoticeTrayTrace.cfg pass SIMPLEWALK notice_tray_walk
+             DATA NoticeTrayTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault stale keepicon)
+    tlc_test(tlc_notice_tray_trace_faulty_${fault} NoticeTrayTrace NoticeTrayTrace.cfg invariant PROPERTY TraceMatches
+             SIMPLEWALK notice_tray_walk DATA NoticeTrayTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+
 tlc_test(tlc_find_cursor_spec FindCursor FindCursor.cfg pass WORKERS 4)
 tlc_test(tlc_find_cursor_ordinal FindCursor witnesses/WFindOrdinal.cfg action PROPERTY Stable)
 foreach(seed 1 2 3)

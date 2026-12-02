@@ -85,14 +85,18 @@ void watchOtherPrograms(const PrSurface& surface, std::function<void()> activate
 
 bool coverScreen(const PrSurface& surface);
 
-// macOS system notifications (UserNotifications), for the sessions that need the person (frame_host.h FrameHost::notify,
-// docs/ui-configuration.md "Attention"). notificationsStart, once at launch: the delegate that takes a click, and
-// `wake`, called on any thread when one arrives. postNotification shows one for `session` (replacing that session's
-// earlier one); the first post asks the person's permission, once, and a refusal is said once on stderr.
-// withdrawNotification takes a session's away (its mark was read on some window). takeNotificationClicks: the sessions
-// whose notification the person clicked since the last call, oldest first. Nothing happens in a process with no bundle
-// identifier (a test binary), which the notification centre refuses.
-#if NEXUS_MACOS
+// System notifications, for the sessions that need the person (frame_host.h FrameHost::notify,
+// docs/ui-configuration.md "Attention"): on macOS the notification centre's (UserNotifications), on Windows a balloon on
+// a notification-area icon, which Windows shows as a toast (platform_win.cpp says why not a WinRT toast; notice_tray.h
+// keeps whose balloon is up). notificationsStart, once at launch: `wake`, called on any thread when a click arrives (on
+// macOS also the delegate that takes it). postNotification shows one for `session` (replacing that session's earlier
+// one; on Windows the balloon of the latest post is the one up, and the icon stands while any session's notice does);
+// on macOS the first post asks the person's permission, once, and a refusal is said once on stderr; on Windows a shell
+// that refuses the icon or the balloon is said once on stderr. withdrawNotification takes a session's away (its mark was
+// read on some window). takeNotificationClicks: the sessions whose notification the person clicked since the last call,
+// oldest first (on Windows a click on the icon is the newest outstanding session's). Nothing happens on macOS in a
+// process with no bundle identifier (a test binary), which the notification centre refuses.
+#if NEXUS_MACOS || defined(_WIN32)
 void notificationsStart(std::function<void()> wake);
 void postNotification(std::uint64_t session, const std::string& title, const std::string& body);
 void withdrawNotification(std::uint64_t session);

@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "notice_tray.h"
 #include "overlay.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -8,15 +9,20 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
 
 #include <fcntl.h>
 #include <io.h>
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cwchar>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace nexus {
 
@@ -184,6 +190,178 @@ bool coverScreen(const PrSurface& surface) {
     const RECT& frame = info.rcMonitor;
     return SetWindowPos(window, nullptr, frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top,
                SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+}
+
+// ---- System notifications (platform.h) ----
+//
+// A balloon on a notification-area icon (Shell_NotifyIcon, NIF_INFO), which Windows 10 and 11 show as a toast with the
+// program's name, and keep in the notification centre while the icon stands. The WinRT toast (ToastNotificationManager)
+// was not taken: a desktop program's toast needs an AppUserModelID that the shell knows, from a Start menu shortcut
+// carrying it or a COM activator registered in HKEY_CURRENT_USER, which only an installer should write; nexus built from
+// source has neither, and its toasts would be refused or, clicked from the notification centre, start nothing. The
+// balloon needs no registration and its click comes to this process as a message. NoticeTray (notice_tray.h) keeps
+// which session each balloon and click is.
+
+namespace {
+
+constexpr UINT kTrayMessage = WM_APP + 0x4e;    // the icon's callback (NOTIFYICON_VERSION_4: the event in LOWORD)
+constexpr UINT kTrayId = 1;
+constexpr wchar_t kTrayClass[] = L"nexus-notifications";
+
+std::mutex gNotifyMutex;
+std::vector<std::uint64_t> gNotifyClicks;
+std::function<void()> gNotifyWake;
+NoticeTray gTray;               // on the window's thread, as are the posts, withdrawals and the icon's messages
+HWND gTrayWindow = nullptr;
+HICON gTrayIcon = nullptr;     // the program's own small icon, else the system's application icon
+HICON gBalloonIcon = nullptr;   // and its large one, for the balloon
+UINT gTaskbarCreated = 0;
+bool gTraySaid = false;         // a failure is said once on stderr
+
+void clicked(std::uint64_t session) {
+    if (session == 0) return;
+    std::function<void()> wake;
+    {
+        std::lock_guard<std::mutex> hold(gNotifyMutex);
+        gNotifyClicks.push_back(session);
+        wake = gNotifyWake;
+    }
+    if (wake) wake();
+}
+
+// `text` into `out`, cut to fit (the shell's fields are fixed: 64 characters of title, 256 of body), never inside a
+// surrogate pair.
+template <std::size_t N>
+void fill(wchar_t (&out)[N], const std::string& text) {
+    std::wstring w = wide(text);
+    if (w.size() >= N) {
+        w.resize(N - 1);
+        if (!w.empty() && w.back() >= 0xD800 && w.back() <= 0xDBFF) w.pop_back();
+    }
+    std::wmemcpy(out, w.c_str(), w.size() + 1);
+}
+
+NOTIFYICONDATAW trayData() {
+    NOTIFYICONDATAW d{};
+    d.cbSize = sizeof(d);
+    d.hWnd = gTrayWindow;
+    d.uID = kTrayId;
+    return d;
+}
+
+void say(const char* what) {
+    if (gTraySaid) return;
+    gTraySaid = true;
+    std::fprintf(stderr, "nexus: notifications cannot be shown: %s (error %lu); set ui_flags.notifications to false to "
+        "stop trying\n", what, GetLastError());
+}
+
+void addIcon() {
+    NOTIFYICONDATAW d = trayData();
+    d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    d.uCallbackMessage = kTrayMessage;
+    d.hIcon = gTrayIcon;
+    fill(d.szTip, "nexus: an AI needs you");
+    if (!Shell_NotifyIconW(NIM_ADD, &d)) {
+        say("the notification area refused nexus's icon");
+        return;
+    }
+    d.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_SETVERSION, &d);
+}
+
+void apply(const NoticeTray::Change& c, const std::string& title, const std::string& body) {
+    if (gTrayWindow == nullptr) return;
+    if (c.addIcon) addIcon();
+    if (c.showBalloon || c.clearBalloon) {
+        NOTIFYICONDATAW d = trayData();
+        d.uFlags = NIF_INFO;
+        if (c.showBalloon) {
+            fill(d.szInfoTitle, title.empty() ? std::string("nexus") : title);
+            fill(d.szInfo, body.empty() ? std::string(" ") : body);   // an empty body takes the balloon down
+            d.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+            d.hBalloonIcon = gBalloonIcon;
+        }
+        if (!Shell_NotifyIconW(NIM_MODIFY, &d) && c.showBalloon) say("the notification area refused a balloon");
+    }
+    if (c.removeIcon) {
+        NOTIFYICONDATAW d = trayData();
+        Shell_NotifyIconW(NIM_DELETE, &d);
+    }
+}
+
+LRESULT CALLBACK trayProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == kTrayMessage && HIWORD(lParam) == kTrayId) {
+        switch (LOWORD(lParam)) {
+        case NIN_BALLOONUSERCLICK: clicked(gTray.balloonClicked()); return 0;
+        case NIN_BALLOONTIMEOUT:
+        case NIN_BALLOONHIDE: gTray.balloonGone(); return 0;
+        case NIN_SELECT:
+        case NIN_KEYSELECT: clicked(gTray.iconClicked()); return 0;
+        default: return 0;
+        }
+    }
+    // Explorer started again: the icons it held are gone; the one still wanted goes back, without its balloon.
+    if (gTaskbarCreated != 0 && message == gTaskbarCreated) {
+        gTray.balloonGone();
+        if (gTray.iconShown()) addIcon();
+        return 0;
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+// The icon goes with nexus: a notification-area icon outlives its window until the pointer passes over it.
+void removeTrayAtExit() {
+    if (gTrayWindow == nullptr || !gTray.iconShown()) return;
+    NOTIFYICONDATAW d = trayData();
+    Shell_NotifyIconW(NIM_DELETE, &d);
+}
+
+// The hidden window that owns the icon and hears its clicks, made on the first post, on the window's thread. A
+// top-level window, not a message-only one, which would not hear TaskbarCreated (a broadcast).
+bool trayWindow() {
+    if (gTrayWindow != nullptr) return true;
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = trayProc;
+    wc.hInstance = instance;
+    wc.lpszClassName = kTrayClass;
+    RegisterClassW(&wc);    // a second registration fails harmlessly: the class is the same
+    gTrayWindow = CreateWindowExW(0, kTrayClass, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+    if (gTrayWindow == nullptr) {
+        say("its window could not be made");
+        return false;
+    }
+    gTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    wchar_t path[MAX_PATH];
+    HICON large = nullptr, little = nullptr;
+    if (GetModuleFileNameW(nullptr, path, MAX_PATH) != 0) ExtractIconExW(path, 0, &large, &little, 1);
+    gTrayIcon = little != nullptr ? little : LoadIconW(nullptr, IDI_APPLICATION);
+    gBalloonIcon = large != nullptr ? large : gTrayIcon;
+    std::atexit(removeTrayAtExit);
+    return true;
+}
+
+} // namespace
+
+void notificationsStart(std::function<void()> wake) {
+    std::lock_guard<std::mutex> hold(gNotifyMutex);
+    gNotifyWake = std::move(wake);
+}
+
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body) {
+    if (!trayWindow()) return;
+    apply(gTray.post(session), title, body);
+}
+
+void withdrawNotification(std::uint64_t session) {
+    if (gTrayWindow == nullptr) return;
+    apply(gTray.withdraw(session), {}, {});
+}
+
+std::vector<std::uint64_t> takeNotificationClicks() {
+    std::lock_guard<std::mutex> hold(gNotifyMutex);
+    return std::exchange(gNotifyClicks, {});
 }
 
 } // namespace nexus

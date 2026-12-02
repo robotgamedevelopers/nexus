@@ -369,7 +369,8 @@ struct FrameHost {
     // Attention (sync/attention.h, docs/ui-configuration.md "Attention"). `attending`: the person can see this window
     // now (shown, with the keyboard; unset: always), so its selected AI tab's session is the one it views, which it
     // reports to the server (ActionKind::View) and the server clears. A "needs you" mark the person is not looking at
-    // posts a notification through `notify` (on macOS the system's, main.cpp); a mark read anywhere withdraws it.
+    // posts a notification through `notify` (on macOS and Windows the system's, main.cpp); a mark read anywhere
+    // withdraws it.
     struct Notice {
         sync::SessionId session = 0;
         std::string ai, title, body;
