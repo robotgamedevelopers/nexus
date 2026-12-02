@@ -1476,7 +1476,7 @@ jobs:
           unit build/tests/server/builds_test
           # handover: every group (drain, state, handover, MemFs crash sweep, refusals)
           unit build/tests/server/handover_test
-          # supervision: every group (state, units, lifecycle, post-start rollback, dual-fail shunning, MemFs crashes)
+          # supervision: every group (state, units, lifecycle, restart, refusals, MemFs crashes)
           unit build/tests/server/supervision_test
           # layer 5 migration and store format against rollback
           unit build/tests/server/migration_test
