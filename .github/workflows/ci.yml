@@ -183,16 +183,19 @@ jobs:
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-policy.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          # The nova-tools commands' helper (tools/nova): its unit tests, a fake runner for every command.
-          (cd tools/nova && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
-          # The packaged sandbox (tools/sandbox): its unit tests, Linux's own among them; no wall is applied.
-          (cd tools/sandbox && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
-          # nexus_secrets (tools/secrets): its unit tests, on a store and fake sops made in each test's own directory.
-          (cd tools/secrets && GOTOOLCHAIN=local "$go" vet . && GOTOOLCHAIN=local "$go" test -count=1 .)
-          # The sprint tool's helper (tools/sprint): its unit tests, a fake runner and files in each test's own directory.
-          (cd tools/sprint && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
-          # The fleet records helper (tools/config): its unit tests, on rows alone.
-          (cd tools/config && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
+          # The Go helpers' unit tests, each module's vet and tests at once, in the background while the Python tests
+          # run; each one's output is printed whole, and any one failing fails the step, after the Python tests.
+          #   tools/nova: the nova-tools commands' helper, a fake runner for every command.
+          #   tools/sandbox: the packaged sandbox, Linux's own tests among them; no wall is applied.
+          #   tools/secrets: nexus_secrets, on a store and fake sops made in each test's own directory.
+          #   tools/sprint: the sprint tool's helper, a fake runner and files in each test's own directory.
+          #   tools/config: the fleet records helper, on rows alone.
+          go_jobs=()
+          for module in nova sandbox secrets sprint config; do
+            (cd "tools/$module" && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...) \
+              > "$runtime/go-$module.log" 2>&1 &
+            go_jobs+=("$module:$!")
+          done
           for helper in roadmap cairn reserve; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .)
           done
@@ -200,8 +203,26 @@ jobs:
           export NEXUS_TEST_RESERVE="$runtime/nexus-reserve"
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
-          "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
-          "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
+          # Both directories' tests from one pool of 8 workers, a process each: a runner's fair share of its host's
+          # cores (vision: 64 cores, 8 runners; amd-N: 16 cores, 2 runners). More oversubscribes the host, and the
+          # policy evaluator's own 3-second bound (policy/nexus_policy.py) is then missed under load.
+          python_status=0
+          "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy --start drivers/rpc --jobs 8 \
+            || python_status=$?
+          go_failed=()
+          for job in "${go_jobs[@]}"; do
+            module=${job%%:*}
+            echo "::group::tools/$module: vet and unit tests"
+            status=0
+            wait "${job#*:}" || status=$?
+            cat "$runtime/go-$module.log"
+            echo "::endgroup::"
+            if [ "$status" != 0 ]; then
+              echo "::error title=tools/$module::vet or unit tests failed (status $status)"
+              go_failed+=("$module")
+            fi
+          done
+          [ "$python_status" = 0 ] && [ "${#go_failed[@]}" = 0 ]
 
   # The Python tests that need a real Mac and no vendor CLI (.github/python-mac-tests.txt: macOS Seatbelt, APFS's
   # case-insensitive file system), on the fleet Mac. A skip fails the run, as in server-policy.

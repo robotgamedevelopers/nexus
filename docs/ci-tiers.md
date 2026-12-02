@@ -40,7 +40,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 - `macos`: macOS Debug.
 - `linux`: Linux (nexus-server, the link, the window's logic).
 - `tailscale.yml`: the shim's unit tests, macOS and Linux.
-- `server-policy`: the Python tests.
+- `server-policy`: the Python tests of `policy` and `drivers/rpc`, dealt to 8 worker processes from one pool (`.github/python-tests.py --jobs 8`, a runner's share of its host's cores), with the Go helpers' unit tests running beside them.
 - `python-macos`: the Python tests that need a real Mac and no vendor CLI (`.github/python-mac-tests.txt`).
 - `claude-driver`: the Claude driver's own unit tests.
 - `go-functional`: the Go helpers' tests on Linux: the toolkit's unit tests, and the functional tests (`-tags functional`) of the nova-tools runner, nexus_secrets on a real store and the sandbox's Linux wall. `.github/go-tests.sh` fails a failed, skipped or empty run. `go-functional-macos`: the sandbox's macOS wall.
