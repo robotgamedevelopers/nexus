@@ -777,7 +777,7 @@ void test_friend_status() {
     server::DurableStore ds;
     CHECK(openOn(fs, ds));
     Hub hub(ds, Limits{}, &driver);
-    std::uint64_t now = 1'796'000'000'000;   // 2026-11-29T21:33:20Z
+    std::uint64_t now = 1'796'000'000'000;   // 2026-11-30T00:53:20Z
     hub.goalsWith([&] { return now; });
     hub.useAccounts(registry, nullptr);
     CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
@@ -794,7 +794,7 @@ void test_friend_status() {
     hub.setChildren(ada, 2, {"Review the parser fix"});
     now += 5'000;
     auto who = hub.busStatus(bo, "who");
-    CHECK(who.starts_with("As of 2026-11-29T21:33:25Z\n"));
+    CHECK(who.starts_with("As of 2026-11-30T00:53:25Z\n"));
     CHECK(has(who, "\nada\tworking\tpips 3\tfor 5s\nada\tchild\tReview the parser fix\nada\tchild\tunlabelled\n"));
     CHECK(has(who, "\nbo\tidle\tpips 0\tfor 5s\n"));
     CHECK(who.ends_with("\ncy\tconfigured\tpips 0"));
@@ -834,15 +834,15 @@ void test_friend_status() {
     const std::string sent = hub.sendBus(bo, std::string(32, 'a'), "ada", "Review", "Please check.", {}, why);
     CHECK(!sent.empty());
     auto stages = hub.busStatus(bo, "who ada");
-    CHECK(has(stages, "\nada\tfrom you\t" + sent + "\tsent 2026-11-30T21:33:25Z; "));
+    CHECK(has(stages, "\nada\tfrom you\t" + sent + "\tsent 2026-12-01T00:53:25Z; "));
     CHECK(stages.find("answered") == std::string::npos);
     CHECK(has(hub.busStatus(bo, "who ada"), "not yet in a turn"));
     CHECK(has(hub.busStatus(bo, "who ada"), "\nada\twaiting\t"));
     now += 60'000;
     const std::string reply = hub.sendBus(ada, std::string(32, 'b'), "bo", "Re", "Done.", sent, why);
     CHECK(!reply.empty());
-    CHECK(has(hub.busStatus(bo, "who ada"), sent + "\tsent 2026-11-30T21:33:25Z; answered by " + reply +
-              " sent 2026-11-30T21:34:25Z"));
+    CHECK(has(hub.busStatus(bo, "who ada"), sent + "\tsent 2026-12-01T00:53:25Z; answered by " + reply +
+              " sent 2026-12-01T00:54:25Z"));
     // Only the sender sees its messages' stages.
     CHECK(hub.busStatus(ada, "who bo").find(sent) == std::string::npos);
     // A name that is no AI here.
