@@ -155,6 +155,7 @@ format store-snapshot 4 4
 format config 2 2
 format link 4 1
 format driver-protocol 1 1
+format drivers 2 2
 tested 3f2a... pass ctest: 412 tests, 0 failed
 dir	bin
 file	x	1834512	9c1e...	bin/nexus-server
@@ -207,6 +208,18 @@ server holds the store open for writing):
   and `current` refuse (exit 3), naming the build, the format, the record or file and both versions.
 - `nexus-server store check --for <build-hash>` runs the same non-mutating check on demand (exit 0 when `<build-hash>`
   can read the store and config on disk, exit 3 when refused).
+
+### The drivers file
+
+The `drivers` format is the newest kind of drivers file line the build starts: 1, the Python launcher's lines
+(`<dir>/venv/bin/python -I -m nexus_policy ...`), for every build before the one program's launcher, which state no
+`drivers` line; 2 also starts `nexus-server launch` and `nexus server launch` ([launcher.md](launcher.md)). `current`,
+`back` and install's check read `<serverDir>/drivers` and refuse (exit 3, in one line naming the build, the format and
+the file's lines) a build that cannot start one of its lines: switching to it would stop every AI on them. A missing
+file is no line; a file that cannot be read refuses the switch, since what its lines need is not known. The handover's
+own rollback is not checked: it returns to the build that was serving a moment before
+(`src/server/build_manifest.h` `driversNeeds`, `driversRefusal`; `src/server/builds.cpp` `driversCheck`;
+`models/migration/DriversFormat.tla`).
 
 ## The lock
 
