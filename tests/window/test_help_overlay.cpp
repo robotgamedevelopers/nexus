@@ -145,6 +145,8 @@ struct Window {
         view.terminals = &terminals;
         view.board = &board;
         view.hide = [this] { ++hides; };
+        // The banner's picture loads at once, inside the round that wants it (the app loads it off the frame thread).
+        view.pictureLoads.runner = [](std::function<void()> job) { job(); };
         host.model = &model;
         host.view = &view;
         host.ui = ui;

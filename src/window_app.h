@@ -132,9 +132,6 @@ struct TranscriptStyle {
     float radius = style::kBubbleRadius;
     float pendingOutlineWidth = 3, sentOutlineWidth = 0, pendingDashSeconds = 2;
     float pendingTextPulse = 0.10f, pendingTextSeconds = 2.8f;
-    // A prompt the server holds in its queue (sent, not yet taken by the AI): the held bubble's dashes, still, thinner
-    // and fainter (queued_outline_width points, queued_outline_opacity of the selection ink); 0 wide draws none.
-    float queuedOutlineWidth = 1.5f, queuedOutlineOpacity = 0.55f;
     bool idleAnimations = true;
     float batteryAnimationIdleSeconds = 0;
     // The active goal over the output area (Builder::goalOverlay): only its text, bold, in goal_ink, inside an outline in

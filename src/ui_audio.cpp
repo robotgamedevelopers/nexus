@@ -81,11 +81,15 @@ void UiAudio::run() {
             lock.lock();
         }
         auto why = UiAudioSession::Check::Drained;
+        // The output stays open, so every press sounds at once: opening a device takes longer than a press can wait
+        // (Glenn, 2026-12-02: "keep the stuff open." / "don't close it every time you play a sound. dumb."). It closes
+        // only when it goes quiet or is lost (a device change), and opens again on the next cue.
         while (started && !quitting_) {
             if (const auto cue = session_.take()) pending_.store(cue);
             const bool woke = wake_.wait_for(lock, 150ms, [&] { return quitting_ || session_.quiet() || session_.waiting(); });
             if (quitting_) break;
             why = session_.check(renders_.load(), !idle_.load() || pending_.load(), !woke, now());
+            if (why == UiAudioSession::Check::Drained) continue;   // kept open (Glenn: "keep the stuff open.")
             if (why != UiAudioSession::Check::Keep) break;
         }
         const uint64_t untaken = pending_.exchange(0);
@@ -104,6 +108,14 @@ void UiAudio::run() {
 void UiAudio::render(void* context, float* samples, uint32_t frames) {
     auto& voice = *static_cast<UiAudio*>(context);
     voice.renders_.fetch_add(1, std::memory_order_relaxed);  // the session's sign that the output is alive
+    // A new cue starts now, cutting the one playing: a press never waits for the last press's sound to end.
+    if (const uint64_t next = voice.pending_.exchange(0)) {
+        voice.idle_.store(false);
+        voice.tone_ = unpackCue(next, voice.rate_);
+        voice.length_ = voice.tone_.length;
+        voice.position_ = 0;
+        voice.phase_ = 0;
+    }
     for (uint32_t i = 0; i < frames; ++i) {
         if (voice.position_ == voice.length_) {
             const uint64_t next = voice.pending_.exchange(0);

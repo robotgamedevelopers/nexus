@@ -1304,12 +1304,13 @@ void queuedBubbleSentByTheEmptyEnterSoundsOneSend() {
         for (const auto& p : t.played) std::printf(" %s", p.c_str());
         std::printf("\n");
         CHECK(t.played.empty());
-        // The next prompt the person sends blips as ever.
+        // The next prompt the person sends blipped on the press (view.cpp, before submit; Glenn, 2026-12-02: "every
+        // effect and sound should be triggered *immediately*"): its entry showing from the server is silent.
         t.w.model.set_draft(t.w.model.active(), "next");
         t.w.view.submit(t.w.model.active(), false);
         t.persons = 2;
         t.publish(t.applied());
-        CHECK((t.played == std::vector<std::string>{"send"}));
+        CHECK(t.played.empty());
     }
 }
 

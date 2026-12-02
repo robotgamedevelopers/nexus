@@ -148,7 +148,9 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         }
         Shown& seen = seen_[tab.id];
         if (seen.epoch != view->info.contextEpoch || (seen.missingHistory && view->first == 0)) {
-            model.clear_transcript(i);
+            // The transcript only: the held bubble is the person's and stays (Glenn, 2026-12-02: "the fisrt time i do a
+            // bubble queue when i reconnect after restart, sometimems the bubble gets eaten").
+            model.clear_output(i);
             seen = {};
             seen.epoch = view->info.contextEpoch;
             changed = true;

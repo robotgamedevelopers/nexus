@@ -574,7 +574,7 @@ if(NEXUS_WINDOW)
         target_compile_options(nexus_slow_ssh PRIVATE ${NEXUS_WARNINGS})
         add_executable(nexus_frame_tests test_frames.cpp)
         target_compile_options(nexus_frame_tests PRIVATE ${NEXUS_WARNINGS})
-        target_link_libraries(nexus_frame_tests PRIVATE nexus_frame nexus_link)
+        target_link_libraries(nexus_frame_tests PRIVATE nexus_frame nexus_link prax::png prax::gpu prax::compress_select)
         add_dependencies(nexus_frame_tests nexus_slow_ssh)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/frame_work)
         add_test(NAME window_frame_budget COMMAND nexus_frame_tests $<TARGET_FILE:nexus_slow_ssh>

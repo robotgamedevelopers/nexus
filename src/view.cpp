@@ -3,6 +3,9 @@
 #include "view.h"
 
 #include <algorithm>
+#include <condition_variable>
+#include <thread>
+#include <mutex>
 #include <cmath>
 #include <cstdlib>
 #include <cstdint>
@@ -848,14 +851,12 @@ constexpr PrKitTone kPersonTone = PrKitTone_AxisW;
 constexpr PrKitTone kNoticeTone = PrKitTone_AxisY;
 constexpr PrKitTone kStatusTone = PrKitTone_AxisZ;
 
-// The dashed outline of a bubble not yet in the conversation: a held one (pending_outline_width, its dashes marching),
-// or with `queued`, one the server holds in its queue, sent and not yet taken by the AI (queued_outline_width and
-// queued_outline_opacity: the same dashes, still, thinner and fainter).
-void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list, bool queued) {
+// The dashed outline of the held bubble, not yet sent (pending_outline_width, its dashes marching).
+void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list) {
     const auto& look = *view.look;
     const auto& settings = look.transcriptStyle;
     const float scale = look.ui.scale(look.textSteps);
-    const float width = (queued ? settings.queuedOutlineWidth : settings.pendingOutlineWidth) * scale;
+    const float width = settings.pendingOutlineWidth * scale;
     const float inset = width * 0.5f;
     if (size.x <= width || size.y <= width || width <= 0) return;
     const float pattern[] = {look.ui.pending_dash_length * width, look.ui.pending_dash_gap * width};
@@ -863,22 +864,18 @@ void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list, bool qu
     stroke.shape.width = width;
     stroke.shape.dashes = pattern;
     stroke.shape.dashCount = 2;
-    stroke.shape.dashOffset = queued ? 0 : -5 * width * view.pendingDashStep / 64;
+    stroke.shape.dashOffset = -5 * width * view.pendingDashStep / 64;
     PrDrawPaint paint{};
-    paint.color = prColor16FromColor(queued ? faded(rgb(look.prompt.caretInk), settings.queuedOutlineOpacity)
-                                            : rgb(look.prompt.caretInk));
+    paint.color = prColor16FromColor(rgb(look.prompt.caretInk));
     paint.stroke = &stroke;
     prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
         std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
 }
 
 void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
-    paintBubbleOutline(*static_cast<View*>(context), size, list, false);
+    paintBubbleOutline(*static_cast<View*>(context), size, list);
 }
 
-void paintQueuedOutline(void* context, PrVec2 size, PrDrawList* list) {
-    paintBubbleOutline(*static_cast<View*>(context), size, list, true);
-}
 
 // The Lost cursor (cursor.h CursorLook::Outline): the idle cell's size and place, hollow, a kLostOutlinePoints stroke
 // in the prompt's grey (the idle cell's fill), with the caret's corner radius, steady. Never filled, so it is never
@@ -1276,7 +1273,6 @@ struct Builder {
                 ++it;
                 continue;
             }
-            prTextureSourceRelease(it->second.picture.source);
             it = view.trayStamps.erase(it);
         }
         const auto list = view.attachments->of(tabId);
@@ -1327,12 +1323,18 @@ struct Builder {
                     std::string why;
                     held.image = a->bytes && checkImage(*a->bytes, &held.facts, &why) && held.facts.width != 0 && held.facts.height != 0;
                 }
-                if (held.image && openPicture(held.picture, *a->bytes)) {
+                // An image's thumbnail once its picture has loaded, off the frame thread (PictureLoads); the dotted
+                // glyph until then, as while its bytes load.
+                const PictureState shown = held.image ? openPicture(held.picture, a->bytes) : PictureState::Failed;
+                if (shown == PictureState::Ready) {
                     PrKitImageStyle image{.fit = PrKitImageFit_Cover};
                     image.place.width = image.place.height = prKitPx(size);
                     image.place.flex = PrKitFlex_Fixed;
-                    prKitImage(kit, stamp, {.key = prHashString(sv("attachment-image"), a->id), .image = held.picture.source}, image);
+                    prKitImage(kit, stamp, {.key = prHashString(sv("attachment-image"), a->id), .image = held.picture->source}, image);
                     glyph = PrStudioIconKind_None;
+                } else if (shown == PictureState::Loading) {
+                    glyph = PrStudioIconKind_More;
+                    tone = PrKitTone_Faint;
                 }
             }
             if (glyph != PrStudioIconKind_None)
@@ -2291,26 +2293,25 @@ struct Builder {
             line(uiFormat(words.image_not_shown, {{"image", named}, {"reason", slot.why}}), kNoticeTone);
             return;
         }
-        if (!picture(parent, view.pictures[ref], *slot.bytes, slot.facts,
+        auto& held = view.pictures[ref];
+        if (!picture(parent, held, slot.bytes, slot.facts,
                 prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start, replyRoom(tab)))
-            line(uiFormat(words.image_not_shown, {{"image", named}, {"reason", view.pictures[ref].error}}), kNoticeTone);
+            line(uiFormat(words.image_not_shown, {{"image", named}, {"reason", pictureError(held)}}), kNoticeTone);
     }
 
-    // A picture's texture, made from `bytes` the first time; false, with the picture's error, if it did not decode.
-    bool openPicture(View::Picture& picture, const std::string& bytes) {
-        if (picture.source == nullptr && picture.error.empty()) {
-            const PrImageCodecSet* codecs = replyImageCodecs();
-            const PrTextureSource* source = nullptr;
-            const PrStatus status = codecs ? prImageTextureSourceOpenBytes(
-                {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()}, codecs,
-                nullptr, PrImageTextureColor_Srgb, &source) : PrStatus_NotSupported;
-            if (status == PrStatus_Ok && source != nullptr) picture.source = source;
-            else {
-                const auto name = prStatusName(status);
-                picture.error = uiFormat(look.words.image_undecodable, {{"status", std::string_view(name.data, name.size)}});
-            }
-        }
-        return picture.source != nullptr;
+    enum class PictureState { Loading, Ready, Failed };
+
+    // A picture of `bytes`, its load (PictureLoads: open, decode, upload, all off the frame thread) started the first
+    // time; Loading until it ends, then Ready or Failed (pictureError says why).
+    PictureState openPicture(View::Picture& picture, const std::shared_ptr<const std::string>& bytes) {
+        if (!picture) picture = view.pictureLoads.want(bytes, prKitTextures(kit));
+        if (!picture) return PictureState::Failed;
+        if (!picture->done) return PictureState::Loading;
+        return picture->source != nullptr ? PictureState::Ready : PictureState::Failed;
+    }
+
+    std::string pictureError(const View::Picture& picture) const {
+        return uiFormat(look.words.image_undecodable, {{"status", picture ? picture->error : std::string()}});
     }
 
     // An image's size, its ratio kept: as wide as `room` (the width its message has) where the image has the pixels
@@ -2498,16 +2499,25 @@ struct Builder {
     // 2026-12-01: "make it so there is a clear vertical spacing between the image and the text below it").
     float imageGap() const { return look.ui.line_pitch * k(); }
 
-    bool picture(PrLayoutNode parent, View::Picture& picture, const std::string& bytes, const ImageFacts& facts,
-                 std::uint64_t key, PrKitAlign align, float room) {
-        if (!openPicture(picture, bytes)) return false;
+    // The picture at its size (pictureSize), or while it loads a box of that size, so that nothing moves when it comes;
+    // false if it did not load.
+    bool picture(PrLayoutNode parent, View::Picture& picture, const std::shared_ptr<const std::string>& bytes,
+                 const ImageFacts& facts, std::uint64_t key, PrKitAlign align, float room) {
+        const PictureState state = openPicture(picture, bytes);
+        if (state == PictureState::Failed) return false;
         const auto [w, h] = pictureSize(facts, room);
+        PrKitPlace place{};
+        place.width = prKitPx(w);
+        place.height = prKitPx(h);
+        place.maxWidth = prKitPercent(100);
+        place.flex = PrKitFlex_Fixed;
+        if (state == PictureState::Loading) {
+            prKitBox(kit, parent, {.key = key}, {.place = place});
+            return true;
+        }
         PrKitImageStyle style{.fit = PrKitImageFit_Contain, .alignX = align};
-        style.place.width = prKitPx(w);
-        style.place.height = prKitPx(h);
-        style.place.maxWidth = prKitPercent(100);
-        style.place.flex = PrKitFlex_Fixed;
-        prKitImage(kit, parent, {.key = key, .image = picture.source}, style);
+        style.place = place;
+        prKitImage(kit, parent, {.key = key, .image = picture->source}, style);
         return true;
     }
 
@@ -2542,7 +2552,7 @@ struct Builder {
             if (it != view.sentPictures.end()) {
                 if (pictures == kPrLayoutNodeNone)
                     pictures = prKitBox(kit, bubble, {}, {.align = PrKitAlign_Start, .gap = imageGap()});
-                if (picture(pictures, it->second.picture, *it->second.bytes, it->second.facts,
+                if (picture(pictures, it->second.picture, it->second.bytes, it->second.facts,
                         prHashMixKeys(std::hash<std::string>{}(key[i]), tab.id), PrKitAlign_Start, room)) continue;
             }
             if (!first) rest += '\n';
@@ -4247,7 +4257,7 @@ struct Builder {
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
-        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline, paintQueuedOutline); `revision` is what
+        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline); `revision` is what
         // its drawing depends on beyond the bubble's size.
         const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
             auto box = prLayoutBoxStyleDefault();
@@ -4285,11 +4295,8 @@ struct Builder {
             outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
                 prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
         };
-        // A prompt the server holds in its queue: sent, waiting, not yet taken by the AI, so the next empty Enter hands
-        // it over (Glenn, 2026-12-02: "Keep the queue, show it."). The sent bubble as it will be once taken, in the same
-        // place, with a still, quieter version of the held bubble's dashes over it (transcript_style
-        // queued_outline_width, queued_outline_opacity): when the AI takes it, only the outline goes.
-        view.queuedBubbles.clear();
+        // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
+        // 2026-12-02: "an extra state was invented for the bubble").
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
             const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
@@ -4297,13 +4304,6 @@ struct Builder {
             const auto left = sentPictures(bubble, tab, text, shown);
             if (left == shown) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
-            const auto& settings = look.transcriptStyle;
-            if (settings.queuedOutlineWidth > 0) {
-                outlineBubble(bubble, paintQueuedOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk,
-                    std::hash<float>{}(settings.queuedOutlineOpacity)), prHashMixKeys(
-                    std::hash<float>{}(settings.queuedOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
-                view.queuedBubbles.push_back(bubble);
-            }
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;
@@ -4389,7 +4389,7 @@ struct Builder {
             // that says "hey, look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), and the scanner flashes,
             // its sweep from the left; every press again. Alone it sends nothing; with the take that may follow it,
             // it is the take's one sound (the merged prompt makes no send blip: FrameHost::pollLink).
-            model.set_draft(active, {});
+            if (plan.delivery != policy::Delivery::Release) model.set_draft(active, {});
             view.chirp(view.windowApp.surface.nudgeChirp);
             view.nudgeScanner(model.tab(active).id);
             view.problem.clear();
@@ -4497,6 +4497,11 @@ struct Builder {
             return;
         }
         if (plan.delivery == policy::Delivery::Release) {
+            // The send blip first, on the press itself, before any other work (Glenn, 2026-12-02: "it should
+            // immediately correspond (as with all sound effects) to the input event" / "play it *first*").
+            if (!plan.nudge &&      // a full send's one sound is the nudge, played above
+                    (!tab.held.empty() || !tab.draft.empty() || (view.attachments && view.attachments->readyIn(tab.id))))
+                view.chirp(view.windowApp.surface.sendChirp);
             model.hold_draft(active); // Command+Enter puts the current draft last.
             const auto draft = tab.draft;
             if (!tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id))) {
@@ -4510,12 +4515,20 @@ struct Builder {
                 }
             }
             model.set_draft(active, draft);
+            // The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
+            // send the queue + interrupt (one step)"): the take follows the queue action on the link, in order.
+            if (plan.interrupt && view.takeQueue) view.takeQueue();
             return;
         }
         if (plan.delivery != policy::Delivery::None) {
             const auto sentAt = tab.transcript.size();
             const auto sent = tab.draft;
             const bool queue = plan.delivery == policy::Delivery::Queue;
+            // The send blip first, on the press, never when the server shows the prompt (Glenn, 2026-12-02: "every
+            // effect and sound should be triggered *immediately* not after any action that is done...").
+            if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
+                    ((!sent.empty() && sent.front() != '/') || (view.attachments && view.attachments->readyIn(tab.id))))
+                view.chirp(view.windowApp.surface.sendChirp);
             if (view.submit)
                 view.submit(active, queue);
             else if (queue)
@@ -6552,8 +6565,9 @@ struct Builder {
     void planHelpSheet() {
         auto& help = view.help;
         const float scale = k();
+        const bool bannerLoaded = helpBannerSource(view, prKitTextures(kit)) != nullptr;
         if (help.plannedGeneration == help.sheetGeneration && help.plannedExtent.x == view.extent.x &&
-                help.plannedExtent.y == view.extent.y && help.plannedK == scale)
+                help.plannedExtent.y == view.extent.y && help.plannedK == scale && help.plannedBanner == bannerLoaded)
             return;
         const auto& s = help.sheet.layout;
         // The whole sheet fits the window when it can (at 2560x1440 Sound and Window had fallen below the fold): while
@@ -6571,6 +6585,7 @@ struct Builder {
         }
         help.plannedExtent = view.extent;
         help.plannedK = scale;
+        help.plannedBanner = bannerLoaded;
         help.plannedGeneration = help.sheetGeneration;
     }
 
@@ -6632,7 +6647,7 @@ struct Builder {
             }
         }
         if (help.sheet.banner)
-            if (const PrTextureSource* banner = helpBannerSource(view)) {
+            if (const PrTextureSource* banner = helpBannerSource(view, prKitTextures(kit))) {
                 const auto extent = prTextureSourceDesc(banner)->extent;
                 measured.banner = PrVec2{float(extent.x), float(extent.y)};
             }
@@ -6775,7 +6790,7 @@ struct Builder {
     // sheet's own colour and no box shows, then the fades over its edges, the colour coming in from each side. The image
     // keeps its ratio at the plan's height and starts at the box's left: a box narrower than it crops its right.
     PrLayoutNode helpBanner(PrLayoutNode parent, const HelpBannerPlan& b, PrColor background) {
-        const PrTextureSource* source = view.help.banner.get();
+        const PrTextureSource* source = helpBannerSource(view, prKitTextures(kit));
         const PrColor16 solid = prColor16FromColor(background);
         PrColor16 clear = solid;
         clear.a = prFloat16FromFloat(0.0f);
@@ -6819,7 +6834,7 @@ struct Builder {
     // that the texture is made and on the device before the sheet first opens; the sheet then opens whole, banner and
     // all, in its first frame.
     void helpBannerWarm(PrLayoutNode window) {
-        const PrTextureSource* source = helpBannerSource(view);
+        const PrTextureSource* source = helpBannerSource(view, prKitTextures(kit));
         if (source == nullptr) return;
         auto image = prLayoutBackgroundLayerDefault();
         image.kind = PrLayoutImageKind_Image;
@@ -6906,7 +6921,7 @@ struct Builder {
             flex.shrink = 0;
         });
         help.content = content;
-        const bool banner = plan.banner.shown && view.help.banner;
+        const bool banner = plan.banner.shown && helpBannerSource(view, prKitTextures(kit)) != nullptr;
         const auto header = helpBox(content, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             b.position = PrLayoutPosition_Relative;
             if (banner) b.margin[PrRectSide_Bottom] = px(s.bannerGap * em);
@@ -7594,16 +7609,13 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
 extern const unsigned char kHelpBanner[];
 extern const std::size_t kHelpBannerSize;
 
-const PrTextureSource* helpBannerSource(View& view) {
-    if (!view.help.bannerTried) {
-        view.help.bannerTried = true;
-        const PrImageCodecSet* codecs = replyImageCodecs();
-        const PrTextureSource* source = nullptr;
-        if (codecs != nullptr && prImageTextureSourceOpenBytes({kHelpBanner, kHelpBannerSize}, codecs, nullptr,
-                PrImageTextureColor_Srgb, &source) == PrStatus_Ok)
-            view.help.banner.reset(source);
+const PrTextureSource* helpBannerSource(View& view, PrTextureCache* textures) {
+    if (!view.help.banner) {
+        static const auto bytes = std::make_shared<const std::string>(reinterpret_cast<const char*>(kHelpBanner),
+            kHelpBannerSize);
+        view.help.banner = view.pictureLoads.want(bytes, textures);
     }
-    return view.help.banner.get();
+    return view.help.banner && view.help.banner->done ? view.help.banner->source : nullptr;
 }
 
 bool openHelp(View& view) {
@@ -7696,6 +7708,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
 
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
     view.textFields.clear();
+    view.pictureLoads.poll();   // the pictures loaded off the frame thread since the last round, taken in
     Builder b{view, kit, kit->ui, kit->tree, *view.look, *view.model, {}};
     b.build(parent);
 }
@@ -7705,25 +7718,21 @@ void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
 namespace nexus {
 
 void View::dropImage(const ImageRef& ref) {
-    const auto it = pictures.find(ref);
-    if (it == pictures.end()) return;
-    prTextureSourceRelease(it->second.source);
-    pictures.erase(it);
+    pictures.erase(ref);
 }
 
 void View::keepSentPicture(std::size_t tab, std::string path, std::shared_ptr<const std::string> bytes) {
     SentPicture sent;
     std::string why;
     if (!bytes || !checkImage(*bytes, &sent.facts, &why) || sent.facts.width == 0 || sent.facts.height == 0) return;
+    // The paste's own picture, held from here, so that its load is the one the bubble draws whenever it first draws it.
+    sent.picture = pictureLoads.held(bytes);
     sent.bytes = std::move(bytes);
     sent.order = ++sentPictureCount;
-    auto& slot = sentPictures[{tab, std::move(path)}];
-    prTextureSourceRelease(slot.picture.source);
-    slot = std::move(sent);
+    sentPictures[{tab, std::move(path)}] = std::move(sent);
     while (sentPictures.size() > kMaxSentPictures) {
         auto oldest = std::min_element(sentPictures.begin(), sentPictures.end(),
             [](const auto& a, const auto& b) { return a.second.order < b.second.order; });
-        prTextureSourceRelease(oldest->second.picture.source);
         sentPictures.erase(oldest);
     }
 }
@@ -7732,19 +7741,122 @@ void View::forgetSending(std::size_t tab, const std::string& text) {
     for (std::size_t start = 0; start <= text.size();) {
         auto end = text.find('\n', start);
         if (end == std::string::npos) end = text.size();
-        const auto it = sentPictures.find({tab, text.substr(start, end - start)});
-        if (it != sentPictures.end()) {
-            prTextureSourceRelease(it->second.picture.source);
-            sentPictures.erase(it);
-        }
+        sentPictures.erase({tab, text.substr(start, end - start)});
         start = end + 1;
     }
 }
 
 View::~View() {
-    for (auto& [ref, picture] : pictures) prTextureSourceRelease(picture.source);
-    for (auto& [key, sent] : sentPictures) prTextureSourceRelease(sent.picture.source);
-    for (auto& [id, stamp] : trayStamps) prTextureSourceRelease(stamp.picture.source);
+    // The loads realize in the window's texture cache: none may still run once the pictures go.
+    pictureLoads.finish();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PictureLoads
+
+struct PictureLoads::Inbox {
+    std::mutex lock;
+    std::condition_variable idle;
+    std::vector<Done> done;
+    std::size_t running = 0;
+};
+
+PictureLoads::PictureLoads() : inbox_(std::make_shared<Inbox>()) {}
+
+PictureLoads::~PictureLoads() {
+    finish();
+    std::lock_guard<std::mutex> hold(inbox_->lock);
+    for (auto& d : inbox_->done) prTextureSourceRelease(d.source);
+    inbox_->done.clear();
+}
+
+PictureLoads::Handle PictureLoads::want(const std::shared_ptr<const std::string>& bytes, PrTextureCache* textures) {
+    if (!bytes) return nullptr;
+    if (const auto it = held_.find(bytes.get()); it != held_.end()) {
+        if (auto held = it->second.lock()) return held;
+        held_.erase(it);
+    }
+    auto picture = std::make_shared<Picture>();
+    picture->bytes = bytes;
+    picture->id = ++started_;
+    held_[bytes.get()] = picture;
+    loading_[picture->id] = picture;
+    // Counted from here until the job is let go, run or not (a test's runner may drop it unrun), so that finish()
+    // waits for every load that may still touch the cache.
+    struct Ticket {
+        std::shared_ptr<Inbox> inbox;
+        explicit Ticket(std::shared_ptr<Inbox> in) : inbox(std::move(in)) {
+            std::lock_guard<std::mutex> hold(inbox->lock);
+            ++inbox->running;
+        }
+        ~Ticket() {
+            {
+                std::lock_guard<std::mutex> hold(inbox->lock);
+                --inbox->running;
+            }
+            inbox->idle.notify_all();
+        }
+    };
+    // Off the frame thread: the source opened (its header read, its bytes copied) and realized in the cache, which with
+    // no task pool decodes the image and puts it on the device inside this ask, on this thread. The ask is the one a
+    // layout's image makes at any size (layout_paint.cpp imageBrush: Encoded, with levels where it minifies; full detail
+    // here, so the texture serves every size the picture is drawn at).
+    auto job = [inbox = inbox_, ticket = std::make_shared<Ticket>(inbox_), bytes, textures, id = picture->id, wake = wake] {
+        Done done{id, nullptr, {}};
+        const PrImageCodecSet* codecs = replyImageCodecs();
+        const PrStatus status = codecs ? prImageTextureSourceOpenBytes(
+            {reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size()}, codecs, nullptr, PrImageTextureColor_Srgb,
+            &done.source) : PrStatus_NotSupported;
+        if (status != PrStatus_Ok || done.source == nullptr) {
+            const auto name = prStatusName(status);
+            done.error.assign(name.data, name.size);
+            prTextureSourceRelease(done.source);
+            done.source = nullptr;
+        } else if (textures != nullptr) {
+            PrTextureRegion region{};
+            prTextureCacheRealize(textures, done.source, prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &region);
+        }
+        {
+            std::lock_guard<std::mutex> hold(inbox->lock);
+            inbox->done.push_back(std::move(done));
+        }
+        if (wake) wake();
+    };
+    if (runner) runner(std::move(job));
+    else std::thread(std::move(job)).detach();
+    return picture;
+}
+
+PictureLoads::Handle PictureLoads::held(const std::shared_ptr<const std::string>& bytes) const {
+    if (!bytes) return nullptr;
+    const auto it = held_.find(bytes.get());
+    return it != held_.end() ? it->second.lock() : nullptr;
+}
+
+void PictureLoads::poll() {
+    std::vector<Done> done;
+    {
+        std::lock_guard<std::mutex> hold(inbox_->lock);
+        if (inbox_->done.empty()) return;
+        done.swap(inbox_->done);
+    }
+    for (auto& d : done) {
+        const auto it = loading_.find(d.id);
+        auto picture = it != loading_.end() ? it->second.lock() : nullptr;
+        if (it != loading_.end()) loading_.erase(it);
+        if (!picture) {
+            prTextureSourceRelease(d.source);     // nothing holds it any more
+            continue;
+        }
+        picture->done = true;
+        picture->source = d.source;
+        picture->error = std::move(d.error);
+    }
+}
+
+void PictureLoads::finish() {
+    std::unique_lock<std::mutex> hold(inbox_->lock);
+    inbox_->idle.wait(hold, [&] { return inbox_->running == 0; });
 }
 
 } // namespace nexus
