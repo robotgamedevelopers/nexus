@@ -461,6 +461,23 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                       std::to_string(sizeof(sockaddr_un{}.sun_path) - 1) + " bytes): give a shorter "
                                       "--dir");
 
+    // check (macOS): the login items load into this user's desktop (Aqua) session, gui/<uid>, and launchd takes them
+    // only from a process inside it: over ssh, from su, or as a user with no desktop open, `launchctl bootstrap` fails
+    // ("125: Domain does not support specified action"). `launchctl managername` names the session this process is in,
+    // which is that very condition; `launchctl print gui/<uid>` would not do, as it answers over ssh too whenever the
+    // person is logged in at the screen. Refused before anything is written; --no-login-item registers nothing.
+    if (ctx.macos && o.loginItem) {
+        const Run m = ports.run({"/bin/launchctl", "managername"}, "/", true);
+        if (m.code != 0 || firstLine(m.out) != "Aqua")
+            return s.fail(kExitRefused,
+                "this is not your desktop session (launchctl managername says " +
+                (m.code == 0 && !firstLine(m.out).empty() ? "\"" + firstLine(m.out) + "\"" : std::string("nothing")) +
+                ", not \"Aqua\": over ssh, from su, or as a user not logged in at the screen), where the login items "
+                "cannot load, so setup changes nothing. Either run setup from Terminal in the person's own desktop "
+                "session on this Mac, or pass --no-login-item (the server is started from this session and does not "
+                "come back after a restart) and open " + dir + "/current/Nexus.app yourself later");
+    }
+
     // check: a build tree.
     std::string build, source, why;
     if (!buildTreeOf(ctx.self, ctx.macos, &build, &source, &why)) return s.fail(kExitRefused, why);
@@ -817,6 +834,31 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             else if (!writeFile(unitFile, text, 0644, &why)) return s.fail(kExitFailed, why);
             else s.did("wrote the login item " + unitFile);
         }
+        const ServerSeen now = ports.status();
+        if (o.dryRun) {
+            if (!now.serving)
+                s.did(serverItem ? "register " + unitName + " with the service manager and start it"
+                                 : "start the server from this session (no login item registered)");
+        } else if (!serverItem) {
+            if (!now.serving) {
+                if (!ports.startHere(&why)) return s.fail(kExitFailed, "the server did not start: " + why);
+                s.did(ctx.wsl ? "started the server from this session; after a restart the window's relay starts it"
+                              : "started the server from this session; no login item is registered (--no-login-item), "
+                                "so it does not come back after a restart");
+            }
+        } else if (const std::string from = ports.loadedFrom(unitName); !from.empty() && from != unitFile) {
+            return s.fail(kExitRefused, "a login item named " + unitName + " is loaded from " + from + ", not " +
+                          unitFile + ": that is another server's, and setup leaves it (run setup with --no-login-item, "
+                          "or as the user whose server it is)");
+        } else if (from.empty()) {
+            if (!ports.registerItem(unitFile, unitName, &why))
+                return s.fail(kExitFailed, "the login item " + unitName + " did not load: " + why);
+            s.did("registered the login item " + unitName + ": the server starts now and at every login");
+        } else if (!now.serving) {
+            if (!ports.startItem(unitName, &why)) return s.fail(kExitFailed, "the login item did not start: " + why);
+            s.did("started the login item " + unitName);
+        }
+        // The window's login item comes after the server's: one that does not load still leaves a server running.
         if (ctx.macos && defaultDir && o.loginItem) {
             const std::string clientFile = home + "/Library/LaunchAgents/" + kClientLabel + ".plist";
             const std::string clientText =
@@ -838,11 +880,16 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             } else if (hadClient != clientText) {
                 s.note(clientFile + " is there and differs: left as it is");
             }
-            const std::string clientFrom = o.dryRun ? clientFile : ports.loadedFrom(kClientLabel);
-            if (clientFrom.empty()) {
-                if (!ports.registerItem(clientFile, kClientLabel, &why))
+            // Asked of the service manager in a dry run too (a read), so that it says the window's registration.
+            if (ports.loadedFrom(kClientLabel).empty()) {
+                if (o.dryRun) {
+                    s.did("register the window's login item " + std::string(kClientLabel) + " (Nexus starts hidden at "
+                          "login, and now)");
+                } else if (!ports.registerItem(clientFile, kClientLabel, &why)) {
                     return s.fail(kExitFailed, "the window's login item did not load: " + why);
-                s.did("loaded the window's login item: Nexus starts hidden at login, and now");
+                } else {
+                    s.did("loaded the window's login item: Nexus starts hidden at login, and now");
+                }
             }
         }
         // Inside WSL the window is the Windows build's (--window, below), never this one.
@@ -859,12 +906,16 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             } else if (hadClient != clientText) {
                 s.note(clientFile + " is there and differs: left as it is");
             }
-            const std::string clientFrom = o.dryRun ? clientFile : ports.loadedFrom(kWindowUnitName);
-            if (clientFrom.empty()) {
-                if (!ports.registerItem(clientFile, kWindowUnitName, &why))
+            if (ports.loadedFrom(kWindowUnitName).empty()) {
+                if (o.dryRun) {
+                    s.did("register the window's login item " + std::string(kWindowUnitName) + " (Nexus starts "
+                          "hidden in each Wayland session)");
+                } else if (!ports.registerItem(clientFile, kWindowUnitName, &why)) {
                     return s.fail(kExitFailed, "the window's login item did not load: " + why);
-                s.did("loaded the window's login item: Nexus starts hidden in each Wayland session, and now if one "
-                      "is up");
+                } else {
+                    s.did("loaded the window's login item: Nexus starts hidden in each Wayland session, and now if one "
+                          "is up");
+                }
             }
             // browser: the sign-in page opens in this machine's default browser, through xdg-open, and its page returns
             // to this machine; with none, Enter on the card opens nothing. Said here, where the AI installing reads it.
@@ -941,30 +992,6 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                     s.did(t.did);
                 }
             }
-        }
-        const ServerSeen now = ports.status();
-        if (o.dryRun) {
-            if (!now.serving)
-                s.did(serverItem ? "register " + unitName + " with the service manager and start it"
-                                 : "start the server from this session (no login item registered)");
-        } else if (!serverItem) {
-            if (!now.serving) {
-                if (!ports.startHere(&why)) return s.fail(kExitFailed, "the server did not start: " + why);
-                s.did(ctx.wsl ? "started the server from this session; after a restart the window's relay starts it"
-                              : "started the server from this session; no login item is registered (--no-login-item), "
-                                "so it does not come back after a restart");
-            }
-        } else if (const std::string from = ports.loadedFrom(unitName); !from.empty() && from != unitFile) {
-            return s.fail(kExitRefused, "a login item named " + unitName + " is loaded from " + from + ", not " +
-                          unitFile + ": that is another server's, and setup leaves it (run setup with --no-login-item, "
-                          "or as the user whose server it is)");
-        } else if (from.empty()) {
-            if (!ports.registerItem(unitFile, unitName, &why))
-                return s.fail(kExitFailed, "the login item " + unitName + " did not load: " + why);
-            s.did("registered the login item " + unitName + ": the server starts now and at every login");
-        } else if (!now.serving) {
-            if (!ports.startItem(unitName, &why)) return s.fail(kExitFailed, "the login item did not start: " + why);
-            s.did("started the login item " + unitName);
         }
     }
 
@@ -1228,7 +1255,8 @@ std::string help() {
            "                   [--dir DIR]\n"
            "  the first install of nexus on this machine, from the build tree you just built (build/nexus-server\n"
            "  setup in the checkout), in one command; a second run changes nothing:\n"
-           "  1. check: a build tree; no server here that setup did not make (else exit 3: use `install`); every\n"
+           "  1. check: on macOS, your own desktop session (else exit 3: run it there, or pass --no-login-item);\n"
+           "     a build tree; no server here that setup did not make (else exit 3: use `install`); every\n"
            "     program it needs (else exit 4, each named with its install command, none needing root)\n"
            "  2. test: the build's unit tests (ctest -L unit), at least one run and none failed: the build's evidence\n"
            "  3. stage and place: the program, its helpers and the Claude driver, placed tested and made current\n"
@@ -1238,8 +1266,8 @@ std::string help() {
            "     the name you go by, else your harness's product (Claude, ChatGPT, Gemini, Grok, Muse)\n"
            "  6. login item: the launch agent (macOS; and the window's, which starts it hidden) or the systemd user\n"
            "     unit (Linux; and the window's, nexus-window.service, in a build with the window, with Alt-` bound in\n"
-           "     GNOME to show it), written under HOME and registered; --no-login-item registers nothing and starts the\n"
-           "     server from this session\n"
+           "     GNOME to show it), written under HOME and registered, the server's first; --no-login-item\n"
+           "     registers nothing and starts the server from this session\n"
            "     inside WSL: no systemd, no login item for the server (the window's relay starts it); and the\n"
            "     Windows window (--window, its build's nexus.exe) put in the person's Run key and started\n"
            "  7. confirm SERVING, and print the person's one step: the sign-in in Nexus's window\n"

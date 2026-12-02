@@ -7,6 +7,7 @@
 // Usage: setup_functional first <program> <dir>
 //        setup_functional docs <program> <docs/setup.md> <dir>
 //        setup_functional wsl <program> <dir>
+//        setup_functional macwindow <program> <dir>
 
 #include <cerrno>
 #include <cstdio>
@@ -137,6 +138,9 @@ struct Fakes {
     std::string root;
     int ctest = 0, npm = 0, uv = 0, registered = 0, started = 0;
     std::map<std::string, std::string> loaded;   // name -> file
+    std::vector<std::string> order;              // the names registered, in turn
+    std::string session = "Aqua";                // what the fake `launchctl managername` says
+    int sessionAsked = 0;
     std::vector<pid_t> supervisors;
 };
 
@@ -165,6 +169,12 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
     };
     p.run = [&f, real](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
         const std::string name = fs::path(argv[0]).filename().string();
+        // The desktop session check (macOS): never the real launchctl.
+        if (argv == std::vector<std::string>{"/bin/launchctl", "managername"}) {
+            ++f.sessionAsked;
+            return Run{0, f.session + "\n"};
+        }
+        if (name == "launchctl") return Run{1, "launchctl is faked here"};
         if (argv[0] == f.root + "/fake/ctest") {
             ++f.ctest;
             return Run{0, "Test project\n100% tests passed out of 3\n"};
@@ -188,6 +198,7 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
     };
     p.registerItem = [&f, dir](const std::string& file, const std::string& name, std::string* why) {
         ++f.registered;
+        f.order.push_back(name);
         if (!fs::exists(file)) {
             *why = "no file " + file;
             return false;
@@ -328,6 +339,32 @@ int first(const std::string& program, const std::string& root) {
     CHECK(run(tctx, o, tports, taken) == kExitRefused);
     CHECK(has(joined(taken.err), "another server's"));
     CHECK(h.ctest == 0 && h.registered == 0 && !fs::exists(tctx.serverDir + "/builds"));
+
+    // macOS outside the person's desktop session (over ssh: `launchctl managername` says Background): refused before
+    // anything is written, naming both ways on; with --no-login-item the session is not asked. Linux never asks.
+    CHECK(kMac ? f.sessionAsked >= 1 : f.sessionAsked == 0);
+    if (kMac) {
+        Context sctx = ctx;
+        sctx.serverDir = root + "/sixth";
+        Fakes k;
+        k.root = root;
+        k.session = "Background";
+        Ports sports = fakePorts(sctx, k, sctx.serverDir);
+        const auto homeAt = snapshot(home);
+        Result outside;
+        const int scode = run(sctx, o, sports, outside);
+        CHECK(scode == kExitRefused && has(joined(outside.err), "desktop session") &&
+              has(joined(outside.err), "--no-login-item") &&
+              has(joined(outside.err), sctx.serverDir + "/current/Nexus.app"));
+        CHECK(k.sessionAsked == 1 && k.ctest == 0 && k.registered == 0 && outside.out.empty());
+        CHECK(!fs::exists(sctx.serverDir) && snapshot(home) == homeAt);
+        Options none = o;
+        none.loginItem = false;
+        none.dryRun = true;
+        Result asked;
+        (void)run(sctx, none, sports, asked);
+        CHECK(k.sessionAsked == 1 && !has(joined(asked.err), "desktop session"));
+    }
 
     // Not a build tree: refused.
     Context nctx = ctx;
@@ -513,9 +550,11 @@ int docs(const std::string& program, const std::string& page, const std::string&
             }
             const int exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
             // setup's dry run may find a prerequisite missing on this machine (4), or this machine's own server
-            // loaded under the login item's name (3, "another server's"); never a usage error or another refusal.
+            // loaded under the login item's name (3, "another server's"), or (macOS) a run outside a desktop session
+            // (3, "desktop session"); never a usage error or another refusal.
             const bool ok = setupVerb ? (exit == kExitOk || exit == kExitMissing ||
-                                         (exit == kExitRefused && has(said, "another server's")))
+                                         (exit == kExitRefused && (has(said, "another server's") ||
+                                                                   has(said, "desktop session"))))
                                       : exit == 0 || exit == 1;   // a verb that ran (1: no server in that directory)
             if (!ok) std::fprintf(stderr, "%s", said.c_str());
             if (!ok) std::fprintf(stderr, "docs/setup.md: `%s` exited %d\n", line.c_str(), exit);
@@ -599,6 +638,7 @@ int window(const std::string& program, const std::string& root) {
     };
     ports.registerItem = [&, base](const std::string& file, const std::string& name, std::string* why) {
         if (name != kWindowUnitName) return base.registerItem(file, name, why);
+        f.order.push_back(name);
         ++windowRegistered;
         if (!fs::exists(file)) {
             *why = "no file " + file;
@@ -615,6 +655,10 @@ int window(const std::string& program, const std::string& root) {
     std::fprintf(stderr, "first run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
     CHECK(code == kExitOk);
     CHECK(f.registered == 1 && windowRegistered == 1);
+    // The server's login item before the window's: one that does not load still leaves a server running.
+    CHECK((f.order == std::vector<std::string>{
+        supervision::serviceUnitPaths(ctx.serverDir, home, home + "/.nexus/server").systemdUnitName + ".service",
+        kWindowUnitName}));
     CHECK(read(unitFile) == windowUnit(ctx.serverDir + "/current/bin/nexus", home, ctx.path));
     CHECK(has(read(unitFile), "ConditionEnvironment=WAYLAND_DISPLAY") &&
           has(read(unitFile), "WantedBy=graphical-session.target"));
@@ -692,6 +736,90 @@ int window(const std::string& program, const std::string& root) {
     return failures ? 1 : 0;
 }
 
+// macOS in the default directory under the test's HOME, where the window has a login item of its own: a dry run says
+// it registers both (the server's, then the window's); the server's is registered before the window's, so a window's
+// that does not load (launchd's 125 outside the desktop session) still leaves a server serving; a second run then
+// registers only the window's. launchctl is faked throughout.
+int macWindow(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = home + "/.nexus/server";   // the default: the window's login item is setup's
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = true;
+    ctx.cores = 2;
+    const std::string clientLabel = "com.robotgamedevelopers.nexus-client";
+    const std::string clientFile = home + "/Library/LaunchAgents/" + clientLabel + ".plist";
+    const auto unit = supervision::serviceUnitPaths(ctx.serverDir, home, home + "/.nexus/server");
+
+    Fakes f;
+    f.root = root;
+    Ports base = fakePorts(ctx, f, ctx.serverDir);
+    Ports ports = base;
+    bool windowLoads = false;
+    ports.registerItem = [&, base](const std::string& file, const std::string& name, std::string* why) {
+        if (name != clientLabel) return base.registerItem(file, name, why);
+        f.order.push_back(name);
+        if (!windowLoads) {
+            *why = "launchctl bootstrap gui/501 " + file + ": Bootstrap failed: 125: Domain does not support specified "
+                   "action";
+            return false;
+        }
+        f.loaded[name] = file;
+        return true;
+    };
+
+    // The dry run: both registrations said, the server's first; nothing written.
+    Options o;
+    o.workspace = root + "/work";
+    Options dry = o;
+    dry.dryRun = true;
+    Result d;
+    const int dcode = run(ctx, dry, ports, d);
+    std::fprintf(stderr, "dry run:\n%s%s", joined(d.out).c_str(), joined(d.err).c_str());
+    CHECK(dcode == kExitOk);
+    std::size_t serverLine = d.out.size(), windowLine = d.out.size();
+    for (std::size_t i = 0; i < d.out.size(); ++i) {
+        if (d.out[i] == "would: register " + unit.launchdLabel + " with the service manager and start it") serverLine = i;
+        if (d.out[i].rfind("would: register the window's login item " + clientLabel, 0) == 0) windowLine = i;
+    }
+    CHECK(serverLine < d.out.size() && windowLine < d.out.size() && serverLine < windowLine);
+    CHECK(has(joined(d.out), "would: write the window's login item " + clientFile));
+    CHECK(f.registered == 0 && f.order.empty() && !fs::exists(clientFile) && !fs::exists(ctx.serverDir + "/builds"));
+
+    // The window's login item does not load: setup fails, saying so, and the server registered before it serves.
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "first run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitFailed && has(joined(r.err), "the window's login item did not load"));
+    CHECK((f.order == std::vector<std::string>{unit.launchdLabel, clientLabel}));
+    CHECK(f.sessionAsked >= 2);
+    ServerSeen seen = ports.status();
+    for (int i = 0; i < 300 && !seen.serving; ++i) {
+        ::usleep(100'000);
+        seen = ports.status();
+    }
+    CHECK(seen.serving);
+
+    // Run again where it loads: only the window's is registered, and setup is done.
+    windowLoads = true;
+    Result again;
+    const int code2 = run(ctx, o, ports, again);
+    std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
+    CHECK(code2 == kExitOk);
+    CHECK((f.order == std::vector<std::string>{unit.launchdLabel, clientLabel, clientLabel}));
+    CHECK(has(joined(again.out), "loaded the window's login item") && has(joined(again.out), "SERVING: build "));
+
+    stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
+    if (failures == 0) removeAll(root);
+    return failures ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -707,7 +835,8 @@ int main(int argc, char** argv) {
     if (which == "docs" && argc == 5) return docs(argv[2], argv[3], pattern);
     if (which == "window" && argc == 4) return window(argv[2], pattern);
     if (which == "wsl" && argc == 4) return wslRun(argv[2], pattern);
+    if (which == "macwindow" && argc == 4) return macWindow(argv[2], pattern);
     std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | wsl <program> <dir> | "
-                         "docs <program> <setup.md> <dir>\n");
+                         "macwindow <program> <dir> | docs <program> <setup.md> <dir>\n");
     return 2;
 }

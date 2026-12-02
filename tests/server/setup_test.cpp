@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "server/driver_table.h"
 #include "server/setup.h"
@@ -199,6 +200,65 @@ void wsl1() {
     CHECK(run(ctx, o, none, r) == kExitRefused && has(joined(r.err), "wsl --set-version <distro> 2"));
 }
 
+// macOS: setup's login items load only into the person's own desktop (Aqua) session, so outside it setup is refused
+// before anything is written, naming both ways on; --no-login-item asks nothing. The launchctl runner is the fake
+// below (no launchctl runs), and every other port is empty, so a step past the check that reached one would throw.
+void desktop() {
+    Context ctx;
+    ctx.home = "/nowhere-h";
+    ctx.serverDir = "/nowhere-h/.nexus/server";
+    ctx.self = "/nowhere-h/build/Nexus.app/Contents/MacOS/Nexus";
+    ctx.macos = true;
+    std::string session = "Background";
+    std::vector<std::vector<std::string>> asked;
+    Ports ports;
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return argv == std::vector<std::string>{"/bin/launchctl", "managername"} ? Run{0, session + "\n"} : Run{1, ""};
+    };
+    Options o;
+    Result r;
+    // Over ssh (Background): refused, exit 3, nothing written or done, both ways on named.
+    CHECK(run(ctx, o, ports, r) == kExitRefused);
+    CHECK(asked.size() == 1 && asked[0] == (std::vector<std::string>{"/bin/launchctl", "managername"}));
+    CHECK(r.out.empty() && r.err.size() == 1);
+    CHECK(has(joined(r.err), "desktop session") && has(joined(r.err), "\"Background\""));
+    CHECK(has(joined(r.err), "--no-login-item") && has(joined(r.err), "/nowhere-h/.nexus/server/current/Nexus.app"));
+    // A dry run is refused the same way: it would fail at the login items.
+    o.dryRun = true;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && has(joined(r.err), "desktop session"));
+    o.dryRun = false;
+    // launchctl that does not answer: refused.
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return Run{-1, ""};
+    };
+    CHECK(run(ctx, o, ports, r) == kExitRefused && has(joined(r.err), "desktop session"));
+    // In the desktop session (Aqua): past the check, to the next one (this is not a build tree).
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return Run{0, "Aqua\n"};
+    };
+    asked.clear();
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.size() == 1 && !has(joined(r.err), "desktop session") &&
+          has(joined(r.err), "CMakeCache.txt"));
+    // --no-login-item: nothing asked of launchctl, and no refusal for the session.
+    session = "Background";
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return Run{0, session + "\n"};
+    };
+    asked.clear();
+    o.loginItem = false;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && !has(joined(r.err), "desktop session") &&
+          has(joined(r.err), "CMakeCache.txt"));
+    // Linux: no such check.
+    o.loginItem = true;
+    ctx.macos = false;
+    ctx.self = "/nowhere-h/build/nexus";
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && !has(joined(r.err), "desktop session"));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -210,8 +270,9 @@ int main(int argc, char** argv) {
     else if (group == "usage") usage();
     else if (group == "name") name();
     else if (group == "wsl1") wsl1();
+    else if (group == "desktop") desktop();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|ctest|tree|usage|name|wsl1\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|ctest|tree|usage|name|wsl1|desktop\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

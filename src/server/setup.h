@@ -6,7 +6,9 @@
 //                      [--dir DIR]
 //
 // The steps, each one done only when it is not done already, so that a second run changes nothing:
-//   check      not WSL1 (Windows needs WSL2: refused, exit 3, before anything else, naming `wsl --set-version`); run
+//   check      not WSL1 (Windows needs WSL2: refused, exit 3, before anything else, naming `wsl --set-version`); on
+//              macOS, the person's own desktop session (`launchctl managername` is Aqua: refused, exit 3, naming
+//              both ways on, unless --no-login-item); run
 //              from a build tree (its CMakeCache.txt names the checkout); the server directory holds no server
 //              that setup did not make (a build placed, a server serving, or a login item for it: refused, exit 3,
 //              pointing to `install`); every program it needs is there (else exit 4, each with its install command)
@@ -24,7 +26,8 @@
 //   links      ~/.local/bin/nexus-server and ~/.local/bin/nexus-receive (default directory only); inside WSL also
 //              ~/.local/bin/nexus-link-relay, which the Windows window runs through wsl.exe
 //   login item the launch agent (macOS, and the window's own at login) or the systemd user unit (Linux), written
-//              under HOME and registered with the service manager; --no-login-item writes it and registers nothing,
+//              under HOME and registered with the service manager, the server's first, so that a window's
+//              that does not load still leaves the server running; --no-login-item writes it and registers nothing,
 //              and starts the server from this session instead (it does not come back after a restart). Inside
 //              WSL with no systemd the server has no login item: it is started from this session, and the
 //              window's relay starts it after a restart. A Linux build with the window gets the window's unit too,
