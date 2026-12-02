@@ -1,0 +1,68 @@
+# build_unit_doc_paths: a map of the source names only paths that exist. Every span in backticks of DOC that starts
+# with one of the repository's top-level folders below (or is one of its top-level files) is a path relative to ROOT,
+# and must exist there; one with a `*` must match at least one file. A span that starts like a path but holds anything
+# but letters, digits and `_ . / * -` fails too, so a path cannot slip past the check by its spelling. A DOC that
+# names no path fails: an empty check is never a pass. A missing top-level folder fails like any other path, since the
+# list is fixed here and not read off the disk.
+#   cmake -DROOT=<repository> -DDOC=<page, relative to ROOT> -P doc_paths_check.cmake
+# Pure: reads ROOT, writes nothing, no time, no network. Its reversed case is build_unit_doc_paths_detects, which runs
+# it on doc_paths_planted.md (a missing path among real ones) and requires the failure.
+cmake_minimum_required(VERSION 3.28)
+set(top_folders src drivers docs models tools tests policy schema cmake macos watch \\.github)
+set(top_files AGENTS\\.md CMakeLists\\.txt README\\.md LICENSE)
+list(JOIN top_folders "|" folders)
+list(JOIN top_files "|" files)
+if(NOT ROOT OR NOT DOC)
+    message(FATAL_ERROR "doc_paths:FAIL give -DROOT=<repository> and -DDOC=<page relative to it>")
+endif()
+if(NOT EXISTS "${ROOT}/${DOC}")
+    message(FATAL_ERROR "doc_paths:FAIL ${ROOT}/${DOC} does not exist")
+endif()
+file(READ "${ROOT}/${DOC}" text)
+# A CMake list splits on ';' and does not split inside unbalanced brackets: neither may reach the list of spans.
+string(REPLACE ";" "<semicolon>" text "${text}")
+string(REPLACE "[" "<open>" text "${text}")
+string(REPLACE "]" "<close>" text "${text}")
+string(REGEX MATCHALL "`[^`\n]+`" spans "${text}")
+set(count 0)
+set(missing "")
+set(unplain "")
+foreach(span IN LISTS spans)
+    string(REGEX REPLACE "^`(.*)`$" "\\1" path "${span}")
+    if(NOT path MATCHES "^((${folders})(/.*)?|(${files}))$")
+        continue()
+    endif()
+    math(EXPR count "${count} + 1")
+    if(NOT path MATCHES "^[A-Za-z0-9_./*-]+$")
+        list(APPEND unplain "${path}")
+    elseif(path MATCHES "\\*")
+        file(GLOB matched "${ROOT}/${path}")
+        if(NOT matched)
+            list(APPEND missing "${path}")
+        endif()
+    elseif(NOT EXISTS "${ROOT}/${path}")
+        list(APPEND missing "${path}")
+    endif()
+endforeach()
+if(count EQUAL 0)
+    message(FATAL_ERROR "doc_paths:FAIL ${DOC} names no repository path in backticks, so there is nothing to check")
+endif()
+set(problems "")
+if(missing)
+    list(REMOVE_DUPLICATES missing)
+    foreach(path IN LISTS missing)
+        message("doc_paths:MISSING ${path}")   # one unwrapped line each: build_unit_doc_paths_detects reads it
+    endforeach()
+    list(JOIN missing ", " named)
+    string(APPEND problems " missing: ${named}.")
+endif()
+if(unplain)
+    list(REMOVE_DUPLICATES unplain)
+    list(JOIN unplain ", " named)
+    string(APPEND problems " not a plain path (write the path alone in its backticks): ${named}.")
+endif()
+if(problems)
+    message(FATAL_ERROR "doc_paths:FAIL ${DOC}:${problems} Fix the page to name where the code is now "
+        "(tests/build/doc_paths_check.cmake)")
+endif()
+message(STATUS "doc paths: ${DOC} names ${count} repository paths, every one present")

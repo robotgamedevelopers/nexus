@@ -905,6 +905,15 @@ endif()
 add_test(NAME build_unit_lto COMMAND ${CMAKE_COMMAND} "-DRECORD=${CMAKE_BINARY_DIR}/prax-ipo.txt"
     -P "${PROJECT_SOURCE_DIR}/tests/build/lto_check.cmake")
 set_tests_properties(build_unit_lto PROPERTIES LABELS unit TIMEOUT 30)
+# The map of the source for the AIs nexus runs names only paths that exist (tests/build/doc_paths_check.cmake), so it
+# cannot point at code that moved; the planted page, a missing path among real ones, must fail it.
+add_test(NAME build_unit_doc_paths COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+    -DDOC=docs/the-code-that-runs-you.md -P "${PROJECT_SOURCE_DIR}/tests/build/doc_paths_check.cmake")
+set_tests_properties(build_unit_doc_paths PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME build_unit_doc_paths_detects COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+    -DDOC=tests/build/doc_paths_planted.md -P "${PROJECT_SOURCE_DIR}/tests/build/doc_paths_check.cmake")
+set_tests_properties(build_unit_doc_paths_detects PROPERTIES LABELS unit TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "doc_paths:MISSING src/server/no_such_file\\.cpp\n")
 
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a
 # simulator or a device, where a test is a program the simulator runner starts (tests/ios). NEXUS_POLICY_TOOL_TESTS
