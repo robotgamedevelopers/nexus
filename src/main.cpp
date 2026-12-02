@@ -824,6 +824,7 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
         a.terminals->readDirectories();
     }
     a.host.keepTerminals();
+    a.host.keepComposers();     // the last keys typed before a quit
 #if defined(__APPLE__)
     a.reload.stop();
 #endif
@@ -1581,9 +1582,12 @@ int nexusClientMain(int argc, char** argv) {
     static TabOrderStore scale;
     static TabOrderStore hideStore;
     static KeptDraftsStore keptDrafts;
+    static ComposerStore composerStore;
     std::vector<std::string> savedOrder;
     sync::KeptDrafts kept;
     bool keptReadable = false;
+    std::map<std::string, Composer> composers;
+    bool composersReadable = false;
     if (!fromState) {
         order = writer.wrap(fileTabOrderStore());
         terminalStore = writer.wrap(fileTerminalsStore());
@@ -1591,6 +1595,7 @@ int nexusClientMain(int argc, char** argv) {
         scale = writer.wrap(fileTextScaleStore());
         hideStore = writer.wrap(fileHideModeStore());
         keptDrafts = writer.wrap(fileKeptDraftsStore());
+        composerStore = writer.wrap(fileComposerStore());
         std::string orderWarning;
         savedOrder = loadTabOrderNames(order, &orderWarning);
         if (!orderWarning.empty())
@@ -1601,6 +1606,12 @@ int nexusClientMain(int argc, char** argv) {
             kept = loadKeptDrafts(keptDrafts, server, &keptReadable, &keptWarning);
             if (!keptWarning.empty())
                 std::fprintf(stderr, "nexus: %s\n", keptWarning.c_str());
+            // Every AI tab's held message and draft as the last window on this server left them (tab_order.h
+            // ComposerKeeper), given back as each AI's tab arrives.
+            std::string composerWarning;
+            composers = loadComposers(composerStore, server, &composersReadable, &composerWarning);
+            if (!composerWarning.empty())
+                std::fprintf(stderr, "nexus: %s\n", composerWarning.c_str());
         } else if (server != nullptr) {
             std::fprintf(stderr, "nexus: the server \"%s\" holds a space or a control character, so the drafts of "
                 "AIs taken off it are kept in this window only, until it quits\n", loggable(server).c_str());
@@ -1792,6 +1803,8 @@ int nexusClientMain(int argc, char** argv) {
         a.host.terminalStore = &terminalStore;
         a.host.selectionStore = &selection;
         a.host.keptStore = keptReadable ? &keptDrafts : nullptr;
+        a.host.composers = ComposerKeeper(std::move(composers));
+        a.host.composerStore = composersReadable ? &composerStore : nullptr;
         a.reopen = std::move(reopen);
         a.view.selected = [&a] { a.host.personSelected(); };
     }
@@ -1836,7 +1849,12 @@ int nexusClientMain(int argc, char** argv) {
         RestartPorts ports;
         ports.save = [&a, saved, statePath, keptHost](std::string* why) {
             *saved = Saved{};
-            saved->drafts = restartDrafts(*a.model);
+            // Every AI tab's held message and draft as they are now, into the composers' file the new window reads:
+            // held comes back held. Only where that file cannot be written (it did not read, or the server cannot
+            // key an entry) do they go the old way, joined into one draft through the kept drafts and restart.txt.
+            a.host.keepComposers();
+            if (!a.host.composerStore || !keptServer(keptHost))
+                saved->drafts = restartDrafts(*a.model);
             if (a.host.keptStore && keptServer(keptHost) && !saved->drafts.empty()) {
                 if (!saveKeptChange(*a.host.keptStore, KeptChange{keptHost, saved->drafts, {}}, why)) return false;
                 saved->kept = true;
@@ -1890,6 +1908,7 @@ int nexusClientMain(int argc, char** argv) {
             }
             if (ok) {
                 writer.resume();
+                a.host.composers.resend();  // whatever the new window wrote, this one's are written again
                 if (saved->kept) {
                     std::string ignored;
                     saveKeptChange(*a.host.keptStore, KeptChange{keptHost, {}, saved->drafts}, &ignored);

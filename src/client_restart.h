@@ -5,10 +5,12 @@
 // The handshake (models/ClientRestart.tla). The old window saves what a quit would lose, starts the new one and waits;
 // it ends only once the new one says it is up, so there is never a moment with no window:
 //
-//   1. save      the unsent drafts (and held messages) of every AI tab go into the kept drafts (tab_order.h
-//                KeptDraftsStore), and into restart.txt in the window's home with whether the overlay showed and
-//                where a normal window stood; the selected tab, the layout and the terminals are already saved as
-//                they change. Every waiting write is made, then the old window's writer holds the rest.
+//   1. save      every AI tab's held message and draft go into the composers' file (tab_order.h ComposerKeeper),
+//                which the new window gives back held as held and the draft as the draft, as a launch does (only
+//                where that file cannot be written are they joined into one draft through the kept drafts,
+//                KeptDraftsStore, and restart.txt); restart.txt in the window's home says whether the overlay showed
+//                and where a normal window stood; the selected tab, the layout and the terminals are already saved
+//                as they change. Every waiting write is made, then the old window's writer holds the rest.
 //   2. spawn     the same executable (inside the same app bundle), with the same arguments but --tab, a new process
 //                group, and one end of a socket pair as NEXUS_RESTART_FD. The old window's hotkey is released.
 //                On Windows the socket pair is an anonymous pipe and a handle to the old window's process, both

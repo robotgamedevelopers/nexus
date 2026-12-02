@@ -92,6 +92,9 @@ the Keychain, the environment or another tool's directory (`~/.claude` included)
     kept-drafts.txt, kept-drafts.lock
                                 the drafts of AIs taken off a server, kept by server and name until they return,
                                 and the lock every window's change of them takes
+    composers.txt, composers.lock
+                                every AI tab's held message and draft, by server and name, given back at the
+                                next launch, and the lock every window's change of them takes
     nexus.log                   Windows only: its errors
 ~/.nexus/server/                nexus-server (`--dir` gives another directory)
     config                      its settings (it takes none yet)
