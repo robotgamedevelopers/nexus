@@ -5423,16 +5423,23 @@ void quoteBarStandsOnTheTextEdge() {
     const auto cursorLeft = prLayoutRectToPx(caret).left;
     if (!near(bar.left, cursorLeft)) std::fprintf(stderr, "  the bar is at %g, the cursor at %g\n", double(bar.left), double(cursorLeft));
     CHECK(near(bar.left, cursorLeft));
-    // Every line of the quote starts past the bar, at the one indent.
-    PrLayoutRect lines[16]{};
+    // Every line of the quote starts past the bar, at the one indent. A line can be more than one box (the space a line
+    // wraps at is a box of its own past the last word, as DejaVu Sans's widths showed): a line starts at its leftmost.
+    PrLayoutRect boxes[16]{};
     const auto count = std::min<uint32_t>(prLayoutNodeTextRangeBoxes(h.tree, leaves[0], 0,
-        uint32_t(prLayoutNodeText(h.tree, leaves[0]).size), PrLayoutCoordinates_Viewport, lines, 16), 16);
-    CHECK(count >= 2);
+        uint32_t(prLayoutNodeText(h.tree, leaves[0]).size), PrLayoutCoordinates_Viewport, boxes, 16), 16);
+    std::vector<PrRect> lines;
     for (uint32_t i = 0; i < count; ++i) {
-        const auto left = prLayoutRectToPx(lines[i]).left;
-        if (!(left >= bar.right && near(left, prLayoutRectToPx(lines[0]).left)))
-            std::fprintf(stderr, "  line %u starts at %g, the bar ends at %g\n", i, double(left), double(bar.right));
-        CHECK(left >= bar.right && near(left, prLayoutRectToPx(lines[0]).left));
+        const auto r = prLayoutRectToPx(boxes[i]);
+        if (!lines.empty() && std::fabs(lines.back().top - r.top) < 1) lines.back().left = std::min(lines.back().left, r.left);
+        else lines.push_back(r);
+    }
+    CHECK(lines.size() >= 2);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const auto left = lines[i].left;
+        if (!(left >= bar.right && near(left, lines[0].left)))
+            std::fprintf(stderr, "  line %zu starts at %g, the bar ends at %g\n", i, double(left), double(bar.right));
+        CHECK(left >= bar.right && near(left, lines[0].left));
     }
     // Sent, the bar is on the left edge of the bubble's text: the reply under it starts where the bar does.
     h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
