@@ -607,7 +607,9 @@ class Turn:
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
-                    link=self.tool_link))
+                    link=self.tool_link,
+                    # Its own conversation's harness data (project_tools.antigravity_grants), by the id it has then.
+                    conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
