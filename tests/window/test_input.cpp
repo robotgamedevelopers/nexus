@@ -3222,9 +3222,12 @@ void longInlineCommandWrapsInTheReply() {
             PrLayoutCoordinates_Viewport, lines, 64);
         CHECK(count > 1 && count < 64);
         const auto reply = h.bounds(prLayoutNodeFirstChild(h.tree, entries[1]));
+        // Inline code sits in the paragraph, so it wraps at reply_measure. That measure can be wider than reply_width.
+        const float scale = h.look.ui.scale(h.look.textSteps);
+        const float edge = reply.left + replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, scale);
         for (unsigned i = 0; i < count && i < 64; ++i) {
             const auto line = prLayoutRectToPx(lines[i]);
-            CHECK(line.left >= reply.left - 1 && line.right <= reply.right + 1);
+            CHECK(line.left >= reply.left - 1 && line.right <= edge + 1);
         }
     }
 }
@@ -8686,6 +8689,72 @@ void regularWidthNarrowsThePromptAndTheColumn() {
             narrow.right, column.left, column.right, narrowColumn.left, narrowColumn.right);
 }
 
+// An AI reply's paragraphs and its bullets wrap at transcript_style.reply_measure (default 75 characters),
+// the same width. A paragraph that still runs near the column, or a bullet that still wraps at reply_width, fails.
+void replyParagraphsAndBulletsShareTheMeasure() {
+    CHECK(TranscriptStyle{}.replyMeasure == 75.f);
+    TranscriptStyle style;
+    std::string why;
+    CHECK(readTranscriptStyleJson("{}", style, why) && style.replyMeasure == 75.f);
+    CHECK(readTranscriptStyleJson(R"({"reply_measure":40})", style, why) && style.replyMeasure == 40.f);
+    why.clear();
+    CHECK(!readTranscriptStyleJson(R"({"reply_measure":0})", style, why));
+    why.clear();
+    CHECK(!readTranscriptStyleJson(R"({"reply_measure":401})", style, why));
+    why.clear();
+    CHECK(!readTranscriptStyleJson(R"({"reply_line":75})", style, why));
+
+    std::string paragraph, bullet;
+    for (int i = 0; i < 40; ++i) {
+        paragraph += "nana ";
+        bullet += "item ";
+    }
+    const std::string source = paragraph + "\n\n- " + bullet;
+    auto lineWidth = [](Harness& h, const char* prefix) {
+        const auto leaf = h.findTextStarting(h.window(), prefix);
+        const auto raw = leaf ? prLayoutNodeText(h.tree, leaf) : PrStringView{};
+        PrLayoutRect lines[8]{};
+        const auto n = leaf ? prLayoutNodeTextRangeBoxes(h.tree, leaf, 0, raw.size, PrLayoutCoordinates_Viewport, lines, 8) : 0u;
+        if (!leaf || n < 2) {
+            std::fprintf(stderr, "reply measure: no wrap for %s (lines %u)\n", prefix, n);
+            return -1.f;
+        }
+        return prLayoutUnitToPx(lines[0].right) - prLayoutUnitToPx(lines[0].left);
+    };
+
+    Harness h;
+    h.extent = h.view.extent = {2400, 1600};
+    h.model.append(0, {EntryKind::AI, source});
+    h.frame();
+    h.frame();
+    const float para = lineWidth(h, "nana");
+    const float bull = lineWidth(h, "item");
+    const PrRect columnBox = h.bounds(h.view.items[h.active().id].column);
+    const float column = columnBox.right - columnBox.left;
+    const float k = h.look.ui.scale(h.look.textSteps);
+    const float measure = replyMeasurePx(h.look.transcriptStyle.replyMeasure, h.look.ui.body_size, k);
+    const float oldBullet = column * (100.f / 1.5f) / 100.f;
+    const float word = h.look.ui.body_size * k * 3.f;
+    std::fprintf(stderr, "reply measure default: para %g bullet %g measure %g column %g oldBullet %g word %g\n",
+        para, bull, measure, column, oldBullet, word);
+    CHECK(para > 0 && bull > 0);
+    CHECK(std::fabs(para - bull) <= word);
+    CHECK(std::fabs(para - measure) <= word && std::fabs(bull - measure) <= word);
+    CHECK(std::fabs(para - column) > 200.f);
+    CHECK(std::fabs(bull - oldBullet) > 200.f && std::fabs(para - oldBullet) > 200.f);
+
+    h.view.windowApp.transcriptStyle.replyMeasure = 40.f;
+    h.frame();
+    h.frame();
+    const float para40 = lineWidth(h, "nana");
+    const float bull40 = lineWidth(h, "item");
+    const float measure40 = replyMeasurePx(40.f, h.look.ui.body_size, h.look.ui.scale(h.look.textSteps));
+    std::fprintf(stderr, "reply measure 40: para %g bullet %g measure %g\n", para40, bull40, measure40);
+    CHECK(std::fabs(para40 - bull40) <= word);
+    CHECK(std::fabs(para40 - measure40) <= word && std::fabs(bull40 - measure40) <= word);
+    CHECK(para40 < para - 200.f && bull40 < bull - 200.f);
+}
+
 // An iPhone's compact width (View::fullWidthReplies): an AI's reply takes the transcript column's whole width, where
 // the policy's reply_width (two thirds by default) wraps it at about half the screen. The column holds the panel's
 // padding, so the whole width is the panel's inside: a reply half as wide again, and most of the column.
@@ -9347,6 +9416,7 @@ int promptMarkdownCost() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--bubble-widths") { personBubblesWrapFromTheRight(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
@@ -10071,6 +10141,7 @@ int main(int argc, char** argv) {
     markdownTablesFitANarrowWindow();
     usageReportBubble();
     markdownListsAndLinks();
+    replyParagraphsAndBulletsShareTheMeasure();
     promptShowsLinksAsTyped();
     toolLinesShowLinks();
     longInlineCommandWrapsInTheReply();
