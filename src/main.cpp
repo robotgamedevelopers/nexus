@@ -229,6 +229,7 @@ struct App {
     const TabOrderStore* terminalStore = nullptr;
     const TabOrderStore* selectionStore = nullptr;
     std::vector<std::pair<std::size_t, std::string>> reopen;
+    std::atomic<bool> browserMissing{false};   // the opener's thread found no browser (url_opener.h unopened)
     std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
     // What the window does around the view each frame (frame_host.h): the kept preferences, the link, the terminals
     // and the board; and the hitch detector, always on, measuring each frame against the display's budget.
@@ -698,7 +699,13 @@ bool open(void* context, PrStudioWindow* window) {
         }
     }
     a.reopen.clear();
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    // A link the system could not open (no browser): the window shows again, as openExternal hid it to give the
+    // browser the screen. The card carries no status text (view.cpp accountPanel, the owner's rule); setup says when a
+    // desktop has no default browser (server/setup.h browser).
+    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window), [&a] {
+        a.browserMissing = true;
+        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+    }));
     PraxBoard::Desc board;
     board.kit = prStudioWindowKit(window);
     board.fonts = a.fonts;
@@ -995,6 +1002,13 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             a.lock->tick(lockNow());
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
+    if (e->kind == PrAppEventKind_Wake && a.browserMissing.exchange(false)) {
+        // Through the rules, as the hotkey: a Show they did not answer would keep the keyboard noted from before the
+        // hand-off, and the next frame (Wayland gives the keyboard after the map) would hide it as a blur.
+        if (a.overlay && !(overlayVisible(a) && overlayActive(a)))
+            carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+        requestFrame(a);
+    }
 #if defined(__linux__)
     // `nexus --toggle` (overlay_toggle.h): each request is a press of the hotkey.
     if (e->kind == PrAppEventKind_Wake && a.overlay && a.toggle) {

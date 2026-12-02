@@ -4,6 +4,9 @@
 //   ordered   links are opened one at a time, in order, off the caller's thread
 //   stuck     a browser call that does not return keeps the opener's end waiting 2 s at most (a window still closes),
 //             and the call, once it returns, ends its thread on its own
+//   opener    (Linux) the window's xdg-open run: a handler that fails is false, one that succeeds is true, a missing
+//             program is false, one still running at the end of the wait is true, and nothing a handler prints (gio
+//             prints the URL it failed on) reaches the window's stderr
 
 #include <atomic>
 #include <chrono>
@@ -15,6 +18,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "url_opener.h"
 
@@ -103,12 +112,61 @@ void stuck() {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 }
 
+#if !defined(_WIN32) && !defined(__APPLE__)
+// A handler script in the test's working directory: prints its argument on stderr and stdout, then `body`.
+std::string handler(const char* name, const char* body) {
+    const std::string path = std::string("./") + name;
+    FILE* f = std::fopen(path.c_str(), "w");
+    std::fprintf(f, "#!/bin/sh\necho \"handler saw $1\" >&2\necho \"handler saw $1\"\n%s\n", body);
+    std::fclose(f);
+    chmod(path.c_str(), 0700);
+    return path;
+}
+
+void opener() {
+    const std::string fails = handler("opener-fails.sh", "exit 4");
+    const std::string opens = handler("opener-opens.sh", "exit 0");
+    const std::string lingers = handler("opener-lingers.sh", "sleep 2; exit 0");
+    const std::string url = "https://example.invalid/secret-state";
+
+    // The test's own stderr goes to a file while the handlers run: nothing of theirs may land in it.
+    std::fflush(stderr);
+    const int saved = dup(2);
+    const int capture = open("opener-stderr.txt", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    dup2(capture, 2);
+    const bool failed = runOpener(fails.c_str(), url, std::chrono::milliseconds(5000));
+    const bool opened = runOpener(opens.c_str(), url, std::chrono::milliseconds(5000));
+    const bool missing = runOpener("./opener-not-there", url, std::chrono::milliseconds(5000));
+    const auto before = Clock::now();
+    const bool lingering = runOpener(lingers.c_str(), url, std::chrono::milliseconds(200));
+    const auto waited = Clock::now() - before;
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    close(capture);
+
+    CHECK(!failed);
+    CHECK(opened);
+    CHECK(!missing);
+    CHECK(lingering);
+    CHECK(waited < std::chrono::milliseconds(1500));
+    struct stat info{};
+    CHECK(stat("opener-stderr.txt", &info) == 0 && info.st_size == 0);
+}
+#endif
+
 struct Case {
     const char* name;
     void (*run)();
 };
 
-const Case kCases[] = {{"ordered", ordered}, {"stuck", stuck}};
+const Case kCases[] = {
+    {"ordered", ordered},
+    {"stuck", stuck},
+#if !defined(_WIN32) && !defined(__APPLE__)
+    {"opener", opener},
+#endif
+};
 
 } // namespace
 
