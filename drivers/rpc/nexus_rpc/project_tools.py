@@ -289,14 +289,11 @@ async def shell(wall, root, scratch, command, setup=None):
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=root, env=env, start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    output = bytearray()
-    truncated = False
+    output = ShellOutput(walled=wall is not None)
     try:
         async with asyncio.timeout(600):
             while chunk := await proc.stdout.read(32768):
-                available = 131072 - len(output)
-                output.extend(chunk[:available])
-                truncated |= len(chunk) > available
+                output.feed(chunk)
             await proc.wait()
     finally:
         try:
@@ -304,10 +301,76 @@ async def shell(wall, root, scratch, command, setup=None):
         except ProcessLookupError:
             pass
         await proc.wait()
-    text = bytes(output).decode(errors="replace")
-    if truncated:
-        text += "\n[output truncated]"
-    return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{text}"}], "isError": proc.returncode != 0}
+    return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{output.text()}"}],
+            "isError": proc.returncode != 0}
+
+
+class ShellOutput:
+    """A project_shell command's output as the AI gets it (Johnny, 2026-12-02: "Every project_shell result starts with
+    the WALL read line, and a long show is cut near 19.5KB, so the middle of the file I asked for is gone").
+
+    The command's own output comes first. nexus-sandbox's one WALL line (its grants, printed before the command starts,
+    so a refused path or an open network can be read off the result) is kept, after the output. An output longer than
+    HEAD + TAIL bytes keeps its first HEAD and last TAIL bytes with a marker between that names the bytes left out and
+    the command that reads them: the result stays under the cut the AI's harness makes on its own, unmarked, in the
+    middle (near 19.5 KB for Johnny's)."""
+
+    HEAD = 12288
+    TAIL = 4096
+    WALL_MAX = 2048
+
+    def __init__(self, walled):
+        self._wall = bytearray() if walled else None
+        self._walled = walled
+        self._head = bytearray()
+        self._tail = bytearray()
+        self.total = 0
+
+    def feed(self, chunk):
+        if self._walled:
+            # The sandbox's line comes first, before the command can write: up to its newline it is the wall's.
+            end = chunk.find(b"\n")
+            self._wall.extend(chunk if end < 0 else chunk[:end + 1])
+            if end < 0 and len(self._wall) < 65536:
+                return
+            self._end_wall()
+            chunk = b"" if end < 0 else chunk[end + 1:]
+        self._take(chunk)
+
+    def _end_wall(self):
+        self._walled = False
+        if not self._wall.startswith(b"WALL "):
+            # Not the sandbox's line (a malformed call's one line, say): the output's own start, in its place.
+            line, self._wall = bytes(self._wall), bytearray()
+            self._take(line)
+
+    def _take(self, chunk):
+        self.total += len(chunk)
+        room = self.HEAD - len(self._head)
+        if room > 0:
+            self._head.extend(chunk[:room])
+            chunk = chunk[room:]
+        self._tail.extend(chunk)
+        del self._tail[:-self.TAIL]
+
+    def text(self):
+        if self._walled:
+            self._end_wall()
+        out = bytes(self._head)
+        if self.total > self.HEAD + self.TAIL:
+            first, last = self.HEAD + 1, self.total - self.TAIL
+            out += (f"\n[project_shell: bytes {first}-{last} of {self.total} were left out here; a result holds the first "
+                    f"{self.HEAD} and the last {self.TAIL}. Read them with: <command> | tail -c +{first} | head -c "
+                    f"{last - first + 1}, or a smaller range of them]\n").encode()
+        out += bytes(self._tail)
+        wall = bytes(self._wall or b"")
+        if wall:
+            if len(wall) > self.WALL_MAX:
+                wall = wall[:self.WALL_MAX] + f"... [the WALL line is {len(wall)} bytes]\n".encode()
+            if out and not out.endswith(b"\n"):
+                out += b"\n"
+            out += wall if wall.endswith(b"\n") else wall + b"\n"
+        return out.decode(errors="replace")
 
 
 def listed_tools(*, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
