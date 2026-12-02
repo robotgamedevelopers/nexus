@@ -4373,7 +4373,7 @@ struct Builder {
             // that says "hey, look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), and the scanner flashes,
             // its sweep from the left; every press again. Alone it sends nothing; with the take that may follow it,
             // it is the take's one sound (the merged prompt makes no send blip: FrameHost::pollLink).
-            model.set_draft(active, {});
+            if (plan.delivery != policy::Delivery::Release) model.set_draft(active, {});
             view.chirp(view.windowApp.surface.nudgeChirp);
             view.nudgeScanner(model.tab(active).id);
             view.problem.clear();
@@ -4483,7 +4483,8 @@ struct Builder {
         if (plan.delivery == policy::Delivery::Release) {
             // The send blip first, on the press itself, before any other work (Glenn, 2026-12-02: "it should
             // immediately correspond (as with all sound effects) to the input event" / "play it *first*").
-            if (!tab.held.empty() || !tab.draft.empty() || (view.attachments && view.attachments->readyIn(tab.id)))
+            if (!plan.nudge &&      // a full send's one sound is the nudge, played above
+                    (!tab.held.empty() || !tab.draft.empty() || (view.attachments && view.attachments->readyIn(tab.id))))
                 view.chirp(view.windowApp.surface.sendChirp);
             model.hold_draft(active); // Command+Enter puts the current draft last.
             const auto draft = tab.draft;
@@ -4498,6 +4499,9 @@ struct Builder {
                 }
             }
             model.set_draft(active, draft);
+            // The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
+            // send the queue + interrupt (one step)"): the take follows the queue action on the link, in order.
+            if (plan.interrupt && view.takeQueue) view.takeQueue();
             return;
         }
         if (plan.delivery != policy::Delivery::None) {

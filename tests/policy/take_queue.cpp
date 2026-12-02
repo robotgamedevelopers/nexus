@@ -38,6 +38,7 @@ int main() {
     // (release, hold).
     nexus::policy::Host client("client");
     bool nudged = false;    // the last plan's nudge: its sound and the scanner's flash
+    bool interrupted = false;   // the last plan's full send: the take after the release
     const auto plan = [&](const char* key, const std::string& text, std::size_t queued, bool busy, bool held) {
         const std::string ai = "rowan", model = "m";
         nexus::policy::MessageState state{text, ai, model, queued, busy};
@@ -47,6 +48,7 @@ int main() {
         CHECK(nexus::policy::messagePlan(client, {}, true, key, state, out, failed));
         CHECK(failed.empty());
         nudged = out.nudge;
+        interrupted = out.interrupt;
         return out.delivery;
     };
     using nexus::policy::Delivery;
@@ -64,6 +66,13 @@ int main() {
     CHECK(plan("Enter", "", 2, false, false) == Delivery::None && nudged);
     CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold && !nudged);
     CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::Release && !nudged);
+    // The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is send the
+    // queue + interrupt (one step)"): working, Command-Enter with a bubble or a draft releases and takes, with the
+    // nudge; idle, it is a send.
+    CHECK(plan("Command+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);
+    CHECK(plan("Command+Enter", "more", 0, true, false) == Delivery::Release && nudged && interrupted);
+    CHECK(plan("Command+Enter", "", 0, false, true) == Delivery::Release && !nudged && !interrupted);
+    CHECK(plan("Enter", "", 0, true, true) == Delivery::Release && !nudged && !interrupted);
     // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages
     // ready to send, and I have sent them, but the AI has not actually processed them yet."): over every prompt key,
     // draft, queue, working or idle, and held or not, the client plans the take only for an empty Enter while the AI

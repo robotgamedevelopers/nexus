@@ -1078,6 +1078,12 @@ def handle(event, state, config):
                 return [{"op": "nudge"}, {"op": "take_queue"}]
             return [{"op": "nudge"}]
         if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):
+            # The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
+            # send the queue + interrupt (one step)"): while the AI works, Command-Enter sends the bubble and
+            # interrupts for it, with the nudge; idle, there is nothing to interrupt, and it is a send.
+            if (state["key"] == "Command+Enter" and state.get("busy", False) and
+                    (state.get("held", False) or state["text"].strip())):
+                return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):
                 return [{"op": "release"}]
             if state["key"] == "Enter":
