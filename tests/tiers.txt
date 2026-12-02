@@ -41,6 +41,7 @@ link_e2e_install_swap                       pr       NEXUS_LINK          # insta
 link_e2e_install_stale_supervisor           pr       NEXUS_LINK          # install under a supervisor from before the swap: no swap, nothing drained or killed, deferred (the studio, 2026-11-30)
 bus_listener_functional                     pr       NEXUS_LINK          # a bus hook released and waited for, never killed while it releases; a hung one killed and said
 link_e2e_install_interrupt                  pr       NEXUS_LINK          # install --interrupt mid-turn: never a swap; the turn stopped as asked, the target started fresh, confirmed (the studio, 2026-11-30)
+link_e2e_install_rollback_supervised        pr       NEXUS_LINK+APPLE    # a rollback under a real supervisor of the build before, its swap back's answer lost: the same server, its turn done, no start (the studio, 2026-12-02)
 ais_functional_health                       pr       NEXUS_SERVER_PARTS  # each harness's start check, and a default AI ready
 drivers_functional_jobs_end                 pr       NEXUS_SERVER_PARTS+LINUX  # every process an ended driver started ends with it: background jobs in groups of their own, one ignoring SIGTERM
 

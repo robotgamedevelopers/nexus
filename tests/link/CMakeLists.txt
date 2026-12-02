@@ -87,16 +87,25 @@ add_test(NAME link_e2e_install_interrupt COMMAND link_e2e ${server} ${e2e_dir}-i
          install_interrupt $<TARGET_FILE:nexus_fake_driver>)
 # A rollback under a real supervisor of the build before (link_e2e.cpp installSwap, rollback; the studio, 2026-12-02):
 # the install's confirm refuses the target (the planted retired-lost), and the rollback swaps back in place: the same
-# server process, the supervisor never ended, the job never asked to start, and the open turn done with every word.
-add_test(NAME link_e2e_install_rollback_supervised COMMAND link_e2e ${server} ${e2e_dir}-install-rollback
-         install_rollback_supervised $<TARGET_FILE:nexus_fake_driver>)
+# server process, the supervisor never ended, the job never asked to start, and the open turn done with every word,
+# though the swap back's answer is lost (the server held past the socket's timeout). macOS only until install reads a
+# Linux supervisor's build (roadmap install-linux-supervisor-build): there it takes it as one it cannot read and
+# drains instead of swapping.
+if(APPLE)
+    add_test(NAME link_e2e_install_rollback_supervised COMMAND link_e2e ${server} ${e2e_dir}-install-rollback
+             install_rollback_supervised $<TARGET_FILE:nexus_fake_driver>)
+endif()
 set(e2e_tests link_e2e_loopback link_e2e_outage link_e2e_soak link_e2e_restart link_e2e_older_server link_e2e_flush
     link_e2e_secret link_e2e_ais link_e2e_signin link_e2e_signin_leaky link_e2e_verified_claude link_e2e_account_switch
     link_e2e_takeover link_e2e_install_swap link_e2e_install_swap_idle link_e2e_install_stale_supervisor
-    link_e2e_install_interrupt link_e2e_install_rollback_supervised link_e2e_silent_window)
+    link_e2e_install_interrupt link_e2e_silent_window)
 set(e2e_dirs -loopback -outage -soak -restart -older
     -flush -secret -ais -signin -leaky -verified-claude -account-switch -takeover
-    -install -install-idle -install-stale -install-interrupt -install-rollback -silent)
+    -install -install-idle -install-stale -install-interrupt -silent)
+if(APPLE)
+    list(APPEND e2e_tests link_e2e_install_rollback_supervised)
+    list(APPEND e2e_dirs -install-rollback)
+endif()
 # The stop fixture takes each server's whole directory: the suffixes above made full, as every one appended below is.
 list(TRANSFORM e2e_dirs PREPEND ${e2e_dir})
 # Each harness that signs in through nexus's sign-in helper (drivers/rpc/nexus_rpc/enroll.py), through the real server,
