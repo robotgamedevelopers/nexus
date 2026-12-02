@@ -469,6 +469,13 @@ public:
     std::optional<SessionId> primarySession() const { return primary_; }
     bool isPrimary(SessionId id) const { return primary_ && *primary_ == id; }
     std::optional<AccountChoice> primaryChoice() const;
+    // The name the primary conversation's AI goes by (the drivers file's primary-name, setup --name; docs/accounts.md,
+    // "An AI's name"), which its tab shows; empty, the tab shows its harness's product. Display only: never a path, a
+    // bus name or part of the conversation's identity, so a rename keeps the conversation.
+    // A change is published to windows at once.
+    void setPrimaryName(std::string name);
+    // The primary conversation's harness, or "" with none.
+    std::string primaryHarness() const;
 
     // After accounts.json was first made from the drivers file (the accounts its lines passed with --account): each
     // session on no account whose AI now has a default takes it, told, so that it runs on the account it ran on
@@ -752,6 +759,7 @@ private:
     Sessions state_;
     std::vector<Dashboard> dashboards_;
     std::optional<SessionId> primary_;
+    std::string primaryName_;
     std::optional<accounts::Registry> accounts_;
     AccountsKeeper* keeper_ = nullptr;
     std::map<std::string, NativeService> services_;

@@ -8,12 +8,15 @@
 #include <utility>
 #include <vector>
 
+#include "accounts/product_names.h"
+
 namespace nexus {
 
 // A conversation supplied by the server's harness binding, outside the registered AIs' name space.
 inline constexpr char kPrimaryChat[] = "@primary";
 
-struct AIInfo { std::string name; std::string model; };
+// harness and title: the primary conversation's, for its tab's label (Tab::displayName); empty for an AI's.
+struct AIInfo { std::string name; std::string model; std::string harness{}; std::string title{}; };
 
 // Person: the person's prompt; AI: the AI's text; Notice: a line from nexus; Tool: the AI used a tool, one
 // line naming it and what it does (its name, a colon, its summary).
@@ -83,9 +86,23 @@ struct Tab {
     std::string declaredGroup{};  // the plugin default when an older fork provides no tab_groups
     std::uint64_t transcriptGeneration = 0;
     std::string held{};  // one multiline message staged locally until release
+    // The primary conversation's harness and the name its AI goes by (setup --name, the drivers file's primary-name),
+    // as the server says them (sync::SessionInfo); empty for every other tab.
+    std::string harness{};
+    std::string title{};
 
     bool primaryChat() const { return kind == TabKind::AI && name == kPrimaryChat; }
-    std::string_view displayName() const { return primaryChat() ? std::string_view("Chat") : std::string_view(name); }
+    // The tab's label (docs/accounts.md, "An AI's name"): the primary conversation by the name its AI goes by, else by
+    // its harness's product (Claude, ChatGPT, Gemini, Grok, Muse; "Chat" for a harness nexus does not know); an AI by
+    // its name, a second AI of a product as "Claude 2" (accounts/product_names.h shownAIName); a dashboard's name.
+    std::string displayName() const {
+        if (primaryChat()) {
+            if (!title.empty()) return title;
+            const std::string_view product = accounts::productName(harness);
+            return product.empty() ? std::string("Chat") : std::string(product);
+        }
+        return kind == TabKind::AI ? accounts::shownAIName(name) : name;
+    }
 };
 
 class Model {
@@ -149,6 +166,9 @@ public:
     // but for a model with no tabs, where the new tab is active and its id the history. False and no change for an
     // empty name, or a name an AI's tab already has.
     bool add_ai(AIInfo f);
+    // The primary conversation's tab takes the server's harness and title for its label (Tab::displayName): true when
+    // that changed it; false, and no change, when it is labelled so already or there is no such tab.
+    bool label_primary(std::string_view harness, std::string_view title);
     // Window.tla's RemoveAI: i an AI's tab: removed with its transcript, draft and queue, by close_tab's rule
     // (the tabs after shift left, its id leaves selection_history(), and if it was active the tab selected before it is
     // active); true. Any other tab, or i >= tab_count(): false, no change.

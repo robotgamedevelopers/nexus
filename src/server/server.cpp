@@ -827,6 +827,7 @@ bool Server::restoreAll(std::string* why) {
         if (table.primary && table.errors.empty() && table.primaryDrivers.contains(table.primary->harness)) {
             const auto& binding = *table.primary;
             std::string problem;
+            hub_->setPrimaryName(binding.name);
             if (!hub_->ensurePrimary({kPrimaryChat, binding.harness, binding.account, {}, {}, binding.instance()}, &problem))
                 std::fprintf(stderr, "nexus-server: primary chat: %s\n", problem.c_str());
         }
@@ -3433,8 +3434,8 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
         text << in.rdbuf();
         const DriverTable table = parseDriverTable(text.str(), p.home);
         if (table.primary)
-            std::printf("primary conversation: %s on the account %s in %s (not listed above: its sign-in shows in %s; "
-                        "docs/accounts.md adds AIs)\n",
+            std::printf("primary conversation: %s (%s) on the account %s in %s (not listed above: its sign-in shows in "
+                        "%s; docs/accounts.md adds AIs)\n", table.primary->shownName().c_str(),
                         table.primary->harness.c_str(), table.primary->account.c_str(), table.primary->cwd.c_str(),
                         p.log.c_str());
     }

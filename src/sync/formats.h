@@ -87,7 +87,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // and its bubble says "Out of credits" alone.
 // EntryChange.answer (an answer to the person's own command, shown in hide mode) reads through: an older window skips
 // it and shows the answer as the notice it was.
-constexpr std::uint64_t kSchemaBuild = 0x458e44eeba7606acull;
+// SessionChange.primary_name (the primary conversation's AI's own name, on its tab) reads through: an older window
+// skips it and labels the tab with its harness's product, or "Chat" before that.
+constexpr std::uint64_t kSchemaBuild = 0xed2398ebde9013a3ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

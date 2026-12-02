@@ -421,6 +421,13 @@ int docs(const std::string& program, const std::string& page, const std::string&
     }
     CHECK(nexusLines >= 2);
     CHECK(lines >= 5);
+    // The installing AI is asked its name, from what it knows or by asking its person, and told the default plainly:
+    // its harness's product (docs/accounts.md, "An AI's name").
+    const std::string text = read(page);
+    CHECK(has(text, "#### About you") && has(text, "If you go by a name with this person, pass it with `--name NAME`"));
+    CHECK(has(text, "If you do not, pass nothing, and your tab is named for your harness: Claude, ChatGPT,\n  Gemini, "
+                    "Grok or Muse."));
+    CHECK(has(text, "ask them, then pass the answer"));
     if (failures == 0) removeAll(root);
     return failures ? 1 : 0;
 }

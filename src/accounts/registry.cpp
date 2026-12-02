@@ -1,8 +1,10 @@
 // The accounts and AIs (registry.h): their rules, their files' text, and the accounts the server picks.
 
 #include "accounts/registry.h"
+#include "accounts/product_names.h"
 #include "policy/host.h"
 
+#include <cctype>
 #include <cstdio>
 
 #include <algorithm>
@@ -318,6 +320,28 @@ bool isName(std::string_view name) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
                c == '.';
     });
+}
+
+std::string defaultAIName(const Registry& registry, std::string_view harness, std::string_view primaryHarness) {
+    std::string base(productName(harness));
+    if (base.empty()) base = "AI";
+    const auto lower = [](std::string_view s) {
+        std::string out(s);
+        for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return out;
+    };
+    const auto taken = [&](const std::string& name) {
+        const std::string folded = lower(name);
+        for (const AI& ai : registry.ais) {
+            if (lower(ai.name) == folded) return true;
+        }
+        return false;
+    };
+    if (!taken(base) && (primaryHarness.empty() || primaryHarness != harness)) return base;
+    for (std::size_t n = 2;; ++n) {
+        const std::string name = base + "-" + std::to_string(n);
+        if (!taken(name)) return name;
+    }
 }
 
 bool isProvider(std::string_view provider) {

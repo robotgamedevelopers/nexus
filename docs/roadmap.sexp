@@ -496,6 +496,7 @@
      ("server-config-json" "The server's key-value config and its drivers file become documented JSON in nexus-config, with a version, check, reload and history like accounts.json")
      ("config-remote-signin" "Pushing the config repository to a remote stays opt-in (built: `nexus-server config remote`); later, an in-app GitHub sign-in for the pushes, through the secret dialog, in place of the git credentials of the user nexus-server runs as" :later t)
      ("sprint-tab-from-config" "Dashboard tabs, what is left: the saved order and selection keyed by dashboard name (every dashboard saves as `sprint` today, src/tab_order.cpp keyOf), and nothing a person has vanishes on upgrade (a server that served a board gets its `dashboard` line in the same deploy)" :later t)
+     ("ai-default-names" "An AI with no name is called by its harness's product (Glenn, 2026-12-01: \"Claude\", \"ChatGPT\", \"Gemini\", \"Grok\", \"Muse\"): a fresh install's one tab, an AI added unnamed (a second \"Claude-2\", shown \"Claude 2\") and the sign-in card; the installing AI gives setup its name (--name) or none, from what it knows or by asking its person (docs/accounts.md, \"An AI's name\")")
      ("ai-rename" "Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md)" :later t)
      ("config-history-pruning" "Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed" :later t)
      ("limited-ai-github" "A limited AI pushes its own branches, opens and updates pull requests and reads CI status through a Nexus-brokered tool: the operation runs in nexus-server with the credential from nexus-secrets, scoped to the AI's repositories and logged, the token never in any AI process; tags and merges only where policy grants them; readiness reports can push / can open PRs per AI; tested against a fake GitHub. Today such an AI hands those steps to another AI (2026-11-29). The pull request after the AI health check" :later t)
@@ -519,6 +520,7 @@
      ("server-config-json" "done" "t-server-config-json")
      ("config-remote-signin" "done" "t-config-remote-signin")
      ("sprint-tab-from-config" "done" "t-sprint-tab-from-config")
+     ("ai-default-names" "done" "t-ai-default-names")
      ("ai-rename" "done" "t-ai-rename")
      ("config-history-pruning" "done" "t-config-history-pruning")
      ("limited-ai-github" "done" "t-limited-ai-github")
@@ -672,6 +674,8 @@
   (:id "t-limited-ai-github" :type :task :title "Brokered git and GitHub for a limited AI: push, pull requests, CI status; no token in any AI process" :state :todo)
   (:id "t-sprint-tab-from-config" :type :task :title "Dashboard tabs from nexus-server's config, none by default, every address validated, nothing lost on upgrade" :state :doing
    :evidence ("tests/sync/sync_test.cpp: sessions_dashboards_appended" "tests/server/home_test.cpp: dashboard lines" "tests/window/test_frame_host.cpp: dashboards"))
+  (:id "t-ai-default-names" :type :task :title "Default names by harness product; the installing AI's own name through setup --name" :state :done
+   :evidence ("src/accounts/product_names.h kProducts" "tests/sync/sync_test.cpp: primary_tab_named_for_its_harness_or_its_ai" "tests/accounts: accounts_unit_hub_unnamed_ais, accounts_unit_hub_primary_name" "tests/server/setup_test.cpp: setup_unit_name" "tests/window/test_input.cpp: primaryChatUsesTheOrdinaryComposer, the sign-in card's \"Please sign in to ChatGPT\"" "tests/server/setup_functional.cpp: setup_functional_docs (About you)"))
   (:id "t-ai-rename" :type :task :title "Rename an AI as one change: sessions, tab, saved order and draft" :state :todo)
   (:id "t-tab-kinds-data" :type :task :title "Tab kinds as data, chosen per machine in the client config" :state :todo)
   (:id "t-tab-groups" :type :task :title "Tab groups (dashboards, AIs, terminals; later more) as config, each with its own close, new-tab and drag rules" :state :done
