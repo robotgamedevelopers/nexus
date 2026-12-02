@@ -335,12 +335,6 @@ struct Run {
         CHECK(image.serve());
     }
 
-    // Then a second prompt sent and answered by the same driver.
-    void outputAfterCut() {
-        finishTurn();
-        CHECK(image.drivers->supervisor(id)->phase() == Phase::Idle);
-        secondTurn();
-    }
     void secondTurn() {
         send("second prompt");
         const std::uint64_t t2 = image.drivers->supervisor(id)->state().openTurn;

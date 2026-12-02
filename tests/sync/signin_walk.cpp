@@ -530,15 +530,6 @@ struct Walk {
         mine.add(std::move(action));
         up.push_back(Flight{mine.diff_from(base), kind, id, w.name, match, ok, w.name + "-" + std::to_string(num)});
     }
-
-    Window& window(const std::string& name) {
-        for (Window& w : windows) {
-            if (w.name == name) {
-                return w;
-            }
-        }
-        fail("no window " + name);
-    }
 };
 
 bool onServersMachine(const sync::SignInOffer&, const void* context) {

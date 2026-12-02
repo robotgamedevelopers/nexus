@@ -430,7 +430,6 @@ public:
         }
     }
 
-    std::size_t windows() const { return windows_.size(); }
     std::size_t states() const { return server_.states.size(); }
     std::size_t sessions() const { return server_.store.size(); }
     std::size_t notices() const {
