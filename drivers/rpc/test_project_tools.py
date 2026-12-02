@@ -709,3 +709,68 @@ class OneConnection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(broken["error"]["code"], -32603)
         self.assertIn("the tool broke", broken["error"]["message"])
         self.assertEqual(len(messages), 3)
+
+
+class ShellResult(unittest.IsolatedAsyncioTestCase):
+    """What project_shell hands back. Johnny, 2026-12-02: "Every project_shell result starts with the WALL read line,
+    and a long show is cut near 19.5KB, so the middle of the file I asked for is gone." The result starts with the
+    command's own output, the wall's line comes after it, and a long output is cut by Nexus at a marker that says which
+    bytes were left out and how to read them, small enough that the harness never cuts it again unmarked."""
+
+    WALL = "WALL read=/r write=/w net=open"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp)
+        # A stand-in for nexus-sandbox: its one WALL line on stderr before the command starts, then the command.
+        self.wall = self.tmp / "wall"
+        self.wall.write_text(f'#!/bin/sh\necho "{self.WALL}" >&2\nwhile [ "$1" != "--" ]; do shift; done\n'
+                             'shift\nexec "$@"\n')
+        self.wall.chmod(0o755)
+        (self.tmp / "root").mkdir()
+        (self.tmp / "scratch").mkdir()
+
+    async def run_shell(self, command):
+        from nexus_rpc.project_tools import shell
+        result = await shell(self.wall, self.tmp / "root", self.tmp / "scratch", command)
+        return result["content"][0]["text"]
+
+    async def test_the_result_starts_with_the_commands_output_and_the_wall_line_follows(self):
+        text = await self.run_shell("printf 'first\\n'")
+        self.assertTrue(text.startswith("Exit 0\nfirst\n"), text)
+        self.assertTrue(text.endswith(f"{self.WALL}\n"), text)
+        self.assertEqual(text.count("WALL"), 1, text)
+
+    async def test_a_long_output_is_cut_at_a_marker_naming_the_bytes_left_out_and_how_to_read_them(self):
+        import re
+        import subprocess
+        whole = subprocess.run(["seq", "1", "40000"], capture_output=True, check=True).stdout
+        text = await self.run_shell("seq 1 40000")
+        # Under the harness's own cut (near 19.5 KB), so nothing past Nexus cuts the result again, unmarked.
+        self.assertLess(len(text.encode()), 19000, len(text.encode()))
+        self.assertTrue(text.startswith("Exit 0\n1\n2\n3\n"), text[:40])
+        self.assertTrue(text.endswith(f"39999\n40000\n{self.WALL}\n"), text[-80:])
+        found = re.search(rf"bytes (\d+)-(\d+) of {len(whole)} were left out here", text)
+        self.assertIsNotNone(found, text)
+        first, last = int(found.group(1)), int(found.group(2))
+        self.assertIn(f"tail -c +{first} | head -c {last - first + 1}", text)
+        # What was kept, and the range the marker names, are the whole output.
+        body = text.encode()[len(b"Exit 0\n"):]
+        head, rest = body.split(b"\n[", 1)
+        tail = rest.split(b"]\n", 1)[1][:-len(f"{self.WALL}\n")]
+        self.assertEqual(head + whole[first - 1:last] + tail, whole)
+
+    def test_the_wall_line_split_across_reads_and_a_shell_with_no_wall(self):
+        from nexus_rpc.project_tools import ShellOutput
+        output = ShellOutput(walled=True)
+        for chunk in (b"WALL read=", b"/r net=open\nfir", b"st\n"):
+            output.feed(chunk)
+        self.assertEqual(output.text(), "first\nWALL read=/r net=open\n")
+        # An admin's shell has no wall: a first line that says WALL is the command's own.
+        output = ShellOutput(walled=False)
+        output.feed(b"WALL is mine\n")
+        self.assertEqual(output.text(), "WALL is mine\n")
+        # A walled run whose first line is not the sandbox's (a malformed call's one line) keeps it in its place.
+        output = ShellOutput(walled=True)
+        output.feed(b"nova-sandbox: bad flag\n")
+        self.assertEqual(output.text(), "nova-sandbox: bad flag\n")
