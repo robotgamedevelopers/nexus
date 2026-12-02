@@ -1114,56 +1114,6 @@
       }
     },
     {
-      "name": "primary with its own __CF_USER_TEXT_ENCODING",
-      "like": "primary claude: the plain AI, no seed and no nova tools",
-      "setup": {},
-      "argv": null,
-      "env": {
-        "__CF_USER_TEXT_ENCODING": "0x0:0x8000100:0x0"
-      },
-      "expect": {
-        "status": 0,
-        "stdout": "",
-        "stderr": "",
-        "driver": {
-          "argv": [
-            "{root}/bin/probe",
-            "--cwd",
-            "{root}/work",
-            "--limit",
-            "cwd",
-            "--primary-context-fd",
-            "3"
-          ],
-          "env": {
-            "CLAUDE_ENV_FILE": "{root}/tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572/env.sh",
-            "HOME": "{root}/server-home",
-            "LC_ALL": "C",
-            "NEXUS_NOVA_STAND_INS": "{root}/tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572",
-            "PATH": "{root}/tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572:{root}/bin:/usr/bin:/bin",
-            "TMPDIR": "{root}/tmp",
-            "__CF_USER_TEXT_ENCODING": "{cf-encoding}"
-          },
-          "context": "You are chatting with the user in Nexus. Help with the requests they make in this conversation.\n\nInside Nexus, use the nexus MCP tools, not the nova-* commands. Each command below has a nexus tool that does its work; run as a shell command inside Nexus it only names that tool:\n- `nova-bus send` -> nexus_bus_send\n- `nova-bus who` -> nexus_bus_status\n- `nova-bus pending` -> nexus_bus_status\n- `nova-bus show` -> nexus_bus_status\n- `nova-cairn` -> nexus_cairn\n- `nova-roadmap` -> nexus_roadmap\n- `nova-reserve set` -> nexus_reserve\n- `nova-secrets exec` -> nexus_secrets\n- `nova-config` -> nexus_registry\n- `nova-sprint` -> nexus_sprint\n- `nova-fleet` -> nexus_fleet\n- `nova-sandbox` -> nexus_sandbox\n- `nova-go-cache-clean` -> nexus_go_cache_clean",
-          "descriptors": [
-            0,
-            1,
-            2,
-            3
-          ],
-          "ignored_signals": [
-            "SIGPIPE",
-            "SIGXFSZ"
-          ],
-          "umask": "0022",
-          "directory": "{root}"
-        },
-        "files": {
-          "tmp/nexus-nova-stand-ins-{uid}-03d39eacd1dff572": "dir 0755, files sha256 37573338f638825c7ddc2ec1eac944c6895764a97b591aad25ad4035c95cb0c6, 7441 bytes"
-        }
-      }
-    },
-    {
       "name": "primary with no locale at all",
       "like": "primary claude: the plain AI, no seed and no nova tools",
       "covers": [

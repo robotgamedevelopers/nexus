@@ -138,6 +138,7 @@ type Span struct {
 	Reference string `json:"reference"`
 	Native    string `json:"native"`
 }
+
 func readCorpus(path string) (*Corpus, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -361,6 +362,7 @@ func engineOverride(c *Case, got *Observation) (*Override, error) {
 	}
 	return o, nil
 }
+
 type environment struct {
 	self string // this program: the probe and the registry
 	repo string

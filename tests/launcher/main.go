@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -183,11 +184,12 @@ type result struct {
 	err error
 }
 
-// Every case, eight at a time; case i in base/i.
+// Every case, as many at a time as the cores this process may use (eight at most): a case's evaluator has 3 seconds
+// of wall time, so cases never queue for a core behind each other. Case i in base/i.
 func runAll(env environment, cases []*Case, l launcher, base string) []result {
 	out := make([]result, len(cases))
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, 8)
+	slots := make(chan struct{}, min(8, runtime.NumCPU()))
 	for i, c := range cases {
 		wg.Add(1)
 		go func(i int, c *Case) {

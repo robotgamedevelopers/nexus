@@ -86,8 +86,8 @@ The native launcher gives the driver what the reference's Python gave it, as wel
 
 ## The corpus
 
-`tests/launcher/corpus.json` holds 364 cases, `faults.json` 12 (below), and `corpus-darwin.json` and `faults-darwin.json`
-the 3 a Mac alone has. Each case runs in a fresh directory of its own: a profile, a fake
+`tests/launcher/corpus.json` holds 363 cases, `faults.json` 12 (below), and `corpus-darwin.json` and `faults-darwin.json`
+the 4 a Mac alone has. Each case runs in a fresh directory of its own: a profile, a fake
 `nova-config` registry on the `PATH`, an AI's home as a real git checkout, a server home, a temporary directory,
 and a probe in place of the driver. The probe writes down how it was started: its argv, environment, the text on
 its context descriptor, its working directory, open descriptors and ignored signals. The case also records the
