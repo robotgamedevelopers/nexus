@@ -608,15 +608,12 @@ void FrameHost::pollLink() {
         }
         if (phase == sync::LinkPhase::Connected) {
             for (const auto& session : s.sessions.sessions()) {
-                // The prompt a take-queue opens the next turn with already had its sound, the nudge, when the person
-                // pressed the empty Enter (view->takeQueue): no send blip after it. Once the server has applied the take
-                // (or from a server that numbers no actions, the first state after it), the mark goes either way.
-                const auto nudge = nudges_.find(session->id);
-                const bool nudged = nudge != nudges_.end() &&
-                    (!s.sessions.nextAction() || nudge->second < s.sessions.nextAction());
-                if (nudged) nudges_.erase(nudge);
+                // Each prompt that shows sounds the send blip once, whatever sent it: an Enter, the turn's end taking
+                // a queued prompt, or an empty Enter's take-queue (its merged prompt is one entry, one blip). The take
+                // itself makes no sound of its own: with a queue to take it is a send (Glenn, 2026-12-02: "the nudge is
+                // only when i go enter with empty prompt and nothing queued").
                 const auto* previous = accountState_.find(session->id);
-                if (!previous || nudged) continue;
+                if (!previous) continue;
                 for (auto index = std::max(previous->total(), session->first); index < session->total(); ++index) {
                     if (session->entries[index - session->first]->kind == EntryKind::Person)
                         view->chirp(view->windowApp.surface.sendChirp);
@@ -1597,18 +1594,16 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         }
     };
     // An empty Enter while the AI works with prompts queued: a take-queue of the session the tab shows, as the stop
-    // names it; the server stops the turn and opens the next with every queued prompt. It sounds the nudge, a sound of
-    // its own that says "hey, look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), in place of the send
-    // blip the taken prompt would otherwise make when it shows (nudges_).
+    // names it; the server gives the AI every queued prompt as one message. It is a send: its sound is the send blip
+    // the merged prompt makes when it shows (pollLink), and no other (Glenn, 2026-12-02: "I'm hearing sort of a double
+    // sound when i send a queued bubble"). The nudge is the empty Enter with nothing queued (view.cpp Delivery::Nudge).
     view->takeQueue = [this] {
         sync::SessionId session = 0;
         if (sync::stopTarget(*model, model->active(), mirror, &session)) {
             sync::Action action;
             action.kind = sync::ActionKind::TakeQueue;
             action.session = session;
-            nudges_[session] = link->send(std::move(action));
-            view->chirp(view->windowApp.surface.nudgeChirp);
-            view->nudgeScanner(model->tab(model->active()).id);    // and the scanner flashes, its sweep from the left
+            link->send(std::move(action));
         }
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
