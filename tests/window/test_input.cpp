@@ -2369,19 +2369,42 @@ void usageReportBubble() {
     checkTextPaint(h, "Normal reply", theme.ink, *theme.panelFill);
 }
 
+PrLayoutNode tableCellOf(const Harness& h, PrLayoutNode leaf);
+
+// A table's rows meet and its cells wrap, and a long column keeps its share of a squeezed table. The squeezed case is a
+// table at a quarter of its natural width (every column at its max-content), measured in the faces this machine draws
+// with: automatic table layout shares the room by the columns' content widths, so a window width in pixels squeezes a
+// table harder where the face is wider (DejaVu Sans on Linux sets this table 21% wider than SF on macOS, where a
+// quarter of it is the 680-pixel window this test used to take).
 void markdownTableRowsMeetAndWrap() {
     const std::string next = "Keep investigating the quality threshold and confirm the result before merging.";
     const std::string md = "Before the table\n\n| Item | State | Next |\n| --- | --- | --- |\n"
         "| Sparse top-K | Fixed, quality gate **red** again | " + next + " |\n"
         "| Follow-up | | Verify |\n\nAfter the table";
-    for (float width : {680.f, 1200.f}) {
-        Harness h;
+    const auto layOut = [&](Harness& h, float width) {
         h.extent = h.view.extent = {width, 1100};
         h.model.append(0, {EntryKind::AI, md});
         for (int i = 0; i < 3; ++i) {
             h.view.windowApp.transcriptStyle.replyWidth = 60;
             h.frame();
         }
+    };
+    // The table's width in a window `width` wide, from its first column's start to its last column's end.
+    const auto tableWidth = [&](float width) {
+        Harness h;
+        layOut(h, width);
+        const auto first = tableCellOf(h, h.findText(h.window(), "Item")), last = tableCellOf(h, h.findText(h.window(), "Next"));
+        return first && last ? h.bounds(last).right - h.bounds(first).left : 0.f;
+    };
+    // Its natural width, in a window wide enough to hold it; and two widths at which it fills the reply, which grows
+    // in step with the window, to find the window that holds a quarter of the natural width.
+    const float natural = tableWidth(4000), at680 = tableWidth(680), at1200 = tableWidth(1200);
+    CHECK(natural > 0 && natural < 0.5f * 4000 && at680 > 0 && at1200 > at680 && at1200 < natural);
+    if (!(natural > 0 && at1200 > at680)) return;
+    const float quarter = 680 + (natural / 4 - at680) * (1200 - 680) / (at1200 - at680);
+    for (float width : {quarter, 1200.f}) {
+        Harness h;
+        layOut(h, width);
         auto cell = [&](const std::string& content) {
             const auto leaf = h.findText(h.window(), content);
             auto node = leaf ? prLayoutNodeParent(h.tree, leaf) : kPrLayoutNodeNone;
