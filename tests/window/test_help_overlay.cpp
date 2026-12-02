@@ -971,7 +971,8 @@ void shippedEssentialsAndNoReload() {
     // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
     const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
         {"Essentials", {"overlay", "escape", "help"}},
-        {"AI", {"model", "effort", "stop", "hide_mode", "account_switch"}},
+        // No account_switch row: no key switches the account by default (#614), and the row shows only when one is bound.
+        {"AI", {"model", "effort", "stop", "hide_mode"}},
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag"}},
         {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},
