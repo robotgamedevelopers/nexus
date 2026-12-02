@@ -1,4 +1,4 @@
-// The per-AI choice of driver (`ai-driver` in the drivers file, src/server/driver_table.h; Supervisor::choiceMoved,
+// The per-AI choice of driver (`ai-uses` in the drivers file, src/server/driver_table.h; Supervisor::choiceMoved,
 // Drivers::retireStale; docs/driver-protocol.md "Choosing an AI's driver"; models/DriverChoice.tla), through the real
 // Drivers, Hub and store, two AIs on one harness, each with its own driver: a change of one AI's choice cuts no turn,
 // ends no kept host, takes effect at that AI's next start, goes back the same way, never touches the other AI, and
@@ -10,17 +10,19 @@
 //   driver_choice_test                                 runs every group
 //   driver_choice_test <group>                         runs one: turn idle back other swap kept claude broken harness
 //                                                      restart unreadable routes retired adopted
+//                                                      adopted-unreadable identity instance-dir reread-dir
+//                                                      adopted-unknown removed-line start-waits
 //   driver_choice_test <seed> <steps> <out.tla> [--faulty-shared | --faulty-ignored | --faulty-no-reread |
-//                      --faulty-file-harness]
+//                      --faulty-file-harness | --faulty-problem-acts | --faulty-adopted-guess]
 //                                                      the trace walk, checked against DriverChoice.tla by
 //                                                      DriverChoiceTrace.tla: a seeded random walk of prompts in any
 //                                                      phase, hellos, turns ending, child agents, exits, crashes and
 //                                                      their recoveries, failed starts, reloads, changes of each AI's
-//                                                      line (ai-driver, its ai line's harness, a line that does not
+//                                                      line (ai-uses, its ai line's harness, a line that does not
 //                                                      read, one whose program does not exist) and swaps, recording
 //                                                      each AI's state and the program each step started.
-// --faulty-shared flips an AI's choice the only way there was before ai-driver, by editing the harness's own driver
-// line (so every AI of the harness moves); --faulty-ignored writes no ai-driver line at all. --faulty-no-reread and
+// --faulty-shared flips an AI's choice the only way there was before ai-uses, by editing the harness's own driver
+// line (so every AI of the harness moves); --faulty-ignored writes no ai-uses line at all. --faulty-no-reread and
 // --faulty-file-harness put back two faults of the server itself (Drivers::Options::ChoiceFault): a start that runs
 // the line read last, and a moved driver judged by the harness the file gives its AI now. TLC must reject all four.
 
@@ -200,18 +202,28 @@ struct Image {
     std::set<std::string> held;   // AIs whose ais.json says retire_at_idle false
     Millis now = kNow;            // the clock: moved by a test, never real time
     std::map<std::string, std::pair<std::string, std::string>> accountOf;   // ai: its one account and its provider
+    std::map<std::string, std::string> emailOf;      // account: its verified email (a Claude account's identity)
+    std::map<std::string, std::string> instanceDir;  // ai: its one instance's directory, on this machine
+    bool signInHelper = false;                       // the Claude sign-in helper configured (an email is then checked)
+    bool unreadable = false;                         // the drivers file does not read now (a half-written edit)
     Drivers::Options::ChoiceFault fault = Drivers::Options::ChoiceFault::None;   // the walk's reversed fault
 
-    // ais.json as the image holds it: each AI, its account, and whether it is held (retire_at_idle false).
+    // ais.json as the image holds it: each AI, its account, its instance, and whether it is held (retire_at_idle false).
     accounts::Registry registry() const {
         accounts::Registry r;
-        for (const auto& [ai, account] : accountOf) r.accounts.push_back(accounts::Account{account.first, account.second});
+        for (const auto& [ai, account] : accountOf) {
+            accounts::Account a{account.first, account.second};
+            if (const auto e = emailOf.find(account.first); e != emailOf.end()) a.email = e->second;
+            r.accounts.push_back(a);
+        }
         for (const std::string& ai : kAIs) {
             accounts::AI a{ai, {}, std::string()};
             if (const auto it = accountOf.find(ai); it != accountOf.end()) {
                 a.accounts = {it->second.first};
                 a.preferred = it->second.first;
             }
+            if (const auto d = instanceDir.find(ai); d != instanceDir.end())
+                a.instances = {accounts::Instance{"box", "box", d->second}};
             a.retireAtIdle = !held.contains(ai);
             r.ais.push_back(a);
         }
@@ -229,10 +241,18 @@ struct Image {
         o.clock = [this] { return now; };
         o.machine = "box";
         o.host = &host;
-        o.readTable = [table](std::string* text, std::string*) {
+        o.readTable = [this, table](std::string* text, std::string* why) {
+            if (unreadable) {
+                *why = "a read of /drivers failed: the file is being written";
+                return false;
+            }
             *text = *table;
             return true;
         };
+        if (signInHelper) {
+            o.verifiedHelper = "/bin/verify";
+            o.authClaude = "/bin/claude-auth";
+        }
         o.quiet = true;
         o.logged = [this](const std::string& line) { logged.push_back(line); };
         o.retireAtIdle = retireAtIdle;
@@ -240,7 +260,9 @@ struct Image {
         drivers = std::make_unique<Drivers>(*store, std::move(o));
         hub = std::make_unique<sync::Hub>(*store, sync::Limits{}, drivers.get());
         drivers->attach(*hub);
+        hub->probeSignInWith([](const accounts::Account&) { return true; });   // a verified login, as the helper says
         hub->useAccounts(registry(), nullptr);
+        for (const auto& [account, email] : emailOf) hub->reportSignedIn(account, true);
         if (adopt != nullptr) return drivers->adopt(*adopt, why, std::string(64, 'a'));
         if (!drivers->start(kNow)) {
             *why = "drivers start failed";
@@ -264,11 +286,15 @@ struct Run {
     FakeHost host;
     Image image;
     std::string harness = "codex";
-    std::map<std::string, std::string> choice;   // ai: its ai-driver line's driver, or none
+    std::map<std::string, std::string> choice;   // ai: its ai-uses line's driver, or none
     bool sharedFlips = false;                    // --faulty-shared: a flip edits the harness's own line
-    bool ignored = false;                        // --faulty-ignored: no ai-driver line written
+    bool ignored = false;                        // --faulty-ignored: no ai-uses line written
     std::map<std::string, std::string> aiHarness;   // an AI whose ai line names another harness (its driver /bin/<harness>)
     bool gone = false;                           // the walk's: a line codex:gone whose program, /bin/gone, does not exist
+    bool noOwn = false;                          // the harness's own driver line removed from the file
+    std::string args;                            // after {ai} on every driver line (` --account x`: takes an account)
+    std::map<std::string, std::string> dirOf;    // ai: its ai line's directory, if not /w/<ai>
+    std::string extra;                           // more driver lines, written after the others
     std::string table;
     std::map<std::string, sync::SessionId> ids;
     std::uint64_t num = 0;
@@ -282,15 +308,18 @@ struct Run {
 
     void write() {
         const bool anyAlt = std::any_of(choice.begin(), choice.end(), [&](const auto& c) { return c.second == alt(); });
-        table = "driver " + own() + " " + (sharedFlips && anyAlt ? "/bin/alt" : "/bin/own") + " {ai}\n";
-        table += "driver " + alt() + " /bin/alt {ai}\n";
-        if (gone) table += "driver " + harness + ":gone /bin/gone {ai}\n";
+        table = noOwn ? std::string()
+                      : "driver " + own() + " " + (sharedFlips && anyAlt ? "/bin/alt" : "/bin/own") + " {ai}" + args + "\n";
+        table += "driver " + alt() + " /bin/alt {ai}" + args + "\n";
+        if (gone) table += "driver " + harness + ":gone /bin/gone {ai}" + args + "\n";
         std::set<std::string> others;
         for (const auto& [ai, h] : aiHarness) if (h != harness) others.insert(h);
-        for (const std::string& h : others) table += "driver " + h + " /bin/" + h + " {ai}\n";
-        for (const std::string& ai : kAIs) table += "ai " + ai + " " + harnessFor(ai) + " /w/" + ai + "\n";
+        for (const std::string& h : others) table += "driver " + h + " /bin/" + h + " {ai}" + args + "\n";
+        table += extra;
+        for (const std::string& ai : kAIs)
+            table += "ai " + ai + " " + harnessFor(ai) + " " + (dirOf.contains(ai) ? dirOf.at(ai) : "/w/" + ai) + "\n";
         if (!ignored && !sharedFlips)
-            for (const auto& [ai, line] : choice) table += "ai-driver " + ai + " " + line + "\n";
+            for (const auto& [ai, line] : choice) table += "ai-uses " + ai + " " + line + "\n";
     }
 
     bool serve() {
@@ -331,6 +360,7 @@ struct Run {
         a.text = text;
         std::string why;
         CHECK(image.hub->apply(a, &why, "window"));
+        if (!why.empty()) std::fprintf(stderr, "  send to %s: %s\n", ai.c_str(), why.c_str());
     }
     void say(const std::string& ai, const driver::DriverMessage& m) {
         if (FakeHost::Proc* p = proc(ai)) p->out += driver::encode(m).line;
@@ -380,16 +410,23 @@ std::string lastNotice(Run& r, const std::string& ai) {
     return {};
 }
 
-std::vector<SwapSession> throughText(const std::vector<SwapSession>& sessions) {
+// The sessions through the record's text; `v1`: as a build before the record carried each driver's line wrote it.
+std::vector<SwapSession> throughText(const std::vector<SwapSession>& sessions, bool v1 = false) {
     SwapRecord r;
     r.from = std::string(64, 'a');
     r.binary = "/s/builds/a/bin/nexus-server";
     r.storeLock = 3;
     r.dir = 4;
     r.sessions = sessions;
+    std::string text = encodeSwapRecord(r);
+    if (v1) {
+        text.replace(0, text.find('\n'), "nexus-swap 1");
+        for (std::size_t at; (at = text.find("\ndriver-line ")) != std::string::npos;)
+            text.erase(at + 1, text.find('\n', at + 1) - at);
+    }
     SwapRecord back;
     std::string why;
-    if (!decodeSwapRecord(encodeSwapRecord(r), &back, &why)) {
+    if (!decodeSwapRecord(text, &back, &why)) {
         std::fprintf(stderr, "driver_choice_test: the record does not read back: %s\n", why.c_str());
         ++failures;
         return {};
@@ -397,9 +434,9 @@ std::vector<SwapSession> throughText(const std::vector<SwapSession>& sessions) {
     return back.sessions;
 }
 
-bool swap(Run& r, std::string* why) {
+bool swap(Run& r, std::string* why, bool v1 = false) {
     if (!r.image.drivers->swappable(why)) return false;
-    const std::vector<SwapSession> sessions = throughText(r.image.drivers->swapSessions());
+    const std::vector<SwapSession> sessions = throughText(r.image.drivers->swapSessions(), v1);
     r.image.vanish(r.host);
     r.image.logged.clear();
     return r.image.open(r.fs, r.host, &r.table, &sessions, why);
@@ -458,7 +495,7 @@ void testIdle() {
     CHECK(r.host.alive("ada") == 1);
 }
 
-// Going back is the same change: naming the harness's own line, or removing the ai-driver line.
+// Going back is the same change: naming the harness's own line, or removing the ai-uses line.
 void testBack() {
     for (const std::string& back : {std::string("codex"), std::string()}) {
         Run r;
@@ -490,8 +527,8 @@ void testOther() {
     CHECK(std::count(r.host.spawned.begin(), r.host.spawned.end(), "/bin/own") == 2);   // ada's first, bo's one
 }
 
-// A swap keeps the choice: it is the file's. The adopted driver (its line unknown, stale by build) is retired at its
-// quiet point, and the next start runs the line chosen.
+// A swap keeps the choice: it is the file's. The adopted driver (its line carried in the record, stale by build, its
+// harness that line's) is retired at its quiet point, and the next start runs the line chosen.
 void testSwap() {
     Run r;
     std::string why;
@@ -503,7 +540,7 @@ void testSwap() {
     CHECK(r.sup("ada")->phase() == Phase::Working);
     CHECK(swap(r, &why));
     CHECK(r.sup("ada")->phase() == Phase::Working && r.sup("ada")->staleBuild());
-    CHECK(r.sup("ada")->line() == "codex:alt" && r.sup("ada")->driverLine().empty());
+    CHECK(r.sup("ada")->line() == "codex:alt" && r.sup("ada")->driverLine() == "codex:alt");
     r.done("ada");
     CHECK(r.serve());
     CHECK(r.sup("ada")->phase() == Phase::Ending);   // retired at idle, as any adopted driver
@@ -594,8 +631,8 @@ void testBroken() {
     r.write();
     r.send("ada", "two");
     CHECK(contains(lastNotice(r, "ada"), "ada's choice of driver in /drivers does not read, so the prompt was not "
-                   "sent: line 5: `ai-driver ada codex:nope` names no driver line; add `driver codex:nope <program> "
-                   "[<argument>...]` or remove the ai-driver line"));
+                   "sent: line 5: `ai-uses ada codex:nope` names no driver line; add `driver codex:nope <program> "
+                   "[<argument>...]` or remove the ai-uses line"));
     CHECK(r.serve());
     CHECK(r.host.spawned.empty());
     CHECK(r.turn("bo", "bo") == "/bin/own");
@@ -679,7 +716,7 @@ void testAdoptedUnreadable() {
     r.choice["ada"] = r.harness + ":nope";
     r.write();
     CHECK(swap(r, &why));
-    CHECK(r.sup("ada")->line() == kNoDriverLine && r.sup("ada")->cwd() == "/w/ada");
+    CHECK(!r.sup("ada")->configProblem().empty() && r.sup("ada")->cwd() == "/w/ada");
     r.done("ada");
     CHECK(r.serve());
     CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle);
@@ -687,32 +724,9 @@ void testAdoptedUnreadable() {
     CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle);   // kept: its harness does not report
 }
 
-// Starts held because the AI's choice does not read name the fix in the file, never a program to run by hand (the
-// walk found "run (no program) by hand" after a recovery's start found the choice broken).
-void testHeldUnreadable() {
-    Run r;
-    std::string why;
-    CHECK(r.begin(&why));
-    CHECK(r.turn("ada", "one") == "/bin/own");
-    r.send("ada", "two");
-    CHECK(r.serve());
-    CHECK(r.sup("ada")->phase() == Phase::Working);
-    r.choice["ada"] = r.harness + ":nope";
-    r.write();
-    r.exit("ada");   // a crash in the turn: a recovery is owed, run at its time
-    CHECK(r.serve());
-    CHECK(r.sup("ada")->owed());
-    r.image.now += 200000;
-    CHECK(r.serve());
-    CHECK(r.sup("ada")->held());
-    std::string notice;   // the failure the session shows, as the server logs it
-    for (const std::string& line : r.image.logged)
-        if (contains(line, "stopped starting ada's driver")) notice = line;
-    CHECK(contains(notice, "stopped starting ada's driver"));
-    CHECK(contains(notice, "`ai-driver ada codex:nope` names no driver line"));
-    CHECK(!contains(notice, "(no program)") && !contains(notice, "by hand"));
-}
-
+// A choice that stops reading under a running driver: the driver runs on whatever its harness (it is not moved: nothing
+// could start in its place, models/DriverChoice.tla ProblemEndsNothing), `stale` names it, the AI's prompts are
+// refused with the fix, and bo is untouched.
 void testUnreadable() {
     for (const char* name : {"codex", "claude"}) {
         const std::string harness = name;
@@ -725,22 +739,14 @@ void testUnreadable() {
         r.choice["ada"] = harness + ":nope";
         r.write();
         r.send("ada", "two");
-        CHECK(contains(lastNotice(r, "ada"), "`ai-driver ada " + harness + ":nope` names no driver line"));
+        CHECK(contains(lastNotice(r, "ada"), "`ai-uses ada " + harness + ":nope` names no driver line"));
         const std::vector<std::string> report = r.image.drivers->staleReport();
         CHECK(report.size() == 1 && !report.empty() &&
               contains(report[0], "driver " + std::to_string(first) + " runs driver " + harness + ", and its AI's "
-                       "choice does not read now"));
-        CHECK(report.empty() || contains(report[0], harness == "codex" ? "kept: it is being retired"
-                                                : "kept: its harness runs work between turns its driver does not report"));
+                       "driver does not read now, kept: nothing can start in its place until it reads"));
         CHECK(r.serve());
-        if (harness == "codex") {
-            CHECK(r.sup("ada")->phase() == Phase::Ending);
-            r.exit("ada");
-            CHECK(r.serve());
-            CHECK(r.pid("ada") < 0 && r.host.spawned.size() == 1);
-        } else {
-            CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle);   // kept, as any Claude driver
-        }
+        CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle && r.proc("ada")->inOpen);
+        CHECK(r.host.spawned.size() == 1);
         CHECK(r.turn("bo", "bo") == "/bin/own");
     }
 }
@@ -761,9 +767,13 @@ void testAdoptedHarness() {
     CHECK(swap(r, &why));
     CHECK(r.serve());
     CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle && r.sup("ada")->staleBuild());
+    // Judged by its account's provider, Claude, which does not report its work: never by the file's codex, which does.
+    CHECK(!r.sup("ada")->staleReportsWork());
+    // Its account is Claude's and its ai line now codex's, so ada's driver does not read either: kept for that too.
+    CHECK(!r.sup("ada")->configProblem().empty());
     const std::vector<std::string> report = r.image.drivers->staleReport();
     CHECK(report.size() == 1 && !report.empty() &&
-          contains(report[0], "kept: its harness runs work between turns its driver does not report"));
+          contains(report[0], "kept: nothing can start in its place until it reads"));
 }
 
 // What the server says of an AI's account and bus inbox follows its chosen line: the account routes.
@@ -772,7 +782,7 @@ void testRoutes() {
     std::string why;
     CHECK(r.begin(&why));
     r.table = "driver codex /bin/own {ai}\ndriver codex:alt /bin/alt {ai} --account main\n"
-              "ai ada codex /w/ada\nai bo codex /w/bo\nai-driver ada codex:alt\n";
+              "ai ada codex /w/ada\nai bo codex /w/bo\nai-uses ada codex:alt\n";
     const std::optional<sync::AccountRoutes> routes = r.image.drivers->accountRoutes();
     CHECK(routes && routes->contains("ada") && !routes->contains("bo"));
 }
@@ -794,6 +804,216 @@ void testRetiredFlag() {
     CHECK(out.staleRetired && out.choiceRetired);
 }
 
+// The Stops written to a driver: a turn the server cut.
+long stops(const FakeHost::Proc* p) {
+    return p == nullptr ? 0 : std::count_if(p->got.begin(), p->got.end(), [](const driver::ServerMessage& m) {
+        return std::holds_alternative<driver::Stop>(m);
+    });
+}
+
+bool hasArgs(const FakeHost::Proc* p, const std::string& flag, const std::string& value) {
+    if (p == nullptr) return false;
+    for (std::size_t i = 0; i + 1 < p->argv.size(); ++i)
+        if (p->argv[i] == flag && p->argv[i + 1] == value) return true;
+    return false;
+}
+
+// THE RULE (the second cold read, 2026-12-01; models/DriverChoice.tla FieldsKept, ProblemEndsNothing): a read of the
+// AI's driver that gives none changes nothing about the driver running or its open turn; it only refuses the next
+// start. A Claude AI whose driver carries its account's verified email: its choice stops reading (a line that is not
+// there) during a turn, and a prompt (refused with the fix), a reload of its settings, or a swap reads it. The turn is
+// never stopped, the driver never ended at idle; once the line reads again the same driver takes the next prompt.
+void testIdentity() {
+    for (const std::string path : {"prompt", "reload", "swap"}) {
+        Run r;
+        r.harness = "claude";
+        r.args = " --account cla";
+        r.image.accountOf["ada"] = {"cla", "claude"};
+        r.image.emailOf["cla"] = "ada@example.com";
+        r.image.signInHelper = true;
+        r.image.retireAtIdle = {"claude"};   // as if Claude reported all its work: only the rule keeps the driver
+        std::string why;
+        CHECK(r.begin(&why));
+        CHECK(r.turn("ada", "one") == "/bin/own");
+        const pid_t first = r.pid("ada");
+        CHECK(hasArgs(r.proc("ada"), "--account-email", "ada@example.com"));
+        r.send("ada", "two");
+        CHECK(r.serve());
+        CHECK(r.sup("ada")->phase() == Phase::Working);
+        r.flip("ada", "claude:native");   // no such line
+        if (path == "prompt") {
+            r.send("ada", "three");
+            CHECK(contains(lastNotice(r, "ada"), "`ai-uses ada claude:native` names no driver line"));
+        } else if (path == "reload") {
+            r.image.drivers->configured(r.ids.at("ada"), r.image.store->find(r.ids.at("ada"))->info);
+        } else {
+            CHECK(swap(r, &why));
+        }
+        CHECK(r.serve());
+        CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Working && stops(r.proc("ada")) == 0);
+        CHECK(!r.sup("ada")->configProblem().empty());
+        r.done("ada");
+        CHECK(r.serve() && r.serve());
+        CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle && r.proc("ada")->inOpen);
+        r.image.now += 5000;   // the server's rounds read it again, and again it gives no driver
+        CHECK(r.serve());
+        CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle && r.proc("ada")->inOpen);
+        r.flip("ada", "");
+        if (path != "swap") {   // the swap's driver is of the build before: retired at idle once a read gives a driver
+            CHECK(r.turn("ada", "four") == "/bin/own");
+            CHECK(r.pid("ada") == first);
+        }
+    }
+}
+
+// An AI whose instance works in another directory than its ai line says: a swap while its choice does not read keeps
+// that directory (Drivers::resolve gives it with the problem), and its adopted driver is not ended at idle as moved.
+void testInstanceDir() {
+    Run r;
+    r.image.instanceDir["ada"] = "/inst/ada";
+    r.image.retireAtIdle.clear();   // no harness reports its work: only a change of its fields would end it
+    std::string why;
+    CHECK(r.begin(&why));
+    CHECK(r.turn("ada", "one") == "/bin/own");
+    const pid_t first = r.pid("ada");
+    CHECK(hasArgs(r.proc("ada"), "--cwd", "/inst/ada"));
+    r.send("ada", "two");
+    CHECK(r.serve());
+    r.flip("ada", "codex:nope");
+    CHECK(swap(r, &why));
+    CHECK(r.sup("ada")->cwd() == "/inst/ada");
+    r.done("ada");
+    CHECK(r.serve() && r.serve());
+    CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle);
+}
+
+// A start reads the whole configuration again, at once: the directory too, not only the command and line.
+void testRereadDir() {
+    Run r;
+    std::string why;
+    CHECK(r.begin(&why));
+    r.send("ada", "one");
+    CHECK(r.serve());
+    r.hello("ada");
+    CHECK(r.serve());
+    CHECK(hasArgs(r.proc("ada"), "--cwd", "/w/ada"));
+    r.dirOf["ada"] = "/w/ada2";
+    r.write();
+    r.exit("ada");   // lost mid-turn: nothing but its recovery's start reads the file
+    CHECK(r.serve());
+    for (int i = 0; i < 4 && r.sup("ada")->phase() == Phase::None; ++i) {
+        r.image.now += 5000;
+        CHECK(r.serve());
+    }
+    CHECK(r.sup("ada")->phase() == Phase::Starting && hasArgs(r.proc("ada"), "--cwd", "/w/ada2"));
+    CHECK(r.sup("ada")->cwd() == "/w/ada2");
+}
+
+// A driver adopted at a swap from a version 1 record (no line carried) whose harness the server cannot know (its AI has
+// no account) is judged as not reporting its work: kept until its next start, never retired at idle by the harness
+// the file gives its AI now. From a version 2 record the same driver is judged by its line's harness, Claude: kept too.
+void testAdoptedUnknown() {
+    Run r;
+    r.harness = "claude";
+    std::string why;
+    CHECK(r.begin(&why));
+    CHECK(r.turn("ada", "one") == "/bin/own");
+    const pid_t first = r.pid("ada");
+    r.aiHarness["ada"] = "codex";   // the file moves ada to codex, which reports its work
+    r.write();
+    CHECK(swap(r, &why, true));
+    CHECK(r.sup("ada")->driverLine().empty());
+    CHECK(r.serve());
+    CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle && r.sup("ada")->staleBuild());
+    const std::vector<std::string> report = r.image.drivers->staleReport();
+    CHECK(report.size() == 1 && !report.empty() &&
+          contains(report[0], "kept: its harness is not known (its AI has no account), so its work may not be reported"));
+    // From a version 2 record: the line it runs, Claude's, judges it.
+    Run v2;
+    v2.harness = "claude";
+    CHECK(v2.begin(&why));
+    CHECK(v2.turn("ada", "one") == "/bin/own");
+    const pid_t second = v2.pid("ada");
+    v2.aiHarness["ada"] = "codex";
+    v2.write();
+    CHECK(swap(v2, &why));
+    CHECK(v2.sup("ada")->driverLine() == "claude" && !v2.sup("ada")->staleReportsWork());
+    CHECK(v2.serve());
+    CHECK(v2.pid("ada") == second && v2.sup("ada")->phase() == Phase::Idle);
+    const std::vector<std::string> said = v2.image.drivers->staleReport();
+    CHECK(said.size() == 1 && !said.empty() && !contains(said[0], "its harness is not known"));
+}
+
+// A driver line removed under a running driver, on an install with no ai-uses line at all: the driver runs on (it is
+// not moved: nothing could start in its place), `stale` names it, and once the line is back it takes the next prompt.
+void testRemovedLine() {
+    Run r;
+    std::string why;
+    CHECK(r.begin(&why));
+    CHECK(r.turn("ada", "one") == "/bin/own");
+    const pid_t first = r.pid("ada");
+    r.noOwn = true;
+    r.write();
+    r.send("ada", "two");   // refused with the fix
+    CHECK(r.serve() && r.serve());
+    CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Idle && r.proc("ada")->inOpen);
+    const std::vector<std::string> report = r.image.drivers->staleReport();
+    CHECK(report.size() == 1 && !report.empty() &&
+          contains(report[0], "driver " + std::to_string(first) + " runs driver codex, and its AI's driver does not "
+                   "read now, kept: nothing can start in its place until it reads"));
+    r.noOwn = false;
+    r.write();
+    CHECK(r.turn("ada", "three") == "/bin/own" && r.pid("ada") == first);
+}
+
+// A file that does not read at a start (half written during an edit, or a choice that names no line): the start waits,
+// with the reason said once in the log (the conversation shows nothing: a person's prompt is refused with it, and the AI
+// shows down), and is no failed start; the server reads the file each second, and the start runs once it
+// reads. The turn open when the file stopped reading was never cut. Prompted: a prompt read the problem first (refused
+// with it), so the recovery waits for a read that gives a driver and nothing tries to start before; not prompted: the
+// recovery's own start reads it, and waits.
+void testStartWaits() {
+    for (bool unreadable : {true, false}) {
+        for (bool prompted : {true, false}) {
+            Run r;
+            std::string why;
+            CHECK(r.begin(&why));
+            CHECK(r.turn("ada", "zero") == "/bin/own");
+            r.send("ada", "one");
+            CHECK(r.serve());
+            CHECK(r.sup("ada")->phase() == Phase::Working);
+            const pid_t first = r.pid("ada");
+            if (unreadable) r.image.unreadable = true;
+            else r.flip("ada", "codex:nope");
+            if (prompted) {
+                r.send("ada", "two");   // refused with the reason; read
+                CHECK(r.serve());
+                CHECK(r.pid("ada") == first && r.sup("ada")->phase() == Phase::Working && stops(r.proc("ada")) == 0);
+                CHECK(r.sup("ada")->unresolved());
+            }
+            r.exit("ada");   // lost mid-turn: its recovery is owed
+            CHECK(r.serve());
+            for (int i = 0; i < 6; ++i) {
+                r.image.now += 50000;
+                CHECK(r.serve());
+            }
+            CHECK(r.sup("ada")->phase() == Phase::None && !r.sup("ada")->held() && r.sup("ada")->failedStarts() == 0);
+            CHECK(r.sup("ada")->unresolved() && r.host.spawned.size() == 1);
+            long said = 0;   // in the log, once; nothing in ada's conversation (the person's prompt was refused with why)
+            for (const std::string& line : r.image.logged) said += contains(line, "ada's driver waits to start: ") ? 1 : 0;
+            CHECK(said == (prompted ? 0 : 1));
+            for (const auto& e : r.image.store->find(r.ids.at("ada"))->transcript)
+                CHECK(!contains(e->text, "waits to start"));
+            if (unreadable) r.image.unreadable = false;
+            else r.flip("ada", "");
+            r.image.now += 1000;
+            CHECK(r.serve());
+            CHECK(r.sup("ada")->phase() == Phase::Starting && r.proc("ada") != nullptr &&
+                  r.proc("ada")->argv[0] == "/bin/own");
+        }
+    }
+}
+
 // ---- The trace walk (models/DriverChoiceTrace.tla) ----
 
 struct Rng {
@@ -809,15 +1029,20 @@ struct Rng {
 
 const char* flag(bool b) { return b ? "TRUE" : "FALSE"; }
 
-// The walk's lines and their labels in models/DriverChoiceTrace.cfg: codex's own (/bin/own) "plain", codex:alt
-// (/bin/alt) "alt", codex:gone (/bin/gone, which does not exist) "gone", claude's own (/bin/claude) "other"; a choice
-// that does not read (an ai-driver line naming a line the file has not) "broken".
+// The walk's lines and their labels in models/DriverChoiceTrace.cfg. ada is a codex AI with no account (an adopted
+// driver of hers is of a harness the server cannot know): codex's own (/bin/own) "plain", codex:alt (/bin/alt) "alt",
+// codex:gone (/bin/gone, which does not exist) "gone", claude's own (/bin/claude) "other". bo is a Claude AI whose
+// account carries its verified email, so its driver's command carries its identity: claude:acct (/bin/claudea) is its
+// own, "otheracct", and claude:alt (/bin/claudealt) "otheralt". A line that gives the AI no driver is "broken" (under
+// the walk's ProblemActs fault the supervisor holds the line "(none)" for it, as before the second cold read).
 std::string labelOfLine(const std::string& line) {
-    if (line == kNoDriverLine) return "broken";
+    if (line == "(none)") return "broken";
     if (line == "codex") return "plain";
     if (line == "codex:alt") return "alt";
     if (line == "codex:gone") return "gone";
     if (line == "claude") return "other";
+    if (line == "claude:acct") return "otheracct";
+    if (line == "claude:alt") return "otheralt";
     return "unknown line " + line;
 }
 std::string labelOfProgram(const std::string& program) {
@@ -825,15 +1050,22 @@ std::string labelOfProgram(const std::string& program) {
     if (program == "/bin/alt") return "alt";
     if (program == "/bin/gone") return "gone";
     if (program == "/bin/claude") return "other";
+    if (program == "/bin/claudea") return "otheracct";
+    if (program == "/bin/claudealt") return "otheralt";
     return "unknown program " + program;
 }
-// The model's harness of a label: claude's line is the second harness's.
-std::string harnessOfLabel(const std::string& label) { return label == "other" ? "second" : "first"; }
+// The model's harness of a label: claude's lines are the second harness's.
+std::string harnessOfLabel(const std::string& label) { return label.starts_with("other") ? "second" : "first"; }
+// Each AI's own line (the model's Home), and the lines it may be moved to: ada has no account, so no line that takes one;
+// bo's account is Claude's with an email, so only a line that takes one.
+std::string homeOf(const std::string& ai) { return ai == "bo" ? "otheracct" : "plain"; }
 
 struct Walk {
     Run run;
     std::map<std::string, std::string> modelChoice;   // each AI's line in the file, as a label
-    std::map<std::string, std::string> oldH;          // the harness an adopted driver ran at its swap
+    std::map<std::string, std::string> oldH;          // the harness the server knows an adopted driver runs
+    std::map<std::string, std::string> runH;          // the harness the driver alive really runs (its program's)
+    std::map<pid_t, long> stopsSeen;                  // the Stops each driver was written, at the last record
     std::size_t startsSeen = 0;                       // the host's starts already recorded
     std::ostringstream trace;
     std::size_t records = 0;
@@ -855,12 +1087,20 @@ struct Walk {
     std::string drvOf(const std::string& ai) const {
         const Supervisor* s = sup(ai);
         if (s == nullptr || !s->alive()) return "none";
-        return s->driverLine().empty() ? "old" : labelOfLine(s->driverLine());
+        return s->staleBuild() ? "old" : labelOfLine(s->driverLine());   // adopted at a swap: the model's "old"
     }
-    std::string confOf(const std::string& ai) const {
+    // The line the supervisor holds. One adopted at a swap while its AI's driver did not read holds none (its config is
+    // built again at the swap, from a read that gave none): nothing compares it while the problem stands, and the
+    // model's conf is then the line read last, which the walk keeps (lastConf).
+    std::map<std::string, std::string> lastConf;
+    std::string confOf(const std::string& ai) {
         const Supervisor* s = sup(ai);
-        return s == nullptr ? "plain" : labelOfLine(s->line());
+        if (s != nullptr && s->line().empty() && s->unresolved() && lastConf.contains(ai)) return lastConf.at(ai);
+        const std::string c = s == nullptr || s->line().empty() ? homeOf(ai) : labelOfLine(s->line());
+        lastConf[ai] = c;
+        return c;
     }
+    bool unresOf(const std::string& ai) const { return sup(ai) != nullptr && sup(ai)->unresolved(); }
     std::size_t waitingOf(const std::string& ai) const {
         const Supervisor* s = sup(ai);
         return s == nullptr ? 0 : s->state().waiting.size();
@@ -870,13 +1110,6 @@ struct Walk {
         return s != nullptr && s->activeAgents() > (s->state().openTurn != 0 ? 1u : 0u);
     }
     bool owedOf(const std::string& ai) const { return sup(ai) != nullptr && sup(ai)->owed(); }
-    // The harness the file gives the AI now (its ai line): claude for "other", else codex.
-    std::string fileHarness(const std::string& ai) const { return harnessOfLabel(modelChoice.at(ai)); }
-    // The harness the driver alive runs, as the model's RunH.
-    std::string runHarness(const std::string& ai) const {
-        const std::string d = drvOf(ai);
-        return d == "old" ? oldH.at(ai) : harnessOfLabel(d);
-    }
 
     void record(const std::string& ended) {
         auto tuple = [&](auto f) {
@@ -893,13 +1126,32 @@ struct Walk {
         for (; startsSeen < run.host.starts.size(); ++startsSeen) {
             const auto& [program, ai] = run.host.starts[startsSeen];
             spawned[ai] = spawned.contains(ai) ? "started twice in one step" : labelOfProgram(program);
+            runH[ai] = harnessOfLabel(labelOfProgram(program));
         }
+        // The AIs whose open turn the server stopped since the last record: a Stop written to their driver.
+        std::set<std::string> cut;
+        for (const std::string& a : kAIs) {
+            const pid_t p = run.image.drivers->pid(run.ids.at(a));
+            const FakeHost::Proc* proc = run.host.find(p);
+            if (proc == nullptr) continue;
+            const long now = stops(proc);
+            if (now > stopsSeen[p]) cut.insert(a == kAIs[0] ? "\"a\"" : "\"b\"");
+            stopsSeen[p] = now;
+        }
+        std::string cutSet = "{";
+        for (const std::string& c : cut) cutSet += (cutSet.size() > 1 ? ", " : "") + c;
+        cutSet += "}";
 
         trace << (records++ ? ",\n" : "") << "  [choice |-> "
               << tuple([&](const std::string& a) { return quote(modelChoice.at(a)); })
               << ", conf |-> " << tuple([&](const std::string& a) { return quote(confOf(a)); })
+              << ", unres |-> " << tuple([&](const std::string& a) { return flag(unresOf(a)); })
+              << ", intact |-> " << tuple([&](const std::string& a) {
+                     return flag(sup(a) == nullptr || sup(a)->fieldsKept());
+                 })
               << ", slot |-> " << tuple([&](const std::string& a) { return flag(sup(a) != nullptr); })
               << ", drv |-> " << tuple([&](const std::string& a) { return quote(drvOf(a)); })
+              << ", runH |-> " << tuple([&](const std::string& a) { return quote(runH.at(a)); })
               << ", oldH |-> " << tuple([&](const std::string& a) { return quote(oldH.at(a)); })
               << ", phase |-> " << tuple([&](const std::string& a) { return quote(phaseOf(a)); })
               << ", procs |-> " << tuple([&](const std::string& a) { return std::to_string(run.host.alive(a)); })
@@ -913,14 +1165,18 @@ struct Walk {
               << ", spawned |-> " << tuple([&](const std::string& a) {
                      return quote(spawned.contains(a) ? spawned.at(a) : "none");
                  })
-              << ", ended |-> " << quote(ended) << "]";
+              << ", ended |-> " << quote(ended) << ", cut |-> " << cutSet << "]";
     }
 
     // Write the AI's line in the file as the label says.
     void flip(const std::string& ai, const std::string& to) {
         modelChoice[ai] = to;
         Run& r = run;
-        if (to == "other") {
+        if (ai == "bo") {
+            if (to == "otheracct") r.choice[ai] = "claude:acct";
+            else if (to == "otheralt") r.choice[ai] = "claude:alt";
+            else r.choice[ai] = "claude:nosuch";   // broken: names no driver line
+        } else if (to == "other") {
             r.aiHarness[ai] = "claude";
             r.choice.erase(ai);
         } else {
@@ -943,11 +1199,14 @@ int walk(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-ignored") == 0) faultyIgnored = true;
         else if (std::strcmp(argv[i], "--faulty-no-reread") == 0) fault = Drivers::Options::ChoiceFault::NoReread;
         else if (std::strcmp(argv[i], "--faulty-file-harness") == 0) fault = Drivers::Options::ChoiceFault::FileHarness;
+        else if (std::strcmp(argv[i], "--faulty-problem-acts") == 0) fault = Drivers::Options::ChoiceFault::ProblemActs;
+        else if (std::strcmp(argv[i], "--faulty-adopted-guess") == 0) fault = Drivers::Options::ChoiceFault::AdoptedGuess;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: driver_choice_test <seed> <steps> <out.tla> [--faulty-shared | --faulty-ignored | "
-                             "--faulty-no-reread | --faulty-file-harness]\n");
+                             "--faulty-no-reread | --faulty-file-harness | --faulty-problem-acts | "
+                             "--faulty-adopted-guess]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -962,13 +1221,23 @@ int walk(int argc, char** argv) {
     r.image.fault = fault;
     r.sharedFlips = faultyShared;
     r.ignored = faultyIgnored;
-    // The file-writing faults move the codex:alt choice only, as they did before ai-driver; the others walk every line.
+    // bo runs Claude on an account whose verified email its driver's command carries (its identity), on its own named
+    // line; the sign-in helper is configured, so the email is checked at every start.
+    r.image.accountOf["bo"] = {"cla", "claude"};
+    r.image.emailOf["cla"] = "bo@example.com";
+    r.image.signInHelper = true;
+    r.aiHarness["bo"] = "claude";
+    r.extra = "driver claude:acct /bin/claudea {ai} --account cla\ndriver claude:alt /bin/claudealt {ai} --account cla\n";
+    r.choice["bo"] = "claude:acct";
+    // The file-writing faults move ada's codex:alt choice only, as they did before ai-uses; the others walk every
+    // line, and bo's.
     const bool everyLine = !faultyShared && !faultyIgnored;
     r.gone = everyLine;
     if (r.gone) r.host.broken.insert("/bin/gone");
     for (const std::string& ai : kAIs) {
-        w.modelChoice[ai] = "plain";
-        w.oldH[ai] = "first";
+        w.modelChoice[ai] = homeOf(ai);
+        w.oldH[ai] = harnessOfLabel(homeOf(ai));
+        w.runH[ai] = harnessOfLabel(homeOf(ai));
     }
     std::string why;
     if (!r.begin(&why)) {
@@ -981,6 +1250,13 @@ int walk(int argc, char** argv) {
         w.record("none");
         CHECK(r.serve());
         w.record("none");
+    };
+    // A supervisor that holds a problem whose AI's line reads now: the server's next round, or any read, starts or
+    // clears it, a step of its own.
+    auto readPending = [&] {
+        for (const std::string& a : kAIs)
+            if (w.unresOf(a) && w.modelChoice.at(a) != "broken") return true;
+        return false;
     };
     for (long step = 1; step < steps; ++step) {
         const std::string& ai = kAIs[rng.below(static_cast<unsigned>(kAIs.size()))];
@@ -1026,17 +1302,17 @@ int walk(int argc, char** argv) {
                 CHECK(r.serve());
                 break;
             case 10: {   // the file changes the AI's line: recorded before the server's round
-                std::vector<std::string> to{"plain", "alt"};
-                if (everyLine) {
+                std::vector<std::string> to;
+                if (ai == "bo") {
+                    to = {"otheracct", "otheralt"};
+                    if (everyLine) to.insert(to.end(), {"otheracct", "otheralt", "broken"});
+                } else {
+                    to = {"plain", "alt"};
                     // The lines that run three times as often as the two that cannot.
-                    to.insert(to.end(), {"plain", "alt", "plain", "alt", "gone", "broken"});
-                    // Not to or from claude's line while the AI's driver is adopted: an account-less adopted driver is
-                    // judged by the harness the file gives its AI now (Drivers::adoptedHarness; roadmap
-                    // t-dep-l0-swap-line), which the model does not follow.
-                    if (w.drvOf(ai) != "old") to.insert(to.end(), {"other", "other", "other"});
+                    if (everyLine) to.insert(to.end(), {"plain", "alt", "plain", "alt", "gone", "broken", "other",
+                                                        "other", "other"});
                 }
                 std::erase(to, w.modelChoice.at(ai));
-                if (w.drvOf(ai) == "old" && w.modelChoice.at(ai) == "other") continue;
                 if (to.empty()) continue;
                 w.flip(ai, to[rng.below(static_cast<unsigned>(to.size()))]);
                 w.record("none");
@@ -1050,6 +1326,7 @@ int walk(int argc, char** argv) {
                 continue;
             }
             case 12: {   // ais.json's retire_at_idle for the AI changes, and the AIs are reloaded
+                if (readPending()) continue;   // the reload's reads would be steps of their own
                 if (r.image.held.contains(ai)) r.image.held.erase(ai);
                 else r.image.held.insert(ai);
                 r.image.hub->useAccounts(r.image.registry(), nullptr);
@@ -1069,14 +1346,14 @@ int walk(int argc, char** argv) {
                 CHECK(r.serve());
                 break;
             }
-            case 14: {   // time passes: a recovery owed runs at its time
+            case 14: {   // time passes: the server's round reads a problem again, or a recovery owed runs at its time
+
+                if (readPending()) {
+                    r.image.now += 1000;   // only the round that reads it (kResolveMs), as its own step
+                    CHECK(r.serve());
+                    break;
+                }
                 if (!w.owedOf(ai)) continue;
-                // A supervisor whose line reads again is read first, by the server's own resolve round, as its own
-                // step: the round the time brings would read it in the same step as the recovery.
-                bool readAgain = false;
-                for (const std::string& a : kAIs)
-                    readAgain = readAgain || (w.sup(a) != nullptr && w.confOf(a) == "broken" && w.modelChoice.at(a) != "broken");
-                if (readAgain) continue;
                 r.image.now += 200000;
                 CHECK(r.serve());
                 break;
@@ -1084,17 +1361,18 @@ int walk(int argc, char** argv) {
             default: {   // a swap to a new image, whose harnesses may report differently
                 std::string refused;
                 if (!r.image.drivers->swappable(&refused)) continue;
-                bool same = true;   // every driver alive runs the harness the file gives its AI (t-dep-l0-swap-line)
+                // The server knows an adopted driver's harness by the line the swap record carries for it.
                 for (const std::string& a : kAIs)
-                    same = same && (w.drvOf(a) == "none" || w.runHarness(a) == w.fileHarness(a));
-                if (!same) continue;
-                for (const std::string& a : kAIs)
-                    if (w.drvOf(a) != "none") w.oldH[a] = w.runHarness(a);
+                    if (w.drvOf(a) != "none") w.oldH[a] = w.runH.at(a);   // the record carries its line
                 r.image.retireAtIdle = reporting[rng.below(static_cast<unsigned>(reporting.size()))];
                 if (!swap(r, &why)) {
                     std::fprintf(stderr, "driver_choice_test: the swap failed: %s\n", why.c_str());
                     return 1;
                 }
+                // The new image's first round, a step of its own: a recovery the swap's reads let go (its AI's driver
+                // reads again) runs at the time it was due.
+                w.record("none");
+                CHECK(r.serve());
                 break;
             }
         }
@@ -1106,7 +1384,9 @@ int walk(int argc, char** argv) {
     if (slash != std::string::npos) module = module.substr(slash + 1);
     if (module.size() > 4 && module.ends_with(".tla")) module.resize(module.size() - 4);
     const char* faultName = fault == Drivers::Options::ChoiceFault::NoReread ? ", --faulty-no-reread"
-        : fault == Drivers::Options::ChoiceFault::FileHarness ? ", --faulty-file-harness" : "";
+        : fault == Drivers::Options::ChoiceFault::FileHarness ? ", --faulty-file-harness"
+        : fault == Drivers::Options::ChoiceFault::ProblemActs ? ", --faulty-problem-acts"
+        : fault == Drivers::Options::ChoiceFault::AdoptedGuess ? ", --faulty-adopted-guess" : "";
     out << "---- MODULE " << module << " ----\n"
         << "\\* Written by tests/server/driver_choice_test (seed " << seed << ", " << steps << " steps"
         << (faultyShared ? ", --faulty-shared" : "") << (faultyIgnored ? ", --faulty-ignored" : "") << faultName
@@ -1122,7 +1402,6 @@ int walk(int argc, char** argv) {
     }
     return 0;
 }
-
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1132,7 +1411,8 @@ int main(int argc, char** argv) {
         {"swap", testSwap}, {"kept", testKept}, {"claude", testClaude}, {"broken", testBroken},
         {"harness", testHarness}, {"restart", testRestart}, {"unreadable", testUnreadable}, {"routes", testRoutes},
         {"retired", testRetiredFlag}, {"adopted", testAdoptedHarness}, {"adopted-unreadable", testAdoptedUnreadable},
-        {"held-unreadable", testHeldUnreadable}};
+        {"identity", testIdentity}, {"instance-dir", testInstanceDir}, {"reread-dir", testRereadDir},
+        {"adopted-unknown", testAdoptedUnknown}, {"removed-line", testRemovedLine}, {"start-waits", testStartWaits}};
     bool ran = false;
     for (const auto& [name, test] : groups) {
         if (argc == 2 && name != argv[1]) continue;

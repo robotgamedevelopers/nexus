@@ -113,17 +113,13 @@ constexpr std::size_t kReportBytes = 1024;
 constexpr int kMaxRecoveries = 3;
 constexpr Millis kRecoveryWindow = 10 * 60'000;
 
-// The line of Config::line when the drivers file names no driver the AI can run now (a choice or ai line that does not
-// read, a harness with no driver line): a driver still running on a line is then on one its AI no longer has, and is
-// retired at its quiet point as one on a line no longer chosen is (choiceMoved), and `stale` names it. Never a line's name:
-// those are lowercase letters, digits, - and one colon.
-inline constexpr const char* kNoDriverLine = "(none)";
-
-// What the drivers file says of the AI's driver now (Config::reread): its command and line, or why it has none.
+// What the drivers file says of the AI's driver now (Config::reread): the whole configuration a start runs, read at
+// once (its command, line and directory), or why it gives none (problem not empty: the rest is then not read).
 struct Reread {
     std::vector<std::string> command;
     std::string line;
-    std::string problem;   // not empty: no driver (command empty, line kNoDriverLine), and this is why, with the fix
+    std::string cwd;
+    std::string problem;
 };
 
 // Which AI, how to start its driver, and the bounds.
@@ -137,12 +133,14 @@ struct Config {
     // for the AI's next start; empty when none is known (the walks', a test's). A driver started on another line is
     // retired at its next quiet point (choiceMoved; models/DriverChoice.tla).
     std::string line;
-    // Read at every start (startDriver): the command and line the drivers file gives the AI then, so that a start no
+    // Read at every start (startDriver): the whole configuration the drivers file gives the AI then, so that a start no
     // prompt or reload preceded (a recovery after a crash, a start after a failed one or after an exit) runs the line
-    // chosen at that start, never one read earlier (models/DriverChoice.tla StartsOnRead). Unset: the command and line
-    // as configured (the walks', a test's).
+    // and directory of that start, never ones read earlier (models/DriverChoice.tla StartsOnRead). Unset: the
+    // configuration as configured (the walks', a test's).
     std::function<Reread()> reread{};
-    std::string problem;                // why the last read named no driver (Reread::problem), for the failed start
+    // Why the last read gave no driver (Supervisor::configure, the rule): while set, the fields above are the last read
+    // that gave one, nothing about the driver running changes, and no start runs (unresolved()).
+    std::string problem;
     std::string model;                  // the session's model and effort, written with each send (empty: the
     std::string effort;                 // harness's default)
     std::string account;                // the session's account: a driver runs under the one it was started with
@@ -239,6 +237,9 @@ struct Output {
     // driver line its AI no longer has chosen. Whatever counts the drivers a server retired at idle counts both.
     bool staleRetired = false;
     bool choiceRetired = false; // ... and it was for a moved choice (choiceMoved), not a build: the log says which
+    // A start waits because the last read gave no driver: why, once per problem, for the log (the transcript shows
+    // nothing of it: a prompt the person sends is refused with the fix, and the AI shows down).
+    std::string startWaits;
     bool operator==(const Output&) const = default;
 };
 
@@ -314,11 +315,16 @@ public:
     // The server is stopping: the driver is ended, and none is started again.
     Output shutdown(Millis now);
 
-    // The driver's command, for the next start: empty when none is configured, and then no queued prompt is taken
-    // and the AI shows down (activity()). With one configured again, what waits for it goes on (the
-    // oldest queued prompt is taken), as at every step.
+    // A read of the AI's driver (Drivers::resolve), for the next start: its command, directory and line, or, with
+    // `problem`, none and why. THE RULE (the second cold read, 2026-12-01; models/DriverChoice.tla FieldsKept,
+    // ProblemEndsNothing): a read with a problem records the problem and nothing else. The command, directory and line
+    // stay those of the last read that gave a driver, the basis of every comparison with the driver running (its
+    // identity, its directory, its line), and while the problem stands (unresolved()) nothing about that driver or its
+    // open turn changes: no retirement and no stop. It only refuses the next start, which waits, said once, until a read
+    // gives a driver again (Drivers::serve reads it each second). Only a read that gives a driver, and differs, may then
+    // retire it, at its quiet point. With no command configured, no queued prompt is taken and the AI shows down.
     Output configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now,
-                     std::string line = {});
+                     std::string line = {}, std::string problem = {});
     // The person set the session's model and effort: the next send is written after a settings line that gives them
     // to the driver, so they apply from the next turn; a turn already open keeps the ones it began with, and nothing
     // is written now. A field put back to the harness's default, which a settings line cannot say, ends the driver
@@ -382,10 +388,17 @@ public:
     const std::string& driverLine() const { return driverLine_; }
     const std::string& line() const { return config_.line; }
     const std::string& configProblem() const { return config_.problem; }   // Config::problem
+    // The last read of the AI's driver gave none (configure, the rule): the one gate every comparison of the driver
+    // running with the configuration passes, and no start runs while it holds.
+    bool unresolved() const { return !config_.problem.empty(); }
+    // No driver to give new work to: none configured, or the last read gave none. Nothing queued is taken, nothing
+    // owed runs and the AI shows down; a driver alive finishes only what it has (the rule: a problem starts nothing).
+    bool readsNone() const { return config_.command.empty() || unresolved(); }
     // The driver alive runs a line other than the one its AI has chosen now (models/DriverChoice.tla Moved): it is
-    // retired exactly as a stale one is (retireStale), at its next quiet point, never cutting work.
+    // retired exactly as a stale one is (retireStale), at its next quiet point, never cutting work. Never while the
+    // last read gave no driver: nothing could start in its place.
     bool choiceMoved() const {
-        return alive() && !driverLine_.empty() && !config_.line.empty() && driverLine_ != config_.line;
+        return alive() && !unresolved() && !driverLine_.empty() && !config_.line.empty() && driverLine_ != config_.line;
     }
     // Whether its harness reports all its live work (Drivers::harnessReportsWork), for a driver of this build whose
     // choice moved; a stale one keeps what its adoption read.
@@ -408,6 +421,9 @@ public:
     const std::string& account() const { return config_.account; }
     const std::string& driverAccount() const { return driverAccount_; }    // the alive driver's; empty with none
     const std::string& cwd() const { return config_.cwd; }                  // the session's directory
+    // What retire() compares the driver alive with agrees with it (its identity, its directory), or nothing is compared
+    // (none alive, or the last read gave no driver): models/DriverChoice.tla intact, which FieldsKept holds TRUE.
+    bool fieldsKept() const;
     const std::string& driverCwd() const { return driverCwd_; }    // the alive driver's directory; empty with none
     bool limited() const { return config_.limited; }                // the next driver starts limited
     bool driverLimited() const { return driverLimited_; }           // the alive driver was started limited
@@ -497,6 +513,9 @@ public:
         std::string limitRefusal;
         std::string driverEmail;
         std::string driverAccount;
+        // The drivers-file line the driver alive was started on (driverLine_; swap record version 2 on, empty from a
+        // version 1 record): an adopted driver is judged by the harness of that line (Drivers::adoptedHarness).
+        std::string driverLine;
         std::string driverCwd;
         bool driverLimited = false;
         std::vector<std::string> driverKeepsOut;
@@ -606,6 +625,7 @@ private:
     void writeNext();
     void batchBus();
     void retire(Millis now);
+    void takeRead(std::vector<std::string> command, std::string cwd, std::string line, std::string problem);
     bool weaker() const;
     void stopWeaker(Millis now);
     driver::Send sendOf(std::uint64_t turn, const std::string& prompt) const;
@@ -613,11 +633,11 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_, out_, driverLine_ and the stale* marks is in Snapshot: one added here goes there
+    // Every field below but config_, out_, waitShown_ and the stale* marks is in Snapshot: one added here goes there
     // too, and into snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale*
     // marks are not carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image
-    // before held. Nor is driverLine_: an adopted driver is stale by build, retired at the quiet point a moved choice
-    // would retire it at, so its line is not needed (models/DriverChoice.tla Swap).
+    // before held. driverLine_ is carried from record version 2: the harness of the line an adopted driver runs is
+    // what judges whether its work is reported (models/DriverChoice.tla Swap, Accounted).
     Config config_;
     sync::DriverState state_;
     std::vector<std::string> queue_;    // the session's queue, as the store holds it once the output is committed
@@ -654,6 +674,7 @@ private:
     std::string driverAccount_;         // the account the driver alive was started under
     std::string driverCwd_;             // the directory it was started in
     std::string driverLine_;            // the drivers-file line it was started on (choiceMoved)
+    std::string waitShown_;             // the problem a start waits on, said once (startDriver)
     bool driverLimited_ = false;        // whether it was started limited
     std::vector<std::string> driverKeepsOut_;   // and, limited, the directories it was told to keep out
     std::string driverModel_;           // the model and effort it was told (empty: the harness's default)

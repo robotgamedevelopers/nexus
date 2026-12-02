@@ -164,7 +164,7 @@ int main() {
     subscriptions.refresh(table, 80004, sprintBus);
     CHECK(!subscriptions.addresses().contains("sprinter") && subscriptions.problem().empty());
 
-    // An AI's inbox follows its chosen driver line (ai-driver), never its harness's own: moved to a line that is not the
+    // An AI's inbox follows its chosen driver line (ai-uses), never its harness's own: moved to a line that is not the
     // launcher, it is released; a choice that does not read holds none; moved back, it is the launcher's again.
     revision = Initial;
     table.drivers["codex:direct"] = {"/direct", "{ai}"};
@@ -173,7 +173,7 @@ int main() {
         return !subscriptions.addresses().contains("review") && subscriptions.addresses().contains("guard");
     }));
     table.choices.erase("review");
-    table.choiceProblems["review"] = "line 9: an ai-driver line is `ai-driver <ai> <harness>[:<name>]`";
+    table.choiceProblems["review"] = "line 9: an ai-uses line is `ai-uses <ai> <harness>[:<name>]`";
     subscriptions.refresh(table, 120001);
     CHECK(!subscriptions.addresses().contains("review"));
     table.choiceProblems.clear();

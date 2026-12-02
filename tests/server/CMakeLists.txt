@@ -1390,28 +1390,33 @@ target_compile_options(drivers_input_test PRIVATE ${warnings})
 add_test(NAME drivers_unit_input_bound COMMAND drivers_input_test)
 set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
 
-# Each AI's choice of driver (`ai-driver`, models/DriverChoice.tla): a flip cuts no turn and ends no kept host, takes
+# Each AI's choice of driver (`ai-uses`, models/DriverChoice.tla): a flip cuts no turn and ends no kept host, takes
 # effect at that AI's next start (every start reads it), goes back the same way, never touches another AI, survives a
 # swap, is judged by the line it runs, and a chosen driver that cannot start is never replaced by the other line. In
-# memory. The same binary is the model's walk: its traces checked against DriverChoiceTrace.tla, and four faulty walks
-# rejected (a deadlock): two that write the file as before ai-driver (the harness's own line edited, the ai-driver line
-# never written) and two of the server itself (Drivers::Options::ChoiceFault: a start on the line read last, a moved
-# driver judged by the harness the file gives its AI now). Eleven reversed witnesses, each failing its property.
+# memory. A read that gives no driver changes nothing of a driver running or a turn open: it only makes the next start
+# wait (Supervisor::takeRead and the unresolved() gate; FieldsKept, ProblemEndsNothing). The same binary is the model's
+# walk: its traces checked against DriverChoiceTrace.tla, and six faulty walks rejected (a deadlock): two that write the
+# file as before ai-uses (the harness's own line edited, the ai-uses line never written) and four of the server itself
+# (Drivers::Options::ChoiceFault: a start on the line read last, a moved driver judged by the harness the file gives
+# its AI now, a read with a problem that blanks the supervisor's command, an adopted driver judged by its AI's harness
+# now). Fourteen reversed witnesses, each failing its property.
 add_executable(driver_choice_test driver_choice_test.cpp)
 target_link_libraries(driver_choice_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(driver_choice_test PRIVATE ${warnings})
 add_dependencies(model_checks driver_choice_test)
 foreach(group turn idle back other swap kept claude broken harness restart unreadable routes retired adopted
-        adopted-unreadable held-unreadable)
+        adopted-unreadable identity instance-dir reread-dir adopted-unknown removed-line start-waits)
     add_test(NAME drivers_unit_choice_${group} COMMAND driver_choice_test ${group})
     set_tests_properties(drivers_unit_choice_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
-# The spec: one AI on every path (33,632 states, under 1 s) and the primary conversation (1,152 states) per commit; two
-# AIs bounded by TwoSmall (370,624 states, 41 s) and the liveness of a retirement under the server's round (21,600
-# states, near 2 s) nightly. The safety witnesses and the code's six traces run per commit; the liveness witness
-# nightly, with the property it fails.
-tlc_test(tlc_driver_choice DriverChoice DriverChoice.cfg pass)
+# The spec: the primary conversation (1,152 states, under 1 s) per commit; one AI on every path, its adopted driver's
+# harness known (61,352 states, near 2 s) and not known (a version 1 swap record, the same), two AIs bounded by
+# TwoSmall (5,663,952 states, 4.5 min) and the liveness of a retirement under the server's round (36,896 states, near
+# 2 s) nightly. The safety witnesses and the code's six traces run per commit; the liveness witness nightly, with the
+# property it fails.
+tlc_test(tlc_driver_choice DriverChoice DriverChoice.cfg pass NIGHTLY)
 tlc_test(tlc_driver_choice_primary DriverChoice DriverChoicePrimary.cfg pass)
+tlc_test(tlc_driver_choice_unaccounted DriverChoice DriverChoiceUnaccounted.cfg pass NIGHTLY)
 tlc_test(tlc_driver_choice_two DriverChoice DriverChoiceTwo.cfg pass NIGHTLY)
 tlc_test(tlc_driver_choice_live DriverChoice DriverChoiceLive.cfg pass NIGHTLY)
 tlc_test(tlc_driver_choice_witness_flip_ends DriverChoice witnesses/WChoiceFlipEnds.cfg action PROPERTY FlipCutsNothing)
@@ -1431,19 +1436,28 @@ tlc_test(tlc_driver_choice_witness_file_harness DriverChoice witnesses/WChoiceFi
 tlc_test(tlc_driver_choice_witness_fallback DriverChoice witnesses/WChoiceFallback.cfg action PROPERTY StartsOnRead)
 tlc_test(tlc_driver_choice_witness_primary_reads DriverChoice witnesses/WChoicePrimaryReads.cfg action
          PROPERTY StartsOnRead)
+tlc_test(tlc_driver_choice_witness_problem_acts DriverChoice witnesses/WChoiceProblemActs.cfg action
+         PROPERTY ProblemEndsNothing)
+tlc_test(tlc_driver_choice_witness_problem_blanks DriverChoice witnesses/WChoiceProblemBlanks.cfg invariant
+         PROPERTY FieldsKept)
+tlc_test(tlc_driver_choice_witness_adopted_guess DriverChoice witnesses/WChoiceAdoptedGuess.cfg action
+         PROPERTY RetireCutsNoWork)
 foreach(seed 1 2 3 4 5 6)
     tlc_test(tlc_driver_choice_trace_seed_${seed} DriverChoiceTrace DriverChoiceTrace.cfg pass
              SIMPLEWALK driver_choice_test DATA DriverChoiceTraceData SEED ${seed} STEPS 400)
 endforeach()
 # Each faulty walk on a seed whose trace reaches the fault: the file-writing two at once (seed 1), a start on the line
-# read last at a failed start's retry after a flip (seed 5, record 44), a Claude driver retired at idle because its AI
-# now names codex, whose driver reports its work (seed 20, record 137).
-foreach(fault_seed shared:1 ignored:1 no-reread:5 file-harness:20)
-    string(REPLACE ":" ";" fs ${fault_seed})
+# read last at a failed start's retry after a flip (seed 5, record 44), a driver judged by the harness the file gives
+# its AI now (seed 19 of 800 steps, record 358), a problem that blanks the command (seed 2, record 36), an adopted
+# driver judged by its AI's harness now (seed 4, record 114).
+foreach(fault_seed_steps shared:1:400 ignored:1:400 no-reread:5:400 file-harness:19:800 problem-acts:2:400
+        adopted-guess:4:400)
+    string(REPLACE ":" ";" fs ${fault_seed_steps})
     list(GET fs 0 fault)
     list(GET fs 1 seed)
+    list(GET fs 2 steps)
     tlc_test(tlc_driver_choice_trace_faulty_${fault}_rejected DriverChoiceTrace DriverChoiceTrace.cfg deadlock
-             SIMPLEWALK driver_choice_test DATA DriverChoiceTraceData SEED ${seed} STEPS 400 FAULTY ${fault})
+             SIMPLEWALK driver_choice_test DATA DriverChoiceTraceData SEED ${seed} STEPS ${steps} FAULTY ${fault})
 endforeach()
 # Install (src/server/install.h, docs/builds.md "Install", models/Install.tla):
 #   unit   install_test (install_unit_*): the `processes` answer, the service managers' text (systemctl show, launchctl

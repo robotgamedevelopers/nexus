@@ -577,7 +577,7 @@ int Engine::run(const std::string& hash, Result& r) {
             cannot = "it runs outside " + now->name;
         } else if (!supervisorKeepsSwap(*now, &sw)) {
             cannot = now->name + "'s supervisor " + sw;
-        } else if (!buildStates(before_.build, kSwapFormatName, kSwapRecordVersion)) {
+        } else if (!buildStates(before_.build, kSwapFormatName, kSwapRecordOldest)) {   // written down to it
             cannot = "build " + before_.build + " takes no swap";
         }
     }

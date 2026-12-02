@@ -167,7 +167,8 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
 Supervisor::Snapshot Supervisor::snapshot() const {
     return Snapshot{state_, queue_, phase_, stage_, deadline_, openPrompt_, gathered_, childAgents_, harnessBusy_,
         wakeNext_, joinNext_, finished_, failed_, held_, noCredential_, turnErrored_, crashed_, down_, lastFailure_,
-        lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverCwd_, driverLimited_, driverKeepsOut_,
+        lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverLine_, driverCwd_, driverLimited_,
+        driverKeepsOut_,
         driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_, driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
         owed_, owedWork_, recoverAt_};
@@ -200,6 +201,7 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.limitRefusal_ = std::move(s.limitRefusal);
     sup.driverEmail_ = std::move(s.driverEmail);
     sup.driverAccount_ = std::move(s.driverAccount);
+    sup.driverLine_ = std::move(s.driverLine);
     sup.driverCwd_ = std::move(s.driverCwd);
     sup.driverLimited_ = s.driverLimited;
     sup.driverKeepsOut_ = std::move(s.driverKeepsOut);
@@ -245,12 +247,14 @@ Output Supervisor::adopted(Millis now) {
 bool Supervisor::staleQuiet() const {
     // A driver of the build before a swap, or one on a driver line its AI no longer has chosen
     // (models/DriverChoice.tla).
-    return (staleBuild_ || choiceMoved()) && staleReportsWork_ && !staleHeld_ && phase_ == Phase::Idle &&
+    // Never while the last read gave no driver (the rule): nothing could start in its place.
+    return !unresolved() && (staleBuild_ || choiceMoved()) && staleReportsWork_ && !staleHeld_ && phase_ == Phase::Idle &&
         state_.openTurn == 0 && state_.waiting.empty() && state_.continuationPrompt.empty() && childAgents_ == 0 &&
         !harnessBusy_ && !down_;
 }
 
 std::string Supervisor::staleKept() const {
+    if (unresolved() && alive()) return "nothing can start in its place until it reads";
     if ((!staleBuild_ && !choiceMoved()) || staleQuiet()) return {};
     if (!staleReportsWork_) return "its harness runs work between turns its driver does not report";
     if (staleHeld_) return "its AI says retire_at_idle false in ais.json";
@@ -280,12 +284,27 @@ Output Supervisor::retireStale(Millis now) {
     return finish();
 }
 
-Output Supervisor::configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now,
-                              std::string line) {
+// THE RULE, its one place (supervisor.h configure; models/DriverChoice.tla FieldsKept): a read with a problem records
+// the problem and nothing else; a read that gives a driver replaces the whole configuration and clears it.
+void Supervisor::takeRead(std::vector<std::string> command, std::string cwd, std::string line, std::string problem) {
+    if (!problem.empty()) {
+        config_.problem = std::move(problem);
+        return;
+    }
     config_.command = std::move(command);
+    config_.cwd = std::move(cwd);
     config_.line = std::move(line);
     config_.problem.clear();
-    config_.cwd = std::move(cwd);
+    waitShown_.clear();
+}
+
+bool Supervisor::fieldsKept() const {
+    return !alive() || unresolved() || (driverEmail_ == expectedEmail(config_.command) && driverCwd_ == config_.cwd);
+}
+
+Output Supervisor::configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now,
+                              std::string line, std::string problem) {
+    takeRead(std::move(command), std::move(cwd), std::move(line), std::move(problem));
     config_.configured = std::move(configured);
     advance(now);
     return finish();
@@ -486,8 +505,8 @@ sync::Activity Supervisor::activity() const {
     // nothing the harness does or will wake the AI with (models/RpcWake.tla GreyMeansStopped).
     if (state_.openTurn != 0 || harnessBusy_ || ((!state_.waiting.empty() || !state_.continuationPrompt.empty()) &&
             !state_.modelLimitPending && config_.here && config_.present) ||
-        phase_ == Phase::Starting || (owed_ && !creditsHeld() && !config_.command.empty() && config_.here &&
-                                      config_.present)) {
+        phase_ == Phase::Starting || (owed_ && !creditsHeld() && !readsNone() &&
+                                      config_.here && config_.present)) {
         return sync::Activity::Busy;
     }
     // Interrupted work waiting behind a model limit (the person's choice, LimitChoice.tla) is not "stopped, nothing
@@ -496,7 +515,10 @@ sync::Activity Supervisor::activity() const {
     if (state_.modelLimitPending) {
         return sync::Activity::Down;
     }
-    if (config_.command.empty() || !config_.here || !config_.present || (crashed_ && !down_) || turnErrored_) {
+    // No driver configured, or the last read gave none (unresolved: nothing new is taken or started, a driver alive
+    // only finishes what it has): down.
+    if (readsNone() || !config_.here || !config_.present ||
+        (crashed_ && !down_) || turnErrored_) {
         return sync::Activity::Down;
     }
     return sync::Activity::Idle;
@@ -519,7 +541,8 @@ sync::Activity Supervisor::shownActivity() const {
     // Down stays only for a break besides the credits: no driver configured, the AI's place or presence gone, a crash,
     // starts that keep failing, no login, a model limit waiting on the person's choice, or a turn that
     // ended in an error besides the limit (AGENTS.md: a harness that failed is red).
-    const bool broken = config_.command.empty() || !config_.here || !config_.present || crashed_ || down_ ||
+    const bool broken = readsNone() || !config_.here ||
+        !config_.present || crashed_ || down_ ||
         noCredential_ || state_.modelLimitPending || (turnErrored_ && !limitErrored_);
     return a == sync::Activity::Down && !broken ? sync::Activity::Idle : a;
 }
@@ -538,8 +561,8 @@ std::optional<Millis> Supervisor::deadline() const {
 // recovery is a turn the person did not type: while the credits are held it waits for their reset time.
 std::optional<Millis> Supervisor::recoveryDue() const {
     if (!owed_ || (phase_ != Phase::None && phase_ != Phase::Idle) || held_ || down_ || !config_.here ||
-        !config_.present || config_.command.empty() || creditsHeld()) {
-        return std::nullopt;
+        !config_.present || readsNone() || creditsHeld()) {
+        return std::nullopt;   // unresolved: its start would wait; it runs once a read gives a driver
     }
     return recoverAt_;
 }
@@ -1126,7 +1149,6 @@ Output Supervisor::exited(const std::string& how, Millis now) {
         // A start refused because the AI's driver does not resolve (its choice does not read: config_.problem) has no
         // program to run by hand: its cause says what to change in the file.
         const std::string fix = !lastFix_.empty() ? sentence(lastFix_)
-            : !config_.problem.empty() ? "Correct " + config_.configured + " as that says; it is read at each start."
             : "Check the driver configured in " + config_.configured + ", and run " + quoted(config_.command) +
               " by hand to see what it says.";
         effect(Effect::What::Notice, "nexus stopped starting " + config_.name + "'s driver after " +
@@ -1280,14 +1302,22 @@ void Supervisor::startDriver(Millis now) {
     if (phase_ != Phase::None || (state_.waiting.empty() && state_.continuationPrompt.empty()) || held_ || down_ || !config_.here || !config_.present) {
         return;
     }
-    // The choice as the drivers file says it now, read at this start, whatever brought it (a prompt, a recovery, a
-    // retry): the driver started is the line chosen at its start (models/DriverChoice.tla StartsOnRead). A file that
-    // names none now leaves no command: the start fails with why, and the other line never runs in its place.
+    // The whole configuration as the drivers file says it now, read at once at this start, whatever brought it (a
+    // prompt, a recovery, a retry): the driver started is the line and directory of its start (models/DriverChoice.tla
+    // StartsOnRead). A file that gives none now (a choice that does not read, a half-written edit) leaves the start
+    // waiting, with why, said once: never a failed start, never another line in its place. Drivers::serve reads it
+    // again each second, and a read that gives a driver starts it (models/DriverChoice.tla Start, Reload).
     if (config_.reread) {
         Reread r = config_.reread();
-        config_.command = std::move(r.command);
-        config_.line = r.problem.empty() ? std::move(r.line) : std::string(kNoDriverLine);
-        config_.problem = std::move(r.problem);
+        takeRead(std::move(r.command), std::move(r.cwd), std::move(r.line), std::move(r.problem));
+    }
+    if (unresolved()) {
+        if (waitShown_ != config_.problem) {
+            waitShown_ = config_.problem;
+            out_.startWaits = config_.name + "'s driver waits to start: " + sentence(config_.problem) +
+                " It starts once " + config_.configured + " gives it one; the file is read each second.";
+        }
+        return;
     }
     childAgents_ = 0;
     harnessBusy_ = false;
@@ -1485,7 +1515,7 @@ void Supervisor::batchBus() {
 // number of prompts, each within it). What does not fit is taken the same way next, so each queued prompt still goes
 // once and in order. One that cannot be written leaves with its notice, as above.
 void Supervisor::take() {
-    while (joinNext_ && !config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ &&
+    while (joinNext_ && !readsNone() && state_.openTurn == 0 && state_.waiting.empty() && !held_ &&
            !down_ && config_.here && config_.present && !queue_.empty()) {
         std::string joined;
         std::size_t parts = 0;
@@ -1522,7 +1552,7 @@ void Supervisor::take() {
     if (queue_.empty()) {
         joinNext_.reset();
     }
-    while (!config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ && !down_ &&
+    while (!readsNone() && state_.openTurn == 0 && state_.waiting.empty() && !held_ && !down_ &&
            config_.here && config_.present && !queue_.empty()) {
         std::string text = std::move(queue_.front());
         queue_.erase(queue_.begin());
@@ -1546,13 +1576,16 @@ void Supervisor::take() {
 // the harness's default, which a settings line cannot say: the next one starts on the defaults. So is any while the
 // AI is not in ais.json. A turn open runs to its end first.
 void Supervisor::retire(Millis now) {
-    const bool changedIdentity = driverEmail_ != expectedEmail(config_.command);
+    // The identity, directory and line the driver is compared with are the last read that gave a driver: never a read
+    // that gave none (the rule, configure), so a problem neither stops its turn nor ends it here.
+    const bool resolved = !unresolved();
+    const bool changedIdentity = resolved && driverEmail_ != expectedEmail(config_.command);
     if (changedIdentity && driverAccount_ == config_.account && phase_ == Phase::Working) {
         stopOpen(now);
     }
     const bool cleared = (!driverModel_.empty() && config_.model.empty()) ||
         (!driverEffort_.empty() && config_.effort.empty());
-    if (phase_ == Phase::Idle && (driverAdmin_ != (config_.admin && !config_.limited) || changedIdentity || driverAccount_ != config_.account || driverCwd_ != config_.cwd || !config_.here ||
+    if (phase_ == Phase::Idle && (driverAdmin_ != (config_.admin && !config_.limited) || changedIdentity || driverAccount_ != config_.account || (resolved && driverCwd_ != config_.cwd) || !config_.here ||
                                   driverLimited_ != config_.limited ||
                                   (driverLimited_ && driverKeepsOut_ != config_.keepsOut) || !config_.present ||
                                   cleared)) {
@@ -1570,7 +1603,7 @@ driver::Send Supervisor::sendOf(std::uint64_t turn, const std::string& prompt) c
 // driver started for a waiting prompt, or the prompt written to an idle one.
 void Supervisor::advance(Millis now) {
     if (state_.modelLimitPending || awaitingRotation() ||
-        (!state_.continuationPrompt.empty() && config_.command.empty())) {
+        (!state_.continuationPrompt.empty() && readsNone())) {
         return;
     }
     if (state_.continuationPrompt.empty()) {

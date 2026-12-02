@@ -560,17 +560,24 @@ void refusals() {
     CHECK(o.exit == kExitRefused && has(o.err, "store-record") && has(o.err, "could not read"));
     CHECK(pointer().first == ha);
     // The drivers file's rule: a build from before each AI's choice of driver (no drivers-file format) is never made
-    // current while the drivers file has an ai-driver line; with the line gone, it is.
+    // current while the drivers file has an ai-uses line; with the line gone, it is.
     std::string before = thisBuildFormats();
     before.erase(before.find("format drivers-file"));
     const fs::path pre = makeTree("pre", "program pre", "driver pre", before);
     CHECK(run({"place", pre.string(), "--evidence", evidenceFor(pre, "pre").string()}).exit == kExitOk);
     writeFile(fs::path(serverDir) / "drivers", "driver codex /bin/rpc\ndriver codex:native /bin/n\nai ada codex\n"
-                                               "ai-driver ada codex:native\n");
+                                               "ai-uses ada codex:native\n");
     o = run({"current", hashOf(pre)});
     CHECK(o.exit == kExitRefused && has(o.err, "drivers-file up to version 1") && has(o.err, "/drivers line 2") &&
-          has(o.err, "Remove the ai-driver and named driver lines first"));
+          has(o.err, "Remove the ai-uses and named driver lines first"));
     CHECK(pointer().first == ha);
+    // A drivers file that cannot be read is never taken for none: it is not known which builds read it.
+    fs::permissions(fs::path(serverDir) / "drivers", fs::perms::none);
+    o = run({"current", hashOf(pre)});
+    CHECK(o.exit == kExitFailed && has(o.err, "cannot read " + (fs::path(serverDir) / "drivers").string()) &&
+          has(o.err, "make it readable, then run this again"));
+    CHECK(pointer().first == ha);
+    fs::permissions(fs::path(serverDir) / "drivers", fs::perms::owner_read | fs::perms::owner_write);
     writeFile(fs::path(serverDir) / "drivers", "driver codex /bin/rpc\nai ada codex\n");
     o = run({"current", hashOf(pre)});
     CHECK(o.exit == kExitOk && pointer().first == hashOf(pre));

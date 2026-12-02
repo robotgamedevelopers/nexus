@@ -98,6 +98,7 @@ Supervisor::Snapshot fullSnapshot() {
     s.limitRefusal = "lr";
     s.driverEmail = "e@x";
     s.driverAccount = "acct";
+    s.driverLine = "codex:native";
     s.driverCwd = "/w";
     s.driverLimited = true;
     s.driverKeepsOut = {"/k1", "/k2"};
@@ -170,7 +171,7 @@ SwapRecord fullRecord() {
 void testCodec() {
     const SwapRecord r = fullRecord();
     const std::string text = encodeSwapRecord(r);
-    CHECK(text.rfind("nexus-swap 1\n", 0) == 0);
+    CHECK(text.rfind("nexus-swap 2\n", 0) == 0);
     CHECK(text.size() >= 4 && text.substr(text.size() - 4) == "end\n");
     SwapRecord back;
     std::string why;
@@ -215,10 +216,26 @@ std::string replaced(std::string text, const std::string& from, const std::strin
 
 void testRefusals() {
     const std::string good = encodeSwapRecord(fullRecord());
+    // A version 1 record (a build before each supervisor's driver-line) reads whole, each line empty: its adopted
+    // drivers run a harness this server cannot know (Drivers::adoptedHarness).
+    {
+        std::string v1 = replaced(good, "nexus-swap 2\n", "nexus-swap 1\n");
+        for (std::size_t at; (at = v1.find("\ndriver-line ")) != std::string::npos;)
+            v1.erase(at + 1, v1.find('\n', at + 1) - at);   // every session's line, as version 1 wrote none
+        SwapRecord old, lined = fullRecord();
+        std::string why;
+        CHECK(decodeSwapRecord(v1, &old, &why));
+        lined.sessions[0].sup.driverLine.clear();
+        CHECK(old == lined);
+        CHECK(encodeSwapRecord(fullRecord(), 1) == v1);   // written down to a target that reads only version 1
+        CHECK(encodeSwapRecord(fullRecord(), 2) == good);
+    }
     refused("", "not a swap record", __LINE__);
     refused("hello\n", "not a swap record", __LINE__);
-    refused(replaced(good, "nexus-swap 1\n", "nexus-swap 2\n"), "version 2", __LINE__);
-    refused(replaced(good, "nexus-swap 1\n", "nexus-swap 01\n"), "version 01", __LINE__);
+    refused(replaced(good, "nexus-swap 2\n", "nexus-swap 3\n"), "version 3", __LINE__);
+    refused(replaced(good, "nexus-swap 2\n", "nexus-swap 02\n"), "version 02", __LINE__);
+    // Not optional at version 2.
+    refused(replaced(good, "\ndriver-line codex:native\n", "\n"), "where `driver-line` was due", __LINE__);
     refused(good.substr(0, good.size() - 4), "where `end` was due", __LINE__);
     refused(good.substr(0, good.size() - 1), "`end` has no newline", __LINE__);
     refused(good + "end\n", "goes on after its `end`", __LINE__);
@@ -261,7 +278,7 @@ void testRefusals() {
     refused(replaced(good, "\nfrom abc123\n", "\nfrom\n"), "has no value", __LINE__);
     // The binary to go back to reads from any version, and from nothing else.
     CHECK(swapRecordBinary(good) == "/srv/builds/abc123/bin/nexus-server");
-    CHECK(swapRecordBinary(replaced(good, "nexus-swap 1\n", "nexus-swap 7\n")) == "/srv/builds/abc123/bin/nexus-server");
+    CHECK(swapRecordBinary(replaced(good, "nexus-swap 2\n", "nexus-swap 7\n")) == "/srv/builds/abc123/bin/nexus-server");
     CHECK(swapRecordBinary("nexus-swap 7\nfrom x\nbinary /b\nwhatever comes later\n") == "/b");
     CHECK(swapRecordBinary("").empty());
     CHECK(swapRecordBinary("hello\nfrom x\nbinary /b\n").empty());

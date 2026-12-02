@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -78,9 +79,12 @@ void testDecisions() {
     CHECK(readsSwapRecord(kSwapRecordVersion));
     CHECK(!readsSwapRecord(kSwapRecordVersion + 1));
     CHECK(!readsSwapRecord(kSwapRecordOldest - 1));
+    // And a target that writes an older version is written down to: the latest both read.
     for (std::uint32_t writes = 0; writes <= kSwapRecordVersion + 2; ++writes) {
         const builds::Formats target{{std::string(kSwapFormatName), writes, writes}};
-        CHECK(takesSwap(target) == readsSwapRecord(kSwapRecordVersion, writes));
+        CHECK(takesSwap(target) == (writes >= kSwapRecordOldest));
+        CHECK(swapRecordVersionFor(target) == (writes < kSwapRecordOldest ? 0 : std::min(writes, kSwapRecordVersion)));
+        if (takesSwap(target)) CHECK(readsSwapRecord(swapRecordVersionFor(target), writes));
     }
 
     // swapPointRefusal: each block named; at a swap point, empty.
@@ -201,8 +205,14 @@ void testTarget() {
 
     std::string binary;
     std::string why;
-    CHECK(swapTarget(serverDir, "", good, &binary, &why));
-    CHECK(binary == serverDir + "/builds/" + good + "/bin/nexus-server");
+    std::uint32_t version = 0;
+    CHECK(swapTarget(serverDir, "", good, &binary, &why, &version));
+    CHECK(binary == serverDir + "/builds/" + good + "/bin/nexus-server" && version == kSwapRecordVersion);
+    // A build that reads only version 1 (before the record carried each driver's line) is swapped to, the record
+    // written down to version 1: a rollback still hands its drivers over.
+    const std::string one = place(work, serverDir, "one", without(formats, kSwapFormatName) +
+                                  "format server-swap 1 1\n", true);
+    CHECK(swapTarget(serverDir, "", one, &binary, &why, &version) && version == 1);
 
     binary.clear();
     CHECK(!swapTarget(serverDir, "", "not-a-hash", &binary, &why));

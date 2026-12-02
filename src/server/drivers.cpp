@@ -30,6 +30,10 @@ namespace nexus::server {
 
 namespace {
 
+// The line a supervisor is given for a read with a problem under the walk's ProblemActs fault (Drivers::takeRead), as
+// before the second cold read. Never a line's name: those are lowercase letters, digits, - and one colon.
+constexpr const char* kProblemActsLine = "(none)";
+
 // posix_spawn's way to start a child with no descriptor of ours but the ones its file actions name: on macOS the flag
 // POSIX_SPAWN_CLOEXEC_DEFAULT (and addinherit_np for one to keep as it is); on Linux, glibc's addclosefrom_np(3) after
 // the other file actions, which leaves 0 to 2 as they are.
@@ -89,6 +93,7 @@ void append(Output& into, Output from) {
     if (from.answeredOn) into.answeredOn = from.answeredOn;
     into.staleRetired = into.staleRetired || from.staleRetired;
     into.choiceRetired = into.choiceRetired || from.choiceRetired;
+    if (!from.startWaits.empty()) into.startWaits = from.startWaits;
     into.taken += from.taken;
 }
 
@@ -401,7 +406,13 @@ ResolvedDriver Drivers::resolve(sync::SessionId id) const {
         if (!table.primary->resume.empty() && stored->driver.nextTurn == 1 && stored->driver.session.empty())
             r.command.insert(r.command.end(), {"--resume", table.primary->resume});
     }
-    if (!r.problem.empty() || stored == nullptr) {
+    if (stored == nullptr) {
+        return r;
+    }
+    if (!r.problem.empty()) {
+        // The instance's directory comes with a problem too: a supervisor made now (an adoption, a server start) starts
+        // from the directory its AI works in, never the drivers file's (the second cold read, 2026-12-01).
+        if (const accounts::Instance* in = instanceOf(stored->info)) r.cwd = in->dir;
         return r;
     }
     const sync::SessionInfo& info = stored->info;
@@ -651,12 +662,20 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
         c.autoAccount = stored->info.autoAccount;
     }
     c.command = driver.command;
-    c.line = driver.problem.empty() ? driver.line : std::string(kNoDriverLine);
-    // Each start reads the AI's driver again (Supervisor::startDriver): the line chosen at that start runs.
+    c.line = driver.line;
+    c.problem = driver.problem;   // made while the AI's driver does not read: the rule holds from the start
+    if (options_.choiceFault == Options::ChoiceFault::ProblemActs && !driver.problem.empty()) {
+        c.line = kProblemActsLine;
+        c.problem.clear();
+    }
+    // Each start reads the AI's whole configuration again (Supervisor::startDriver): the line and directory of that
+    // start run.
     if (options_.choiceFault != Options::ChoiceFault::NoReread)
         c.reread = [this, id] {
             const ResolvedDriver r = resolve(id);
-            return Reread{r.problem.empty() ? r.command : std::vector<std::string>{}, r.line, r.problem};
+            if (options_.choiceFault == Options::ChoiceFault::ProblemActs && !r.problem.empty())
+                return Reread{{}, kProblemActsLine, slots_.contains(id) ? slots_.at(id).sup.cwd() : r.cwd, {}};
+            return Reread{r.command, r.line, r.cwd, r.problem};
         };
     c.cwd = driver.cwd;
     c.keepsOut = keepsOut();
@@ -727,13 +746,10 @@ Supervisor& Drivers::pending(sync::SessionId id, const ResolvedDriver& driver, M
     auto it = slots_.find(id);
     if (it != slots_.end()) {
         pendingSup_ = it->second.sup;
-        // An AI whose driver no longer resolves has none: what is queued stays queued until it has one again. Its
-        // directory stays the session's: a driver that does not resolve, or whose AI is out of ais.json (so
-        // its instances are not read), names none, and a driver already running or waiting there is not moved by it.
-        const bool none = !driver.problem.empty();
-        const bool keepCwd = none || !listed(id);
-        append(pendingOut_, pendingSup_->configure(none ? std::vector<std::string>{} : driver.command,
-            keepCwd ? pendingSup_->cwd() : driver.cwd, options_.table, now, none ? std::string(kNoDriverLine) : driver.line));
+        // An AI whose driver no longer resolves has none: what is queued stays queued until it has one again, and the
+        // driver running is not touched (the rule, Supervisor::configure). One whose AI is out of ais.json (so its
+        // instances are not read) keeps the directory it has: a driver running or waiting there is not moved by it.
+        append(pendingOut_, takeRead(*pendingSup_, driver, listed(id) ? driver.cwd : pendingSup_->cwd(), now));
     } else {
         const sync::StoredSession* stored = store_.find(id);
         pendingSup_.emplace(config(id, driver), stored != nullptr ? stored->driver : sync::DriverState{}, now,
@@ -972,7 +988,7 @@ Output Drivers::syncSlot(sync::SessionId id, Supervisor& sup, Millis now) {
     if (r.problem.empty()) {
         unresolved_.erase(id);
     } else {
-        unresolved_.insert(id);
+        markUnresolved(id);
     }
     const bool none = !r.problem.empty();
     std::string dir;
@@ -991,11 +1007,11 @@ Output Drivers::syncSlot(sync::SessionId id, Supervisor& sup, Millis now) {
         append(out, sup.setPlace(dir, false, now));
     }
     if (none) {
-        append(out, sup.configure({}, dir, options_.table, now, kNoDriverLine));
+        append(out, takeRead(sup, r, dir, now));   // the problem only: the driver running keeps its fields
     }
     append(out, sup.setOptions(s->info.model, s->info.effort, now));
     sup.acceptModelChoice(s->driver);
-    append(out, sup.setAccount(s->info.account, now, s->info.autoAccount, &r.command));
+    append(out, sup.setAccount(s->info.account, now, s->info.autoAccount, none ? nullptr : &r.command));
     append(out, sup.setLimited(limitedOf(s->info), now));
     append(out, sup.setAdmin(adminOf(s->info), now));
     append(out, sup.setKeepsOut(keepsOut(), now));
@@ -1136,7 +1152,7 @@ bool Drivers::showResolved(sync::SessionId id, const ResolvedDriver& driver) {
     if (driver.problem.empty()) {
         unresolved_.erase(id);
     } else {
-        unresolved_.insert(id);
+        markUnresolved(id);
     }
     auto it = slots_.find(id);
     const Millis now = options_.clock();
@@ -1152,10 +1168,17 @@ bool Drivers::showResolved(sync::SessionId id, const ResolvedDriver& driver) {
         slots_.emplace(id, Slot(Supervisor(config(id, driver), stored->driver, now, &out, stored->queue)));
         return run(id, std::move(out), now, false);
     }
-    const bool none = !driver.problem.empty();
     Supervisor& sup = it->second.sup;
-    return run(id, sup.configure(none ? std::vector<std::string>{} : driver.command, none ? sup.cwd() : driver.cwd,
-        options_.table, now, none ? std::string(kNoDriverLine) : driver.line), now, false);
+    return run(id, takeRead(sup, driver, driver.cwd, now), now, false);
+}
+
+// A read of the session's driver given to its supervisor: a problem alone, or the whole configuration
+// (Supervisor::configure, the rule). Under the walk's ProblemActs fault, as before the second cold read: a problem
+// blanks the command and line, and the supervisor compares the blanks with the driver running.
+Output Drivers::takeRead(Supervisor& sup, const ResolvedDriver& driver, const std::string& cwd, Millis now) {
+    if (options_.choiceFault == Options::ChoiceFault::ProblemActs && !driver.problem.empty())
+        return sup.configure({}, sup.cwd(), options_.table, now, kProblemActsLine);
+    return sup.configure(driver.command, cwd, options_.table, now, driver.line, driver.problem);
 }
 
 bool Drivers::shutdown(Millis now) {
@@ -1258,7 +1281,7 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
         if (r.problem.empty()) {
             unresolved_.erase(id);
         } else {
-            unresolved_.insert(id);
+            markUnresolved(id);
         }
         hub_->setActivity(id, r.problem.empty() && listed(id) ? sync::Activity::Idle : sync::Activity::Down);
     }
@@ -1296,6 +1319,18 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
         }
         if (!run(id, std::move(out), now, false)) {
             *why = "the store failed while session " + std::to_string(id) + "'s driver from the build before was retired";
+            return false;
+        }
+    }
+    // A session whose start waited for a read that gives a driver (Supervisor::unresolved) has none to adopt, and
+    // the swap record does not carry its problem: this image reads it now, and the read starts it, or leaves it
+    // waiting on the problem, read again each second (models/DriverChoice.tla Swap).
+    for (auto& [id, t] : slots_) {
+        if (t.proc || t.sup.alive() || (t.sup.state().waiting.empty() && t.sup.state().continuationPrompt.empty()))
+            continue;
+        const ResolvedDriver r = resolve(id);
+        if (!run(id, takeRead(t.sup, r, r.cwd, now), now, false)) {
+            *why = "the store failed while session " + std::to_string(id) + "'s waiting start was read again";
             return false;
         }
     }
@@ -1426,12 +1461,12 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
             log(id, "the driver's credential: " + std::string(driver::billingName(o.credential->billing)) +
                 (o.credential->plan.empty() ? std::string() : " (" + o.credential->plan + ")"));
         }
+        if (!o.startWaits.empty()) log(id, o.startWaits);
         if (o.staleRetired && o.choiceRetired) {
             const Slot& r = slots_.at(id);
             log(id, "driver " + (r.proc ? std::to_string(r.proc->pid) : std::string("(none)")) +
-                " retired at idle: it runs " + r.sup.driverLine() + ", and " + aiOf(id) +
-                (r.sup.line() == kNoDriverLine ? std::string("'s choice of driver does not read now; nothing starts "
-                    "until it does") : " has chosen " + r.sup.line() + " since; the next start runs that"));
+                " retired at idle: it runs " + r.sup.driverLine() + ", and " + aiOf(id) + " has chosen " +
+                r.sup.line() + " since; the next start runs that");
         } else if (o.staleRetired) {
             const Slot& r = slots_.at(id);
             log(id, "driver " + (r.proc ? std::to_string(r.proc->pid) : std::string("(none)")) +
@@ -1452,6 +1487,8 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
             queue.push_back(std::move(m));
         }
     }
+    // A start that waits for a read that gives a driver (Supervisor::unresolved) is read again each second (serve).
+    if (slots_.at(id).sup.unresolved()) markUnresolved(id);
     if (showOpen(id, slots_.at(id)) && changed != nullptr) {
         *changed = true;
     }
@@ -1471,12 +1508,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 more.push_back(t.sup.exited("could not be started: " + refused, now));
                 return;
             }
-            if (c.argv.empty() && !t.sup.configProblem().empty()) {
-                // Read at this start, the file names no driver for the AI: never the other line in its place.
-                log(id, "the driver was not started: " + t.sup.configProblem());
-                more.push_back(t.sup.exited("could not be started: " + t.sup.configProblem(), now));
-                return;
-            }
+
             auto proc = std::make_unique<Process>();
             std::string why;
             proc->pid = host_->spawn(c.argv, wallEnv(c.argv), &proc->in, &proc->out, &why);
@@ -1948,16 +1980,20 @@ std::string Drivers::sessionHarness(sync::SessionId id) const {
     return harnessOf(table, aiName, accountHarness(aiName, stored->info.account));
 }
 
-// The harness an adopted driver runs, which judges whether it reports all its work: the provider of the account it was
-// started on (an account runs on its provider's harness only), so that an AI whose harness the file has changed since
-// keeps a driver of the old harness judged by that harness. The swap record does not carry the line it was started on:
-// a driver started on no account is judged by the harness the file gives its AI now (docs/roadmap.sexp,
-// t-dep-l0-swap-line).
+// The harness an adopted driver runs, which judges whether it reports all its work: the harness of the drivers-file line
+// it was started on, which the swap record carries from version 2; from a version 1 record, the provider of the account
+// it was started on (an account runs on its provider's harness only). Never what the file says of its AI now, which a
+// change of its ai line moves. A driver from a version 1 record started on no account, or on one ais.json no longer
+// holds, runs a harness the server cannot know: empty, judged as not reporting its work, kept until its next start
+// (models/DriverChoice.tla Accounted).
 std::string Drivers::adoptedHarness(sync::SessionId id, const Supervisor& sup) const {
+    if (!sup.driverLine().empty() && options_.choiceFault != Options::ChoiceFault::AdoptedGuess)
+        return harnessOfLine(sup.driverLine());
     const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
     const accounts::Account* held = registry != nullptr && !sup.driverAccount().empty() ?
         registry->account(sup.driverAccount()) : nullptr;
-    return held != nullptr ? held->provider : sessionHarness(id);
+    if (held != nullptr) return held->provider;
+    return options_.choiceFault == Options::ChoiceFault::AdoptedGuess ? sessionHarness(id) : std::string();
 }
 
 bool Drivers::retireAtIdleOf(sync::SessionId id) const {
@@ -1969,21 +2005,23 @@ bool Drivers::retireAtIdleOf(sync::SessionId id) const {
 std::vector<std::string> Drivers::staleReport() const {
     std::vector<std::string> lines;
     for (const auto& [id, t] : slots_) {
-        if (!t.proc || (!t.sup.staleBuild() && !t.sup.choiceMoved())) {
+        if (!t.proc || (!t.sup.staleBuild() && !t.sup.choiceMoved() && !t.sup.unresolved())) {
             continue;
         }
         Supervisor judged = t.sup;   // judged now as retireStale judges it, by the line it runs and ais.json
         judge(id, judged);
         std::string why = judged.staleKept();
+        if (t.sup.staleBuild() && !t.sup.unresolved() && adoptedHarness(id, t.sup).empty())
+            why = "its harness is not known (its AI has no account), so its work may not be reported";
         if (why.empty()) {
             why = waitsForSecret(id) ? "it waits for a secret it asked for" : "it is being retired";
         }
-        // What it runs that is not what the AI would start now: the build before a swap, or a driver line its AI no
-        // longer has chosen (models/DriverChoice.tla Moved).
+        // What it runs that is not what the AI would start now: the build before a swap, a driver line its AI no
+        // longer has chosen (models/DriverChoice.tla Moved), or a line kept while its AI's driver does not read.
         const std::string runs = t.sup.staleBuild()
             ? "runs build " + (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_)
-            : "runs driver " + t.sup.driverLine() + (t.sup.line() == kNoDriverLine
-                ? std::string(", and its AI's choice does not read now") : ", chosen now " + t.sup.line());
+            : "runs driver " + t.sup.driverLine() + (t.sup.unresolved()
+                ? std::string(", and its AI's driver does not read now") : ", chosen now " + t.sup.line());
         const std::string harness = t.sup.driverLine().empty() ? sessionHarness(id) : harnessOfLine(t.sup.driverLine());
         lines.push_back("session " + std::to_string(id) + " " + aiOf(id) + " (" + harness + "): driver " +
                         std::to_string(t.proc->pid) + " " + runs + ", kept: " + why);

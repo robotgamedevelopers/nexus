@@ -24,7 +24,7 @@
 //        nexus-server drain [--dir DIR]   asks the running server to finish open turns and exit for a handover
 //        nexus-server status [--dir DIR]  asks the running server: SERVING, and the build it runs from
 //        nexus-server stale [--dir DIR]   the drivers an install adopted from an older build, or started on a
-//                                         driver line their AI no longer has chosen (ai-driver), that still run,
+//                                         driver line their AI no longer has chosen (ai-uses), that still run,
 //                                         and why each is kept (docs/builds.md, "The swap")
 //        nexus-server builds <verb> ... [--dir DIR]
 //                                         the installed builds under DIR/builds (server/builds.h, docs/builds.md):

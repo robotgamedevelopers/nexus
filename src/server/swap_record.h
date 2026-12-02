@@ -86,7 +86,9 @@ struct SwapRecord {
     std::vector<int> descriptors() const;
 };
 
-std::string encodeSwapRecord(const SwapRecord& record);
+// The record's text in `version` (kSwapRecordOldest to kSwapRecordVersion): the target's own when it reads only an
+// older one (swapRecordVersionFor). Version 1 leaves out each supervisor's driver-line.
+std::string encodeSwapRecord(const SwapRecord& record, std::uint32_t version = kSwapRecordVersion);
 
 // False, with why (naming the line), for anything but a whole record of this version: a version other than
 // kSwapRecordVersion, a key out of its place, a value that does not read, a descriptor named twice, a session named

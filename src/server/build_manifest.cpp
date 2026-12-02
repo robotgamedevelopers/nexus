@@ -297,7 +297,7 @@ std::uint32_t driversFileNeeds(std::string_view text, std::size_t* line) {
             return w;
         };
         const std::string_view first = word();
-        if (first == "ai-driver" || (first == "driver" && word().find(':') != std::string_view::npos)) {
+        if (first == "ai-uses" || (first == "driver" && word().find(':') != std::string_view::npos)) {
             if (line != nullptr) *line = number;
             return kDriversFileVersion;
         }
@@ -313,9 +313,10 @@ std::string driversFileRefusal(const Formats& target, const std::string& targetH
     if (t != nullptr && t->writes >= kDriversFileVersion) return {};
     return "build " + targetHash + " does not read each AI's choice of driver (it reads " + kDriversFileFormat +
            " up to version " + std::to_string(t == nullptr ? 1 : t->writes) + "), and " + path + " line " +
-           std::to_string(line) + " is an ai-driver or named driver line: that build would refuse the primary "
-           "conversation and start each AI that chose a driver on its harness's own line. Remove the ai-driver and "
-           "named driver lines first (each AI then runs its harness's own line), or choose a build that reads them";
+           std::to_string(line) + " is an ai-uses or named driver line: that build would refuse the primary "
+           "conversation and start each AI that chose a driver on its harness's own line, so it is refused. Remove "
+           "the ai-uses and named driver lines first (each AI then runs its harness's own line), or choose a build "
+           "that reads them, then run this again";
 }
 
 std::string diskFormatsRefusal(const Formats& target, const std::string& targetHash, const DiskFormats& disk) {

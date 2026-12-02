@@ -60,7 +60,7 @@ constexpr std::size_t kProbeOutputBytes = 64 * 1024;
 struct Subject {
     std::string name;
     std::string harness;            // the drivers file's `ai` line's, else its account's provider; empty: none
-    std::string driverLine;         // the driver line it runs: its ai-driver choice, else its harness (the fixes name it)
+    std::string driverLine;         // the driver line it runs: its ai-uses choice, else its harness (the fixes name it)
     bool harnessFromAccount = false;
     std::vector<std::string> command;   // its chosen driver line (driverLine), placeholders filled, --account bound
     std::string driverProblem;      // why it has no driver (empty: it has one)

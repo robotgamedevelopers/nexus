@@ -186,7 +186,9 @@ window               pr       -                                              -  
 # 2026-12-01, each AI's choice of driver: the catch-all window job gains two instances of DriverChoice.tla (one AI,
 # the primary), ten reversed witnesses and ten trace checks of driver_choice_test (six seeds, four faulty walks), about
 # 1 s each, about 30 core-seconds with TLC's start: 11 slices. Its two-AI and liveness instances and the liveness
-# witness are model_nightly.
+# witness are model_nightly. Its second cold read (the rule that a read with no driver changes nothing running): the
+# one-AI instance, at 61,352 states near 2 s, and its twin with no adopted harness known go nightly; the job gains three
+# reversed witnesses and two faulty walks, about 1 s each, within the slices it has.
 pack models-store            store-lock relay
 pack models-journal          accounts-rest journal
 pack models-supervisor       supervisor-rest supervisor-ai-rest supervisor-stale

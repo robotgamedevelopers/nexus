@@ -884,12 +884,13 @@ SwapPoint Server::swapPoint() const {
 void Server::swapNow() {
     const std::string target = std::exchange(swapTarget_, std::string());
     const std::string binary = std::exchange(swapBinary_, std::string());
+    std::uint32_t swapVersion = kSwapRecordVersion;   // the target's, when it reads only an older one
     // The target checked again now, as it was when the swap was asked (placed, whole, tested, taking a swap): a prune
     // or a damaged file since then is found here, with nothing closed yet, and the swap given up as an exec that fails
     // is: this server serves on and drains.
     {
         std::string why;
-        if (!swapTargetStill(paths_.dir, paths_.build, target, binary, &why)) {
+        if (!swapTargetStill(paths_.dir, paths_.build, target, binary, &why, &swapVersion)) {
             std::fprintf(stderr, "nexus-server: the swap to build %s is given up at its swap point: %s; this server "
                 "serves on and drains, and nothing it runs has ended\n", target.c_str(),
                 why.c_str());
@@ -923,7 +924,7 @@ void Server::swapNow() {
     record.sessions = drivers_->swapSessions();
     record.services = services_->snapshot();
     std::string why;
-    const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record), &why);
+    const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record, swapVersion), &why);
     if (fd >= 0 && closeOnExec(record.descriptors(), false, &why) && closeOnExec({fd}, false, &why)) {
         std::fflush(stderr);
         execSwap(swapArgv(binary, paths_.dir, fd, false), &why);
@@ -1811,14 +1812,11 @@ std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot
         std::ostringstream contents;
         contents << file.rdbuf();
         const auto table = parseDriverTable(contents.str(), paths_.home);
-        const auto configured = table.drivers.find("codex");
-        if (configured == table.drivers.end()) return std::nullopt;
-        const auto& words = configured->second;
+        const std::vector<std::string>* configured = codexUsageLine(table);
+        if (configured == nullptr) return std::nullopt;
+        const auto& words = *configured;
         const auto module = std::find(words.begin(), words.end(), "nexus_rpc.driver");
-        if (module == words.end() || module - words.begin() < 3 || module[-1] != "-m" ||
-            module[-2] != "-I" || !module[-3].starts_with('/')) return std::nullopt;
         const auto binary = std::find(module, words.end(), "--binary");
-        if (binary == words.end() || std::next(binary) == words.end()) return std::nullopt;
         return nexus::Command{module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
                               "--account", slot.name}, "Codex subscription usage"};
     }
@@ -3402,8 +3400,8 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
                         "docs/accounts.md adds AIs)\n",
                         table.primary->harness.c_str(), table.primary->account.c_str(), table.primary->cwd.c_str(),
                         p.log.c_str());
-        // Lines that change no AI's driver are said, each with its fix, as warnings: an ai-driver line naming an AI not
-        // yet added (written before the AI is, it applies once it is), a named driver line or a bare ai-driver line that
+        // Lines that change no AI's driver are said, each with its fix, as warnings: an ai-uses line naming an AI not
+        // yet added (written before the AI is, it applies once it is), a named driver line or a bare ai-uses line that
         // does not read. None makes an AI not ready, so none fails the check; a line that does is in an AI's row.
         for (const std::string& line : unknownChoiceAIs(table, p.drivers, [&rows](const std::string& name) {
                  return std::any_of(rows.begin(), rows.end(), [&name](const health::Row& r) { return r.name == name; });

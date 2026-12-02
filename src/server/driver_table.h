@@ -12,8 +12,8 @@
 //   primary-driver <harness> <absolute program> [<arguments>...]    its own command, independent of named AIs
 //   primary-resume <harness session ID>           optional existing session verified by the installer
 //   driver <harness>:<name> <program> [<argument>...]   a named alternative driver of the harness, used only by
-//                                                  the AIs an ai-driver line moves to it
-//   ai-driver <ai> <harness>[:<name>]             which driver line the AI's next start uses: the named one, or
+//                                                  the AIs an ai-uses line moves to it
+//   ai-uses <ai> <harness>[:<name>]                which driver line the AI's next start uses: the named one, or
 //                                                  the harness's own (the same as no line: how to go back)
 // The choice is per AI and read at each start (docs/driver-protocol.md "Choosing an AI's driver";
 // models/DriverChoice.tla). A choice line that does not read refuses its own AI only (choiceProblems), never
@@ -63,14 +63,14 @@ struct DriverTable {
     std::map<std::string, AI> ais;
     std::vector<std::string> errors;                           // "line <n>: <why>", one per line not understood
     std::vector<std::string> oldNames;                         // "line <n>: `friend` is `ai` now", one per old name
-    // The ai-driver lines: each AI's chosen driver line (a key of `drivers`), and the line number it was on. A line
+    // The ai-uses lines: each AI's chosen driver line (a key of `drivers`), and the line number it was on. A line
     // that does not read is not in `choices` but in `choiceProblems`, by its AI ("line <n>: <why and the fix>"): it
     // refuses that AI's start and no other's, so it is kept out of `errors` (which a primary conversation refuses).
     std::map<std::string, std::string> choices;
     std::map<std::string, std::size_t> choiceLines;
     std::map<std::string, std::string> choiceProblems;
     // Lines that do not read and concern no AI's start (a named driver line not of the form, which no AI can choose; a
-    // bare ai-driver line): "line <n>: <why and the fix>". Said by check-ais and once in the log, never in `errors`.
+    // bare ai-uses line): "line <n>: <why and the fix>". Said by check-ais and once in the log, never in `errors`.
     std::vector<std::string> lineProblems;
     std::string home;                                          // the home directory the table was read with
 };
@@ -78,7 +78,7 @@ struct DriverTable {
 // The harness a driver line belongs to: the part before its colon (`codex` of `codex:native`, and of `codex`).
 std::string harnessOfLine(std::string_view line);
 
-// The driver line `ai` runs on, given the harness it runs: its ai-driver line's choice, else the harness's own line; ""
+// The driver line `ai` runs on, given the harness it runs: its ai-uses line's choice, else the harness's own line; ""
 // when its choice does not read (choiceProblems) or names another harness's line. The line may still be missing from
 // `drivers`. Everything that reads an AI's driver line goes through here (resolveDriver; BusGrants::refresh;
 // Drivers::accountRoutes; accountsFromDrivers), so that none reads the harness's own line for an AI that chose another.
@@ -112,7 +112,7 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
 // The harness an AI runs: its `ai` line's, else `accountHarness`; empty when neither gives one.
 std::string harnessOf(const DriverTable& table, const std::string& name, const std::string& accountHarness);
 
-// One line for each ai-driver line naming an AI `isAI` does not know (in neither ais.json nor an `ai` line), with
+// One line for each ai-uses line naming an AI `isAI` does not know (in neither ais.json nor an `ai` line), with
 // the fix: `nexus-server check-ais` prints them. Such a line changes nothing, but it is never read silently.
 std::vector<std::string> unknownChoiceAIs(const DriverTable& table, const std::string& path,
                                           const std::function<bool(const std::string&)>& isAI);
@@ -125,5 +125,10 @@ std::vector<std::string> unknownChoiceAIs(const DriverTable& table, const std::s
 // not limited ("limit": false), as its sessions ran before the field. Names
 // that are not names (accounts::isName) are left out.
 accounts::Registry accountsFromDrivers(const DriverTable& table, const std::string& machine);
+
+// The Codex driver line whose interpreter and binary a usage lookup runs (`<python> -I -m nexus_rpc.driver ...
+// --binary <codex>`, Server::usageCommand): the harness's own line when it runs the RPC driver, else the first named
+// codex line, by name, that does; null when none does (a custom driver publishes its own quota events).
+const std::vector<std::string>* codexUsageLine(const DriverTable& table);
 
 } // namespace nexus::server

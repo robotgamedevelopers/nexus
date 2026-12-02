@@ -169,8 +169,10 @@ public:
         // A reversed fault of the driver-choice trace walk (tests/server/driver_choice_test), and nothing else:
         // NoReread starts each driver on the line read last, not the one read at that start (models/DriverChoice.tla
         // "no_reread"); FileHarness judges a moved driver by the harness the file gives its AI now, not the one it runs
-        // ("file_harness"). The server never sets it.
-        enum class ChoiceFault { None, NoReread, FileHarness };
+        // ("file_harness"); ProblemActs gives a supervisor a read with a problem as the code before the second cold
+        // read did, blanking its command, directory and line ("problem_acts"); AdoptedGuess judges an adopted driver of
+        // an AI with no account by the harness the file gives its AI ("adopted_guess"). The server never sets it.
+        enum class ChoiceFault { None, NoReread, FileHarness, ProblemActs, AdoptedGuess };
         ChoiceFault choiceFault = ChoiceFault::None;
     };
 
@@ -348,6 +350,7 @@ private:
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
     bool showOpen(sync::SessionId id, const Slot& t);
     bool showResolved(sync::SessionId id, const ResolvedDriver& driver);
+    Output takeRead(Supervisor& sup, const ResolvedDriver& driver, const std::string& cwd, Millis now);
     bool commit(sync::SessionId id, const Output& out, bool* changed = nullptr);
     void carryOut(sync::SessionId id, Slot& t, const Command& c, std::vector<Output>& more, Millis now);
     void flushInput(Process& p, Millis now);
@@ -373,6 +376,12 @@ private:
     Output pendingOut_;
     std::set<sync::SessionId> unresolved_;  // the sessions shown down for want of a driver: read again each kResolveMs
     Millis resolveAt_ = 0;
+    // A session put among them: the first of them read again a whole kResolveMs after it was read (a read that has
+    // just said no is not said again at once).
+    void markUnresolved(sync::SessionId id) {
+        if (unresolved_.empty()) resolveAt_ = options_.clock() + kResolveMs;
+        unresolved_.insert(id);
+    }
     bool started_ = false;
     bool holding_ = false;
     // What a step told a driver while holding, in order: a signal (sig) to its process group, or (sig 0) its input

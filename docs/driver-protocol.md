@@ -110,12 +110,12 @@ touching any other AI:
 ```
 driver codex /opt/nexus/venv/bin/python -I -m nexus_rpc.driver codex --binary /opt/codex
 driver codex:native /opt/drivers/codex-native --binary /opt/codex
-ai-driver ada codex:native
+ai-uses ada codex:native
 ```
 
-`ai-driver <ai> <harness>[:<name>]` chooses the line the AI's driver starts from. Going back is the same line naming
-the harness's own (`ai-driver ada codex`), or no `ai-driver` line at all. A named line is used only by the AIs an
-`ai-driver` line moves to it: adding one changes nothing for anyone. Every driver line keeps this protocol: a named
+`ai-uses <ai> <harness>[:<name>]` chooses the line the AI's driver starts from. Going back is the same line naming
+the harness's own (`ai-uses ada codex`), or no `ai-uses` line at all. A named line is used only by the AIs an
+`ai-uses` line moves to it: adding one changes nothing for anyone. Every driver line keeps this protocol: a named
 line is another driver of the same harness, never another contract.
 
 What the AI sees:
@@ -133,20 +133,31 @@ What the AI sees:
   line, which resumes the same harness session. A driver kept by any of those runs on until its next start (it exits,
   the server restarts, its account changes), and the choice applies then. Whether a harness reports all its work is
   judged by the line the driver runs, never by what the file says of its AI now: an AI whose `ai` line moves it from
-  `claude` to `codex` keeps its Claude driver until its next start. `nexus-server stale` lists each such driver with
+  `claude` to `codex` keeps its Claude driver until its next start. A driver adopted at a swap is judged by the line
+  the swap record carries for it; one from a build whose record carries no line (swap record version 1) by its
+  account's provider, and with no account its harness is not known: it is judged as not reporting its work, and
+  runs on until its next start. `nexus-server stale` lists each such driver with
   the line it runs, the line chosen now (or that its AI's choice does not read now), and what keeps it.
 - **One AI's choice never touches another's.** Its driver, its sessions and its turns are its own.
 - **A swap keeps the choice**: it is in the file. The new build adopts every driver as it is, and starts the chosen
   line at each AI's next start.
 - **The chosen driver is the one that runs, or none.** When it cannot start (its program is missing, its start check
   refuses, it fails three times in a row), the AI shows the failure and the fix as with any driver, and is never
-  started on the other line instead: the person chose it. An `ai-driver` line that does not read (a driver line the
+  started on the other line instead: the person chose it. An `ai-uses` line that does not read (a driver line the
   file does not have, a line of another harness than the AI's, a second line for the same AI, a malformed line), and
-  an `ai` line naming a named driver (`ai ada codex:native`: the harness goes there, the choice in `ai-driver`),
+  an `ai` line naming a named driver (`ai ada codex:native`: the harness goes there, the choice in `ai-uses`),
   refuse that AI's prompts with the line's number and the fix, and only that AI's; `nexus-server check-ais` shows it
-  not ready with the same words. A driver already running for it is retired at its quiet point as above, and none
-  starts until the line reads. Lines that concern no AI's start never refuse anything, and never the primary
-  conversation: a named driver line not of the form (no AI can choose it), a bare `ai-driver`, and an `ai-driver`
+  not ready with the same words.
+- **A file that gives no driver changes nothing running; it only makes the next start wait.** A choice that does
+  not read, a line removed, a half-written file during an edit, a file that cannot be read: the driver running
+  for that AI runs on exactly as it is. It is not retired, stopped or moved (nothing could start in its place),
+  its open turn runs to its end, and its identity and directory are never compared with a configuration the file
+  did not give. The AI takes nothing queued and shows down, and `nexus-server stale` names the driver and why it
+  is kept. A start that comes meanwhile (a recovery, a retry) waits: it is never a failed start, the server says
+  why once in its log, reads the file again each second, and starts the driver in the round whose read gives one.
+  The model's rule: `FieldsKept` and `ProblemEndsNothing` (`Supervisor::takeRead` is the one writer of what a read
+  gives, `Supervisor::unresolved` the one gate). Lines that concern no AI's start never refuse anything, and never the primary
+  conversation: a named driver line not of the form (no AI can choose it), a bare `ai-uses`, and an `ai-uses`
   line naming an AI not yet added (it applies once the AI is). `check-ais` lists each as a warning with its fix, and
   the server says them once in its log. A line has no trailing comment: `#` starts a comment only as a line's first
   word.
@@ -154,15 +165,19 @@ What the AI sees:
   bus inbox (an AI's inbox is the launcher's only if its chosen line runs the launcher), and the account a drivers file
   implies for a server with no ais.json.
 - **A build that does not read the choice is never made current while the file has one.** The drivers file is format
-  `drivers-file` version 2 once it has an `ai-driver` line or a named driver line; a build from before states no
+  `drivers-file` version 2 once it has an `ai-uses` line or a named driver line; a build from before states no
   `drivers-file` format and would refuse the primary conversation and start each moved AI on its harness's own line.
   `nexus-server builds current`, `builds back` and `install` refuse such a build, naming the line; remove the
-  `ai-driver` and named driver lines first to go back to it. An install's own rollback is never refused: it returns to
-  the build that read the file before.
+  `ai-uses` and named driver lines first to go back to it. An install's own rollback is never refused: it returns to
+  the build that read the file before, and the handover's own switches are not checked again (install checked first).
+  This check is separate from the AI launcher's (the `launcher` format, for a file whose driver lines start through
+  `nexus-server launch`): the two are made at the same commands, each names its own lines and fix, a build older
+  than both is refused by each in turn, and a drivers file that cannot be read fails both alike ("cannot read ...,
+  make it readable, then run this again"), since which builds read it is then not known.
 - **The server says which line each driver started on**, in its log: `driver <pid> started on codex:native: <program>`.
 
 The model is `models/DriverChoice.tla` (`FlipCutsNothing`, `RetireCutsNoWork`, `OtherUntouched`, `OneDriver`,
-`StartsOnRead`, `PromptsGoToChosen`, and the liveness `RetiredOnceQuiet`), bound to the server by the trace walk in
+`StartsOnRead`, `PromptsGoToChosen`, `FieldsKept`, `ProblemEndsNothing`, and the liveness `RetiredOnceQuiet`), bound to the server by the trace walk in
 `tests/server/driver_choice_test.cpp`, which records the program each start ran.
 
 ## Checking that a driver can start (`--check`)

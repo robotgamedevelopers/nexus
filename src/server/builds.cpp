@@ -35,13 +35,44 @@ using store::Status;
 
 namespace {
 
-// The server directory's drivers file, as a switch reads it to see what it needs of a build (driversFileRefusal); ""
-// when there is none.
-std::string driversFileIn(const std::string& serverDir) {
-    std::ifstream in(serverDir + "/drivers");
-    std::ostringstream text;
-    text << in.rdbuf();
-    return in ? text.str() : std::string();
+// The server directory's drivers file, as a switch reads it to see what it needs of a build (driversFileRefusal): its
+// text, "" when there is none. One that is there and does not read is never taken for none (a switch it would let
+// through could refuse the primary conversation): a failure, naming it, as the launcher's check says it.
+std::string driversFileIn(const std::string& serverDir, std::string* failure) {
+    const std::string path = serverDir + "/drivers";
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno != ENOENT)
+            *failure = "cannot read " + path + " (" + std::strerror(errno) + "), so it is not known which builds read "
+                       "it: make it readable, then run this again";
+        return {};
+    }
+    std::string text;
+    char buf[65536];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            *failure = "cannot read " + path + " (" + std::strerror(errno) + "), so it is not known which builds read "
+                       "it: make it readable, then run this again";
+            break;
+        }
+        if (n == 0) break;
+        text.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    return failure->empty() ? text : std::string();
+}
+
+// The drivers file against a switch to `target` (driversFileRefusal): ok when the target reads it as it is; refused,
+// naming the lines and the fix, when it does not; failed when the file cannot be read. A check of its own beside the
+// launcher's (launcherCheck, the `launcher` format): each names its own lines and fix.
+Status driversFileCheck(const Formats& formats, const std::string& target, const std::string& serverDir) {
+    std::string failure;
+    const std::string text = driversFileIn(serverDir, &failure);
+    if (!failure.empty()) return Status::failed(failure);
+    const std::string refusal = driversFileRefusal(formats, target, text, serverDir + "/drivers");
+    return refusal.empty() ? Status::ok() : Status::refused(refusal);
 }
 
 class Fd {
@@ -1109,12 +1140,12 @@ struct Builds::Run {
                                           "current: place the tree again with the evidence that its exact content "
                                           "passed its tests (`place <tree> --evidence <file>`)"));
         }
-        // A rollback (back, waiting for the store) returns to the build that read the drivers file before: never refused.
-        if (!(back && waitStoreRelease)) {
-            if (const std::string refused = driversFileRefusal(m.formats, target, driversFileIn(b.serverDir_),
-                                                               b.serverDir_ + "/drivers");
-                    !refused.empty()) {
-                return finish(Status::refused(refused));
+        // Never for the handover's own switches (waiting for the store): install checked the file before it began
+        // (checkSwitch), and its rollback returns to the build that read the file before.
+        if (!waitStoreRelease) {
+            s = driversFileCheck(m.formats, target, b.serverDir_);
+            if (!s.is_ok()) {
+                return finish(s);
             }
         }
         if (p.exists) {
@@ -1579,10 +1610,9 @@ struct Builds::Run {
                                        "current: place the tree again with the evidence that its exact content "
                                        "passed its tests (`place <tree> --evidence <file>`)"));
         }
-        if (const std::string refused = driversFileRefusal(m.formats, target, driversFileIn(b.serverDir_),
-                                                           b.serverDir_ + "/drivers");
-                !refused.empty()) {
-            return end(Status::refused(refused));
+        s = driversFileCheck(m.formats, target, b.serverDir_);
+        if (!s.is_ok()) {
+            return end(s);
         }
         if (p.exists && target != p.current) {
             Manifest cur;
@@ -1754,7 +1784,7 @@ std::string thisBuildFormats() {
         {kSwapFormatName, kSwapRecordVersion, kSwapRecordVersion},
         // Its supervisor keeps a swapped server (server/swap_format.h): install swaps only under such a supervisor.
         {kSuperviseSwapFormatName, kSuperviseSwapVersion, kSuperviseSwapVersion},
-        // The drivers file it reads (ai-driver and named driver lines): a switch to a build that reads less while the
+        // The drivers file it reads (ai-uses and named driver lines): a switch to a build that reads less while the
         // file has such a line is refused (driversFileRefusal). The file is the person's: a build writes none.
         {kDriversFileFormat, kDriversFileVersion, 1},
     };

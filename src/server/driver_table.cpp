@@ -3,6 +3,7 @@
 #include "sync/sessions.h"
 #include "pr/json.h"
 
+#include <algorithm>
 #include <memory>
 
 namespace nexus::server {
@@ -94,6 +95,7 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
     table.home = home;
     std::string resume;
     std::size_t number = 0;
+    std::map<std::string, std::size_t> driverAt;   // each driver line's line number, for a second one
     while (!text.empty()) {
         ++number;
         const std::size_t newline = text.find('\n');
@@ -112,25 +114,32 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
             if (w[i] == kOldAIPlaceholder) table.oldNames.push_back(where + "`" + w[i] + "` is `{ai}` now");
             else if (w[i] == kOldAIDriver) table.oldNames.push_back(where + "`" + w[i] + "` is `ai-driver` now");
         }
-        if (w[0] == "driver" && w.size() >= 3 && w[1].find(':') != std::string::npos && !isNamedLine(w[1])) {
-            // No AI can choose it (an ai-driver line naming it does not read either), so it refuses no one's start, and
-            // never the primary conversation's (DriverTable::lineProblems).
+        if (w[0] == "driver" && w.size() >= 2 && w[1].find(':') != std::string::npos &&
+            (w.size() < 3 || !isNamedLine(w[1]))) {
+            // Any line that begins `driver <harness>:` and does not read, with a program or without: no AI can choose it
+            // (an ai-uses line naming it does not read either), so it refuses no one's start, and never the primary
+            // conversation's (DriverTable::lineProblems; driver_table_test namedForms).
             table.lineProblems.push_back(where + "a named driver line is `driver <harness>:<name> <program> "
                 "[<argument>...]`, its harness and name of lowercase letters, digits and -; no AI can choose this one "
                 "until it reads");
         } else if (w[0] == "driver" && w.size() >= 3) {
+            // A second line for a driver is said; the last is used, as it always was.
+            if (const auto first = driverAt.find(w[1]); first != driverAt.end())
+                table.lineProblems.push_back(where + "a second driver line for " + w[1] + " (the first is line " +
+                    std::to_string(first->second) + "); the last is used, so remove one");
+            driverAt[w[1]] = number;
             table.drivers[w[1]] = std::vector<std::string>(w.begin() + 2, w.end());
-        } else if (w[0] == "ai-driver" && w.size() == 1) {
-            table.lineProblems.push_back(where + "an ai-driver line is `ai-driver <ai> <harness>[:<name>]`, and this one "
+        } else if (w[0] == "ai-uses" && w.size() == 1) {
+            table.lineProblems.push_back(where + "an ai-uses line is `ai-uses <ai> <harness>[:<name>]`, and this one "
                 "names no AI; complete it or remove it");
-        } else if (w[0] == "ai-driver") {
+        } else if (w[0] == "ai-uses") {
             const std::string& ai = w[1];
             if (const auto first = table.choiceLines.find(ai); first != table.choiceLines.end()) {
                 table.choices.erase(ai);
-                table.choiceProblems[ai] = where + "a second ai-driver line for " + ai + " (the first is line " +
+                table.choiceProblems[ai] = where + "a second ai-uses line for " + ai + " (the first is line " +
                     std::to_string(first->second) + "); keep one";
             } else if (w.size() != 3 || (w[2].find(':') != std::string::npos && !isNamedLine(w[2]))) {
-                table.choiceProblems[ai] = where + "an ai-driver line is `ai-driver <ai> <harness>[:<name>]`";
+                table.choiceProblems[ai] = where + "an ai-uses line is `ai-uses <ai> <harness>[:<name>]`";
             } else {
                 table.choices[ai] = w[2];
             }
@@ -147,22 +156,27 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
             } else {
                 (w[0] == "signin" ? table.signins : table.primaryDrivers)[w[1]] = std::move(command);
             }
-        } else if (isAILine(w[0]) && (w.size() == 3 || w.size() == 4) && w[2].find(':') != std::string::npos) {
-            // That AI's start is refused with the fix, and no other's (choiceProblems): it ran on no driver before either.
-            table.choiceProblems[w[1]] = where + "an ai line names a harness, not a named driver; name the harness "
-                "here and choose its driver with `ai-driver " + w[1] + " " + w[2] + "`";
         } else if (isAILine(w[0]) && (w.size() == 3 || w.size() == 4)) {
             std::string cwd = w.size() == 4 ? w[3] : home;
             if (cwd == "~" || cwd.rfind("~/", 0) == 0) {
                 cwd = home + cwd.substr(1);
             }
-            table.ais[w[1]] = DriverTable::AI{w[2], cwd};
+            if (w[2].find(':') != std::string::npos) {
+                // An ai line naming a named driver: that AI's start is refused with the fix, and no other's
+                // (choiceProblems); the AI is still there, of the line's harness, in its directory, so check-ais lists
+                // it and its directory stays its own (the second cold read, 2026-12-01).
+                table.choiceProblems[w[1]] = where + "an ai line names a harness, not a named driver; name the harness "
+                    "here and choose its driver with `ai-uses " + w[1] + " " + w[2] + "`";
+                table.ais[w[1]] = DriverTable::AI{harnessOfLine(w[2]), cwd};
+            } else {
+                table.ais[w[1]] = DriverTable::AI{w[2], cwd};
+            }
         } else if (w[0] == "driver") {
             table.errors.push_back(where + "a driver line is `driver <harness> <program> [<argument>...]`");
         } else if (isAILine(w[0])) {
             table.errors.push_back(where + "an ai line is `ai <name> <harness> [<directory>]`");
         } else {
-            table.errors.push_back(where + "\"" + w[0] + "\" is not `driver`, `signin`, `ai` or `ai-driver`");
+            table.errors.push_back(where + "\"" + w[0] + "\" is not `driver`, `signin`, `ai` or `ai-uses`");
         }
     }
     // A choice must name a driver line the file has: never a silent fall back to the harness's own.
@@ -171,9 +185,9 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
             ++it;
             continue;
         }
-        table.choiceProblems[it->first] = "line " + std::to_string(table.choiceLines.at(it->first)) + ": `ai-driver " +
+        table.choiceProblems[it->first] = "line " + std::to_string(table.choiceLines.at(it->first)) + ": `ai-uses " +
             it->first + " " + it->second + "` names no driver line; add `driver " + it->second +
-            " <program> [<argument>...]` or remove the ai-driver line";
+            " <program> [<argument>...]` or remove the ai-uses line";
         it = table.choices.erase(it);
     }
     if (table.primary) table.primary->resume = resume;
@@ -205,7 +219,7 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
     // ended at its next idle point as moved to no directory (Supervisor::retire), hold and unreported work aside.
     auto f = table.ais.find(name);
     r.cwd = f != table.ais.end() ? f->second.cwd : table.home;
-    // The AI's choice of driver line (ai-driver), or its ai line, that does not read refuses this AI's start with the
+    // The AI's choice of driver line (ai-uses), or its ai line, that does not read refuses this AI's start with the
     // fix, whatever else gives it a harness. It never falls back to the harness's own line.
     if (const auto p = table.choiceProblems.find(name); p != table.choiceProblems.end()) {
         r.problem = name + "'s choice of driver in " + path + " does not read, so the prompt was not sent: " +
@@ -223,10 +237,10 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
     const std::string line = chosenLine(table, name, harness);
     if (line.empty()) {
         const std::string other = table.choices.at(name);
-        r.problem = name + " runs " + harness + ", but `ai-driver " + name + " " + other + "` in " + path +
+        r.problem = name + " runs " + harness + ", but `ai-uses " + name + " " + other + "` in " + path +
             " (line " + std::to_string(table.choiceLines.at(name)) + ") chooses a driver of " + harnessOfLine(other) +
             ", so the prompt was not sent. Choose `" + harness + "` or a `" + harness + ":<name>` line, or remove the "
-            "ai-driver line; the file is read at each prompt.";
+            "ai-uses line; the file is read at each prompt.";
         return r;
     }
     auto d = table.drivers.find(line);
@@ -250,7 +264,7 @@ std::vector<std::string> unknownChoiceAIs(const DriverTable& table, const std::s
     std::vector<std::string> out;
     for (const auto& [ai, number] : table.choiceLines) {
         if (table.ais.contains(ai) || isAI(ai)) continue;
-        out.push_back(path + " line " + std::to_string(number) + ": `ai-driver " + ai + "` names no AI (none in "
+        out.push_back(path + " line " + std::to_string(number) + ": `ai-uses " + ai + "` names no AI (none in "
                       "ais.json, no `ai " + ai + "` line); fix the name or remove the line");
     }
     return out;
@@ -295,6 +309,28 @@ accounts::Registry accountsFromDrivers(const DriverTable& table, const std::stri
         }
     }
     return r;
+}
+
+namespace {
+
+bool runsRpcDriver(const std::vector<std::string>& words) {
+    const auto module = std::find(words.begin(), words.end(), "nexus_rpc.driver");
+    if (module == words.end() || module - words.begin() < 3 || module[-1] != "-m" || module[-2] != "-I" ||
+        !module[-3].starts_with('/')) return false;
+    const auto binary = std::find(module, words.end(), "--binary");
+    return binary != words.end() && std::next(binary) != words.end();
+}
+
+} // namespace
+
+const std::vector<std::string>* codexUsageLine(const DriverTable& table) {
+    const auto own = table.drivers.find("codex");
+    if (own != table.drivers.end() && runsRpcDriver(own->second)) return &own->second;
+    // An install with only named codex lines (`codex:<name>`) still has a usage lookup: the first, by name, that runs
+    // the RPC driver. The map is ordered by name, so the codex: lines are together after "codex".
+    for (auto it = table.drivers.lower_bound("codex:"); it != table.drivers.end() && it->first.starts_with("codex:"); ++it)
+        if (runsRpcDriver(it->second)) return &it->second;
+    return nullptr;
 }
 
 } // namespace nexus::server

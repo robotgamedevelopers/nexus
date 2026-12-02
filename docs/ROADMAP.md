@@ -74,8 +74,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | 9. Builds come from CI: install takes a tested, signed build from CI by its content hash, never a hand merge on the host | ❌ |
 | 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
 | 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
-| 12. Dependencies L0, each AI's driver chosen: `ai-driver <ai> <harness>[:<name>]` picks a named driver line per AI, read at each start, never cutting a turn or a kept host, never touching another AI; the base every driver move stands on | ❌ |
-| 12a. Dependencies L0, the swap record carries the line each driver runs, so an adopted driver is judged by it even when its AI's harness moved before the swap; with the swap format's next change | ❌ |
+| 12. Dependencies L0, each AI's driver chosen: `ai-uses <ai> <harness>[:<name>]` picks a named driver line per AI, read at each start, never cutting a turn or a kept host, never touching another AI; the base every driver move stands on | ❌ |
+| 12a. Dependencies L0, the swap record carries the line each driver runs, so an adopted driver is judged by it even when its AI's harness moved before the swap; with the swap format's next change | ✅ |
 | 13. Dependencies L1, the launcher in C++: identity, profile driver_start on the embedded Starlark engine, the instructions and the bus roster; Python leaves the Claude path | ❌ |
 | 14. Dependencies L2, the RPC core: JSON-RPC over a child's stdio in the server's poll loop, its framing, ids and scrubbed environment | ❌ |
 | 15. Dependencies L3, Codex native, behind L0's choice: start, resume, prompt, steer, stop, child agents, programs, quota, usage; its walks twinned in C++ | ❌ |
@@ -84,7 +84,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | 18. Dependencies L6, non-Claude sign-in native: enrollment for Codex, Grok, Antigravity and Muse | ❌ |
 | 19. Dependencies L7, the Claude sign-in helper as a mode of the program; Python gone entirely | ❌ |
 | 20. Dependencies L8, Claude native (last), in four parts behind L0's choice: transport, the wall, tools, around the process; Node gone | ❌ |
-| complete | 13% |
+| complete | 20% |
 
 [Source data](roadmap.sexp)
 

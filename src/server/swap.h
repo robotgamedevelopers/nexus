@@ -23,12 +23,14 @@ namespace nexus::server {
 
 struct SwapRecord;
 
-// Whether a build stating `formats` adopts the swap record this build writes (kSwapRecordVersion): it states
-// server-swap at kSwapRecordVersion or later (a build reads every version of a format up to the one it writes:
-// build_manifest.h Format). A build that states none was
+// Whether a build stating `formats` adopts a swap record this build writes: it states server-swap at a version this
+// build writes, kSwapRecordOldest or later, and the record is written in the latest both read (swapRecordVersionFor; a
+// build reads every version of a format up to the one it writes: build_manifest.h Format). A build that states none was
 // made before the swap: its image would leave the drivers it was handed running unowned beside new ones
 // (NoOrphanDriver, witness HSwapToOlder), so it is never swapped to.
 bool takesSwap(const builds::Formats& formats);
+// The version a swap to a build stating `formats` writes its record in (swapRecordVersionFor); 0 when it takes none.
+std::uint32_t swapRecordVersionFor(const builds::Formats& formats);
 
 // The binary a refused swap goes back to (`binary`, as the record names it), checked: it is the nexus-server of the placed
 // build `from` the record says it came from, and that build checks whole (builds::checkBuild). Anything else is
@@ -39,13 +41,13 @@ bool swapBackBinary(const std::string& serverDir, const std::string& from, const
 // for it (placed, whole by its hashes, tested, taking a swap) and its binary is the one the swap was asked with. A
 // build pruned or changed since the request is found here, before anything is closed. False with why.
 bool swapTargetStill(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
-                     const std::string& binary, std::string* why);
+                     const std::string& binary, std::string* why, std::uint32_t* version = nullptr);
 
 // The build `hash` under `serverDir`/builds, checked for a swap to it from `runningBuild`: a build's hash, placed
 // and whole (builds::checkBuild), tested, not the build running, and taking a swap (takesSwap). True with the path of
-// its nexus-server in `binary`; false with why.
+// its nexus-server in `binary`, and in `version` (when given) the swap record's version for it; false with why.
 bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
-                std::string* binary, std::string* why);
+                std::string* binary, std::string* why, std::uint32_t* version = nullptr);
 
 // What the server is at the end of a round of its loop, for its swap point.
 struct SwapPoint {

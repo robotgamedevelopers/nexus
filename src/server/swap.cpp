@@ -16,10 +16,12 @@ extern char** environ;
 
 namespace nexus::server {
 
-bool takesSwap(const builds::Formats& formats) {
+std::uint32_t swapRecordVersionFor(const builds::Formats& formats) {
     const builds::Format* f = builds::findFormat(formats, kSwapFormatName);
-    return f != nullptr && readsSwapRecord(kSwapRecordVersion, f->writes);
+    return f == nullptr ? 0 : swapRecordVersionFor(f->writes);
 }
+
+bool takesSwap(const builds::Formats& formats) { return swapRecordVersionFor(formats) != 0; }
 
 bool swapBackBinary(const std::string& serverDir, const std::string& from, const std::string& binary, std::string* why) {
     if (!builds::isHash(from)) {
@@ -46,9 +48,9 @@ bool swapBackBinary(const std::string& serverDir, const std::string& from, const
 }
 
 bool swapTargetStill(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
-                     const std::string& binary, std::string* why) {
+                     const std::string& binary, std::string* why, std::uint32_t* version) {
     std::string again;
-    if (!swapTarget(serverDir, runningBuild, hash, &again, why)) return false;
+    if (!swapTarget(serverDir, runningBuild, hash, &again, why, version)) return false;
     if (again != binary) {
         *why = "build " + hash + "'s binary is no longer " + binary;
         return false;
@@ -57,7 +59,7 @@ bool swapTargetStill(const std::string& serverDir, const std::string& runningBui
 }
 
 bool swapTarget(const std::string& serverDir, const std::string& runningBuild, const std::string& hash,
-                std::string* binary, std::string* why) {
+                std::string* binary, std::string* why, std::uint32_t* version) {
     if (!builds::isHash(hash)) {
         *why = "`" + hash.substr(0, 80) + "` is not a build's hash";
         return false;
@@ -78,10 +80,11 @@ bool swapTarget(const std::string& serverDir, const std::string& runningBuild, c
     }
     if (!takesSwap(m.formats)) {
         *why = "build " + hash + " does not take a swap (its formats state no " + std::string(kSwapFormatName) +
-            " at version " + std::to_string(kSwapRecordVersion) + " or later)";
+            " at version " + std::to_string(kSwapRecordOldest) + " or later)";
         return false;
     }
     *binary = serverDir + "/builds/" + hash + "/bin/nexus-server";
+    if (version != nullptr) *version = swapRecordVersionFor(m.formats);
     return true;
 }
 

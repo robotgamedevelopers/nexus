@@ -292,7 +292,7 @@ bool getState(Reader& r, sync::DriverState* d) {
         r.flag("working", &d->working);
 }
 
-void putSup(Writer& w, const Supervisor::Snapshot& s) {
+void putSup(Writer& w, std::uint32_t version, const Supervisor::Snapshot& s) {
     putState(w, s.state);
     w.list("queued", s.queue);
     w.put("phase", phaseName(s.phase));
@@ -318,6 +318,7 @@ void putSup(Writer& w, const Supervisor::Snapshot& s) {
     w.put("limit-refusal", s.limitRefusal);
     w.put("driver-email", s.driverEmail);
     w.put("driver-account", s.driverAccount);
+    if (version >= 2) w.put("driver-line", s.driverLine);
     w.put("driver-cwd", s.driverCwd);
     w.flag("driver-limited", s.driverLimited);
     w.list("driver-keep-out", s.driverKeepsOut);
@@ -375,7 +376,7 @@ bool getStage(Reader& r, Stage* s) {
     return r.bad("stage", v, "a stage");
 }
 
-bool getSup(Reader& r, Supervisor::Snapshot* s) {
+bool getSup(Reader& r, std::uint32_t version, Supervisor::Snapshot* s) {
     bool joining = false;
     std::string join;
     if (!(getState(r, &s->state) && r.list("queued", &s->queue) && getPhase(r, &s->phase) && getStage(r, &s->stage) &&
@@ -390,7 +391,8 @@ bool getSup(Reader& r, Supervisor::Snapshot* s) {
           r.flag("crashed", &s->crashed) && r.flag("down", &s->down) && r.str("last-failure", &s->lastFailure) &&
           r.str("last-cause", &s->lastCause) && r.str("last-fix", &s->lastFix) &&
           r.str("limit-refusal", &s->limitRefusal) && r.str("driver-email", &s->driverEmail) &&
-          r.str("driver-account", &s->driverAccount) && r.str("driver-cwd", &s->driverCwd) &&
+          r.str("driver-account", &s->driverAccount) &&
+          (version < 2 || r.str("driver-line", &s->driverLine)) && r.str("driver-cwd", &s->driverCwd) &&
           r.flag("driver-limited", &s->driverLimited) && r.list("driver-keep-out", &s->driverKeepsOut) &&
           r.str("driver-model", &s->driverModel) && r.str("driver-effort", &s->driverEffort) &&
           r.flag("driver-admin", &s->driverAdmin) && r.flag("retiring", &s->retiring) &&
@@ -521,9 +523,10 @@ std::vector<int> SwapRecord::descriptors() const {
     return fds;
 }
 
-std::string encodeSwapRecord(const SwapRecord& record) {
+std::string encodeSwapRecord(const SwapRecord& record, std::uint32_t version) {
+    if (!readsSwapRecord(version)) version = kSwapRecordVersion;
     Writer w;
-    w.num(kHeader, kSwapRecordVersion);
+    w.num(kHeader, version);
     w.put("from", record.from);
     w.put("binary", record.binary);
     w.fd("store-lock", record.storeLock);
@@ -531,7 +534,7 @@ std::string encodeSwapRecord(const SwapRecord& record) {
     w.num("sessions", record.sessions.size());
     for (const SwapSession& s : record.sessions) {
         w.num("session", s.id);
-        putSup(w, s.sup);
+        putSup(w, version, s.sup);
         w.flag("process", s.process.has_value());
         if (s.process) putProcess(w, *s.process);
     }
@@ -574,7 +577,7 @@ bool decodeSwapRecord(std::string_view text, SwapRecord* out, std::string* why) 
     for (std::size_t i = 0; ok && i < n; ++i) {
         SwapSession s;
         bool process = false;
-        ok = r.num("session", &s.id) && getSup(r, &s.sup) && r.flag("process", &process);
+        ok = r.num("session", &s.id) && getSup(r, version, &s.sup) && r.flag("process", &process);
         if (ok && process) {
             s.process.emplace();
             ok = getProcess(r, &*s.process);

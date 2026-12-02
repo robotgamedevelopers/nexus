@@ -476,7 +476,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
 `models/handover/Handover.tla`): the running server replaces its own build in place, and nothing it runs ends.
 
 - **When.** In the `draining` stage, when the running server is of a build that takes a swap and the target's
-  `formats` file states `server-swap` at version 1 or later (the line `format server-swap 1 1`), the handover asks the server `swap <hash>` instead of `drain`. A server from
+  `formats` file states `server-swap` at version 1 or later (this build states `format server-swap 2 2`), the
+  handover asks the server `swap <hash>` instead of `drain`. The record is written in the latest version both builds
+  read: a target that states an older version than the running build writes (a rollback to a build from before) gets
+  the record written down to its version, leaving out what that version cannot carry. A server from
   before the swap answers the request as unknown, and is drained as before. A target without `server-swap` is never
   swapped to: its image would leave the drivers it was handed running with nothing holding them and start new ones
   beside them (`NoOrphanDriver`, witness `HSwapToOlder`).
@@ -494,10 +497,13 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   a build of the one program"). The process stays the same process: its pid, its store lock (the open descriptor of the store's
   directory, never closed), its children (every driver and every service), and its login session, so a keychain that
   was readable stays readable.
-- **The swap record.** Versioned text (`nexus-swap 1`): the build swapped from and its binary; the store lock's
+- **The swap record.** Versioned text (`nexus-swap 2`; a build reads every version from 1 to the one it writes, and
+  writes down to the target's): the build swapped from and its binary; the store lock's
   descriptor; for each driver, its session, pid, the descriptors of its standard input and output, the bytes not yet
   written to it, the part of a line read but not yet whole, and its supervisor's whole state (the open turn, what was
-  written into it, the queue it reported, its hello's features, its model and effort as started); and for each service,
+  written into it, the queue it reported, its hello's features, its model and effort as started, and from version 2 the drivers-file line it was started on, whose
+  harness judges whether its work is reported: a version 1 record carries no line, and an adopted driver of no
+  account from one is judged as not reporting its work); and for each service,
   its name, its helper's pid and lifetime socket and its schedule.
 - **The new image.** Before anything else it reads the record and checks it (its version, every descriptor open and of
   the kind named). It takes the store lock from the inherited descriptor and never opens the store again, replays the
