@@ -2663,7 +2663,13 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         goOn + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
         // bo's prompt (idle): answered at once, the driver left running and idle.
         "prompt hi\nstream 0 \"hello \"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
-    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) + "\n"));
+    std::string boLine;
+    if (idle) {
+        std::filesystem::create_directories(dir + "/work-bo");
+        boLine = "ai bo fake " + dir + "/work-bo\n";
+    }
+    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) + "\n" +
+                                          boLine));
     const std::string services = dir + "/services.json";
     CHECK(writeFile(services,
         "{\"version\": 1, \"services\": [{\"name\": \"board\", \"owner\": \"nexus-server\", \"enabled\": true, "
