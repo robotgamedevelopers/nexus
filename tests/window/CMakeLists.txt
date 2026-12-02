@@ -271,6 +271,9 @@ if(NEXUS_WINDOW)
         -P "${PROJECT_SOURCE_DIR}/tests/policy/group_close.cmake")
     set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_input COMMAND nexus_input_tests)
+    # Sent bubbles of 2-4 lines use the narrowest width that keeps that line count.
+    add_test(NAME window_functional_sent_balance COMMAND nexus_input_tests --balance)
+    set_tests_properties(window_functional_sent_balance PROPERTIES LABELS functional TIMEOUT 60)
     add_test(NAME window_functional_notch COMMAND nexus_input_tests --notch)
     # One left edge for everything from the AI, one right edge for everything from the person (docs/policy.md).
     add_test(NAME window_functional_edges COMMAND nexus_input_tests --edges)
