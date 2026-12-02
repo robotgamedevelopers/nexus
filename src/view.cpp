@@ -5238,6 +5238,7 @@ struct Builder {
         // nudges once (Glenn, 2026-12-02: "it should correspond to a press, not a hold of enter").
         bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit) && !prUiKeyRepeated(ui);
         bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue) && !prUiKeyRepeated(ui);
+        const bool forceSend = !pickerInput && uiKey(box, view.windowApp.surface.keys.force_send) && !prUiKeyRepeated(ui);
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
         // and hands it on in one event.
         if (!pickerInput && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
@@ -5484,6 +5485,8 @@ struct Builder {
                 promptKey(active, "Enter");
             if (queue)
                 promptKey(active, "Command+Enter");
+            if (forceSend)
+                promptKey(active, "Command+Shift+Enter");
         }
         // An AI's draft comes back with the caret at its end.
         if (pickerInput) {

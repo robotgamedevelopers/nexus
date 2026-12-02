@@ -74,6 +74,11 @@ int main() {
     CHECK(plan("Command+Enter", "more", 0, true, false) == Delivery::Release && !nudged && !interrupted);
     CHECK(plan("Command+Enter", "", 0, false, true) == Delivery::Release && !nudged && !interrupted);
     CHECK(plan("Enter", "", 0, true, true) == Delivery::Release && !nudged && !interrupted);
+    // The force full send (Glenn, 2026-12-02: "if i have no queued bubbles and i go cmd-shift-enter, that is force
+    // full send"): working, the typed prompt is sent and interrupts; idle, a send.
+    CHECK(plan("Command+Shift+Enter", "now", 0, true, false) == Delivery::Release && nudged && interrupted);
+    CHECK(plan("Command+Shift+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);
+    CHECK(plan("Command+Shift+Enter", "now", 0, false, false) == Delivery::Release && !nudged && !interrupted);
     // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages
     // ready to send, and I have sent them, but the AI has not actually processed them yet."): over every prompt key,
     // draft, queue, working or idle, and held or not, the client plans the take only for an empty Enter while the AI

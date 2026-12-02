@@ -244,9 +244,11 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
         } else if (client && !text.data && name == "take_queue" && std::string_view(intent) == "Enter") {
             plan.delivery = Delivery::TakeQueue;
         } else if (client && !text.data && name == "nudge" &&
-                   (std::string_view(intent) == "Enter" || std::string_view(intent) == "Command+Enter")) {
+                   (std::string_view(intent) == "Enter" || std::string_view(intent) == "Command+Enter" ||
+                    std::string_view(intent) == "Command+Shift+Enter")) {
             plan.nudge = true;      // feedback only: it sends nothing, and a delivery may follow it
-        } else if (client && !text.data && name == "interrupt" && std::string_view(intent) == "Command+Enter") {
+        } else if (client && !text.data && name == "interrupt" &&
+                   (std::string_view(intent) == "Command+Enter" || std::string_view(intent) == "Command+Shift+Enter")) {
             plan.interrupt = true;  // after the release: take the queue at once (the full send)
         } else if (client && !text.data && name == "help" && prJsonCount(d, 0) == 1) {
             plan.delivery = Delivery::Help;     // the help sheet over the whole window (help_sheet.h)

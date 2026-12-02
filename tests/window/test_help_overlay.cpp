@@ -1027,7 +1027,7 @@ void shippedEssentialsAndNoReload() {
         {"Essentials", {"overlay", "escape", "help"}},
         {"AI", {"model", "effort", "stop", "hide_mode"}},
         {"Sound", {"/quiet", "/loud"}},
-        {"Prompt", {"hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag"}},
+        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_drag"}},
         {"Tabs", {"tab_select", "tab_step", "terminal_open", "tab_close", "tab_move"}},
         {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
         {"Model and account", {"/select", "/model", "/effort", "/logout", "/usage", "/info"}},

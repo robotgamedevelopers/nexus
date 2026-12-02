@@ -316,7 +316,7 @@ _HELP_GROUPS = [
                "find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
-     "items": ["hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag", "select_edge", "word_move",
+     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_drag", "select_edge", "word_move",
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
@@ -453,6 +453,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     # Essentials.
     if config.get("hold_on_enter", False):
         row("send_now", [queue], "Send queue")
+        row("force_send", [ui_keys.get("force_send", "Command+Shift+Enter")], "Force full send")
         row("hold", [submit], "Add prompt to queue")
     else:
         row("send_now", [submit], "Send prompt")
@@ -1083,6 +1084,13 @@ def handle(event, state, config):
             # interrupts for it, with the nudge; idle, there is nothing to interrupt, and it is a send.
             # No queue (nothing held): Command-Enter is an ordinary send (Glenn, 2026-12-02: "when i go cmd-enter, but
             # there is no *queue*, that does not mean a "full send". it just means send normally").
+            # The force full send (Glenn, 2026-12-02: "if i have no queued bubbles and i go cmd-shift-enter, that is
+            # force full send"): while the AI works, the typed prompt (and any queued bubble) is sent and interrupts, one
+            # press, with the nudge; idle, a send.
+            if state["key"] == "Command+Shift+Enter":
+                if state.get("busy", False) and (state.get("held", False) or state["text"].strip()):
+                    return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
+                return [{"op": "release"}]
             if state["key"] == "Command+Enter" and state.get("busy", False) and state.get("held", False):
                 return [{"op": "nudge"}, {"op": "interrupt"}, {"op": "release"}]
             if state["key"] == "Command+Enter" or (state["key"] == "Enter" and not state["text"].strip()):
