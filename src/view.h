@@ -255,6 +255,7 @@ struct HelpOverlay {
     std::optional<float> scrollTo;          // a scroll asked for before the sheet had a layout (top when it opens)
     PrLayoutNode layer = kPrLayoutNodeNone; // the dimmed layer over the whole window, as the last round built it
     PrLayoutNode card = kPrLayoutNodeNone;  // the popup in its middle
+    float dimDrawn = 0;                     // the black's alpha the last round drew the layer with (help.dim)
     PrLayoutNode scroller = kPrLayoutNodeNone;
     PrLayoutNode content = kPrLayoutNodeNone;
     // The plan (help_sheet.h planHelp) for the last size, scale and sheet: made again only when one of them changes,

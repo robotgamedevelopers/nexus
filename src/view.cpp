@@ -5028,6 +5028,7 @@ struct Builder {
         if (view.help.open) helpSheet(window);
         else {
             view.help.layer = view.help.card = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+            view.help.dimDrawn = 0;
             helpBannerWarm(window);
         }
     }
@@ -5687,6 +5688,29 @@ struct Builder {
             const float title = helpWidth(help.sheet.sections[i].title, type.section, s.sectionWeight);
             measured.textWidth[i] = std::max(measured.textWidth[i], title - measured.keyWidth[i] - s.keyGap * em);
         }
+        // Each group's own key column and widest description (its heading spans its column too).
+        for (const auto& section : help.sheet.sections) {
+            measured.groupKeyWidth.emplace_back();
+            measured.groupTextWidth.emplace_back();
+            for (const auto& group : section.groups) {
+                float texts = 0, pills = 0;
+                std::vector<float> cells;
+                for (const auto& row : group.rows) {
+                    float cell = 0;
+                    for (std::size_t i = 0; i < row.keys.size(); ++i) {
+                        const float pill = helpWidth(row.keys[i], type.key, s.keyWeight) + 2 * s.pillPaddingX * em;
+                        pills = std::max(pills, pill);
+                        cell += pill + (i > 0 ? s.pillGap * em : 0);
+                    }
+                    cells.push_back(cell);
+                    texts = std::max(texts, helpWidth(row.text, type.text, s.textWeight));
+                }
+                const float keys = std::max(helpKeyColumn(std::move(cells)), pills);
+                const float heading = helpWidth(group.title, type.heading, s.headingWeight);
+                measured.groupKeyWidth.back().push_back(keys);
+                measured.groupTextWidth.back().push_back(std::max(texts, heading - keys - s.keyGap * em));
+            }
+        }
         if (help.sheet.banner)
             if (const PrTextureSource* banner = helpBannerSource(view)) {
                 const auto extent = prTextureSourceDesc(banner)->extent;
@@ -5771,14 +5795,17 @@ struct Builder {
             flex.direction = PrLayoutFlexDirection_Column;
             flex.shrink = 0;
         });
-        const auto head = helpBox(box, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
-            b.margin[PrRectSide_Bottom] = px(s.sectionGap * em);
-            b.border[PrRectSide_Bottom] = prLayoutUnitFromPx(1);
-            d.borderStyle[PrRectSide_Bottom] = PrDrawBorderStyle_Solid;
-            d.borderColor[PrRectSide_Bottom] = prColor16FromColor(c.rule);
-            flex.direction = PrLayoutFlexDirection_Column;
-        });
-        helpLabel(head, section.title, plan.type.section, s.sectionWeight, c.section, true);
+        // A section with no title has no heading and no rule (the shipped sheet's one section).
+        if (!section.title.empty()) {
+            const auto head = helpBox(box, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+                b.margin[PrRectSide_Bottom] = px(s.sectionGap * em);
+                b.border[PrRectSide_Bottom] = prLayoutUnitFromPx(1);
+                d.borderStyle[PrRectSide_Bottom] = PrDrawBorderStyle_Solid;
+                d.borderColor[PrRectSide_Bottom] = prColor16FromColor(c.rule);
+                flex.direction = PrLayoutFlexDirection_Column;
+            });
+            helpLabel(head, section.title, plan.type.section, s.sectionWeight, c.section, true);
+        }
         const auto row = helpBox(box, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             flex.direction = PrLayoutFlexDirection_Row;
             flex.alignItems = PrLayoutAlignment_FlexStart;
@@ -5793,7 +5820,10 @@ struct Builder {
                 flex.shrink = 0;
             });
             for (std::size_t g = 0; g < section.groups.size(); ++g)
-                if (g < where.size() && where[g] == column) helpGroup(col, section.groups[g], plan.keyColumn[index]);
+                if (g < where.size() && where[g] == column) {
+                    const auto& groups = index < plan.groupKeyColumn.size() ? plan.groupKeyColumn[index] : std::vector<float>{};
+                    helpGroup(col, section.groups[g], g < groups.size() ? groups[g] : plan.keyColumn[index]);
+                }
         }
     }
 
@@ -5916,7 +5946,7 @@ struct Builder {
             flex.direction = PrLayoutFlexDirection_Column;
             flex.alignItems = PrLayoutAlignment_Center;
             flex.justifyContent = PrLayoutAlignment_Center;
-            d.background = prColor16FromColor(faded(rgb(0), sheet.dim));
+            d.background = prColor16FromColor(faded(rgb(0), help.dimDrawn = sheet.dim));
         }, 100);
         help.layer = layer;
         // The popup: a card in the window's middle, as wide and tall as what it holds, the margin inside it and the

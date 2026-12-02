@@ -249,36 +249,39 @@ _HELP_KEY_NAMES = {
     "Backquote": "`", "-": "−",
 }
 
+# One section with no heading: the groups flow down the columns in this order, balanced (Glenn, 2026-12-02: "Yeah the
+# balance is challenging"; a command's row reads as one from its key, so no "Slash commands" or "Keyboard" heading).
 _HELP_SECTIONS = [
-    {"id": "commands", "title": "Slash commands"},
-    {"id": "keys", "title": "Keyboard"},
+    {"id": "all", "title": ""},
 ]
 
-# The groups, most needed first, each naming its rows by id: a command's name, or a key row's id (_help_key_rows).
+# The groups (Glenn, 2026-12-02: "OK so maybe essentials are just window things then. hotkey and ESC and show help.",
+# "So maybe \"Prompt\" and \"AI\" is better.", "the essentials of keys are... how to work with prompts and quote and
+# send your shit"). In this order they fall into three columns of nearly one height: Essentials, AI and Sound; Prompt
+# and Tabs; Conversation and Model and account. The rows a fork may list back (help.unlisted) keep a place in the group
+# they belong to.
 _HELP_GROUPS = [
-    {"section": "commands", "title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
-    {"section": "commands", "title": "Model and account",
-     "items": ["/model", "/effort", "/select", "/login", "/logout", "/usage", "/info"]},
-    {"section": "commands", "title": "Sound", "items": ["/quiet", "/loud"]},
-    {"section": "keys", "title": "Essentials", "items": ["overlay", "send_now", "hold", "stop", "escape", "help"]},
-    {"section": "keys", "title": "Model and account",
-     "items": ["model", "effort", "account_switch", "picker", "complete", "limit_account", "limit_model",
-               "account_shortcut", "account_picker_shortcut"]},
-    {"section": "keys", "title": "Tabs",
+    {"title": "Essentials", "items": ["overlay", "escape", "help", "hide_app", "zoom_in", "zoom_out"]},
+    {"title": "AI",
+     "items": ["model", "effort", "stop", "hide_mode", "account_switch", "account_shortcut", "account_picker_shortcut",
+               "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom",
+               "find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
+    {"title": "Sound", "items": ["/quiet", "/loud"]},
+    {"title": "Prompt",
+     "items": ["hold", "send_now", "newline", "clear_draft", "quote_click", "select_drag", "select_edge", "word_move",
+               "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
+               "copy_message"]},
+    {"title": "Tabs",
      "items": ["tab_select", "tab_step", "terminal_open", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
-    {"section": "keys", "title": "Reading the conversation",
-     "items": ["scroll_page", "scroll_top", "scroll_bottom", "hide_mode", "quote_click", "select_drag",
-               "select_message", "quote_selected", "copy_message"]},
-    {"section": "keys", "title": "Editing the prompt",
-     "items": ["newline", "clear_draft", "select_edge", "word_move", "word_delete", "line_move", "clipboard",
-               "remove_attachment"]},
+    {"title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
+    {"title": "Model and account", "items": ["/model", "/effort", "/select", "/login", "/logout", "/usage", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,
 # scaled with the window's width and height between min_scale and max_scale (and with the text scale); every other
 # length is in ems of the row text. The number of columns is the most that fit the window, measured from the widest key
-# and the widest line the sheet holds, up to max_columns: wide, the two sections stand side by side, their groups
-# flowing down the columns each section takes; narrow, they stack in one column. It is a popup card in the window's
+# and the widest line each group holds, up to max_columns: the groups flow down the columns in order, balanced; narrow,
+# one column. It is a popup card in the window's
 # middle, sized to what it holds, the margin inside it and the same again around it (Glenn, 2026-12-02: "Can we make the
 # help dialog more compact. Maybe even cut out the logo at the top.", "Maybe just fit it in as a popup over the
 # overlay?"): the gaps are tight; the type stays the row size it was.
@@ -287,7 +290,7 @@ _HELP_LAYOUT = {
     "title_size": 26, "intro_size": 20, "section_size": 23, "heading_size": 20, "key_size": 20, "text_size": 20,
     "title_weight": 700, "section_weight": 700, "heading_weight": 700, "key_weight": 600, "text_weight": 400,
     "line_height": 1.35, "row_gap": 0.25, "heading_gap": 0.35, "group_gap": 1.0, "section_gap": 0.5,
-    "intro_gap": 1.1, "margin": 1.3, "column_gap": 2.0, "key_gap": 0.8, "max_columns": 4,
+    "intro_gap": 1.1, "margin": 1.3, "column_gap": 2.0, "key_gap": 0.8, "max_columns": 3,
     "pill_padding_x": 0.42, "pill_padding_y": 0.08, "pill_radius": 0.32, "pill_gap": 0.35,
     # The banner (help.banner): at most a fifth of the window's height, at least 5 ems while it has room; its word from
     # 3.1% to 37% across the image, and a tenth of the image kept past it when a narrow window crops the right; its fades
@@ -506,27 +509,29 @@ def _help_sheet(config):
             unlisted.extend(row["chords"])
     rows = [row for row in rows if row["id"] not in hidden]
     for n, row in enumerate(rows):
-        row["section"] = "commands" if row["id"].startswith("/") else "keys"
         row["n"] = n
+    # A group stands in the section it names (the first one when it names none) and takes its rows by id, a command's
+    # or a key's alike; a row no group takes goes in a last group, more_title, at the end of the last section.
     placed = {}
     sections = []
+    first = help["sections"][0]["id"] if help["sections"] else ""
     for section in help["sections"]:
         groups = []
         for group in help["groups"]:
-            if group.get("section", "keys") != section["id"]:
+            if group.get("section", first) != section["id"]:
                 continue
             members = []
             for item in group.get("items", []):
                 for row in rows:
-                    if row["id"] == item and row["section"] == section["id"] and not placed.get(row["n"]):
+                    if row["id"] == item and not placed.get(row["n"]):
                         placed[row["n"]] = True
                         members.append(row)
             if members:
                 groups.append({"title": group["title"], "rows": members})
-        more = [r for r in rows if r["section"] == section["id"] and not placed.get(r["n"])]
-        if more:
-            groups.append({"title": help["more_title"], "rows": more})
         sections.append({"id": section["id"], "title": section["title"], "groups": groups})
+    more = [r for r in rows if not placed.get(r["n"])]
+    if more and sections:
+        sections[-1]["groups"].append({"title": help["more_title"], "rows": more})
     ungrouped = []
     for row in rows:
         if not placed.get(row["n"]) and row["id"] not in ungrouped:
