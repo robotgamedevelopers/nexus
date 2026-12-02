@@ -96,6 +96,9 @@ std::string formatProcesses(const Processes& p) {
     for (const auto& [name, pid] : p.services) {
         out += "service " + name + " " + std::to_string(pid) + "\n";
     }
+    for (const auto& [id, pid] : p.retired) {
+        out += "retired " + std::to_string(id) + " " + std::to_string(pid) + "\n";
+    }
     return out + "OK\n";
 }
 
@@ -144,6 +147,13 @@ bool readProcesses(const std::string& text, Processes* out, std::string* why) {
             pid_t pid = 0;
             if (a.empty() || !readPid(b, &pid) || !out->services.emplace(a, pid).second) {
                 *why = "a service line that does not read: `" + line + "`";
+                return false;
+            }
+        } else if (key == "retired") {
+            std::uint64_t id = 0;
+            pid_t pid = 0;
+            if (!readId(a, &id) || !readPid(b, &pid) || !out->retired.emplace(id, pid).second) {
+                *why = "a retired line that does not read: `" + line + "`";
                 return false;
             }
         } else {
@@ -429,10 +439,19 @@ bool Engine::confirm(const std::string& target, const Job& job, std::vector<std:
                                                           : ", not the " + options_.session + " session"));
         ok = false;
     }
+    before_.retiredAtIdle.clear();
     if (before_.serving && before_.pid == seen.pid && before_.known) {
         for (const auto& [id, pid] : before_.processes.drivers) {
             const auto it = after.drivers.find(id);
             if (it == after.drivers.end() || it->second != pid || !os_.alive(pid)) {
+                // Retired at idle by the target (Supervisor::retireStale): it ended at a quiet point by the server's
+                // own rule, nothing of its work cut, so it went through the swap as the server means it to
+                // (Install.tla Confirm; the planted retired-lost reads it as lost and rolls a good build back).
+                const auto rt = after.retired.find(id);
+                if (options_.fault != Fault::RetiredLost && rt != after.retired.end() && rt->second == pid) {
+                    before_.retiredAtIdle.push_back(id);
+                    continue;
+                }
                 problems->push_back("session " + std::to_string(id) + "'s driver (process " + std::to_string(pid) +
                                     ") did not go on through the swap");
                 ok = false;
@@ -553,9 +572,21 @@ int Engine::run(const std::string& hash, Result& r) {
         r.out.push_back("installed " + hash + ": serving under " + now->name + " (process " + std::to_string(seen.pid) +
                         "), in the " + options_.session + " session");
         if (swapped) {
-            r.out.push_back("swapped in place: " + std::to_string(before_.processes.drivers.size()) + " drivers and " +
-                            std::to_string(before_.processes.services.size()) +
-                            " services went on, the same processes");
+            const std::size_t retired = before_.retiredAtIdle.size();
+            std::string line = "swapped in place: " + std::to_string(before_.processes.drivers.size() - retired) +
+                               " drivers and " + std::to_string(before_.processes.services.size()) +
+                               " services went on, the same processes";
+            if (retired > 0) {
+                std::string ids;
+                for (const std::uint64_t id : before_.retiredAtIdle) {
+                    ids += (ids.empty() ? "" : ", ") + std::to_string(id);
+                }
+                line += "; " + std::to_string(retired) + " idle driver" + (retired == 1 ? "" : "s") +
+                        " of the build before retired at idle (session" + (retired == 1 ? " " : "s ") + ids +
+                        "): nothing of " + (retired == 1 ? "its" : "their") + " work was cut, and " +
+                        (retired == 1 ? "its" : "each one's") + " next prompt starts a driver of " + hash;
+            }
+            r.out.push_back(line);
         } else if (before_.serving) {
             // Said only when it is true: a handover whose --interrupt stopped running work said so (its own line,
             // above), and this line says the same, never "a quiet point" (Rowan, 2026-12-02: an scp cut at 73 of 104

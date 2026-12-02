@@ -1407,7 +1407,7 @@ add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
 foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
         SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts NoCanary:BrokenNeverKept
-        CanaryAdopted:BrokenNeverKept)
+        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)

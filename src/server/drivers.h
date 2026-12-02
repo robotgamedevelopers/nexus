@@ -282,6 +282,10 @@ public:
         relay_.setRoutes(std::move(launcher), prefixed, std::move(inboxes));
     }
     std::vector<SwapSession> swapSessions() const;
+    // Each session whose driver, adopted from the build before by the swap into this image, this server retired at its
+    // idle point (retireStale), with that driver's process: the `processes` answer's `retired` lines, so an install's
+    // confirm takes it as carried through the swap (install.h Processes).
+    const std::map<sync::SessionId, pid_t>& retiredAtIdle() const { return retiredAtIdle_; }
     // In the image swapped to, in place of start(): each session's supervisor adopted (Supervisor::adopt, under the
     // Config this server builds for it) and its driver process taken back with its pipes, its unwritten bytes and its
     // reader where it was. Nothing is started, written, committed or shown as anyone's act (PromptOnce,
@@ -408,6 +412,7 @@ private:
     };
     std::vector<Ask> asks_;
     std::string swappedFrom_;   // the build the swap adopted the drivers from (adopt), for the stale drivers' log
+    std::map<sync::SessionId, pid_t> retiredAtIdle_;   // retiredAtIdle()
     // A stale driver retired, if it is at an idle point and does not wait for the answer to a secret it asked for
     // (an ask read and not yet given to the hub, or a request the hub holds open for the session): its sign-in is
     // never cut. Appended to `out`.
