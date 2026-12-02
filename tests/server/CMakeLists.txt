@@ -1399,20 +1399,25 @@ set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
 # Install (src/server/install.h, docs/builds.md "Install", models/Install.tla):
 #   unit   install_test (install_unit_*): the `processes` answer, the service managers' text (systemctl show, launchctl
 #          print), the engine over fakes (a swap under the job; a server outside it drained, its supervisor ended only
-#          after, the job started; a drain deferred by work; refusals; a confirm failed and rolled back), and the
-#          command line's refusals. No real time, files, processes, sockets or network.
+#          after, the job started; a drain deferred by work; refusals; a confirm failed and rolled back), the canary
+#          (install_unit_canary: a target whose drivers stop an AI rolled back by a swap while the adopted drivers of
+#          the build before still run, the target's own drivers asked and never the adopted ones, --force, the
+#          drivers file pinned to a build), and the command line's refusals. No real time, files, processes, sockets
+#          or network.
 #   model  TLC: Install.tla, a reversed witness for each of a forked start, an outside supervisor ended before its
 #          server drained, a swap of a server outside the job, an install taken as done without the confirm, a swap
 #          under a supervisor from before the swap (the confirm refuses a server serving the target) and a rollback
 #          that cannot swap handed over anyway (it cuts work), --interrupt asking a swap, and the job's supervisor of
-#          another build kept to start the target (it halts); and install_walk's traces of the real engine checked
-#          against InstallTrace.tla on every start of the world (seeds 1 to 56), and on every start again with the
-#          job's supervisor of another build, with --interrupt, and both (every third seed of 57 to 224), with seven
-#          faulty engines' walks rejected.
+#          another build kept to start the target (it halts), the canary left out and the canary asking the
+#          drivers the server adopted through a swap (a target that stops an AI stays installed); and install_walk's
+#          traces of the real engine checked against InstallTrace.tla on every start of the world (seeds 1 to 56), and
+#          on every start again with the job's supervisor of another build, with --interrupt, and both (every third
+#          seed of 57 to 224), with a target whose drivers stop an AI (225 to 280) and that with --force (every fourth
+#          of 449 to 504), with nine faulty engines' walks rejected.
 add_executable(install_test install_test.cpp)
 target_link_libraries(install_test PRIVATE nexus_install)
 target_compile_options(install_test PRIVATE ${warnings})
-foreach(group processes tools engine command)
+foreach(group processes tools engine canary command)
     add_test(NAME install_unit_${group} COMMAND install_test ${group})
     set_tests_properties(install_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1423,7 +1428,8 @@ target_compile_options(install_walk PRIVATE ${warnings})
 add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
 foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
-        SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts)
+        SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts NoCanary:BrokenNeverKept
+        CanaryAdopted:BrokenNeverKept)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -1440,12 +1446,21 @@ foreach(seed RANGE 57 224 3)
     tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
              SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
 endforeach()
+foreach(seed RANGE 225 280)
+    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
+             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+endforeach()
+foreach(seed RANGE 449 504 4)
+    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
+             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+endforeach()
 # Seed 5 starts outside the job under a supervisor of its own with no work; seed 2 under the job with a target that
 # fails the confirm; seed 15 under the job's supervisor from before the swap (seeds 15 to 28); seed 30 under the job
 # with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42); seed 61
-# outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken.
+# outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken; seed
+# 225 under the job, a swap taken, the target's drivers stopping an AI.
 foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30 keep-unreader:61
-        interrupt-swaps:114)
+        interrupt-swaps:114 no-canary:225 canary-adopted:225)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)

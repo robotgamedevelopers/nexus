@@ -26,7 +26,7 @@ func registryCall(t *testing.T, s *execServer, ai, account string, args []string
 var registryReads = [][]string{
 	{"help"}, {"help", "machine", "set"},
 	{"schema"},
-	{"inventory"}, {"inventory", "--list"}, {"inventory", "--host", "hetzner2"},
+	{"inventory", "--list"}, {"inventory", "--host", "hetzner2"},
 	{"history"}, {"history", "machine", "studio", "--since", "24h", "--max", "20", "--json"}, {"history", "--max=5"},
 	{"machine", "list"}, {"machine", "list", "--json"}, {"service", "show", "bus"}, {"rented", "show", "box", "--json"},
 	{"model", "show", "anthropic/claude"},

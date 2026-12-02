@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { Account, AccountRefusal } from '../../src/account.js';
-import { checkStart, kCheckDeadlineMs, type CheckSystem, type VersionRun } from '../../src/check.js';
+import { checkStart, kCheckDeadlineMs, realCheckSystem, type CheckSystem, type VersionRun } from '../../src/check.js';
+import { listedTools, toolProblems, type Listed } from '../../src/tool-check.js';
 import { parseArguments } from '../../src/driver.js';
 import type { DriverMessage } from '../../src/protocol.js';
 
@@ -34,6 +35,7 @@ function machine(change: Partial<CheckSystem> = {}): CheckSystem & { runs: [stri
             runs.push([path, deadlineMs]);
             return Promise.resolve({ status: 0 });
         },
+        tools: () => Promise.resolve([]),
         ...change,
     };
     return Object.assign(sys, { runs });
@@ -179,4 +181,24 @@ void test('the Claude the SDK ships must be there and runnable', async () => {
 void test('bad arguments and a bad startup context name their step', async () => {
     await failed(['--unknown', 'x'], 'arguments');
     await failed(['--startup-context-fd', '987'], 'definition');
+});
+
+void test('a tool a harness refuses fails the tools step, naming it; the real listing passes', async () => {
+    // nexus_sprint's action pattern as it shipped on 2026-11-30: Antigravity refused the toolbox, and every session of
+    // the AI ended before a turn. An install's canary runs this check from the new build (docs/builds.md "The canary").
+    const lookahead = '^(?!(?:run|worker|dash)(?: |$))[a-z][a-z-]{0,31}( [a-z][a-z-]{0,31}){0,2}$';
+    const planted = (): Promise<Listed> => Promise.resolve([
+        { name: 'nexus_bus_send', inputSchema: { type: 'object', properties: { to: { type: 'string' } } } },
+        { name: 'nexus_sprint', inputSchema: { type: 'object', properties: { action: { type: 'string', pattern: lookahead } } } },
+    ]);
+    const line = await failed([], 'tools', machine({ tools: planted }));
+    assert.match(line.cause, /nexus_sprint/);
+    assert.doesNotMatch(line.cause, /nexus_bus_send/);
+    const notObject = await failed([], 'tools', machine({
+        tools: () => Promise.resolve([{ name: 'x', inputSchema: { type: 'string' } }]) }));
+    assert.match(notObject.cause, /x: its arguments are not an object/);
+    const real = await listedTools();
+    assert.ok(real.some((t) => t.name === 'nexus_sprint'), 'the real listing has nexus_sprint');
+    assert.deepEqual(toolProblems(real), []);
+    assert.equal(realCheckSystem(kHome).tools, listedTools);
 });

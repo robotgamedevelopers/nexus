@@ -108,25 +108,26 @@ struct DiskFormats {
 // what is on disk and what `target` reads up to.
 std::string diskFormatsRefusal(const Formats& target, const std::string& targetHash, const DiskFormats& disk);
 
-// The drivers file (`<serverDir>/drivers`, src/server/driver_table.h) against a switch. A build's `drivers` format is
-// the newest kind of line it starts drivers from: 1 (and a build that states no `drivers` format, every build before
+// The drivers file (`<serverDir>/drivers`, src/server/driver_table.h) against a switch. A build's `launcher` format is
+// the newest kind of line it starts drivers from: 1 (and a build that states no `launcher` format, every build before
 // the one program's launcher): the Python launcher (`<dir>/venv/bin/python -I -m nexus_policy ...`) and plain
 // programs; 2: also the one program's launcher, `<dir>/current/bin/nexus-server launch ...` and `nexus server launch`
 // (docs/launcher.md). A build that does not have the launcher answers such a line with its usage and no hello, so every
 // AI on it stops: `builds current`, `builds back` and install's check refuse such a build while the file has one.
-inline const char* const kDriversFormat = "drivers";
-inline constexpr std::uint32_t kDriversVersion = 2;
-struct DriversLine {
+// It says which launcher the build has, and nothing of which kinds of line the file's own parser reads.
+inline const char* const kLauncherFormat = "launcher";
+inline constexpr std::uint32_t kLauncherVersion = 2;
+struct LauncherLine {
     std::size_t number = 0;     // from 1
-    std::uint32_t needs = 0;    // the drivers format a build must state to start it
+    std::uint32_t needs = 0;    // the launcher format a build must state to start it
 };
-// The lines of a drivers file that need a build past drivers format 1: each line whose words hold the one program
+// The lines of a drivers file that need a build past launcher format 1: each line whose words hold the one program
 // (a word named nexus-server followed by `launch`, or one named nexus followed by `server launch`; a JSON array's
 // quotes, brackets and commas are not part of a word). Comment lines are skipped.
-std::vector<DriversLine> driversNeeds(const std::string& text);
+std::vector<LauncherLine> launcherNeeds(const std::string& text);
 // Empty when `target` starts every line of the drivers file at `path` (its text `text`); else the one-line refusal
 // naming the build, the lines and the fix.
-std::string driversRefusal(const Formats& target, const std::string& targetHash, const std::string& path,
+std::string launcherRefusal(const Formats& target, const std::string& targetHash, const std::string& path,
                            const std::string& text);
 
 // The evidence that a tree passed its tests: written by whatever ran them, after they ran, naming the hash of the tree

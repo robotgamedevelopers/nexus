@@ -106,10 +106,10 @@ Rejected (`tlc_migration_trace_<fault>_rejected`): all nine code faults (`no-loc
 
 ## DriversFormat.tla: the drivers file against a switch
 
-A build starts the lines of `<serverDir>/drivers` up to the `drivers` format it states (`src/server/build_manifest.h`
-`kDriversFormat`): 1, and every build before the one program's launcher, which states none, starts the Python
+A build starts the lines of `<serverDir>/drivers` up to the `launcher` format it states (`src/server/build_manifest.h`
+`kLauncherFormat`): 1, and every build before the one program's launcher, which states none, starts the Python
 launcher's lines; 2 also starts `nexus-server launch` (docs/launcher.md). `builds current`, `builds back` and install's
-check refuse a build that cannot start every line of the file (`src/server/builds.cpp` `Run::driversCheck`). Variables
+check refuse a build that cannot start every line of the file (`src/server/builds.cpp` `Run::launcherCheck`). Variables
 `cur`, `prev` (the pointer), `drivers` (the newest format a line of the file needs) and `ops`; actions `Current(b)`
 (current, and install's check then current), `Back`, `Write(n)` (setup writes the file for the build current; the
 person moves lines back to the Python launcher). Invariant `CurStartsDrivers`: the build current starts every line, so

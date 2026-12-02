@@ -492,6 +492,13 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
     });
 }
 
+/** The MCP server the harness is given (main.ts), with every tool the driver's start binds: the one place it is made,
+ * so what the smoke test lists (test/unit/smoke.test.ts) is what Claude is shown. */
+export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
+    return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
+        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova);
+}
+
 export class Driver {
     // The counted tasks (child-agents), by task with their run: every agent, and every other task while it runs in the
     // background (a backgrounded shell outlives the turn, and Claude begins a turn of its own when it ends). Ambient

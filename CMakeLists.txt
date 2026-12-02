@@ -185,7 +185,7 @@ if(NEXUS_WINDOW AND NOT APPLE AND NOT WIN32)
         "macOS's (src/platform_mac.mm): Prax's lib/app has no backend here")
 endif()
 
-# The link between the window and nexus-server: mosh's transport (cmake/mosh.cmake), which needs protobuf. OFF builds
+# The link between the window and nexus-server: mosh's transport (cmake/mosh.cmake). OFF builds
 # without nexus-server and without the window's --server; the model checks need neither. It uses the window's logic, so
 # it is on by default where that is.
 # On Windows only the window (the UI overlay) is native: nexus-server and the mosh link run as the Linux build inside
@@ -198,7 +198,7 @@ if(WIN32)
 else()
     set(nexus_link_default ${NEXUS_WINDOW_LOGIC})
 endif()
-option(NEXUS_LINK "Build nexus-server and the window's --server over mosh's transport (needs protobuf)"
+option(NEXUS_LINK "Build nexus-server and the window's --server over mosh's transport"
     ${nexus_link_default})
 # The client lock's stand-in authenticator (src/lock_test_authenticator.cpp), for running the window where no one can
 # authenticate. A build with it unlocks with no real check: never on, never shipped (docs/security.md).

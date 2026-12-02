@@ -592,7 +592,7 @@ void refusals() {
     CHECK(run({"nonsense"}).exit == kExitUsage);
 }
 
-// The drivers file against a switch: a build without the one program's launcher (one that states no drivers format)
+// The drivers file against a switch: a build without the one program's launcher (one that states no launcher format)
 // is never made current, rolled back to or checked for install while the file starts an AI through `launch`; the
 // handover's own rollback returns to the build that was serving all the same.
 void driversFile() {
@@ -601,7 +601,7 @@ void driversFile() {
     {
         std::istringstream in(thisBuildFormats());
         for (std::string line; std::getline(in, line);)
-            if (line.rfind(std::string("format ") + kDriversFormat + " ", 0) != 0) older += line + "\n";
+            if (line.rfind(std::string("format ") + kLauncherFormat + " ", 0) != 0) older += line + "\n";
     }
     CHECK(older != thisBuildFormats());
     const fs::path a = makeTree("old", "program old", "driver old", older);

@@ -2,7 +2,11 @@
 // or harness, so the local Nexus ai/driver limit of 64 bytes does not apply to its source label.
 #pragma once
 
+#include <charconv>
 #include <cstddef>
+#include <cstdint>
+#include <ctime>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -49,6 +53,45 @@ inline std::vector<std::string> outsideBusAs(std::string_view ai, bool prefixed)
     std::vector<std::string> words{"--as", outsideBusName(ai, prefixed)};
     if (prefixed) words.emplace_back(kNexusServerFlag);
     return words;
+}
+
+// The line every delivered message's header carries with the time it was sent, in UTC: "Sent: 2026-12-01T14:03:07Z".
+// The time it arrives is not the time it was sent: an hours-old queued message read as fresh beside live replies
+// (Emma, 2026-12-01). A time not known (0) says so.
+inline std::string busSentLine(std::uint64_t unixMs) {
+    if (unixMs == 0) return "Sent: at a time not known";
+    const std::time_t seconds = static_cast<std::time_t>(unixMs / 1000);
+    std::tm utc{};
+#if defined(_WIN32)
+    if (gmtime_s(&utc, &seconds) != 0) return "Sent: at a time not known";
+#else
+    if (gmtime_r(&seconds, &utc) == nullptr) return "Sent: at a time not known";
+#endif
+    char text[32];
+    if (std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &utc) == 0) return "Sent: at a time not known";
+    return std::string("Sent: ") + text;
+}
+
+// The time a message bus message was sent: its stream id ("1796003830024-0") begins with the Unix milliseconds the
+// bus stamped it with when it was added. Nothing for an id that is not one.
+inline std::optional<std::uint64_t> busStreamMs(std::string_view id) {
+    const auto dash = id.find('-');
+    if (dash == 0 || dash == id.npos) return std::nullopt;
+    std::uint64_t ms = 0;
+    const auto [end, ec] = std::from_chars(id.data(), id.data() + dash, ms);
+    if (ec != std::errc{} || end != id.data() + dash) return std::nullopt;
+    return ms;
+}
+
+// The header of a message from the message bus as the receiving AI is given it: who sent it, its id, when it was sent,
+// what it replies to and its subject; then the body.
+inline std::string busInboxPrompt(std::string_view from, std::string_view id, std::string_view replyTo,
+                                  std::string_view subject, std::string_view body) {
+    std::string prompt = "Message from " + std::string(from) + " on the message bus (id " + std::string(id) + ")";
+    prompt += "\n" + busSentLine(busStreamMs(id).value_or(0));
+    if (!replyTo.empty()) prompt += "\nIn reply to: " + std::string(replyTo);
+    if (!subject.empty()) prompt += "\nSubject: " + std::string(subject);
+    return prompt + "\n\n" + std::string(body);
 }
 
 // Whether a prompt is another AI's message as the server gives it to the AI: a Nexus AI's native send ("Nexus message

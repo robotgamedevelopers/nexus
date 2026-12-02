@@ -839,6 +839,11 @@ the chat shows the filename and byte count, and the AI receives a path to the co
 `message.txt` in its workspace's `incoming/` directory. Delivery continues with all windows
 closed. Reconnecting or replaying an acknowledged message preserves its original bubble.
 
+The AI is given each message under a header that names its sender, its id, the time it was sent (`Sent:
+2026-12-01T14:03:07Z`, in UTC), what it replies to and its subject. The send time is the hub's clock when a Nexus AI
+sent it, and the time in the stream id (`1796003830024-0`) when it came over the message bus: a message that waited
+reads as old, whenever it arrives.
+
 ### AIs outside Nexus
 
 An AI's `nexus_bus_send` reaches an AI outside Nexus, one enabled in the fleet's nova-config with no row in this

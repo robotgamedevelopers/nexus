@@ -309,8 +309,8 @@ std::string diskFormatsRefusal(const Formats& target, const std::string& targetH
                  disk.configFile.empty() ? std::string("nexus-config") : "nexus-config/" + disk.configFile);
 }
 
-std::vector<DriversLine> driversNeeds(const std::string& text) {
-    std::vector<DriversLine> out;
+std::vector<LauncherLine> launcherNeeds(const std::string& text) {
+    std::vector<LauncherLine> out;
     std::size_t number = 0;
     std::size_t at = 0;
     while (at < text.size()) {
@@ -351,7 +351,7 @@ std::vector<DriversLine> driversNeeds(const std::string& text) {
             if ((named(words[i], "nexus-server") && words[i + 1] == "launch") ||
                 (named(words[i], "nexus") && i + 2 < words.size() && words[i + 1] == "server" &&
                  words[i + 2] == "launch")) {
-                out.push_back(DriversLine{number, 2});
+                out.push_back(LauncherLine{number, 2});
                 break;
             }
         }
@@ -359,19 +359,19 @@ std::vector<DriversLine> driversNeeds(const std::string& text) {
     return out;
 }
 
-std::string driversRefusal(const Formats& target, const std::string& targetHash, const std::string& path,
+std::string launcherRefusal(const Formats& target, const std::string& targetHash, const std::string& path,
                            const std::string& text) {
-    const Format* f = findFormat(target, kDriversFormat);
+    const Format* f = findFormat(target, kLauncherFormat);
     const std::uint32_t starts = f == nullptr ? 1 : f->writes;
     std::string lines;
     std::size_t count = 0;
-    for (const DriversLine& l : driversNeeds(text)) {
+    for (const LauncherLine& l : launcherNeeds(text)) {
         if (l.needs <= starts) continue;
         lines += (lines.empty() ? "" : ", ") + std::to_string(l.number);
         ++count;
     }
     if (count == 0) return std::string();
-    return "build " + targetHash + " has no `nexus-server launch` (it starts drivers format " + std::to_string(starts) +
+    return "build " + targetHash + " has no `nexus-server launch` (it starts launcher format " + std::to_string(starts) +
            ", and " + path + (count == 1 ? " line " : " lines ") + lines + " start" + (count == 1 ? "s" : "") +
            " the AI through it): switching to it would stop every AI on " + (count == 1 ? "that line" : "those lines") +
            ", so it is refused. Move " + (count == 1 ? "it" : "them") + " back to the Python launcher first, `" +

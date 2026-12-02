@@ -1020,9 +1020,9 @@ struct Builds::Run {
         return finish(Status::ok());
     }
 
-    // The drivers file against the target (build_manifest.h driversRefusal): refused when the target cannot start a
+    // The drivers file against the target (build_manifest.h launcherRefusal): refused when the target cannot start a
     // line of it. No file has nothing to check; a file that cannot be read fails, naming it.
-    Status driversCheck(const Manifest& m, const std::string& target) {
+    Status launcherCheck(const Manifest& m, const std::string& target) {
         const std::string path = b.serverDir_ + "/drivers";
         const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0) {
@@ -1045,7 +1045,7 @@ struct Builds::Run {
             text.append(buf, static_cast<std::size_t>(n));
         }
         ::close(fd);
-        const std::string refusal = driversRefusal(m.formats, target, path, text);
+        const std::string refusal = launcherRefusal(m.formats, target, path, text);
         return refusal.empty() ? Status::ok() : Status::refused(refusal);
     }
 
@@ -1212,7 +1212,7 @@ struct Builds::Run {
         }
         // The drivers file: never for the handover's own rollback, which returns to the build that was serving.
         if (!waitStoreRelease) {
-            s = driversCheck(m, target);
+            s = launcherCheck(m, target);
             if (!s.is_ok()) {
                 return finish(s);
             }
@@ -1644,7 +1644,7 @@ struct Builds::Run {
                 }
             }
         }
-        s = driversCheck(m, target);
+        s = launcherCheck(m, target);
         if (!s.is_ok()) {
             return end(s);
         }
@@ -1772,9 +1772,9 @@ std::string thisBuildFormats() {
         {kSwapFormatName, kSwapRecordVersion, kSwapRecordVersion},
         // Its supervisor keeps a swapped server (server/swap_format.h): install swaps only under such a supervisor.
         {kSuperviseSwapFormatName, kSuperviseSwapVersion, kSuperviseSwapVersion},
-        // The drivers file's lines it starts (build_manifest.h kDriversFormat): a switch to a build that cannot start
+        // The drivers file's lines it starts (build_manifest.h kLauncherFormat): a switch to a build that cannot start
         // a line of it is refused.
-        {kDriversFormat, kDriversVersion, kDriversVersion},
+        {kLauncherFormat, kLauncherVersion, kLauncherVersion},
     };
     return formatsText(f);
 }

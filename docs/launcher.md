@@ -59,8 +59,8 @@ the Python launcher in `<dir>/venv`, which is still installed. The only differen
 recognises the native launcher's lines. A line moves only when someone edits it as shown above. Each moved line
 stops one Python process at each driver start (the driver itself still runs on Python for the RPC harnesses).
 
-**A build older than the native launcher cannot start a line that names it.** Each build states the drivers format it
-starts (`docs/builds.md`, "The drivers file"): 1, the Python launcher's lines, for every build before this one (they
+**A build older than the native launcher cannot start a line that names it.** Each build states the launcher format it
+starts (`docs/builds.md`, "The launcher format"): 1, the Python launcher's lines, for every build before this one (they
 state none); 2 also starts `nexus-server launch` and `nexus server launch`. `builds current`, `builds back` and
 install's check read `<dir>/drivers` and refuse a build that cannot start one of its lines, naming the lines and this
 section; they would otherwise stop every AI on those lines. To go back to such a build, move those lines back to the
