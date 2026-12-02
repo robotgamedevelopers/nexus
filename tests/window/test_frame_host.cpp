@@ -962,7 +962,7 @@ void goalCancellationWaitsForServer() {
     const auto tab = w.model.tab(w.model.active()).id;
     CHECK(w.view.goal(tab) == "keep going");
     w.view.cancelGoal();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "/goal off");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "/goal clear");
     CHECK(w.link.sent.back().session == 37 && w.view.goal(tab) == "keep going");
     session->info.goal.clear(); publish();
     CHECK(w.view.goal(tab).empty());

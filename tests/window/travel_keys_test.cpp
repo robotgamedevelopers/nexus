@@ -197,8 +197,8 @@ int main() {
         CHECK(is(bound(window, "Enter"), WindowCommand::OutputSelection, "quote"));
         CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
-    // /select or /switch (the same command, Glenn 2026-11-30: "switching did not work") typed: Enter and Command+Enter open the account menu's select, and the description is accepted.
-    for (const char* draft : {"/select", "/select a2@example.test", "/switch", "/switch a2@example.test"}) {
+    // /select typed, alone or with an account (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): Enter and Command+Enter open the account menu's select, and the description is accepted.
+    for (const char* draft : {"/select", "/select a2@example.test"}) {
         nexus::WindowApplication window;
         describe(host, window, std::string(R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":false,"draft":")") +
             draft + "\"");
@@ -206,11 +206,11 @@ int main() {
         CHECK(is(bound(window, "Enter"), WindowCommand::AccountMenu, "select"));
         CHECK(is(bound(window, "Command+Enter"), WindowCommand::AccountMenu, "select"));
     }
-    // Signed out with the sign-in reminder's card up, /switch or /select with an email typed (Glenn, 2026-12-01:
+    // Signed out with the sign-in reminder's card up, /select with an email typed (Glenn, 2026-12-01:
     // "/switch glenn.fiedler@gmail.com" never ran): Enter is still the account menu's select, not the card's sign-in
     // and never a send. Plant: guard the account-command block in window.star with `not window.get("account_items")`
     // again.
-    for (const char* draft : {"/switch a2@example.test", "/select a2@example.test", "/switch", "/login", "/account"}) {
+    for (const char* draft : {"/select a2@example.test", "/select", "/login", "/account"}) {
         nexus::WindowApplication window;
         nexus::SignInAccount account{"a1", "A1", "a1@example.test"};
         const std::string ui = R"({"tabs":[{"kind":"ai","label":"rowan","group":"","type":""}],)"

@@ -5399,7 +5399,7 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
-        // What /login, /switch and /select take after them, as the /login card shows it: Tab completes it (window.star).
+        // What /select and /login take after them, as the /login card shows it: Tab completes it (window.star).
         if (active && active->kind == TabKind::AI && view.accountLoginRows) {
             const auto rows = view.accountLoginRows(false);
             if (!rows.empty()) {
@@ -5624,10 +5624,9 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    // /switch is /select by another name (Glenn, 2026-11-30: "switching did not work").
-                    if (key.type == "select" && command != "/select" && command != "/switch") break;
+                    if (key.type == "select" && command != "/select") break;
                     if (!address.empty() && (key.type == "select" || command == "/login")) {
-                        // /switch <account> switches to it; /login <account> starts its sign-in, the one the /login
+                        // /select <account> switches to it; /login <account> starts its sign-in, the one the /login
                         // card's row starts (FrameHost::startLogin), and the card shows it as the one signing in.
                         auto& act = key.type == "select" ? view.selectAccount : view.loginAccount;
                         if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
@@ -5898,6 +5897,26 @@ struct Builder {
                 help.plannedExtent.y == view.extent.y && help.plannedK == scale)
             return;
         const auto& s = help.sheet.layout;
+        // The whole sheet fits the window when it can (at 2560x1440 Sound and Window had fallen below the fold): while
+        // the plan is taller than the window the type shrinks to fit, never below min_scale of the reference type (the
+        // text scale included); past that the sheet scrolls.
+        const float floor =
+            std::min(1.0f, s.minScale / std::max(0.01f, helpType(s, view.extent, scale).scale * scale));
+        float fit = 1;
+        for (int step = 0; step < 4; ++step) {
+            planHelpAt(scale * fit);
+            if (help.plan.height <= view.extent.y + 0.5f || fit <= floor + 0.001f) break;
+            fit = std::max(floor, fit * (view.extent.y / help.plan.height) * 0.995f);
+        }
+        help.plannedExtent = view.extent;
+        help.plannedK = scale;
+        help.plannedGeneration = help.sheetGeneration;
+    }
+
+    // Measure the sheet and plan it at one text scale (planHelpSheet chooses the scale).
+    void planHelpAt(float scale) {
+        auto& help = view.help;
+        const auto& s = help.sheet.layout;
         const HelpType type = helpType(s, view.extent, scale);
         const float em = type.em;
         HelpMeasure measured;
@@ -5935,9 +5954,6 @@ struct Builder {
             }
         help.measured = measured;
         help.plan = planHelp(help.sheet, measured, view.extent, scale);
-        help.plannedExtent = view.extent;
-        help.plannedK = scale;
-        help.plannedGeneration = help.sheetGeneration;
     }
 
     // One key, drawn as the transcript draws code: its text on the key fill, in a rounded box.

@@ -909,7 +909,7 @@ bool FrameHost::activateSignIn() {
     const auto* offer = offerFor(choice->name);
     if (!choice->needsSignIn && !offer) return false;
     if (phase != sync::LinkPhase::Connected) {
-        signInFeedback_.outcome(selectedSession(), "Reconnect to the Nexus server to sign in. Your draft is kept.");
+        signInFeedback_.outcome(selectedSession(), "Reconnect to the nexus server to sign in. Your draft is kept.");
         return true;
     }
     const auto session = mirror.session(model->tab(model->active()).id);
@@ -1058,7 +1058,7 @@ std::uint64_t FrameHost::claimAccount(sync::SessionId session, const std::string
 // Enroll the named slot independently of the account serving this conversation.
 void FrameHost::startLogin(const std::string& account, bool select) {
     if (!link || phase != sync::LinkPhase::Connected || !model->tab_count()) {
-        signInFeedback_.outcome(selectedSession(), "Reconnect to the Nexus server to sign in.");
+        signInFeedback_.outcome(selectedSession(), "Reconnect to the nexus server to sign in.");
         return;
     }
     const auto session = mirror.session(model->tab(model->active()).id);
@@ -1217,7 +1217,7 @@ void FrameHost::wireAccountMenu() {
     view->loginAccount = [this](const std::string& account) { startLogin(account); };
     view->logoutTarget = [this](std::string& account, std::string& shown, std::string& next) {
         if (!link || phase != sync::LinkPhase::Connected) {
-            view->problem = "Reconnect to the Nexus server before signing out.";
+            view->problem = "Reconnect to the nexus server before signing out.";
             return false;
         }
         const auto* choice = activeChoice();
@@ -1386,7 +1386,7 @@ void FrameHost::wire() {
         sync::Action action;
         action.kind = sync::ActionKind::Send;
         action.session = mirror.session(model->tab(model->active()).id);
-        action.text = "/goal off";
+        action.text = "/goal clear";
         link->send(std::move(action));
     };
 }
@@ -1453,7 +1453,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     view->signOut = [this] {
         if (!link || phase != sync::LinkPhase::Connected) {
-            view->problem = "Reconnect to the Nexus server before signing out.";
+            view->problem = "Reconnect to the nexus server before signing out.";
             return false;
         }
         const auto* choice = activeChoice();

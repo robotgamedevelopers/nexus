@@ -392,7 +392,7 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/select <email>`, `/login <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
 
-Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
+Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list (`/switch` is removed: typed, it answers "Use /select <email>." and is never sent). It works while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 
 
 Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.
@@ -408,7 +408,7 @@ Each configured account has a credential slot. The AI's roster determines which 
 - **`/login`** opens the centered card listing all configured emails for this AI. Choose an email to enroll its slot in the local browser. Once verified, the slot becomes available for switching. The conversation can continue on its current account during enrollment.
 - **`/login <email>`** (or the account's name in `accounts.json`) starts that account's sign-in at once, the same as
   choosing it on the card. An email that is none of this AI's accounts gets one line naming the ones that are, and the
-  draft stays. Tab completes the email after `/login ` and `/switch `.
+  draft stays. Tab completes the email after `/login ` and `/select `.
 - **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/select` to change slots.
 
 The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.

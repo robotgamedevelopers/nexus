@@ -53,34 +53,43 @@ def _transcript_style(config):
 
 # What each slash command does, one idea a row, as /help shows it (_help_sheet): the forms typed (each drawn as a key),
 # the command they belong to (a _COMMANDS name, which places the row in its help group), and a short plain line, verb
-# first. Glenn, 2026-12-01: "Make it very clear and easy to read and scan". A fork adds or rewords a row with
-# command_help in its config ({"<form>": "<what it does>"}).
+# first. Glenn, 2026-12-01: "Make it very clear and easy to read and scan"; 2026-12-02: "Please simplify text.
+# \"Choose the model\" -> \"Choose model\"" and "\"Switch to that model\" -> \"Switch model\"": verb and object, no
+# articles or pointer words, the same for the key rows below. A fork adds or rewords a row with command_help in its
+# config ({"<form>": "<what it does>"}).
 _COMMAND_HELP = [
-    (["/clear"], "/clear", "Clear this conversation"),
-    (["/compact"], "/compact", "Compact the conversation's context"),
-    (["/goal <text>"], "/goal", "Set a goal, repeated every 5 minutes"),
-    (["/goal"], "/goal", "Show the current goal"),
-    (["/goal off", "/goal clear"], "/goal", "Stop the goal"),
-    (["/stop"], "/stop", "Stop the AI"),
-    (["/model"], "/model", "Choose the model"),
-    (["/model <name>"], "/model", "Switch to that model"),
-    (["/effort"], "/effort", "Choose the effort"),
-    (["/switch", "/select"], "/switch", "Switch account"),
-    (["/switch <email>"], "/select", "Switch to that account"),
-    (["/account"], "/account", "Manage this AI's accounts"),
-    (["/login"], "/login", "Sign in to an account"),
-    (["/login <email>"], "/login", "Sign in to that account"),
-    (["/logout"], "/logout", "Sign out of this account"),
-    (["/usage"], "/usage", "Show subscription usage"),
-    (["/info"], "/info", "Show model, account and folders"),
-    (["/secrets"], "/secrets", "Open this account's vault"),
-    (["/help"], "/help", "Show this help"),
+    (["/clear"], "/clear", "Clear conversation"),
+    (["/compact"], "/compact", "Compact conversation"),
+    (["/goal <text>"], "/goal", "Set goal (repeated every 5m)"),
+    (["/goal"], "/goal", "Show goal"),
+    (["/goal clear"], "/goal", "Clear goal"),
+    (["/stop"], "/stop", "Stop AI"),
+    (["/model <model>"], "/model", "Switch model"),
+    (["/effort <level>"], "/effort", "Set effort"),
+    (["/select <email>"], "/select", "Select account"),
+    (["/login <email>"], "/login", "Sign in"),
+    (["/logout"], "/logout", "Sign out"),
+    (["/usage"], "/usage", "Show usage"),
+    (["/info"], "/info", "Show info"),
+    (["/help"], "/help", "Show help"),
     (["/quiet"], "/quiet", "Mute sounds"),
-    (["/loud", "/quiet off"], "/loud", "Turn sounds back on"),
-    (["/restart"], "/restart", "Restart this window"),
-    (["/close"], "/close", "Close this session"),
-    (["/quit"], "/quit", "Quit this window"),
+    (["/loud"], "/loud", "Unmute sounds"),
+    (["/restart"], "/restart", "Restart window"),
+    (["/close"], "/close", "Close session"),
+    (["/quit"], "/quit", "Quit window"),
 ]
+
+# The commands the sheet leaves out: they work when typed, but the sheet lists what a person uses, and configuring nexus
+# is done by talking with your AI (Glenn, 2026-12-02: "I want to make the way we configure nexus to be TALKING WITH
+# YOUR AI", "using nexus via slash and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is
+# the UI"; "Secrets are handled by talking with you. That's configuration." "Same with fleet."). /account manages an
+# AI's accounts, and /secrets opens the vault (a secret is still entered only in the vault's own field, never in
+# the chat): both configuration.
+_UNLISTED_COMMANDS = ["/account", "/secrets"]
+
+# Commands taken out, and the one line a person who types one is told instead (never sent to the AI). Glenn,
+# 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>".
+_REMOVED_COMMANDS = {"/switch": "Use /select <email>."}
 
 def _command_rows(config):
     # Each row of _COMMAND_HELP, with command_help's rewording of a form it shows and its new forms after them.
@@ -90,12 +99,14 @@ def _command_rows(config):
         for form in forms:
             if form in extra:
                 text = extra.pop(form)
-        rows.append({"id": command, "keys": list(forms), "chords": [], "text": text})
+        # A command a fork took out of _COMMANDS leaves the sheet with it.
+        if command in _COMMANDS:
+            rows.append({"id": command, "keys": list(forms), "chords": [], "text": text})
     for form, text in extra.items():
         rows.append({"id": form.split(" ")[0], "keys": [form], "chords": [], "text": text})
     # A command with no line above still shows, unexplained, so a missing line is seen (and the help test fails).
     for name in _COMMANDS:
-        if not [r for r in rows if r["id"] == name]:
+        if name not in _UNLISTED_COMMANDS and not [r for r in rows if r["id"] == name]:
             rows.append({"id": name, "keys": [name], "chords": [], "text": ""})
     return rows
 
@@ -106,7 +117,7 @@ def _command_usage(name):
 # The one short line for a window command prompt_key could not run (its words, split): what is wrong with what was
 # typed, never that it was a command (Glenn, 2026-12-01: "Please do not show me noise like this").
 _COMMAND_PROBLEMS = {
-    "/quiet": "/quiet takes nothing, or off: /quiet mutes sounds and /quiet off turns them back on.",
+    "/quiet": "/quiet takes nothing after it: /quiet mutes sounds and /loud turns them back on.",
     "/loud": "/loud takes nothing after it: it turns sounds back on.",
     "/quit": "/quit takes nothing after it: type /quit alone to quit this window.",
     "/logout": "/logout takes nothing after it: it signs out of this conversation's account.",
@@ -117,7 +128,7 @@ def _command_problem(words):
     name = words[0]
     if name in _COMMAND_PROBLEMS:
         return _COMMAND_PROBLEMS[name]
-    if name in ["/account", "/login", "/switch", "/select"]:
+    if name in ["/account", "/login", "/select"]:
         # Their keys bind whenever the prompt is open and no picker is (handle, "window"): a picker is up.
         return "Close the open picker first, then press Enter on " + name + "."
     usage = _command_usage(name)
@@ -147,7 +158,6 @@ _COMMANDS = {
     # The way out: another account, a sign-in, a sign-out.
     "/account": ("window", False),
     "/select": ("window", False),
-    "/switch": ("window", False),
     "/login": ("window", False),
     "/logout": ("window", False),
     # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
@@ -182,9 +192,11 @@ _MODEL_EFFORT_KEYS = {"Command+M": "model", "Command+E": "effort"}
 _HIDE_MODE_KEYS = ["Command+H"]
 
 # The keys that reload a dashboard tab's page, as a browser's reload does: its page and code fetched again from the
-# server (Glenn, 2026-11-30: "add this functionality for any dashboard with cmd-r"). Bound on dashboard tabs only, so an
-# AI's or a terminal's tab never sees them. A fork changes or empties them with reload_dashboard_keys in its config.
-_RELOAD_DASHBOARD_KEYS = ["Command+R"]
+# server (Glenn, 2026-11-30: "add this functionality for any dashboard with cmd-r"). None by default (Glenn,
+# 2026-12-02: "Remove the \"reload this dashboard' it's not really necessary."): a page that failed to load tries again
+# on its own every 10 seconds (src/board.cpp kRetrySeconds). A person binds it with reload_dashboard_keys in their
+# config; bound, it is on dashboard tabs only, and /help lists it.
+_RELOAD_DASHBOARD_KEYS = []
 
 # What /close says before it closes anything, and the draft it leaves to confirm with. A fork rewords them with
 # close_session in its config.
@@ -213,12 +225,18 @@ def _close_words(config):
 # empties them with help_keys in its config.
 _HELP_KEYS = ["Command+Shift+?", "Command+Shift+/"]
 
-# How a chord reads in the sheet, part by part: a modifier by its symbol, a key by its name or symbol.
+# How a chord reads in the sheet, part by part, as a Mac keyboard prints it (Glenn, 2026-12-02: "When you are on a mac,
+# you should show keys as on a mac.", "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is
+# on the left on my mac keyboard mate"): a modifier by the symbol on its key (⌘ ⇧ ⌥ ⌃), any other key by the word on
+# its key ("⌘ return", "⇧ return", "⌘ delete", "⌘ esc"), never a menu glyph (↩ ⌫ ⌦ ⎋ ⇥), and arrows as arrows. A Mac
+# keyboard's delete is Backspace, and forward delete is fn-delete with no key of its own, so both name "delete" and a
+# row bound to both shows one key.
 _HELP_KEY_NAMES = {
     "Command": "⌘", "Shift": "⇧", "Control": "⌃", "Alt": "⌥", "Option": "⌥", "Super": "◆",
-    "Enter": "↩", "Escape": "esc", "Tab": "tab", "Backspace": "⌫", "Delete": "⌦", "Space": "space",
+    "Enter": "return", "Escape": "esc", "Tab": "tab", "Backspace": "delete", "Delete": "delete", "Space": "space",
     "ArrowUp": "↑", "ArrowDown": "↓", "ArrowLeft": "←", "ArrowRight": "→",
-    "PageUp": "page up", "PageDown": "page down", "Home": "home", "End": "end",
+    "PageUp": "page up", "PageDown": "page down", "Home": "home", "End": "end", "Insert": "insert", "Help": "help",
+    "Clear": "clear", "ContextMenu": "menu",
     "Backquote": "`", "-": "−",
 }
 
@@ -231,9 +249,10 @@ _HELP_SECTIONS = [
 _HELP_GROUPS = [
     {"section": "commands", "title": "Conversation", "items": ["/clear", "/compact", "/goal", "/stop"]},
     {"section": "commands", "title": "Model and account",
-     "items": ["/model", "/effort", "/switch", "/select", "/account", "/login", "/logout", "/usage", "/info", "/secrets"]},
-    {"section": "commands", "title": "Window", "items": ["/help", "/quiet", "/loud", "/restart", "/close", "/quit"]},
-    {"section": "keys", "title": "Essentials", "items": ["send_now", "hold", "stop", "escape", "overlay", "help"]},
+     "items": ["/model", "/effort", "/select", "/login", "/logout", "/usage", "/info"]},
+    {"section": "commands", "title": "Sound", "items": ["/quiet", "/loud"]},
+    {"section": "commands", "title": "Window", "items": ["/help", "/restart", "/close", "/quit"]},
+    {"section": "keys", "title": "Essentials", "items": ["overlay", "send_now", "hold", "stop", "escape", "help"]},
     {"section": "keys", "title": "Model and account",
      "items": ["model", "effort", "account_switch", "picker", "complete", "limit_account", "limit_model",
                "account_shortcut", "account_picker_shortcut"]},
@@ -242,12 +261,9 @@ _HELP_GROUPS = [
     {"section": "keys", "title": "Reading the conversation",
      "items": ["scroll_page", "scroll_top", "scroll_bottom", "hide_mode", "quote_click", "select_message",
                "quote_selected", "copy_message"]},
-    {"section": "keys", "title": "Find",
-     "items": ["find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
     {"section": "keys", "title": "Editing the prompt",
      "items": ["newline", "clear_draft", "select_edge", "word_move", "word_delete", "line_move", "clipboard",
                "remove_attachment"]},
-    {"section": "keys", "title": "Window", "items": ["zoom_in", "zoom_out", "hide_app"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,
@@ -287,7 +303,7 @@ _HELP_COLORS = {
 def _help_config(config):
     help = config.get("help", {})
     out = {
-        "title": help.get("title", "Nexus help"),
+        "title": help.get("title", "nexus help"),
         "intro": help.get("intro", ""),
         "close_text": help.get("close_text", "Close"),
         "more_title": help.get("more_title", "More"),
@@ -318,6 +334,21 @@ def _chord_label(chord, names):
         return symbols + " " + name
     return symbols + name
 
+# The overlay hotkey names a physical key code (UI Events "code": KeyK, Digit1, Backquote); the sheet shows the key it
+# types, so "Command+KeyK" reads as Command+K does.
+_CODE_KEYS = {
+    "Backquote": "Backquote", "Minus": "-", "Equal": "=", "BracketLeft": "[", "BracketRight": "]", "Backslash": "\\",
+    "Semicolon": ";", "Quote": "'", "Comma": ",", "Period": ".", "Slash": "/", "Space": "Space",
+}
+
+def _code_key(code):
+    if code in _CODE_KEYS:
+        return _CODE_KEYS[code]
+    for prefix in ["Key", "Digit", "Numpad"]:
+        if code.startswith(prefix) and len(code) == len(prefix) + 1:
+            return code[len(prefix):]
+    return code
+
 def _by_value(keys):
     # A {chord: value} map's chords, by value, in the map's order.
     out = {}
@@ -345,42 +376,47 @@ def _help_key_rows(config, names):
     hotkey = config.get("overlay_hotkey", {"modifiers": "Command", "code": "Backquote"})
     # Essentials.
     if config.get("hold_on_enter", False):
-        row("send_now", [queue], "Send now")
-        row("hold", [submit], "Hold a message to send later")
+        row("send_now", [queue], "Send queue")
+        row("hold", [submit], "Add prompt to queue")
     else:
-        row("send_now", [submit], "Send")
-        row("hold", [queue], "Queue a message")
-    row("stop", ["Command+Escape"], "Stop the AI")
-    row("escape", [dismiss], "Close a menu, or hide Nexus")
-    row("overlay", [hotkey.get("modifiers", "Command") + "+" + hotkey.get("code", "Backquote")], "Show or hide Nexus")
+        row("send_now", [submit], "Send prompt")
+        row("hold", [queue], "Add prompt to queue")
+    window_keys = _by_value(config.get("window_keys", _WINDOW_KEYS))
+    row("stop", window_keys.get("stop", []), "Stop AI")
+    row("escape", [dismiss], "Close menu or hide nexus")
+    row("overlay", [hotkey.get("modifiers", "Command") + "+" + _code_key(hotkey.get("code", "Backquote"))], "Show or hide nexus")
     help_keys = config.get("help_keys", _HELP_KEYS)
-    row("help", help_keys, "Show or close this help", [_chord_label(help_keys[0], names)] if help_keys else None)
+    row("help", help_keys, "Show or close help", [_chord_label(help_keys[0], names)] if help_keys else None)
     # Model and account.
     for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
         if kind in ["model", "effort"]:
-            row(kind, [chord], "Choose the " + kind)
+            row(kind, [chord], "Choose " + kind)
     switch = _by_value(config.get("account_switch_keys", {}))
     row("account_switch", switch.get("-1", []) + switch.get("1", []), "Switch account (empty prompt)")
     picker = config.get("account_picker_keys", {"ArrowUp": "previous", "ArrowDown": "next", "Enter": "confirm", "Escape": "cancel"})
-    row("picker", list(picker.keys()), "Move, pick or close a menu")
-    row("complete", ["Tab"], "Complete a model or effort")
+    row("picker", list(picker.keys()), "Move, pick or close menu")
+    row("complete", ["Tab"], "Complete model or effort")
     limits = config.get("limit_choice_keys", {"account": "Command+Shift+A", "model": "Command+Shift+O"})
-    row("limit_account", [limits.get("account", "")], "At a limit: use another account")
-    row("limit_model", [limits.get("model", "")], "At a limit: use another model")
+    row("limit_account", [limits.get("account", "")], "At limit: other account")
+    row("limit_model", [limits.get("model", "")], "At limit: other model")
     for chord, command in config.get("account_shortcuts", {}).items():
         row("account_shortcut", [chord], "Account: " + command)
     for chord, command in config.get("account_picker_shortcuts", {}).items():
         row("account_picker_shortcut", [chord], "Account menu: " + command)
     # Tabs.
-    digits = ["Command+" + d for d in "1234567890".elems()]
-    row("tab_select", digits, "Go to tab 1 to 10", [_chord_label(digits[0], names) + " … " + _chord_label(digits[-1], names)])
+    tabs = [window_keys.get("tab_" + str(n), [None])[0] for n in range(1, 11)]
+    tabs = [c for c in tabs if c]
+    if len(tabs) > 2:
+        row("tab_select", tabs, "Go to tab 1 to " + str(len(tabs)), [_chord_label(tabs[0], names) + " … " + _chord_label(tabs[-1], names)])
+    else:
+        row("tab_select", tabs, "Go to tab by number")
     step = _by_value(config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}))
     row("tab_step", step.get("-1", []) + step.get("1", []), "Previous or next tab")
-    row("terminal_open", ["Command+T"], "Open a terminal")
-    row("tab_close", ["Command+W"], "Close this terminal")
+    row("terminal_open", window_keys.get("open_terminal", []), "Open terminal")
+    row("tab_close", window_keys.get("close_tab", []), "Close tab")
     move = _by_value(config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}))
-    row("tab_move", move.get("-1", []) + move.get("1", []), "Move this tab left or right")
-    row("dashboard_reload", config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS), "Reload the dashboard")
+    row("tab_move", move.get("-1", []) + move.get("1", []), "Move tab left or right")
+    row("dashboard_reload", config.get("reload_dashboard_keys", _RELOAD_DASHBOARD_KEYS), "Reload dashboard")
     for plugin in config.get("tab_types", []):
         for key, verb in [("open", "Open"), ("close", "Close"), ("invoke", "Run")]:
             if plugin.get(key):
@@ -389,18 +425,18 @@ def _help_key_rows(config, names):
     scroll = _by_value(config.get("transcript_scroll_keys", {
         "Command+ArrowUp": "top", "Command+ArrowDown": "bottom", "Control+ArrowUp": "top", "Control+ArrowDown": "bottom",
         "PageUp": "page_up", "PageDown": "page_down"}))
-    row("scroll_page", scroll.get("page_up", []) + scroll.get("page_down", []), "Scroll a page")
-    row("scroll_top", scroll.get("top", []), "Go to the oldest")
-    row("scroll_bottom", scroll.get("bottom", []), "Go to the newest")
+    row("scroll_page", scroll.get("page_up", []) + scroll.get("page_down", []), "Scroll page")
+    row("scroll_top", scroll.get("top", []), "Go to oldest")
+    row("scroll_bottom", scroll.get("bottom", []), "Go to newest")
     row("hide_mode", config.get("hide_mode_keys", _HIDE_MODE_KEYS), "Hide or show AI chatter")
-    row("quote_click", [], "Quote it in your prompt", ["double-click"])
+    row("quote_click", [], "Quote in prompt", ["double-click"])
     selection = _by_value(config.get("output_selection_keys", _OUTPUT_SELECTION_KEYS))
-    row("select_message", selection.get("previous", []) + selection.get("next", []), "Select a message")
-    row("quote_selected", selection.get("quote", []) + selection.get("dismiss", []), "Quote or drop the selection")
-    row("copy_message", config.get("copy_message_keys", _COPY_MESSAGE_KEYS), "Copy a message as Markdown")
+    row("select_message", selection.get("previous", []) + selection.get("next", []), "Select message")
+    row("quote_selected", selection.get("quote", []) + selection.get("dismiss", []), "Quote or drop selection")
+    row("copy_message", config.get("copy_message_keys", _COPY_MESSAGE_KEYS), "Copy message")
     # Find.
     find = _by_value(config.get("find_keys", _FIND_KEYS))
-    row("find_open", find.get("open", []), "Find in this conversation")
+    row("find_open", find.get("open", []), "Find in conversation")
     row("find_next", find.get("next", []), "Next match")
     row("find_previous", find.get("previous", []), "Previous match")
     bar = _by_value(config.get("find_bar_keys", _FIND_BAR_KEYS))
@@ -408,25 +444,43 @@ def _help_key_rows(config, names):
     row("find_bar_close", bar.get("close", []), "Close find")
     # Editing the prompt: the text area's own keys, and the bindings that act on the draft.
     row("newline", ["Shift+Enter"], "New line")
-    row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear the prompt and goal")
+    row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt and queue")
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
-    row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to the start or end")
-    row("word_move", ["Alt+ArrowLeft", "Alt+ArrowRight"], "Move by a word")
-    row("word_delete", ["Alt+Backspace", "Alt+Delete"], "Delete a word")
-    row("line_move", ["ArrowUp", "ArrowDown"], "Move up or down a line")
+    row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")
+    row("word_move", ["Alt+ArrowLeft", "Alt+ArrowRight"], "Move by word")
+    row("word_delete", ["Alt+Backspace", "Alt+Delete"], "Delete word")
+    row("line_move", ["ArrowUp", "ArrowDown"], "Move up or down")
     row("clipboard", [ui_keys.get("copy", "Command+C"), ui_keys.get("cut", "Command+X"), ui_keys.get("paste", "Command+V")],
         "Copy, cut or paste")
-    row("remove_attachment", [ui_keys.get("remove_attachment", "Backspace")], "Remove an attachment (at start)")
+    row("remove_attachment", [ui_keys.get("remove_attachment", "Backspace")], "Remove attachment")
     # Window.
-    row("zoom_in", ["Command+=", "Command+Shift++"], "Larger text", [_chord_label("Command+=", names)])
-    row("zoom_out", ["Command+-"], "Smaller text")
-    row("hide_app", ["Command+Q"], "Hide Nexus, keep it running")
+    zoom_in = window_keys.get("zoom_in", [])
+    row("zoom_in", zoom_in, "Larger text", [_chord_label(zoom_in[0], names)] if zoom_in else None)
+    row("zoom_out", window_keys.get("zoom_out", []), "Smaller text")
+    row("hide_app", ["Command+Q"], "Hide nexus (keeps running)")
     return rows
+
+# Key rows the sheet leaves out because a person who has used a chat app, a browser or a terminal would expect them
+# (Glenn, 2026-12-02: "move pick or close a menu? nooo", "silly.", "tab completion. no... obvious."), or because they
+# mean something only while a card is up that names its own keys ("i have no idea about the at a limit ones"). They
+# stay bound; the sheet lists what is particular to nexus ("remove all silly things please.", "standard macos feature
+# sir."). help.unlisted replaces the list.
+_HELP_UNLISTED = [
+    "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom", "find_open",
+    "find_next", "find_previous", "find_bar_step", "find_bar_close", "select_edge", "word_move", "word_delete",
+    "line_move", "clipboard", "remove_attachment", "zoom_in", "zoom_out", "tab_close", "hide_app",
+]
 
 def _help_sheet(config):
     help = _help_config(config)
     names = help["key_names"]
+    hidden = config.get("help", {}).get("unlisted", _HELP_UNLISTED)
     rows = _command_rows(config) + _help_key_rows(config, names)
+    unlisted = []
+    for row in rows:
+        if row["id"] in hidden:
+            unlisted.extend(row["chords"])
+    rows = [row for row in rows if row["id"] not in hidden]
     for n, row in enumerate(rows):
         row["section"] = "commands" if row["id"].startswith("/") else "keys"
         row["n"] = n
@@ -455,8 +509,14 @@ def _help_sheet(config):
             ungrouped.append(row["id"])
     ui_keys = config.get("ui_keys", {})
     send = ui_keys.get("queue", "Command+Enter") if config.get("hold_on_enter", False) else ui_keys.get("submit", "Enter")
-    intro = help["intro"] or ("Type in the box below to talk to this tab's AI, and press " + _chord_label(send, names) +
-                              " to send.")
+    # The intro is read over the whole window, so it names no place on the page, only the keys that send: with
+    # hold_on_enter, Enter adds the prompt to the queue and the queue chord sends it (Glenn, 2026-12-02: "\"Add prompt
+    # to queue\"", "\"cmd-enter\" -> \"Send queue\""); without it, Enter sends (help.intro replaces it).
+    if config.get("hold_on_enter", False):
+        keys = (_chord_label(ui_keys.get("submit", "Enter"), names) + " queues, " + _chord_label(send, names) + " sends.")
+    else:
+        keys = _chord_label(send, names) + " sends."
+    intro = help["intro"] or ("Type to talk to this tab's AI: " + keys)
     out = []
     for section in sections:
         groups = []
@@ -473,6 +533,7 @@ def _help_sheet(config):
         "close": {"keys": [_chord_label(dismiss, names)], "text": help["close_text"]},
         "sections": out,
         "ungrouped": ungrouped,
+        "unlisted": unlisted,
         "layout": help["layout"],
         "colors": help["colors"],
     }
@@ -486,16 +547,31 @@ _COPY_MESSAGE_KEYS = ["Command+Shift+C"]
 _FIND_KEYS = {"Command+F": "open", "Command+G": "next", "Command+Shift+G": "previous"}
 _FIND_BAR_KEYS = {"Enter": "next", "Shift+Enter": "previous", "Escape": "close"}
 
-def _shortcuts():
-    keys = [["Command+" + digit, "select_tab", pos] for pos, digit in enumerate("1234567890".elems())]
-    keys.extend([
-        ["Command+=", "zoom", 1],
-        ["Command+Shift++", "zoom", 1],
-        ["Command+-", "zoom", -1],
-        ["Command+T", "open_terminal"],
-        ["Command+W", "close_tab"],
-        ["Command+Escape", "stop"],
-    ])
+# The window's own keys on every tab, by what they do: a tab's number (tab_1 to tab_10), larger and smaller text, a new
+# terminal, closing a terminal's tab, stopping the AI. A person rebinds or unbinds any of them with window_keys in
+# their config ({"<chord>": "<action>"}, the whole map), and /help shows what is bound.
+_WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit in enumerate("1234567890".elems())] + [
+    ("Command+=", "zoom_in"),
+    ("Command+Shift++", "zoom_in"),
+    ("Command+-", "zoom_out"),
+    ("Command+T", "open_terminal"),
+    ("Command+W", "close_tab"),
+    ("Command+Escape", "stop"),
+])
+
+def _window_command(action):
+    # A window_keys action as the window's command, or None for one it does not know.
+    if action.startswith("tab_") and action[4:].isdigit() and int(action[4:]) >= 1:
+        return ["select_tab", int(action[4:]) - 1]
+    return {"zoom_in": ["zoom", 1], "zoom_out": ["zoom", -1], "open_terminal": ["open_terminal"],
+            "close_tab": ["close_tab"], "stop": ["stop"]}.get(action)
+
+def _shortcuts(config):
+    keys = []
+    for chord, action in config.get("window_keys", _WINDOW_KEYS).items():
+        command = _window_command(action)
+        if command:
+            keys.append([chord] + command)
     return keys
 
 def _bind(shortcuts, chord, command):
@@ -567,7 +643,7 @@ def handle(event, state, config):
     if event == "lock":
         return {"idle_minutes": config.get("lock_idle_minutes", 10)}
     if event == "window":
-        shortcuts = _shortcuts()
+        shortcuts = _shortcuts(config)
         for chord in config.get("hide_mode_keys", _HIDE_MODE_KEYS):
             shortcuts = _bind(shortcuts, chord, ["hide_mode"])
         for chord in config.get("help_keys", _HELP_KEYS):
@@ -656,12 +732,12 @@ def handle(event, state, config):
                 keys = config.get("limit_choice_keys", {})
                 if account:
                     chord = keys.get("account", "Command+Shift+A")
-                    account_button = "Switch to " + account + "  (" + chord + ")"
+                    account_button = "Switch to " + account + "  " + _chord_label(chord, _help_config(config)["key_names"])
                     if not state.get("account_picker_open"):
                         shortcuts = _bind(shortcuts, chord, ["resolve_limit", "account"])
                 if model:
                     chord = keys.get("model", "Command+Shift+O")
-                    model_button = "Use " + model_name + "  (" + chord + ")"
+                    model_button = "Use " + model_name + "  " + _chord_label(chord, _help_config(config)["key_names"])
                     if not state.get("account_picker_open"):
                         shortcuts = _bind(shortcuts, chord, ["resolve_limit", "model"])
         if config.get("centered_account_menu", False) and state.get("needs_sign_in") and "account" in panels:
@@ -765,11 +841,11 @@ def handle(event, state, config):
                                  "ArrowDown": "point:" + values[(index+1) % len(values)], "Enter": "choose:" + values[index]})
                 for chord, operation in keys.items():
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", operation])
-            # Tab completes an account's email after /login, /switch and /select from this AI's linked accounts, the
+            # Tab completes an account's email after /select and /login from this AI's linked accounts, the
             # /login card's rows in server order (ui.login_accounts, src/view.cpp).
             accounts = ui.get("login_accounts", [])
             completions = [("/model ", order), ("/effort ", efforts),
-                           ("/login ", accounts), ("/switch ", accounts), ("/select ", accounts)]
+                           ("/select ", accounts), ("/login ", accounts)]
             if len(words) >= 2 and words[0] == "/model" and words[1] in models:
                 completions.append(("/model " + words[1] + " ", models[words[1]]))
             for command, choices in completions:
@@ -795,11 +871,10 @@ def handle(event, state, config):
         # reminder's card does not (_COMMANDS: a Nexus command runs signed out too), so they bind with the card up.
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not state.get("ui", {}).get("choice_kind"):
             command = state.get("ui", {}).get("draft", "").strip()
-            # /switch is /select by another name (Glenn, 2026-11-30: "switching did not work"): both, everywhere.
             # Words after one are the window's too: /login <email or name> signs in to that account (src/view.cpp
             # AccountMenu, the /login card's own sign-in), and /account <anything> opens the account dialog, as alone.
             verb = command.split()[:1]
-            if verb in [["/select"], ["/switch"]]:
+            if verb == ["/select"]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
             elif verb in [["/account"], ["/login"]]:
@@ -883,6 +958,8 @@ def handle(event, state, config):
         # (Glenn, 2026-12-01: "/switch glenn.fiedler@gmail.com" went to the AI): it is not sent, the draft stays, and
         # one short line says what is wrong with it.
         words = state["text"].split()
+        if state["key"] in ["Enter", "Command+Enter"] and words and words[0] in _REMOVED_COMMANDS:
+            return [{"op": "notice", "text": _REMOVED_COMMANDS[words[0]]}]
         if (state["key"] in ["Enter", "Command+Enter"] and words and
                 _COMMANDS.get(words[0], ("", False))[0] == "window"):
             return [{"op": "notice", "text": _command_problem(words)}]

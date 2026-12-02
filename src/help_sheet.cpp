@@ -176,6 +176,10 @@ bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why) 
         why = "help: ungrouped is a list of row ids";
         return false;
     }
+    if (!readStrings(d, member(d, 0, "unlisted"), out.unlisted)) {
+        why = "help: unlisted is a list of chords";
+        return false;
+    }
     if (const auto l = member(d, 0, "layout"); l != kPrJsonMissing) {
         auto& s = out.layout;
         const struct { const char* name; float* value; double min, max; } numbers[] = {

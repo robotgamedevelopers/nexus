@@ -153,8 +153,8 @@ style, never bigger; a long email is cut with "…", never wrapped.
 
 `/account` and `/login` are bound in stock `client/window.star` to the `account_menu` shortcut op, whose
 argument is `account`, `login` or `logout`, with or without words after them. The window's `ui` carries
-`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/login `, `/switch ` and
-`/select `.
+`login_accounts`, the `/login` card's rows as shown (emails), which Tab completes after `/select ` and
+`/login `.
 
 ### Editing sign-in and tabs in Starlark
 
@@ -697,8 +697,8 @@ any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/clien
 window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
-A window row is never sent, in any state (Glenn, 2026-12-01: `/switch glenn.fiedler@gmail.com` went to the AI). The
-account commands (`/select`, `/switch`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
+A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
+account commands (`/select`, `/account`, `/login`) bind Enter and Command-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
 is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
 command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
@@ -709,7 +709,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 |:--|:--|
 | `/help <anything>` | opens help |
 | `/account <anything>` | opens the account dialog |
-| `/switch <email>`, `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
+| `/select <email>` | switches to that account (its email or name); none of this AI's: "No account x here. Accounts: a, b" |
 | `/login <email>` | starts that account's sign-in, as choosing it on the card does; none of this AI's: the same line |
 | `/logout <anything>` | one line: it takes nothing after it |
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
@@ -718,6 +718,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/stop <anything>` | stops |
 | `/close <anything>` | one line: type `/close` alone, it asks first |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
+| `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /select <email>.", never sent |
 
 | Command | Answered by | Needs the model | Out of credits | Signed out |
 |:--|:--|:--|:--|:--|
@@ -725,11 +726,11 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/info` | server | no | answers | answers |
 | `/usage` | server | no | answers what is known | answers what is known |
 | `/account` | window | no | opens its dialog | opens its dialog |
-| `/select`, `/switch` | window | no | dialog, or switches to the email given | dialog, or switches |
+| `/select`, `/select <email>` | window | no | dialog, or switches to the email given | dialog, or switches |
 | `/login`, `/login <email>` | window | no | opens its card, or signs in to the account given | opens its card, or signs in |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
-| `/goal`, `/goal clear`, `/goal off` | server | no | answers, stops | answers, stops |
+| `/goal`, `/goal clear` | server | no | answers, stops | answers, stops |
 | `/goal <text>` | server | no (its text is a prompt) | sets the goal; the text goes as the person's prompt | refused with the reason: sign in first |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
