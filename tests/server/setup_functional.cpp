@@ -544,6 +544,154 @@ int docs(const std::string& program, const std::string& page, const std::string&
     return failures ? 1 : 0;
 }
 
+// A Linux build with the window, in the default directory under the test's HOME: beside the server's login item, the
+// window's unit is written and registered, GNOME's shortcut for Alt-backtick runs `nexus --toggle` (gsettings, faked
+// as a small store), GNOME's own use of the key is taken, and the person's step names the key. A second run changes
+// nothing and sets nothing. A desktop without GNOME's settings gets the line to bind instead.
+int window(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = home + "/.nexus/server";
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = false;
+    ctx.window = true;
+    ctx.cores = 2;
+    const std::string unitFile = home + "/.config/systemd/user/" + kWindowUnitName;
+    const std::string toggle = ctx.serverDir + "/current/bin/nexus --toggle";
+
+    Fakes f;
+    f.root = root;
+    Ports base = fakePorts(ctx, f, ctx.serverDir);
+    Ports ports = base;
+    bool gnome = true;
+    int sets = 0, windowRegistered = 0;
+    std::map<std::string, std::string> settings = {
+        {"org.gnome.settings-daemon.plugins.media-keys custom-keybindings", "@as []"},
+        {"org.gnome.desktop.wm.keybindings switch-group", "['<Super>Above_Tab', '<Alt>Above_Tab']"},
+        {"org.gnome.desktop.wm.keybindings cycle-windows", "['<Alt>Escape']"},
+    };
+    const std::string gsettings = root + "/fake/gsettings";
+    const std::string xdgMime = root + "/fake/xdg-mime";
+    bool hasXdgMime = true;
+    std::string browser = "firefox.desktop";
+    ports.which = [&, base](const std::string& name) {
+        if (name == "gsettings") return gnome ? gsettings : std::string();
+        if (name == "xdg-mime") return hasXdgMime ? xdgMime : std::string();
+        return base.which(name);
+    };
+    ports.run = [&, base](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
+        if (argv[0] == xdgMime) return Run{0, browser.empty() ? std::string() : browser + "\n"};
+        if (argv[0] != gsettings) return base.run(argv, cwd, capture);
+        const std::string key = argv[2] + " " + argv[3];
+        if (argv[1] == "get") {
+            const auto it = settings.find(key);
+            return Run{0, (it == settings.end() ? std::string("''") : it->second) + "\n"};
+        }
+        ++sets;
+        settings[key] = argv[4];
+        return Run{0, ""};
+    };
+    ports.registerItem = [&, base](const std::string& file, const std::string& name, std::string* why) {
+        if (name != kWindowUnitName) return base.registerItem(file, name, why);
+        ++windowRegistered;
+        if (!fs::exists(file)) {
+            *why = "no file " + file;
+            return false;
+        }
+        f.loaded[name] = file;
+        return true;
+    };
+
+    Options o;
+    o.workspace = root + "/work";
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "first run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitOk);
+    CHECK(f.registered == 1 && windowRegistered == 1);
+    CHECK(read(unitFile) == windowUnit(ctx.serverDir + "/current/bin/nexus", home, ctx.path));
+    CHECK(has(read(unitFile), "ConditionEnvironment=WAYLAND_DISPLAY") &&
+          has(read(unitFile), "WantedBy=graphical-session.target"));
+    const std::string keySchema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:"
+                                  "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/";
+    CHECK(settings[keySchema + " command"] == "'" + toggle + "'");
+    CHECK(settings[keySchema + " binding"] == "'<Alt>grave'");
+    CHECK(settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] ==
+          "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/']");
+    CHECK(settings["org.gnome.desktop.wm.keybindings switch-group"] == "['<Super>Above_Tab']");
+    CHECK(settings["org.gnome.desktop.wm.keybindings cycle-windows"] == "@as []");   // Alt-Escape is the stop key
+    CHECK(sets == 6);
+    CHECK(has(joined(r.out), "next: press Alt-`"));
+
+    // The second run: nothing registered, nothing set, every file as it was.
+    const auto before = snapshot(ctx.serverDir);
+    const auto homeBefore = snapshot(home + "/.config");
+    Result again;
+    CHECK(run(ctx, o, ports, again) == kExitOk);
+    std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
+    CHECK(f.registered == 1 && windowRegistered == 1 && sets == 6);
+    CHECK(snapshot(ctx.serverDir) == before);
+    CHECK(snapshot(home + "/.config") == homeBefore);
+
+    // A shortcut list that holds others keeps them.
+    settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] = "['/other/']";
+    Result third;
+    CHECK(run(ctx, o, ports, third) == kExitOk);
+    CHECK(settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] ==
+          "['/other/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/']");
+
+    // Another desktop: no gsettings, so the line to bind, and nothing set.
+    gnome = false;
+    const int setsBefore = sets;
+    Result other;
+    CHECK(run(ctx, o, ports, other) == kExitOk);
+    CHECK(sets == setsBefore);
+    CHECK(has(joined(other.out), "hotkey: bind Alt-`") && has(joined(other.out), toggle));
+
+    // A desktop that names itself gets its own line, and GNOME's settings are left alone even where they answer (sway
+    // and GNOME on one machine): sway's bindsym, Hyprland's bind, KDE's settings.
+    gnome = true;
+    for (const auto& [name, line] : std::vector<std::pair<std::string, std::string>>{
+             {"sway", "bindsym Mod1+grave exec " + toggle},
+             {"Hyprland", "bind = ALT, grave, exec, " + toggle},
+             {"KDE", "Keyboard, Shortcuts"}}) {
+        ctx.desktop = name;
+        Result named;
+        CHECK(run(ctx, o, ports, named) == kExitOk);
+        CHECK(sets == setsBefore);
+        if (!has(joined(named.out), line)) std::fprintf(stderr, "%s: no line %s in\n%s", name.c_str(), line.c_str(),
+                                                        joined(named.out).c_str());
+        CHECK(has(joined(named.out), line));
+    }
+    // GNOME by name binds as before (Ubuntu says "ubuntu:GNOME").
+    ctx.desktop = "ubuntu:GNOME";
+    Result ubuntu;
+    CHECK(run(ctx, o, ports, ubuntu) == kExitOk);
+    CHECK(sets == setsBefore && !has(joined(ubuntu.out), "bindsym") && !has(joined(ubuntu.out), "keyboard shortcuts"));
+    CHECK(!has(joined(ubuntu.out), "browser:"));
+
+    // No default browser (a lean desktop: xdg-mime answers nothing): said, with the line that fixes it; no xdg-mime at
+    // all: xdg-utils named.
+    browser.clear();
+    Result noBrowser;
+    CHECK(run(ctx, o, ports, noBrowser) == kExitOk);
+    CHECK(has(joined(noBrowser.out), "browser: this desktop has no default web browser") &&
+          has(joined(noBrowser.out), "xdg-settings set default-web-browser"));
+    hasXdgMime = false;
+    Result noMime;
+    CHECK(run(ctx, o, ports, noMime) == kExitOk);
+    CHECK(has(joined(noMime.out), "browser: xdg-open is missing (sudo apt install xdg-utils)"));
+
+    stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
+    return failures ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -557,7 +705,9 @@ int main(int argc, char** argv) {
     }
     if (which == "first" && argc == 4) return first(argv[2], pattern);
     if (which == "docs" && argc == 5) return docs(argv[2], argv[3], pattern);
+    if (which == "window" && argc == 4) return window(argv[2], pattern);
     if (which == "wsl" && argc == 4) return wslRun(argv[2], pattern);
-    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | docs <program> <setup.md> <dir>\n");
+    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | wsl <program> <dir> | "
+                         "docs <program> <setup.md> <dir>\n");
     return 2;
 }

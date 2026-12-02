@@ -421,8 +421,10 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     const auto& driver = session->driver;
     if (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
             driver.modelLimitPending || !session->queue.empty()) {
+        // Named by its command, not a key: the server does not know the keyboard the line is read on (a Mac's ⌘ esc is
+        // Alt+Esc on a PC).
         const std::string refused = "This session was not closed: " + session->info.aiName +
-            " is working in it, or prompts are waiting in it. Stop it (Command-Escape), let it finish, and close it "
+            " is working in it, or prompts are waiting in it. Stop it (/stop), let it finish, and close it "
             "again.";
         std::string failed;
         if (!store_.commit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {

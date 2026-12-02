@@ -448,8 +448,9 @@ locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 
 ## The help sheet
 
-`/help`, or Command-? on any tab (`help_keys`, default `["Command+Shift+?", "Command+Shift+/"]`: macOS reports the key
-as "?"), opens a popup card in the window's middle; only Escape closes it, the draft untouched. While it is open it
+`/help`, or Command-? on any tab (Alt+Shift+/ on Linux and Windows; `help_keys`, default `["Command+Shift+?",
+"Command+Shift+/"]`: macOS and Windows report the key as "?", Linux as "/"), opens a popup card in the window's
+middle; only Escape closes it, the draft untouched. While it is open it
 is fully modal: no other key or click (the help key, a click outside the card) does anything but scroll it, and the
 whole window behind it, the tab strip included, is darkened by `help.dim` (Glenn, 2026-12-02: "fully model. nothing
 until you esc.", "so greys out everything, even tabs"). It shows
@@ -470,7 +471,7 @@ Everything it shows is config under `help`, read the next time it opens, with no
 | `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
 | `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
-| `help.key_names` | | How a key is drawn (`{"Command": "⌘", "Enter": "return", ...}`). |
+| `help.key_names` | | How a key is drawn, over the platform's table: `_HELP_KEY_NAMES` on macOS and iPad (`{"Command": "⌘", "Enter": "return", ...}`), `_HELP_KEY_NAMES_PC` on Linux and Windows (`{"Command": "Alt", "Enter": "Enter", ...}`). |
 | `help_keys` | Command-? | The keys that open it (only Escape closes it); `[]` unbinds them. |
 
 What the sheet lists, and how it names keys:
@@ -503,6 +504,15 @@ What the sheet lists, and how it names keys:
   delete has no key of its own, so a row bound to both shows one `delete`. A key with no name in the table shows its
   own name (`F5`, `Insert`), never a blank. The intro says which keys send in this mode (`⌘ return sends, return
   holds.` with `hold_on_enter`; `return sends.` without).
+  On Linux and Windows the sheet names keys as a PC keyboard prints them (Glenn, 2026-12-02: "Make sure the windows
+  help and linux help are translated to the actual typical PC keyboards, not mac."): words joined by "+", never a Mac
+  symbol, with Command as Alt and Option as Super by key position (`src/style.h`): `` Alt+` `` show or hide nexus, `Esc`,
+  `Alt+Shift+/` show help (the key with "?" on it), `Alt+Esc` stop, `Enter` and `Alt+Enter`, `Shift+Enter`,
+  `Alt+Backspace` and `Alt+Del` clear the prompt, `Alt+1 … Alt+0`, `Alt+Shift+PgUp`. The text area's word keys are
+  `Ctrl+←`, `Ctrl+→`, `Ctrl+Backspace` and `Ctrl+Del` there (Alt's arrows and Backspace are the window's), and the
+  Mac's Command-Q row is not shown (nothing binds Alt+Q). The window names its platform in the help and window
+  events' state (`platform`: `macos`, `ios`, `linux`, `windows`; `src/style.h` `kKeyboardPlatform`), and the limit
+  card's buttons name their keys the same way. macOS and iPad read exactly as above.
 - **Made from what is bound.** Every key row reads the same config the window binds from: `ui_keys`, `overlay_hotkey`
   (its code shown as the key it types: `KeyK` reads `K`), `window_keys`, and the maps above. A row with no key bound
   is not shown. Every command row comes from the command table (`_COMMANDS` and `_COMMAND_HELP`); a command taken out

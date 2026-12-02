@@ -1710,7 +1710,11 @@ Edges transcriptEdges(Harness& h, bool held) {
     const auto marker = [&](PrLayoutNode text) { return prLayoutNodeFirstChild(h.tree, prLayoutNodeParent(h.tree, text)); };
     const auto first = itemText("The source:");
     const auto questions = itemText("The open questions:");
-    const auto nested = itemText("whether the loops can draft usefully;");
+    // By its start: with a wider system font (DejaVu Sans, Linux's default) the item wraps, and its text is a leaf per
+    // line ("whether the loops can ", then the rest).
+    const auto nestedLeaf = h.findTextStarting(h.window(), "whether the loops");
+    CHECK(nestedLeaf);
+    const auto nested = prLayoutNodeParent(h.tree, prLayoutNodeParent(h.tree, nestedLeaf));
     CHECK(near(h.bounds(marker(first)).left, e.left));
     CHECK(h.bounds(first).left > h.bounds(marker(first)).right - 0.5f);
     CHECK(near(h.bounds(marker(questions)).left, e.left));
@@ -2653,6 +2657,14 @@ std::vector<std::string> codeRanges(const Harness& h, const PromptPaint& p) {
     return out;
 }
 
+// The modifier that takes Home and End to the whole text's start and end, as each keyboard's text fields do: Command on
+// a Mac, Control on a PC (Alt-End, Command by key position there, is no text key on Linux or Windows).
+#if defined(__APPLE__)
+constexpr PrAppModifierFlags kWholeText = style::kCommand;
+#else
+constexpr PrAppModifierFlags kWholeText = PrAppModifierFlag_Control;
+#endif
+
 // Markdown in the prompt reads as the bubble will read it: the markup the bubble does not show dimmed (never hidden,
 // so the text is the text sent), inline code on the code fill, and a marker that does not pair yet left as text.
 void promptShowsMarkdownAsTyped() {
@@ -3047,7 +3059,7 @@ void promptMarkersShowWhileEditingThere() {
     const auto all = caret();
     CHECK(std::min(all.anchor, all.caret) == 0 && std::max(all.anchor, all.caret) == kItalicSentence.size() && shows());
     CHECK(h.active().draft.substr(0, kItalicSentence.size()) == kItalicSentence);
-    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    h.key(PrAppKey_End, PrAppKeyCode_End, kWholeText);
     CHECK(caret().caret == kItalicSentence.size() && !shows());
     // A click on a character with the markers out of sight lands on it: the middle of "Notice"'s "o".
     const auto rest = faceFor(promptFaces(h), ". Notice how it doesn't work in prompt.");
@@ -3083,7 +3095,7 @@ void promptMarkersShowWhileEditingThere() {
         }
     }
     // Paste into the span and what is sent: the bytes typed and pasted, in order.
-    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    h.key(PrAppKey_End, PrAppKeyCode_End, kWholeText);
     const std::string more = " **bold** too";
     h.push(textEvent(PrAppEventKind_Paste, PrStringView{more.data(), more.size()}));
     h.frame();
@@ -3109,7 +3121,7 @@ void promptStylesAtMostItsSpanBound() {
     h.model.set_draft(0, draft);
     h.frame();
     h.frame();
-    h.key(PrAppKey_Home, PrAppKeyCode_Home, style::kCommand);
+    h.key(PrAppKey_Home, PrAppKeyCode_Home, kWholeText);
     const auto faces = promptFaces(h);
     CHECK(hiddenTexts(faces).size() == 128);
     CHECK(faces.size() <= 64 * 4 + 4);
@@ -3144,7 +3156,7 @@ void promptParsesOncePerText() {
     const auto parsed = h.view.promptParses;
     for (int i = 0; i < 20; ++i) h.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
     CHECK(h.view.promptParses == parsed);
-    h.key(PrAppKey_End, PrAppKeyCode_End, style::kCommand);
+    h.key(PrAppKey_End, PrAppKeyCode_End, kWholeText);
     const auto before = h.view.promptParses;
     h.type("xy");
     // One parse for each text: "…x" and "…xy" (the frame's rounds and the caret's reveal read the kept parse).
@@ -5455,16 +5467,23 @@ void quoteBarStandsOnTheTextEdge() {
     const auto cursorLeft = prLayoutRectToPx(caret).left;
     if (!near(bar.left, cursorLeft)) std::fprintf(stderr, "  the bar is at %g, the cursor at %g\n", double(bar.left), double(cursorLeft));
     CHECK(near(bar.left, cursorLeft));
-    // Every line of the quote starts past the bar, at the one indent.
-    PrLayoutRect lines[16]{};
+    // Every line of the quote starts past the bar, at the one indent. A line can be more than one box (the space a line
+    // wraps at is a box of its own past the last word, as DejaVu Sans's widths showed): a line starts at its leftmost.
+    PrLayoutRect boxes[16]{};
     const auto count = std::min<uint32_t>(prLayoutNodeTextRangeBoxes(h.tree, leaves[0], 0,
-        uint32_t(prLayoutNodeText(h.tree, leaves[0]).size), PrLayoutCoordinates_Viewport, lines, 16), 16);
-    CHECK(count >= 2);
+        uint32_t(prLayoutNodeText(h.tree, leaves[0]).size), PrLayoutCoordinates_Viewport, boxes, 16), 16);
+    std::vector<PrRect> lines;
     for (uint32_t i = 0; i < count; ++i) {
-        const auto left = prLayoutRectToPx(lines[i]).left;
-        if (!(left >= bar.right && near(left, prLayoutRectToPx(lines[0]).left)))
-            std::fprintf(stderr, "  line %u starts at %g, the bar ends at %g\n", i, double(left), double(bar.right));
-        CHECK(left >= bar.right && near(left, prLayoutRectToPx(lines[0]).left));
+        const auto r = prLayoutRectToPx(boxes[i]);
+        if (!lines.empty() && std::fabs(lines.back().top - r.top) < 1) lines.back().left = std::min(lines.back().left, r.left);
+        else lines.push_back(r);
+    }
+    CHECK(lines.size() >= 2);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const auto left = lines[i].left;
+        if (!(left >= bar.right && near(left, lines[0].left)))
+            std::fprintf(stderr, "  line %zu starts at %g, the bar ends at %g\n", i, double(left), double(bar.right));
+        CHECK(left >= bar.right && near(left, lines[0].left));
     }
     // Sent, the bar is on the left edge of the bubble's text: the reply under it starts where the bar does.
     h.model.append(0, {EntryKind::Person, "> Picked line.\n\nWhy that one?"});
@@ -7752,6 +7771,11 @@ void fableLimitOffersKeyboardAndMouseChoices() {
     // idea about the at a limit ones"). Plant: the chord's config spelling, "(Command+Shift+O)".
 #if defined(__APPLE__)
     CHECK(h.hasText(h.window(), "Use Opus  ⌘⇧O") && h.view.windowApp.limitAccountLabel == "Switch to second  ⌘⇧A");
+#else
+    // On Linux and Windows the PC keyboard's words (style.h kKeyboardPlatform). Plant: drop "platform" from the
+    // window event's state (the Mac's ⌘⇧ comes back).
+    CHECK(h.hasText(h.window(), "Use Opus  Alt+Shift+O") &&
+          h.view.windowApp.limitAccountLabel == "Switch to second  Alt+Shift+A");
 #endif
     CHECK(h.view.promptBox == kPrLayoutNodeNone && h.active().draft == "unsent draft");
     h.enter();

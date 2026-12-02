@@ -117,6 +117,9 @@
 #include "no_core.h"
 #include "offscreen.h"
 #include "overlay.h"
+#if defined(__linux__)
+#include "overlay_toggle.h"
+#endif
 #include "platform.h"
 #if NEXUS_MACOS
 #include "key_forward.h"
@@ -182,9 +185,7 @@ struct App {
         return scope.empty() ? std::string{} : soundServer + " " + scope;
     }
     void play(const Chirp& cue) {
-#if !defined(_WIN32)
         if (restart && restart->phase() != RestartPhase::Idle) return;  // the new window plays from here on
-#endif
         const auto it = sessionQuiet.find(soundKey());
         audio.setQuiet(it == sessionQuiet.end() ? defaultQuiet : it->second);
         audio.play(cue);
@@ -206,6 +207,11 @@ struct App {
     uint64_t hotkeyGeneration = 0;
     PrAppHotkey registeredHotkey{};
     void* keyForward = nullptr;     // the Command-Escape monitor (key_forward.h), macOS only
+#if defined(__linux__)
+    // The overlay's hotkey on Linux: the desktop's shortcut runs `nexus --toggle`, which asks here (overlay_toggle.h).
+    std::unique_ptr<OverlayToggle> toggle;
+    std::string home;               // the client home, where the toggle's socket is
+#endif
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
@@ -224,6 +230,7 @@ struct App {
     const TabOrderStore* terminalStore = nullptr;
     const TabOrderStore* selectionStore = nullptr;
     std::vector<std::pair<std::size_t, std::string>> reopen;
+    std::atomic<bool> browserMissing{false};   // the opener's thread found no browser (url_opener.h unopened)
     std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
     // What the window does around the view each frame (frame_host.h): the kept preferences, the link, the terminals
     // and the board; and the hitch detector, always on, measuring each frame against the display's budget.
@@ -247,15 +254,13 @@ struct App {
 #if NEXUS_LIVE_LINK
     std::unique_ptr<LinkPort> link;
 #endif
-#if !defined(_WIN32)
     // /restart (client_restart.h). The old window's side: the rules over this process's ports, and the new window
-    // it started. The new window's side: its end of the socket, and what the old window showed.
+    // it started. The new window's side: its end of the socket (Windows: the pipe), and what the old window showed.
     std::unique_ptr<ClientRestart> restart;
     std::unique_ptr<RestartChild> restartChild;
     RestartParent restartFrom;
     std::optional<RestartState> restored;
     double restartShowUntil = 0;
-#endif
 };
 
 // The hitch budget from the main display's refresh rate (120 Hz on ProMotion), or 120 Hz when Prax gives none.
@@ -343,6 +348,10 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     PrSurface surface{};
 #if NEXUS_MACOS || defined(_WIN32)
     if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
+#endif
+#if defined(__linux__)
+    // A Wayland client does not size its own surface: the overlay covers its screen as a fullscreen one (platform.h).
+    prAppWindowSetState(window, PrAppWindowState_Fullscreen);
 #endif
     if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
@@ -698,7 +707,13 @@ bool open(void* context, PrStudioWindow* window) {
         }
     }
     a.reopen.clear();
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    // A link the system could not open (no browser): the window shows again, as openExternal hid it to give the
+    // browser the screen. The card carries no status text (view.cpp accountPanel, the owner's rule); setup says when a
+    // desktop has no default browser (server/setup.h browser).
+    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window), [&a] {
+        a.browserMissing = true;
+        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+    }));
     PraxBoard::Desc board;
     board.kit = prStudioWindowKit(window);
     board.fonts = a.fonts;
@@ -748,8 +763,16 @@ bool open(void* context, PrStudioWindow* window) {
     a.view.openLink = openUnlessLocked(openExternal, lockedNow, logLine);
     a.view.playChirp = [&a](const Chirp& cue) { a.play(cue); };
     a.host.signIn.openUrl = openExternal;
-#if NEXUS_LINK && !defined(_WIN32)
-    a.host.signIn.forwardPage = forwardSignInPage;
+#if NEXUS_LINK
+    a.host.signIn.forwardPage = [](const std::string& host, std::uint16_t port, bool codex, std::function<void()> wake) {
+        return forwardSignInPage(host, port, codex, std::move(wake));
+    };
+#elif NEXUS_LIVE_LINK && defined(_WIN32)
+    // A remote server's private sign-in page through WSL2, as the link and an upload reach it (command.h
+    // signInForwardCommand): ssh there forwards the page's port, and WSL2 hands it to Windows' loopback for the browser.
+    a.host.signIn.forwardPage = [&a](const std::string& host, std::uint16_t port, bool codex, std::function<void()> wake) {
+        return forwardSignInPage(host, port, codex, std::move(wake), a.host.wsl);
+    };
 #endif
     // Return or a click on the lock screen asks the system again.
     a.view.unlock = [&a] { if (a.lock) a.lock->ask(); };
@@ -767,7 +790,6 @@ bool open(void* context, PrStudioWindow* window) {
         a.lockInbox->app = prStudioWindowApp(window);
         if (a.lock) a.lock->ask();
     }
-#if !defined(_WIN32)
     // A restarted normal window stands where the old one stood, then tells it that it is up (client_restart.h).
     if (!a.overlay && a.restartFrom.restarting()) {
         auto* appWindow = prStudioWindowAppWindow(window);
@@ -780,7 +802,6 @@ bool open(void* context, PrStudioWindow* window) {
         a.restartFrom.ready();
         a.restartFrom.close();
     }
-#endif
     return true;
 }
 
@@ -908,6 +929,9 @@ bool start(void* context, PrStudioApp* studio) {
     }
     // Sized to the screen now, while hidden, so that the first show (carryOut) finds the window at the size it shows at
     // and its first frame makes the swap chain once, at that size, rather than once and again after a resize.
+#if defined(__linux__)
+    prAppWindowSetState(prStudioWindowAppWindow(a.window), PrAppWindowState_Fullscreen);
+#endif
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok) {
         coverScreen(surface);
@@ -918,6 +942,17 @@ bool start(void* context, PrStudioApp* studio) {
     if (!why.empty()) std::fprintf(stderr, "nexus: %s\n", why.c_str());
     PrStatus status = prAppHotkeyRegister(prStudioAppApp(studio), a.registeredHotkey, kHotkeyTag);
     prAppTimerSet(prStudioAppApp(studio), kPolicyCheckTag, 1, 1);
+#if defined(__linux__)
+    // No Wayland client holds a key globally: the desktop's own shortcut runs `nexus --toggle`, and the window listens
+    // for it (overlay_toggle.h). Listening is what a registered hotkey is elsewhere, so launch shows nothing.
+    if (status == PrStatus_NotSupported && !a.home.empty()) {
+        std::string toggleWhy;
+        PrApp* wake = prStudioAppApp(studio);
+        a.toggle = OverlayToggle::start(overlayTogglePath(a.home), [wake] { prAppWake(wake); }, &toggleWhy);
+        if (a.toggle) status = PrStatus_Ok;
+        else std::fprintf(stderr, "nexus: %s\n", toggleWhy.c_str());
+    }
+#endif
     if (status != PrStatus_Ok) {
         char line[512];
         std::snprintf(line, sizeof line, "nexus: the overlay hotkey (key code %u) did not register (status %d: %s), so "
@@ -933,7 +968,6 @@ bool start(void* context, PrStudioApp* studio) {
     // Launch shows nothing and takes no focus (the owner 2026-11-10: "I want nothing visible no change, no input focus
     // change ... until the hotkey"); the link connects meanwhile. Only with no hotkey does launch show it, else never.
     // A restart is the exception: the overlay shows again if it showed, once the old window has ended.
-#if !defined(_WIN32)
     if (a.restartFrom.restarting()) {
         a.restartFrom.ready();
         if (a.restored && a.restored->overlayVisible && status == PrStatus_Ok) {
@@ -943,7 +977,6 @@ bool start(void* context, PrStudioApp* studio) {
             a.restartFrom.close();
         }
     }
-#endif
     if (status != PrStatus_Ok)
         carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
     return true;
@@ -958,6 +991,9 @@ void shutdown(void* context, PrStudioApp*) {
     if (a.lock) a.lock->cancel();
     a.lockEvents.reset();
     a.lockInbox->app = nullptr;
+#if defined(__linux__)
+    a.toggle.reset();   // its thread wakes the app, which has stopped
+#endif
 }
 
 // The app's events: the hotkey, and the key check after a show.
@@ -986,6 +1022,20 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             a.lock->tick(lockNow());
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
+    if (e->kind == PrAppEventKind_Wake && a.browserMissing.exchange(false)) {
+        // Through the rules, as the hotkey: a Show they did not answer would keep the keyboard noted from before the
+        // hand-off, and the next frame (Wayland gives the keyboard after the map) would hide it as a blur.
+        if (a.overlay && !(overlayVisible(a) && overlayActive(a)))
+            carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+        requestFrame(a);
+    }
+#if defined(__linux__)
+    // `nexus --toggle` (overlay_toggle.h): each request is a press of the hotkey.
+    if (e->kind == PrAppEventKind_Wake && a.overlay && a.toggle) {
+        for (unsigned n = a.toggle->take(); n > 0; --n)
+            carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+    }
+#endif
 #if NEXUS_MACOS
     // A click on a notification (platform.h): that AI's tab, shown.
     if (e->kind == PrAppEventKind_Wake) {
@@ -997,7 +1047,6 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         }
     }
 #endif
-#if !defined(_WIN32)
     if (e->kind == PrAppEventKind_Timer && e->tag == kRestartTag) {
         if (a.restart) a.restart->tick(lockNow());
         if (!a.restart || a.restart->phase() == RestartPhase::Idle) prAppTimerCancel(prStudioAppApp(studio), kRestartTag);
@@ -1010,7 +1059,6 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         if (!overlayVisible(a)) carryOut(a, a.rules.hotkey(false, false));
         return;
     }
-#endif
     if (!a.overlay) {
         // A normal window has no hotkey; the policy's idle timeout is all it reads.
         if (a.lock && e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
@@ -1297,6 +1345,18 @@ int nexusClientMain(int argc, char** argv) {
     float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
     const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again
+#if defined(__linux__)
+    // `nexus --toggle`: what the desktop's shortcut runs (overlay_toggle.h). It asks the running window and shows
+    // nothing itself.
+    if (argc == 2 && std::strcmp(argv[1], "--toggle") == 0) {
+        std::string toggleHome, toggleWhy;
+        if (!clientHome(&toggleHome, &toggleWhy) || !requestOverlayToggle(overlayTogglePath(toggleHome), &toggleWhy)) {
+            std::fprintf(stderr, "nexus: %s\n", toggleWhy.c_str());
+            return 1;
+        }
+        return 0;
+    }
+#endif
     for (int i = 1; i < argc && !usage; ++i) {
         if (std::strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
             server = argv[++i];
@@ -1348,13 +1408,8 @@ int nexusClientMain(int argc, char** argv) {
     std::string home;
     // A window the old one started for /restart (client_restart.h) waits for the old one's lock rather than exiting as a
     // second window does. The variable leaves the environment either way, so no child of this window sees it.
-#if !defined(_WIN32)
     RestartParent restartFrom;
     const bool restarted = restartFrom.take() && state == nullptr && !usage && !shot && !printConfig;
-#else
-    // No /restart on Windows. Not const: a const false makes each test of it below a constant condition (MSVC C4127).
-    bool restarted = false;
-#endif
     if (state == nullptr) {
         std::string homeWhy;
         const bool haveHome = clientHome(&home, &homeWhy);
@@ -1429,14 +1484,6 @@ int nexusClientMain(int argc, char** argv) {
                 "--demo-terminal, --bench or --print-window-config\n");
             return 2;
         }
-#if !NEXUS_LINK
-        // The relay (Windows) does not pass a server command on yet: refused, never dropped (docs/mock.md).
-        if (serverCommand != nullptr) {
-            std::fprintf(stderr, "nexus: --server-command is not supported on Windows yet (the window's link through "
-                "WSL2 does not pass it on)\n");
-            return 2;
-        }
-#endif
 #else
         std::fprintf(stderr, "nexus: this build has no --server (it was configured with -DNEXUS_LINK=OFF)\n");
         return 2;
@@ -1603,6 +1650,9 @@ int nexusClientMain(int argc, char** argv) {
         if (!terminalsWarning.empty()) std::fprintf(stderr, "nexus: %s\n", terminalsWarning.c_str());
     }
     App a;  // Destroy the embedded VM before process-level thread-local teardown.
+#if defined(__linux__)
+    a.home = home;
+#endif
     if (live && !home.empty()) {
         const auto traceStore = writer.wrap(frameTraceStore(home + "/performance.jsonl"));
         a.frameTrace.write = [traceStore](const std::string& batch) { std::string why; traceStore.write(batch, &why); };
@@ -1752,7 +1802,6 @@ int nexusClientMain(int argc, char** argv) {
         };
     }
     a.host.hitch = &a.hitch;
-#if !defined(_WIN32)
     a.restartFrom = std::move(restartFrom);
     a.restored = std::move(restored);
     // /restart (client_restart.h): this window's side of the handshake, over its own processes, lock, hotkey and files.
@@ -1851,7 +1900,6 @@ int nexusClientMain(int argc, char** argv) {
                 prAppTimerSet(prStudioWindowApp(a.window), kRestartTag, kRestartPollSeconds, kRestartPollSeconds);
         };
     }
-#endif
 #if NEXUS_LIVE_LINK
     if (server != nullptr) {
 #if NEXUS_LINK
@@ -1888,11 +1936,6 @@ int nexusClientMain(int argc, char** argv) {
         // another host over ssh from WSL2. NEXUS_WSL_RELAY, when set, is the relay's command there instead of
         // ~/.local/bin/nexus-link-relay (relay/relay_words.h): the program, then what follows the host (a test's `-- COMMAND`), split at
         // spaces.
-        if (!clientConfig().serverCommand.empty()) {
-            std::fprintf(stderr, "nexus: the config's server-command is not supported on Windows yet (the window's link "
-                "through WSL2 does not pass it on)\n");
-            return 2;
-        }
         relay::RelayPort::Options options;
         options.host = server;
         // An attachment's upload reaches the server as the link does, through wsl.exe (command.h receiveCommand).
@@ -1900,6 +1943,16 @@ int nexusClientMain(int argc, char** argv) {
         if (const char* relayWords = std::getenv("NEXUS_WSL_RELAY")) {
             std::istringstream words(relayWords);
             for (std::string word; words >> word;) options.relay.push_back(word);
+        }
+        // --server-command, else the config's server-command, as on macOS and Linux: the relay runs it inside WSL2 in
+        // place of nexus-server new (`-- COMMAND`, link/relay_main.cpp), with ssh from WSL2 for another host.
+        const std::string command = serverCommand != nullptr ? serverCommand : clientConfig().serverCommand;
+        if (!command.empty()) {
+            std::string why;
+            if (!relay::relayWithServerCommand(&options.relay, command, &why)) {
+                std::fprintf(stderr, "nexus: --server-command: %s\n", why.c_str());
+                return 2;
+            }
         }
 #endif
         options.wake = [&a] {

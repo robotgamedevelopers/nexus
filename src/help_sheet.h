@@ -18,6 +18,7 @@
 
 #include "pr/color.h"
 #include "pr/vec.h"
+#include "style.h"
 
 namespace nexus {
 
@@ -87,8 +88,10 @@ bool readHelpColor(std::string_view text, PrColor& out);
 // colour or a number the policy leaves out keeps its default.
 bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why);
 
-// Asks `host` (the client policy, no bundle path: its applied rules) for the sheet.
-bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why);
+// Asks `host` (the client policy, no bundle path: its applied rules) for the sheet, its keys named as `platform`'s
+// keyboard prints them: "macos" (also iPad) the Mac's symbols, "linux" and "windows" a PC keyboard's words
+// ("Alt+Shift+/"; style.h kKeyboardPlatform, the window's own).
+bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why, const char* platform = style::kKeyboardPlatform);
 
 // Every row of the sheet as one line, "<keys>  <text>  (<chords>)", under its section's and group's titles: what the tests and a
 // log read.
