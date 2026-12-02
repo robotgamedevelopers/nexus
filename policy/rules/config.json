@@ -63,7 +63,7 @@
   },
   "overlay_opacity": 1,
   "prompt_style": {
-    "bold": true,
+    "bold": false,
     "border": "#3a3a3a",
     "caret_aspect": 0.618034,
     "caret_bottom_hold": 0.1,
@@ -213,7 +213,7 @@
     "notice_ink": "#ffffff",
     "panel_fill": "#15171b",
     "pending_outline_width": 3,
-    "person_bold": true,
+    "person_bold": false,
     "person_flash_peak": 1,
     "person_flash_seconds": 0.15,
     "person_ink": "#ffffff",

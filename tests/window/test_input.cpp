@@ -2747,7 +2747,7 @@ float caretX(const Harness& h) {
 // The owner's sentence typed into the prompt (Glenn, 2026-12-01: "This is testing markdown *cursive*. Notice how it
 // doesn't work in prompt.", "Can you fix this please.", "the idea is that markdown renders as it's typed" and "I thought
 // you would just remove or hide the extra characters and just render the markdown"): from the very frame the closing
-// marker is typed, "cursive" is italic at the prompt's own weight (bold italic) and both asterisks are out of sight;
+// marker is typed, "cursive" is italic at the prompt's own weight (the regular weight) and both asterisks are out of sight;
 // nothing on the line moves up or down, the text before the word does not move, and the prompt keeps its height. The
 // draft, and so what is sent, is what was typed, the asterisks in it.
 void promptDrawsEmphasisAsTyped() {
@@ -2755,13 +2755,13 @@ void promptDrawsEmphasisAsTyped() {
     h.frame();
     h.frame();
     using List = std::vector<std::string>;
-    CHECK(h.look.prompt.bold && h.look.transcriptStyle.markdown);
-    const float bold = h.look.ui.bold_weight;
+    CHECK(!h.look.prompt.bold && h.look.transcriptStyle.markdown);
+    const float regular = h.look.ui.normal_weight;
     const std::string upTo = "This is testing markdown *cursive";
     h.type(upTo.c_str());
     auto faces = promptFaces(h);
     // Unclosed, the asterisk is text, in sight, and nothing is italic.
-    CHECK(faces.size() == 1 && upright(faces.front()) && faces.front().style.weight == bold);
+    CHECK(faces.size() == 1 && upright(faces.front()) && faces.front().style.weight == regular);
     CHECK(markupRanges(h, promptPaint(h)).empty());
     const auto line = faces.front().box;
     const auto prompt = h.bounds(h.view.prompt);
@@ -2770,8 +2770,8 @@ void promptDrawsEmphasisAsTyped() {
     CHECK(promptText(faces) == upTo + "*");
     CHECK((hiddenTexts(faces) == List{"*", "*"}));
     const auto lead = faceFor(faces, "This is testing markdown "), word = faceFor(faces, "cursive");
-    CHECK(upright(lead) && lead->style.weight == bold);
-    CHECK(italic(word) && word->style.weight == bold);
+    CHECK(upright(lead) && lead->style.weight == regular);
+    CHECK(italic(word) && word->style.weight == regular);
     if (!lead || !word) return;
     for (const auto& f : faces) {
         if (outOfSight(f)) continue;
@@ -2819,6 +2819,7 @@ void promptFacesMatchTheBubble() {
     h.frame();
     using List = std::vector<std::string>;
     const float bold = h.look.ui.bold_weight;
+    const float regular = h.look.ui.normal_weight;
     const auto paint = [&](const std::string& text) {
         h.model.set_draft(0, text);
         h.frame();
@@ -2836,10 +2837,10 @@ void promptFacesMatchTheBubble() {
         return leaf ? std::optional<LeafFace>(leafFace(h, leaf)) : std::nullopt;
     };
     auto faces = paint("an _italic_ word");
-    CHECK(italic(faceFor(faces, "italic")) && faceFor(faces, "italic")->style.weight == bold);
+    CHECK(italic(faceFor(faces, "italic")) && faceFor(faces, "italic")->style.weight == regular);
     CHECK((hiddenTexts(faces) == List{"_", "_"}));
     auto bubble = sent(EntryKind::Person, "an _italic_ word", "italic");
-    CHECK(italic(bubble) && bubble->style.weight == bold);
+    CHECK(italic(bubble) && bubble->style.weight == regular);
     faces = paint("a *half");
     CHECK(!h.view.promptBuffer && faces.size() == 1 && upright(faces.front()));
     faces = paint("a _half and a **half");
@@ -4818,7 +4819,7 @@ void leavesUnder(const Harness& h, PrLayoutNode node, std::vector<PrLayoutNode>&
 
 // Quoted text is the regular weight, in the prompt and in the person's sent bubble, as in the AI's (Glenn, 2026-11-30:
 // "Please do not do quoted text in bold when i double click in my prompt window, nor in my bubble after i go enter");
-// what the person types outside the quote stays bold. One style (view.cpp quoteLook) gives it to all three.
+// what the person types outside the quote is the regular weight too. One style (view.cpp quoteLook) gives the quote to all three.
 void quoteTextIsTheRegularWeight() {
     QuoteHarness q;
     auto& h = q.h;
@@ -4838,13 +4839,81 @@ void quoteTextIsTheRegularWeight() {
     CHECK(sent && sentReply && ai);
     if (!sent || !sentReply || !ai) return;
     const auto inBubble = weightOf(h, sent), reply = weightOf(h, sentReply), inAI = weightOf(h, ai);
-    if (!(inPrompt < typed && inBubble < reply && inBubble == inAI && inPrompt == inAI))
+    if (!(inPrompt == typed && inBubble == reply && inBubble == inAI && inPrompt == inAI))
         std::fprintf(stderr, "  weights: prompt quote %g, typed %g, sent quote %g, sent reply %g, AI quote %g\n",
                      double(inPrompt), double(typed), double(inBubble), double(reply), double(inAI));
-    CHECK(inPrompt < typed);        // the typed text is bold, the quote is not
-    CHECK(inBubble < reply);        // so in the sent bubble
+    CHECK(inPrompt == typed);       // the typed text is the regular weight, as the quote is
+    CHECK(inBubble == reply);       // so in the sent bubble
     CHECK(inBubble == inAI);        // and the AI's quote and the person's are one weight
     CHECK(inPrompt == inAI);        // as is the prompt's
+}
+
+// The person's own text is the regular weight in the prompt and in the sent bubble. A markdown strong span in each
+// stays bold. A quote stays the regular weight (quoteRole).
+void personTextIsTheRegularWeight() {
+    QuoteHarness q;
+    auto& h = q.h;
+    q.doubleClick("First paragraph of words.");
+    h.type("plain **strong** tail");
+    h.frame();
+    h.frame();
+    const float regular = h.look.ui.normal_weight;
+    const float bold = h.look.ui.bold_weight;
+    const auto faces = promptFaces(h);
+    const auto quoted = faceFor(faces, "First paragraph of words.");
+    const auto plain = faceFor(faces, "\nplain ");
+    const auto strong = faceFor(faces, "strong");
+    const auto tail = faceFor(faces, " tail");
+    auto say = [&](const char* where, const std::optional<LeafFace>& face) {
+        if (!face) std::fprintf(stderr, "  %s missing\n", where);
+        else std::fprintf(stderr, "  %s weight %g slope %d\n", where, double(face->style.weight), int(face->style.slope));
+    };
+    if (!(quoted && plain && strong && tail &&
+          quoted->style.weight == regular && upright(quoted) &&
+          plain->style.weight == regular && upright(plain) &&
+          strong->style.weight == bold && upright(strong) &&
+          tail->style.weight == regular && upright(tail))) {
+        say("prompt quote", quoted);
+        say("prompt plain", plain);
+        say("prompt strong", strong);
+        say("prompt tail", tail);
+        std::fprintf(stderr, "  prompt leaves:");
+        for (const auto& f : faces) std::fprintf(stderr, " [%s]", f.text.c_str());
+        std::fprintf(stderr, "\n");
+    }
+    CHECK(quoted && quoted->style.weight == regular && upright(quoted));
+    CHECK(plain && plain->style.weight == regular && upright(plain));
+    CHECK(strong && strong->style.weight == bold && upright(strong));
+    CHECK(tail && tail->style.weight == regular && upright(tail));
+    h.model.append(0, {EntryKind::Person, "> Quoted line.\n\nplain **strong** tail"});
+    h.frame();
+    h.frame();
+    const auto sentQuote = h.findText(h.view.transcript, "Quoted line.");
+    const auto sentPlain = h.findText(h.view.transcript, "plain ");
+    const auto sentStrong = h.findText(h.view.transcript, "strong");
+    const auto sentTail = h.findText(h.view.transcript, " tail");
+    auto sayNode = [&](const char* where, PrLayoutNode node) {
+        if (!node) std::fprintf(stderr, "  %s missing\n", where);
+        else {
+            const auto face = leafFace(h, node);
+            std::fprintf(stderr, "  %s weight %g slope %d\n", where, double(face.style.weight), int(face.style.slope));
+        }
+    };
+    const bool sentOk = sentQuote && sentPlain && sentStrong && sentTail &&
+        weightOf(h, sentQuote) == regular && upright(leafFace(h, sentQuote)) &&
+        weightOf(h, sentPlain) == regular && upright(leafFace(h, sentPlain)) &&
+        weightOf(h, sentStrong) == bold && upright(leafFace(h, sentStrong)) &&
+        weightOf(h, sentTail) == regular && upright(leafFace(h, sentTail));
+    if (!sentOk) {
+        sayNode("sent quote", sentQuote);
+        sayNode("sent plain", sentPlain);
+        sayNode("sent strong", sentStrong);
+        sayNode("sent tail", sentTail);
+    }
+    CHECK(sentQuote && weightOf(h, sentQuote) == regular && upright(leafFace(h, sentQuote)));
+    CHECK(sentPlain && weightOf(h, sentPlain) == regular && upright(leafFace(h, sentPlain)));
+    CHECK(sentStrong && weightOf(h, sentStrong) == bold && upright(leafFace(h, sentStrong)));
+    CHECK(sentTail && weightOf(h, sentTail) == regular && upright(leafFace(h, sentTail)));
 }
 
 // The quote's bar stands on the prompt's one left edge, the caret's, and nothing sits in the padding left of it; the
@@ -9367,6 +9436,11 @@ int main(int argc, char** argv) {
     }
     if (argc == 4 && std::string(argv[1]) == "--prompt-quote-shot") return promptQuoteShot(argv[2], argv[3]);
     if (argc == 4 && std::string(argv[1]) == "--transcript-quote-shot") return transcriptQuoteShot(argv[2], argv[3]);
+    if (argc == 2 && std::string(argv[1]) == "--sent-weight") {
+        personTextIsTheRegularWeight();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--prompt-quotes") {
         promptQuoteRendersAsAQuote();
         promptQuoteDeletesWhole();
