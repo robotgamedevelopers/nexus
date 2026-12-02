@@ -2830,7 +2830,13 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         }
         // install_rollback_supervised forces the rollback the studio's install took on 2026-12-02 the same way: the
         // confirm before #704 reads bo's driver, retired at idle by the target, as lost.
-        if (rollback) options.fault = server::install::Fault::RetiredLost;
+        if (rollback) {
+            options.fault = server::install::Fault::RetiredLost;
+            options.hook = [](const std::string& event) {
+                std::fprintf(stderr, "link_e2e: install: %s\n", event.c_str());
+                std::fflush(stderr);
+            };
+        }
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
     });
