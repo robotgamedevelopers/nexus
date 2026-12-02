@@ -118,6 +118,7 @@
 #include "offscreen.h"
 #include "overlay.h"
 #if defined(__linux__)
+#include "hotkey_portal.h"
 #include "overlay_toggle.h"
 #endif
 #include "platform.h"
@@ -212,6 +213,8 @@ struct App {
 #if defined(__linux__)
     // The overlay's hotkey on Linux: the desktop's shortcut runs `nexus --toggle`, which asks here (overlay_toggle.h).
     std::unique_ptr<OverlayToggle> toggle;
+    // And the desktop's GlobalShortcuts portal, where it has one (hotkey_portal.h): its activations are presses too.
+    std::unique_ptr<PortalHotkey> portalHotkey;
     std::string home;               // the client home, where the toggle's socket is
 #endif
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
@@ -354,7 +357,9 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
 #endif
 #if defined(__linux__)
-    // A Wayland client does not size its own surface: the overlay covers its screen as a fullscreen one (platform.h).
+    // A Wayland client does not size its own surface. Where the compositor has wlr-layer-shell, Prax makes the overlay a
+    // layer surface over the whole output, panels included, and ignores the state; elsewhere (GNOME) the overlay covers
+    // its screen as a fullscreen window (platform.h).
     prAppWindowSetState(window, PrAppWindowState_Fullscreen);
 #endif
     if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
@@ -942,13 +947,16 @@ bool start(void* context, PrStudioApp* studio) {
     prAppTimerSet(prStudioAppApp(studio), kPolicyCheckTag, 1, 1);
 #if defined(__linux__)
     // No Wayland client holds a key globally: the desktop's own shortcut runs `nexus --toggle`, and the window listens
-    // for it (overlay_toggle.h). Listening is what a registered hotkey is elsewhere, so launch shows nothing.
+    // for it (overlay_toggle.h). Listening is what a registered hotkey is elsewhere, so launch shows nothing. Beside it,
+    // the GlobalShortcuts portal where the desktop has one and setup does not bind the key (hotkey_portal.h).
     if (status == PrStatus_NotSupported && !a.home.empty()) {
         std::string toggleWhy;
         PrApp* wake = prStudioAppApp(studio);
         a.toggle = OverlayToggle::start(overlayTogglePath(a.home), [wake] { prAppWake(wake); }, &toggleWhy);
         if (a.toggle) status = PrStatus_Ok;
         else std::fprintf(stderr, "nexus: %s\n", toggleWhy.c_str());
+        if (portalHotkeyWanted(std::getenv("XDG_CURRENT_DESKTOP")))
+            a.portalHotkey = PortalHotkey::start([wake] { prAppWake(wake); });
     }
 #endif
     if (status != PrStatus_Ok) {
@@ -993,6 +1001,7 @@ void shutdown(void* context, PrStudioApp*) {
     a.lockInbox->app = nullptr;
 #if defined(__linux__)
     a.toggle.reset();   // its thread wakes the app, which has stopped
+    a.portalHotkey.reset();
 #endif
 }
 
@@ -1031,8 +1040,9 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
     }
 #if defined(__linux__)
     // `nexus --toggle` (overlay_toggle.h): each request is a press of the hotkey.
-    if (e->kind == PrAppEventKind_Wake && a.overlay && a.toggle) {
-        for (unsigned n = a.toggle->take(); n > 0; --n)
+    if (e->kind == PrAppEventKind_Wake && a.overlay && (a.toggle || a.portalHotkey)) {
+        const unsigned presses = (a.toggle ? a.toggle->take() : 0) + (a.portalHotkey ? a.portalHotkey->take() : 0);
+        for (unsigned n = presses; n > 0; --n)
             carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
     }
 #endif
