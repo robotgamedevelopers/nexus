@@ -649,6 +649,8 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
     const auto id = "nx-" + std::to_string(from) + "-" + nonce;
     const auto sender = source->info.aiName;
     std::string prompt = "Nexus message from " + sender + " (id " + id + ")";
+    // When it was sent, which is not when the recipient takes it in (sync/bus_peer.h busSentLine).
+    prompt += "\n" + busSentLine(goalClock_());
     if (!replyTo.empty()) prompt += "\nIn reply to: " + replyTo;
     prompt += "\nSubject: " + subject + "\n\n" + body;
     return deliverBus(to, id, sender, subject + "\n\n" + body, prompt, &why, target, true) ? id : std::string{};
