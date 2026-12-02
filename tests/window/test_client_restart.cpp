@@ -105,7 +105,7 @@ void arguments() {
     const RestartHandles handed{1234, 5678};
     CHECK(formatRestartHandles(handed) == "1234,5678");
     CHECK(restartHandles("1234,5678") == handed);
-    CHECK(restartHandles(formatRestartHandles(RestartHandles{4294967295ull, 4})) == (RestartHandles{4294967295ull, 4}));
+    CHECK(restartHandles(formatRestartHandles(RestartHandles{4294967295ull, 4}).c_str()) == (RestartHandles{4294967295ull, 4}));
     CHECK(!restartHandles(nullptr) && !restartHandles("") && !restartHandles("5") && !restartHandles("5,") &&
           !restartHandles(",5") && !restartHandles("0,5") && !restartHandles("5,0") && !restartHandles("5,5") &&
           !restartHandles("-1,5") && !restartHandles("5,6x") && !restartHandles("4294967296,5") &&
