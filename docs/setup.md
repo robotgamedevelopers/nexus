@@ -144,7 +144,7 @@ On a desktop, the window's libraries too (Wayland, the keyboard, fonts, and a Vu
 already has):
 
 ```sh
-sudo apt install pkg-config libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libfontconfig-dev mesa-vulkan-drivers
+sudo apt install pkg-config libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libdecor-0-plugin-1-gtk libfontconfig-dev mesa-vulkan-drivers
 ```
 
 Everything else goes in your home, with no root: Rust, Go (1.26 or newer), Node (20.19 or newer) and uv. On arm64,
