@@ -114,11 +114,19 @@ constexpr bool kOverlayAccessory = true;      // no Dock icon or app switcher en
 constexpr PrAppModifierFlags kCommand = PrAppModifierFlag_Super;
 constexpr PrAppModifierFlags kOption = PrAppModifierFlag_Alt;
 constexpr const char* kCommandName = "Command";
+// How the policy names keys for this keyboard (window.star _help_config): "macos" draws the Mac's symbols (also on iPad),
+// "linux" and "windows" the words a PC keyboard prints ("Alt+Shift+/").
+constexpr const char* kKeyboardPlatform = "macos";
 #elif defined(_WIN32) || defined(__linux__)
 // Windows and Linux: Alt is Command, the Windows (Super) key is Option.
 constexpr PrAppModifierFlags kCommand = PrAppModifierFlag_Alt;
 constexpr PrAppModifierFlags kOption = PrAppModifierFlag_Super;
 constexpr const char* kCommandName = "Alt";
+#if defined(_WIN32)
+constexpr const char* kKeyboardPlatform = "windows";
+#else
+constexpr const char* kKeyboardPlatform = "linux";
+#endif
 #else
 #error "nexus: no Command and Option mapping for this platform in src/style.h; add one by key position (AGENTS.md)"
 #endif

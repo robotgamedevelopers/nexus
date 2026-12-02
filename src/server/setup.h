@@ -27,7 +27,12 @@
 //              under HOME and registered with the service manager; --no-login-item writes it and registers nothing,
 //              and starts the server from this session instead (it does not come back after a restart). Inside
 //              WSL with no systemd the server has no login item: it is started from this session, and the
-//              window's relay starts it after a restart
+//              window's relay starts it after a restart. A Linux build with the window gets the window's unit too,
+//              nexus-window.service, which starts it hidden in each graphical session, and now when one is up
+//   browser    Linux with the window: a desktop with no default web browser (xdg-mime) is said, as the sign-in
+//              page opens in one on this machine
+//   hotkey     Linux with the window: the desktop's own shortcut for Alt-backtick, which runs `nexus --toggle`
+//              (GNOME: bound here through gsettings; any other desktop: the line to bind is printed)
 //   window     inside WSL only: the Windows window (--window, the build's nexus.exe) in the person's Run key
 //              (HKCU), so that it starts hidden at login, and started now once the server serves
 //   confirm    the server answers SERVING on the placed build
@@ -59,7 +64,10 @@ struct Context {
     std::string self;        // this program's resolved path (a build tree's Nexus.app/Contents/MacOS/Nexus or nexus)
     std::string path;        // $PATH: what the login item's server runs with, so it finds node and the harness
     bool macos = false;      // the launch agent and Nexus.app; else the systemd user unit and bin/nexus
+    bool window = false;     // Linux: this build has the window (launch_mode.h programHasWindow); macOS always has
     std::string hostName;    // for the next step on Linux (the Mac's window names this machine)
+    std::string desktop;     // Linux: $XDG_CURRENT_DESKTOP ("ubuntu:GNOME", "sway", "KDE", "Hyprland"), which names the
+                             // hotkey's step; empty (over ssh, say): GNOME when its settings answer, else the general line
     bool wsl = false;        // Linux inside WSL on Windows: the window is the Windows build's nexus.exe (--window)
     bool wsl1 = false;       // inside WSL1 (wsl_version.h): refused before any step, with the fix named
     std::string distro;      // WSL_DISTRO_NAME, for that refusal's fix
@@ -120,6 +128,12 @@ struct Record {
 };
 std::string recordText(const Record& r);
 bool readRecord(const std::string& text, Record* out);
+
+// The Linux window's login item: a systemd user unit, part of the graphical session, which starts `program` (the
+// placed build's bin/nexus) hidden. It starts only where a Wayland display is in the user manager's environment, so on
+// a machine nobody is logged in to it waits for the next login rather than fail.
+std::string windowUnit(const std::string& program, const std::string& home, const std::string& path);
+inline constexpr const char* kWindowUnitName = "nexus-window.service";
 
 // The drivers file for one AI: the installing harness as the primary conversation (server/driver_table.h).
 struct DriverPaths {

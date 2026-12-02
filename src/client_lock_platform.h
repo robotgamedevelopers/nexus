@@ -1,6 +1,7 @@
 // The client lock's system side (client_lock.h): the owner's authentication, and the OS's events that lock which Prax's
 // lib/app does not report. Each system's code is beside this file: lock_mac.mm (LocalAuthentication, AppKit) and
-// lock_win.cpp (Windows Hello through UserConsentVerifier, Win32).
+// lock_win.cpp (Windows Hello through UserConsentVerifier, Win32); lock_linux.cpp has no authenticator, as the live
+// client has no lock and only the --locked fixture draws one.
 //
 // Prax reports two of the events itself, and main.cpp takes them from it: PrAppEventKind_Suspend (the machine is about
 // to sleep: NSWorkspaceWillSleepNotification, PBT_APMSUSPEND) and PrAppEventKind_ScreenLocked (com.apple.screenIsLocked,

@@ -251,6 +251,28 @@ _HELP_KEY_NAMES = {
     "Backquote": "`", "-": "−",
 }
 
+# The same on Linux and Windows, as a PC keyboard prints its keys (Glenn, 2026-12-02: "Make sure the windows help and
+# linux help are translated to the actual typical PC keyboards, not mac."): words, joined by "+" ("Alt+Shift+C",
+# "Alt+Esc"), never a Mac symbol or the Mac's "return" and "delete". Command is the Alt key and Option the Windows
+# (Super) key there, by key position (src/style.h); the window names its platform in the help and window events'
+# state (src/style.h kKeyboardPlatform), and macOS and iPad read the table above. One table for both PC platforms.
+_HELP_KEY_NAMES_PC = {
+    "Command": "Alt", "Shift": "Shift", "Control": "Ctrl", "Alt": "Alt", "Option": "Super", "Super": "Super",
+    "Enter": "Enter", "Escape": "Esc", "Tab": "Tab", "Backspace": "Backspace", "Delete": "Del", "Space": "Space",
+    "ArrowUp": "↑", "ArrowDown": "↓", "ArrowLeft": "←", "ArrowRight": "→",
+    "PageUp": "PgUp", "PageDown": "PgDn", "Home": "Home", "End": "End", "Insert": "Ins", "Help": "Help",
+    "Clear": "Clear", "ContextMenu": "Menu",
+    "Backquote": "`", "-": "−",
+}
+
+# On a PC keyboard a chord with Shift names the key pressed, not the symbol Shift makes of it: Command-? is
+# "Alt+Shift+/" (Linux reports the key's first level, "/"; Windows the shifted "?"; help_keys binds both).
+_HELP_PC_SHIFTED = {"?": "/", "+": "="}
+
+def _pc_keys(platform):
+    # Linux and Windows name keys as a PC keyboard does; macOS and iPad (and a caller that names none) as a Mac does.
+    return platform in ["linux", "windows"]
+
 # One section with no heading: the groups flow down the columns in this order, balanced (Glenn, 2026-12-02: "Yeah the
 # balance is challenging"; a command's row reads as one from its key, so no "Slash commands" or "Keyboard" heading).
 _HELP_SECTIONS = [
@@ -317,9 +339,11 @@ _HELP_COLORS = {
     "rule": "oklch(0.32 0.008 255)",
 }
 
-def _help_config(config):
+def _help_config(config, platform = "macos"):
     help = config.get("help", {})
     out = {
+        # Keys named as on a PC keyboard (Linux, Windows) or as on a Mac (macOS, iPad).
+        "pc": _pc_keys(platform),
         "title": help.get("title", "nexus help"),
         "intro": help.get("intro", ""),
         "close_text": help.get("close_text", "Close"),
@@ -334,14 +358,16 @@ def _help_config(config):
         "sections": help.get("sections", _HELP_SECTIONS),
         "groups": help.get("groups", _HELP_GROUPS),
     }
-    for name, defaults in [("layout", _HELP_LAYOUT), ("colors", _HELP_COLORS), ("key_names", _HELP_KEY_NAMES)]:
+    key_names = _HELP_KEY_NAMES_PC if out["pc"] else _HELP_KEY_NAMES
+    for name, defaults in [("layout", _HELP_LAYOUT), ("colors", _HELP_COLORS), ("key_names", key_names)]:
         merged = dict(defaults)
         merged.update(help.get(name, {}))
         out[name] = merged
     return out
 
-def _chord_label(chord, names):
-    # "Command+Shift+C" reads "⌘⇧C"; a key with a name of words stands a space after its modifiers ("⌘ esc").
+def _chord_label(chord, names, pc = False):
+    # "Command+Shift+C" reads "⌘⇧C" on a Mac; a key with a name of words stands a space after its modifiers ("⌘ esc").
+    # On a PC keyboard every part is a word, joined by "+": "Alt+Shift+C", "Alt+Esc".
     if chord.endswith("++"):
         mods, key = chord[:-2], "+"
     elif "+" in chord:
@@ -349,6 +375,11 @@ def _chord_label(chord, names):
         mods, key = chord[:at], chord[at + 1:]
     else:
         mods, key = "", chord
+    if pc:
+        held = [m for m in mods.split("+") if m]
+        if "Shift" in held:
+            key = _HELP_PC_SHIFTED.get(key, key)
+        return "+".join([names.get(m, m) for m in held] + [names.get(key, key.upper() if len(key) == 1 else key)])
     symbols = "".join([names.get(m, m) for m in mods.split("+") if m])
     name = names.get(key, key.upper() if len(key) == 1 else key)
     if symbols and len(name) > 1 and name[0].isalpha():
@@ -377,7 +408,7 @@ def _by_value(keys):
         out.setdefault(str(value), []).append(chord)
     return out
 
-def _help_key_rows(config, names):
+def _help_key_rows(config, names, pc = False):
     # Every key the window has, one idea a row: from the config's bindings (the same maps and defaults the window event
     # binds from), and the window's own keys (ui_keys, the overlay hotkey, the text area's editing keys).
     rows = []
@@ -386,7 +417,7 @@ def _help_key_rows(config, names):
         if not chords and keys == None:
             return
         labels = []
-        for label in (keys if keys != None else [_chord_label(c, names) for c in chords]):
+        for label in (keys if keys != None else [_chord_label(c, names, pc) for c in chords]):
             if label not in labels:
                 labels.append(label)
         rows.append({"id": id, "keys": labels, "chords": chords, "text": text})
@@ -407,7 +438,7 @@ def _help_key_rows(config, names):
     row("escape", [dismiss], "Close menu or hide nexus")
     row("overlay", [hotkey.get("modifiers", "Command") + "+" + _code_key(hotkey.get("code", "Backquote"))], "Show or hide nexus")
     help_keys = config.get("help_keys", _HELP_KEYS)
-    row("help", help_keys, "Show help", [_chord_label(help_keys[0], names)] if help_keys else None)
+    row("help", help_keys, "Show help", [_chord_label(help_keys[0], names, pc)] if help_keys else None)
     # Model and account.
     for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
         if kind in ["model", "effort"]:
@@ -428,7 +459,7 @@ def _help_key_rows(config, names):
     tabs = [window_keys.get("tab_" + str(n), [None])[0] for n in range(1, 11)]
     tabs = [c for c in tabs if c]
     if len(tabs) > 2:
-        row("tab_select", tabs, "Go to tab 1 to " + str(len(tabs)), [_chord_label(tabs[0], names) + " … " + _chord_label(tabs[-1], names)])
+        row("tab_select", tabs, "Go to tab 1 to " + str(len(tabs)), [_chord_label(tabs[0], names, pc) + " … " + _chord_label(tabs[-1], names, pc)])
     else:
         row("tab_select", tabs, "Go to tab by number")
     step = _by_value(config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}))
@@ -473,17 +504,23 @@ def _help_key_rows(config, names):
     row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt and queue")
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
     row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")
-    row("word_move", ["Alt+ArrowLeft", "Alt+ArrowRight"], "Move by word")
-    row("word_delete", ["Alt+Backspace", "Alt+Delete"], "Delete word")
+    # The text area steps by word on Option (Alt) or Control (Prax prTextEditCommandFromKey). On a PC keyboard Alt is
+    # Command, whose arrows and Backspace the window binds (tab_navigation, clear_draft_keys) ahead of the text area,
+    # so there the word keys are Ctrl's, as a PC's text fields have them.
+    word = "Control" if pc else "Alt"
+    row("word_move", [word + "+ArrowLeft", word + "+ArrowRight"], "Move by word")
+    row("word_delete", [word + "+Backspace", word + "+Delete"], "Delete word")
     row("line_move", ["ArrowUp", "ArrowDown"], "Move up or down")
     row("clipboard", [ui_keys.get("copy", "Command+C"), ui_keys.get("cut", "Command+X"), ui_keys.get("paste", "Command+V")],
         "Copy, cut or paste")
     row("remove_attachment", [ui_keys.get("remove_attachment", "Backspace")], "Remove attachment")
     # Window.
     zoom_in = window_keys.get("zoom_in", [])
-    row("zoom_in", zoom_in, "Larger text", [_chord_label(zoom_in[0], names)] if zoom_in else None)
+    row("zoom_in", zoom_in, "Larger text", [_chord_label(zoom_in[0], names, pc)] if zoom_in else None)
     row("zoom_out", window_keys.get("zoom_out", []), "Smaller text")
-    row("hide_app", ["Command+Q"], "Hide nexus (keeps running)")
+    # Command-Q is the Mac's application menu key; nothing binds Alt+Q on Linux or Windows, so no row there.
+    if not pc:
+        row("hide_app", ["Command+Q"], "Hide nexus (keeps running)")
     return rows
 
 # Key rows the sheet leaves out because a person who has used a chat app, a browser or a terminal would expect them
@@ -501,11 +538,12 @@ _HELP_UNLISTED = [
     "quote_selected", "copy_message", "/help", "/restart", "/close", "/quit",
 ]
 
-def _help_sheet(config):
-    help = _help_config(config)
+def _help_sheet(config, platform = "macos"):
+    help = _help_config(config, platform)
     names = help["key_names"]
+    pc = help["pc"]
     hidden = config.get("help", {}).get("unlisted", _HELP_UNLISTED)
-    rows = _command_rows(config) + _help_key_rows(config, names)
+    rows = _command_rows(config) + _help_key_rows(config, names, pc)
     unlisted = []
     for row in rows:
         if row["id"] in hidden:
@@ -545,9 +583,9 @@ def _help_sheet(config):
     # hold_on_enter, Enter adds the prompt to the queue and the queue chord sends it (Glenn, 2026-12-02: "\"Add prompt
     # to queue\"", "\"cmd-enter\" -> \"Send queue\""); without it, Enter sends (help.intro replaces it).
     if config.get("hold_on_enter", False):
-        keys = (_chord_label(ui_keys.get("submit", "Enter"), names) + " queues, " + _chord_label(send, names) + " sends.")
+        keys = (_chord_label(ui_keys.get("submit", "Enter"), names, pc) + " queues, " + _chord_label(send, names, pc) + " sends.")
     else:
-        keys = _chord_label(send, names) + " sends."
+        keys = _chord_label(send, names, pc) + " sends."
     intro = help["intro"] or ("Type to talk to this tab's AI: " + keys)
     out = []
     for section in sections:
@@ -563,7 +601,7 @@ def _help_sheet(config):
         "banner": bool(help["banner"]),
         "dim": help["dim"],
         "intro": intro,
-        "close": {"keys": [_chord_label(dismiss, names)], "text": help["close_text"]},
+        "close": {"keys": [_chord_label(dismiss, names, pc)], "text": help["close_text"]},
         "sections": out,
         "ungrouped": ungrouped,
         "unlisted": unlisted,
@@ -670,7 +708,7 @@ def handle(event, state, config):
     if event == "quote_marks":
         return config.get("quote_style", {}).get("show_marks", False)
     if event == "help":
-        return _help_sheet(config)
+        return _help_sheet(config, state.get("platform", "macos"))
     if event == "overlay":
         return config.get("overlay_hotkey", {"modifiers": "Command", "code": "Backquote"})
     if event == "lock":
@@ -763,14 +801,16 @@ def handle(event, state, config):
                 else:
                     caption = "Out of Fable. No other account or model is available."
                 keys = config.get("limit_choice_keys", {})
+                # The buttons name their keys as the help sheet does, as this platform's keyboard prints them.
+                keys_help = _help_config(config, state.get("platform", "macos"))
                 if account:
                     chord = keys.get("account", "Command+Shift+A")
-                    account_button = "Switch to " + account + "  " + _chord_label(chord, _help_config(config)["key_names"])
+                    account_button = "Switch to " + account + "  " + _chord_label(chord, keys_help["key_names"], keys_help["pc"])
                     if not state.get("account_picker_open"):
                         shortcuts = _bind(shortcuts, chord, ["resolve_limit", "account"])
                 if model:
                     chord = keys.get("model", "Command+Shift+O")
-                    model_button = "Use " + model_name + "  " + _chord_label(chord, _help_config(config)["key_names"])
+                    model_button = "Use " + model_name + "  " + _chord_label(chord, keys_help["key_names"], keys_help["pc"])
                     if not state.get("account_picker_open"):
                         shortcuts = _bind(shortcuts, chord, ["resolve_limit", "model"])
         if config.get("centered_account_menu", False) and state.get("needs_sign_in") and "account" in panels:

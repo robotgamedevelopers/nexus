@@ -1,6 +1,7 @@
-# nexus: one person and several AIs in one window. The window runs on macOS, and on 64-bit Windows over Prax's Win32
+# nexus: one person and several AIs in one window. The window runs on macOS, on 64-bit Windows over Prax's Win32
 # backend (NEXUS_WINDOW below), where a native build holds the window's code alone and its link runs inside WSL2
-# (NEXUS_SERVER_PARTS, NEXUS_LINK below); on Linux the parts without a window build and test.
+# (NEXUS_SERVER_PARTS, NEXUS_LINK below), and on a Linux desktop over Prax's Wayland backend, where it is off by
+# default (-DNEXUS_WINDOW=ON): a Linux configure without it builds and tests the server and the parts without a window.
 cmake_minimum_required(VERSION 3.28)
 
 # Prax runs on macOS 26 or newer; set before project(), which reads it.
@@ -100,8 +101,17 @@ endif()
 
 include(FetchContent)
 FetchContent_Declare(prax
-    URL https://codeload.github.com/pdoane/prax/tar.gz/ccc5fbb73d671ef5a249e26fc311a457329ee64b
-    URL_HASH SHA256=df7d34b70fc98d1c8da901d23fcaf8963b4ec44392b30ea13ceceb4d18511d8d
+    # Prax pull request 112's head (ccc5fbb7, its Linux backends) with two fixes that the Linux window needs, from the
+    # fork robotgamedevelopers/prax (branch test-bc: each fix a branch of its own, offered to Prax): a surface has no
+    # buffer when it takes its role again (mutter dropped the connection on the second show of an overlay that hid
+    # from inside a frame), and a Wayland window's swap chain presents the newest frame (the first present after a hide
+    # and a show blocked the window's thread for good). And a third (the fork's wayland-hidden-frame-geometry,
+    # 25323d7b): a window made hidden commits a first libdecor state at its size before it hides, because libdecor
+    # 0.2.2 sets a 0x0 window geometry on a frame not yet committed, which wlroots compositors (sway) answer by dropping
+    # the client at the overlay's first show; mutter ignored it. Tested live on GNOME 46 and sway 1.9, Ubuntu 24.04,
+    # scales 1, 1.25 and 2. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/25323d7ba0412d3ba97912fdf5c34b161bdd0a9a
+    URL_HASH SHA256=28af165dc023d2ec317dbab14804f32bc939cb3462b70be32d50ea7870b83389
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
@@ -157,14 +167,28 @@ if(MSVC)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 else()
     set(NEXUS_WARNINGS -Wall -Wextra -Wpedantic -Werror)
+    # A designated initializer that names some of a struct's fields is how Prax's descriptors are written, by design:
+    # the fields left out take their zero defaults, and the window's code has hundreds of them. LLVM's clang 18 began
+    # to report each one under -Wextra's -Wmissing-field-initializers, and clang 19 gave the report a name of its own,
+    # -Wmissing-designated-field-initializers, so that it can be turned off alone. Apple's clang does not report it,
+    # so macOS, where every pull request builds, still holds positional initializers to the full warning. clang 18
+    # has no way to turn off the designated case alone.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19)
+            list(APPEND NEXUS_WARNINGS -Wno-missing-designated-field-initializers)
+        elseif(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18)
+            list(APPEND NEXUS_WARNINGS -Wno-missing-field-initializers)
+        endif()
+    endif()
 endif()
 
 # The window: the app and the libraries and tests that draw or set text (the view, the terminal tabs, the sprint tab).
-# On by default on macOS and Windows: Prax's lib/app has backends for Cocoa, Win32 and the web, none for Linux, and its
-# lib/font finds the system's fonts through CoreText and DirectWrite only. On Windows the app builds against Prax's
-# Win32 backend, and its link is nexus-link-relay inside WSL2 (src/relay/relay_wire.h). Off, everything else still
-# builds and tests: the model, the link's states, the store, the driver protocol and supervisor, nexus-server, and the
-# window's logic.
+# On by default on macOS and Windows. On Windows the app builds against Prax's Win32 backend, and its link is
+# nexus-link-relay inside WSL2 (src/relay/relay_wire.h). On Linux it is off by default, since most Linux machines that
+# build nexus are servers, and on (-DNEXUS_WINDOW=ON) for a desktop: a Wayland client over Prax's Wayland backend and
+# fontconfig, which need the system's Wayland, xkbcommon, libdecor and fontconfig packages (docs/setup.md). Off,
+# everything else still builds and tests: the model, the link's states, the store, the driver protocol and supervisor,
+# nexus-server, and the window's logic.
 if(APPLE OR WIN32)
     set(nexus_window_default ON)
 else()
@@ -179,10 +203,6 @@ option(NEXUS_WINDOW "Build the window (the app, its view, terminals and sprint t
 option(NEXUS_WINDOW_LOGIC "Build the window's logic over Prax's lib/process, and what uses it (the link included)" ON)
 if(NEXUS_WINDOW AND NOT NEXUS_WINDOW_LOGIC)
     message(FATAL_ERROR "nexus: the window needs its logic; configure with -DNEXUS_WINDOW_LOGIC=ON or -DNEXUS_WINDOW=OFF")
-endif()
-if(NEXUS_WINDOW AND NOT APPLE AND NOT WIN32)
-    message(STATUS "nexus: the window's libraries and their tests are built, but not the app, whose platform layer is "
-        "macOS's (src/platform_mac.mm): Prax's lib/app has no backend here")
 endif()
 
 # The link between the window and nexus-server: mosh's transport (cmake/mosh.cmake). OFF builds
@@ -644,10 +664,10 @@ endif()
 
 # The one program, nexus (docs/builds.md "One program", src/nexus_main.cpp): the window by default, the server with
 # the server word (`nexus server <verb>`) or under the name nexus-server, and the helpers under theirs
-# (src/launch_mode.h). Where there is a window (macOS, Windows) it is the app; where there is none (Linux, and inside
-# WSL2) it is the server alone, a plain program.
+# (src/launch_mode.h). Where there is a window (macOS, Windows, a Linux desktop built with NEXUS_WINDOW=ON) it is the
+# app; where there is none (a Linux server, and inside WSL2) it is the server alone, a plain program.
 set(NEXUS_PROGRAM_CLIENT OFF)
-if(NEXUS_WINDOW AND (APPLE OR WIN32))
+if(NEXUS_WINDOW AND (APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     set(NEXUS_PROGRAM_CLIENT ON)
 endif()
 if(NEXUS_PROGRAM_CLIENT)
@@ -700,6 +720,11 @@ if(NEXUS_PROGRAM_CLIENT)
             MACOSX_BUNDLE_BUNDLE_NAME nexus
             MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
             MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The Linux window: a Wayland client over Prax's Wayland backend (src/platform_linux.cpp). The same program is
+        # the server (`nexus server ...`, nexus-server), as on macOS.
+        add_executable(nexus src/nexus_main.cpp src/main.cpp src/platform_linux.cpp src/lock_linux.cpp
+            src/overlay_toggle.cpp)
     else()
         add_executable(nexus WIN32 src/nexus_main.cpp src/main.cpp src/platform_win.cpp src/lock_win.cpp)
         # The window's link on Windows: nexus-link-relay inside WSL2, over wsl.exe (src/relay/relay_port.h).

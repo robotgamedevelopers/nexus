@@ -117,6 +117,9 @@
 #include "no_core.h"
 #include "offscreen.h"
 #include "overlay.h"
+#if defined(__linux__)
+#include "overlay_toggle.h"
+#endif
 #include "platform.h"
 #if NEXUS_MACOS
 #include "key_forward.h"
@@ -206,6 +209,11 @@ struct App {
     uint64_t hotkeyGeneration = 0;
     PrAppHotkey registeredHotkey{};
     void* keyForward = nullptr;     // the Command-Escape monitor (key_forward.h), macOS only
+#if defined(__linux__)
+    // The overlay's hotkey on Linux: the desktop's shortcut runs `nexus --toggle`, which asks here (overlay_toggle.h).
+    std::unique_ptr<OverlayToggle> toggle;
+    std::string home;               // the client home, where the toggle's socket is
+#endif
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
@@ -224,6 +232,7 @@ struct App {
     const TabOrderStore* terminalStore = nullptr;
     const TabOrderStore* selectionStore = nullptr;
     std::vector<std::pair<std::size_t, std::string>> reopen;
+    std::atomic<bool> browserMissing{false};   // the opener's thread found no browser (url_opener.h unopened)
     std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
     // What the window does around the view each frame (frame_host.h): the kept preferences, the link, the terminals
     // and the board; and the hitch detector, always on, measuring each frame against the display's budget.
@@ -343,6 +352,10 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     PrSurface surface{};
 #if NEXUS_MACOS || defined(_WIN32)
     if (prAppWindowSurface(window, &surface) == PrStatus_Ok) rememberOverlayFocusOwner(surface);
+#endif
+#if defined(__linux__)
+    // A Wayland client does not size its own surface: the overlay covers its screen as a fullscreen one (platform.h).
+    prAppWindowSetState(window, PrAppWindowState_Fullscreen);
 #endif
     if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
@@ -698,7 +711,13 @@ bool open(void* context, PrStudioWindow* window) {
         }
     }
     a.reopen.clear();
-    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
+    // A link the system could not open (no browser): the window shows again, as openExternal hid it to give the
+    // browser the screen. The card carries no status text (view.cpp accountPanel, the owner's rule); setup says when a
+    // desktop has no default browser (server/setup.h browser).
+    a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window), [&a] {
+        a.browserMissing = true;
+        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+    }));
     PraxBoard::Desc board;
     board.kit = prStudioWindowKit(window);
     board.fonts = a.fonts;
@@ -908,6 +927,9 @@ bool start(void* context, PrStudioApp* studio) {
     }
     // Sized to the screen now, while hidden, so that the first show (carryOut) finds the window at the size it shows at
     // and its first frame makes the swap chain once, at that size, rather than once and again after a resize.
+#if defined(__linux__)
+    prAppWindowSetState(prStudioWindowAppWindow(a.window), PrAppWindowState_Fullscreen);
+#endif
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok) {
         coverScreen(surface);
@@ -918,6 +940,17 @@ bool start(void* context, PrStudioApp* studio) {
     if (!why.empty()) std::fprintf(stderr, "nexus: %s\n", why.c_str());
     PrStatus status = prAppHotkeyRegister(prStudioAppApp(studio), a.registeredHotkey, kHotkeyTag);
     prAppTimerSet(prStudioAppApp(studio), kPolicyCheckTag, 1, 1);
+#if defined(__linux__)
+    // No Wayland client holds a key globally: the desktop's own shortcut runs `nexus --toggle`, and the window listens
+    // for it (overlay_toggle.h). Listening is what a registered hotkey is elsewhere, so launch shows nothing.
+    if (status == PrStatus_NotSupported && !a.home.empty()) {
+        std::string toggleWhy;
+        PrApp* wake = prStudioAppApp(studio);
+        a.toggle = OverlayToggle::start(overlayTogglePath(a.home), [wake] { prAppWake(wake); }, &toggleWhy);
+        if (a.toggle) status = PrStatus_Ok;
+        else std::fprintf(stderr, "nexus: %s\n", toggleWhy.c_str());
+    }
+#endif
     if (status != PrStatus_Ok) {
         char line[512];
         std::snprintf(line, sizeof line, "nexus: the overlay hotkey (key code %u) did not register (status %d: %s), so "
@@ -958,6 +991,9 @@ void shutdown(void* context, PrStudioApp*) {
     if (a.lock) a.lock->cancel();
     a.lockEvents.reset();
     a.lockInbox->app = nullptr;
+#if defined(__linux__)
+    a.toggle.reset();   // its thread wakes the app, which has stopped
+#endif
 }
 
 // The app's events: the hotkey, and the key check after a show.
@@ -986,6 +1022,20 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
             a.lock->tick(lockNow());
     }
     if (e->kind == PrAppEventKind_Wake) a.host.pollBackground();
+    if (e->kind == PrAppEventKind_Wake && a.browserMissing.exchange(false)) {
+        // Through the rules, as the hotkey: a Show they did not answer would keep the keyboard noted from before the
+        // hand-off, and the next frame (Wayland gives the keyboard after the map) would hide it as a blur.
+        if (a.overlay && !(overlayVisible(a) && overlayActive(a)))
+            carryOut(a, a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+        requestFrame(a);
+    }
+#if defined(__linux__)
+    // `nexus --toggle` (overlay_toggle.h): each request is a press of the hotkey.
+    if (e->kind == PrAppEventKind_Wake && a.overlay && a.toggle) {
+        for (unsigned n = a.toggle->take(); n > 0; --n)
+            carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+    }
+#endif
 #if NEXUS_MACOS
     // A click on a notification (platform.h): that AI's tab, shown.
     if (e->kind == PrAppEventKind_Wake) {
@@ -1297,6 +1347,18 @@ int nexusClientMain(int argc, char** argv) {
     float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
     const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again
+#if defined(__linux__)
+    // `nexus --toggle`: what the desktop's shortcut runs (overlay_toggle.h). It asks the running window and shows
+    // nothing itself.
+    if (argc == 2 && std::strcmp(argv[1], "--toggle") == 0) {
+        std::string toggleHome, toggleWhy;
+        if (!clientHome(&toggleHome, &toggleWhy) || !requestOverlayToggle(overlayTogglePath(toggleHome), &toggleWhy)) {
+            std::fprintf(stderr, "nexus: %s\n", toggleWhy.c_str());
+            return 1;
+        }
+        return 0;
+    }
+#endif
     for (int i = 1; i < argc && !usage; ++i) {
         if (std::strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
             server = argv[++i];
@@ -1603,6 +1665,9 @@ int nexusClientMain(int argc, char** argv) {
         if (!terminalsWarning.empty()) std::fprintf(stderr, "nexus: %s\n", terminalsWarning.c_str());
     }
     App a;  // Destroy the embedded VM before process-level thread-local teardown.
+#if defined(__linux__)
+    a.home = home;
+#endif
     if (live && !home.empty()) {
         const auto traceStore = writer.wrap(frameTraceStore(home + "/performance.jsonl"));
         a.frameTrace.write = [traceStore](const std::string& batch) { std::string why; traceStore.write(batch, &why); };
