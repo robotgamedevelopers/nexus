@@ -2467,15 +2467,34 @@ struct Builder {
             i = j < text.size() ? j + 1 : j;
         }
         if (longest > innerCap + 0.5f) return 0;
-        int lo = std::max(1, int(std::ceil(longest)));
-        int hi = std::max(lo, int(std::floor(innerCap)));
-        while (lo < hi) {
-            const int mid = lo + (hi - lo) / 2;
-            if (linesAt(float(mid)) <= lines) hi = mid;
-            else lo = mid + 1;
+        // The wraps the text can take at one width, widest first: a wrap changes only when the width drops below its
+        // widest line, so each step sets the text half a pixel under the last wrap's widest line, until a line is added or a
+        // word would split. Each wrap is costed at its own width (its widest line), over every line of every paragraph
+        // that wraps: the room each line leaves, squared, the last line's three times over, since a short tail is what
+        // looks worst. One-line paragraphs cost nothing. The cheapest wins; a tie goes to the narrower.
+        float best = innerCap, bestCost = std::numeric_limits<float>::max();
+        float width = innerCap;
+        for (int step = 0; step < 64 && width >= longest - 0.5f; ++step) {
+            if (linesAt(width) != lines) break;
+            float widest = 0;
+            for (uint32_t i = 0; i < lines; ++i) widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            float cost = 0;
+            for (uint32_t i = 0, first = 0; i < lines; ++i) {
+                const auto line = prTextLayoutLine(tabLayout.get(), i);
+                const bool last = line.end == 0 || line.end >= text.size() || text[line.end - 1] == '\n';
+                if (!last) continue;
+                if (i > first)
+                    for (uint32_t j = first; j <= i; ++j) {
+                        const float room = widest - prTextLayoutLine(tabLayout.get(), j).width;
+                        cost += room * room * (j == i ? 3 : 1);
+                    }
+                first = i + 1;
+            }
+            if (cost <= bestCost) { bestCost = cost; best = widest; }
+            width = std::min(width, widest) - 0.5f;
         }
         // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
-        const float inner = std::min(innerCap, float(lo) + 1.f);
+        const float inner = std::min(innerCap, std::ceil(best) + 1.f);
         if (inner >= innerCap - 0.5f) return 0;
         return inner + 2 * pad;
     }

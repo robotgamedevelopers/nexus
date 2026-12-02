@@ -3359,6 +3359,7 @@ std::string justPastTheWidest(float extent) {
 }
 
 void sentParagraphsBalanceTogether();
+void sentWrappedParagraphsBalanceTogether();
 
 // A sent line just past the bubble's widest wraps to two lines of near-equal width, as CSS's text-wrap: balance does,
 // and its bubble is as wide as they are; a one-liner is as it was (Glenn, 2026-12-02: "When I type a line just over the
@@ -3399,6 +3400,7 @@ void sentBubblesBalanceTheirLines() {
         for (const auto& line : two) CHECK(line.left >= bubble.left + pad - 1 && line.right <= bubble.right - pad + 1);
     }
     sentParagraphsBalanceTogether();
+    sentWrappedParagraphsBalanceTogether();
 }
 
 // The three prompts of Glenn's merged bubble (2026-12-02), queued one at a time, and the one prompt the take-queue makes
@@ -3509,6 +3511,57 @@ void sentParagraphsBalanceTogether() {
     }
 }
 
+// The second paragraph of a bubble whose two paragraphs both wrap (sentWrappedParagraphsBalanceTogether, the render).
+const std::string kSecondParagraph =
+    "A second paragraph that wraps as well, so the one width of the bubble is chosen over the lines of both of them together.";
+
+// The worst tail of the wrapped paragraphs of `entry`: the least, over each of `paragraphs` that wraps, of its last
+// line's width over its longest line's. 1 when none wraps.
+float worstTail(const Harness& h, PrLayoutNode entry, const std::vector<std::string>& paragraphs) {
+    float worst = 1;
+    for (const auto& paragraph : paragraphs) {
+        const auto lines = textLines(h, entry, paragraph);
+        if (lines.size() < 2) continue;
+        float longest = 0;
+        for (const auto& line : lines) longest = std::max(longest, line.right - line.left);
+        worst = std::min(worst, (lines.back().right - lines.back().left) / longest);
+        std::printf("  paragraph of %zu lines:", lines.size());
+        for (const auto& line : lines) std::printf(" %.1f", line.right - line.left);
+        std::printf("\n");
+    }
+    return worst;
+}
+
+// Two paragraphs that both wrap share the bubble's one width, the width that balances all paragraphs best (Glenn,
+// 2026-12-02: "what width balances all paras best", "you should wholistically balance the whole thing"). Every wrap
+// one width can give these at 1200 without a line more, as the measure found them (2026-12-02; first paragraph |
+// second): 527.6 14.2 | 530.5 490.3 347.0, then 527.6 14.2 | 486.9 490.3 390.7, 435.9 105.9 | 486.9 490.3 390.7,
+// 435.9 105.9 | 486.9 434.3 446.7, and 435.9 105.9 | 453.2 467.9 446.7. A width under the last gives the second
+// paragraph a fourth line. So the first paragraph's tail is a quarter of its line at best: a wider width leaves it
+// shorter, never longer. The best of these is the last, and the check is that the bubble takes it: no paragraph gains
+// a line, the second comes out even, and the first keeps that tail (0.24 of its line as drawn) and no worse.
+void sentWrappedParagraphsBalanceTogether() {
+    constexpr float viewport = 1200;
+    const std::string first = justPastTheWidest(viewport);
+    CHECK(!first.empty());
+    if (first.empty()) return;
+    Harness h;
+    h.extent = h.view.extent = {viewport, 1400};
+    h.model.append(0, {EntryKind::Person, first + "\n\n" + kSecondParagraph});
+    h.frame(); h.frame();
+    const auto entries = h.entries();
+    CHECK(entries.size() == 1);
+    if (entries.size() != 1) return;
+    const float worst = worstTail(h, entries[0], {first, kSecondParagraph});
+    std::printf("two wrapped paragraphs at %.0f: worst tail %.2f\n", viewport, worst);
+    CHECK(textLines(h, entries[0], first).size() == 2);
+    CHECK(textLines(h, entries[0], kSecondParagraph).size() == 3);
+    CHECK(evenLines(textLines(h, entries[0], kSecondParagraph)));
+    CHECK(worst >= 0.23f);
+    const auto bubble = h.bounds(prLayoutNodeFirstChild(h.tree, entries[0]));
+    CHECK(near(bubble.right, h.bounds(entries[0]).right));
+}
+
 // `nexus_input_tests --balanced-shot FILE`: sent bubbles at 2x as the window draws them (offscreen.h): a one-liner, a
 // line just past the widest bubble (two balanced lines), Glenn's merged bubble of three paragraphs (kMergedPrompts), two
 // paragraphs that both wrap, and a longer message that keeps the widest bubble.
@@ -3520,7 +3573,7 @@ int balancedShot(const char* path) {
     h.model.append(0, {EntryKind::Person, "Thanks, that works."});
     h.model.append(0, {EntryKind::Person, text});
     h.model.append(0, {EntryKind::Person, mergedPrompt()});
-    h.model.append(0, {EntryKind::Person, text + "\n\nA second paragraph that wraps as well, so the one width of the bubble is chosen over the lines of both of them together."});
+    h.model.append(0, {EntryKind::Person, text + "\n\n" + kSecondParagraph});
     std::string longer;
     for (int i = 0; i < 4; ++i) longer += text + " ";
     h.model.append(0, {EntryKind::Person, longer});
