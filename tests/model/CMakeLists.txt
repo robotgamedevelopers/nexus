@@ -104,6 +104,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(login_switch_walk PRIVATE ${warnings})
     add_dependencies(model_checks login_switch_walk)
 
+    # The push of friend status (src/sync/friend_notes.cpp), for FriendPushTrace.tla.
+    add_executable(friend_push_walk friend_push_walk.cpp)
+    target_link_libraries(friend_push_walk PRIVATE nexus_sync)
+    target_compile_options(friend_push_walk PRIVATE ${warnings})
+    add_dependencies(model_checks friend_push_walk)
+
     add_executable(account_menu_walk account_menu_walk.cpp)
     target_link_libraries(account_menu_walk PRIVATE nexus_sync)
     target_compile_options(account_menu_walk PRIVATE ${warnings})
@@ -1071,6 +1077,29 @@ foreach(fault move-first keep-driver)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_login_switch_trace_faulty_${name}_rejected LoginSwitchTrace LoginSwitchTrace.cfg deadlock
              SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
+
+# The push of friend status (models/FriendPush.tla): changes held for each AI and given at the start of a turn, never
+# inside one, coalesced over a window, a new AI at once; never a pip, never to the AI it is about, filtered by kind.
+# Its reversed witnesses: a note given mid-turn, a pip told, a change told to its own AI, a note before its window, a
+# kind held though turned off.
+tlc_test(tlc_friend_push_spec FriendPush FriendPush.cfg pass)
+tlc_test(tlc_friend_push_mid_turn_rejected FriendPush witnesses/WFriendPushMidTurn.cfg action PROPERTY NoMidTurn)
+tlc_test(tlc_friend_push_pips_rejected FriendPush witnesses/WFriendPushPips.cfg action PROPERTY PipsQuiet)
+tlc_test(tlc_friend_push_self_rejected FriendPush witnesses/WFriendPushSelf.cfg invariant PROPERTY NeverToSelf)
+tlc_test(tlc_friend_push_early_rejected FriendPush witnesses/WFriendPushEarly.cfg action PROPERTY Coalesced)
+tlc_test(tlc_friend_push_unfiltered_rejected FriendPush witnesses/WFriendPushUnfiltered.cfg invariant PROPERTY Filtered)
+# Bound to the code: walks of the real FriendNotes (friend_push_walk: turns, children, a new AI, kinds turned off, time,
+# notes given at a turn's start and to the AIs a new AI wakes), each a behaviour of the spec; a hub that gives mid-turn,
+# reads a child as working, gives before the window or does not filter, rejected.
+foreach(seed 1 2 3)
+    tlc_test(tlc_friend_push_trace_seed_${seed} FriendPushTrace FriendPushTrace.cfg pass
+             SIMPLEWALK friend_push_walk DATA FriendPushTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault mid-turn pips early unfiltered)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_friend_push_trace_faulty_${name}_rejected FriendPushTrace FriendPushTrace.cfg deadlock
+             SIMPLEWALK friend_push_walk DATA FriendPushTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
 
 # The supervised service name is shared by an old server's draining group and its replacement.
