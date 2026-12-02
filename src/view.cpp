@@ -4143,12 +4143,15 @@ struct Builder {
             const auto& settings = look.transcriptStyle;
             const float gain = std::clamp(prUiDisplay(ui).headroom, 1.0f, settings.scannerPeak);
             // The sweep's time: seconds since this AI began working (View::scanners), whichever tab showed meanwhile, or
-            // since the last nudge, which restarts it from the left; the nudge's flash over it fades out (ScannerNudge).
+            // since the restart after the last nudge, which starts it again from the left. From the nudge to the restart
+            // the strip is the nudge's: its flash fading to dark, then dark (ScannerNudge). Reduced motion draws neither
+            // and restarts the sweep at the nudge, as it always did.
             const double until = busy ? view.time : scanner.changed;
-            const double running = until - ScannerNudge::origin(scanner.started, scanner.nudged, until);
-            const ScannerNudge nudge{settings.scannerNudgePeak, settings.scannerNudgeSeconds};
-            const double sinceNudge = reduced ? -1 : view.time - scanner.nudged;
-            view.breathing |= nudge.left(sinceNudge) > 0;
+            const ScannerNudge nudge = scannerNudge(reduced);
+            const double sinceNudge = view.time - scanner.nudged;
+            const bool nudging = scanner.nudged <= view.time && nudge.holds(sinceNudge);
+            const double running = std::max(0.0, until - nudge.origin(scanner.started, scanner.nudged, until));
+            view.breathing |= nudging;
             const double cycle = reduced ? 0.25 : running / settings.scannerSeconds;
             const double phase = cycle - std::floor(cycle);
             // Bound layout work for large fleets. The overflow label preserves the exact count.
@@ -4207,7 +4210,7 @@ struct Builder {
                     ? (reduced ? 1.0 : pipPulse().light(running)) * std::exp(-0.5 * distance * distance)
                     : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
-                const auto level = uint8_t(std::lround(nudge.over(light, sinceNudge) * 255));
+                const auto level = uint8_t(std::lround((nudging ? nudge.light(sinceNudge) : light) * 255));
                 const auto lit = uint8_t(std::lround(activity * 255));
                 const auto peak = uint16_t(std::lround(gain * 64));
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
@@ -4516,7 +4519,15 @@ struct Builder {
         if (model.tab_count() == 0) return view.time;
         const auto found = view.scanners.find(model.tab(model.active()).id);
         return found == view.scanners.end() ? view.time
-            : view.time - ScannerNudge::origin(found->second.started, found->second.nudged, view.time);
+            : view.time - scannerNudge(!idleAnimation(view.lastInput)).origin(found->second.started, found->second.nudged, view.time);
+    }
+
+    // The nudge's flash, dark and restart as the profile sets them (transcript_style scanner_nudge_*); with reduced
+    // motion, none: the sweep restarts at the nudge.
+    ScannerNudge scannerNudge(bool reduced) const {
+        const auto& settings = look.transcriptStyle;
+        if (reduced) return ScannerNudge{settings.scannerNudgePeak, 0, 0};
+        return ScannerNudge{settings.scannerNudgePeak, settings.scannerNudgeSeconds, settings.scannerNudgeDarkSeconds};
     }
 
     // The prompt caret's lamp this frame (promptCaret): the one source of the caret's orange, its light and its pulse.

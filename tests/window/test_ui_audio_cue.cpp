@@ -3,6 +3,7 @@
 // 2026-12-01: "a new sound, slightly louder") is its own sound, a few decibels above the send blip it replaces there;
 // a one-note cue renders exactly as the voice rendered every cue before notes; and the notes step cleanly.
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <numbers>
@@ -89,6 +90,22 @@ void shippedNudgeIsSlightlyLouderThanTheBlip() {
     CHECK(packCue(example.nudgeChirp) == packCue(nudge));
 }
 
+// The scanner's dark after the nudge's flash is the nudge sound's length (Glenn, 2026-12-02: "flashes, then goes dark,
+// before restarting the knight rider sweep left to right (after the sound finishes basically)."): the shipped
+// transcript_style scanner_nudge_dark_seconds, and the window's default, are sounds.nudge duration_ms.
+void shippedNudgeDarkIsTheNudgeSound() {
+    AccountSurface surface;
+    const std::string config = read("policy/rules/config.json");
+    CHECK(readSurfaceFrom(config, surface));
+    const std::string key = "\"scanner_nudge_dark_seconds\":";
+    const auto at = config.find(key);
+    CHECK(at != std::string::npos);
+    if (at == std::string::npos) return;
+    const double shipped = std::strtod(config.c_str() + at + key.size(), nullptr);
+    CHECK(std::lround(shipped * 1000) == std::lround(surface.nudgeChirp.durationMs));
+    CHECK(std::lround(TranscriptStyle{}.scannerNudgeDarkSeconds * 1000) == std::lround(surface.nudgeChirp.durationMs));
+}
+
 // Every one-note cue, the shipped ones among them, renders as it did before notes.
 void oneNoteRendersAsBefore() {
     AccountSurface surface;
@@ -139,6 +156,7 @@ void notesAreAWholeNumberFromOneToFour() {
 
 int main() {
     shippedNudgeIsSlightlyLouderThanTheBlip();
+    shippedNudgeDarkIsTheNudgeSound();
     oneNoteRendersAsBefore();
     notesStepCleanly();
     notesAreAWholeNumberFromOneToFour();

@@ -547,7 +547,9 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     h.model.set_draft(0, "q2");
     CHECK(h.model.queue(0));
     CHECK(h.active().queue.size() == 2 && h.active().draft.empty());
+    const double nudgedBefore = h.view.scanners[tab].nudged;
     h.enter();                                      // working, two queued: the take, and no sound of the view's
+    CHECK(h.view.scanners[tab].nudged == nudgedBefore);     // and no flash: only nothing queued is a nudge
     CHECK(takes == 1 && h.stops == 0 && h.active().transcript.empty() && h.active().held.empty());
     CHECK(played.empty());
     holdEnter(4);                                   // held: one take, however long
@@ -1822,6 +1824,84 @@ PrLayoutDecorationStyle decorationOf(const Harness& h, PrLayoutNode node) {
     if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) return prLayoutDecorationStyleDefault();
     const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
     return prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
+}
+
+// The scanner's lamps as the last frame drew them, left to right: each lamp's core lightness (the sum of its fill's
+// channels), from the row the strip is (the transcript column's last child, as nudgeShot finds it).
+std::vector<double> scannerLamps(const Harness& h) {
+    PrLayoutNode row = kPrLayoutNodeNone;
+    for (auto n = prLayoutNodeFirstChild(h.tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
+        row = n;
+    std::vector<double> out;
+    for (auto n = prLayoutNodeFirstChild(h.tree, row); row != kPrLayoutNodeNone && n != kPrLayoutNodeNone;
+            n = prLayoutNodeNextSibling(h.tree, n)) {
+        const PrColor c = prColorFromColor16(decorationOf(h, n).background);
+        out.push_back(double(c.r) + c.g + c.b);
+    }
+    return out;
+}
+
+// The nudge as the person makes it (Glenn, 2026-12-02: "It seems to be that the nudge flash on the knight rider bar is
+// not reliable, or has gone away." and "extend the nudge so it flashes, then goes dark, before restarting the knight
+// rider sweep left to right (after the sound finishes basically)."): an empty Enter pressed while the AI works with
+// nothing queued, through the prompt as the window takes it, on made-up time, with one lamp and with four. On the frame
+// after the press every lamp is lit alike, brighter than the sweep ever drew any lamp in the cycle before; the flash
+// only falls, every lamp alike, to dark at scanner_nudge_seconds; the strip stays dark, every lamp unlit, until
+// scanner_nudge_dark_seconds more have passed; then the sweep restarts with its first lamp, on the left, the lit one.
+void emptyEnterNudgeFlashesTheScanner() {
+    for (unsigned agents : {1u, 4u}) {
+        Harness h;
+        h.model.append(0, Entry{EntryKind::AI, "Working."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [agents](std::size_t) { return agents; };
+        const auto& style = h.view.windowApp.transcriptStyle;
+        const auto tab = h.active().id;
+        for (int i = 0; i < 120; ++i) h.frame();             // the sweep well under way
+        double brightest = 0, dimmest = 1e9;                  // over a whole cycle of the sweep
+        for (int i = 0; i < int(style.scannerSeconds * 60) + 2; ++i) {
+            h.frame();
+            const auto lamps = scannerLamps(h);
+            CHECK(lamps.size() == agents);
+            for (double v : lamps) brightest = std::max(brightest, v), dimmest = std::min(dimmest, v);
+        }
+        CHECK(h.view.scanners[tab].nudged == -100);
+        h.enter();                                            // the nudge: working, nothing queued, nothing held
+        const double nudged = h.view.scanners[tab].nudged;
+        CHECK(nudged > 1000);
+        const double fade = style.scannerNudgeSeconds, dark = style.scannerNudgeDarkSeconds;
+        CHECK(fade > 0 && dark > 0);
+        h.frame();
+        const auto at = scannerLamps(h);
+        CHECK(at.size() == agents);
+        if (at.size() != agents) continue;
+        for (double v : at) CHECK(v == at[0]);
+        CHECK(at[0] > brightest * 0.9);                       // the flash: every lamp near the head's full light
+        double last = at[0], unlit = -1;
+        bool sawDark = false;
+        while (h.time + 1.0 / 60 < nudged + fade + dark) {
+            h.frame();
+            const double since = h.time - nudged;
+            const auto lamps = scannerLamps(h);
+            if (lamps.size() != agents) { CHECK(lamps.size() == agents); break; }
+            for (double v : lamps) CHECK(v == lamps[0]);      // no sweep: every lamp alike
+            CHECK(lamps[0] <= last);                          // the flash only falls
+            last = lamps[0];
+            if (since >= fade) {                              // the dark: every lamp as unlit as the sweep's darkest
+                if (unlit < 0) unlit = lamps[0];
+                CHECK(lamps[0] == unlit && unlit <= dimmest);
+                sawDark = true;
+            }
+        }
+        CHECK(sawDark);
+        h.frame();                                            // the restart: the sweep from the left
+        const auto restarted = scannerLamps(h);
+        CHECK(restarted.size() == agents);
+        if (restarted.size() != agents) continue;
+        CHECK(h.time - nudged >= fade + dark);
+        CHECK(restarted[0] > unlit);
+        CHECK(restarted[0] == *std::max_element(restarted.begin(), restarted.end()));
+        if (agents > 1) CHECK(restarted.back() < restarted[0]);
+    }
 }
 
 PrColor16 inkOf(const Harness& h, PrLayoutNode node) {
@@ -6964,12 +7044,14 @@ int scannerFrames(int argc, char** argv) {
     return 0;
 }
 
-// `nexus_input_tests --nudge-shot DIR`: the scanner at the nudge (the empty Enter that interrupts a working AI; Glenn,
-// 2026-12-01: "make the whole knight rider display flash bright then quickly fade on the nudge too" and "reset it to
-// left of sweep."), drawn at 2x through the window's offscreen frame on made-up time: one frame before the nudge (the
-// head mid-sweep), at it (every lamp at the peak), half way through the fade, and at its end (the sweep from the left
-// edge). Writes DIR/nudge-0-before.png, nudge-1-at.png, nudge-2-mid.png, nudge-3-end.png, each the strip cropped, and
-// DIR/nudge-strip.png with the four stacked top to bottom in that order.
+// `nexus_input_tests --nudge-shot DIR`: the scanner through a nudge (an empty Enter pressed while the AI works with
+// nothing queued; Glenn, 2026-12-01: "make the whole knight rider display flash bright then quickly fade on the nudge
+// too"; 2026-12-02: "extend the nudge so it flashes, then goes dark, before restarting the knight rider sweep left to
+// right"), drawn at 2x through the window's offscreen frame on made-up time, the Enter pressed through the prompt as the
+// window takes it: one frame before the press (the head mid-sweep), the frame after it (every lamp flashing), half way
+// through the fade, in the dark, the frame the sweep restarts (its first lamp lit, on the left), and 0.4 s on. Writes
+// DIR/nudge-0-before.png, nudge-1-flash.png, nudge-2-fade.png, nudge-3-dark.png, nudge-4-restart.png,
+// nudge-5-sweep.png, each the strip cropped, and DIR/nudge-strip.png with the six stacked top to bottom in that order.
 int nudgeShot(const char* dir) {
     const PrVec2 extent{520, 260};
     const float ratio = 2;
@@ -6989,17 +7071,26 @@ int nudgeShot(const char* dir) {
         const char* name;
         double time;
     };
-    const Still stills[] = {{"nudge-0-before", nudged - 1.0 / 60}, {"nudge-1-at", nudged},
-        {"nudge-2-mid", nudged + style.scannerNudgeSeconds / 2}, {"nudge-3-end", nudged + style.scannerNudgeSeconds}};
+    const double fade = style.scannerNudgeSeconds, dark = style.scannerNudgeDarkSeconds, step = 1.0 / 60;
+    const double restart = nudged + std::ceil((fade + dark) * 60) / 60;     // the first frame at or after the restart
+    const Still stills[] = {{"nudge-0-before", nudged - step}, {"nudge-1-flash", nudged + step},
+        {"nudge-2-fade", nudged + std::round(fade * 30) / 60}, {"nudge-3-dark", nudged + std::round((fade + dark / 2) * 60) / 60},
+        {"nudge-4-restart", restart}, {"nudge-5-sweep", restart + 0.4}};
     uint32_t x0 = 0, y0 = 0, cw = 0, ch = 0;
     std::vector<uint8_t> strip;
     double last = nudged - 2.0 / 60;
     for (const Still& still : stills) {
-        if (still.time == nudged) {
-            h.view.time = nudged;
-            h.view.nudgeScanner(h.model.tab(h.model.active()).id);
+        for (double t = last + 1.0 / 60; t < still.time - 1e-9; t += 1.0 / 60) {
+            if (std::abs(t - nudged) < 1e-6) {
+                // The press: Enter down and up into the window's UI, as the window takes keys (Harness::push).
+                for (auto kind : {PrAppEventKind_KeyDown, PrAppEventKind_KeyUp}) {
+                    auto e = keyEvent(kind, PrAppKey_Enter, PrAppKeyCode_Enter);
+                    e.time = t;
+                    if (!editKeyTaken(h.view, shot.ui(), e)) prUiPushEvent(shot.ui(), kPrUiViewportMain, &e);
+                }
+            }
+            shot.frameAt(t, 1.0 / 60);
         }
-        for (double t = last + 1.0 / 60; t < still.time - 1e-9; t += 1.0 / 60) shot.frameAt(t, 1.0 / 60);
         shot.frameAt(still.time, 1.0 / 60);
         last = still.time;
         PrLayoutTree* tree = prUiTree(shot.ui());
@@ -7026,11 +7117,15 @@ int nudgeShot(const char* dir) {
         strip.insert(strip.end(), crop.begin(), crop.end());
         const std::string path = std::string(dir) + "/" + still.name + ".png";
         if (!writePng(crop, {cw, ch}, path.c_str())) return 1;
-        std::printf("wrote %s (%.3f s after the nudge)\n", path.c_str(), still.time - nudged);
+        std::printf("wrote %s (%.3f s after the press)\n", path.c_str(), still.time - nudged);
+        if (still.time > nudged && std::abs(h.view.scanners[h.active().id].nudged - nudged) > 1e-6) {
+            std::fprintf(stderr, "the Enter did not nudge\n");
+            return 1;
+        }
     }
     const std::string path = std::string(dir) + "/nudge-strip.png";
-    if (!writePng(strip, {cw, ch * 4}, path.c_str())) return 1;
-    std::printf("wrote %s: before, at, mid-fade, end, top to bottom\n", path.c_str());
+    if (!writePng(strip, {cw, uint32_t(ch * std::size(stills))}, path.c_str())) return 1;
+    std::printf("wrote %s: before, flash, fade, dark, restart, sweep, top to bottom\n", path.c_str());
     return 0;
 }
 
@@ -10415,6 +10510,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--scanner-shot") return scannerShot(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--scanner-blip-shot") return scannerBlipShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--glow") {
         scannerLampsGlowWithTheirLight();
@@ -11035,6 +11131,7 @@ int main(int argc, char** argv) {
     typingFillsTheActiveDraft();
     enterHoldsAndEmptyEnterSendsExactlyTheText();
     emptyEnterWhileWorkingTakesTheQueue();
+    emptyEnterNudgeFlashesTheScanner();
     logoutRequiresAnExplicitEnterAndNeverBecomesChat();
     enterInThePromptLeavesSignInToTheAccountMenu();
     commandEnterSendsTheHeldAndTheDraft();

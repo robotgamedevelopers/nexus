@@ -848,9 +848,12 @@ the remaining count numerically. `scanner_gap` sets the space between cells in p
 (0.4–10, default 1.5) for a full sweep, `scanner_peak` (1–8, default 3) for peak linear light,
 and `highlight_energy` (0–4, shipped setting 2.5) for the selection flash and pulse on tabs and in selectors. The empty Enter that
 nudges a working AI with nothing queued (the nudge, `sounds.nudge`) flashes the whole strip: every cell lights to `scanner_nudge_peak` (0–1,
-default 1, the head's full light) at once and fades back over `scanner_nudge_seconds` (0.05–2, default 1.2; Glenn, 2026-12-01: "make the flash longer for the interrupt prompt. Make it 4X longer."), easing out, while
-the sweep restarts from the left edge, moving right; a second nudge during the fade starts both afresh. Reduced motion
-disables the sweep, the collapse and the flash. Both the overlay and opaque windows request HDR. Prax preserves transparency and falls back to SDR on displays without HDR.
+default 1, the head's full light) at once and fades to dark over `scanner_nudge_seconds` (0.05–2, default 1.2; Glenn, 2026-12-01: "make the flash longer for the interrupt prompt. Make it 4X longer."), easing out; the strip
+stays dark for `scanner_nudge_dark_seconds` (0–2, default 0.22, the length of `sounds.nudge`), and then the sweep restarts
+from the left edge, moving right (Glenn, 2026-12-02: "extend the nudge so it flashes, then goes dark, before restarting
+the knight rider sweep left to right"). No sweep lamp is lit from the nudge to the restart; a second nudge during the
+sequence starts it afresh. A take-queue (an empty Enter with prompts queued) is a send and does not flash. Reduced
+motion disables the sweep, the collapse, the flash and the dark. Both the overlay and opaque windows request HDR. Prax preserves transparency and falls back to SDR on displays without HDR.
 
 #### The four states of the activity cursor
 
