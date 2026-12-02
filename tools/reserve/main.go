@@ -105,7 +105,7 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 		return out, false, errors.New("exclusive applies to acquire")
 	}
 	if (r.Action == "renew" || r.Action == "release") != (r.Lease != "") {
-		return out, false, errors.New("supply the lease token only for renew or release")
+		return out, false, errors.New("supply the lease only for renew or release")
 	}
 	// The slots to take (models/Reserve.tla Acquire): 1 unless given, never more than the host has.
 	want := 1
@@ -182,7 +182,7 @@ func transition(r request, owner string, leases map[string]lease, capacity int, 
 			return out, false, errors.New("no active reservation to renew")
 		}
 		if mine.Token != r.Lease {
-			return out, false, errors.New("lease token does not match the active reservation")
+			return out, false, errors.New("the lease does not match the active reservation")
 		}
 		changed = true
 		if r.Action == "release" {
