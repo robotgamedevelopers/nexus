@@ -578,17 +578,31 @@ class AntigravityAgents:
     def __init__(self, root):
         self.root = root
         self.running = {}   # tool call: the Role the AI gave the sub-agent (rawInput.Role), never its Prompt
+        self.invoked = {}   # tool call: its Role, for every invoke_subagent call seen and not yet ended
+        self.managing = {}  # tool call: its Action, for every manage_subagents call seen
 
     def update(self, method, params):
-        """Takes one notification from the harness; returns the number of agents running."""
+        """Takes one notification from the harness; returns the number of agents running. A call is known by what its
+        first report said: an update may carry only its toolCallId and status (ACP's tool_call_update sends what
+        changed), so the name and input of its tool_call stand for it."""
         update = params.get("update") if method == "session/update" and params.get("sessionId") == self.root else None
-        if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
-                and update.get("status") == "completed"):
-            key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
-            if name == "invoke_subagent" and isinstance(key, str):
-                role = raw.get("Role") if isinstance(raw, dict) else None
-                self.running[key] = role if isinstance(role, str) else ""
-            elif name == "manage_subagents" and isinstance(raw, dict) and raw.get("Action") == "kill_all":
+        if not isinstance(update, dict) or update.get("sessionUpdate") not in ("tool_call", "tool_call_update"):
+            return len(self.running)
+        key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
+        if not isinstance(key, str):
+            return len(self.running)
+        if name == "invoke_subagent":
+            role = raw.get("Role") if isinstance(raw, dict) else None
+            self.invoked[key] = role if isinstance(role, str) else self.invoked.get(key, "")
+        elif name == "manage_subagents" and isinstance(raw, dict):
+            self.managing[key] = raw.get("Action")
+        status = update.get("status")
+        if key in self.invoked and status == "completed":
+            self.running[key] = self.invoked.pop(key)
+        elif key in self.invoked and status == "failed":
+            del self.invoked[key]
+        elif key in self.managing and status in ("completed", "failed"):
+            if self.managing.pop(key) == "kill_all" and status == "completed":
                 self.running.clear()
         return len(self.running)
 

@@ -1716,6 +1716,39 @@ class AntigravityAgentCount(unittest.TestCase):
             self.call("invoke_subagent", "b", "failed"), self.call("invoke_subagent", "c", "completed"),
         ]), [0, 1, 1, 1, 2])
 
+    def test_three_workers_count_three_when_each_update_carries_only_its_id_and_status(self):
+        # Emma, 2026-12-02: three nexus-worker sub-agents running and one pip shown. An update that says only what
+        # changed (ACP's tool_call_update: its toolCallId and status) is known by its tool_call.
+        def bare(key, status):
+            return "session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": key, "status": status}}
+        agents = backends.AntigravityAgents(self.ROOT)
+        counts = [agents.update(*n) for n in [
+            self.call("invoke_subagent", "a", "in_progress", kind="tool_call", Role="Worker A", TypeName="nexus-worker"),
+            self.call("invoke_subagent", "b", "in_progress", kind="tool_call", Role="Worker B", TypeName="nexus-worker"),
+            self.call("invoke_subagent", "c", "in_progress", kind="tool_call", Role="Worker C", TypeName="nexus-worker"),
+            bare("a", "completed"), bare("b", "completed"), bare("c", "completed"), bare("c", "completed"),
+            self.call("manage_subagents", "k", "in_progress", kind="tool_call", Action="kill_all"), bare("k", "completed"),
+        ]]
+        self.assertEqual(counts, [0, 0, 0, 1, 2, 3, 3, 3, 0])
+        self.assertEqual(agents.labels(), [])
+
+    def test_three_workers_from_the_recorded_shape_count_three_with_their_roles(self):
+        # Antigravity 1.5.16's own invoke_subagent reports (fixtures/antigravity-1.5.16-subagent-spawn.json), three times
+        # over, each update then cut to what ACP says it must carry.
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-spawn.json").read_text())
+        calls = [(m, p) for m, p, *_ in recorded["messages"] if p.get("update", {}).get("name") == "invoke_subagent"]
+        agents = backends.AntigravityAgents(recorded["session"])
+        for worker in ("A", "B", "C"):
+            for method, params in calls:
+                update = dict(params["update"], toolCallId=params["update"]["toolCallId"] + worker)
+                if update["sessionUpdate"] == "tool_call":
+                    update["rawInput"] = dict(update["rawInput"], Role="Worker " + worker)
+                else:
+                    update = {k: update[k] for k in ("sessionUpdate", "toolCallId", "status")}
+                agents.update(method, dict(params, update=update))
+        self.assertEqual(agents.labels(), ["Worker A", "Worker B", "Worker C"])
+
     def test_kill_all_ends_them(self):
         self.assertEqual(self.counts([
             self.call("invoke_subagent", "a", "completed"), self.call("invoke_subagent", "b", "completed"),
