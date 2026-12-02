@@ -165,7 +165,6 @@ private:
 // One session's part of the spec's state.
 struct Obs {
     bool turn = false, agents = false, mark = false, pending = false, rec = false;
-    bool operator==(const Obs&) const = default;
 };
 
 std::string b(bool x) { return x ? "TRUE" : "FALSE"; }
