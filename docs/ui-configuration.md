@@ -624,7 +624,7 @@ marks a new client run. The last partial batch is flushed on normal shutdown. Re
 reported to inspect the preceding frames, rather than starting a profiler after it has passed. The native limits
 bound diagnostic memory/disk usage. Set the flag to false to stop collecting; existing recordings remain available.
 
-User messages, including held and sending messages, are right aligned and wrap at two-thirds of the conversation width. On desktop and laptop their additional maximum is half the window width (`ui_style.desktop_person_viewport_percent`). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. AI replies use `transcript_style.reply_width` from the left.
+User messages, including held and sending messages, are right aligned and wrap at two-thirds of the conversation width. On desktop and laptop their additional maximum is half the window width (`ui_style.desktop_person_viewport_percent`). `ui_style.person_bubble_max_percent` controls this independently of tool and information bubbles. A user message of plain text (no Markdown styling) that wraps to two to four lines is balanced, as CSS's `text-wrap: balance`: its bubble is as narrow as keeps that many lines, so the lines come out near equal rather than full lines and a short last one; one line, more than four, or a message with a picture keep the width above. AI replies use `transcript_style.reply_width` from the left.
 
 `ui_flags.protect_overlay_focus` protects an open desktop overlay against unsolicited focus changes. macOS attempts
 keyboard recovery before hide-on-blur; observed Command–Tab, clicks outside the overlay, sleep/session switching and

@@ -2409,8 +2409,10 @@ struct Builder {
         for (std::size_t i = 0; i < key.size(); ++i) {
             const auto it = view.sentPictures.find({tab.id, key[i]});
             if (it != view.sentPictures.end()) {
-                if (pictures == kPrLayoutNodeNone)
+                if (pictures == kPrLayoutNodeNone) {
                     pictures = prKitBox(kit, bubble, {}, {.align = PrKitAlign_Start, .gap = imageGap()});
+                    picturedBubble = bubble;
+                }
                 if (picture(pictures, it->second.picture, *it->second.bytes, it->second.facts,
                         prHashMixKeys(std::hash<std::string>{}(key[i]), tab.id), PrKitAlign_Start, room)) continue;
             }
@@ -2891,6 +2893,63 @@ struct Builder {
         if (view.prompt) prUiSetFocus(ui, view.prompt);
     }
 
+    // A sent bubble whose text wraps to two to kBalancedLines lines at its widest is made as narrow as keeps that many
+    // lines, so they come out near equal rather than full lines and a short tail, as CSS's text-wrap: balance (Glenn,
+    // 2026-12-02: "When I type a line just over the max bubble size, it would be much nice if it were split more
+    // evenly (or close to it) so it sits as a nice balanced 2 liner."). The width is a binary search over the text set
+    // as its label sets it (its role's font, the shaper, the line height), kept by text in View::balancedWidths. A
+    // bubble with a picture keeps the picture's width, and one line or more than kBalancedLines are as they were.
+    // Prax has no text-wrap: balance (a request to its author).
+    static constexpr uint32_t kBalancedLines = 4;
+    PrLayoutNode picturedBubble = kPrLayoutNodeNone;    // the last bubble this round that sentPictures put a picture in
+    void balanceSent(PrLayoutNode bubble, std::string_view text, PrKitTextRole role, const Tab& tab) {
+        if (bubble == picturedBubble) return;
+        PrTextFont* font = kit->fonts[role];
+        const auto& type = kit->theme.types[role];
+        const float room = personRoom(tab);
+        if (!font || type.letterSpacing != 0 || room < 1) return;
+        auto& cached = view.balancedWidths[std::string(text)];
+        if (cached.font != font || cached.lineHeight != type.lineHeight || cached.room != room) {
+            if (view.balancedWidths.size() > 512) {
+                view.balancedWidths.clear();
+                balanceSent(bubble, text, role, tab);
+                return;
+            }
+            cached = {font, type.lineHeight, room, 0};
+            if (!view.windowShaper && !fallbackTabShaper)
+                fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+            auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+            if (!shaper) return;
+            if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+            const auto lines = [&](float width) {
+                const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width,
+                    .lineHeight = type.lineHeight};
+                prTextLayoutSet(tabLayout.get(), &desc);
+                return prTextLayoutLineCount(tabLayout.get());
+            };
+            const uint32_t wanted = lines(room);
+            if (wanted < 2 || wanted > kBalancedLines) return;
+            float lo = 0, hi = room;     // lines(hi) == wanted; the narrowest width that keeps it is in (lo, hi]
+            while (hi - lo > 1) {
+                const float mid = std::floor((lo + hi) / 2);
+                if (lines(mid) <= wanted) hi = mid; else lo = mid;
+            }
+            lines(hi);
+            float widest = 0;
+            for (uint32_t i = 0; i < prTextLayoutLineCount(tabLayout.get()); ++i)
+                widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            // A pixel to spare, so the lines the measure fitted fit the layout too (as the goal's box).
+            cached.width = std::min(room, std::ceil(widest) + 1);
+        }
+        if (cached.width <= 0) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
+        auto& group = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, group);
+        box.width = px(cached.width + 2 * look.ui.bubble_padding_x * k());
+        group = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
+    }
+
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
             const View::GlyphTrail* trail = nullptr, const Tab* tab = nullptr, size_t entryIndex = SIZE_MAX) {
         const bool cost = (speaker == EntryKind::AI || speaker == EntryKind::Notice) && isCostReport(source);
@@ -2930,7 +2989,11 @@ struct Builder {
             if (speaker == EntryKind::AI && entryIndex != SIZE_MAX) id = ChatSelection::Block{entryIndex, part++};
             view.selection.paragraph(p, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)), id);
         };
+        const auto balance = [&] {
+            if (speaker == EntryKind::Person) balanceSent(parent, source, body.role, tab ? *tab : model.tab(model.active()));
+        };
         if (!look.transcriptStyle.markdown) {
+            balance();
             select(plainLabel(label(parent, source, body)));
             return;
         }
@@ -2978,6 +3041,7 @@ struct Builder {
         const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&
                 paragraphs.front().runs.front().role == PrKitTextRole_Body && paragraphs.front().runs.front().text == source) {
+            balance();
             select(plainLabel(label(parent, source, body)));
             return;
         }
@@ -3760,7 +3824,7 @@ struct Builder {
             const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
             const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
             view.energyAnimating |= animate && settings.pendingTextPulse > 0;
-            message(bubble, text, EntryKind::Person, gain);
+            message(bubble, text, EntryKind::Person, gain, nullptr, &tab);
 
             if (settings.pendingOutlineWidth <= 0) return;
             const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
@@ -3788,13 +3852,13 @@ struct Builder {
             const auto compact = view.attachmentLabels.find({tab.id, text});
             const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
             const auto left = sentPictures(bubble, tab, text, compact == view.attachmentLabels.end() ? text : compact->second);
-            if (!left.empty()) message(bubble, left, EntryKind::Person);
+            if (!left.empty()) message(bubble, left, EntryKind::Person, 1, nullptr, &tab);
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;
             const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
             const auto left = sentPictures(bubble, tab, sendingBubble.text, sendingBubble.text);
-            if (!left.empty()) message(bubble, left, EntryKind::Person);
+            if (!left.empty()) message(bubble, left, EntryKind::Person, 1, nullptr, &tab);
         }
         if (!tab.held.empty()) pendingBubble(tab.held);
     }

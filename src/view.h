@@ -442,6 +442,10 @@ struct View {
     struct TabWidth { std::string title; float advance = 0; };
     PrTextShaper* windowShaper = nullptr; // borrowed from the window for measuring tab titles
     std::vector<TabWidth> tabWidths;
+    // A sent bubble's balanced width (view.cpp balanceSent) by its text: the font, line height and room it was found
+    // for, and the width, 0 where it is not balanced. Emptied when it grows past a few hundred.
+    struct BalancedWidth { PrTextFont* font = nullptr; float lineHeight = 0; float room = 0; float width = 0; };
+    std::unordered_map<std::string, BalancedWidth> balancedWidths;
     std::vector<PrLayoutNode> tabNodes;
     bool keyboardTabSelection = false; // suppress the stationary pointer highlight until it moves
     PrLayoutNode accountAnchor = kPrLayoutNodeNone;
