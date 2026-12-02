@@ -31,6 +31,7 @@ window_functional_kept_drafts_durable       pr       NEXUS_WINDOW_LOGIC+LINUX  #
 supervision_functional_swap_keeps_current   pr       NEXUS_SERVER_PARTS  # the swap: a supervised server swapped in place is never drained
 supervision_functional_spawn_sees_swapped   pr       NEXUS_SERVER_PARTS  # the swap before the supervisor's start looked: kept serving, a stop answered at once
 setup_functional_first                      pr       NEXUS_LINK          # the first install: tested, placed, serving; a second run changes nothing; refusals
+setup_functional_mock                       pr       NEXUS_LINK          # the Mock provider: setup, sign-in through the real path, two Mock AIs answering
 setup_functional_docs                       pr       NEXUS_LINK          # every command in docs/setup.md exists
 setup_functional_window                     pr       NEXUS_LINK+LINUX    # the Linux window's login item and GNOME's shortcut; a second run changes nothing
 setup_functional_macwindow                  pr       NEXUS_LINK+APPLE    # the Mac window's login item after the server's; a dry run says both

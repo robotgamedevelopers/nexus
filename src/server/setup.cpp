@@ -51,7 +51,7 @@ const std::vector<std::pair<std::string, std::string>> kHelpers = {
     {"nexus-claude-auth", ""},
 };
 
-const std::vector<std::string> kHarnesses = {"claude", "codex", "antigravity", "grok", "muse"};
+const std::vector<std::string> kHarnesses = {"claude", "codex", "antigravity", "grok", "muse", "mock"};
 
 // The program each harness other than claude runs, as found on the PATH when --binary does not name it.
 std::string harnessProgram(const std::string& harness) {
@@ -239,6 +239,18 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
                       "# on the account " + o.account + ", in " + workspace + ". docs/accounts.md says how to add AIs.\n";
     out += "primary " + o.harness + " " + o.account + " " + workspace + "\n";
     if (!o.name.empty()) out += "primary-name " + o.name + "\n";
+    if (o.harness == accounts::kMockHarness) {
+        // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in are verbs of
+        // the placed program itself, with no launcher, harness or Python. Its replies name the AI they speak as.
+        const std::string shown = !o.name.empty() ? o.name : std::string(accounts::productName(o.harness));
+        out += "primary-driver mock " + jsonArray({p.binary, "mock-driver", "--ai", shown}) + "\n";
+        if (!hasSpace(p.binary))
+            out += "driver mock " + p.binary + " mock-driver --ai {ai} --account " + o.account + "\n";
+        std::vector<std::string> signin = {p.binary, "mock-signin"};
+        if (o.autoSignIn) signin.push_back("--auto");
+        out += "signin mock " + jsonArray(signin) + "\n";
+        return out;
+    }
     const std::vector<std::string> launcher = {p.python, "-I", "-m", "nexus_policy", "primary-driver", o.harness};
     std::vector<std::string> driver;
     if (o.harness == "claude") {
@@ -442,7 +454,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
 
     // check: the options.
     if (std::find(kHarnesses.begin(), kHarnesses.end(), o.harness) == kHarnesses.end())
-        return s.fail(kExitUsage, "unknown harness `" + o.harness + "`: claude, codex, antigravity, grok or muse");
+        return s.fail(kExitUsage, "unknown harness `" + o.harness + "`: claude, codex, antigravity, grok, muse or mock");
     if (!accounts::isName(o.account))
         return s.fail(kExitUsage, "the account `" + o.account + "` is not a name: 1 to 64 letters, digits, '-', '_' "
                                   "or '.'");
@@ -560,7 +572,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             if (python3.empty()) missing.push_back(installHint("python", ctx.macos));
         }
     }
-    if (o.harness == "claude") {
+    if (o.harness == accounts::kMockHarness) {
+        binary = dir + "/current/bin/nexus-server";   // the Mock is a verb of the program setup places: nothing to find
+    } else if (o.harness == "claude") {
         binary = o.binary.empty() ? ports.which("claude") : o.binary;
         if (binary.empty()) missing.push_back(installHint("claude", ctx.macos));
     } else {
@@ -1250,8 +1264,9 @@ Ports realPorts(const Context& ctx) {
 }
 
 std::string help() {
-    return "nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]\n"
+    return "nexus server setup [--harness claude|codex|antigravity|grok|muse|mock] [--name NAME] [--account NAME]\n"
            "                   [--workspace DIR] [--binary PATH] [--window PATH] [--no-login-item] [--dry-run]\n"
+           "                   [--auto-sign-in]\n"
            "                   [--dir DIR]\n"
            "  the first install of nexus on this machine, from the build tree you just built (build/nexus-server\n"
            "  setup in the checkout), in one command; a second run changes nothing:\n"
@@ -1271,6 +1286,9 @@ std::string help() {
            "     inside WSL: no systemd, no login item for the server (the window's relay starts it); and the\n"
            "     Windows window (--window, its build's nexus.exe) put in the person's Run key and started\n"
            "  7. confirm SERVING, and print the person's one step: the sign-in in Nexus's window\n"
+           "  --harness mock: the Mock provider, a scripted AI for testing with no AI account, no network and no cost\n"
+           "     (docs/setup.md, \"Testing without an AI account\"); its account defaults to mock (mock@localhost), and\n"
+           "     --auto-sign-in makes its sign-in complete with no click, for unattended runs\n"
            "  --dry-run says each step it would take and changes nothing\n"
            "exit statuses: 0 set up, 1 failed, 2 usage, 3 refused, 4 a program it needs is missing\n";
 }
@@ -1278,6 +1296,7 @@ std::string help() {
 int command(const Context& ctx, const std::vector<std::string>& args, Result& r) {
     r = Result{};
     Options o;
+    bool accountGiven = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         const bool more = i + 1 < args.size();
@@ -1296,6 +1315,7 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
             }
         } else if (a == "--account" && more) {
             o.account = args[++i];
+            accountGiven = true;
         } else if (a == "--workspace" && more) {
             o.workspace = args[++i];
         } else if (a == "--binary" && more) {
@@ -1306,11 +1326,18 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
             o.loginItem = false;
         } else if (a == "--dry-run") {
             o.dryRun = true;
+        } else if (a == "--auto-sign-in") {
+            o.autoSignIn = true;
         } else {
             r.err.push_back("usage: nexus server setup [--harness H] [--name NAME] [--account NAME] [--workspace DIR] [--binary PATH]"
-                            " [--window PATH] [--no-login-item] [--dry-run] [--dir DIR]   (`nexus server setup help`)");
+                            " [--window PATH] [--no-login-item] [--dry-run] [--auto-sign-in] [--dir DIR]   (`nexus server setup help`)");
             return r.exit = kExitUsage;
         }
+    }
+    if (o.harness == accounts::kMockHarness && !accountGiven) o.account = "mock";   // shown as mock@localhost
+    if (o.autoSignIn && o.harness != accounts::kMockHarness) {
+        r.err.push_back("--auto-sign-in is for --harness mock alone: a real provider's sign-in is always the person's");
+        return r.exit = kExitUsage;
     }
     Ports ports = realPorts(ctx);
     return run(ctx, o, ports, r);

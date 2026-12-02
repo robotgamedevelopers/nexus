@@ -9,9 +9,21 @@
 
 namespace nexus::accounts {
 
-// Glenn, 2026-12-01: "Claude", "ChatGPT", "Gemini", "Grok", "Muse", each the name according to its harness.
-inline constexpr std::array<std::pair<std::string_view, std::string_view>, 5> kProducts{{
-    {"claude", "Claude"}, {"codex", "ChatGPT"}, {"antigravity", "Gemini"}, {"grok", "Grok"}, {"muse", "Muse"}}};
+// Glenn, 2026-12-01: "Claude", "ChatGPT", "Gemini", "Grok", "Muse", each the name according to its harness. And
+// (2026-12-02: "You could have an AI provider called "Mock"") the Mock provider, for testing with no AI account
+// (docs/setup.md, "Testing without an AI account").
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kProducts{{
+    {"claude", "Claude"}, {"codex", "ChatGPT"}, {"antigravity", "Gemini"}, {"grok", "Grok"}, {"muse", "Muse"},
+    {"mock", "Mock"}}};
+
+// The Mock provider's harness, and the address its accounts are shown by: <account>@localhost, never a real one, so
+// that a Mock account is never taken for a real login.
+inline constexpr std::string_view kMockHarness = "mock";
+inline std::string mockAddress(std::string_view account) { return std::string(account) + "@localhost"; }
+// The address an account set up with no email is given: a Mock account's mockAddress, every other none.
+inline std::string defaultEmail(std::string_view provider, std::string_view account) {
+    return provider == kMockHarness ? mockAddress(account) : std::string();
+}
 
 // The product a person knows a harness by: Claude, ChatGPT for Codex, Gemini for Antigravity, Grok, Muse; "" for one
 // nexus does not know.

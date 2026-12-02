@@ -386,6 +386,14 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_signin_open PUBLIC src)
     target_compile_options(nexus_signin_open PRIVATE ${NEXUS_WARNINGS})
 
+    # The Mock provider (docs/setup.md, "Testing without an AI account"): its driver, the scripted driver the server's
+    # tests start too (src/driver/scripted.h, tests/driver nexus-fake-driver), and its sign-in helper
+    # (src/server/mock_signin.h). Verbs of the one program: `nexus server mock-driver`, `nexus server mock-signin`.
+    add_library(nexus_mock_provider STATIC src/driver/scripted.cpp src/server/mock_signin.cpp)
+    target_include_directories(nexus_mock_provider PUBLIC src)
+    target_compile_options(nexus_mock_provider PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_mock_provider PUBLIC nexus_driver nexus_sync nexus_accounts)
+
     # The accounts and AIs' config repository (src/server/config_repo.h): the files, and git as a child process.
     add_library(nexus_config_repo STATIC src/server/config_repo.cpp)
     target_include_directories(nexus_config_repo PUBLIC src)
@@ -674,7 +682,7 @@ if(NEXUS_LINK)
     # The server mode of the one program (src/server/main.cpp nexusServerMain), linked into nexus below.
     add_library(nexus_server_main STATIC src/server/main.cpp)
     target_compile_options(nexus_server_main PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode)
+    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_mock_provider)
     # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h):
     # the one program under the name nexus-link-relay.
     add_library(nexus_link_relay_main STATIC src/link/relay_main.cpp)
@@ -691,7 +699,7 @@ if(NEXUS_LINK)
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode)
+    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL tests/link/server_leaky_main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_main_leaky)

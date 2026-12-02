@@ -111,7 +111,8 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
 
 Options: `--harness codex` if you are Codex (likewise `antigravity`, `grok`, `muse`, with `--binary PATH` if its
 program is not on your PATH); `--workspace DIR` for the folder you should work in (not the home directory itself);
-`--account NAME` for another account name. `--dry-run` says what it would do and changes nothing.
+`--account NAME` for another account name. `--dry-run` says what it would do and changes nothing. To test nexus
+with no AI account, `--harness mock` ([below](#testing-without-an-ai-account)).
 
 If it stops with exit 4, it names each missing program and the command that installs it; install those and run it
 again. If it stops with exit 3, a server is already here: a newer build goes in with `nexus server install`
@@ -365,6 +366,48 @@ workaround.
 ```
 
 It prints `SERVING` and the build. The window's own log is `%USERPROFILE%\.nexus\client\nexus.log` on Windows.
+
+## Testing without an AI account
+
+For testing nexus itself, as a new user meets it, on a machine with no AI account: the Mock provider. It is an AI
+provider like Claude or ChatGPT, set on the server, whose "AI" is a script: it needs no account, makes no network call,
+costs nothing and touches no credential. Everything else is real: setup, the server, the window, the sign-in card and
+the browser hand-off, the link and the transcript.
+
+Follow the guide for your platform with `--harness mock` added to setup's command (no harness program is needed):
+
+```sh
+build/nexus-server setup --harness mock
+```
+
+Its tab is called Mock (or `--name NAME`), and its account is `mock`, shown as `mock@localhost` so that it is never
+taken for a real login. Then:
+
+- **Sign in.** The tab shows the sign-in card like any provider's. Enter opens a page in the browser, "Sign in to Mock",
+  served by the Mock on the server's loopback (`nexus server mock-signin`, through nexus's own browser hand-off);
+  its one button is focused, so a click or Enter signs in. For an unattended run, add `--auto-sign-in` to setup: the
+  page signs in as soon as the browser opens it, or by itself after 3 seconds when no browser does:
+
+  ```sh
+  build/nexus-server setup --harness mock --auto-sign-in
+  ```
+
+- **Prompts and replies.** Every prompt gets the same reply, streamed a word at a time: the AI's name and the prompt
+  first (`**Mock** (Mock) heard: <prompt>`), then a canned markdown reply with a heading, a list, a quote and a code
+  block, long enough to wrap. A test checks the first line; a person sees the markdown and the wrapping.
+- **Stop, queue, out of credits.** Stop during a reply ends it part way. A prompt sent while it streams is queued and
+  answered after it. The prompt `/mock out-of-credits` gives the out-of-credits state (the bubble and the red cursor);
+  any other prompt then brings the credits back.
+- **More AIs and accounts.** The Mock serves any number of AIs at once, each in its own tab and session, and each reply
+  names its AI. Add an account with the provider `mock` and an AI linked to it, as for any provider
+  ([accounts.md](accounts.md#accountsjson)); an account added from a window is shown as `<name>@localhost`, and one
+  written in accounts.json by hand takes that address as its `email`. Two Mock accounts make `/select` and account
+  switching testable.
+
+The driver is `nexus server mock-driver` and the sign-in `nexus server mock-signin`, verbs of the one program: the
+drivers file's `driver mock`, `primary-driver mock` and `signin mock` lines name them. A Mock account's sign-in
+leaves only a receipt, `~/.nexus/server/harness/mock/<account>/.nexus-enrolled`. Its page is on the server's
+loopback, so as for Codex, Grok and Muse the window that signs in runs on the server's machine.
 
 ## Next steps, only when the person asks
 

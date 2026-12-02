@@ -8,6 +8,7 @@
 //        setup_functional docs <program> <docs/setup.md> <dir>
 //        setup_functional wsl <program> <dir>
 //        setup_functional macwindow <program> <dir>
+//        setup_functional mock <program> <dir>
 
 #include <cerrno>
 #include <cstdio>
@@ -28,6 +29,10 @@
 #include "server/install.h"
 #include "server/setup.h"
 #include "server/supervision.h"
+#include "mock_link.h"
+#include "model.h"
+#include "sync/actions.h"
+#include "sync/sessions.h"
 
 namespace fs = std::filesystem;
 using namespace nexus::server;
@@ -489,6 +494,145 @@ int wslRun(const std::string& program, const std::string& root) {
     return failures ? 1 : 0;
 }
 
+// The Mock provider end to end (docs/setup.md, "Testing without an AI account"): setup with --harness mock and
+// --auto-sign-in, then a client over the real link on loopback, as a window: the primary Mock AI signs in through the
+// real path (a claim, the runner starting `nexus server mock-signin`, its URL handed over through nexus-signin-open,
+// the receipt, the hub's probe) and answers a prompt; then a second Mock AI, Ada, on a second Mock account (mock2,
+// shown as mock2@localhost), signs in and answers in its own session, each reply naming its AI. No account, no
+// network past loopback, nothing outside the test's directory.
+namespace mock = nexus::mock;
+namespace sync = nexus::sync;
+using nexus::EntryKind;
+
+const sync::SessionView* sessionOf(mock::Client& c, const std::string& ai) { return c.session->state().first(ai); }
+
+bool replied(mock::Client& c, const std::string& ai, const std::string& text) {
+    const sync::SessionView* v = sessionOf(c, ai);
+    if (v == nullptr || v->activity != sync::Activity::Idle) return false;
+    for (const sync::EntryRef& e : v->entries)
+        if (e->kind == EntryKind::AI && e->text.starts_with(text)) return true;
+    return false;
+}
+
+bool needsSignIn(mock::Client& c, const std::string& ai, const std::string& account) {
+    for (const sync::ServerAI& f : c.session->state().ais())
+        for (const sync::AccountChoice& a : f.accounts)
+            if (f.name == ai && a.name == account) return a.needsSignIn;
+    const sync::SessionView* v = sessionOf(c, ai);
+    return v == nullptr || !v->info.primaryAccount || v->info.primaryAccount->name != account ||
+           v->info.primaryAccount->needsSignIn;
+}
+
+void signIn(mock::Client& c, const std::string& ai, const std::string& account) {
+    const sync::SessionView* v = sessionOf(c, ai);
+    CHECK(v != nullptr && needsSignIn(c, ai, account));
+    if (v == nullptr) return;
+    sync::Action claim;
+    claim.kind = sync::ActionKind::SignInClaim;
+    claim.session = v->id;
+    claim.account = account;
+    claim.text = "mocktest" + account;
+    c.session->add(claim);
+    std::string why;
+    const bool in = c.until([&] { return !needsSignIn(c, ai, account); }, 30, &why);
+    if (!in) std::fprintf(stderr, "mock: %s did not sign in to %s: %s\n", ai.c_str(), account.c_str(), why.c_str());
+    CHECK(in);
+}
+
+void prompt(mock::Client& c, const std::string& ai, const std::string& text) {
+    const sync::SessionView* v = sessionOf(c, ai);
+    CHECK(v != nullptr);
+    if (v == nullptr) return;
+    sync::Action send;
+    send.kind = sync::ActionKind::Send;
+    send.session = v->id;
+    send.text = text;
+    c.session->add(send);
+}
+
+int mockRun(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = root + "/srv";
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = kMac;
+    ctx.cores = 2;
+    Fakes f;
+    f.root = root;
+    Ports ports = fakePorts(ctx, f, ctx.serverDir);
+    Options o;
+    o.harness = "mock";
+    o.account = "mock";
+    o.autoSignIn = true;
+    o.workspace = root + "/work";
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "mock run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitOk);
+    CHECK(has(joined(r.out), "tab: Mock (no name given)"));
+    const std::string bin = ctx.serverDir + "/current/bin/nexus-server";
+    const std::string drivers = read(ctx.serverDir + "/drivers");
+    CHECK(has(drivers, "primary mock mock " + root + "/work\n"));
+    CHECK(has(drivers, "signin mock [\"" + bin + "\",\"mock-signin\",\"--auto\"]\n"));
+    if (code != kExitOk) return 1;
+
+    mock::Client c;
+    std::string why;
+    const std::string command = "/usr/bin/env HOME=" + home + " " + bin + " new --dir " + ctx.serverDir;
+    if (!c.connect(command, "mock-provider-test", &why)) {
+        std::fprintf(stderr, "mock: cannot connect: %s\n", why.c_str());
+        stopServer(bin, ctx.serverDir, f);
+        return 1;
+    }
+    const std::string primary = "@primary";
+    CHECK(c.until([&] { return c.session->state().aisKnown() && sessionOf(c, primary) != nullptr; }, 30, &why));
+    // The primary Mock AI: sign in, a prompt, its reply naming it and the prompt.
+    signIn(c, primary, "mock");
+    prompt(c, primary, "hello mock");
+    CHECK(c.until([&] { return replied(c, primary, "**Mock** (Mock) heard: hello mock\n\n"); }, 30, &why));
+
+    // A second Mock account and a second Mock AI on it: its own sign-in, its own session, its own reply.
+    const auto act = [&](sync::ActionKind kind, const std::string& ai, const std::string& text, const std::string& account) {
+        sync::Action a;
+        a.kind = kind;
+        a.aiName = ai;
+        a.text = text;
+        a.account = account;
+        c.session->add(a);
+    };
+    act(sync::ActionKind::AddAccount, "", "mock", "mock2");
+    act(sync::ActionKind::AddAI, "Ada", "", "");
+    act(sync::ActionKind::LinkAccount, "Ada", "", "mock2");
+    act(sync::ActionKind::SetDefault, "Ada", "", "mock2");
+    act(sync::ActionKind::Ensure, "Ada", "", "");
+    CHECK(c.until([&] { return sessionOf(c, "Ada") != nullptr && sessionOf(c, "Ada")->info.account == "mock2"; }, 30,
+                  &why));
+    bool shown = false;
+    for (const sync::ServerAI& ai : c.session->state().ais())
+        for (const sync::AccountChoice& a : ai.accounts)
+            shown = shown || (ai.name == "Ada" && a.name == "mock2" && a.email == "mock2@localhost");
+    CHECK(shown);
+    signIn(c, "Ada", "mock2");
+    prompt(c, "Ada", "hello Ada");
+    CHECK(c.until([&] { return replied(c, "Ada", "**Ada** (Mock) heard: hello Ada\n\n"); }, 30, &why));
+    // Each reply in its own session alone.
+    CHECK(!replied(c, primary, "**Ada**") && !replied(c, "Ada", "**Mock**"));
+    // The receipts the hub checks, and nothing more: no credential anywhere.
+    for (const std::string account : {"mock", "mock2"})
+        CHECK(read(home + "/.nexus/server/harness/mock/" + account + "/.nexus-enrolled") == "mock\n");
+    if (failures != 0) std::fprintf(stderr, "--- server log ---\n%s\n", read(ctx.serverDir + "/server.log").c_str());
+    c.close();
+    stopServer(bin, ctx.serverDir, f);
+    if (failures == 0) removeAll(root);
+    return failures ? 1 : 0;
+}
+
 // The fenced shell blocks of docs/setup.md: every command there exists. A nexus command runs (setup with --dry-run,
 // each with --dir an empty directory) from the real program, in a HOME of the test's own; any other command must be one of the
 // prerequisites the page installs (so a new command here is a decision, made in this list).
@@ -836,7 +980,8 @@ int main(int argc, char** argv) {
     if (which == "window" && argc == 4) return window(argv[2], pattern);
     if (which == "wsl" && argc == 4) return wslRun(argv[2], pattern);
     if (which == "macwindow" && argc == 4) return macWindow(argv[2], pattern);
-    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | wsl <program> <dir> | "
+    if (which == "mock" && argc == 4) return mockRun(argv[2], pattern);
+    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | wsl <program> <dir> | mock <program> <dir> | "
                          "macwindow <program> <dir> | docs <program> <setup.md> <dir>\n");
     return 2;
 }

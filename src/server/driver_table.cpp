@@ -193,13 +193,18 @@ accounts::Registry accountsFromDrivers(const DriverTable& table, const std::stri
             if (command[i] == "--account" && accounts::isName(command[i + 1]) && accounts::isProvider(harness)) {
                 accountOf[harness] = command[i + 1];
                 if (r.account(command[i + 1]) == nullptr) {
-                    r.accounts.push_back(accounts::Account{command[i + 1], harness});
+                    accounts::Account a{command[i + 1], harness};
+                    a.email = accounts::defaultEmail(harness, a.name);
+                    r.accounts.push_back(std::move(a));
                 }
             }
         }
     }
-    if (table.primary && !r.account(table.primary->account))
-        r.accounts.push_back(accounts::Account{table.primary->account, table.primary->harness});
+    if (table.primary && !r.account(table.primary->account)) {
+        accounts::Account a{table.primary->account, table.primary->harness};
+        a.email = accounts::defaultEmail(a.provider, a.name);
+        r.accounts.push_back(std::move(a));
+    }
     for (const auto& [name, f] : table.ais) {
         if (!accounts::isName(name)) {
             continue;

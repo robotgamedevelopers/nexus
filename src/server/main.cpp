@@ -88,6 +88,8 @@
 #include "server/service_process.h"
 #include "server/setup.h"
 #include "server/supervision.h"
+#include "server/mock_signin.h"
+#include "driver/scripted.h"
 #include "sync/formats.h"
 #include "wsl_version.h"
 
@@ -110,6 +112,7 @@ int usage() {
                          "       nexus-server config sign-in <account> [--dir DIR]\n"
                          "       nexus-server store check [--dir DIR]\n"
                          "       nexus-server check-ais [--here | --static] [--dir DIR]   (each AI's readiness)\n"
+                         "       nexus-server mock-driver|mock-signin ...   (the Mock provider: docs/setup.md)\n"
                          "  accounts and ais: DIR/nexus-config/accounts.json, ais.json (docs/accounts.md)\n"
                          "ID is 1 to 64 letters, digits, '-' or '_'; N is a number from 1\n"
                          "DIR ($HOME/.nexus/server unless given) holds the file drivers, read at each prompt, with lines\n"
@@ -171,6 +174,10 @@ int nexusServerMain(int argc, char** argv) {
         return usage();
     const std::string command = argv[1];
     if (command == "bus-deliver") return argc == 3 ? nexus::server::busDeliver(argv[2]) : usage();
+    // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in helper, each with
+    // argv[0] the verb.
+    if (command == "mock-driver") return nexus::driver::mockDriverMain(argc - 1, argv + 1);
+    if (command == "mock-signin") return nexus::server::mockSigninMain(argc - 1, argv + 1);
     if (command == "service-child")
         return nexus::server::runServiceChild(argc, argv);
     std::string dir;

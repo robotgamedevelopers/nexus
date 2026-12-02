@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "accounts/registry.h"
 #include "server/driver_table.h"
 #include "server/setup.h"
 #include "wsl_version.h"
@@ -14,6 +15,7 @@
 using namespace nexus::server;
 using namespace nexus::server::setup;
 using nexus::isWsl1;
+namespace accounts = nexus::accounts;
 
 namespace {
 
@@ -85,6 +87,28 @@ void drivers() {
     CHECK(sp.primary && sp.primary->cwd == "/Users/My Name/NexusWorkspaces/claude");
     CHECK(sp.primaryDrivers.at("claude")[0] == spaced.python);
     CHECK(sp.drivers.empty());
+
+    // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in are verbs of the
+    // placed program, with no launcher; the primary's replies name it Mock (or its --name), an added AI's its own.
+    o.harness = "mock";
+    o.account = "mock";
+    const DriverPaths m{"/h/v/bin/python", "", "", "/h/.nexus/server/current/bin/nexus-server"};
+    const DriverTable mk = parseDriverTable(driversText(o, "/h/w", m), "/h");
+    CHECK(mk.errors.empty());
+    CHECK(mk.primary && mk.primary->harness == "mock" && mk.primary->account == "mock");
+    CHECK((mk.primaryDrivers.at("mock") == std::vector<std::string>{m.binary, "mock-driver", "--ai", "Mock"}));
+    CHECK((mk.drivers.at("mock") == std::vector<std::string>{m.binary, "mock-driver", "--ai", "{ai}", "--account",
+                                                              "mock"}));
+    CHECK((mk.signins.at("mock") == std::vector<std::string>{m.binary, "mock-signin"}));
+    // Seeded from it, the Mock account is shown as mock@localhost, never a real address.
+    const accounts::Registry seeded = accountsFromDrivers(mk, "");
+    CHECK(seeded.account("mock") != nullptr && seeded.account("mock")->email == "mock@localhost");
+    // --auto-sign-in: the sign-in completes with no click; --name: the primary's replies use it.
+    o.autoSignIn = true;
+    o.name = "Ida";
+    const DriverTable ma = parseDriverTable(driversText(o, "/h/w", m), "/h");
+    CHECK((ma.signins.at("mock") == std::vector<std::string>{m.binary, "mock-signin", "--auto"}));
+    CHECK(ma.primaryDrivers.at("mock").back() == "Ida");
 }
 
 // The installing AI's name (docs/setup.md, "Your name"; docs/accounts.md, "An AI's name"): with --name, the drivers
@@ -162,6 +186,9 @@ void usage() {
     CHECK(command(ctx, {"--frobnicate"}, r) == kExitUsage && !r.err.empty());
     CHECK(command(ctx, {"help"}, r) == kExitOk && !r.out.empty());
     CHECK(has(help(), "--dry-run") && has(help(), "--no-login-item"));
+    // --auto-sign-in is the Mock's alone: refused for a real provider before any step.
+    CHECK(command(ctx, {"--auto-sign-in"}, r) == kExitUsage && has(joined(r.err), "--harness mock"));
+    CHECK(has(help(), "--harness mock") && has(help(), "--auto-sign-in"));
 
     // A directory whose socket path does not fit is refused before any step runs (no port is called).
     Context deep = ctx;

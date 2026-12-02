@@ -1,4 +1,5 @@
 #include "sync/hub.h"
+#include "accounts/product_names.h"
 #include "sync/bus_peer.h"
 #include "policy/session.h"
 
@@ -3039,7 +3040,9 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
             } else if (next.account(a) != nullptr) {
                 refused = "the account " + a + " is already set up";
             } else {
-                next.accounts.push_back(accounts::Account{a, action.text});
+                accounts::Account added{a, action.text};
+                added.email = accounts::defaultEmail(action.text, a);    // a Mock account: <name>@localhost
+                next.accounts.push_back(std::move(added));
             }
             break;
         case ActionKind::RemoveAccount:
