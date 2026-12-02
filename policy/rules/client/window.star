@@ -271,13 +271,16 @@ _HELP_GROUPS = [
 # scaled with the window's width and height between min_scale and max_scale (and with the text scale); every other
 # length is in ems of the row text. The number of columns is the most that fit the window, measured from the widest key
 # and the widest line the sheet holds, up to max_columns: wide, the two sections stand side by side, their groups
-# flowing down the columns each section takes; narrow, they stack in one column.
+# flowing down the columns each section takes; narrow, they stack in one column. It is a popup card in the window's
+# middle, sized to what it holds, the margin inside it and the same again around it (Glenn, 2026-12-02: "Can we make the
+# help dialog more compact. Maybe even cut out the logo at the top.", "Maybe just fit it in as a popup over the
+# overlay?"): the gaps are tight; the type stays the row size it was.
 _HELP_LAYOUT = {
     "reference_width": 1728, "reference_height": 1117, "min_scale": 0.8, "max_scale": 1.5,
-    "title_size": 36, "intro_size": 22, "section_size": 27, "heading_size": 20, "key_size": 20, "text_size": 20,
+    "title_size": 26, "intro_size": 20, "section_size": 23, "heading_size": 20, "key_size": 20, "text_size": 20,
     "title_weight": 700, "section_weight": 700, "heading_weight": 700, "key_weight": 600, "text_weight": 400,
-    "line_height": 1.4, "row_gap": 0.45, "heading_gap": 0.55, "group_gap": 1.6, "section_gap": 0.9,
-    "intro_gap": 2.2, "margin": 2.0, "column_gap": 2.6, "key_gap": 1.1, "max_columns": 4,
+    "line_height": 1.35, "row_gap": 0.25, "heading_gap": 0.35, "group_gap": 1.0, "section_gap": 0.5,
+    "intro_gap": 1.1, "margin": 1.3, "column_gap": 2.0, "key_gap": 0.8, "max_columns": 4,
     "pill_padding_x": 0.42, "pill_padding_y": 0.08, "pill_radius": 0.32, "pill_gap": 0.35,
     # The banner (help.banner): at most a fifth of the window's height, at least 5 ems while it has room; its word from
     # 3.1% to 37% across the image, and a tenth of the image kept past it when a narrow window crops the right; its fades
@@ -309,8 +312,12 @@ def _help_config(config):
         "close_text": help.get("close_text", "Close"),
         "more_title": help.get("more_title", "More"),
         # The Nexus banner (docs/nexus-banner.png, carried in the program) in place of the title text. Glenn,
-        # 2026-12-01: "Can you work in the nexus banner from the github?"
-        "banner": help.get("banner", True),
+        # 2026-12-01: "Can you work in the nexus banner from the github?"; off since the sheet became a popup (Glenn,
+        # 2026-12-02: "Maybe even cut out the logo at the top."): help.banner true puts it back.
+        "banner": help.get("banner", False),
+        # How dark everything behind the popup goes, the tab strip included: 0 none, 1 black (Glenn, 2026-12-02: "it
+        # does 50% darken the rest of the app", "so greys out everything, even tabs").
+        "dim": help.get("dim", 0.5),
         "sections": help.get("sections", _HELP_SECTIONS),
         "groups": help.get("groups", _HELP_GROUPS),
     }
@@ -387,7 +394,7 @@ def _help_key_rows(config, names):
     row("escape", [dismiss], "Close menu or hide nexus")
     row("overlay", [hotkey.get("modifiers", "Command") + "+" + _code_key(hotkey.get("code", "Backquote"))], "Show or hide nexus")
     help_keys = config.get("help_keys", _HELP_KEYS)
-    row("help", help_keys, "Show or close help", [_chord_label(help_keys[0], names)] if help_keys else None)
+    row("help", help_keys, "Show help", [_chord_label(help_keys[0], names)] if help_keys else None)
     # Model and account.
     for chord, kind in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
         if kind in ["model", "effort"]:
@@ -539,6 +546,7 @@ def _help_sheet(config):
     return {
         "title": help["title"],
         "banner": bool(help["banner"]),
+        "dim": help["dim"],
         "intro": intro,
         "close": {"keys": [_chord_label(dismiss, names)], "text": help["close_text"]},
         "sections": out,

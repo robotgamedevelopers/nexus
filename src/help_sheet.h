@@ -1,4 +1,5 @@
-// The help sheet (/help, the policy's help_keys): a full-window overlay over the whole page, the slash commands and the
+// The help sheet (/help, the policy's help_keys): a popup card over the darkened window (it began as a full-window
+// overlay; Glenn, 2026-12-02: "Maybe just fit it in as a popup over the overlay?"), the slash commands and the
 // keyboard side by side, each grouped by function (Glenn, 2026-12-01: "I suggest a full screen popup over the whole
 // page, with cancel on ESC to leave it. And separate out a nice display of the slash commands and the keyboard
 // commands, grouped nicely by function if possible."). The client policy's help event (policy/rules/client/window.star
@@ -68,7 +69,8 @@ struct HelpColors {
 
 struct HelpSheet {
     std::string title, intro;
-    bool banner = true;                     // the Nexus banner in place of the title (help.banner)
+    bool banner = false;                    // the Nexus banner in place of the title (help.banner)
+    float dim = 0.5f;                       // how dark the window goes behind the popup, the strip included (help.dim)
     std::vector<std::string> closeKeys;
     std::string closeText;
     std::vector<HelpSection> sections;
