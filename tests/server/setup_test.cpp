@@ -494,6 +494,9 @@ void kde() {
     KdeHotkey refused = kdeHotkey("/usr/bin/busctl", home, toggle, run);
     CHECK(refused.reached && has(refused.fail, "kglobalaccel refused setShortcutKeys"));
     CHECK(has(refused.undo, "setForeignShortcutKeys") && !has(refused.undo, "unRegister"));
+    CHECK(has(refused.undo, "&& rm -f " + file));   // the entry it wrote goes too
+    for (const auto& argv : shellCommands(refused.undo)) CHECK(run(argv).code == 0);
+    CHECK(bus.keys[walk] == before.keys.at(walk) && !fs::exists(file));
     // Another shortcut holds Alt-` (not KWin's walk): Nexus does not get it, and that is said.
     bus = before;
     bus.keys["other/thing"] = Keys{{altGrave, 0, 0, 0}};

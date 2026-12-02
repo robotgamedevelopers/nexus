@@ -545,7 +545,9 @@ KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const st
     const bool oursSame = ours.size() == 1 && kdeIsKey(ours[0], kKdeAltGrave);
 
     std::vector<std::vector<std::string>> undo;   // the undo's commands, in the order they run
+    bool removeFile = false;                      // the undo ends by removing the desktop entry
     const auto finish = [&] {
+        if (removeFile) undo.push_back({"rm", "-f", file});
         std::string line;
         for (const auto& argv : undo) line += (line.empty() ? "" : " && ") + shellLine(argv);
         k.undo = line;
@@ -585,6 +587,7 @@ KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const st
             k.fail = why;
             return finish();
         }
+        removeFile = true;
         k.did.push_back("wrote " + file + ", which runs `" + toggle + "`");
     }
     if (!oursSame || !fileSame) {
@@ -594,6 +597,7 @@ KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const st
                                {std::to_string(kKdeSetPresentNoAutoloading)}));
         if (r.code != 0) return finish();
         undo.insert(undo.begin(), kdeCall(busctl, "unRegister", "as", kdeIdWords(kdeNexusId())));
+        removeFile = true;
         KeySequences got;
         if (!kdeParseKeys(trimmed(r.out), &got) || got != wanted) {
             k.fail = "kglobalaccel did not give Alt-` to Nexus (it answered " + trimmed(r.out) + "): another " +
@@ -602,7 +606,6 @@ KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const st
         }
         k.did.push_back("bound Alt-` in KDE to `" + toggle + "` (System Settings, Keyboard, Shortcuts: Nexus)");
     }
-    if (!k.did.empty()) undo.push_back({"rm", "-f", file});
     return finish();
 }
 
