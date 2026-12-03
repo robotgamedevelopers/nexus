@@ -1,3 +1,4 @@
 /build/
 /build-clean/
 __pycache__/
+/build*.log
