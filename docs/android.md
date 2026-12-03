@@ -27,6 +27,27 @@ ctest --test-dir build-android -L unit -j "$(nproc)"
 - **Prax's TLS is off** for now: its Android backend is OpenSSL's, which needs libssl built for the target, and only
   the sprint tab's page uses it.
 
+## Reaching the server
+
+As the iOS app does (`docs/ios.md`, "Reaching the server"), and with the same code: over ssh inside the app
+(`src/link/inapp_ssh.h`, libssh2 over OpenSSL's libcrypto, both built from source at iOS's pins by
+`cmake/ios_link.cmake`) it runs `nexus-server new` on the server's machine, then keeps mosh's session to the port and
+key that prints (`src/link/client.h`).
+
+- **Post-quantum key exchange only:** `mlkem768x25519-sha256`, and a server whose sshd does not allow it is refused at
+  the handshake, never met with a classical exchange.
+- **The device's key** is an ECDSA P-256 key the app makes on first use, kept as SEC1 PEM in `ssh-key`, mode 0600, in
+  the client home, which the app (the next layer) puts in its no-backup files directory with backups off: a file of nexus's,
+  as AGENTS.md has every key, and never in a backup. Its public line goes into the server's
+  `~/.ssh/authorized_keys` behind `tools/nexus-ios-gate`, exactly as an iPhone's does.
+- **The server's host key** is trusted on first use and kept in `known_hosts` in the client home; a different key later
+  is refused.
+
+`android_ssh_unit` runs iOS's own cases of the in-app ssh (`tests/ios/ssh_unit.cpp`) through qemu.
+`android_ssh_functional` runs it end to end through qemu against iOS's fixture (`tests/ios/sshd_fixture.sh`): an sshd
+of the test's own on 127.0.0.1 that allows only the post-quantum hybrids, behind the real gate, and a second allowing
+only classical exchanges, which the link must refuse, as it must a changed host key.
+
 ## Tests
 
 Every test of an Android build runs on the build machine through `qemu-aarch64`, as a static program (bionic's
