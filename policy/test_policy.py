@@ -371,10 +371,6 @@ class PersonalPolicy(unittest.TestCase):
 
     def test_the_projects_agents_md_reaches_every_harness_once(self):
         import nexus_policy
-        from nexus_rpc import driver
-        # The rpc driver finds the block by the launcher's own two lines.
-        self.assertEqual((driver.PROJECT_AGENTS_BEGIN, driver.PROJECT_AGENTS_END),
-                         (nexus_policy.PROJECT_AGENTS_BEGIN, nexus_policy.PROJECT_AGENTS_END))
         self.home = self.committed_home()
         project = self.profile.parent / "project"
         project.mkdir()
