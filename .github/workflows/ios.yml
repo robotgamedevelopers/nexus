@@ -33,7 +33,7 @@ concurrency:
 jobs:
   # `simulator`: a fleet Mac that may run a simulator, which the studio, the owner's screen, never does.
   ios:
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode, simulator]
+    runs-on: [self-hosted, macOS, ARM64, simulator]
     name: ios-${{ matrix.target }}
     timeout-minutes: 2
     strategy:
