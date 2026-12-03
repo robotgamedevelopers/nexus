@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "notice_look.h"
 #include "notice_tray.h"
 #include "overlay.h"
 
@@ -289,7 +290,7 @@ void addIcon() {
 
 static_assert(kBalloonUser == NIIF_USER && kBalloonNoSound == NIIF_NOSOUND && kBalloonLargeIcon == NIIF_LARGE_ICON);
 
-void apply(const NoticeTray::Change& c, const std::string& title, const std::string& body, bool sound) {
+void apply(const NoticeTray::Change& c, const std::string& title, const std::string& body, NoticeLook look) {
     if (gTrayWindow == nullptr) return;
     if (c.addIcon) addIcon();
     if (c.showBalloon || c.clearBalloon) {
@@ -298,7 +299,7 @@ void apply(const NoticeTray::Change& c, const std::string& title, const std::str
         if (c.showBalloon) {
             fill(d.szInfoTitle, title.empty() ? std::string("nexus") : title);
             fill(d.szInfo, body.empty() ? std::string(" ") : body);   // an empty body takes the balloon down
-            d.dwInfoFlags = balloonFlags(sound);
+            d.dwInfoFlags = balloonFlags(look.sound);
             d.hBalloonIcon = gBalloonIcon;
         }
         if (!Shell_NotifyIconW(NIM_MODIFY, &d) && c.showBalloon) say("the notification area refused a balloon");
@@ -369,14 +370,18 @@ void notificationsStart(std::function<void()> wake) {
     gNotifyWake = std::move(wake);
 }
 
-void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound, bool) {
+void postNotification(std::uint64_t session, const std::string& title, const std::string& body, bool sound,
+                      bool whenActive, bool active) {
     if (!trayWindow()) return;
-    apply(gTray.post(session), title, body, sound);
+    const NoticeLook look = noticeLook(sound, whenActive, active);
+    apply(withoutBalloon(gTray.post(session), look.banner), title, body, look);
+    // No balloon went up: the tray hears it gone at once, as the shell's timeout would say (notice_tray.h).
+    if (!look.banner) gTray.balloonGone();
 }
 
 void withdrawNotification(std::uint64_t session) {
     if (gTrayWindow == nullptr) return;
-    apply(gTray.withdraw(session), {}, {}, false);
+    apply(gTray.withdraw(session), {}, {}, NoticeLook{});
 }
 
 std::vector<std::uint64_t> takeNotificationClicks() {
