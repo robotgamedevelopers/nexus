@@ -103,6 +103,12 @@ def main():
     parser.add_argument("--jobs", type=int, default=0, help="worker processes; 0 (the default) is one per core")
     args = parser.parse_args()
     start = os.path.normpath(args.start)
+    # The tests' fixtures make a home as nexus-server does, owner only, with Path.mkdir(parents=True), which leaves the
+    # parents to the umask: under 002 (Ubuntu's default with a group per user, hetzner2's login) they are group-writable,
+    # and the driver rightly refuses such an account path ("Unsafe ownership or permissions"): 242 tests failed on that
+    # alone. The workers inherit this. The product makes its own folders 0700 whatever the umask (private_dirs), and
+    # its tests say so under 002.
+    os.umask(0o022)
     if args.jobs < 0:
         sys.exit(f"python-tests.py: --jobs {args.jobs}: expected 0 (one per core) or more")
 
