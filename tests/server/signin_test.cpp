@@ -1402,6 +1402,9 @@ void hub_enrolled() {
     named.email = "new@example.test";
     s.hub->useAccounts(registry, nullptr);
     CHECK(s.hub->signIns().stateOf(waiting->first) == sync::SignInState::Dropped);
+    // The new email is a new login, unknown: no flow until a turn on it is refused.
+    CHECK(!s.hub->signIns().flowOf(named.name));
+    s.hub->reportSignedIn(named.name, false);
     const auto replacement = s.hub->signIns().flowOf(named.name);
     CHECK(replacement && replacement->first != waiting->first);
     if (!replacement) return;
