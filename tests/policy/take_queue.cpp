@@ -65,7 +65,11 @@ int main() {
     CHECK(plan("Enter", "", 0, false, false) == Delivery::None && nudged);
     CHECK(plan("Enter", "", 2, false, false) == Delivery::None && nudged);
     CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold && !nudged);
-    CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::Release && !nudged);
+    // Command-Enter on nothing is the same nudge (Glenn, 2026-12-03: "cmd-enter on nothing." "--> cosmetic nudge.").
+    CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::None && nudged && !interrupted);
+    CHECK(plan("Command+Enter", "", 0, true, false) == Delivery::None && nudged && !interrupted);
+    CHECK(plan("Command+Enter", "", 0, false, false) == Delivery::None && nudged && !interrupted);
+    CHECK(plan("Command+Enter", " ", 2, false, false) == Delivery::None && nudged && !interrupted);
     // The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is send the
     // queue + interrupt (one step)"): working, Command-Enter with a bubble or a draft releases and takes, with the
     // nudge; idle, the nudge is cosmetic (Glenn, 2026-12-02: "If there is NOTHING to interrupt the AI for. play the
