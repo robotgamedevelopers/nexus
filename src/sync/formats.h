@@ -74,7 +74,10 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // as it always did.
 // EntryChange.compaction and SessionChange.compacting (the compaction bubble, docs/compaction.md) read through: an older
 // window skips both, draws a compaction's entry as the notice it is, and shows no "Compacting…" while it runs.
-constexpr std::uint64_t kSchemaBuild = 0x8390d602c2756850ull;
+// SessionsDiff.terminals_served, terminal_epoch and terminals, and the actions TerminalCreate, TerminalInput,
+// TerminalResize and TerminalClose with Action.terminal, columns and rows, read through: an older window skips the
+// terminals and shows none, and a window sends a terminal action only to a server that says terminals_served.
+constexpr std::uint64_t kSchemaBuild = 0x10c7ffda5b0769f8ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

@@ -28,6 +28,7 @@
 #include "sync/sessions.h"
 #include "sync/terminal_state.h"
 #include "test_link_port.h"
+#include "ui_compositor.h"
 #include "view.h"
 
 namespace {
@@ -67,7 +68,7 @@ struct Window {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     Look look;
-    Model model{std::vector<AIInfo>{}, true};
+    Model model{{}};
     View view;
     std::unique_ptr<RemoteTerminals> terminals;
     FrameHost host;
@@ -82,7 +83,7 @@ struct Window {
         prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        ui = createUi(tree);
         PrKitTheme theme = windowTheme(fonts, false);
         kit = prKitCreate(ui, &theme);
         view.model = &model;
@@ -103,7 +104,7 @@ struct Window {
         view.terminals = nullptr;
         terminals.reset();
         prKitDestroy(kit);
-        prUiDestroy(ui);
+        destroyUi(ui);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);
@@ -138,6 +139,7 @@ struct Window {
                 .background = PrKitBackground(PrKitBackground_App)});
             w.host.buildAbove(w.kit, root, PrVec2{w.extent.x, w.extent.y - r.cover});
         }, &round);
+        presentUi(ui);
         const PrAppOutput out = prUiOutput(ui);
         keyboard = out.hasTextInput;
         wantsFrame = out.wantsFrame;
