@@ -86,6 +86,7 @@ struct Window {
     FakeSecrets secrets;
     FakeServerChoice server;
     double time = 1000;
+    PrAppUserPreferences preferences{};
     PrVec2 extent;
     std::string current = "a1";
     std::string catalog;
@@ -162,7 +163,7 @@ struct Window {
         time += kFrame;
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
         PrUiFrameDesc desc{.time = time, .delta = kFrame, .extent = extent, .maxRounds = 4,
-            .display = prAppDisplayDefault(), .preferences = {}};
+            .display = prAppDisplayDefault(), .preferences = preferences};
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Window& w = *static_cast<Window*>(context);
             const PrLayoutNode root = prKitPanel(w.kit, kPrLayoutNodeNone, {}, PrKitPanelStyle{
@@ -395,7 +396,11 @@ bool coversBand(const Window& w, PrLayoutNode node, const PrRect& edge, float wi
         const PrRect b = w.bounds(c);
         const bool reaches = b.right > b.left && b.bottom > b.top && (b.left < edge.left + width - 0.5f ||
             b.top < edge.top + width - 0.5f || b.right > edge.right - width + 0.5f || b.bottom > edge.bottom - width + 0.5f);
-        if (reaches && paintsFill(w, c)) return true;
+        if (reaches && paintsFill(w, c)) {
+            std::fprintf(stderr, "a fill at (%g, %g)-(%g, %g) covers the outline band of (%g, %g)-(%g, %g)\n", b.left, b.top,
+                b.right, b.bottom, edge.left, edge.top, edge.right, edge.bottom);
+            return true;
+        }
         if (coversBand(w, c, edge, width)) return true;
     }
     return false;
@@ -419,7 +424,9 @@ Outlined outlined(Window& w, const std::string& kind) {
     const bool lamp = d.outlineStyle == PrDrawBorderStyle_Solid && std::fabs(prLayoutUnitToPx(d.outlineWidth) - drawn.width) < 0.01f &&
         color.r == ink.r && color.g == ink.g && color.b == ink.b && color.a == ink.a;
     const PrRect edge = w.bounds(drawn.node);
-    const bool shows = paintsFill(w, drawn.node) && !coversBand(w, drawn.node, edge, drawn.width);
+    const bool face = paintsFill(w, drawn.node);
+    if (!face) std::fprintf(stderr, "%s: the outlined node paints no fill\n", kind.c_str());
+    const bool shows = face && !coversBand(w, drawn.node, edge, drawn.width);
     if (!onCard || !lamp || !shows)
         std::fprintf(stderr, "%s: outline on the card %d, the lamp %d, uncovered on a face %d\n", kind.c_str(), onCard, lamp, shows);
     out.drawn = onCard && lamp && shows;
@@ -430,9 +437,9 @@ Outlined outlined(Window& w, const std::string& kind) {
 
 // Each page, its window made by `open`, at a frame time `at`.
 template <class Open>
-Outlined pageAt(const std::string& kind, double at, Open open, bool idle = true) {
+Outlined pageAt(const std::string& kind, double at, Open open, bool reducedMotion = false) {
     Window w(kSizes[0]);
-    w.look.transcriptStyle.idleAnimations = idle;
+    w.preferences.reducedMotion = reducedMotion;
     open(w);
     w.frames(4);
     w.time = at - kFrame;
@@ -475,31 +482,27 @@ void goldenOutlines() {
             CHECK(page.ink.r == pages[0].ink.r && page.ink.g == pages[0].ink.g && page.ink.b == pages[0].ink.b);
         }
     }
-    // Idle animation off: every page holds the lamp lit, at any time.
+    // No idle animation (reduced motion: view.cpp idleAnimation): every page holds the lamp lit, at any time.
     for (const double at : {1000.0, 1000.375}) {
-        for (const auto& page : {pageAt("help", at, help, false), pageAt("account_modal", at, select, false),
-                                 pageAt("account_selector", at, signedOut, false)}) {
+        for (const auto& page : {pageAt("help", at, help, true), pageAt("account_modal", at, select, true),
+                                 pageAt("account_selector", at, signedOut, true), pageAt("account_dialog", at, account, true)}) {
             CHECK(page.drawn);
             CHECK(page.level == 255);
         }
     }
 }
 
-// The login page: the sign-in card (accountPanel), drawn when the shipped profile gives no selector. Driven directly:
-// the signed-out account's sign-in, with no selector items.
+// The login page: a signed-out account's sign-in, which the shipped profile draws as the signed-out selector
+// ("account_selector"), and a profile with no selector as the sign-in card ("sign_in", accountPanel). Whichever shows
+// draws the outline.
 void loginOutline() {
     Window w(kSizes[0]);
-    w.view.signInAccount = [] { return SignInAccount{"a3", "Spare", "spare@example.test"}; };
     w.current = "a3";
     w.publish();
     w.frames(4);
-    if (w.popup("sign_in") == kPrLayoutNodeNone) {
-        std::fprintf(stderr, "login outline: no sign_in card drawn (account_selector %d)\n",
-            w.popup("account_selector") != kPrLayoutNodeNone);
-        CHECK(w.popup("account_selector") != kPrLayoutNodeNone);
-        return;
-    }
-    CHECK(outlined(w, "sign_in").drawn);
+    const bool card = w.popup("sign_in") != kPrLayoutNodeNone;
+    CHECK(card || w.popup("account_selector") != kPrLayoutNodeNone);
+    CHECK(outlined(w, card ? "sign_in" : "account_selector").drawn);
 }
 
 } // namespace
