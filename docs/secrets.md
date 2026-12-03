@@ -495,7 +495,7 @@ helper or opens a browser by its own path is not measured; the terminal's URL is
 ## Versions
 
 A window, a server and a driver of different versions always work together; the asker learns in one plain answer
-when the secret cannot be asked for.
+when the secret cannot be asked for. Since 2026-12-01 a server refuses a window of state format 5 or older at connect (`docs/formats.md`, "Formats 1 to 5, retired"), so the rows below on windows of 4 or older, and on servers of 4 or older (which every window of 6 already refused), are history; the server keeps the paste fallback while no window that takes a sign-in is linked.
 
 | pairing | what happens |
 |---|---|

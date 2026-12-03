@@ -661,17 +661,15 @@ bool Server::restoreAll(std::string* why) {
     hub_->setDashboards(settings_.dashboards);
     makeBus();
     // The secret dialog (docs/secrets.md): a value goes to its account's file, durable before the asker hears
-    // "stored" (server/secret_files.h); a request is offered to every window whose link reads requests.
+    // "stored" (server/secret_files.h); a request is offered to every linked window.
     secretFs_ = store::make_posix_fs();
     secretFiles_ = std::make_unique<AccountFiles>(*secretFs_, paths_.accounts);
     // A temporary file a write left (a crash, a failure) holds a value no one reads: it goes before anything is asked.
     for (const std::string& line : secretFiles_->sweep()) {
         std::fprintf(stderr, "nexus-server: accounts: %s\n", line.c_str());
     }
-    hub_->secretsWith(secretFiles_.get(), &secretLines_, [this] {
-        return std::any_of(links_.begin(), links_.end(),
-                           [](const Link& l) { return l.link->format() >= sync::kSecretsFormat; });
-    }, [] { return static_cast<std::uint64_t>(nowMs()); });
+    hub_->secretsWith(secretFiles_.get(), &secretLines_, [this] { return !links_.empty(); },
+                      [] { return static_cast<std::uint64_t>(nowMs()); });
     // The accounts and AIs: what the config repository's HEAD holds (server/config_repo.h). The sessions are
     // settled against them before any driver starts.
     config_ = std::make_unique<ConfigRepo>([this] { return dirNow("nexus-config"); });
@@ -1448,9 +1446,8 @@ void Server::control(int fd) {
         return;
     }
     try {
-        // The link's format: the newer one both ends read, the older of the two protos. A window that stated none
-        // reads format 1, and its CONNECT line states none, as it expects; the server's Hello goes back only to a
-        // window that stated one.
+        // The link's format: the newer one both ends read, the older of the two protos (a window below kMinPeer was
+        // refused above). The server's Hello goes back to a window that stated one.
         const std::uint32_t format = sync::linkFormat(helloOf(client).proto, sync::kStateFormat);
         Link s{nextId_++, client.id,
             std::make_unique<link::ServerSession>(hub_->state(), applied, client.next, format, client.udp),

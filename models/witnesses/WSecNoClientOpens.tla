@@ -1,5 +1,5 @@
 --------------------------- MODULE WSecNoClientOpens ---------------------------
-\* Reversed witness: a request opens though no connected window can take it (none connected, or only older ones), and
+\* Reversed witness: a request opens though no connected window can take it (none connected), and
 \* its asker waits out the deadline for a dialog nobody sees. AskNeedsTaker must reject it.
 EXTENDS MCSecrets
 

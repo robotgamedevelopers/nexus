@@ -149,7 +149,7 @@ std::string actionFrame(const sync::Action& action) {
 bool readAction(const std::string& body, sync::Action* out, std::string* why) {
     std::vector<sync::Action> actions;
     try {
-        actions = sync::Actions::parse(body, sync::kStateFormat);
+        actions = sync::Actions::parse(body);
     } catch (const std::exception& e) {
         *why = std::string("an action frame that does not parse: ") + e.what();
         return false;

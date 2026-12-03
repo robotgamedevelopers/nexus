@@ -504,15 +504,10 @@ void sessions_open_entry_sends_only_growth() {
     const Sessions a({std::make_shared<const SessionView>(tailFor("ada", t, {}, Tail{}))});
     t.back() = entry(EntryKind::AI, std::string(2000, 'a') + "bcd", false);
     const Sessions b({std::make_shared<const SessionView>(tailFor("ada", t, {}, Tail{}))});
-    // Only the three bytes it grew by, not the 2000 it held: in format 4 a diff also carries schema's table of the
-    // field ids it uses (about 200 bytes), and in format 3 nothing else (under 40).
+    // Only the three bytes it grew by, not the 2000 it held: a diff also carries schema's table of the field ids it
+    // uses (about 200 bytes).
     const std::string d = b.diff_from(a);
     CHECK(d.size() < 400);
-    Sessions a3 = a;
-    Sessions b3 = b;
-    a3.setFormat(3);
-    b3.setFormat(3);
-    CHECK(b3.diff_from(a3).size() < 40);
     Sessions c = a;
     c.apply_string(d);
     CHECK(c == b);
@@ -606,31 +601,8 @@ void sessions_malformed_refused_unchanged() {
             CHECK(a == b);
         }
     }
-    // a diff whose entry numbers run past 2^64 - 1: refused, not read as no entries
-    {
-        Writer w;
-        w.u64(1);
-        w.u64(1);
-        w.byte(1);
-        for (const char* s : {"ada", "claude", "", "", ""}) {
-            w.str(s);
-        }
-        w.u64(~std::uint64_t(0));   // first
-        w.u64(~std::uint64_t(0));   // k
-        w.u64(1);                   // one entry, which k + 1 would wrap past
-        w.byte(1);                  // then a queue of none, where the entry should be
-        w.u64(0);
-        Sessions a = b;
-        a.setFormat(3);
-        bool threw = false;
-        try {
-            a.apply_string(w.take());
-        } catch (const BadDiff&) {
-            threw = true;
-        }
-        CHECK(threw && a == b);
-    }
-    // the same in format 4, as schema's table: well formed, and refused for what it says
+    // a diff whose entry numbers run past 2^64 - 1, as schema's table: well formed, and refused for what it says, not
+    // read as no entries
     {
         const std::string bytes = synctest::craftedOverflowDiff();
         CHECK(!bytes.empty());
@@ -1727,33 +1699,10 @@ void sessions_activity_and_tool_lines() {
     CHECK(!d.empty());
     c.apply_string(d);
     CHECK(c == b && c.find(sid("ada"))->activity == Activity::Down);
-    // In format 3 the two whole diffs differ in one byte, the activity's: Down is 2. 3 is an activity this build does
-    // not know (a later server's): it reads busy, the AI neither idle nor down, and the diff is not refused. (In
-    // format 4 an activity a later version adds reads busy too: wire_unit_versions.)
-    Sessions a3 = a;
-    Sessions b3 = b;
-    a3.setFormat(3);
-    b3.setFormat(3);
-    std::string later = b3.init_diff();
-    const std::string good = a3.init_diff();
-    std::size_t at = later.size();
-    for (std::size_t i = 0; i < later.size() && i < good.size(); ++i) {
-        if (later[i] != good[i]) {
-            at = i;
-            break;
-        }
-    }
-    CHECK(at < later.size() && later[at] == 2);
-    if (at < later.size()) {
-        later[at] = 3;
-        Sessions e;
-        e.setFormat(3);
-        e.apply_string(later);
-        CHECK(e.find(sid("ada")) != nullptr && e.find(sid("ada"))->activity == Activity::Busy);
-    }
+    // An activity a later version adds reads busy: wire_unit_versions.
 }
 
-// The two states of the format 1 fixtures (fixtures/main_state_fixture.cpp builds the same).
+// Two sessions, ada with an open reply and a queued prompt and bo idle, for the state file tests.
 Sessions mainState(const std::string& open) {
     const std::vector<EntryRef> ada = {entry(EntryKind::Person, "Why did the nightly go red?"),
         entry(EntryKind::AI, "Looking at the log."), entry(EntryKind::Notice, "Stopped.")};
@@ -1768,50 +1717,6 @@ std::string fixture(const std::string& name) {
     std::ifstream in(std::string(NEXUS_SYNC_FIXTURES) + "/" + name, std::ios::binary);
     CHECK(static_cast<bool>(in));
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
-
-// Format 6 drops format 5's bus message folds (docs/formats.md), and each reads the other through: a format 5
-// server's state with folds in it (bytes main wrote at format 5, fixtures/main_folds_fixture.cpp) reads whole, the
-// folds skipped and counted; a format 5 window's SetFold reads as an unknown kind, which the server counts and
-// refuses alone, and the Send after it is applied. The folds never stop a link: a server of 6 serves a window of 5,
-// and a window of 6 with a floor of 1 (one from before Hello.schema) links to a server of 5. This build's window
-// refuses a server of 5 for another reason, the action kinds it may drop (kOldestServer, formats_test.cpp).
-void folds_from_format_5() {
-    static_assert(kStateFormat >= 6 && kMinPeer == 1);
-    CHECK(linkFormat(5, kStateFormat) == 5 && linkFormat(kStateFormat, 5) == 5);
-    CHECK(refusalOfWindow(Hello{5, 1}).empty() && refusalOfServer(Hello{5, 1}, Hello{6, 1}).empty());
-    CHECK(!refusalOfServer(Hello{5, 1}).empty());
-    CHECK(refusalOfWindow(kHello, Hello{5, 1}).empty() && refusalOfServer(kHello, Hello{5, 1}).empty());
-
-    Sessions state;
-    state.setFormat(5);
-    state.apply_string(fixture("main-5-folds.init"));
-    const SessionView* v = state.find(3);
-    CHECK(v != nullptr && v->entries.size() == 2);
-    if (v != nullptr && v->entries.size() == 2) {
-        CHECK(v->entries[0]->kind == EntryKind::Bus && v->entries[0]->text == "nexus/emma\nStatus\n\nAll green.");
-        CHECK(v->entries[1]->kind == EntryKind::AI && v->entries[1]->text == "ok");
-    }
-    CHECK(state.unknown() > 0);     // the folds, skipped and counted
-
-    std::vector<Action> up = Actions::parse(fixture("main-5-setfold.actions"), 5);
-    CHECK(up.size() == 2);
-    if (up.size() != 2) return;
-    CHECK(up[0].num == 1 && up[0].kind == ActionKind::Unknown);
-    CHECK(up[1].num == 2 && up[1].kind == ActionKind::Send && up[1].text == "hello");
-
-    MemoryStore store;
-    Hub hub(store);
-    withSessions(hub, {"ada"});
-    const SessionId ada = sid("ada");
-    const SessionView before = *hub.state().find(ada);
-    std::string why;
-    up[0].session = ada;
-    up[1].session = ada;
-    CHECK(!hub.apply(up[0], &why, "w") && why.find("does not know") != std::string::npos);
-    CHECK(store.applied("w") == 1);            // counted, so the window's numbers stay unbroken
-    CHECK(*hub.state().find(ada) == before);   // and nothing of the session changed
-    CHECK(hub.apply(up[1], &why, "w") && store.applied("w") == 2);
 }
 
 // The mirror gives each entry its index on the server (Entry::origin, 1 + the index; 0 for the window's own), which
@@ -1831,150 +1736,15 @@ void mirror_gives_each_entry_its_server_index() {
     CHECK(t[0].origin == 0 && t[1].origin == 5 && t[2].origin == 6 && t[2].kind == EntryKind::Bus);
 }
 
-// Format 1 is what a nexus from before formats sends and reads, byte for byte: this build reads the bytes main wrote
-// (an older server's state, in a newer window), and writes, for a link of format 1, the very bytes main writes (a
-// newer server's state, in an older window). A session of format 1 reads idle; a tool line goes to it as the AI's
-// text and its activity not at all.
-void state_format_1_from_main() {
-    const std::string init = fixture("main-state-1.init");
-    const std::string grow = fixture("main-state-1.grow");
-    Sessions before = mainState("The nightly");
-    Sessions after = mainState("The nightly went red in the link walk");
-    Sessions read;
-    read.setFormat(1);
-    read.apply_string(init);
-    CHECK(read == before);
-    read.apply_string(grow);
-    CHECK(read == after);
-    CHECK(read.find(1)->activity == Activity::Idle);
-    before.setFormat(1);
-    after.setFormat(1);
-    CHECK(before.init_diff() == init);
-    CHECK(after.diff_from(before) == grow);
-    // What format 1 cannot carry.
-    SessionView v = tailFor("ada", {entry(EntryKind::Tool, "Read: a file")}, {}, Tail{});
-    v.activity = Activity::Busy;
-    Sessions tool({std::make_shared<const SessionView>(v)});
-    tool.setFormat(1);
-    Sessions old;
-    old.setFormat(1);
-    old.apply_string(tool.init_diff());
-    CHECK(old.find(sid("ada"))->entries[0]->kind == EntryKind::AI);
-    CHECK(old.find(sid("ada"))->entries[0]->text == "Read: a file");
-    CHECK(old.find(sid("ada"))->activity == Activity::Idle);
-}
-
-// A reader of format 2 reads a later format: what that format adds after the fields it knows, in an entry's frame, a
-// session's frame or after the sessions, is skipped; an entry kind it does not know reads as a notice (a plain dim
-// line), and an activity it does not know as busy.
-void state_format_2_reads_later_formats() {
-    Writer entry1;
-    entry1.byte(9);             // a kind of a later format
-    entry1.byte(1);             // closed
-    entry1.u64(0);
-    entry1.str("a line of a kind this build does not know");
-    entry1.str("a field a later format adds to an entry");
-    Writer session;
-    for (const char* s : {"ada", "claude", "", "", ""}) {
-        session.str(s);
-    }
-    session.byte(7);            // an activity of a later format
-    session.u64(0);             // first
-    session.u64(0);             // from entry 0
-    session.u64(1);             // one entry
-    session.str(entry1.take());
-    session.byte(1);            // the queue
-    session.u64(1);
-    session.str("queued");
-    session.str("studio");      // the instance, appended to format 2 since it began
-    session.u64(42);            // a field a later format adds to a session
-    session.str("more of it");
-    Writer diff;
-    diff.u64(1);
-    diff.u64(1);                // session 1
-    diff.byte(1);
-    diff.str(session.take());
-    const std::string sessions = diff.take();
-    // Format 2: what follows the sessions is a later format's, skipped.
-    Sessions s;
-    s.setFormat(2);
-    Writer later;
-    later.str("a field a later format adds after the sessions");
-    s.apply_string(sessions + later.take());
-    // Format 3: the secret requests follow the sessions, each framed, so a field a later format adds to a request, and
-    // one it adds after them, are skipped.
-    Writer request;
-    request.u64(4);
-    request.str("work");
-    request.str("oauth-token");
-    request.u64(1);
-    request.str("ada");
-    request.str("the login expired");
-    request.str("a field a later format adds to a request");
-    Writer requests;
-    requests.u64(1);
-    requests.str(request.take());
-    requests.str("a field a later format adds after the requests");
-    Sessions three;
-    three.setFormat(kSecretsFormat);
-    static_assert(kSecretsFormat == 3 && kTablesFormat == 4);
-    three.apply_string(sessions + requests.take());
-    const std::vector<SecretRequest> asked{SecretRequest{4, "work", "oauth-token", 1, "ada", "the login expired"}};
-    CHECK(three.requests() == asked);
-    CHECK(three.offers().empty());      // formats 1 to 3 carry no sign-in (sync/formats.h)
-    for (const Sessions* read : {&s, &three}) {
-        const SessionView* v = read->find(1);
-        CHECK(v != nullptr);
-        if (v != nullptr) {
-            CHECK(v->info.aiName == "ada" && v->activity == Activity::Busy);
-            CHECK(v->entries.size() == 1 && v->entries[0]->kind == EntryKind::Notice && v->entries[0]->closed);
-            CHECK(v->entries[0]->text == "a line of a kind this build does not know");
-            CHECK(v->queue == std::vector<std::string>{"queued"});
-            CHECK(v->info.instance == "studio");
-        }
-    }
-}
-
-// A session of format 2 as main wrote it before instances (its frame ends with the queue), by hand: AI "ada",
-// account "work", idle, one closed entry of the person's, "hi", and the queue empty. The instance is appended to the
-// frame when given, as this build writes it.
-std::string mainSessionFrame(const std::string* instance) {
-    Writer entry1;
-    entry1.byte(0);             // the person's
-    entry1.byte(1);             // closed
-    entry1.u64(0);
-    entry1.str("hi");
-    Writer session;
-    for (const char* f : {"ada", "claude", "work", "", ""}) {
-        session.str(f);
-    }
-    session.byte(0);            // idle
-    session.u64(0);             // first
-    session.u64(0);             // from entry 0
-    session.u64(1);             // one entry
-    session.str(entry1.take());
-    session.byte(1);            // the queue, changed, empty
-    session.u64(0);
-    if (instance != nullptr) {
-        session.str(*instance);
-    }
-    Writer diff;
-    diff.u64(1);
-    diff.u64(sid("ada"));
-    diff.byte(1);
-    diff.str(session.take());
-    return diff.take();
-}
-
-// The server's dashboards cross the wire as SessionsDiff.dashboards, appended to the tables (format 4 on): whole in
+// The server's dashboards cross the wire as SessionsDiff.dashboards, appended to the tables: whole in
 // every diff, read back as sent and in order, for none, one and several; equal states diff to nothing, and a change to
-// the list alone (an address, a name, the order, one fewer) makes a diff; a link of format 3 or older carries none.
+// the list alone (an address, a name, the order, one fewer) makes a diff.
 void sessions_dashboards_appended() {
     using List = std::vector<Dashboard>;
     const List one{{"Dashboard", "http://100.64.0.1:8080/"}};
     const List several{{"Dashboard", "http://100.64.0.1:8080/"}, {"Build farm", "https://ci.example/board"},
         {"\xc3\x9c" "n\xc3\xaf" "code", "http://h:1/"}};
-    for (std::uint32_t format : {kTablesFormat, kStateFormat}) {
+    for (std::uint32_t format : {kMinPeer, kStateFormat}) {
         for (const List& list : {List{}, one, several}) {
             Sessions a;
             a.setFormat(format);
@@ -2007,20 +1777,10 @@ void sessions_dashboards_appended() {
             at = changed;
         }
     }
-    Sessions a;
-    a.setFormat(3);
-    a.setDashboards(several);
-    Sessions b;
-    b.setFormat(3);
-    b.apply_string(a.init_diff());
-    CHECK(b.dashboards().empty());
 }
 
-// The instance crosses the wire as a field appended to format 2's session frame, so no format number changed: a
-// diff main wrote before instances (old to new) reads each session on no instance, its AI's default; this build's
-// diff is main's with the instance at the frame's end (new to old: a reader from before skips it, as format 2's readers
-// skip what a frame adds); a diff that sends one session carries its instance, and a kept one keeps its own; and a
-// window of format 1 is sent no instance, byte for byte main's (fixtures/main-state-1.init).
+// The instance crosses the wire with its session: a diff that sends one session carries its instance, and a kept one
+// keeps its own.
 void sessions_instance_appended() {
     auto with = [](const std::string& ada, const std::string& bo) {
         std::vector<SessionRef> v;
@@ -2031,26 +1791,9 @@ void sessions_instance_appended() {
         }
         return Sessions(std::move(v));
     };
-    // Main's bytes are format 2's: a link agrees its format, so they are read in format 2.
-    Sessions read;
-    read.setFormat(2);
-    read.apply_string(mainSessionFrame(nullptr));
-    const SessionView* a = read.find(sid("ada"));
-    CHECK(a != nullptr && a->info.account == "work" && a->info.instance.empty());
-    CHECK(a != nullptr && a->entries.size() == 1 && a->entries[0]->text == "hi");
-    // New to old: this build's bytes are main's, the instance appended inside the frame.
     SessionView one = tailOf(sid("ada"), SessionInfo{"ada", "claude", "work", "", "", "studio"},
         {entry(EntryKind::Person, "hi")}, {}, Tail{});
     Sessions b({std::make_shared<const SessionView>(one)});
-    const std::string studio = "studio";
-    // In format 3 the secret requests follow, none here.
-    Writer none;
-    none.u64(0);
-    b.setFormat(3);
-    CHECK(b.init_diff() == mainSessionFrame(&studio) + none.take());
-    b.setFormat(2);
-    CHECK(b.init_diff() == mainSessionFrame(&studio));
-    b.setFormat(kStateFormat);
     Sessions c;
     c.apply_string(b.init_diff());
     CHECK(c == b && c.find(sid("ada"))->info.instance == "studio");
@@ -2062,26 +1805,16 @@ void sessions_instance_appended() {
     CHECK(d == both);
     d.apply_string(moved.diff_from(both));
     CHECK(d == moved && d.find(sid("bo"))->info.instance == "laptop" && d.find(sid("ada"))->info.instance == "studio");
-    // Format 1: no instance, main's bytes exactly.
-    const Sessions mainOne = mainState("The nightly");
-    std::vector<SessionRef> placed;
-    for (const SessionRef& r : mainOne.sessions()) {
-        SessionView v = *r;
-        v.info.instance = "studio";
-        placed.push_back(std::make_shared<const SessionView>(std::move(v)));
-    }
-    Sessions withInstances(std::move(placed));
-    withInstances.setFormat(1);
-    CHECK(withInstances.init_diff() == fixture("main-state-1.init"));
 }
 
-// The link's format is the older of the two stated, and a floor refuses an older end in one plain line; no format is
-// refused today.
+// The link's format is the older of the two stated, and a floor refuses an older end in one plain line: below 6 today
+// (kMinPeer).
 void link_formats_agree() {
     CHECK(linkFormat(1, kStateFormat) == 1);
     CHECK(linkFormat(kStateFormat, 1) == 1);
     CHECK(linkFormat(kStateFormat + 5, kStateFormat) == kStateFormat);
-    CHECK(windowRefusal(1).empty() && serverRefusal(1).empty());
+    CHECK(!windowRefusal(kMinPeer - 1).empty() && !serverRefusal(kMinPeer - 1).empty());
+    CHECK(windowRefusal(kMinPeer).empty() && serverRefusal(kMinPeer).empty());
     CHECK(windowRefusal(kStateFormat).empty() && serverRefusal(kStateFormat).empty());
     const std::string window = windowRefusal(1, 2);
     CHECK(window.find("too old") != std::string::npos && window.find('\n') == std::string::npos);
@@ -2119,11 +1852,10 @@ void hello_min_peer() {
     const std::string fromServer = refusalOfWindow(strictWindow, Hello{4, 1});
     CHECK(fromWindow.find("nexus-server is too old") == 0 && fromWindow == fromServer);
     CHECK(refusalOfServer(Hello{5, 1}, strictWindow).empty());
-    // An end from before Hello: it speaks the format it stated, and works with every older one. This build's server
-    // serves such a window; this build's window refuses such a server (below kOldestServer), and a window as old
-    // as it links to it.
+    // An end from before Hello: it speaks the format it stated, and works with every older one. This build refuses it
+    // either way round (below kMinPeer and kOldestServer); two such ends would link to each other.
     CHECK(statedFormat(0) == (Hello{1, 1}) && statedFormat(3) == (Hello{3, 1}));
-    CHECK(refusalOfWindow(statedFormat(0)).empty() && !refusalOfServer(statedFormat(3)).empty());
+    CHECK(!refusalOfWindow(statedFormat(0)).empty() && !refusalOfServer(statedFormat(3)).empty());
     CHECK(refusalOfServer(statedFormat(3), statedFormat(3)).empty());
     // The text form.
     Hello read;
@@ -2272,7 +2004,7 @@ void format4_read_caps() {
     for (std::size_t i = 0; i < many.sessions.size(); ++i) {
         many.sessions[i].id = i + 1;
     }
-    const std::string crafted = codec::writeTables(many, kStateFormat);
+    const std::string crafted = codec::writeTables(many);
     CHECK(crafted.size() <= codec::kMaxDiffBytes);
     int unknown = 0;
     CHECK(refusedAsBadDiff([&] { (void)codec::readTables(crafted, &unknown); }, past));
@@ -2281,7 +2013,7 @@ void format4_read_caps() {
     CHECK(refusedAsBadDiff([&] { small.apply_string(crafted); }, past));
     CHECK(small == kept);
 
-    // The sign-in's field (format 5) under the same caps. A flow that is an id alone is 12 bytes and loads into 56
+    // The sign-in's field under the same caps. A flow that is an id alone is 12 bytes and loads into 56
     // (with code_wanted and cancel_supported; measured: 300,000 of them, 3,600,036 bytes, load into 16,800,104), so near
     // kMaxDiffBytes the flows pass kMaxReadBytes: 280,000 read, as any diff under both caps does; 300,000, under the
     // link's cap, are past what one read allocates and are refused; 350,000 (4,200,036 bytes) are longer than the link
@@ -2292,7 +2024,7 @@ void format4_read_caps() {
         for (std::size_t i = 0; i < count; ++i) {
             flows.offers[i].id = i + 1;
         }
-        return codec::writeTables(flows, kSignInFormat);
+        return codec::writeTables(flows);
     };
     const std::string within = flowsOf(280000);
     CHECK(within.size() <= codec::kMaxDiffBytes);
@@ -2464,8 +2196,7 @@ void format4_read_fuzz() {
                 if (!got.empty()) {
                     int unknown = 0;
                     const std::vector<Action> again =
-                        codec::readActionsTables(codec::writeActionsTables(got.front().num, got, 0, kStateFormat),
-                            kStateFormat, &unknown);
+                        codec::readActionsTables(codec::writeActionsTables(got.front().num, got, 0), &unknown);
                     CHECK(again == got);
                 }
                 w.apply_string(m);
@@ -2484,15 +2215,15 @@ void format4_read_fuzz() {
     CHECK(accepted > 0 && refused > 0);
 }
 
-// A state file says its format and is read in it: this build's round trip; one of format 1 (main's bytes); one of a
-// later format read as this build reads a later server's; and refused, in one line, what is not a state file.
+// A state file says its format and is read in it: this build's round trip; one of a later format read as this build
+// reads a later server's; and refused, in one line, what is not a state file, and a state below the floor (kMinPeer).
 void state_files() {
     Sessions busy = mainState("The nightly");
     std::string why;
     Sessions read;
     CHECK(stateFile(busy).rfind("nexus-state " + std::to_string(kStateFormat) + "\n", 0) == 0);
     CHECK(readStateFile(stateFile(busy), &read, &why) && read == busy);
-    CHECK(readStateFile("nexus-state 1\n" + fixture("main-state-1.init"), &read, &why) && read == busy);
+    CHECK(readStateFile("nexus-state 6\n" + busy.init_diff(), &read, &why) && read == busy);
     CHECK(readStateFile("nexus-state 9\n" + busy.init_diff(), &read, &why) && read == busy);
     for (const std::string& bad : {std::string(), std::string("nexus-state\n"), std::string("nexus-state 0\n"),
                                    std::string("nexus-state 2x\n"), busy.init_diff()}) {
@@ -2501,7 +2232,12 @@ void state_files() {
               std::string::npos);
     }
     why.clear();
-    CHECK(!readStateFile("nexus-state 2\nnot a diff", &read, &why) && why.find("not a state of format 2") == 0);
+    CHECK(!readStateFile("nexus-state 6\nnot a diff", &read, &why) && why.find("not a state of format 6") == 0);
+    for (std::uint32_t old = 1; old < kMinPeer; ++old) {
+        why.clear();
+        CHECK(!readStateFile("nexus-state " + std::to_string(old) + "\n" + busy.init_diff(), &read, &why));
+        CHECK(why == "a state of format " + std::to_string(old) + ", older than this build reads (6 on)");
+    }
 }
 
 // The hub's activity of a session: in memory only, Idle until set, refused for a session the store does not hold.
@@ -3149,24 +2885,6 @@ void ais_within_the_caps() {
     CHECK(held == kept);
 }
 
-// The formats before 4 (a window of an older build) carry no list: the server's diff to such a window is byte for
-// byte the one without it, and a state read from it holds none.
-void ais_not_in_older_formats() {
-    for (std::uint32_t format : {std::uint32_t(1), std::uint32_t(2), kSecretsFormat}) {
-        Sessions plain({std::make_shared<const SessionView>(tailOf(1, infoOf("ada"), {}, {}, Tail{}))});
-        plain.setFormat(format);
-        Sessions with = plain;
-        with.setAIs({ServerAI{"ada"}});
-        Sessions empty;
-        empty.setFormat(format);
-        CHECK(with.diff_from(empty) == plain.diff_from(empty));
-        Sessions read;
-        read.setFormat(format);
-        read.apply_string(with.diff_from(empty));
-        CHECK(!read.aisKnown() && read.ais().empty() && read.sessions().size() == 1);
-    }
-}
-
 // The AIs a window shows: the server's list when the state has one, in its order, each once; otherwise the AIs
 // of the state's sessions, in session order, each once, with the model the session names.
 void ais_of_a_state() {
@@ -3731,14 +3449,11 @@ void close_actions_rules() {
     CHECK(actions.size() == 2 && actions[1].kind == ActionKind::Ensure && actions[1].aiName == "ada" &&
           actions[1].session == 0);
     CHECK(closeActions(m, 2, mirror).empty());      // bo shows no session
-    // A close crosses the wire under its own name, and an older link carries it as a stop of no session.
+    // A close crosses the wire under its own name.
     Actions held(1);
     for (const Action& a : actions) held.add(a);
     const auto back = Actions::parse(held.init_diff());
     CHECK(back.size() == 2 && back[0].kind == ActionKind::Close && back[0].session == 1);
-    held.setFormat(2);
-    const auto old = Actions::parse(held.init_diff(), 2);
-    CHECK(old.size() == 2 && old[0].kind == ActionKind::Stop && old[0].session == 0);
 }
 
 // A tab whose session the server closed shows its AI's first session in the state, from that session's start: the
@@ -3862,7 +3577,6 @@ const Case kCases[] = {
     {"hub_primary_requires_an_installer_binding", hub_primary_requires_an_installer_binding},
     {"hub_primary_session", hub_primary_session},
     {"ais_within_the_caps", ais_within_the_caps},
-    {"ais_not_in_older_formats", ais_not_in_older_formats},
     {"ais_of_a_state", ais_of_a_state},
     {"apply_ais_follows_the_list", apply_ais_follows_the_list},
     {"apply_ais_without_a_list_only_adds", apply_ais_without_a_list_only_adds},
@@ -3886,10 +3600,7 @@ const Case kCases[] = {
     {"mirror_signed_out_console", mirror_signed_out_console},
     {"mirror_activity", mirror_activity},
     {"mirror_drops_open_with_the_session", mirror_drops_open_with_the_session},
-    {"state_format_1_from_main", state_format_1_from_main},
-    {"folds_from_format_5", folds_from_format_5},
     {"mirror_gives_each_entry_its_server_index", mirror_gives_each_entry_its_server_index},
-    {"state_format_2_reads_later_formats", state_format_2_reads_later_formats},
     {"link_formats_agree", link_formats_agree},
     {"hello_min_peer", hello_min_peer},
     {"sessions_unknown_kind_is_a_notice", sessions_unknown_kind_is_a_notice},

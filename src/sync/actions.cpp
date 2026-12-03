@@ -18,13 +18,9 @@ bool isSignIn(ActionKind kind) {
         kind == ActionKind::SignInCancel || kind == ActionKind::SignInCode;
 }
 
-// A diff: the number of its first action and the actions from there, one unbroken run, in the link's format
-// (sync/codec.h).
-std::string encode(std::uint64_t start, const std::vector<Action>& held, std::size_t from, std::uint32_t format) {
-    if (format >= kTablesFormat) {
-        return codec::writeActionsTables(start, held, from, format);
-    }
-    return codec::writeActionsLegacy(start, held, from, format);
+// A diff: the number of its first action and the actions from there, one unbroken run (sync/codec.h).
+std::string encode(std::uint64_t start, const std::vector<Action>& held, std::size_t from) {
+    return codec::writeActionsTables(start, held, from);
 }
 
 const char* kindName(ActionKind kind) {
@@ -94,35 +90,32 @@ std::string Actions::diff_from(const Actions& existing) const {
     if (existing.next() < first_)
         throw std::logic_error("Actions::diff_from: this state no longer holds actions " +
             std::to_string(existing.next()) + " to " + std::to_string(first_ - 1) + " that the state diffed from lacks");
-    return encode(existing.next(), *held_, static_cast<std::size_t>(existing.next() - first_), format_);
+    return encode(existing.next(), *held_, static_cast<std::size_t>(existing.next() - first_));
 }
 
 std::string Actions::init_diff() const {
-    return held_->empty() ? std::string() : encode(first_, *held_, 0, format_);
+    return held_->empty() ? std::string() : encode(first_, *held_, 0);
 }
 
-std::vector<Action> Actions::parse(const std::string& diff, std::uint32_t format, int* unknown) {
+std::vector<Action> Actions::parse(const std::string& diff, int* unknown) {
     if (unknown != nullptr) {
         *unknown = 0;
     }
     if (diff.empty())
         return std::vector<Action>();
-    if (format >= kTablesFormat) {
-        int skipped = 0;
-        std::vector<Action> out = codec::readActionsTables(diff, format, &skipped);
-        if (unknown != nullptr) {
-            *unknown = skipped;
-        }
-        return out;
+    int skipped = 0;
+    std::vector<Action> out = codec::readActionsTables(diff, &skipped);
+    if (unknown != nullptr) {
+        *unknown = skipped;
     }
-    return codec::readActionsLegacy(diff, format);
+    return out;
 }
 
 void Actions::apply_string(const std::string& diff) {
     if (closed_ && *closed_) {
         throw BadDiff("the session is shutting down");
     }
-    const std::vector<Action> actions = parse(diff, format_);
+    const std::vector<Action> actions = parse(diff);
     if (actions.empty())
         return;
     if (actions.front().num > next())

@@ -68,34 +68,46 @@ void new_request_states_the_format() {
             "new window-1 12 format", "new window-1 12 13", "news", "new  format 2", ""}) {
         CHECK(!server::parseNewRequest(bad, &read));
     }
-    // No format is refused today; a window stating none is served format 1.
+    // A window below the server's floor (kMinPeer, 6) is refused in one ERROR line that says to update nexus: one
+    // stating none (from before formats, read as format 1), and each format from 1 to 5.
     server::Client none;
-    CHECK(server::formatRefusalReply(none).empty());
+    const std::string noneRefused = server::formatRefusalReply(none);
+    CHECK(noneRefused.find("ERROR This window is too old for nexus-server") == 0);
+    CHECK(noneRefused.find("update nexus.") != std::string::npos && noneRefused.find('\n') == std::string::npos);
+    for (std::uint32_t f = 1; f < sync::kMinPeer; ++f) {
+        none.format = f;
+        CHECK(server::formatRefusalReply(none).find("ERROR This window is too old for nexus-server") == 0);
+    }
     none.format = 1;
-    CHECK(server::formatRefusalReply(none).empty());
     CHECK(server::helloOf(none) == sync::statedFormat(1));
     // A window of Hello states it after the format; the server reads it back, and decides on it.
     server::Client hello;
     hello.id = "window-1";
     hello.next = 12;
-    hello.format = 4;
+    hello.format = 6;
     hello.hasHello = true;
-    hello.hello = sync::Hello{4, 1};
+    hello.hello = sync::Hello{6, 1};
     const std::string asked = server::newRequest(hello);
-    CHECK(asked == "new window-1 12 format 4 hello " + sync::helloText(sync::Hello{4, 1}));
+    CHECK(asked == "new window-1 12 format 6 hello " + sync::helloText(sync::Hello{6, 1}));
     CHECK(server::parseNewRequest(asked, &read));
-    CHECK(read.id == "window-1" && read.next == 12 && read.format == 4 && read.hasHello);
-    CHECK(read.hello == (sync::Hello{4, 1}) && server::helloOf(read) == read.hello);
+    CHECK(read.id == "window-1" && read.next == 12 && read.format == 6 && read.hasHello);
+    CHECK(read.hello == (sync::Hello{6, 1}) && server::helloOf(read) == read.hello);
     CHECK(server::formatRefusalReply(read).empty());
+    // A window of 5 that states its Hello is refused alike.
+    server::Client five = hello;
+    five.format = 5;
+    five.hello = sync::Hello{5, 1};
+    CHECK(server::formatRefusalReply(five).find(
+        "ERROR This window is too old for nexus-server (it reads state format 5") == 0);
     for (const std::string& bad : {std::string("new hello"), std::string("new format 4 hello"),
                                    std::string("new format 4 hello zz"), std::string("new format 4 hello 00"),
                                    "new format 4 hello " + sync::helloText(sync::Hello{0, 1}),
                                    "new hello " + sync::helloText(sync::Hello{4, 1}) + " format 4"}) {
         CHECK(!server::parseNewRequest(bad, &read));
     }
-    // min_peer: a server that works only with windows from proto 5 refuses this one in one ERROR line, which says
+    // min_peer: a server that works only with windows from proto 7 refuses this one in one ERROR line, which says
     // what to do; a window whose own min_peer this server is below is refused too, so it hears why at once.
-    const std::string refused = server::formatRefusalReply(hello, sync::Hello{6, 5});
+    const std::string refused = server::formatRefusalReply(hello, sync::Hello{7, 7});
     CHECK(refused.find("ERROR This window is too old") == 0 && refused.find("update nexus.") != std::string::npos);
     CHECK(refused.find('\n') == std::string::npos);
     server::Client picky = hello;

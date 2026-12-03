@@ -20,9 +20,10 @@
 (* build (the last release) as the design law says it must be: its        *)
 (* window's floor is the first format that carries out all it sends      *)
 (* (Law's WFloor = Acts: TraceActs, the code's kActsFormat, at or below    *)
-(* its own format) and its server serves every older window (SFloor = 1), *)
-(* not as the data says, so code that drifts from the law decides other   *)
-(* than the spec and is rejected.                                         *)
+(* its own format), not as the data says, so code that drifts from the   *)
+(* law decides other than the spec and is rejected. Its server's floor   *)
+(* is the data's (kMinPeer), which the law bounds: never above its own   *)
+(* format nor the format of the release before it (SwapLinks).           *)
 (*                                                                         *)
 (* Each record after the first must be one step of Hello's Next from the  *)
 (* one before, or no change at all. The decision's safety properties are  *)
@@ -35,8 +36,9 @@ VARIABLES w, s, outcome, side, said, format, l
 
 Last == CHOOSE r \in TraceReleases : \A q \in TraceReleases : q <= r
 ASSUME TraceActs <= TraceProto[Last]
+ASSUME TraceSFloor[Last] <= TraceProto[Last] /\ TraceSFloor[Last] <= TraceProto[Last - 1]
 LawWFloor == [r \in TraceReleases |-> IF r = Last THEN TraceActs ELSE TraceWFloor[r]]
-LawSFloor == [r \in TraceReleases |-> IF r = Last THEN 1 ELSE TraceSFloor[r]]
+LawSFloor == TraceSFloor
 
 D == INSTANCE Hello WITH Releases <- TraceReleases, Proto <- TraceProto, WFloor <- LawWFloor,
     SFloor <- LawSFloor, Adds <- [r \in TraceReleases |-> {}]
@@ -83,4 +85,5 @@ Agreed == D!Agreed
 SameLinks == D!SameLinks
 OlderFormat == D!OlderFormat
 LinkWithinBounds == D!LinkWithinBounds
+SwapLinks == D!SwapLinks
 =============================================================================

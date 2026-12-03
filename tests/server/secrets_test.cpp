@@ -446,42 +446,24 @@ void prompt() {
 void codecs() {
     const sync::Action a = answer(7, kValue);
     CHECK(!leaks(sync::describe(a)) && holds(sync::describe(a), "7"));
-    // Format 3: the answer and the cancel both cross, the value only in the answer.
+    // The answer and the cancel both cross, the value only in the answer.
     sync::Actions mine(1);
-    mine.setFormat(sync::kSecretsFormat);
     sync::Actions base(1);
-    base.setFormat(sync::kSecretsFormat);
     mine.add(a);
     mine.add(cancel(8));
-    const std::vector<sync::Action> got = sync::Actions::parse(mine.diff_from(base), sync::kSecretsFormat);
+    const std::vector<sync::Action> got = sync::Actions::parse(mine.diff_from(base));
     CHECK(got.size() == 2);
     if (got.size() == 2) {
         CHECK(got[0].kind == sync::ActionKind::SecretAnswer && got[0].request == 7 && got[0].secret.bytes() == kValue);
         CHECK(got[1].kind == sync::ActionKind::SecretCancel && got[1].request == 8 && got[1].secret.empty());
     }
-    // Format 2, which cannot carry it: a stop naming session 0, which every server refuses; the value never leaves.
-    sync::Actions old(1);
-    old.setFormat(2);
-    sync::Actions oldBase(1);
-    oldBase.setFormat(2);
-    old.add(a);
-    const std::string wire2 = old.diff_from(oldBase);
-    CHECK(!leaks(wire2));
-    const std::vector<sync::Action> got2 = sync::Actions::parse(wire2, 2);
-    CHECK(got2.size() == 1 && got2[0].kind == sync::ActionKind::Stop && got2[0].session == 0 && got2[0].secret.empty());
-    // The requests down: in format 3 with the state, in format 2 not at all.
+    // The requests down, with the state.
     sync::Sessions s;
     s.setRequests({sync::SecretRequest{4, "a1", kToken, 1, "f", "the login expired"}});
-    sync::Sessions three;
-    three.apply_string(s.init_diff());
-    CHECK(three.requests() == s.requests() && three == s);
-    sync::Sessions s2 = s;
-    s2.setFormat(2);
-    sync::Sessions two;
-    two.setFormat(2);
-    two.apply_string(s2.init_diff());
-    CHECK(two.requests().empty());
-    // A format 3 state cut anywhere is refused, unchanged.
+    sync::Sessions read;
+    read.apply_string(s.init_diff());
+    CHECK(read.requests() == s.requests() && read == s);
+    // A state cut anywhere is refused, unchanged.
     const std::string d = s.init_diff();
     for (std::size_t n = 1; n < d.size(); ++n) {
         sync::Sessions t;
@@ -830,22 +812,18 @@ void flush(Server& s, std::vector<Window>& windows, Outputs& out) {
         out.add("the state sent to " + w.name, diff);
         out.add("the state sent to " + w.name + " from nothing", state.init_diff());
         w.got.apply_string(diff);
-        if (w.got.format() >= sync::kSecretsFormat) {
-            w.prompt.received(w.got.requests());
-        }
+        w.prompt.received(w.got.requests());
     }
 }
 
-// The window sends its action as the link does: encoded in its format, parsed by the server and applied.
+// The window sends its action as the link does: encoded, parsed by the server and applied.
 void send(Server& s, const Window& w, sync::Action action, std::uint64_t num, Outputs& out) {
     out.add("an action's description", sync::describe(action));
     sync::Actions mine(num);
-    mine.setFormat(w.got.format());
     sync::Actions base(num);
-    base.setFormat(w.got.format());
     mine.add(std::move(action));
     std::string wire = mine.diff_from(base);
-    for (const sync::Action& a : sync::Actions::parse(wire, w.got.format())) {
+    for (const sync::Action& a : sync::Actions::parse(wire)) {
         std::string why;
         s.hub->apply(a, &why, w.name);
         out.add("the hub's reason", why);
@@ -858,13 +836,9 @@ void leak() {
     store::MemFs accountsFs;
     server::AccountFiles keeper(accountsFs, "accounts");
     Outputs out;
-    std::vector<Window> windows(3);
+    std::vector<Window> windows(2);
     windows[0].name = "c1";
     windows[1].name = "c2";
-    windows[2].name = "c3";
-    windows[0].got.setFormat(sync::kSecretsFormat);
-    windows[1].got.setFormat(sync::kSecretsFormat);
-    windows[2].got.setFormat(2);   // a window from before secret requests
     {
         Server s(storeFs, keeper);
         std::string why;
@@ -898,9 +872,6 @@ void leak() {
         flush(s, windows, out);
         send(s, windows[0], answer(2, kOther), 2, out);
         flush(s, windows, out);
-        // The old window's own answer, which its format cannot carry: refused as a stop of session 0.
-        send(s, windows[2], answer(1, kOther), 1, out);
-        flush(s, windows, out);
         // One left open at the end.
         CHECK(s.hub->askSecret(asker(1, 12), "a2", kToken, "once more", &why));
         flush(s, windows, out);
@@ -909,10 +880,6 @@ void leak() {
         flush(s, windows, out);
         out.add("the asker's session", s.transcript(1));
         CHECK(holds(s.transcript(1), "was stored"));
-    }
-    // The old window never received a request.
-    for (const std::string& diff : windows[2].received) {
-        CHECK(!holds(diff, "the login expired"));
     }
     // The store's files on disk, every byte, and the account files beside the one written.
     std::vector<std::string> storeFiles = names(storeFs, "store");

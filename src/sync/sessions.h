@@ -17,10 +17,10 @@
 // saw. The diff from a state that holds an entry still open sends only the text that entry grew by.
 //
 // Across versions: a diff is written in the format of the link it goes on (sync/formats.h, docs/formats.md), which a
-// window and a server of different versions agree on when the link is made: from format 4 schema's SessionsDiff table
-// (schema/Nexus.schema), before it the hand-written formats (sync/codec.h). What a diff says is worked out here, the
-// same in every format; the codec only writes it and reads it back. An entry kind this build does not know shows as a
-// notice and an activity it does not know as busy; neither ever fails the read.
+// window and a server of different versions agree on when the link is made, as schema's SessionsDiff table
+// (schema/Nexus.schema). What a diff says is worked out here; the codec only writes it and reads it back. An entry
+// kind this build does not know shows as a notice and an activity it does not know as busy; neither ever fails the
+// read.
 
 #pragma once
 
@@ -193,14 +193,12 @@ public:
     }
     // The session supplied by the server's primary harness binding, or zero when none is present.
     SessionId primaryChat() const { return primaryChat_; }
-    // The open secret requests (sync/secrets.h), oldest first, after the sessions: from format 3 on the wire, never a
-    // value. A window of an older format receives none.
+    // The open secret requests (sync/secrets.h), oldest first, after the sessions, never a value.
     const std::vector<SecretRequest>& requests() const { return *requests_; }
     void setRequests(std::vector<SecretRequest> requests);
-    // The server's AIs, in its AIs file's order, after the requests: from format 4 on the wire (schema's
-    // SessionsDiff.ais), whole in each diff where they changed and in no other. aisKnown() is false until the
-    // server sets them: in a state from a server before them (or of an older format), and from a server that holds no
-    // AIs file it could read; a window then shows the AIs of the sessions it holds (sync/client.h aisOf).
+    // The server's AIs, in its AIs file's order, after the requests (schema's SessionsDiff.ais), whole in each diff
+    // where they changed and in no other. aisKnown() is false until the server sets them, and from a server that holds
+    // no AIs file it could read; a window then shows the AIs of the sessions it holds (sync/client.h aisOf).
     // Empty and known: the server has none.
     const std::vector<ServerAI>& ais() const { return *ais_; }
     // The list itself, shared by every copy of the state and every state a diff that does not carry the AIs is
@@ -212,19 +210,17 @@ public:
     void clearAIs();
     // The AIs of `from`, known or not, its list shared and not copied.
     void shareAIs(const Sessions& from);
-    // The live sign-in flows (sync/signin.h), by id, after the secret requests: schema's SessionsDiff.signins, on a
-    // link of format 5 or later only (a window of 4 would skip them and never act). The URL is in an offer only in the
-    // state of the link of the window that holds it (Hub::stateFor); never in a state file.
+    // The live sign-in flows (sync/signin.h), by id, after the secret requests: schema's SessionsDiff.signins. The URL
+    // is in an offer only in the state of the link of the window that holds it (Hub::stateFor); never in a state file.
     const std::vector<SignInOffer>& offers() const { return *offers_; }
     void setOffers(std::vector<SignInOffer> offers);
-    // First action from this client still unapplied when the server built this exact state. Zero on older links.
+    // First action from this client still unapplied when the server built this exact state.
     std::uint64_t nextAction() const { return nextAction_; }
     void setNextAction(std::uint64_t next) { nextAction_ = next; }
     // The dashboards the server offers (sync/dashboards.h), in order: one tab each at the head of a window's strip.
-    // On a table link (format 4 on); a link of 1 to 3 carries none, and a window then reads none.
     const std::vector<Dashboard>& dashboards() const { return dashboards_; }
     // The session the server holds this link's window to view (sync/attention.h; 0: none), in the state of that
-    // window's link alone (Hub::stateFor); on a table link (format 4 on).
+    // window's link alone (Hub::stateFor).
     SessionId viewing() const { return viewing_; }
     void setViewing(SessionId session) { viewing_ = session; }
     void setDashboards(std::vector<Dashboard> list) { dashboards_ = std::move(list); }
@@ -246,10 +242,9 @@ public:
     std::uint32_t format() const { return format_; }
     void setFormat(std::uint32_t format) {
         format_ = format;
-        if (format < kSignInFormat) nextAction_ = 0;
     }
     // How many fields and enum values the last diff applied held that this build does not know and skipped (a later
-    // server's: schema's report.unknown, from format 4), so that the window can log them. A copy keeps it; equality
+    // server's: schema's report.unknown), so that the window can log them. A copy keeps it; equality
     // ignores it.
     int unknown() const { return unknown_; }
     bool operator==(const Sessions& x) const;
