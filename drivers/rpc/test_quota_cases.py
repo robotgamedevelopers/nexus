@@ -95,7 +95,8 @@ class ResetIn(unittest.TestCase):
                 self.assertEqual(backends.reset_in(said, NOW), resets)
 
     def test_only_a_whole_notice_in_the_harness_words_is_a_limit(self):
-        notice = "⚠ Individual quota reached. Please upgrade your subscription. Resets in 1h."
+        notice = ("\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits. "
+                  "Resets in 1h.")
         limit = backends.quota_notice("antigravity", notice, NOW)
         self.assertEqual((limit.code, limit.resets_at), ("usage-limit", NOW + 3600))
         for harness, said in (("antigravity", "Individual"), ("antigravity", "Individual quota reached."),
