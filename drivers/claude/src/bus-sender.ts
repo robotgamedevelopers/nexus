@@ -3,8 +3,8 @@ import {spawn} from 'node:child_process';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
-import {z} from 'zod';
 import type {BusQueryArgs} from './protocol.js';
+import {served} from './served.js';
 
 const name = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u;
 export const sendName = 'nexus_bus_send';
@@ -13,33 +13,10 @@ export interface PeerMessage { to: string; subject: string; body: string; reply_
 export type NativeSend = (args: PeerMessage) => Promise<{receipt: string; error: string}>;
 
 export type BusStatus = (query: BusQueryArgs) => Promise<{receipt: string; error: string}>;
-export const whoHelp = 'Action who lists every nexus AI, one line each: name, state (working, idle, down or ' +
-    'configured), pips (the cells of its working strip: its turn plus each child agent or background program) and ' +
-    'how long it has been in that state; then a line per child agent saying what it works on (the label its harness ' +
-    'gave it, or unlabelled). Online AIs come first, then the offline ones with why (never started, driver down ' +
-    'since, signed out, out of credits) and when each was last online; name live or offline gives one half. Then the ' +
-    'AIs outside nexus your message bus roster names. Give name with who for one AI ' +
-    'in full: also its goal, model and effort, account and credits left, the tool it runs, the messages waiting for ' +
-    'it, its restarts today, what it says of itself, its seat and the messages you sent it with their stages. Lines ' +
-    'are tab-separated. Action status sets what friends read of you: text (what you work on, one line) or taking ' +
-    '(open or busy for new work, or clear for both). nexus also tells you of your friends without asking, at the ' +
-    'start of your next turn: action notify shows which kinds you get, and notify with on or off (kinds, comma ' +
-    'separated) turns them on or off: working, stopped, credits, credits-low, online, account, model, human, goal, ' +
-    'compaction, ai-added, ai-removed, restart, delivery, wake-from-others.';
-// The notes verbs (docs/notes.md): timed messages and the board.
-export const notesHelp = 'Timed messages (nexus_bus_send with at or in): scheduled lists yours, cancel (with id) ' +
-    'takes one back. The board, put on and taken off, never delivered: board lists the newest 20 open notes ' +
-    '(Shared, For you, Private), board all every note, taken ones too; board post puts a note on it (text; no to: ' +
-    'the shared board every nexus AI sees; to an AI: that AI\'s part, seen by it and you; to yourself: private; ' +
-    'attach: files from your work directory or tmp, 10 MB each); board read, board save (copies its files into your ' +
-    'work directory, never over one; name, if given, is the file\'s name) and board take (takes it off; on the ' +
-    'shared board anyone may, and exactly one taker wins, so a note can be a task to claim) each take its id.';
 const nativeId = /^nx-[1-9]\d*-[a-f0-9]{32}$/u;
 const notesId = /^n[wb]-(?:[0-9a-f]{16}-)?[1-9]\d{0,18}$/u;
 const whoName = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 const notesActions = ['scheduled','cancel','board','board all','board post','board read','board save','board take'] as const;
-const statusActions = ['who','pending','show agents','show codex-agents','show codex-wake','delivery','status','notify',
-    ...notesActions] as const;
 interface StatusArgs extends BusQueryArgs { taking?: string | undefined; on?: string | undefined; off?: string | undefined }
 // What a notes verb takes beyond itself (docs/notes.md): an id, and for a post its text, recipient and files.
 function notesArgs(a: StatusArgs): string {
@@ -73,19 +50,8 @@ function statusLine(a: StatusArgs): {line: string; problem: string} {
         : on !== undefined ? `notify on ${on}` : off !== undefined ? `notify off ${off}` : action};
 }
 export function nativeBusStatus(query: BusStatus) {
-    return tool('nexus_bus_status', 'See what your friends in nexus are doing, inspect incoming delivery in this ' +
-        'conversation, or ask where a message you sent is (action delivery, with the id its send receipt gave): ' +
-        'queued, delivered in a turn, or wake failed, with the time of each. ' + whoHelp + ' ' + notesHelp, {
-        action: z.enum(statusActions),
-        id: z.string().regex(/^(?:nx-[1-9]\d*-[a-f0-9]{32}|n[wb]-(?:[0-9a-f]{16}-)?[1-9]\d{0,18})$/u).optional(),
-        name: z.string().min(1).max(255).optional(),
-        text: z.string().min(1).max(64 * 1024).optional(),
-        taking: z.enum(['open','busy','clear']).optional(),
-        on: z.string().regex(/^[a-z-]+(?:,[a-z-]+)*$/u).max(256).optional(),
-        off: z.string().regex(/^[a-z-]+(?:,[a-z-]+)*$/u).max(256).optional(),
-        to: z.string().regex(/^(?:nexus\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u).optional(),
-        attach: z.array(z.string().min(1).max(4096)).max(20).optional(),
-    }, async (args) => {
+    return tool(...served('nexus_bus_status'), async raw => {
+        const args = raw as unknown as StatusArgs;
         let q: BusQueryArgs;
         if ((notesActions as readonly string[]).includes(args.action)) {
             const problem = notesArgs(args);
@@ -112,27 +78,15 @@ export function oneLine(text: string): boolean {
     }
     return true;
 }
-const subjectLine = () => z.string().min(1).max(4096).refine(oneLine, 'A subject is one line, with no control characters.');
-// A native send's recipient: an AI of this Nexus by its name or as nexus/<name>, or an AI outside Nexus in the
-// sending AI's bus roster (names through 128 bytes); the server decides which, and refuses any other.
-const nativeTo = /^(?:nexus\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
+const notOneLine = {isError: true, content: [{type: 'text' as const, text: 'A subject is one line, with no control characters.'}]};
 
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
-    return tool(sendName, 'Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus ' +
-        'in your message bus roster; nexus_bus_status who lists them. Use the received message ID to reply into its ' +
-        'original chat. A turn another AI\'s message opens is peer talk: the person does not see it at all, ' +
-        'so answer that AI with this tool, and you may end the turn with no text at all. To ask the person ' +
-        'something from it, end the turn with the question. To have it arrive later, as a turn at that time (never ' +
-        'inside a turn), give at (a UTC time, such as 2026-12-02T16:45Z) or in (a duration, such as 40m, 2h or ' +
-        '1h30m), at most 30 days ahead: to yourself (a wake, a note to your future self) or to one AI of this nexus. ' +
-        'nexus_bus_status scheduled lists them. With key (a slug, such as ci-watch), it replaces a pending one of ' +
-        'yours with that key: set a timer again rather than stacking them.',
-        {to: z.string().regex(nativeTo), subject: subjectLine(), body: z.string().max(1024 * 1024),
-            reply_to: z.string().regex(/^(?:nx-[1-9]\d*-[a-f0-9]{32}|\d+-\d+)$/u).optional(),
-            at: z.string().regex(/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?Z$/u).optional(),
-            in: z.string().regex(/^(?:\d{1,7}[smhd])+$/u).optional(),
-            key: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u).optional()},
-        async (args, extra) => {
+    return tool(...served('nexus_bus_send'),
+        async (raw, extra) => {
+            // As tools.json's nexus_bus_send allows: an AI of this nexus by its name or as nexus/<name>, or an AI
+            // outside nexus in the sending AI's bus roster; the server decides which, and refuses any other.
+            const args = raw as unknown as PeerMessage;
+            if (!oneLine(args.subject)) return notOneLine;
             const timed = args.at !== undefined || args.in !== undefined;
             if (args.key !== undefined && !timed)
                 return {isError: true, content: [{type: 'text' as const, text: 'A key names a timed message; give at or in with it.'}]};
@@ -141,12 +95,12 @@ export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSe
             if (timed && legacy && supportsNative && !supportsNative())
                 return {isError: true, content: [{type: 'text' as const, text: 'A timed message needs a nexus server with native messaging.'}]};
             if (legacy && supportsNative && !supportsNative())
-                return legacy.handler(args, extra);
+                return legacy.handler(raw, extra);
             // A reply to a nova-bus message ("1796003830024-0") goes back over the nova-bus with --re when this AI
             // has a sender grant; without one it is delivered natively with the id kept in the text.
             let message: PeerMessage = args;
             if (args.reply_to && busId.test(args.reply_to)) {
-                if (legacy) return legacy.handler(args, extra);
+                if (legacy) return legacy.handler(raw, extra);
                 const {reply_to, ...rest} = args;
                 message = {...rest, body: `In reply to message bus id ${reply_to}\n\n${rest.body}`};
             }
@@ -161,10 +115,10 @@ export function busSendTool(grant: string) {
     if (parts.length !== 2 || !ai || !name.test(ai) || !endpoint ||
         !/^127\.0\.0\.1:[1-9]\d{0,4}$/u.test(endpoint) || Number(endpoint.split(':')[1]) > 65535)
         throw new Error('Invalid message bus send grant.');
-    return tool(sendName, 'Send a message to a peer from your own registered bus name.',
-        {to: z.string().regex(name), subject: subjectLine(), body: z.string().max(1024 * 1024),
-            reply_to: z.string().regex(/^\d+-\d+$/u).optional()},
-        async ({to, subject, body, reply_to}) => {
+    return tool(...served('nexus_bus_send.peer'),
+        async raw => {
+            const {to, subject, body, reply_to} = raw as unknown as PeerMessage;
+            if (!oneLine(subject)) return notOneLine;
             const home = homedir();
             const result = await new Promise<string>((resolve, reject) => {
                 const child = spawn(join(home, '.local/bin/nova-secrets'), ['exec', '--only', 'NOVA_BUS_PASSWORD', '--',

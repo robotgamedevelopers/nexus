@@ -5,11 +5,7 @@ import re
 import subprocess
 import sys
 
-
-# The calls that run a command, and how long the driver waits for each (s): the helper's own limit and a margin.
-# "*" is every action of a helper: nexus-sprint ends any nova-sprint verb itself at 10 minutes (tools/sprint kDeadline).
-LONG_CALLS = {"nexus-reserve": {"run": 10815, "sandbox": 10815}, "nexus-secrets": {"exec": 615, "registry": 615},
-              "nexus-sprint": {"*": 615}}
+from . import served
 
 
 def log_line(helper, arguments, code):
@@ -35,12 +31,14 @@ def started_lines(helper, stderr):
     return "".join(kept)
 
 
-def call(helper, arguments, *context):
+def call(helper, arguments, *context, tool):
+    """One call of `tool` (its key in tools.json, whose timeoutSeconds bounds how long the driver waits for it: the
+    helper's own limit and a margin; nexus-sprint ends any nova-sprint verb itself at 10 minutes, tools/sprint
+    kDeadline) through `helper`."""
     body = json.dumps(arguments, ensure_ascii=False, separators=(",", ":")).encode()
     if len(body) > 1024 * 1024:
         return {"isError": True, "content": [{"type": "text", "text": "Tool request exceeds 1 MiB"}]}
-    calls = LONG_CALLS.get(os.path.basename(str(helper)), {})
-    timeout = calls.get(arguments.get("action"), calls.get("*", 15))
+    timeout = served.timeout(tool, arguments.get("action"))
     proc = subprocess.run([helper, "mcp-call", *context], input=body, env={}, capture_output=True, timeout=timeout)
     # The driver's standard error is the server's log (src/server/drivers.cpp spawns it inheriting descriptor 2).
     print(log_line(helper, arguments, proc.returncode), file=sys.stderr, flush=True)

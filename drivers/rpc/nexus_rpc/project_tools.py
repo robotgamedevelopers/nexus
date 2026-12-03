@@ -1,4 +1,5 @@
 """Per-turn MCP connection to commands run inside the configured project wall."""
+from . import served
 import asyncio
 from contextlib import asynccontextmanager
 import hashlib
@@ -21,9 +22,7 @@ from .git_grant import SOCKET_ROOT, push_guard, with_push_guard
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
-TOOL = {"name": COMMAND, "description": "Run a shell command in your home, the assigned project, with write access: read and edit files, git commit, pull and push, build and test here. Your harness's own shell and file tools may be off in nexus; this one is not.",
-        "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}},
-                        "required": ["command"], "additionalProperties": False}}
+TOOL = served.tool(COMMAND)
 
 
 def permission(params, session, tools):

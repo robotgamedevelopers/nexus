@@ -1,7 +1,8 @@
 // nexus_github and nexus_ssh for a walled Claude AI: GitHub and ssh on the person's own logins, run outside the AI's
 // sandbox. The one implementation is the RPC drivers' (drivers/rpc/nexus_rpc/broker_tools.py: its allowlists, its
 // copies through the AI's home, its log line); this runs it, one call per process, from the build's RPC runtime beside
-// this driver, and lists the tools from the same file it reads (broker_tools.json, copied into dist/src by the build).
+// this driver, and lists the tools from the one definition of every nexus tool (drivers/rpc/nexus_rpc/tools.json,
+// copied into dist/src by the build).
 
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -25,9 +26,14 @@ export interface BrokerSpec {name: string; description: string; inputSchema: Obj
 interface JsonSchema {type?: string; enum?: unknown[]; items?: JsonSchema; minItems?: number; minimum?: number; maximum?: number; description?: string}
 interface ObjectSchema {type: 'object'; properties: Record<string, JsonSchema>; required: string[]; additionalProperties?: boolean}
 
-/** The tools as broker_tools.json lists them. */
-export function brokerSpecs(file = new URL('broker_tools.json', import.meta.url)): BrokerSpec[] {
-    return JSON.parse(readFileSync(file, 'utf8')) as BrokerSpec[];
+/** The tools as tools.json defines them. */
+export function brokerSpecs(file = new URL('tools.json', import.meta.url)): BrokerSpec[] {
+    const served = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Omit<BrokerSpec, 'name'>>;
+    return ['nexus_github', 'nexus_ssh'].map(name => {
+        const spec = served[name];
+        if (!spec) throw new Error(`tools.json: no ${name}`);
+        return {name, description: spec.description, inputSchema: spec.inputSchema};
+    });
 }
 
 function zodOf(s: JsonSchema, where: string): z.ZodType {
@@ -50,7 +56,7 @@ function zodOf(s: JsonSchema, where: string): z.ZodType {
     return s.description ? out.describe(s.description) : out;
 }
 
-/** An input schema of broker_tools.json as the SDK's raw Zod shape; throws on anything it does not read exactly. */
+/** An input schema of tools.json as the SDK's raw Zod shape; throws on anything it does not read exactly. */
 export function zodShape(spec: BrokerSpec): Record<string, z.ZodType> {
     const s = spec.inputSchema as Partial<ObjectSchema>;
     if (s.type !== 'object' || typeof s.properties !== 'object' || !Array.isArray(s.required)) {

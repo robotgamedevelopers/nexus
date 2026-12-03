@@ -3,27 +3,12 @@ for an account it is linked to (docs/secrets.md), as the Claude driver's AI does
 askSecret). The driver writes one ask-secret line and waits for the server's one secret line with its number; the
 value never crosses the driver. models/RpcAskSecret.tla is this state machine: Asker.opened and closed are Open and
 Close, ask is Ask, answer is Answer, and features is Features."""
+from . import served
 import asyncio
 import re
 
 NAME = "nexus_ask_secret"
-# Past the server's 10-minute dialog deadline (docs/secrets.md), so the server's timeout answers first.
-TIMEOUT_SECONDS = 11 * 60
-TOOL = {
-    "name": NAME,
-    "description": ("Ask the person, in the nexus window's secret dialog, to paste a secret for an account this AI is "
-                    "linked to (for a claude account, what is \"oauth-token\"). Writes ask-secret and waits for the "
-                    "person's answer, returning \"stored\" once the file is saved or \"refused: <reason>\" (\"no-client\", "
-                    "\"busy\", \"cancelled\", \"timeout\" or \"malformed\"); the secret value never crosses this tool."),
-    "inputSchema": {"type": "object", "required": ["account", "what", "why"], "additionalProperties": False,
-                    "properties": {
-                        "account": {"type": "string", "description": "The account name in accounts.json (1 to 64 "
-                                                                     "letters, digits, -, _ or .)"},
-                        "what": {"type": "string", "description": "The secret file the account's provider documents "
-                                                                  "(for claude, \"oauth-token\")"},
-                        "why": {"type": "string", "description": "One short line shown in the dialog saying why the "
-                                                                 "secret is needed (at most 200 UTF-8 bytes)"}}},
-}
+TOOL = served.tool(NAME)
 
 # An account's name, and a secret file's: as drivers/claude/src/account.ts isAccountName (it reaches an argv).
 NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")

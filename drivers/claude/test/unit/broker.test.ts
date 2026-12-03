@@ -1,4 +1,4 @@
-// nexus_github and nexus_ssh for a walled Claude AI (src/broker.ts): listed from broker_tools.json, bound by the server,
+// nexus_github and nexus_ssh for a walled Claude AI (src/broker.ts): listed from tools.json, bound by the server,
 // and each call handed to drivers/rpc/nexus_rpc/broker_tools.py's mcp-call. The runner is a fake: no process, clock,
 // socket or network.
 
@@ -54,7 +54,7 @@ void test('a walled Claude AI is served nexus_github and nexus_ssh, bound by the
     assert.equal(admin.host.harness.start.broker, undefined);
 });
 
-void test('the tools are broker_tools.json\'s own, and each call goes to mcp-call with its binding', async () => {
+void test('the tools are tools.json\'s own, and each call goes to mcp-call with its binding', async () => {
     const specs = brokerSpecs();
     assert.deepEqual(specs.map(s => s.name), ['nexus_github', 'nexus_ssh']);
     const bodies: unknown[] = [];
@@ -84,7 +84,7 @@ void test('the tools are broker_tools.json\'s own, and each call goes to mcp-cal
         assert.deepEqual(bodies, [
             {name: 'nexus_ssh', arguments: {action: 'run', host: 'h', command: 'true'}, ...context},
             {name: 'nexus_github', arguments: {args: ['pr', 'list']}, ...context}]);
-        // The schema refuses what broker_tools.json refuses, before any run.
+        // The schema refuses what tools.json refuses, before any run.
         const bad = await client.callTool({name: 'nexus_ssh', arguments: {action: 'delete', host: 'h'}});
         assert.equal(bad.isError, true);
         assert.equal(bodies.length, 2);
