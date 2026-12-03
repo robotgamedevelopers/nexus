@@ -69,24 +69,12 @@ export function nativeBusStatus(query: BusStatus) {
 
 const busId = /^\d+-\d+$/u;
 
-/** Whether a subject is one line: no control character (C0, DEL, C1) and no line or paragraph separator, so that it
- * never starts a line of the prompt it reaches an AI in (src/sync/bus_envelope.h; the server refuses any other). */
-export function oneLine(text: string): boolean {
-    for (const ch of text) {
-        const c = ch.codePointAt(0) ?? 0;
-        if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) return false;
-    }
-    return true;
-}
-const notOneLine = {isError: true, content: [{type: 'text' as const, text: 'A subject is one line, with no control characters.'}]};
-
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
     return tool(...served('nexus_bus_send'),
         async (raw, extra) => {
             // As tools.json's nexus_bus_send allows: an AI of this nexus by its name or as nexus/<name>, or an AI
             // outside nexus in the sending AI's bus roster; the server decides which, and refuses any other.
             const args = raw as unknown as PeerMessage;
-            if (!oneLine(args.subject)) return notOneLine;
             const timed = args.at !== undefined || args.in !== undefined;
             if (args.key !== undefined && !timed)
                 return {isError: true, content: [{type: 'text' as const, text: 'A key names a timed message; give at or in with it.'}]};
@@ -118,7 +106,6 @@ export function busSendTool(grant: string) {
     return tool(...served('nexus_bus_send.peer'),
         async raw => {
             const {to, subject, body, reply_to} = raw as unknown as PeerMessage;
-            if (!oneLine(subject)) return notOneLine;
             const home = homedir();
             const result = await new Promise<string>((resolve, reject) => {
                 const child = spawn(join(home, '.local/bin/nova-secrets'), ['exec', '--only', 'NOVA_BUS_PASSWORD', '--',

@@ -18,11 +18,11 @@ void test('nexus_bus_send takes at or in, not both, and hands either to the serv
         assert.ok(!schema['at']?.safeParse(at).success, at);
     for (const d of ['40m', '2h', '1h30m', '3d', '90s']) assert.ok(schema['in']?.safeParse(d).success, d);
     for (const d of ['40', 'm', '1 h', '-5m', '2w']) assert.ok(!schema['in']?.safeParse(d).success, d);
-    const both = await tool.handler({to: 'ada', subject: 's', body: 'b', at: '2026-12-02T16:45Z', in: '40m'} as never, {});
+    const both = await tool.handler({to: 'ada', subject: 's', body: 'b', at: '2026-12-02T16:45Z', in: '40m'}, {});
     assert.ok(both.isError);
     assert.deepEqual(sent, []);
     const wake = {to: 'ada', subject: 'Check the profile', body: 'It ends at 16:40.', in: '40m'};
-    const answer = await tool.handler(wake as never, {});
+    const answer = await tool.handler(wake, {});
     assert.ok(!answer.isError);
     assert.deepEqual(sent, [wake]);
     // A key (a slug) goes with at or in, to the server, which replaces a pending wake of the same key.
@@ -30,13 +30,13 @@ void test('nexus_bus_send takes at or in, not both, and hands either to the serv
     for (const k of ['CI', '-x', 'a b', 'a'.repeat(65)]) assert.ok(!schema['key']?.safeParse(k).success, k);
     sent.length = 0;
     const keyed = {...wake, key: 'ci-watch'};
-    assert.ok(!(await tool.handler(keyed as never, {})).isError);
-    assert.ok((await tool.handler({to: 'ada', subject: 's', body: 'b', key: 'ci-watch'} as never, {})).isError);
+    assert.ok(!(await tool.handler(keyed, {})).isError);
+    assert.ok((await tool.handler({to: 'ada', subject: 's', body: 'b', key: 'ci-watch'}, {})).isError);
     assert.deepEqual(sent, [keyed]);
     // On a server without native messaging a timed message is refused, never sent now on the old bus.
     let legacyUsed = false;
     const legacy = {handler: () => { legacyUsed = true; return Promise.resolve({content: []}); }} as never;
-    const old = await nativeBusTool(send, legacy, () => false).handler(wake as never, {});
+    const old = await nativeBusTool(send, legacy, () => false).handler(wake, {});
     assert.ok(old.isError);
     assert.equal(legacyUsed, false);
 });
@@ -44,7 +44,7 @@ void test('nexus_bus_send takes at or in, not both, and hands either to the serv
 void test('nexus_bus_status hands the notes verbs to the server with their arguments, and checks them first', async () => {
     const asked: BusQueryArgs[] = [];
     const status = nativeBusStatus(q => { asked.push(q); return Promise.resolve({receipt: 'ok', error: ''}); });
-    const call = async (args: Record<string, unknown>) => status.handler(args as never, {});
+    const call = async (args: Record<string, unknown>) => status.handler(args, {});
     assert.ok(!(await call({action: 'scheduled'})).isError);
     assert.ok(!(await call({action: 'cancel', id: 'nw-4'})).isError);
     assert.ok(!(await call({action: 'board'})).isError);

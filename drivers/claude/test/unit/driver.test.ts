@@ -1629,17 +1629,17 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
         assert.ok(!schema['to']?.safeParse(to).success, to);
     assert.match(nativeBusTool(send).description, /an AI outside nexus in your message bus roster/u);
 
-    const over = await nativeBusTool(send, legacy, () => true).handler(reply as never, {});
+    const over = await nativeBusTool(send, legacy, () => true).handler(reply, {});
     assert.deepEqual(legacyCalls, [reply]);
     assert.deepEqual(sent, []);
     assert.deepEqual(over.content, [{type: 'text', text: 'rowan 1796003958800-0'}]);
 
-    await nativeBusTool(send).handler(reply as never, {});
+    await nativeBusTool(send).handler(reply, {});
     assert.deepEqual(sent, [{to: 'rowan', subject: 'Re: check', body: 'In reply to message bus id 1796003958742-0\n\nAll pass.'}]);
 
     sent.length = 0;
     const native = {...kPeer, reply_to: 'nx-2-' + 'b'.repeat(32)};
-    await nativeBusTool(send, legacy, () => true).handler(native as never, {});
+    await nativeBusTool(send, legacy, () => true).handler(native, {});
     assert.deepEqual(sent, [native]);
     assert.equal(legacyCalls.length, 1);
 });
@@ -1657,12 +1657,12 @@ void test('nexus_bus_status delivery asks where a sent message is, by the id its
     for (const id of ['1796003958742-0', 'nx-3-' + 'a'.repeat(32) + ' who', 'nx-0-' + 'a'.repeat(32)])
         assert.equal(idSchema.safeParse(id).success, false, id);
     const sent = 'nx-3-' + 'a'.repeat(32);
-    const answer = await status.handler({action: 'delivery', id: sent} as never, {});
+    const answer = await status.handler({action: 'delivery', id: sent}, {});
     assert.deepEqual(asked, ['delivery ' + sent]);
     assert.deepEqual(answer.content, [{type: 'text', text: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.'}]);
     assert.ok(!answer.isError);
-    assert.ok((await status.handler({action: 'delivery', id: undefined} as never, {})).isError);
-    assert.ok((await status.handler({action: 'who', id: sent} as never, {})).isError);
+    assert.ok((await status.handler({action: 'delivery', id: undefined}, {})).isError);
+    assert.ok((await status.handler({action: 'who', id: sent}, {})).isError);
     assert.deepEqual(asked, ['delivery ' + sent]);
 });
 
