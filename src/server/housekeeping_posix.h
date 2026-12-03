@@ -1,0 +1,45 @@
+// nexus keeps house: the real part (docs/housekeeping.md). The disk, the processes' working directories, open files and
+// programs, and git, behind housekeeping::Fs; the run's process (`nexus-server housekeep-run`, which the server starts
+// on its timer or when a disk runs low); and the two verbs a person or an AI uses: `housekeep` (a run now, or a dry
+// run) and `housekeeping` (what the last run did).
+
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "server/housekeeping.h"
+
+namespace nexus::housekeeping {
+
+// The real Fs. `busy` are more paths in use (what a live session or job owns, from the server); every process this
+// user may look at counts too: its working directory, its open files and its program.
+std::unique_ptr<Fs> makePosixFs(std::vector<std::string> busy);
+
+// The server policy's decide("housekeeping") (policy/rules/server/housekeeping.star): its context, and its answer read
+// into settings, then floored. An answer that is not an object, or a field of the wrong kind, is refused with why: the
+// caller then runs nothing (never more than the policy says).
+struct PolicyContext {
+    std::string home;
+    std::vector<std::string> aiDirs;   // each AI's own directory on this machine
+    std::vector<std::string> temp;     // the temporary directories (the process wall's)
+};
+std::string policyContext(const PolicyContext& context);
+bool fromPolicy(const std::string& answer, const std::string& home, Settings* settings, std::string* why);
+
+// Free space on the volume of each path (one entry per volume).
+std::vector<Space> spaces(const std::vector<std::string>& paths);
+
+// The files a run writes in the server's directory: one line per directory judged, appended (`housekeeping.log`),
+// and the last run's summary with its lines, replaced whole (`housekeeping.status`).
+inline constexpr const char* kLogName = "housekeeping.log";
+inline constexpr const char* kStatusName = "housekeeping.status";
+
+// `nexus-server housekeep-run <runArgs...> --dir DIR`: one run in this process, niced, writing DIR's two files. Exit 0
+// when nothing failed, 1 when a removal failed, 2 for wrong arguments.
+int runMain(const std::vector<std::string>& args, const std::string& dir);
+// `nexus-server housekeeping`: prints DIR's status (what the last run did, and whether one runs now).
+int statusMain(const std::string& dir);
+
+} // namespace nexus::housekeeping

@@ -539,6 +539,11 @@ public:
     policy::ProcessWall processWall(const policy::WallContext& context, std::string& why) const {
         return policy::processWall(application_, bundlePath_(), context, why);
     }
+    // Housekeeping's settings (policy/rules/server/housekeeping.star, docs/housekeeping.md): the server policy's answer
+    // to `context` (server/housekeeping_posix.h policyContext), as JSON text, or empty and why.
+    std::string housekeeping(const std::string& context, std::string& why) const {
+        return application_.decide(bundlePath_(), "housekeeping", context, why);
+    }
 
     // Called by the server with its validated installer route. The workspace key in instance is the
     // 32-character lowercase hexadecimal fingerprint of that route's workspace. The conversation has no roster row.
