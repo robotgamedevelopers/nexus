@@ -1799,6 +1799,47 @@ class DeliveryQuery(unittest.TestCase):
         self.assertIn("id", text)
 
 
+class LedgerCalls(unittest.TestCase):
+    """nexus_own and nexus_duty (docs/coming-back.md): checked here, then asked of Nexus as one ledger line."""
+
+    def test_fields_are_checked(self):
+        from nexus_rpc.bus_tool import ledger_args, OWN, DUTY
+        self.assertEqual(ledger_args(OWN, {"action": "declare", "what": "bench", "until": "+2h", "how_to_stop": "pkill b"}),
+                         {"action": "declare", "what": "bench", "until": "+2h", "how_to_stop": "pkill b"})
+        self.assertEqual(ledger_args(OWN, {"action": "release", "id": "own-3"}), {"action": "release", "id": "own-3"})
+        self.assertEqual(ledger_args(OWN, {"action": "list"}), {"action": "list"})
+        self.assertEqual(ledger_args(DUTY, {"state": "off", "until": "2026-12-01T18:00:00Z", "note": "reading"}),
+                         {"action": "duty", "state": "off", "until": "2026-12-01T18:00:00Z", "note": "reading"})
+        self.assertEqual(ledger_args(DUTY, {}), {"action": "duty"})
+        for name, bad in ((OWN, {"action": "declare"}), (OWN, {"action": "release"}), (OWN, {"action": "list", "id": "own-1"}),
+                          (OWN, {"action": "release", "id": "own-0"}), (OWN, {"action": "declare", "what": "x", "until": "2h"}),
+                          (OWN, {"action": "list", "until": "+1h"}), (OWN, {"action": "wave"}), (OWN, []),
+                          (DUTY, {"state": "away"}), (DUTY, {"until": "+1h"}), (DUTY, {"state": "on", "extra": "x"}),
+                          ("nexus_other", {"action": "list"})):
+            self.assertIsNone(ledger_args(name, bad), (name, bad))
+
+    def test_the_line_sent_to_nexus(self):
+        turn = driver.Turn.__new__(driver.Turn)
+        asked = []
+
+        async def mail_request(kind, args, result):
+            asked.append((kind, args))
+            return result("Declared own-1: bench.")
+        turn.mail_request = mail_request
+        answer = asyncio.run(turn.ask_ledger("nexus_own", {"action": "declare", "what": "bench"}))
+        self.assertEqual(asked, [("ledger", {"action": "declare", "what": "bench"})])
+        self.assertFalse(answer["isError"])
+        self.assertTrue(asyncio.run(turn.ask_ledger("nexus_own", {"action": "declare"}))["isError"])
+        self.assertEqual(len(asked), 1)
+
+    def test_listed_and_approved_only_with_a_ledger(self):
+        from nexus_rpc import project_tools, codex_account
+        names = lambda **kw: {t["name"] for t in project_tools.listed_tools(**kw)}
+        self.assertNotIn("nexus_own", names(query_bus=True))
+        self.assertTrue({"nexus_own", "nexus_duty"} <= names(query_bus=True, ledger=True))
+        self.assertTrue({"nexus_own", "nexus_duty"} <= set(codex_account.APPROVED_TOOLS))
+
+
 class RpcLines(unittest.TestCase):
     """driver.Rpc.read over an in-memory stream with the driver's line limit: no process, no clock."""
 

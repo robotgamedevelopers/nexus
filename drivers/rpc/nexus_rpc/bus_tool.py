@@ -140,6 +140,40 @@ def status_action(args):
 
 NATIVE_TOOL = served.tool("nexus_bus_send")
 
+# The AI's ledger and presence (docs/coming-back.md): one `ledger` line to the server, answered by bus-result.
+OWN = "nexus_own"
+DUTY = "nexus_duty"
+UNTIL = r"\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+OWN_ID = r"own-[1-9][0-9]*"
+OWN_TOOL = served.tool(OWN)
+DUTY_TOOL = served.tool(DUTY)
+
+
+def ledger_args(name, args):
+    """The fields of the ledger line for a call of nexus_own or nexus_duty, or None for a call that is not one."""
+    if not isinstance(args, dict) or not all(isinstance(v, str) for v in args.values()):
+        return None
+    if "until" in args and not re.fullmatch(UNTIL, args["until"]):
+        return None
+    if name == OWN:
+        action = args.get("action")
+        if set(args) - {"action", "id", "what", "until", "how_to_stop"} or action not in ("declare", "release", "list"):
+            return None
+        if (action == "declare") != ("what" in args) or (action == "release") != ("id" in args):
+            return None
+        if "id" in args and not re.fullmatch(OWN_ID, args["id"]):
+            return None
+        if action != "declare" and ("until" in args or "how_to_stop" in args):
+            return None
+        return dict(args)
+    if name == DUTY:
+        if set(args) - {"state", "until", "note"} or args.get("state", "on") not in ("on", "available", "off"):
+            return None
+        if "state" not in args and args:
+            return None
+        return {"action": "duty", **args}
+    return None
+
 
 def validate(grant):
     ai, _, endpoint = grant.partition("@")

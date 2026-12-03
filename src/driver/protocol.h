@@ -338,8 +338,17 @@ struct House {
     bool operator==(const House&) const = default;
 };
 
+// The AI's nexus_own or nexus_duty (docs/driver-protocol.md, "The ledger"; docs/coming-back.md): written only after a
+// `server` line naming "ledger", answered by one bus-result with the same nonce. `action` is "declare", "release",
+// "list" or "duty"; the other fields as each action takes them, empty when not given.
+struct LedgerQuery {
+    std::uint64_t turn = 0;
+    std::string nonce, action, id, what, until, howToStop, state, note;
+    bool operator==(const LedgerQuery&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, Wake, Busy, GoalReport, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Unknown>;
 
 // ---- Encoding and decoding ----
 

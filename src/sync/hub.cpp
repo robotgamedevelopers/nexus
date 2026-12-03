@@ -173,6 +173,13 @@ std::uint64_t MemoryStore::applied(const std::string& client) const {
     return it == applied_.end() ? 0 : it->second;
 }
 
+std::vector<std::pair<std::string, std::uint64_t>> MemoryStore::appliedFrom(const std::string& prefix) const {
+    std::vector<std::pair<std::string, std::uint64_t>> out;
+    for (auto it = applied_.lower_bound(prefix); it != applied_.end() && it->first.starts_with(prefix); ++it)
+        out.emplace_back(it->first, it->second);
+    return out;
+}
+
 Hub::Hub(SessionStore& store, Limits limits, Responder* responder, std::function<std::string()> bundlePath)
     : store_(store), limits_(limits), responder_(responder), bundlePath_(std::move(bundlePath)) {
     for (SessionId id : store_.ids()) {
@@ -672,6 +679,9 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                     ? "last online " + busSentLine(*f.lastOnlineMs).substr(6)
                     : "not online since this server started " + busSentLine(startedMs_).substr(6));
             }
+            // Its presence, when it said one (docs/coming-back.md).
+            if (const auto presence = presenceOf(f.name); presence.duty != Duty::On || presence.until || !presence.note.empty())
+                head += "\t" + presenceLine(presence, goalClock_());
             line(head);
             if (!named.empty()) {
                 line(f.name + "\tgoal\t" + (f.goal.empty() ? "none" : f.goal));
@@ -1078,6 +1088,10 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
 
     const auto* fr = accounts_ ? accounts_->aiNamed(recipient) : nullptr;
     if (!fr || !responder_) return refuse("The recipient has no configured nexus AI and driver.");
+    // Off duty (docs/coming-back.md): a message over the message bus stays in the recipient's bus inbox, and comes
+    // when it is back; a nexus AI's is held below, by holdReason.
+    if (!native && presenceOf(recipient).duty == Duty::Off)
+        return refuse(recipient + " is off duty; the message stays in its inbox and is delivered when it is back.");
     SessionId sessionId = target;
     for (const auto& s : state_.sessions()) {
         if (sessionId) break;
@@ -1299,6 +1313,10 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
     const auto* session = store_.find(id);
     if (!session || !accounts_) return {};
     const auto& name = session->info.aiName;
+    // Off duty, as the AI itself said (nexus_duty; docs/coming-back.md): held until it is back, its sender told so.
+    if (const auto presence = presenceOf(name); presence.duty == Duty::Off)
+        return name + " is " + presenceLine(presence, goalClock_()) + "; nexus gives it to " + name +
+               " when " + name + " is back on duty.";
     if (const auto* account = accounts_->account(session->info.account);
             account && (!signedIn_.contains(account->name) ||
                         (account->requiresVerifiedEmail() && !(probe_ && probe_(*account)))))
@@ -1563,8 +1581,15 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                     }
                     const bool ok = commit(changes);
                     if (responder_) responder_->sent(action.session, ok);
-                    if (ok) ++contextResets_[ai];
-                    if (ok) refresh(action.session);
+                    if (ok) {
+                        ++contextResets_[ai];
+                        // Compacted, its next turn opens with the ledger (docs/coming-back.md): the AI goes on with
+                        // less of its context. Cleared, the person chose a fresh start: it is owed nothing.
+                        if (compact)
+                            owe(action.session, "The person compacted this conversation at " + utcOf(goalClock_()) + ".",
+                                true);
+                        refresh(action.session);
+                    }
                     return ok;
                 }
             }
@@ -1775,8 +1800,11 @@ bool Hub::serveGoals() {
         if (now < session->info.goalNextMs) continue;
         const auto& text = session->info.goal;
         const auto contains = [&](const auto& list) { return std::find(list.begin(), list.end(), text) != list.end(); };
-        if (contains(session->driver.waiting) || contains(session->queue)) {
-            logGoal("reminder passed over (the goal is already waiting)", id, session->info.aiName, text.size());
+        // Off duty (docs/coming-back.md): the reminder is skipped, and the next comes at its time.
+        const bool waiting = contains(session->driver.waiting) || contains(session->queue);
+        if (waiting || presenceOf(session->info.aiName).duty == Duty::Off) {
+            logGoal(waiting ? "reminder passed over (the goal is already waiting)" : "reminder passed over (off duty)",
+                    id, session->info.aiName, text.size());
             auto info = session->info;
             info.goalNextMs = now + kGoalIntervalMs;
             if (!store_.commit(id, {infoChange(std::move(info))}, {}, 0, nullptr)) break;
@@ -4101,6 +4129,291 @@ void Hub::stateAIs() {
         if (store_.find(id)->driver.modelLimitPending)
             refresh(id);
     }
+}
+
+
+// ---- Coming back (sync/ledger.h, docs/coming-back.md, models/Ledger.tla) ----
+
+namespace {
+
+// What a bus message's prompt says of itself: its sender, its send time and its subject (sync/bus_peer.h headers).
+struct BusHeader {
+    std::string sender, sent, subject;
+};
+
+std::optional<BusHeader> busHeaderOf(const std::string& prompt) {
+    if (!busPrompt(prompt)) return std::nullopt;
+    const auto line = prompt.substr(0, prompt.find('\n'));
+    BusHeader h;
+    if (line.starts_with("Nexus message from ")) {
+        h.sender = line.substr(19, line.find(" (id ") - 19);
+    } else {
+        h.sender = line.substr(13, line.find(" on the message bus (id ") - 13);
+    }
+    const auto sent = sentOf(prompt);
+    h.sent = sent.empty() || sent.starts_with("at a time") ? std::string("a time not known") : sent;
+    if (const auto at = prompt.find("\nSubject: "); at != prompt.npos) {
+        const auto end = prompt.find('\n', at + 1);
+        h.subject = prompt.substr(at + 10, (end == prompt.npos ? prompt.size() : end) - at - 10);
+    }
+    return h;
+}
+
+std::string hoursOf(std::uint64_t ms) {
+    const auto minutes = ms / 60000;
+    if (minutes < 120) return std::to_string(minutes) + " minutes";
+    return std::to_string(minutes / 60) + " hours";
+}
+
+} // namespace
+
+void Hub::owe(SessionId id, std::string said, bool hard) {
+    auto& owed = owed_[id];
+    owed.said.push_back(std::move(said));
+    owed.hard = owed.hard || hard;
+}
+
+void Hub::serverStarted() {
+    const auto now = goalClock_();
+    for (const auto id : store_.ids()) {
+        const auto* s = store_.find(id);
+        if (!s || s->driver.nextTurn <= 1) continue;     // a conversation that never had a turn left nothing behind
+        std::string said = "The nexus server started again at " + utcOf(now) + " (a restart, a crash or a swap to a new "
+            "build). Your harness started fresh, so any programs and sub-agents it ran before then have ended.";
+        if (s->driver.working || s->driver.openTurn) said += " You were working when it stopped: that turn was cut.";
+        owe(id, std::move(said), true);
+    }
+}
+
+Presence Hub::presenceOf(const std::string& ai) const {
+    if (const auto it = presence_.find(ai); it != presence_.end()) return it->second.second;
+    std::pair<std::uint64_t, Presence> newest{0, Presence{}};
+    for (const auto& [key, count] : store_.appliedFrom(dutyPrefix(ai))) {
+        (void)count;
+        if (const auto p = dutyFromKey(ai, key); p && p->first > newest.first) newest = *p;
+    }
+    presence_[ai] = newest;
+    return newest.second;
+}
+
+std::vector<Ownership> Hub::ownedBy(const std::string& ai) const {
+    std::vector<Ownership> out;
+    for (const auto& [key, count] : store_.appliedFrom(ownPrefix(ai)))
+        if (const auto own = ownFromKey(ai, key); own && count == 1) out.push_back(*own);
+    std::sort(out.begin(), out.end(), [](const Ownership& a, const Ownership& b) {
+        return a.since != b.since ? a.since < b.since : a.id < b.id;
+    });
+    return out;
+}
+
+LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting) {
+    readHeld();
+    LedgerView view;
+    view.now = goalClock_();
+    const auto* self = store_.find(id);
+    if (!self) return view;
+    const auto& ai = self->info.aiName;
+    view.presence = presenceOf(ai);
+    view.owned = ownedBy(ai);
+    std::set<std::string> heldIds;
+    for (const auto& h : held_) heldIds.insert(std::to_string(h.session) + ":" + h.id);
+    for (const auto other : store_.ids()) {
+        const auto* s = store_.find(other);
+        if (!s) continue;
+        if (s->info.aiName == ai) {
+            // Its other conversations at work.
+            if (other != id)
+                if (const auto a = activity_.find(other);
+                        a != activity_.end() && (a->second.first == Activity::Working || a->second.first == Activity::Busy)) {
+                    std::string line = "your conversation " + std::to_string(other) + " is working";
+                    if (a->second.second > 1)
+                        line += " (" + std::to_string(a->second.second - 1) + " sub-agents or background programs)";
+                    view.working.push_back(line);
+                }
+            // Messages waiting for it: given to its driver for the next turn, then those nexus holds, oldest first.
+            for (const auto& prompt : other == id && waiting ? *waiting : s->driver.waiting)
+                if (const auto h = busHeaderOf(prompt))
+                    view.waiting.push_back({h->sender, h->subject, h->sent, "for this turn or the next"});
+            view.personQueued += s->queue.size();
+            continue;
+        }
+        // Its messages to another AI, not yet given in a turn.
+        for (const auto& [index, prompt] : s->busPrompts) {
+            (void)index;
+            const auto ids = nativeIdsIn(prompt.substr(0, prompt.find('\n')));
+            if (ids.size() != 1 || !prompt.starts_with("Nexus message from " + ai + " (id ")) continue;
+            const bool given = store_.applied(mailKey(other, ids[0])) != 0;
+            const bool held = !given && store_.applied(heldKey(other, ids[0])) != 0;
+            if (!held && (!given || store_.applied(deliveredKey(other, ids[0])))) continue;
+            const auto h = busHeaderOf(prompt);
+            view.sent.push_back({s->info.aiName, h ? h->subject : std::string(), h ? h->sent : "a time not known",
+                                 busDelivery(id, ids[0])});
+        }
+    }
+    for (const auto& h : held_) {
+        const auto* s = store_.find(h.session);
+        if (!s || s->info.aiName != ai) continue;
+        if (const auto header = busHeaderOf(h.prompt))
+            view.waiting.push_back({header->sender, header->subject, header->sent,
+                                    view.presence.duty == Duty::Off ? "held by nexus until you are back on duty"
+                                                                    : "held by nexus"});
+    }
+    return view;
+}
+
+std::string Hub::returnSummary(SessionId id, const std::vector<std::string>* waiting) {
+    const auto* s = store_.find(id);
+    if (!s) return {};
+    readHeld();
+    const auto now = goalClock_();
+    Owed owed;
+    if (const auto it = owed_.find(id); it != owed_.end()) {
+        owed = std::move(it->second);
+        owed_.erase(it);
+    }
+    if (const auto it = lastAccount_.find(id); it != lastAccount_.end() && it->second != s->info.account) {
+        owed.said.push_back("Your account changed from " + (it->second.empty() ? std::string("none") : it->second) +
+                            " to " + (s->info.account.empty() ? std::string("none") : s->info.account) + ".");
+        owed.hard = true;
+    }
+    lastAccount_[id] = s->info.account;
+    if (const auto it = lastTurnMs_.find(id); it != lastTurnMs_.end() && now > it->second + kReturnGapMs)
+        owed.said.push_back("It has been " + hoursOf(now - it->second) + " since your last turn here.");
+    lastTurnMs_[id] = now;
+    // A fresh conversation (the AI has not replied in it: new, or cleared by the person) is no return: nothing owed to it
+    // is said, and an until time passed is not carried into it (models/Ledger.tla NoneWhenFresh).
+    const bool fresh = std::none_of(s->transcript.begin(), s->transcript.end(),
+                                    [](const EntryRef& e) { return e && e->kind == EntryKind::AI; });
+    for (const auto& own : ownedBy(s->info.aiName)) {
+        const auto key = s->info.aiName + ":" + own.id;
+        if (own.until == 0 || own.until > now || askedUntil_.contains(key)) continue;
+        askedUntil_.insert(key);
+        owed.said.push_back(own.id + " (" + own.what + ") is past its until time, " + utcOf(own.until) +
+                            ": release it with nexus_own release, or declare it again with a later until.");
+    }
+    if (fresh || owed.said.empty()) return {};
+    auto view = ledgerView(id, waiting);
+    if (!owed.hard && !inFlight(view)) return {};
+    view.changed = std::move(owed.said);
+    return renderLedger(view, kReturnHead) + "\n\n";
+}
+
+std::string Hub::setDuty(SessionId from, const std::string& ai, const LedgerAsk& ask, std::string& why) {
+    const auto now = goalClock_();
+    const auto was = presenceOf(ai);
+    if (ask.state.empty()) return "Your presence: " + presenceLine(was, now) + ".";
+    const auto duty = dutyNamed(ask.state);
+    if (!duty) {
+        why = "Give state as on, available or off (or none, to ask what it is).";
+        return {};
+    }
+    Presence next{*duty, now, 0, {}};
+    if (!ask.until.empty()) {
+        const auto until = untilOf(ask.until, now);
+        if (!until) {
+            why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+            return {};
+        }
+        next.until = *until;
+    }
+    if (!ask.note.empty()) {
+        if (!oneLine(ask.note, kMaxDutyNote)) {
+            why = "Give the note as one line of at most " + std::to_string(kMaxDutyNote) + " bytes.";
+            return {};
+        }
+        next.note = ask.note;
+    }
+    const auto n = presence_[ai].first + 1;
+    std::string problem;
+    if (!store_.commit(0, {}, dutyKey(ai, n, next), 1, &problem)) {
+        why = "Your presence was not kept: " + problem;
+        return {};
+    }
+    presence_[ai] = {n, next};
+    const std::string set = "You are " + presenceLine(next, now) + ".";
+    if (was.duty != Duty::Off || next.duty == Duty::Off) {
+        if (next.duty == Duty::Off)
+            return set + " Other AIs' messages wait for you: nexus holds theirs and tells each sender so; the person's "
+                         "prompts still come. Nothing is lost. Come back with nexus_duty on (or available).";
+        if (next.duty == Duty::Available)
+            return set + " Messages still come and wake you when idle, but never into a turn you are in.";
+        return set;
+    }
+    // Back from off duty: the answer is the return summary, and what is held for the AI goes to it now.
+    auto view = ledgerView(from);
+    view.changed.push_back(set + " You were off duty since " + utcOf(was.since) + ".");
+    return renderLedger(view, kReturnHead);
+}
+
+std::string Hub::ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& why) {
+    why.clear();
+    const auto* source = store_.find(from);
+    if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) {
+        why = "Ask from a configured nexus AI's conversation.";
+        return {};
+    }
+    readHeld();
+    const auto& ai = source->info.aiName;
+    const auto now = goalClock_();
+    if (ask.action == "duty") return setDuty(from, ai, ask, why);
+    if (ask.action == "list") return renderLedger(ledgerView(from), kLedgerHead);
+    if (ask.action == "declare") {
+        if (!oneLine(ask.what, kMaxOwnWhat)) {
+            why = "Say what you own in what: one line of at most " + std::to_string(kMaxOwnWhat) + " bytes.";
+            return {};
+        }
+        if (!ask.howToStop.empty() && !oneLine(ask.howToStop, kMaxOwnHowToStop)) {
+            why = "Give how_to_stop as one line of at most " + std::to_string(kMaxOwnHowToStop) + " bytes.";
+            return {};
+        }
+        Ownership own{{}, ask.what, ask.howToStop, now, 0, from};
+        if (!ask.until.empty()) {
+            const auto until = untilOf(ask.until, now);
+            if (!until) {
+                why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+                return {};
+            }
+            own.until = *until;
+        }
+        const auto all = store_.appliedFrom(ownPrefix(ai));
+        std::size_t heldNow = 0;
+        for (const auto& [key, count] : all) heldNow += count == 1;
+        if (heldNow >= kMaxOwnedPerAI) {
+            why = "You hold " + std::to_string(heldNow) + " declarations, the most there may be; release one first "
+                  "(nexus_own list shows them).";
+            return {};
+        }
+        own.id = "own-" + std::to_string(all.size() + 1);
+        std::string problem;
+        if (!store_.commit(0, {}, ownKey(ai, own), 1, &problem)) {
+            why = "It was not kept: " + problem;
+            return {};
+        }
+        return "Declared " + own.id + ": " + own.what + ". It stays on your ledger, across restarts, until you release "
+               "it (nexus_own release " + own.id + ")" +
+               (own.until ? "; at " + utcOf(own.until) + " your next turn asks you about it" : std::string()) + ".";
+    }
+    if (ask.action == "release") {
+        if (!ask.id.starts_with("own-")) {
+            why = "Name the declaration to release by its id, own-<n> (nexus_own list shows them).";
+            return {};
+        }
+        for (const auto& [key, count] : store_.appliedFrom(ownIdPrefix(ai, ask.id))) {
+            const auto own = ownFromKey(ai, key);
+            if (!own) continue;
+            if (count != 1) return own->id + " was released already.";
+            std::string problem;
+            if (!store_.commit(0, {}, key, 2, &problem)) {
+                why = "It was not released: " + problem;
+                return {};
+            }
+            return "Released " + own->id + ": " + own->what + ".";
+        }
+        why = "No declaration " + ask.id + " of yours. nexus_own list shows what you hold.";
+        return {};
+    }
+    why = "The action is declare, release or list (nexus_own), or duty (nexus_duty).";
+    return {};
 }
 
 } // namespace nexus::sync

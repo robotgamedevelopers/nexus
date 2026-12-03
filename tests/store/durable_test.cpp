@@ -1389,6 +1389,209 @@ void test_native_bus_held() {
           "in a turn.");
 }
 
+// Coming back (docs/coming-back.md; models/Ledger.tla): what an AI declares it owns, its presence, the ledger and the
+// return summary, kept in the store across a restart; only the AI's own release ends a declaration, and only its own
+// call changes its presence; off duty holds other AIs' messages, says so to their sender, and gives them when it is back.
+void test_ledger() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string& prompt, std::string&) override {
+            given.push_back(prompt);
+            return {};
+        }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+        std::vector<SessionChange> queue(SessionId, const std::string& text) override { return {SessionChange{nullptr, text}}; }
+        std::vector<std::string> given;
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    registry.ais.push_back({"ada", {}, {}, {}});
+    registry.ais.push_back({"bo", {}, {}, {}});
+    std::uint64_t clock = 1764590587123;    // 2025-12-01T12:03:07Z
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    std::string why, held;
+    const auto Ask = [](std::string action, std::string id = {}, std::string what = {}, std::string until = {},
+                        std::string howToStop = {}, std::string state = {}, std::string note = {}) {
+        Hub::LedgerAsk a;
+        a.action = std::move(action);
+        a.id = std::move(id);
+        a.what = std::move(what);
+        a.until = std::move(until);
+        a.howToStop = std::move(howToStop);
+        a.state = std::move(state);
+        a.note = std::move(note);
+        return a;
+    };
+    SessionId bo = 0;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        hub.goalsWith([&] { return clock; });
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+        bo = 2;
+        // Nothing declared, nothing waiting: the ledger says so.
+        auto list = hub.ledgerAsk(bo, Ask("list"), why);
+        CHECK(list == "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty.");
+        // bo declares a benchmark it started where Nexus cannot see it.
+        const auto declared = hub.ledgerAsk(bo, Ask("declare", {}, "benchmark of the fleet build on macbook", "+2h",
+                                                     "ssh macbook pkill -f fleet-bench"), why);
+        CHECK(declared.starts_with("Declared own-1: benchmark of the fleet build on macbook.") && why.empty());
+        CHECK(has(declared, "at 2025-12-01T14:03:07Z your next turn asks you about it"));
+        CHECK(hub.ledgerAsk(bo, Ask("declare", {}, "a review", {}, {}), why).starts_with("Declared own-2: a review."));
+        // Refused, saying what to do: no what, two lines, an until that is not one.
+        CHECK(hub.ledgerAsk(bo, Ask("declare"), why).empty() && has(why, "one line of at most 200 bytes"));
+        CHECK(hub.ledgerAsk(bo, Ask("declare", {}, "a\nb"), why).empty() && has(why, "one line"));
+        CHECK(hub.ledgerAsk(bo, Ask("declare", {}, "x", "tomorrow"), why).empty() && has(why, "+<n>m or +<n>h"));
+        CHECK(hub.ledgerAsk(bo, Ask("release", "own-9"), why).empty() && has(why, "No declaration own-9 of yours"));
+        CHECK(hub.ledgerAsk(bo, Ask("wave"), why).empty() && has(why, "declare, release or list"));
+        // Another AI's declarations are not bo's to release.
+        CHECK(hub.ledgerAsk(1, Ask("release", "own-1"), why).empty() && has(why, "No declaration own-1 of yours"));
+        list = hub.ledgerAsk(bo, Ask("list"), why);
+        CHECK(has(list, "What you left running:\n- own-1: benchmark of the fleet build on macbook (declared "
+                        "2025-12-01T12:03:07Z, until 2025-12-01T14:03:07Z). To stop: ssh macbook pkill -f fleet-bench"));
+        CHECK(has(list, "- own-2: a review (declared 2025-12-01T12:03:07Z). To stop: not given"));
+
+        // bo goes off duty, until a time, with a note. Its sender is told, by who and by the receipt; nothing is given.
+        auto off = hub.ledgerAsk(bo, Ask("duty", {}, {}, "2025-12-01T18:00:00Z", {}, "off", "reading"), why);
+        CHECK(off.starts_with("You are off duty until 2025-12-01T18:00:00Z (\"reading\").") && why.empty());
+        const auto whoOff = hub.busStatus(1, "who");   // its line in who: state, pips, then the presence it said
+        CHECK(has(whoOff, "bo\tidle\tpips ") && has(whoOff, "\toff duty until 2025-12-01T18:00:00Z (\"reading\")"));
+        held = hub.sendBus(1, std::string(32, 'a'), "bo", "Stop the bench", "Please stop it.", {}, why);
+        CHECK(!held.empty() && why.empty() && driver.given.empty());
+        CHECK(has(hub.busDelivery(1, held), "bo is off duty until 2025-12-01T18:00:00Z (\"reading\"); nexus gives it to "
+                                            "bo when bo is back on duty."));
+        clock += 60000;
+        const auto later = hub.sendBus(1, std::string(32, 'b'), "bo", "Restart the bench", "Start it again.", {}, why);
+        CHECK(!later.empty() && driver.given.empty());
+        CHECK(!hub.deliverHeld() && driver.given.empty());
+        // A message over the message bus stays in bo's inbox while it is off duty.
+        CHECK(!hub.receiveBus("bo", "1764590000000-0", "eve", "hello", "hello", &why) && has(why, "bo is off duty"));
+        // ada sees what it sent and where it is.
+        list = hub.ledgerAsk(1, Ask("list"), why);
+        CHECK(has(list, "You sent, not yet given to its recipient:\n- to bo, sent 2025-12-01T12:03:07Z, \"Stop the bench\": "
+                        "QUEUED since 2025-12-01T12:03:07Z: nexus holds it. bo is off duty"));
+    }
+    // A restart keeps the declarations and the presence: Nexus never changes either.
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        // bo had a turn: the server starting again owes it a summary.
+        DriverState had;
+        had.nextTurn = 4;
+        CHECK(ds.commit(bo, {SessionChange{nullptr, {}, had}}, "", 0, &why));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        hub.goalsWith([&] { return clock; });
+        CHECK(hub.presenceOf("bo").duty == Duty::Off && hub.presenceOf("ada").duty == Duty::On);
+        // The ledger is whole from the server's first moment: the mail held is the store's, read before it is listed
+        // (models/LedgerTrace.tla found a ledger with none of it, asked before anything else had read it).
+        CHECK(hub.ledgerView(bo).waiting.size() == 2);
+        CHECK(!hub.deliverHeld() && driver.given.empty());
+        // A fresh conversation (bo has not replied in it) is no return: what the restart owed is not said in it.
+        hub.serverStarted();
+        CHECK(hub.returnSummary(bo).empty());
+        // bo has replied in it: it is bo's continuing conversation, and the restart is said.
+        CHECK(ds.commit(bo, {SessionChange{entry(EntryKind::AI, "Started the bench."), {}}}, "", 0, &why));
+        hub.serverStarted();
+        clock += 1000;
+        const auto summary = hub.returnSummary(bo);
+        CHECK(summary.starts_with("[nexus: since you were last here]\nWhat changed while you were away:\n- The nexus "
+                                  "server started again at 2025-12-01T12:04:07Z"));
+        CHECK(has(summary, "- own-1: benchmark of the fleet build on macbook"));
+        CHECK(has(summary, "Waiting for you, oldest first:\n- from ada, sent 2025-12-01T12:03:07Z, \"Stop the bench\" "
+                           "[held by nexus until you are back on duty]\n- from ada, sent 2025-12-01T12:04:07Z, \"Restart "
+                           "the bench\" (follows ada's message of 2025-12-01T12:03:07Z) [held by nexus until you are back "
+                           "on duty]"));
+        CHECK(has(summary, "Your presence: off duty until 2025-12-01T18:00:00Z (\"reading\")."));
+        CHECK(summary.ends_with("\n\n"));
+        CHECK(hub.returnSummary(bo).empty());           // given once
+        CHECK(hub.returnSummary(1).empty());            // ada never had a turn: nothing to come back to
+
+        // Back on duty: the answer is the summary, and what was held goes, oldest first.
+        const auto back = hub.ledgerAsk(bo, Ask("duty", {}, {}, {}, {}, "on"), why);
+        CHECK(back.starts_with("[nexus: since you were last here]\nWhat changed while you were away:\n- You are on duty. "
+                               "You were off duty since 2025-12-01T12:03:07Z."));
+        CHECK(has(back, "\"Restart the bench\" (follows ada's message"));
+        CHECK(hub.deliverHeld() && driver.given.size() == 2 && has(driver.given[0], "(id " + held + ")"));
+        CHECK(hub.busStatus(1, "who").find("\toff duty") == std::string::npos);
+
+        // The until time passes: the next turn asks about it, once, and the declaration stays.
+        clock += 3 * 60 * 60 * 1000;
+        const auto asked = hub.returnSummary(bo);
+        CHECK(has(asked, "own-1 (benchmark of the fleet build on macbook) is past its until time, 2025-12-01T14:03:07Z: "
+                         "release it with nexus_own release, or declare it again with a later until."));
+        CHECK(has(asked, "past its until time 2025-12-01T14:03:07Z). To stop:"));
+        CHECK(hub.returnSummary(bo).empty());
+        CHECK(has(hub.ledgerAsk(bo, Ask("list"), why), "- own-1: benchmark"));
+        // Released by bo: gone from the ledger, and a second release says so.
+        CHECK(hub.ledgerAsk(bo, Ask("release", "own-1"), why) == "Released own-1: benchmark of the fleet build on macbook.");
+        CHECK(hub.ledgerAsk(bo, Ask("release", "own-1"), why) == "own-1 was released already.");
+        CHECK(!has(hub.ledgerAsk(bo, Ask("list"), why), "own-1"));
+        // A long gap owes a summary only when something is in flight: own-2 still is.
+        clock += 3 * 60 * 60 * 1000;
+        CHECK(has(hub.returnSummary(bo), "It has been 3 hours since your last turn here."));
+        CHECK(hub.ledgerAsk(bo, Ask("release", "own-2"), why).starts_with("Released own-2"));
+        clock += 3 * 60 * 60 * 1000;
+        CHECK(hub.returnSummary(bo).empty());
+        // Available is its own state, and says so.
+        CHECK(hub.ledgerAsk(bo, Ask("duty", {}, {}, {}, {}, "available"), why).starts_with("You are available."));
+        CHECK(hub.presenceOf("bo").duty == Duty::Available);
+        CHECK(hub.ledgerAsk(bo, Ask("duty"), why) == "Your presence: available.");
+        CHECK(hub.ledgerAsk(bo, Ask("duty", {}, {}, {}, {}, "away"), why).empty() && has(why, "on, available or off"));
+        // The person clears the conversation: a fresh start, owed nothing, though something is in flight and a restart
+        // came after (models/Ledger.tla NoneWhenFresh). An AI that never set a presence is on duty, and that is all.
+        CHECK(hub.ledgerAsk(bo, Ask("declare", {}, "a fresh-start check", "+1m"), why).starts_with("Declared own-"));
+        SessionChange cleared;
+        cleared.clearTranscript = true;
+        CHECK(ds.commit(bo, {cleared}, "", 0, &why));
+        hub.serverStarted();
+        clock += 3 * 60 * 60 * 1000;
+        CHECK(hub.returnSummary(bo).empty());
+        CHECK(ds.commit(bo, {SessionChange{entry(EntryKind::AI, "Hello."), {}}}, "", 0, &why));
+        CHECK(hub.returnSummary(bo).empty());     // its until time passed while it was fresh: not carried in
+        CHECK(hub.presenceOf("ada").duty == Duty::On && hub.presenceOf("ada").since == 0);
+        CHECK(hub.ledgerAsk(bo, Ask("release", "own-3"), why).starts_with("Released own-3"));
+    }
+    fs.crash(fs.plan_all(false));
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    hub.useAccounts(registry, nullptr);
+    hub.goalsWith([&] { return clock; });
+    CHECK(hub.presenceOf("bo").duty == Duty::Available);
+    CHECK(!has(hub.ledgerAsk(bo, Ask("list"), why), "own-"));
+    // Ids are never reused: the next declaration is own-4.
+    CHECK(hub.ledgerAsk(bo, Ask("declare", {}, "x"), why).starts_with("Declared own-4: x."));
+}
+
+// The ledger's text and its keys in the store (sync/ledger.h): what goes in comes out, and an until reads as written.
+void test_ledger_text() {
+    Ownership own{"own-4", "bench: \"a\"; b", "kill it", 1764590587123, 1764597787123, 7};
+    const auto key = ownKey("bo", own);
+    CHECK(key.starts_with("nexus:own:bo:own-4:"));
+    CHECK(ownFromKey("bo", key) == own);
+    CHECK(!ownFromKey("b", key) && !ownFromKey("bo", "nexus:own:bo:own-4:zz"));
+    Presence p{Duty::Available, 5, 6, "back soon"};
+    const auto dkey = dutyKey("bo", 12, p);
+    CHECK(dutyFromKey("bo", dkey) == (std::pair<std::uint64_t, Presence>{12, p}));
+    const std::uint64_t now = 1764590587123;    // 2025-12-01T12:03:07Z
+    CHECK(utcOf(now) == "2025-12-01T12:03:07Z" && utcOf(0) == "a time not known");
+    CHECK(untilOf("+90m", now) == now + 90 * 60000 && untilOf("+2h", now) == now + 2 * 3600000);
+    CHECK(untilOf("2025-12-01T18:00:00Z", now) == 1764612000000);
+    CHECK(!untilOf("2025-12-01T12:00:00Z", now));       // not after now
+    CHECK(!untilOf("2025-02-31T12:00:00Z", 0));         // no such day
+    CHECK(!untilOf("+0m", now) && !untilOf("+m", now) && !untilOf("90m", now) && !untilOf("+99999h", now));
+    CHECK(oneLine("x", 1) && !oneLine("xy", 1) && !oneLine("  ", 9) && !oneLine("a\tb", 9));
+}
+
 // A native send to a name that is not an AI of this Nexus (docs/accounts.md "AIs outside Nexus"): one in the sending
 // AI's bus roster is handed to the server to send on the message bus (*relay), with its words unchanged; one in neither
 // list is refused, saying why and what to do; nexus/<name> is the Nexus AI <name>; no other name holds '/'. A relay's
@@ -1660,7 +1863,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
-                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held},
+                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text},
                          {"native_bus_outside", test_native_bus_outside}, {"friend_status", test_friend_status},
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
                          {"native_bus_envelope", test_native_bus_envelope},

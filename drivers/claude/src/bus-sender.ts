@@ -67,6 +67,35 @@ export function nativeBusStatus(query: BusStatus) {
     });
 }
 
+/** The AI's nexus_own and nexus_duty (docs/coming-back.md): one `ledger` line to the server, answered by bus-result. */
+export interface LedgerArgs {
+    action: 'declare' | 'release' | 'list' | 'duty';
+    id?: string | undefined; what?: string | undefined; until?: string | undefined; how_to_stop?: string | undefined;
+    state?: string | undefined; note?: string | undefined;
+}
+export type LedgerAsk = (args: LedgerArgs) => Promise<{receipt: string; error: string}>;
+
+const answer = ({receipt, error}: {receipt: string; error: string}) =>
+    ({isError: Boolean(error), content: [{type: 'text' as const, text: error || receipt}]});
+
+export function ledgerTools(ask: LedgerAsk) {
+    const own = tool(...served('nexus_own'), async raw => {
+        const {action, id, what, until: by, how_to_stop} = raw as unknown as LedgerArgs;
+        if ((action === 'declare') !== (what !== undefined))
+            return answer({receipt: '', error: 'Give what with declare, and only with it.'});
+        if ((action === 'release') !== (id !== undefined))
+            return answer({receipt: '', error: 'Give id with release, and only with it.'});
+        return answer(await ask({action, id, what, until: by, how_to_stop}));
+    });
+    const duty = tool(...served('nexus_duty'), async raw => {
+        const {state, until: by, note} = raw as unknown as Omit<LedgerArgs, 'action'>;
+        if (state === undefined && (by !== undefined || note !== undefined))
+            return answer({receipt: '', error: 'Give until and note with a state.'});
+        return answer(await ask({action: 'duty', state, until: by, note}));
+    });
+    return [own, duty] as const;
+}
+
 const busId = /^\d+-\d+$/u;
 // A subject is one line (src/sync/bus_envelope.h; the server refuses any other): tools.json's pattern refuses the
 // control characters (C0, DEL, C1), and these the line and paragraph separators, which no pattern can name for every

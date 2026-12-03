@@ -579,6 +579,13 @@ std::uint64_t Store::applied(const std::string& client) const {
     return it == applied_.end() ? 0 : it->second;
 }
 
+std::vector<std::pair<std::string, std::uint64_t>> Store::applied_from(const std::string& prefix) const {
+    std::vector<std::pair<std::string, std::uint64_t>> out;
+    for (auto it = applied_.lower_bound(prefix); it != applied_.end() && it->first.starts_with(prefix); ++it)
+        out.emplace_back(it->first, it->second);
+    return out;
+}
+
 void Store::apply(std::uint64_t session, std::span<const Change> changes, const std::string& client,
                   std::uint64_t num) {
     if (!changes.empty()) {

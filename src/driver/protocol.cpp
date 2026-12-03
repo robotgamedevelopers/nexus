@@ -319,6 +319,15 @@ struct DriverEncoder {
         if (!m.name.empty()) w.str("name", m.name);
         if (!m.attach.empty()) w.strings("attach", m.attach);
     }
+    void operator()(const LedgerQuery& m) {
+        w.str("kind", "ledger").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+        if (!m.id.empty()) w.str("id", m.id);
+        if (!m.what.empty()) w.str("what", m.what);
+        if (!m.until.empty()) w.str("until", m.until);
+        if (!m.howToStop.empty()) w.str("how_to_stop", m.howToStop);
+        if (!m.state.empty()) w.str("state", m.state);
+        if (!m.note.empty()) w.str("note", m.note);
+    }
     void operator()(const BusSend& m) {
         w.str("kind", "bus-send").turn(m.turn).str("nonce", m.nonce).str("to", m.to).str("subject", m.subject)
             .str("body", m.body).str("reply_to", m.replyTo);
@@ -838,6 +847,12 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         House m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("did", false), f.str("happened", false),
                 f.str("expected", false), f.str("often", false), f.str("round", false), f.str("good", false),
                 f.str("comfortable", false), f.str("love", false)};
+        return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "ledger") {
+        LedgerQuery m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("id", false),
+                      f.str("what", false), f.str("until", false), f.str("how_to_stop", false), f.str("state", false),
+                      f.str("note", false)};
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "bus-send") {

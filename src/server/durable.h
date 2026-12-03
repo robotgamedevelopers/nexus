@@ -39,6 +39,7 @@ public:
     bool commit(sync::SessionId id, const std::vector<sync::SessionChange>& changes, const std::string& client,
                 std::uint64_t num, std::string* why) override;
     std::uint64_t applied(const std::string& client) const override;
+    std::vector<std::pair<std::string, std::uint64_t>> appliedFrom(const std::string& prefix) const override;
     bool failed() const override { return store_ == nullptr || store_->failed(); }
 
     const store::OpenReport& report() const { return report_; }
