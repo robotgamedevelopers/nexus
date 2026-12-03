@@ -54,7 +54,9 @@ void everyPlainCommand() {
     const std::pair<const char*, WindowCommand> commands[] = {
         {"open_terminal", WindowCommand::OpenTerminal}, {"close_terminal", WindowCommand::CloseTerminal},
         {"close_tab", WindowCommand::CloseTab},         {"invoke_service", WindowCommand::InvokeService},
-        {"clear_composer", WindowCommand::ClearComposer}, {"stop", WindowCommand::Stop}};
+        {"clear_composer", WindowCommand::ClearComposer}, {"stop", WindowCommand::Stop},
+        {"copy_message", WindowCommand::CopyMessage},   {"hide_mode", WindowCommand::HideMode},
+        {"reload_dashboard", WindowCommand::ReloadDashboard}, {"help", WindowCommand::Help}};
     for (const auto& [name, command] : commands) {
         std::vector<MenuRow> rows;
         std::string why;

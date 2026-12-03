@@ -29,12 +29,13 @@ using nexus::voice::SpeechEvent;
 struct FakeSpeech : nexus::voice::Speech {
     nexus::voice::SpeechInbox& inbox;
     int stops = 0;
+    int quiets = 0;
     explicit FakeSpeech(nexus::voice::SpeechInbox& in) : inbox(in) {}
     void askPermission() override { inbox.post({SpeechEvent::Kind::Permission, true}); }
     void startListening() override {}
     void stopListening() override { ++stops; }
     void speak(std::string_view) override {}
-    void stopSpeaking() override {}
+    void stopSpeaking() override { ++quiets; }
 };
 
 struct Page {
@@ -121,9 +122,25 @@ void framesGoOnWhileListening() {
     CHECK(nexus::windowWantsFrame(p.view));
 }
 
+// The lock coming on silences the voice (main_ios.cpp, docs/ios.md The lock): the OS stops listening and speaking at
+// once, each once; with no speech made, silence() does nothing.
+void theLockSilencesTheVoice() {
+    Page p;
+    p.speech->stops = 0;
+    p.voice->silence();
+    CHECK(p.speech->stops == 1);
+    CHECK(p.speech->quiets == 1);
+    nexus::Model model{{{"johnny", ""}}};
+    nexus::View view;
+    view.model = &model;
+    nexus::VoiceWindow none(model, view);
+    none.silence();
+}
+
 } // namespace
 
 int main() {
+    theLockSilencesTheVoice();
     framesGoOnWhileListening();
     aFinalWhileListeningGoesInOnce();
     dictationGoesIntoThePromptOnce("");

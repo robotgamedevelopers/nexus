@@ -135,6 +135,7 @@ struct App {
     std::string lockMethod;                 // how the lock screen names the authentication: "Face ID or your passcode"
     UiText lockWords;                       // the profile's words lockMethod was named in
     LockState lockShown = LockState::Locked; // the lock's state as the window last showed it
+    bool voiceLive = false;                  // the voice ran at the last frame: nexus was unlocked and showing
     // The terminal tabs, whose shells run on the server (remote_terminals.h), while the window is open and linked.
     std::unique_ptr<RemoteTerminals> terminals;
     std::unique_ptr<VoiceWindow> voice;
@@ -408,7 +409,14 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.iosLock->tick(f->time);
     syncLockScreen(a);
     a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
-    if (a.voice) a.voice->frame(f->time);
+    // Nothing of nexus is heard while it is locked, as nothing of it is seen (docs/ios.md, The lock): as the lock
+    // comes on, the voice stops listening and speaking, and its turn waits until the unlock.
+    if (a.voice) {
+        const bool live = a.iosLock->drawsContent();
+        if (a.voiceLive && !live) a.voice->silence();
+        a.voiceLive = live;
+        if (live) a.voice->frame(f->time);
+    }
 }
 
 bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {

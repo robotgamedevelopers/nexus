@@ -144,9 +144,10 @@ tap on the lock screen, so that a refusal is never answered by the same prompt i
 
 It locks again when the app goes to the background, when it goes inactive while unlocked (the app switcher, Control
 Centre, a call), when the device's screen locks, and after the idle timeout. Input that arrives locked is dropped, never
-held for later. While the app is not active its window is covered, so the app switcher's snapshot shows nothing of
-nexus. What each iOS event means to the lock is `src/ios_lock.h`; its behaviour is checked against
-`models/ClientLock.tla` by the traces of `tests/model/ios_lock_walk.cpp`, and `ios_lock_unit` tests it on a simulator.
+held for later; the voice stops listening and speaking, and an AI's reply is not spoken until the unlock. While the app
+is not active its window is covered, so the app switcher's snapshot shows nothing of nexus. What each iOS event means to
+the lock is `src/ios_lock.h`; its behaviour is checked against `models/ClientLock.tla` by the traces of
+`tests/model/ios_lock_walk.cpp`, and `ios_lock_unit` tests it on a simulator.
 
 On the simulator, Features > Face ID > Enrolled, then Matching Face or Non-matching Face, answers the prompt; from a
 shell, `xcrun simctl spawn DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` and `notifyutil -p

@@ -31,6 +31,12 @@ VoiceWindow::~VoiceWindow() {
     if (view_.voice == &panel_) view_.voice = nullptr;
 }
 
+void VoiceWindow::silence() {
+    if (!speech_) return;
+    speech_->stopListening();
+    speech_->stopSpeaking();
+}
+
 void VoiceWindow::setSpeech(std::unique_ptr<voice::Speech> speech) {
     speech_ = std::move(speech);
     host_.setSpeech(speech_.get());

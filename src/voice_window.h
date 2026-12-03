@@ -29,6 +29,9 @@ public:
     const voice::VoiceTurn& turn() const { return host_.turn(); }
 
     void frame(double now);
+    // The lock came on (docs/ios.md, The lock): the OS stops listening and speaking at once. What it says of that comes
+    // back through the inbox, which frame() reads once nexus is unlocked again.
+    void silence();
 
 private:
     std::size_t aiIndex(const std::string& name) const; // the AI's tab, or tab_count() for none

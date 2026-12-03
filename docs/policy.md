@@ -289,9 +289,9 @@ voice, `ui.voice` (`listening` and `speaking`, booleans). On a phone the stock `
   - a row that is not an object with exactly the two string fields `title` and `command`;
   - a `title` that is empty, longer than 128 bytes, or holds a control character (one line only);
   - a `command` that is not a window command taking no argument: `open_terminal`, `close_terminal`, `close_tab`,
-    `invoke_service`, `clear_composer` or `stop`.
+    `invoke_service`, `clear_composer`, `stop`, `copy_message`, `hide_mode`, `reload_dashboard` or `help`.
 
-  `open_terminal` is Command-T's command. The iOS build has no terminal tabs, so there it opens none.
+  `open_terminal` is Command-T's command: on iOS it opens a terminal on the server (docs/terminals.md).
 
 A refused window answer is logged with its reason (`nexus: window application: ...`) and the window falls back to the
 stock policy's answer. The client config's `phone` object sets the stock policy's choices:
