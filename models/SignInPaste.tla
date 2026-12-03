@@ -341,10 +341,8 @@ CodeOnlyWhenAsked == unasked = {}
 \*     and never sends a malformed one, and when the server refuses a code (the flow still asked after the action was
 \*     applied) the window lets the person paste again (tests/window/test_signin_host.cpp pastedCodeAnywhere). Each
 \*     resend is one more Stray-shaped code here, which the server refuses unless the flow is asked and unsent.
-\*   - mixed versions: a window from before (its claim without pastes_code) is refused an Antigravity flow with a plain
-\*     line (paste_hub), and a window facing a server from before, which offers its loopback page, opens it only on the
-\*     server's machine and otherwise says the server is too old (oldServerSaysSo; tests/wire nexus_versions_test
-\*     paste for the bytes).
+\*   - a claim without pastes_code (no window of format 6 on sends one) is refused an Antigravity flow with a plain
+\*     line (paste_hub). A server from before the pasted code is below every window's floor (sync/formats.h).
 \*   - where the refusal's line is written: only into the session the window names, and only when that session is on
 \*     the account the code is for: the live flow's account, or, once the flow is gone, the account the window's own
 \*     action names (paste_hub). The model has no sessions.

@@ -4,7 +4,7 @@
 // anything else, and refuses it whole, saying why, on anything malformed: then it execs the binary it came from back
 // with the same record (`--swap-back`), which adopts it all again and drains.
 //
-// Versioned text: the first line is `nexus-swap 1`; then one `<key> <value>` per line, in a fixed order, each value
+// Versioned text: the first line is `nexus-swap <version>`; then one `<key> <value>` per line, in a fixed order, each value
 // escaped (a backslash, a newline, any other control byte and DEL as \\, \n and \xHH; everything else as it is), so a
 // prompt, a reply not yet whole and the bytes not yet written to a driver go through byte for byte. The last line is
 // `end`, and nothing follows it.
@@ -86,11 +86,12 @@ struct SwapRecord {
     std::vector<int> descriptors() const;
 };
 
+// Use the original wire format when every input is ordinary text. A marked goal needs v2.
+std::uint32_t swapRecordVersion(const std::vector<SwapSession>& sessions);
 std::string encodeSwapRecord(const SwapRecord& record);
 
-// False, with why (naming the line), for anything but a whole record of this version: a version other than
-// kSwapRecordVersion, a key out of its place, a value that does not read, a descriptor named twice, a session named
-// twice, or anything after `end`. `out` is left as it was then.
+// False, with why (naming the line), for an unsupported version, a key out of place, an unreadable value, a
+// descriptor or session named twice, or anything after `end`. Leaves `out` unchanged on failure.
 bool decodeSwapRecord(std::string_view text, SwapRecord* out, std::string* why);
 
 // The binary a record names to go back to, read whatever the record's version: a new image that refuses a record, even

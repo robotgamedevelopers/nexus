@@ -1,4 +1,4 @@
-"""The AI's connection to its Nexus tools across a harness's forfeit (nexus_rpc.tool_link, models/ToolLink.tla).
+"""The AI's connection to its nexus tools across a harness's forfeit (nexus_rpc.tool_link, models/ToolLink.tla).
 
 Unit tests: the harness's stream is fed in memory and the driver's writes are kept in a list; no process, no socket,
 no clock."""
@@ -104,7 +104,7 @@ class Forfeit(unittest.IsolatedAsyncioTestCase):
         await link.dropped("ValueError: Expecting value")
         self.assertEqual(harness.lines[0]["method"], "mcpServer/reconnect")
         self.assertEqual(harness.lines[0]["params"], {"sessionId": SID, "server": "nexus"})
-        self.assertIn("the Nexus side of the connection failed: ValueError", log[0])
+        self.assertIn("the nexus side of the connection failed: ValueError", log[0])
         # Muse answers reconnected: false for a server it still had up: the link is up.
         harness.feed({"jsonrpc": "2.0", "id": f"{RECONNECT}1", "result": {"reconnected": False}},
                      {"jsonrpc": "2.0", "method": "x", "params": {}})

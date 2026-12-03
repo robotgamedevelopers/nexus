@@ -76,7 +76,7 @@ add_custom_command(OUTPUT "${policy_archive}" "${policy_tool}"
 add_custom_target(nexus_policy_tools DEPENDS "${policy_archive}" "${policy_tool}")
 add_library(nexus_policy_runtime STATIC IMPORTED GLOBAL)
 set_target_properties(nexus_policy_runtime PROPERTIES IMPORTED_LOCATION "${policy_archive}")
-add_library(nexus_policy STATIC src/policy/host.cpp src/policy/session.cpp)
+add_library(nexus_policy STATIC src/policy/host.cpp src/policy/limits.cpp src/policy/session.cpp)
 add_dependencies(nexus_policy nexus_policy_tools)
 target_include_directories(nexus_policy PUBLIC src)
 target_compile_options(nexus_policy PRIVATE ${NEXUS_WARNINGS})

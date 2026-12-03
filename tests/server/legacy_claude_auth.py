@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Nexus's trusted wrapper around Claude's account-private subscription login."""
+"""nexus's trusted wrapper around Claude's account-private subscription login."""
 import argparse
 import contextlib
 import fcntl

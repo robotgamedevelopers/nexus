@@ -1,9 +1,13 @@
 # The mock: a server of fake AIs
 
 `nexus-mock` starts a real `nexus-server`, with its real store and its real link, whose AIs are fakes: each AI's driver
-is the fake driver (`tests/driver/fake_driver.cpp`) playing a script over the [driver protocol](driver-protocol.md).
+is the fake driver (`src/driver/scripted.cpp`, run as `nexus-fake-driver`) playing a script over the [driver protocol](driver-protocol.md).
 Every client reaches it the way it reaches any server, so the mock drives the Mac window, iPad, iPhone, Apple Watch and
 Windows clients for development, screenshots and tests without touching anyone's real AIs, accounts or sign-ins.
+
+For testing as a new user does, with a server set up the ordinary way, its sign-in card and an AI that answers, use
+the Mock provider instead ([setup.md](setup.md#testing-without-an-ai-account)): `nexus-mock` is a development
+server of many seeded AIs; the Mock is an AI provider any server can have.
 
 No fake AI has an account, so none needs a sign-in: each is ready to talk the moment a client connects. Nothing outside
 the mock's directory is read or written: the server's HOME is the mock's own, no harness or credential is involved,
@@ -47,13 +51,10 @@ A client runs the mock's command on the server's machine in place of `nexus-serv
   ```
 
   The client config's `server-command <words>` does the same as the flag.
-- **iPad and iPhone** (the `port/ios` and `ios/iphone-form` branches, not yet on `main`): the client config's
-  `server user@host` and `server-command <words>` in the app's container, once the app reads `server-command` as the
-  window does. Its ssh key runs behind `tools/nexus-ios-gate`, which has to let the mock's command through too.
-- **Apple Watch** (the `watch/client` branch): the phone's relay takes the command as `nr_host_new`'s `command`
-  (`watch/host/nexus_relay.h`), as the Mac's relay host in its simulator test already does with a server of its own.
-- **Windows** (the `port/windows` branch): the relay in WSL2 runs the window's link with `--server HOST`; it needs to
-  pass `--server-command` on to it.
+- **iPad and iPhone.** The client reads `--server-command WORDS` or the `server-command` setting. The standard device SSH key permits only the production link commands. For a local simulator preview, use the state file described below. See [iOS connection and device setup](ios.md#reaching-the-server).
+- **Apple Watch simulator.** The Mac relay host supplies the bootstrap command to `nr_host_new`. The [watch simulator test](watch.md#the-simulators-end-to-end) exercises that route. A physical watch still needs the iPhone relay.
+- **Windows**: `--server-command` and the config's `server-command` go to the relay in WSL2 as `-- COMMAND`
+  (`relay/relay_words.h` `relayWithServerCommand`), which runs them in place of `nexus-server new`.
 
 A screenshot needs neither ssh nor a display: `nexus-mock state --out FILE` connects as a client and writes the state
 the server sends, and the window draws it as it shows it (`--tab N` picks the tab; the first is the sprint tab):
@@ -78,7 +79,7 @@ server's "The session was interrupted. Please continue", which the AI answers in
 "A failure of an AI's session is never a transcript item" and "Each numbered turn"). A new prompt gets the next
 of three scripted replies, round and round: a short answer, a list after a tool line, and code. The text is in
 `tests/mock/mock.cpp`; each AI's script is in `<dir>/scripts/<name>.script`, and the fake driver's steps are at the top
-of `tests/driver/fake_driver.cpp` (`prompt`, `stream`, `pause` and `option cycle` were added for the mock).
+of `src/driver/scripted.cpp` (`prompt`, `stream`, `pause` and `option cycle` were added for the mock).
 
 ## What is in the directory
 

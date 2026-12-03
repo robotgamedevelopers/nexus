@@ -12,8 +12,7 @@ set(warnings ${NEXUS_WARNINGS})
 # beside it.
 add_executable(sync_test sync_test.cpp crafted_tables.cpp)
 target_link_libraries(sync_test PRIVATE nexus_sync)
-# The fixtures main's code wrote: format 1 from before formats (fixtures/main_state_fixture.cpp), and format 5's
-# bus message folds (fixtures/main_folds_fixture.cpp).
+# The fixtures: bytes main's code wrote (account-choice-before-email.init) and a forwarding server's config.
 target_compile_definitions(sync_test PRIVATE NEXUS_SYNC_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_compile_options(sync_test PRIVATE ${warnings})
 
@@ -216,9 +215,10 @@ tlc_test(tlc_disconnected_trace_faulty_no_grace_rejected DisconnectedTrace Disco
 tlc_test(tlc_disconnected_trace_faulty_terminal_rejected DisconnectedTrace DisconnectedTrace.cfg deadlock
          SIMPLEWALK disconnected_walk DATA DisconnectedTraceData SEED 1 STEPS 1000 FAULTY terminal)
 
-# Hello.tla (models/Hello.tla): the wire version, each end's decision on the other's Hello, on four releases with every
+# Hello.tla (models/Hello.tla): the wire version, each end's decision on the other's Hello, on six releases with every
 # property, its reversed witnesses (a window whose floor is the server's, kinds added within one format, a refusal
-# naming the wrong end, a link above the older end's format, a link below the window's floor), and the code's walks
+# naming the wrong end, a link above the older end's format, a link below the window's floor, a server's floor raised
+# past the release before it), and the code's walks
 # (hello_walk) checked against it, with two faulty walks rejected.
 tlc_test(tlc_hello_spec MCHello MCHello.cfg pass)
 tlc_test(tlc_hello_witness_no_floor   WHelloNoFloor   witnesses/WHelloNoFloor.cfg   invariant PROPERTY NoSilentDrop)
@@ -227,6 +227,7 @@ tlc_test(tlc_hello_witness_wrong_side WHelloWrongSide witnesses/WHelloWrongSide.
 tlc_test(tlc_hello_witness_link_above WHelloLinkAbove witnesses/WHelloLinkAbove.cfg invariant PROPERTY LinkWithinBounds)
 tlc_test(tlc_hello_witness_below_floor WHelloBelowFloor witnesses/WHelloBelowFloor.cfg invariant
          PROPERTY LinkWithinBounds)
+tlc_test(tlc_hello_witness_swap_refused WHelloSwapRefused witnesses/WHelloSwapRefused.cfg invariant PROPERTY SwapLinks)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_hello_trace_seed_${seed} HelloTrace HelloTrace.cfg pass
              SIMPLEWALK hello_walk DATA HelloTraceData SEED ${seed} STEPS 400)
@@ -295,33 +296,16 @@ endforeach()
 
 # Trace binding of the secret dialog (models/SecretsTrace.tla): the code's random walks (secrets_walk), each a
 # behaviour of Secrets.tla with every safety property, and each checking that no value's bytes reach a session line,
-# the store, a log line, an answer, or a state sent to any window. The faulty walks (a late answer stored anyway, a
-# value in the log) must be rejected.
+# the store, a log line, an answer, or a state sent to any window. Each value rides as table bytes, through the wiping
+# allocator and the wiped read region (src/sync/tables_actions.cpp), so that path is bound to the model too. The faulty
+# walks (a late answer stored anyway, a value in the log) must be rejected.
 foreach(seed 1 2 3 4)
     tlc_test(tlc_secrets_trace_seed_${seed} SecretsTrace SecretsTrace.cfg pass SECWALK SEED ${seed} STEPS 2000)
 endforeach()
-# The same walks in format 4, schema's tables: each value rides as table bytes, through the wiping allocator and the
-# wiped read region (src/sync/tables_actions.cpp), so that path is bound to the model too. The walks above stay in
-# format 3, the hand-written codec, which windows of format 3 still use.
-foreach(seed 1 2 3 4)
-    tlc_test(tlc_secrets_trace_tables_seed_${seed} SecretsTrace SecretsTrace.cfg pass SECWALK SEED ${seed} STEPS 2000
-             FORMAT 4)
-endforeach()
-# And in the state format the server writes now (src/sync/formats.h kStateFormat, 7; the only one beside 3 and 4 that
-# secrets_walk takes). These were format 5's until the state format moved on and the walk refused 5.
-foreach(seed 1 2 3 4)
-    tlc_test(tlc_secrets_trace_state_seed_${seed} SecretsTrace SecretsTrace.cfg pass SECWALK SEED ${seed} STEPS 2000
-             FORMAT 7)
-endforeach()
-tlc_test(tlc_secrets_trace_tables_faulty_echo_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY CodeNoSecretInLog
-         SECWALK SEED 1 STEPS 2000 FAULTY echo FORMAT 4)
-tlc_test(tlc_secrets_trace_tables_faulty_driver_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY TraceMatches
-         SECWALK SEED 1 STEPS 2000 FAULTY driver FORMAT 4)
-tlc_test(tlc_secrets_trace_tables_faulty_driver-echo_rejected SecretsTrace SecretsTrace.cfg invariant
-         PROPERTY CodeNoSecretToAsker SECWALK SEED 1 STEPS 2000 FAULTY driver-echo FORMAT 4)
-# Seed 9: a walk with late answers in it (two, both played); with the held values in the walk, seed 1 has none.
+# Seed 7: a walk with late answers in it (two, both played; seed 9 had them until the older window left the walk,
+# 2026-12-01); seeds 1 to 6 have none.
 tlc_test(tlc_secrets_trace_faulty_store-late_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY TraceMatches
-         SECWALK SEED 9 STEPS 2000 FAULTY store-late)
+         SECWALK SEED 7 STEPS 2000 FAULTY store-late)
 # The echo is injected into the code (SecretDesk::injectEchoFault): the value reaches server.log's bytes, and the
 # code-side invariant names it.
 tlc_test(tlc_secrets_trace_faulty_echo_rejected SecretsTrace SecretsTrace.cfg invariant PROPERTY CodeNoSecretInLog
@@ -416,6 +400,10 @@ tlc_test(tlc_out_of_credits_witness_stale WCreditsStale witnesses/WCreditsStale.
 tlc_test(tlc_out_of_credits_witness_blind WCreditsBlind witnesses/WCreditsBlind.cfg invariant PROPERTY BrokenBlind)
 tlc_test(tlc_out_of_credits_witness_unknown WCreditsUnknown witnesses/WCreditsUnknown.cfg invariant PROPERTY BrokenUnknown)
 tlc_test(tlc_out_of_credits_witness_past_reset WCreditsPastReset witnesses/WCreditsPastReset.cfg invariant PROPERTY BrokenPastReset)
+# The model limit (Glenn, 2026-12-02): Fable's own limit taken as the account's (NoAccountOutForModel), and a /model to
+# another model that kept the limit's hold on the work (HoldOnItsModel).
+tlc_test(tlc_out_of_credits_witness_model_out WCreditsModelOut witnesses/WCreditsModelOut.cfg invariant PROPERTY BrokenModelOut)
+tlc_test(tlc_out_of_credits_witness_model_kept WCreditsModelKept witnesses/WCreditsModelKept.cfg invariant PROPERTY BrokenModelKept)
 
 # QueueFrames.tla (models/QueueFrames.tla): a queue of any length reaching a window in frames (src/sync/pacer.h), with
 # every property on two instances, its reversed witnesses (the state sent with no pacer, as main before it; a diff that

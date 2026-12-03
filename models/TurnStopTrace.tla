@@ -2,7 +2,8 @@
 (***************************************************************************)
 (* Trace validation: TLC checks that a trace of the real rpc driver's turn, *)
 (* steering and stop (drivers/rpc/nexus_rpc: serve, Turn.run, Turn.steering, *)
-(* push_steers, steer_answer, steered_end, reap, and Codex's backend) is a  *)
+(* push_steers, steer_answer, steered_end, reap, and Codex's or             *)
+(* Antigravity's backend, TraceQueues for the latter) is a                 *)
 (* behaviour of TurnStop.tla with no fault. The trace is written by         *)
 (* drivers/rpc/turn_walk.py (a seeded random walk over a fake Codex app     *)
 (* server, the server's rules for a turn, a steer and a stop, and the       *)
@@ -16,10 +17,10 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, TurnStopTraceData
 
-VARIABLES turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, agents, lost, written, delivered,
-          requeued, discarded, missed, i
+VARIABLES turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, running, agents, lost, written,
+          delivered, requeued, discarded, missed, i
 
-T == INSTANCE TurnStop WITH MaxQueue <- TraceMaxQueue, Fault <- "none"
+T == INSTANCE TurnStop WITH MaxQueue <- TraceMaxQueue, Fault <- "none", Queues <- TraceQueues
 
 ASSUME Len(Trace) >= 1
 
@@ -32,6 +33,7 @@ Step(r) ==
       [] r.op = "agent-ends" -> T!AgentEnds
       [] r.op = "steer"      -> T!Steer
       [] r.op = "accept"     -> T!Accept
+      [] r.op = "answer"     -> T!Answer
       [] r.op = "refuse"     -> T!Refuse
       [] r.op = "complete"   -> T!Complete
       [] r.op = "finish"     -> T!Finish
@@ -46,9 +48,10 @@ TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ turn = r.turn /\ asked = r.asked /\ driver = r.driver /\ harness = r.harness /\ tool = r.tool
              /\ queue = r.queue /\ agents = r.agents /\ inbox = r.inbox /\ flight = r.flight /\ refused = r.refused
+             /\ running = r.running
 
-traceVars == <<turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, agents, lost, written, delivered,
-               requeued, discarded, missed, i>>
+traceVars == <<turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, running, agents, lost, written,
+               delivered, requeued, discarded, missed, i>>
 
 TraceInit == T!Init /\ i = 1
 
@@ -67,5 +70,6 @@ StopIsClean == T!StopIsClean
 NotHeldAtBoundary == T!NotHeldAtBoundary
 DeliveredOnce == T!DeliveredOnce
 KeepsAgents == T!KeepsAgents
+NotHeldBehindAgents == T!NotHeldBehindAgents
 StopKeepsQueue == T!StopKeepsQueue
 =============================================================================

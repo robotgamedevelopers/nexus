@@ -977,14 +977,15 @@ void testAccount() {
     CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && u.driverAccount() == "other" && u.failedStarts() == 0);
     CHECK(hasArgs(o, {"--account", "other"}));
 
-    // A reload of the same named account starts queued work only with its new identity check.
+    // A reload of the same named account starts queued work only with its new identity check. The turn running
+    // on the old login is not stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs"): it runs to its end.
     auto changed = c.command;
     changed.insert(changed.end(), {"--account-email", "new@example.test"});
     u.message(Hello{1, "h"}, kStart + 4);
     o = u.setAccount("other", kStart + 5, false, &changed);
-    CHECK(u.phase() == Phase::Stopping && !written(o).empty());
+    CHECK(u.phase() == Phase::Working && written(o).empty());
     u.queued("next", kStart + 6);
-    o = u.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 7);
+    o = u.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 7);
     CHECK(ended(u, o) && written(o).empty());
     o = u.exited("exited with status 0", kStart + 8);
     CHECK(hasArgs(o, {"--account-email", "new@example.test"}) && hasArgs(o, {"--account", "other"}));
@@ -1130,8 +1131,8 @@ void testLimit() {
               contains(ao.effects[0].text, "no longer admin in ais.json"));
         ao = as.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
         CHECK(ended(as, ao) && as.retiring());
-        as.exited("exited with status 0", kStart + 4);
-        ao = as.prompt("two", kStart + 5);
+        // The stop was the server's: the next driver starts sandboxed by itself, for the prompt to go on.
+        ao = as.exited("exited with status 0", kStart + 4);
         CHECK(kinds(ao) == std::vector<Kind>{Kind::Start} && !noSandbox(ao));
         as.message(Hello{1, "h"}, kStart + 6);
         // Given while working: no stop; the driver is ended at the turn's end and the next has no sandbox.
@@ -1150,6 +1151,23 @@ void testLimit() {
         Supervisor ls(lc, {}, kStart, &lo);
         lo = ls.prompt("one", kStart);
         CHECK(!noSandbox(lo) && hasArgs(lo, {"--limit", "cwd"}));
+        // Two AIs whose drivers lines both give --no-sandbox (owner, 2026-11-30: "Any AI can be set as admin (sandbox
+        // disabled)" and "The rest should be sandboxed"): the one configured admin starts with no sandbox, the other
+        // inside the wall, told why. The flag decides, never the line or a name.
+        for (const bool flagged : {true, false}) {
+            Config tc = config();
+            tc.name = flagged ? "flagged" : "plain";
+            tc.command = {"drv", "--no-sandbox", "--x"};
+            tc.admin = flagged;
+            Output to;
+            Supervisor ts(tc, {}, kStart, &to);
+            to = ts.prompt("one", kStart);
+            const auto& argv = to.commands.at(0).argv;
+            CHECK(std::count(argv.begin(), argv.end(), "--no-sandbox") == (flagged ? 1 : 0));
+            CHECK(flagged || std::any_of(to.effects.begin(), to.effects.end(), [](const Effect& e) {
+                return e.problemCode == "driver-line-no-sandbox" && contains(e.text, "starts inside it");
+            }));
+        }
     }
     // A Config is not admin unless the server says so.
     CHECK(!Config{}.admin);
@@ -1171,8 +1189,8 @@ void testLimit() {
               contains(to.effects[0].text, "the turn that was running without the limit was stopped"));
         to = ts.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
         CHECK(ended(ts, to) && ts.retiring());
-        ts.exited("exited with status 0", kStart + 4);
-        to = ts.prompt("two", kStart + 5);
+        // The stop was the server's: the next starts limited by itself, for the prompt to go on (server_stops).
+        to = ts.exited("exited with status 0", kStart + 4);
         CHECK(hasArgs(to, {"--limit", "cwd"}) && ts.driverLimited());
         // A driver that ignores the stop is killed at the stop deadline, as for the person's stop.
         Output ko;
@@ -1217,7 +1235,7 @@ void testLimit() {
         Supervisor fs(lc, {}, kStart, &fo);
         fs.prompt("one", kStart);
         fs.message(Hello{1, "grok"}, kStart + 1);
-        fo = fs.message(Error{"Nexus driver policy: cy's home folder /Volumes/external/cy cannot be read",
+        fo = fs.message(Error{"nexus driver policy: cy's home folder /Volumes/external/cy cannot be read",
             "Grant nexus-server Full Disk Access.", std::nullopt, ErrorCode::Other}, kStart + 1);
         CHECK(ended(fs, fo));
         bool real = false, limit = false;
@@ -1252,8 +1270,7 @@ void testLimit() {
               contains(ko.effects[0].text, "kept out of more directories"));
         ko = ks.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
         CHECK(ended(ks, ko));
-        ks.exited("exited with status 0", kStart + 4);
-        ko = ks.prompt("two", kStart + 5);
+        ko = ks.exited("exited with status 0", kStart + 4);     // started again for the prompt to go on
         CHECK(hasArgs(ko, {"--keep-out", "/data", "--keep-out", "/net"}));
         ks.message(Hello{1, "h", {"limit"}}, kStart + 6);
         ko = ks.setKeepsOut({"/net"}, kStart + 7);
@@ -1271,6 +1288,46 @@ void testLimit() {
               uo.commands[0].argv.end());
         us.message(Hello{1, "h"}, kStart + 1);
         uo = us.setKeepsOut({"/data", "/net"}, kStart + 2);   // unlimited: nothing to tighten
+        CHECK(uo.commands.empty() && us.phase() == Phase::Working);
+    }
+
+    // The old homes (ais.json "old_homes", docs/one-home.md): each given to a limited driver as --read-dir, never to an
+    // unlimited one. One taken away while a turn runs is a tightening: the turn is stopped now, and the next starts
+    // without it (models/OneHome.tla NeverWider). One added waits for the turn's end, then the driver is ended.
+    {
+        Config rc = config();
+        rc.limited = true;
+        rc.reads = {"/old/a", "/old/b"};
+        Output ro;
+        Supervisor rs(rc, {}, kStart, &ro);
+        ro = rs.prompt("one", kStart);
+        CHECK(hasArgs(ro, {"--limit", "cwd", "--read-dir", "/old/a", "--read-dir", "/old/b"}));
+        rs.message(Hello{1, "h", {"limit"}}, kStart + 1);
+        ro = rs.setReads({"/old/b"}, kStart + 2);
+        CHECK(rs.phase() == Phase::Stopping && ro.commands.size() == 1 &&
+              contains(ro.commands[0].line, "\"kind\":\"stop\"") && !ro.effects.empty() &&
+              contains(ro.effects[0].text, "old homes"));
+        ro = rs.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(ended(rs, ro));
+        ro = rs.exited("exited with status 0", kStart + 4);     // started again for the prompt to go on
+        CHECK(hasArgs(ro, {"--read-dir", "/old/b"}) && !ro.commands.empty());
+        CHECK(!ro.commands.empty() &&
+              std::find(ro.commands[0].argv.begin(), ro.commands[0].argv.end(), "/old/a") == ro.commands[0].argv.end());
+        rs.message(Hello{1, "h", {"limit"}}, kStart + 6);
+        ro = rs.setReads({"/old/b", "/old/c"}, kStart + 7);
+        CHECK(ro.commands.empty() && rs.phase() == Phase::Working);
+        ro = rs.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 8);
+        CHECK(ended(rs, ro) && rs.retiring());
+
+        Config uc = config();
+        uc.reads = {"/old/a"};
+        Output uo;
+        Supervisor us(uc, {}, kStart, &uo);
+        uo = us.prompt("one", kStart);
+        CHECK(std::find(uo.commands[0].argv.begin(), uo.commands[0].argv.end(), "--read-dir") ==
+              uo.commands[0].argv.end());
+        us.message(Hello{1, "h"}, kStart + 1);
+        uo = us.setReads({}, kStart + 2);    // unlimited: nothing was granted, nothing to tighten
         CHECK(uo.commands.empty() && us.phase() == Phase::Working);
     }
 }
@@ -1484,7 +1541,7 @@ void testBusSend() {
     CHECK(s.takesBusSend(1) && !s.takesBusSend(0) && !s.takesBusSend(2));
     s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
     CHECK(s.phase() == Phase::Idle && s.state().openTurn == 0);
-    CHECK(s.takesBusSend(1));                       // the harness's own turn, after the Nexus turn's done
+    CHECK(s.takesBusSend(1));                       // the harness's own turn, after the nexus turn's done
     CHECK(!s.takesBusSend(0) && !s.takesBusSend(2));
     s.prompt("two", kStart + 3);
     CHECK(s.phase() == Phase::Working && s.takesBusSend(2) && !s.takesBusSend(1));
@@ -2196,6 +2253,121 @@ bool argvHas(const Command& c, const std::string& a, const std::string& b) {
     return false;
 }
 
+// The server's own stops (Glenn, 2026-11-30: "We aim not to interrupt AIs, and when we do, ask them to please
+// continue. It's not hard!"). A reload that does not weaken what a running turn may do never stops it: the change
+// applies at the turn's end. A stop the server makes for its own reasons (a limit tightened under the turn, admin
+// taken away) is followed by kInterruptedPrompt, the same system prompt a restart and a recovery send, with nobody's
+// nudge. A turn the person stopped is never told to go on. models/ResumeInterrupted.tla ServerStopResumed,
+// PersonStopNotResumed, ReloadStopsOnlyWeaker; Supervisor.tla LimitSet.
+void testServerStops() {
+    // Stella's limit, 2026-11-30: tightened by a reload while her turn ran unlimited. The turn is stopped, and once it
+    // is done the next driver starts limited and is told to go on, as the next turn, with nothing from anyone.
+    {
+        Supervisor s = working("build it");
+        CHECK(!s.driverLimited());
+        Output o = s.setLimited(true, kStart + 2);
+        CHECK(s.phase() == Phase::Stopping && written(o) == std::vector<ServerMessage>{Stop{1}});
+        CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt} && o.durable);
+        o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(ended(s, o));
+        o = s.exited("exited with status 0", kStart + 4);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && hasArgs(o, {"--limit", "cwd"}) && s.failedStarts() == 0);
+        o = s.message(Hello{1, "h", {"limit"}}, kStart + 5);
+        CHECK(sends(o, 2, kInterruptedPrompt) && nothingShown(o));
+        CHECK(s.state().waiting.empty() && s.state().openTurn == 2);
+    }
+    // A driver that ignores the server's stop is ended at the stop's deadline, the turn cut: still told to go on.
+    {
+        Supervisor s = working("build it");
+        s.setLimited(true, kStart + 2);
+        Output o = s.tick(kStart + 2 + config().timing.stop);
+        CHECK(s.phase() == Phase::Ending);
+        CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+        o = s.exited("was killed by signal 9", kStart + 400);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        o = s.message(Hello{1, "h", {"limit"}}, kStart + 401);
+        CHECK(sends(o, 2, kInterruptedPrompt));
+    }
+    // Admin taken away under a turn with no sandbox: the same.
+    {
+        Config ac = config();
+        ac.admin = true;
+        Output ao;
+        Supervisor s(ac, {}, kStart, &ao);
+        s.prompt("one", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        ao = s.setAdmin(false, kStart + 2);
+        CHECK(s.phase() == Phase::Stopping && s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+        s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
+        ao = s.exited("exited with status 0", kStart + 4);
+        CHECK(kinds(ao) == std::vector<Kind>{Kind::Start});
+        ao = s.message(Hello{1, "h"}, kStart + 5);
+        CHECK(sends(ao, 2, kInterruptedPrompt));
+    }
+    // The person's stop while the server's is out: the person's word wins, and nothing is told to go on.
+    {
+        Supervisor s = working("build it");
+        s.setLimited(true, kStart + 2);
+        Output o = s.stop(kStart + 3);
+        CHECK(o.commands.empty() && s.state().waiting.empty() && o.durable);
+        s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 4);
+        o = s.exited("exited with status 0", kStart + 5);
+        CHECK(o.commands.empty() && s.phase() == Phase::None);
+    }
+    // The person's own stop is never followed by the prompt.
+    {
+        Supervisor s = working("build it");
+        s.stop(kStart + 2);
+        Output o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(s.phase() == Phase::Idle && s.state().waiting.empty() && written(o).empty());
+    }
+    // A server stop that a restart overtakes is told to go on once, not twice.
+    {
+        Supervisor s = working("build it");
+        s.setLimited(true, kStart + 2);
+        Output first;
+        Supervisor r(config(), s.state(), kStart + 3, &first);
+        CHECK(r.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    }
+    // A reload that changes the account's login (its email) while a turn runs: the turn is not stopped; it finishes on
+    // the driver it started on, and the next driver starts with the new login.
+    {
+        Config c = config();
+        c.command = {"driver", "--account", "work"};
+        c.account = "work";
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("build it", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        CHECK(s.phase() == Phase::Working);
+        auto changed = c.command;
+        changed.insert(changed.end(), {"--account-email", "new@example.test"});
+        o = s.setAccount("work", kStart + 2, false, &changed);
+        CHECK(o.commands.empty() && s.phase() == Phase::Working);
+        s.queued("next", kStart + 3);
+        o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+        CHECK(ended(s, o) && written(o).empty());
+        o = s.exited("exited with status 0", kStart + 5);
+        CHECK(hasArgs(o, {"--account-email", "new@example.test"}));
+        o = s.message(Hello{1, "h"}, kStart + 6);
+        CHECK(sends(o, 2, "next"));
+    }
+    // A loosened limit, a model, an account and a place changed while a turn runs: none stops it.
+    {
+        Config c = config();
+        c.limited = true;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("build it", kStart);
+        s.message(Hello{1, "h", {"limit"}}, kStart + 1);
+        CHECK(s.setLimited(false, kStart + 2).commands.empty());
+        CHECK(s.setOptions("opus", "high", kStart + 3).commands.empty());
+        CHECK(s.setAccount("home", kStart + 4).commands.empty());
+        CHECK(s.setPlace("/elsewhere", true, kStart + 5).commands.empty());
+        CHECK(s.phase() == Phase::Working && s.state().waiting.empty());
+    }
+}
+
 // A recovery wrote the prompt to go on and ended the idle driver, and the server stopped before the driver exited,
 // with child agents still running, so the working mark was kept: the next server tells the AI to go on once, not twice
 // (Supervisor.tla OneResumeAtATime).
@@ -2208,6 +2380,19 @@ void testRecoverThenRestart() {
     CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
     Supervisor r = make(committed(s));
     CHECK(r.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !r.state().working);
+}
+
+// The policy's limits (policy/limits.h server_limits) adopted by a running supervisor: the next failure's recovery is at
+// the new backoff, and 0 recoveries turns it off, with no restart. The clock is an argument; nothing runs.
+void testRecoverLimitsAdopted() {
+    Supervisor s = recovering();
+    s.adopt(Timing{}, kMaxFailedStarts, 2, 1000, {50, 60});
+    harnessFails(s, kStart + 2);
+    CHECK(s.owed() && s.recoveryDue() == kStart + 2 + 50);
+    Supervisor off = recovering();
+    off.adopt(Timing{}, kMaxFailedStarts, 0, 1000, {50});
+    harnessFails(off, kStart + 2);
+    CHECK(!off.owed() && !off.recoveryDue());
 }
 
 void testRecover() {
@@ -2348,6 +2533,30 @@ void testRecover() {
 // the next server must know from the durable state that the AI was working and tell it to go on, once; an AI that
 // failed while idle is told nothing. Before the fix the failure cleared the working mark, the owed recovery went with
 // the server, and the AI sat grey with its work dropped (Glenn, 2026-11-30: "AIs should not go red cursor overnight").
+// A rate limit or an overload is retried by the harness itself, as its provider asks: nexus owes it no recovery and
+// sends nothing on top. The AI shows down until the person's next prompt (the owner, 2026-11-30: "without attempting
+// to circumvent any limits or try to put any additional load onto anthropic's services"; Supervisor.tla
+// NoRecoveryForThrottle).
+void testThrottleNotRecovered() {
+    Supervisor s = recovering();
+    const std::uint64_t open = s.state().openTurn;
+    s.message(Error{"Claude reported a rate limit (rate_limit: Too many requests)", "wait", open, ErrorCode::RateLimit},
+        kStart + 2);
+    Output o = s.message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(s.phase() == Phase::Idle && s.turnErrored() && !s.owed() && !s.recoveryDue());
+    CHECK(s.activity() == sync::Activity::Down);
+    o = s.tick(kStart + 100'000);
+    CHECK(o.effects.empty() && o.commands.empty() && !s.owed() && s.state().openTurn == 0);
+    o = s.prompt("try again", kStart + 100'001);
+    CHECK(sends(o, open + 1, "try again") && s.activity() == sync::Activity::Busy);
+    // The last error of the turn decides: a harness failure after the rate limit is owed its recovery.
+    Supervisor h = recovering();
+    const std::uint64_t t = h.state().openTurn;
+    h.message(Error{"too many requests", "wait", t, ErrorCode::RateLimit}, kStart + 2);
+    harnessFails(h, kStart + 3);
+    CHECK(h.owed());
+}
+
 void testRecoverAcrossRestart() {
     const std::string resume = kInterruptedPrompt;
 
@@ -2536,6 +2745,66 @@ void testCreditsHeld() {
 // the hold: before it, the report with no time wrote 0 over the known time, the bubble lost its "Resets at" line and
 // wakes and bus messages went to the account again. A newer report that gives a time replaces it; credits back, it
 // goes.
+// Fable's own limit is the model's, never the account's (Glenn, 2026-12-02: "seeing as in this session YOU ARE THE SAME
+// ACCOUNT"; OutOfCredits.tla NoAccountOutForModel): a usage-limit error while the driver's own reading shows Fable alone
+// used up holds the work for a choice of model and marks nothing of the account (no usage limit to the hub, no bubble,
+// no rotation). The account's own windows used up, or a driver told another model, keep the account's limit.
+void testFableOnlyLimit() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    struct Case {
+        const char* name;
+        std::vector<Quota> readings;
+        std::string model;
+        bool modelLimit;
+    };
+    const std::vector<Case> cases = {
+        {"fable alone", {{10080, 40, ""}, {300, 10, ""}, {10080, 100, "Fable"}}, "", true},
+        {"fable alone, on fable", {{10080, 40, ""}, {10080, 100, "Fable"}}, "fable", true},
+        {"the week used up", {{10080, 100, ""}, {10080, 100, "Fable"}}, "", false},
+        {"the short window used up", {{10080, 40, ""}, {300, 100, ""}, {10080, 100, "Fable"}}, "", false},
+        {"no reading of the week", {{10080, 100, "Fable"}}, "", false},
+        {"fable not used up", {{10080, 40, ""}, {10080, 80, "Fable"}}, "", false},
+        {"on opus", {{10080, 40, ""}, {10080, 100, "Fable"}}, "opus", false},
+    };
+    for (const Case& k : cases) {
+        Output o;
+        Config here = c;
+        here.model = k.model;
+        Supervisor s(here, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        for (const Quota& q : k.readings) s.message(q, kStart);
+        const Output limit = s.message(Error{"out of usage credits", "switch", 1, ErrorCode::UsageLimit}, kStart);
+        if (k.modelLimit) {
+            CHECK(!limit.usageLimit && s.state().modelLimitPending && !s.awaitingRotation());
+            CHECK(!s.limitErrored() && s.state().continuationPrompt == "go");
+        } else {
+            CHECK(limit.usageLimit && !s.state().modelLimitPending);
+        }
+        if (limit.usageLimit) s.rotationExhausted();     // as Drivers does, on the account's limit alone
+        if (k.modelLimit != !s.credits().out) std::fprintf(stderr, "fable_only_limit: case %s\n", k.name);
+        CHECK(k.modelLimit == !s.credits().out);
+    }
+    // A reading from an earlier driver is not this one's: a new driver starts with none.
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    s.message(Quota{10080, 40, ""}, kStart);
+    s.message(Quota{10080, 100, "Fable"}, kStart);
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart);
+    s.setAccount("second", kStart);       // the idle driver is ended: the next starts afresh
+    s.exited("exited with status 0", kStart);
+    s.setAccount("first", kStart);
+    s.prompt("again", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    const std::uint64_t open = s.state().openTurn;
+    CHECK(open != 0);
+    CHECK(s.message(Error{"out of usage credits", "wait", open, ErrorCode::UsageLimit}, kStart).usageLimit);
+}
+
 void testCreditsKept() {
     Config c = config();
     c.account = "first";
@@ -2865,7 +3134,7 @@ void testBusBacklog() {
             const std::string& p = std::get<Send>(w[0]).prompt;
             CHECK(std::get<Send>(w[0]).turn == 2);
             CHECK(contains(p, "3 messages from other AIs waited for you") && contains(p, "oldest first"));
-            CHECK(contains(p, "Nexus does not decide whether a later one replaces an earlier one"));
+            CHECK(contains(p, "nexus does not decide whether a later one replaces an earlier one"));
             const auto ia = p.find("[1 of 3]\n" + a), ib = p.find("[2 of 3]\n" + b), ic = p.find("[3 of 3]\n" + c);
             CHECK(ia != p.npos && ib != p.npos && ic != p.npos && ia < ib && ib < ic);
         }
@@ -2965,6 +3234,44 @@ void testSteerPlace() {
         Supervisor s = steered({"steer", "settled"});
         const Output o = s.steer("go", kStart + 2);
         CHECK(whats(o) == std::vector<What>{What::Prompt});
+    }
+    {
+        // The text after the cut goes on the block the cut closed mid-way (Effect::continues), open and closed, so a
+        // window that hides the message draws one text: a link the cut fell inside draws whole. The reply before the cut
+        // goes on nothing; a block the driver ends goes on nothing after it.
+        Supervisor s = steered({"steer", "settled"});
+        s.message(Text{1, "in [b.sh"}, kStart + 2);
+        Output o = s.steer("note", kStart + 3);
+        CHECK(!o.effects[0].continues && s.continuing());     // what comes next goes on this block
+        s.message(Text{1, "](f)"}, kStart + 4);
+        CHECK(s.gathered() == "](f)" && s.continuing());
+        o = s.steer("again", kStart + 5);     // cut again mid-block: still the same block
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}) && o.effects[0].continues);
+        s.message(Text{1, ", done."}, kStart + 6);
+        o = s.message(TextEnd{1}, kStart + 7);
+        CHECK(whats(o) == std::vector<What>{What::Reply} && o.effects[0].continues && !s.continuing());
+        s.message(Text{1, "Next."}, kStart + 8);
+        CHECK(!s.continuing());
+        o = s.message(TextEnd{1}, kStart + 9);
+        CHECK(!o.effects[0].continues);
+    }
+    {
+        // A message taken in after the block ended (nothing growing) cuts nothing: the next text is a block of its own.
+        Supervisor s = steered({"steer", "settled"});
+        s.message(Text{1, "Done."}, kStart + 2);
+        s.message(TextEnd{1}, kStart + 3);
+        s.steer("go", kStart + 4);
+        s.message(Text{1, "Then."}, kStart + 5);
+        CHECK(!s.continuing());
+        const Output o = s.message(doneOf(1), kStart + 6);
+        CHECK(!o.effects.empty() && o.effects[0].what == What::Reply && !o.effects[0].continues);
+    }
+    {
+        // Text past the entry limit (10 bytes here): each piece after the first goes on the block.
+        Supervisor s = steered({"steer", "settled"});
+        const Output o = s.message(Text{1, "0123456789abcdefghijKL"}, kStart + 2);
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Reply}));
+        CHECK(!o.effects[0].continues && o.effects[1].continues && s.continuing() && s.gathered() == "KL");
     }
 }
 
@@ -3094,6 +3401,65 @@ void refusesSteering(Supervisor s, const DriverMessage& m, const std::string& pa
 }
 
 void testSteering() {
+    // Same bytes, different intent: steer now, return untouched at done, and write each in the same order.
+    {
+        const std::string literal = "/goal clear";
+        Supervisor s = steered();
+        CHECK((written(s.steer(literal, kStart + 2)) == std::vector<ServerMessage>{driver::Steer{1, 1, literal}}));
+        CHECK((written(s.steer(literal, kStart + 3, true)) ==
+            std::vector<ServerMessage>{driver::Steer{1, 2, literal, true}}));
+        s.message(Settled{1, false}, kStart + 4);
+        CHECK(sends(s.message(doneOf(1), kStart + 5), 2, literal));
+        CHECK((s.state().waitingGoals == std::vector<std::uint64_t>{0}));
+        s.message(Settled{2, false}, kStart + 6);
+        CHECK((written(s.message(doneOf(2), kStart + 7)) ==
+            std::vector<ServerMessage>{Send{3, literal, false, true}}));
+        CHECK(s.state().waitingGoals.empty());
+    }
+    // A server restart with a native goal queued behind ordinary text, and a stopped first prompt.
+    {
+        Supervisor s = make();
+        s.prompt("/goal clear", kStart, true, true);
+        s.prompt("/goal clear", kStart + 1, false);
+        s.prompt("/goal clear", kStart + 2, true, true);
+        s.stop(kStart + 3);
+        auto resumed = make(s.state());
+        CHECK(sends(resumed.message(Hello{1, "h"}, kStart + 4), 1, "/goal clear"));
+        CHECK((written(resumed.message(doneOf(1), kStart + 5)) ==
+            std::vector<ServerMessage>{Send{2, "/goal clear", false, true}}));
+    }
+    // A native call has no model prompt. Retain the restart notice and summary for the next literal send.
+    {
+        auto c = config();
+        c.summarize = [](const std::string&) { return std::string("SUMMARY "); };
+        sync::DriverState old;
+        old.waiting = {"/goal clear", "next"};
+        old.waitingGoals = {0};
+        old.summary = true;
+        Output initial;
+        Supervisor s(c, old, kStart, &initial);
+        s.noteEndedJobs("worker 42");
+        auto native = written(s.message(Hello{1, "h"}, kStart + 1));
+        CHECK((native == std::vector<ServerMessage>{Send{1, "/goal clear", false, true}}));
+        auto literal = written(s.message(doneOf(1), kStart + 2));
+        CHECK(literal.size() == 1 && std::holds_alternative<Send>(literal.front()));
+        if (literal.size() == 1 && std::holds_alternative<Send>(literal.front())) {
+            const auto& next = std::get<Send>(literal.front());
+            CHECK(!next.goalCommand && contains(next.prompt, "worker 42") && next.prompt.ends_with("SUMMARY next"));
+        }
+        CHECK(!s.state().summary && s.endedJobs().empty());
+    }
+    // Wakes, bus prompts and server reminders cannot become native operations by copying the command.
+    {
+        Supervisor s = steered();
+        CHECK((written(s.bus("/goal clear", kStart + 2)) == std::vector<ServerMessage>{driver::Steer{1, 1, "/goal clear"}}));
+        s.message(driver::Queue{1, {1}, {}}, kStart + 3);
+        s.message(driver::Queue{1, {}, {}}, kStart + 4);
+        s.message(Settled{1, false}, kStart + 5);
+        s.message(doneOf(1), kStart + 6);
+        CHECK((written(s.message(Wake{"/goal clear"}, kStart + 7)) ==
+            std::vector<ServerMessage>{Send{2, "/goal clear", true}}));
+    }
     // Into the open turn, each kind once, with ids from 1; shown as the person's entries of the turn.
     {
         Supervisor s = steered();
@@ -3108,8 +3474,13 @@ void testSteering() {
         o = s.message(driver::Queue{1, {1}, {2}}, kStart + 4);
         CHECK(o.commands.empty() && (s.reported() == driver::Queue{1, {1}, {2}}));
         CHECK(!s.taken(1) && !s.taken(2));
+        // Each one the harness has not taken in is held, with how long ago it was written (nexus_bus_status pending).
+        CHECK((s.held(kStart + 4) == std::vector<std::pair<std::string, std::optional<Millis>>>{
+            {"go left", 2}, {"then run the tests", 1}}));
         s.message(driver::Queue{1, {}, {2}}, kStart + 5);
         CHECK(s.taken(1) && !s.taken(2));
+        CHECK((s.held(kStart + 65000) == std::vector<std::pair<std::string, std::optional<Millis>>>{
+            {"then run the tests", 65000 - 3}}));
         s.message(driver::Queue{1, {}, {}}, kStart + 6);
         CHECK(s.taken(2));
         o = s.message(Settled{1, false}, kStart + 7);
@@ -3307,12 +3678,16 @@ const Group kGroups[] = {
     {"restart", testRestart},
     {"interrupted", testInterrupted},
     {"recover", testRecover},
+    {"recover_limits", testRecoverLimitsAdopted},
     {"recover_ending_restart", testRecoverThenRestart},
     {"system_prompts", testSystemPrompts},
+    {"server_stops", testServerStops},
     {"recover_restart", testRecoverAcrossRestart},
+    {"throttle_not_recovered", testThrottleNotRecovered},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},
+    {"fable_only_limit", testFableOnlyLimit},
     {"credits_kept", testCreditsKept},
     {"credits_switch", testCreditsSwitch},
     {"credits_cursor", testCreditsCursor},

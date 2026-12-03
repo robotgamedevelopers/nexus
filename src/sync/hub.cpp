@@ -1,4 +1,5 @@
 #include "sync/hub.h"
+#include "accounts/product_names.h"
 #include "sync/bus_peer.h"
 #include "policy/session.h"
 
@@ -178,6 +179,18 @@ Hub::Hub(SessionStore& store, Limits limits, Responder* responder, std::function
 }
 
 namespace {
+
+// "Opus (medium)": a model alias as a person reads it, with the effort when one is set.
+std::string modelWords(const std::string& model, const std::string& effort) {
+    std::string name = model;
+    if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+    return effort.empty() ? name : name + " (" + effort + ")";
+}
+
+// The model whose limit was hit, as the person reads it: Claude's default is Fable.
+std::string limitedModelWords(const std::string& model) {
+    return model.empty() ? std::string("Fable") : modelWords(model, {});
+}
 
 EntryRef entry(EntryKind kind, std::string text) {
     return std::make_shared<const SessionEntry>(SessionEntry{kind, std::move(text), true});
@@ -435,8 +448,10 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     const auto& driver = session->driver;
     if (working || driver.openTurn != 0 || !driver.waiting.empty() || !driver.continuationPrompt.empty() ||
             driver.modelLimitPending || !session->queue.empty()) {
+        // Named by its command, not a key: the server does not know the keyboard the line is read on (a Mac's ⌘ esc is
+        // Alt+Esc on a PC).
         const std::string refused = "This session was not closed: " + session->info.aiName +
-            " is working in it, or prompts are waiting in it. Stop it (Command-Escape), let it finish, and close it "
+            " is working in it, or prompts are waiting in it. Stop it (/stop), let it finish, and close it "
             "again.";
         std::string failed;
         if (!store_.commit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {
@@ -480,6 +495,14 @@ namespace {
 std::string primaryReceipt(SessionId id) {
     // The receipt and the new session share a store step. Older servers allowed arbitrary names in Create.
     return "nexus:primary:" + std::to_string(id);
+}
+
+// How long a message has waited, in milliseconds, as nexus_bus_status says it: "40s", "18m", "2h 5m".
+std::string busAge(std::uint64_t ms) {
+    const std::uint64_t s = ms / 1000;
+    if (s < 60) return std::to_string(s) + "s";
+    if (s < 3600) return std::to_string(s / 60) + "m";
+    return std::to_string(s / 3600) + "h " + std::to_string(s % 3600 / 60) + "m";
 }
 }
 
@@ -555,12 +578,13 @@ bool Hub::receiveBus(const std::string& recipient, const std::string& id, const 
     return deliverBus(recipient, busReceiptKey(recipient, id), sender, displayBody, promptBody, why);
 }
 
-std::string Hub::busStatus(SessionId from, const std::string& action) {
+std::string Hub::busStatus(SessionId from, const std::string& action,
+                           const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held) {
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) return {};
     if (action == "show agents" || action == "show codex-agents")
-        return "Nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another "
-               "Nexus AI or to an AI outside Nexus in your message bus roster. Set reply_to to the received message ID "
+        return "nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another "
+               "nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID "
                "when replying.";
     if (action.starts_with("status ")) {
         auto& [note, taking] = notes_[source->info.aiName];
@@ -671,10 +695,10 @@ std::string Hub::busStatus(SessionId from, const std::string& action) {
         if (roster != busSenders_.end() && !liveOnly && !offlineOnly)
             for (const auto& name : roster->second)
                 if (!accounts_->aiNamed(name) && (named.empty() || name == named))
-                    line(name + "\toutside Nexus" + (named.empty() ? "" : "; Nexus holds no status for it"));
+                    line(name + "\toutside nexus" + (named.empty() ? "" : "; nexus holds no status for it"));
         if (!named.empty() && result.empty() && !outside)
-            return "No AI named " + named + " is in this Nexus or your message bus roster. nexus_bus_status who lists them.";
-        if (result.empty()) result = liveOnly ? "No Nexus AI is online." : "No Nexus AI is offline.";
+            return "No AI named " + named + " is in this nexus or your message bus roster. nexus_bus_status who lists them.";
+        if (result.empty()) result = liveOnly ? "No nexus AI is online." : "No nexus AI is offline.";
         return busSentLine(goalClock_()).replace(0, 6, "As of ") + "\n" + result;
     }
     if (action.starts_with("delivery ")) {
@@ -682,19 +706,38 @@ std::string Hub::busStatus(SessionId from, const std::string& action) {
         return line.empty() ? "No message with that id was sent from this conversation's AI." : line;
     }
     if (action != "pending" && action != "show codex-wake") return {};
-    std::size_t count = 0;
-    std::string items;
-    for (const auto& waiting : source->driver.waiting) {
+    // One bus message's line ("Nexus message from <who>  <subject>"), or none for a prompt that is not a bus message.
+    const auto line = [&](const std::string& prompt) -> std::optional<std::string> {
         const auto match = std::find_if(source->busPrompts.begin(), source->busPrompts.end(),
-            [&](const auto& item) { return item.second == waiting; });
-        if (match == source->busPrompts.end() || !waiting.starts_with("Nexus message from ")) continue;
-        const auto header = waiting.find('\n'), subject = waiting.find("\nSubject: ");
-        if (header == waiting.npos || subject == waiting.npos) continue;
-        auto end = waiting.find('\n', subject + 10);
+            [&](const auto& item) { return item.second == prompt; });
+        if (match == source->busPrompts.end() || !prompt.starts_with("Nexus message from ")) return std::nullopt;
+        const auto header = prompt.find('\n'), subject = prompt.find("\nSubject: ");
+        if (header == prompt.npos || subject == prompt.npos) return std::nullopt;
+        const auto end = prompt.find('\n', subject + 10);
+        return prompt.substr(0, header) + "  " + prompt.substr(subject + 10, end - subject - 10);
+    };
+    // Written into the open turn and not yet taken in by the harness: the driver holds it, as Antigravity's did while
+    // its sub-agents ran (Emma, 2026-12-02). Counted, first, with its age, so pending never says 0 while mail is held.
+    std::size_t count = 0, inDriver = 0;
+    std::optional<std::uint64_t> oldest;
+    std::string items;
+    for (const auto& [prompt, age] : held) {
+        const auto said = line(prompt);
+        if (!said) continue;
         ++count;
-        if (count <= 100) items += "\n" + waiting.substr(0, header) + "  " + waiting.substr(subject + 10, end - subject - 10);
+        ++inDriver;
+        if (age && (!oldest || *age > *oldest)) oldest = age;
+        if (count <= 100) items += "\n" + *said + "  (held in the driver" + (age ? ", " + busAge(*age) : "") + ")";
+    }
+    for (const auto& waiting : source->driver.waiting) {
+        const auto said = line(waiting);
+        if (!said) continue;
+        ++count;
+        if (count <= 100) items += "\n" + *said;
     }
     std::string result = "Waiting " + std::to_string(count);
+    if (inDriver != 0)
+        result += " (" + std::to_string(inDriver) + " in driver" + (oldest ? ", oldest " + busAge(*oldest) : "") + ")";
     if (action == "show codex-wake") result = std::string(source->driver.openTurn ? "Active turn" : "Idle") + "\n" + result;
     if (count > 100) items += "\nShowing the first 100.";
     return result + items;
@@ -837,7 +880,7 @@ bool Hub::notesGivable(SessionId id) const {
 
 std::string Hub::notesBlock(const std::vector<std::string>& notes) {
     if (notes.empty()) return {};
-    std::string block = "\n\nNexus friend status (from Nexus itself; no reply is needed):";
+    std::string block = "\n\nnexus friend status (from nexus itself; no reply is needed):";
     for (const auto& note : notes) block += "\n\n" + note;
     return block;
 }
@@ -857,7 +900,7 @@ bool Hub::wakeWithNotes(SessionId id) {
     std::string why;
     givingNotes_ = true;
     const bool given = deliverBus(to, key, "friends", shown,
-        "Nexus friend status (from Nexus itself; no reply is needed)\n\n" + shown, &why, id, true);
+        "nexus friend status (from nexus itself; no reply is needed)\n\n" + shown, &why, id, true);
     givingNotes_ = false;
     // Only once delivered: a refusal keeps them for the next turn (FriendNotes::given).
     if (given) friendNotes_.given(to, now);
@@ -952,7 +995,7 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
     if (!busPeerName(to) || to.front() == '-') {
         // A real name never holds '/' (owner, 2026-11-30): only nexus/<name>, an AI of this Nexus.
         why = "Name the recipient as an AI is named: letters, digits, '.', '_' and '-'. A name never holds '/', but for "
-              "nexus/<name>, an AI of this Nexus.";
+              "nexus/<name>, an AI of this nexus.";
         return {};
     }
     if (source->info.aiName == to) {
@@ -963,24 +1006,24 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
         // Not an AI of this Nexus: an AI outside it, if the sending AI's bus roster names it, which the server sends
         // on the message bus as the sending AI (server/bus_relay.h).
         if (prefixed) {
-            why = "No Nexus AI here is named " + to + ". Check the name with nexus_bus_status who.";
+            why = "No nexus AI here is named " + to + ". Check the name with nexus_bus_status who.";
             return {};
         }
         const auto roster = busSenders_.find(source->info.aiName);
         if (roster == busSenders_.end() || !roster->second.contains(to)) {
-            why = to + " is not an AI of this Nexus and not in your message bus roster, so nothing would read it. "
-                  "Check the name with nexus_bus_status who; an AI outside Nexus is reachable once it is enabled in "
+            why = to + " is not an AI of this nexus and not in your message bus roster, so nothing would read it. "
+                  "Check the name with nexus_bus_status who; an AI outside nexus is reachable once it is enabled in "
                   "the fleet's nova-config.";
             return {};
         }
         const bool busId = !replyTo.empty() && replyTo.find_first_not_of("0123456789-") == replyTo.npos &&
                            replyTo.find('-') == replyTo.rfind('-') && replyTo.front() != '-' && replyTo.back() != '-';
         if (!replyTo.empty() && !busId) {
-            why = "Reply to an AI outside Nexus with the message bus id of its message, or send without reply_to.";
+            why = "Reply to an AI outside nexus with the message bus id of its message, or send without reply_to.";
             return {};
         }
         if (!relay) {
-            why = "This Nexus server cannot send on the message bus.";
+            why = "This nexus server cannot send on the message bus.";
             return {};
         }
         *relay = BusRelayAsk{source->info.aiName, to, subject, body, replyTo};
@@ -1025,12 +1068,12 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     if (!busPeerName(sender)) return refuse("The message bus sender is invalid.");
     if (displayBody.size() > limits_.text || sender.size() + 1 + displayBody.size() > limits_.text ||
             promptBody.size() > limits_.text)
-        return refuse("The message exceeds this Nexus server's prompt limit.");
+        return refuse("The message exceeds this nexus server's prompt limit.");
     if (blankText(displayBody) || blankText(promptBody) || !codec::tableText(displayBody) || !codec::tableText(promptBody))
         return refuse("The message needs nonempty UTF-8 text.");
 
     const auto* fr = accounts_ ? accounts_->aiNamed(recipient) : nullptr;
-    if (!fr || !responder_) return refuse("The recipient has no configured Nexus AI and driver.");
+    if (!fr || !responder_) return refuse("The recipient has no configured nexus AI and driver.");
     SessionId sessionId = target;
     for (const auto& s : state_.sessions()) {
         if (sessionId) break;
@@ -1217,12 +1260,12 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
     if (const auto* account = accounts_->account(session->info.account);
             account && (!signedIn_.contains(account->name) ||
                         (account->requiresVerifiedEmail() && !(probe_ && probe_(*account)))))
-        return name + "'s account " + account->name + " is signed out; Nexus gives it to " + name +
+        return name + "'s account " + account->name + " is signed out; nexus gives it to " + name +
                " when it is signed in.";
     if (!session->queue.empty())
-        return name + " has prompts the person queued ahead of it; Nexus gives it to " + name + " after them.";
+        return name + " has prompts the person queued ahead of it; nexus gives it to " + name + " after them.";
     if (responder_ && responder_->busHeld(id))
-        return name + "'s account is out of credits until its reset time; Nexus gives it to " + name + " then.";
+        return name + "'s account is out of credits until its reset time; nexus gives it to " + name + " then.";
     for (const auto& h : held_)
         if (olderHeld && h.session == id) return "older messages to " + name + " wait ahead of it; it goes after them.";
     return {};
@@ -1326,13 +1369,13 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
                     if (h.id != id) reason = "older messages to " + name + " wait ahead of it; it goes after them.";
                     break;
                 }
-            return "QUEUED since " + (sent.empty() ? std::string("it was sent") : sent) + ": Nexus holds it. " +
+            return "QUEUED since " + (sent.empty() ? std::string("it was sent") : sent) + ": nexus holds it. " +
                    (reason.empty() ? "It goes to " + name + " now." : reason);
         }
         std::string line = "QUEUED " + timeOf(at.given) + ": given to " + name + "'s driver, for its next turn.";
         if (store_.applied(wakeFailedKey(session, id)))
             line += " WAKE FAILED " + timeOf(at.wakeFailed) + ": " + name + "'s driver could not be started for it; "
-                    "Nexus starts it again for what waits.";
+                    "nexus starts it again for what waits.";
         return line;
     }
     return {};
@@ -1363,6 +1406,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     std::string refused;
     ActionKind kind = action.kind;
     std::size_t goalSet = 0;    // the length of a goal this message sets, told in the log once it is committed
+    std::size_t goalChange = 0; // where in `notices` that goal's info change is, plus one (0: none)
+    std::string goalCommand;    // a native goal's command for the harness (Responder::nativeGoal), which `text` names
+    std::size_t goalAsked = 0;  // the length of a native goal command sent, told in the log once it is committed
     const std::string ai = session.info.aiName;     // `session` is the store's, which a commit can replace
     const std::string* text = &action.text;
     if (!goalReminder && kind != ActionKind::Stop && text->size() <= limits_.text) {
@@ -1412,7 +1458,17 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 notices.emplace_back(answer(notice), std::string());
             if (plan.text)
                 text = &*plan.text;
-            if (plan.delivery == policy::Delivery::Goal) {
+            // Per harness (docs/goals.md, Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the native goal
+            // support, and only do it via text, if the harness doesn't have goal"): a harness with its own goal gets
+            // its own command, and the goal shows only once the harness says it holds it (goalReported); Nexus sends
+            // it no reminders.
+            const std::string native = plan.delivery == policy::Delivery::Goal && plan.text && responder_ ?
+                responder_->nativeGoal(action.session, session.info) : std::string();
+            if (!native.empty()) {
+                goalCommand = native + " " + (plan.text->empty() ? std::string("clear") : *plan.text);
+                text = &goalCommand;
+                goalAsked = goalCommand.size();
+            } else if (plan.delivery == policy::Delivery::Goal) {
                 if (!plan.text || plan.text->empty()) {
                     std::vector<SessionChange> changes;
                     if (plan.text) {
@@ -1421,8 +1477,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         info.goalNextMs = 0;
                         changes.push_back(infoChange(std::move(info)));
                     }
-                    changes.push_back({answer(policy::noticeText(application_, bundlePath_(),
-                        plan.text ? "goal_stopped" : "goal_status", {{"goal", session.info.goal}})), {}});
+                    const auto notice = policy::noticeText(application_, bundlePath_(),
+                        plan.text ? "goal_stopped" : "goal_status", {{"goal", session.info.goal}});
+                    if (!notice.empty()) changes.push_back({answer(notice), {}});   // the policy may stay silent
                     const auto had = session.info.goal.size();     // read before the commit, which can replace `session`
                     const bool ok = commit(changes);
                     if (ok && plan.text && had) logGoal("stopped", action.session, ai, had);
@@ -1433,6 +1490,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 info.goal = *text;
                 info.goalNextMs = goalClock_() + kGoalIntervalMs;
                 notices.push_back(infoChange(std::move(info)));
+                goalChange = notices.size();
                 goalSet = text->size();
             }
             if (plan.delivery == policy::Delivery::SetModel || plan.delivery == policy::Delivery::SetEffort) {
@@ -1492,7 +1550,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 refresh(action.session);
                 return true;
             }
-            kind = plan.delivery == policy::Delivery::Send || plan.delivery == policy::Delivery::Goal ? ActionKind::Send : ActionKind::Queue;
+            if (goalAsked) kind = action.kind;  // retain the person's queue intent for a native command
+            else kind = plan.delivery == policy::Delivery::Send || plan.delivery == policy::Delivery::Goal ?
+                ActionKind::Send : ActionKind::Queue;
         }
     }
     if (refused.empty()) {
@@ -1510,9 +1570,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     if (refused.empty() && (kind == ActionKind::Send || kind == ActionKind::Queue) && accounts_) {
         const auto* a = accounts_->account(session.info.account);
         if (a && needsVerifiedLogin(*a)) {
-            refused = "Sign in to " + a->email + " (" + a->name + ") in Nexus before sending a prompt.";
+            refused = "Sign in to " + a->email + " (" + a->name + ") in nexus before sending a prompt.";
         } else if (a && isPrimary(action.session) && signsIn(a->name) && !signedIn_.contains(a->name)) {
-            refused = "Sign in to " + a->name + " in Nexus before sending a prompt.";
+            refused = "Sign in to " + a->name + " in nexus before sending a prompt.";
         }
     }
     if (!refused.empty()) {
@@ -1553,12 +1613,21 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             changes.insert(changes.begin(), display);
         }
     } else if (kind == ActionKind::Send && responder_ != nullptr) {
-        changes = goalReminder ? responder_->remind(action.session, *text) : responder_->send(action.session, *text);
+        if (goalAsked) changes = responder_->sendGoal(action.session, *text);
+        else if (goalReminder) changes = responder_->remind(action.session, *text);
+        else changes = responder_->send(action.session, *text);
+        // A goal whose text did not reach the driver (the responder refused it with a notice: no driver for the AI,
+        // the AI not in ais.json) is not set: no goal is shown that the AI never got, and the notice says so.
+        if ((goalSet || goalAsked) && !goalReminder && !responder_->admitted()) {
+            if (goalChange) notices.erase(notices.begin() + std::ptrdiff_t(goalChange - 1));
+            changes.push_back({answer("The goal was not set: it did not reach " + ai + " (the notice above says why)."), {}});
+            goalSet = goalAsked = 0;
+        }
     } else if (kind == ActionKind::Send) {
         changes.push_back(SessionChange{entry(EntryKind::Person, *text), {}});
         changes.push_back(SessionChange{entry(EntryKind::AI, kReceived), {}});
     } else if (kind == ActionKind::Queue && responder_ != nullptr) {
-        changes = responder_->queue(action.session, *text);
+        changes = goalAsked ? responder_->queueGoal(action.session, *text) : responder_->queue(action.session, *text);
     } else if (kind == ActionKind::Queue) {
         changes.push_back(SessionChange{nullptr, *text});
     } else if (responder_ != nullptr) {
@@ -1574,6 +1643,13 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     }
     if (riding) friendNotes_.given(ai, goalClock_());     // only once delivered: a refused prompt keeps them
     if (goalSet) logGoal("set", action.session, ai, goalSet);
+    if (goalAsked) {
+        const bool queued = std::any_of(changes.begin(), changes.end(), [](const SessionChange& c) {
+            return !c.entry && !c.prompt.empty();
+        });
+        if (queued) logGoal("command queued for the harness", action.session, ai, goalAsked);
+        else if (responder_->admitted()) logGoal("command handed to the harness", action.session, ai, goalAsked);
+    }
     if (goalReminder) logGoal("reminder handed to its driver", action.session, ai, text->size());
     refresh(action.session);
     return true;
@@ -1584,13 +1660,76 @@ void Hub::logGoal(const char* what, SessionId id, const std::string& ai, std::si
         std::to_string(length) + " bytes");
 }
 
+// A stored Codex text reminder predates native goals. Only the person can submit the
+// objective as a native command. Keep the former objective in the session's transcript.
+static bool codexTextReminder(SessionId id, const SessionInfo& info, const Responder* responder) {
+    return info.harness == "codex" && info.goalNextMs && !info.goal.empty() &&
+        responder && !responder->nativeGoal(id, info).empty();
+}
+
+static SessionChange retiredCodexReminder(const SessionInfo& info) {
+    return {answer("The old text reminder ended. To set this goal in Codex, enter /goal " + info.goal), {}};
+}
+
+bool Hub::goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause) {
+    const auto* session = store_.find(id);
+    if (session == nullptr) return false;
+    const std::string ai = session->info.aiName;
+    auto info = session->info;
+    std::vector<SessionChange> changes;
+    std::size_t length = 0;
+    const char* what = nullptr;
+    // The driver's first snapshot can arrive before serveGoals visits the session.
+    if ((state == "set" || state == "cleared") && codexTextReminder(id, info, responder_))
+        changes.push_back(retiredCodexReminder(info));
+    if (state == "set") {
+        if (text.empty() || (info.goal == text && info.goalNextMs == 0)) return false;
+        info.goal = text;
+        info.goalNextMs = 0;    // the harness holds it: no deadline, no reminder from Nexus (serveGoals)
+        changes.push_back(infoChange(std::move(info)));
+        length = text.size();
+        what = "set (the harness holds it)";
+    } else if (state == "cleared") {
+        if (info.goal.empty()) return false;
+        length = info.goal.size();
+        info.goal.clear();
+        info.goalNextMs = 0;
+        changes.push_back(infoChange(std::move(info)));
+        const auto notice = policy::noticeText(application_, bundlePath_(), "goal_stopped", {{"goal", text}});
+        if (!notice.empty()) changes.push_back({answer(notice), {}});   // the policy may stay silent
+        what = "stopped";
+    } else {
+        // Loud, with the harness's own words: a goal the harness did not take is never shown as active.
+        changes.push_back({answer("The goal command was not taken by " + ai + "'s harness: " +
+            (cause.empty() ? std::string("it gave no reason") : cause)), {}});
+        length = text.size();
+        what = "command refused by the harness";
+    }
+    if (!store_.commit(id, changes, {}, 0, nullptr)) return false;
+    logGoal(what, id, ai, length);
+    refresh(id);
+    return true;
+}
+
 bool Hub::serveGoals() {
     const auto now = goalClock_();
     bool changed = false;
     for (const auto id : store_.ids()) {
         const auto* session = store_.find(id);
-        if (session->info.goal.empty() || now < session->info.goalNextMs ||
+        // goalNextMs 0 with a goal: a native goal its harness holds (goalReported), which Nexus never repeats.
+        if (session->info.goal.empty() || !session->info.goalNextMs ||
                 (session->info.aiName == kPrimaryChat && !isPrimary(id))) continue;
+        if (codexTextReminder(id, session->info, responder_)) {
+            auto info = session->info;
+            auto notice = retiredCodexReminder(info);
+            info.goal.clear();
+            info.goalNextMs = 0;
+            if (!store_.commit(id, {std::move(notice), infoChange(std::move(info))}, {}, 0, nullptr)) break;
+            refresh(id);
+            changed = true;
+            continue;
+        }
+        if (now < session->info.goalNextMs) continue;
         const auto& text = session->info.goal;
         const auto contains = [&](const auto& list) { return std::find(list.begin(), list.end(), text) != list.end(); };
         if (contains(session->driver.waiting) || contains(session->queue)) {
@@ -1645,7 +1784,12 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
             std::to_string(limits_.setting) + " printable characters.";
     }
     if (effort && (effort->size() > limits_.setting || !printable(*effort))) refused = "Invalid effort identifier.";
-    if (session->driver.modelLimitPending &&
+    // A /model to another model while a model limit holds the work is the person's choice of model: the hold ends and
+    // the work goes on on the new model (Glenn, 2026-12-02; OutOfCredits.tla SwitchModel). The same model again, or an
+    // account change, still waits for the choice; an effort change alone leaves the hold.
+    const bool modelChoice = session->driver.modelLimitPending && action.kind == ActionKind::SetModel &&
+        action.text != session->info.model;
+    if (session->driver.modelLimitPending && !modelChoice &&
             (action.kind == ActionKind::SetAccount || action.kind == ActionKind::SetModel))
         return counted(action, "Resolve the pending model-limit choice or stop the interrupted work before changing its account or model.", why, client);
     SessionInfo info = session->info;
@@ -1701,6 +1845,16 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
         changes.push_back(infoChange(info));
         if (!session->info.account.empty() && !info.account.empty() && session->info.account != info.account) {
             changes.push_back(SessionChange{switchNotice(info.account), {}});
+        }
+        if (modelChoice) {
+            // Away from the model whose limit was hit, the switch is said (Glenn, 2026-12-02: he "saw no notification
+            // that i had switched model"); other model changes still print nothing (Glenn, 2026-11-30).
+            DriverState driver = session->driver;
+            std::erase(driver.exhaustedAccounts, info.account);
+            driver.modelLimitPending = false;
+            changes.push_back(SessionChange{entry(EntryKind::Notice, "Switched to " +
+                modelWords(info.model, info.effort)), {}});
+            changes.push_back(SessionChange{nullptr, {}, std::move(driver)});
         }
     }
     // A typed /model or /effort that takes prints nothing in the transcript, a change or a no-op (Glenn, 2026-11-30: "I
@@ -1809,7 +1963,7 @@ std::uint64_t Hub::longTurnMs() const {
     return std::uint64_t(policy::longTurnSeconds(application_, bundlePath_())) * 1000;
 }
 
-bool Hub::setOpen(SessionId id, const std::string& text) {
+bool Hub::setOpen(SessionId id, const std::string& text, bool continues) {
     if (store_.find(id) == nullptr || text.size() > limits_.text) {
         return false;
     }
@@ -1819,10 +1973,10 @@ bool Hub::setOpen(SessionId id, const std::string& text) {
             return false;
         }
         open_.erase(it);
-    } else if (it != open_.end() && it->second->text == text) {
+    } else if (it != open_.end() && it->second->text == text && it->second->continues == continues) {
         return false;
     } else {
-        open_[id] = std::make_shared<const SessionEntry>(SessionEntry{EntryKind::AI, text, false});
+        open_[id] = std::make_shared<const SessionEntry>(SessionEntry{EntryKind::AI, text, false, 0, 0, false, continues});
     }
     refresh(id);
     return true;
@@ -1998,7 +2152,7 @@ bool Hub::settleOne(SessionId id, std::vector<std::string>* report, const std::s
     if (frBefore != nullptr && fr->limit != frBefore->limit) {
         instanceNotice += std::string(instanceNotice.empty() ? "" : " ") + info.aiName + " is " +
             (fr->limit ? "now limited to its directory" : "no longer limited to its directory") + " (" + cause +
-            "): this session's driver restarts " + (fr->limit ? "limited; a turn already open is stopped now." :
+            "): this session's driver restarts " + (fr->limit ? "limited; a turn already open is stopped now and told to go on." :
             "unlimited once no turn is open; a turn already open finishes as it started.");
         if (report != nullptr) {
             report->push_back("session " + std::to_string(id) + " (" + info.aiName + "): limit " +
@@ -2016,7 +2170,7 @@ bool Hub::settleOne(SessionId id, std::vector<std::string>* report, const std::s
         }
         instanceNotice += std::string(instanceNotice.empty() ? "" : " ") + "The directories a limited AI is "
             "kept out of, on top of its own, are now " + (dirs.empty() ? std::string("none") : dirs) + " (" + cause +
-            "): this session's driver restarts keeping them out; a turn already open is stopped now if more are "
+            "): this session's driver restarts keeping them out; a turn already open is stopped now, and told to go on, if more are "
             "kept out, and otherwise finishes as it started.";
     }
     const std::string was = info.account;
@@ -2533,7 +2687,7 @@ bool Hub::requestSignIn(const std::string& account, std::string* said) {
         return true;
     }
     if (a->requiresVerifiedEmail() && pasteInstead()) {
-        *said = "Open an updated Nexus window to verify " + a->email + " in the browser.";
+        *said = "Open an updated nexus window to verify " + a->email + " in the browser.";
         return false;
     }
     const bool before = desk_.busy(account);
@@ -2820,7 +2974,7 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
         signedIn_.erase(name);
         stateAIs();
     }
-    const auto message = error.empty() ? "Signed out of " + name + " in Nexus." : error;
+    const auto message = error.empty() ? "Signed out of " + name + " in nexus." : error;
     std::string failed;
     if (!store_.commit(action.session, {SessionChange{entry(EntryKind::Notice, message), {}}}, {}, 0, &failed)) {
         if (why) *why = failed;
@@ -2890,8 +3044,8 @@ bool Hub::signInAction(const Action& action, std::string* why, const std::string
             // A flow that ends in a pasted code goes only to a window that takes one (Action::pastesCode): a window
             // from before is told so plainly, rather than holding the flow to its deadline with nowhere to paste.
             if (const auto [account, provider] = signInFlowAccount(id); !action.pastesCode && signsInByPastedCode(provider)) {
-                const std::string refusal = account + " signs in with a code pasted into Nexus, which this window "
-                    "cannot take. Update this Nexus window, or press Sign in in an updated one.";
+                const std::string refusal = account + " signs in with a code pasted into nexus, which this window "
+                    "cannot take. Update this nexus window, or press Sign in in an updated one.";
                 if (secretEvents_ != nullptr) {
                     secretEvents_->signInLogged("sign-in " + std::to_string(id) + ": " + account +
                                                 ": a claim from a window that cannot take a pasted code, refused");
@@ -2971,10 +3125,34 @@ std::pair<std::string, std::string> Hub::signInFlowAccount(std::uint64_t id) con
     return {};
 }
 
+namespace {
+
+// An account notice is not written again where the session's newest entry already says it: each abandoned sign-in
+// writes "ended without a login" and then its fresh flow's "needs signing in", which the window hides (sync/mirror.cpp),
+// so the look back passes over that hidden notice. Another entry in between, and the notice is written again.
+bool repeatsNewest(const std::vector<EntryRef>& transcript, const std::string& account, const std::string& text) {
+    const std::string hidden = signInNeededNotice(account);
+    for (auto it = transcript.rbegin(); it != transcript.rend(); ++it) {
+        const SessionEntry& e = **it;
+        if (e.kind != EntryKind::Notice || e.answer) {
+            return false;
+        }
+        if (e.text == text) {
+            return true;
+        }
+        if (e.text != hidden) {
+            return false;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 void Hub::noteAccount(const std::string& account, const std::string& text) {
     for (SessionId id : store_.ids()) {
         const StoredSession* s = store_.find(id);
-        if (s == nullptr || s->info.account != account) {
+        if (s == nullptr || s->info.account != account || repeatsNewest(s->transcript, account, text)) {
             continue;
         }
         std::string failed;
@@ -3132,7 +3310,7 @@ bool Hub::askSecret(const SecretAsker& asker, const std::string& account, const 
                       std::to_string(asker.session) + " in ais.json, so its AI may not ask for its secrets");
     }
     if (a->requiresVerifiedEmail() && what == loginFile(a->provider)) {
-        return refuse("Sign in to " + a->email + " in the browser so Nexus can verify the email.");
+        return refuse("Sign in to " + a->email + " in the browser so nexus can verify the email.");
     }
     const std::vector<std::string> files = secretFiles(a->provider);
     if (std::find(files.begin(), files.end(), what) == files.end()) {
@@ -3422,7 +3600,9 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
             } else if (next.account(a) != nullptr) {
                 refused = "the account " + a + " is already set up";
             } else {
-                next.accounts.push_back(accounts::Account{a, action.text});
+                accounts::Account added{a, action.text};
+                added.email = accounts::defaultEmail(action.text, a);    // a Mock account: <name>@localhost
+                next.accounts.push_back(std::move(added));
             }
             break;
         case ActionKind::RemoveAccount:
@@ -3632,6 +3812,35 @@ void Hub::offerLimitChoice(SessionId id, const DriverState& driver, SessionInfo&
     auto model = policy::modelAfterLimit(application_, bundlePath_(), info.aiName, info.account, info.model);
     if (!model.empty() && model != info.model && model.size() <= limits_.setting && printable(model))
         info.limitModel = std::move(model);
+}
+
+std::string Hub::switchModelAfterLimit(SessionId id) {
+    const auto* session = store_.find(id);
+    if (!session || !session->driver.modelLimitPending || session->info.harness != "claude") return {};
+    SessionInfo info = session->info;
+    if (!policy::switchModelAfterLimit(application_, bundlePath_(), info.aiName, info.account, info.model)) return {};
+    DriverState driver = session->driver;
+    SessionInfo offer = info;
+    offerLimitChoice(id, driver, offer);
+    if (offer.limitModel.empty() || offer.limitModel == info.model) return {};
+    const std::string was = limitedModelWords(info.model);
+    info.model = offer.limitModel;
+    std::erase(driver.exhaustedAccounts, info.account);
+    driver.modelLimitPending = false;
+    const std::string words = "Switched to " + modelWords(info.model, info.effort) + ": out of " + was + " credits";
+    std::string name = info.aiName;
+    if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+    const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Notice, words), {}}, infoChange(info),
+        SessionChange{nullptr, {}, std::move(driver)}};
+    if (!store_.commit(id, changes, std::string(), 0, nullptr)) return {};
+    // The notification (Glenn, 2026-12-02: "(and put up a notification)"), by the attention path every window's
+    // notifications follow, with its flags (notifications, quiet AIs, interval): posted only while no window views the
+    // session; the notice above is what a viewing window shows.
+    attentionEvent(id, AttentionReason::Failed, name + " switched to " + modelWords(info.model, {}) + ": out of " + was +
+        " credits");
+    refresh(id);
+    if (responder_) responder_->configured(id, info);
+    return words;
 }
 
 bool Hub::resolveLimit(const Action& action, std::string* why, const std::string& client) {

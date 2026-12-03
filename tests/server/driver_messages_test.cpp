@@ -65,12 +65,12 @@ std::vector<Emitted> emitted() {
         scan(file, failure, [](const std::smatch& m) { return m[3].matched ? m[3].str() : std::string("harness"); });
         scan(file, error, [](const std::smatch& m) { return m[1].str(); });
     }
-    // The launcher's refusals (policy): "Nexus driver policy: " and the ValueError's words, code other.
+    // The launcher's refusals (policy): "nexus driver policy: " and the ValueError's words, code other.
     const std::regex launcher(R"re(raise ValueError\(\s*()f?"((?:[^"\\]|\\.)*)")re");
     for (const char* file : {"policy/ai_identity.py", "policy/nexus_policy.py"}) {
         const std::string text = read(root / file);
         for (std::sregex_iterator it(text.begin(), text.end(), launcher), end; it != end; ++it) {
-            out.push_back({file, "other", "Nexus driver policy: " + (*it)[2].str()});
+            out.push_back({file, "other", "nexus driver policy: " + (*it)[2].str()});
         }
     }
     // TypeScript (the Claude driver): the methods that emit an error, and the error objects with a cause. A string is
@@ -156,10 +156,10 @@ void the_ids_are_the_right_ones() {
     // The coordinator's two live cases, and the common ones.
     CHECK(driverMessageId("harness", "The harness failed to start or returned an invalid or late RPC response.") ==
           "harness_unresponsive");
-    CHECK(driverMessageId("other", "Nexus driver policy: cy's home folder (/Volumes/external/cy) can't be read: "
+    CHECK(driverMessageId("other", "nexus driver policy: cy's home folder (/Volumes/external/cy) can't be read: "
                                    "macOS hasn't given nexus-server access to that drive or folder.") ==
           "home_unreadable");
-    CHECK(driverMessageId("other", "Nexus driver policy: no_sandbox must be boolean") == "launcher_setup");
+    CHECK(driverMessageId("other", "nexus driver policy: no_sandbox must be boolean") == "launcher_setup");
     CHECK(driverMessageId("no-credential", "Codex requires a ChatGPT subscription login.") == "sign_in_needed");
     CHECK(driverMessageId("usage-limit", "anything") == "usage_limit");
     CHECK(driverMessageId("harness", "Claude ended the turn with an error (error_during_execution): Prompt is too long")
@@ -168,11 +168,11 @@ void the_ids_are_the_right_ones() {
           "conversation_not_resumed");
     CHECK(driverMessageId("starts-held", "ada's driver did not say hello within 10 s") == "driver_keeps_failing");
     // A held start whose last cause was the launcher's unreadable home says that, not that it kept failing.
-    CHECK(driverMessageId("starts-held", "Nexus driver policy: cy's home folder (/x) can't be read") ==
+    CHECK(driverMessageId("starts-held", "nexus driver policy: cy's home folder (/x) can't be read") ==
           "home_unreadable");
     CHECK(driverMessageId("server", "ada's driver exited with status 1.") == "driver_crashed");
     CHECK(driverMessageId("other", "something nobody wrote yet") == kUnrecognized);
-    CHECK(causeInWords("Nexus driver policy: cy's home folder") == "Cy's home folder");
+    CHECK(causeInWords("nexus driver policy: cy's home folder") == "Cy's home folder");
     CHECK(harnessName("codex") == "Codex" && harnessName("") == "harness" && harnessName("ollama") == "Ollama");
 }
 

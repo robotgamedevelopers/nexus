@@ -14,6 +14,7 @@
 
 #include "accounts/product_names.h"
 #include "accounts/registry.h"
+#include "model.h"
 #include "sync/hub.h"
 
 namespace {
@@ -237,6 +238,86 @@ void memory() {
     Registry bad = r;
     bad.ais[0].memory = "rel";
     CHECK(has(accounts::problems(bad), "\"memory\" \"rel\" is not an absolute directory"));
+}
+
+// One home (docs/one-home.md): ais.json's "home_root", each AI's "cairns" and "old_homes". Absent, the file is saved as
+// it was; given, each an absolute directory other than "/", written back and read back the same, refused with its
+// line otherwise; a change is one report line; an old home that overlaps another AI's places is a problem.
+void oneHome() {
+    Registry r = sample();
+    CHECK(r.homeRoot.empty() && r.ais[0].cairns.empty() && r.ais[0].oldHomes.empty());
+    const std::string plain = accounts::aisText(r);
+    CHECK(plain.find("home_root") == std::string::npos && plain.find("cairns") == std::string::npos &&
+          plain.find("old_homes") == std::string::npos);
+    Registry kept = r;
+    kept.homeRoot = "/Users/me/nexus";
+    kept.ais[0].cairns = "/Users/me/nexus/ada/cairns";
+    kept.ais[0].oldHomes = {"/Users/me/ada-working", "/Volumes/nova/ai/ada"};
+    CHECK(accounts::problems(kept).empty());
+    const std::string f = accounts::aisText(kept);
+    CHECK(f.find("  \"home_root\": \"/Users/me/nexus\",\n") != std::string::npos);
+    CHECK(f.find(",\n      \"cairns\": \"/Users/me/nexus/ada/cairns\",\n      \"old_homes\": [\n        "
+                 "\"/Users/me/ada-working\",\n        \"/Volumes/nova/ai/ada\"\n      ],\n      \"accounts\": [") !=
+          std::string::npos);
+    Registry back;
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && back.ais == kept.ais && back.homeRoot == kept.homeRoot);
+    CHECK(accounts::aisText(back) == f);
+    const std::string name = r.ais[0].name;
+    CHECK(has(accounts::changes(r, kept), "home_root ~/nexus -> /Users/me/nexus"));
+    CHECK(has(accounts::changes(r, kept), "AI " + name + "'s cairns nexus's own -> /Users/me/nexus/ada/cairns"));
+    CHECK(has(accounts::changes(r, kept), "AI " + name + "'s old homes"));
+    accounts::Read rd = accounts::readAIs("{\"version\": 2, \"home_root\": \"nexus\", \"ais\": []}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"home_root\" \"nexus\" is not an absolute directory"));
+    rd = accounts::readAIs("{\"version\": 2, \"home_root\": 3, \"ais\": []}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"home_root\" is a number, not a directory"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"cairns\": \"/\"}]}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"cairns\" \"/\" is not"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"old_homes\": \"/a\"}]}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"old_homes\" is a string, not a list"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"old_homes\": [\"rel\"]}]}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "\"old_homes\" holds \"rel\", which is not"));
+    rd = accounts::readAIs("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"old_homes\": [\"/a\", \"/a\"]}]}", "f",
+                           &back);
+    CHECK(!rd.ok && has(rd.errors, "holds \"/a\" twice"));
+    // Another AI's things are never an old home's: its directory, its memory, its cairns or an old home of its.
+    Registry two = kept;
+    two.ais.push_back(two.ais[0]);
+    two.ais.back().name = "bea";
+    two.ais.back().oldHomes = {};
+    two.ais.back().cairns = {};
+    two.ais.back().instances = {{"studio", "studio", "/Volumes/nova/ai/ada/bea"}};
+    CHECK(has(accounts::problems(two), "the AI \"" + name + "\"'s old home \"/Volumes/nova/ai/ada\" overlaps "
+                                       "\"/Volumes/nova/ai/ada/bea\", which is the AI \"bea\"'s"));
+    two.ais.back().instances = {{"studio", "studio", "/Users/me/nexus/bea"}};
+    CHECK(accounts::problems(two).empty());
+}
+
+// No memory (docs/one-home.md): "memory": false per AI, and at the top of the file for every AI that does not say.
+void noMemory() {
+    Registry r = sample();
+    const std::string name = r.ais[0].name;
+    CHECK(r.memoryDefault && r.memoryOn(name));
+    Registry off = r;
+    off.ais[0].memoryOn = false;
+    CHECK(!off.memoryOn(name));
+    std::string f = accounts::aisText(off);
+    CHECK(f.find(",\n      \"memory\": false,\n      \"accounts\": [") != std::string::npos);
+    Registry back;
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && back.ais == off.ais && !back.memoryOn(name));
+    CHECK(has(accounts::changes(r, off), "AI " + name + "'s memory as the file says -> off"));
+    Registry allOff = r;
+    allOff.memoryDefault = false;
+    f = accounts::aisText(allOff);
+    CHECK(f.find("  \"memory\": false,\n") != std::string::npos);
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && !back.memoryDefault && !back.memoryOn(name));
+    CHECK(has(accounts::changes(r, allOff), "memory on -> off for every AI that does not say"));
+    allOff.ais[0].memoryOn = true;
+    CHECK(allOff.memoryOn(name));
+    allOff.ais[0].memoryOn.reset();
+    allOff.ais[0].memory = "/m";
+    CHECK(allOff.memoryOn(name));
+    const accounts::Read rd = accounts::readAIs("{\"version\": 2, \"memory\": \"no\", \"ais\": []}", "f", &back);
+    CHECK(!rd.ok && has(rd.errors, "the top-level \"memory\" is a string, not true or false"));
 }
 
 void instances() {
@@ -495,11 +576,13 @@ void hubUnnamedAIs() {
     for (const char* kept : {"Claude", "ada-2", "Claude-02", "Claude-", "Claude-2b", "rowan", "Rowan", "Stella"}) {
         CHECK(accounts::shownAIName(kept) == kept);
     }
-    // The one table: five harnesses, each its product (Glenn's five words).
-    CHECK(accounts::kProducts.size() == 5);
+    // The one table: five harnesses, each its product (Glenn's five words), and the Mock provider (2026-12-02).
+    CHECK(accounts::kProducts.size() == 6);
     CHECK(accounts::productName("claude") == "Claude" && accounts::productName("codex") == "ChatGPT" &&
           accounts::productName("antigravity") == "Gemini" && accounts::productName("grok") == "Grok" &&
-          accounts::productName("muse") == "Muse" && accounts::productName("other").empty());
+          accounts::productName("muse") == "Muse" && accounts::productName("mock") == "Mock" &&
+          accounts::productName("other").empty());
+    CHECK(accounts::defaultAIName(Registry{}, "mock", "claude") == "Mock");
 }
 
 // With the primary conversation on claude, the hub names the first unnamed Claude "Claude-2", and projects the name the
@@ -1207,6 +1290,8 @@ const Group kGroups[] = {
     {"instances", instances},
     {"retire_at_idle", retireAtIdle},
     {"memory", memory},
+    {"one_home", oneHome},
+    {"no_memory", noMemory},
     {"hub_instances", hubInstances},
     {"limits", limits},
     {"keeps_out", keepsOut},

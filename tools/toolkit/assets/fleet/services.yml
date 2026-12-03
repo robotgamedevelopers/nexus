@@ -162,9 +162,18 @@
       ansible.builtin.file: { path: "{{ service_dir }}", state: directory, mode: "0755" }
       become: "{{ service_system }}"
 
-    - name: the directory of each record's log
-      ansible.builtin.file: { path: "{{ item }}", state: directory, mode: "0755" }
+    # A log may sit in any directory, the home directory too: one that exists keeps its mode; a missing one is made
+    # private to the login.
+    - name: whether the directory of each record's log exists
+      ansible.builtin.stat: { path: "{{ item }}" }
       loop: "{{ service_records | map(attribute='log') | map('regex_replace', '^~/', nova_home ~ '/') | map('dirname') | unique | list }}"
+      register: service_log_dirs
+
+    - name: the directory of each record's log, where it is missing
+      ansible.builtin.file: { path: "{{ item.item }}", state: directory, mode: "0700" }
+      loop: "{{ service_log_dirs.results }}"
+      loop_control: { label: "{{ item.item }}" }
+      when: not item.stat.exists
 
     # launchd does not search the unit's PATH for a program: a bare argv[0] that
     # is not one of nova_tools_names is resolved here, with the PATH the unit

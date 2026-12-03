@@ -79,6 +79,7 @@ struct Entry {
     std::uint32_t detail_start = 0;  // a notice's: where its technical detail starts (sync::SessionEntry::detailStart)
     std::string bus_prompt{}; // optional kind-5 frame tail; original server-side input for a fresh harness summary
     bool answer = false;      // a notice's: it answers the person's own command or act (sync::SessionEntry::answer)
+    bool continues = false;   // an AI entry's tail: its text goes on the block of the AI entry before it (sync::SessionEntry)
     bool operator==(const Entry&) const = default;
 };
 
@@ -96,6 +97,9 @@ struct Driver {
     std::vector<std::string> exhausted_accounts{};
     bool model_limit_pending = false;
     bool working = false;     // the AI was working when this was committed (tag 0xA6)
+    std::vector<std::uint64_t> waiting_goals{};
+    bool goal_turn = false;
+    std::vector<std::uint64_t> queued_goals{};
     bool operator==(const Driver&) const = default;
 };
 

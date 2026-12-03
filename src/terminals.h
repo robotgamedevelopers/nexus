@@ -94,6 +94,9 @@ public:
     void observe(double time);
     // The text of the terminal's scrollback and screen, a line feed after each line; empty for no such terminal.
     std::string text(std::size_t id);
+    // The text of the prepared shell's screen (keepShellReady), as text gives it, once the frame thread holds that shell;
+    // empty until then. For tests, which wait on it before Command-T rather than on time.
+    std::string spareText();
     // The directory the terminal's shell works in, as Prax tells it (prTerminalWorkingDirectory: the shell's own report,
     // else its foreground process's directory, else where it started), as last read (observe); for a shell not started
     // yet, the directory it was asked to start in. Empty if it names none, or for no such terminal.
@@ -137,9 +140,13 @@ private:
         float scale;
         std::string dir;
         std::string problem;
+        // On Windows, the number the WSL2 shell is marked with (foreground.h terminalMark), by which foregroundGroup
+        // knows it: Windows' own process id is wsl.exe's, which says nothing of the shell inside WSL2. 0 elsewhere.
+        int shell = 0;
     };
 
     PrTerminal* find(std::size_t id);
+    static std::string screenText(PrTerminal* terminal);    // empty for null
     bool applyBackground(PrTerminal* terminal) const;
     PrTextFontDesc font(float scale, const PrFontFamily& family) const;
     void attach(const Started& s);
@@ -162,7 +169,8 @@ private:
     std::map<std::size_t, Start> awaitingSize_;
     std::map<std::size_t, PrTerminal*> terminals_;
     std::map<std::size_t, TabLabel> labels_;
-    std::map<std::size_t, int> pids_;           // each terminal's shell, by process id; absent if not found
+    std::map<std::size_t, int> pids_;           // each terminal's shell, by process id (on Windows by its mark's number,
+                                                // Started::shell); absent if not found
     std::map<std::size_t, ForegroundSeen> seen_; // each terminal's foreground as the label last saw it
     std::map<std::size_t, std::string> titles_; // each terminal's title at the label's last observation
     std::map<std::size_t, std::string> asked_;  // shells asked for and not yet taken, with the directory asked for

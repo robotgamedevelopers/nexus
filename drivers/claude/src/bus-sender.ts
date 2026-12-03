@@ -12,21 +12,21 @@ export interface PeerMessage { to: string; subject: string; body: string; reply_
 export type NativeSend = (args: PeerMessage) => Promise<{receipt: string; error: string}>;
 
 export type BusStatus = (action: string) => Promise<{receipt: string; error: string}>;
-export const whoHelp = 'Action who lists every Nexus AI, one line each: name, state (working, idle, down or ' +
+export const whoHelp = 'Action who lists every nexus AI, one line each: name, state (working, idle, down or ' +
     'configured), pips (the cells of its working strip: its turn plus each child agent or background program) and ' +
     'how long it has been in that state; then a line per child agent saying what it works on (the label its harness ' +
     'gave it, or unlabelled). Online AIs come first, then the offline ones with why (never started, driver down ' +
     'since, signed out, out of credits) and when each was last online; name live or offline gives one half. Then the ' +
-    'AIs outside Nexus your message bus roster names. Give name with who for one AI ' +
+    'AIs outside nexus your message bus roster names. Give name with who for one AI ' +
     'in full: also its goal, model and effort, account and credits left, the tool it runs, the messages waiting for ' +
     'it, its restarts today, what it says of itself, its seat and the messages you sent it with their stages. Lines ' +
     'are tab-separated. Action status sets what friends read of you: text (what you work on, one line) or taking ' +
-    '(open or busy for new work, or clear for both). Nexus also tells you of your friends without asking, at the ' +
+    '(open or busy for new work, or clear for both). nexus also tells you of your friends without asking, at the ' +
     'start of your next turn: action notify shows which kinds you get, and notify with on or off (kinds, comma ' +
     'separated) turns them on or off: working, stopped, credits, credits-low, online, account, model, human, goal, ' +
     'compaction, ai-added, ai-removed, restart, delivery, wake-from-others.';
 export function nativeBusStatus(query: BusStatus) {
-    return tool('nexus_bus_status', 'See what your friends in Nexus are doing, inspect incoming delivery in this ' +
+    return tool('nexus_bus_status', 'See what your friends in nexus are doing, inspect incoming delivery in this ' +
         'conversation, or ask where a message you sent is (action delivery, with the id its send receipt gave): ' +
         'queued, delivered in a turn, or wake failed, with the time of each. ' + whoHelp, {
         action: z.enum(['who','pending','show agents','show codex-agents','show codex-wake','delivery','status','notify']),
@@ -58,7 +58,7 @@ const busId = /^\d+-\d+$/u;
 const nativeTo = /^(?:nexus\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
-    return tool(sendName, 'Send to another AI: an AI of this Nexus by its name (or nexus/<name>), or an AI outside Nexus ' +
+    return tool(sendName, 'Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus ' +
         'in your message bus roster; nexus_bus_status who lists them. Use the received message ID to reply into its ' +
         'original chat.',
         {to: z.string().regex(nativeTo), subject: z.string().min(1).max(4096), body: z.string().max(1024 * 1024),

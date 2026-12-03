@@ -10,7 +10,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from .account_runtime import process_env
+from .account_runtime import enrolled, home_for, process_env
 from .catalog import acp_catalog, discover, save
 from .driver import Rpc
 
@@ -37,11 +37,11 @@ async def account_catalog(provider, binary, home):
                 if provider == "antigravity":
                     from .backends import acp_efforts
                     efforts, _ = await acp_efforts(rpc, result["sessionId"], result.get("configOptions", []))
-                acp_catalog(provider, result, efforts)
+                return acp_catalog(provider, result, efforts)
             else:
                 await rpc.call("initialize", {"clientInfo":{"name":"nexus","version":"1"}, "capabilities":{"experimentalApi":True}})
                 await rpc.notify("initialized", {})
-                await discover(rpc, provider)
+                return await discover(rpc, provider)
     finally:
         if proc.returncode is None:
             proc.kill()
@@ -97,9 +97,39 @@ async def refresh(provider, binary):
             await proc.wait()
 
 
-if __name__ == "__main__":
+# Grok and Antigravity list their models only to a signed-in session, so their catalog is read through an account's
+# own session, as after_login reads it; the others list theirs to a harness with no login.
+SIGNED_IN = ("grok", "antigravity")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("provider", choices=("codex", "claude", "muse"))
+    parser.add_argument("provider", choices=("codex", "claude", "muse", *SIGNED_IN))
     parser.add_argument("binary", type=Path)
-    args = parser.parse_args()
-    asyncio.run(refresh(args.provider, args.binary.resolve(strict=True)))
+    parser.add_argument("--account", help="the signed-in account whose session lists the models "
+                        "(grok and antigravity need one; the others take none)")
+    args = parser.parse_args(argv)
+    binary = args.binary.resolve(strict=True)
+    if args.provider not in SIGNED_IN:
+        if args.account:
+            parser.error(f"{args.provider} lists its models with no login: leave out --account")
+        asyncio.run(refresh(args.provider, binary))
+        return 0
+    if not args.account:
+        parser.error(f"{args.provider} lists its models only to a signed-in session: name its account with --account")
+    try:
+        home = home_for(args.provider, args.account)
+        signed_in = enrolled(home, args.provider)
+    except FileNotFoundError:
+        signed_in = None
+    except ValueError as exc:
+        parser.error(f"the {args.provider} account {args.account}: {exc}")
+    if not signed_in:
+        parser.error(f"the {args.provider} account {args.account} is not signed in: sign it in from the Nexus window")
+    if asyncio.run(account_catalog(args.provider, binary, home)) is None:
+        raise SystemExit(f"{args.provider} listed no models, so its catalog was not written")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

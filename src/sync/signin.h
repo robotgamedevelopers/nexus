@@ -59,10 +59,11 @@ constexpr const char* kSignInHeldBy = "*";
 // Whether Nexus can start an interactive sign-in for this provider.
 bool hasSignIn(const std::string& provider);
 // These harnesses enroll through the server's enrollment helper (drivers/rpc nexus_rpc.enroll) into a private
-// account home on the server, and keep an enrollment receipt there: codex, antigravity, grok and muse.
+// account home on the server, and keep an enrollment receipt there: codex, antigravity, grok and muse, and the Mock
+// provider (server/mock_signin.h), whose helper is a verb of the one program.
 bool enrollsByHelper(std::string_view provider);
 // These enrollments are conducted on a private page on the server's loopback interface (device codes shown there):
-// codex, grok and muse. Only a window on the server's machine opens it.
+// codex, grok, muse and mock. Only a window on the server's machine opens it.
 bool usesLocalSignInPage(std::string_view provider);
 // These enrollments end with the vendor's page showing a code to paste back into the application (Antigravity's
 // Google login): the window holding the flow opens the vendor's own URL in its browser, wherever the window runs, and
@@ -93,9 +94,7 @@ std::string_view urlHost(std::string_view url);
 // using a private page. The latter sets only the private page's loopback port.
 bool parseSignInUrl(std::string_view provider, std::string_view url, SignInTarget* out);
 // Whether `url` is the exact private page an enrollment helper serves on the server's loopback
-// (http://127.0.0.1:<port>/nexus-signin/<64 hex>). For a provider that signs in by a pasted code, only a server from
-// before that sends one: SignInOpener opens it from a window on the server's machine, and says the server is too old
-// from any other (Step::Kind::OldServer).
+// (http://127.0.0.1:<port>/nexus-signin/<64 hex>).
 bool isLocalSignInPage(std::string_view url);
 // Google's account page for an Antigravity enrollment, which the claiming window opens as it is (no gate, no forward).
 bool vendorCodePage(std::string_view provider, std::string_view url);
@@ -148,6 +147,9 @@ enum class SignInState : std::uint8_t {
 };
 const char* signInStateName(SignInState state);
 bool signInRunning(SignInState state);  // its process runs, including while cancellation drains
+// The notice a fresh flow of `account` writes in its sessions. The window does not show it (sync/mirror.cpp: the account
+// picker already says it), and the hub's account notices look past it (Hub::noteAccount).
+std::string signInNeededNotice(const std::string& account);
 
 // What one step of the desk did. Never a URL, a code or a token, but in `replays` (the query, a SecretValue).
 struct SignInEffects {
@@ -185,6 +187,9 @@ struct SignInEffects {
 class SignInDesk {
 public:
     void setHost(std::string host) { host_ = std::move(host); }
+    // How long a claimed flow has before it is ended (policy server_limits signin_deadline_ms): from the next claim on.
+    void setDeadlineMs(std::uint64_t ms) { deadlineMs_ = ms; }
+    std::uint64_t deadlineMs() const { return deadlineMs_; }
 
     // Whether `account` has a live flow (needed or running).
     bool live(const std::string& account) const;
@@ -198,7 +203,7 @@ public:
 
     // `account` (of `provider`) has no login: flow `id` (minted, one past the last) is needed, unless one is live.
     SignInEffects need(std::uint64_t id, const std::string& account, const std::string& provider);
-    // A window's claim, by its claim token. A needed flow starts (its process, due at now + kSignInDeadlineMs); a
+    // A window's claim, by its claim token. A needed flow starts (its process, due at now + deadlineMs(), kSignInDeadlineMs unless set); a
     // running one that no window holds is taken over, and nothing starts; any other claim is late.
     SignInEffects claim(std::uint64_t id, const std::string& opener, std::uint64_t now);
     // The process of flow `id` handed over its URL: refused (the flow fails) unless it parses (parseSignInUrl).
@@ -284,6 +289,7 @@ private:
     std::map<std::string, Flow> flows_;             // the live flows, by account
     std::map<std::uint64_t, SignInState> ended_;    // the most recent flows ended, by id
     std::string host_;
+    std::uint64_t deadlineMs_ = kSignInDeadlineMs;
     bool claimFault_ = false;
     bool callbackFault_ = false;
     bool codeFault_ = false;
@@ -310,10 +316,7 @@ public:
 
     struct Step {
         // Refused: the offer's URL is not a sign-in page of its provider's (parseSignInUrl); nothing is opened.
-        // OldServer: a flow that ends in a pasted code, whose server is from before that and serves its private page
-        // on its own loopback, held by a window on another machine: nothing can be opened from here, and the window
-        // says the server is too old.
-        enum class Kind : std::uint8_t { None, Claim, Open, Refused, OldServer } kind = Kind::None;
+        enum class Kind : std::uint8_t { None, Claim, Open, Refused } kind = Kind::None;
         std::uint64_t id = 0;
         std::string account;
         SecretValue url;            // with Open

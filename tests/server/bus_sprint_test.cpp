@@ -176,13 +176,13 @@ void testTaken() {
     // One refused: its refusal in its place, then the deal as the sprint wrote it.
     const std::string refused = "REFUSED take c2@1: the card is not in your hand; run: nova-sprint next --as bob";
     shown = sprintTaken("bob", m, exited(0, answer(m, taken1 + "\n" + refused)), 6);
-    CHECK(shown.starts_with(taken1 + "\n" + refused + "\n\nNexus could not take c2@1 for you: nova-sprint's answer is in "
+    CHECK(shown.starts_with(taken1 + "\n" + refused + "\n\nnexus could not take c2@1 for you: nova-sprint's answer is in "
                                                           "its place above."));
     CHECK(shown.ends_with("The deal as the sprint wrote it:\n" + d2));
     CHECK(!contains(shown, "could not take c1@2"));
     // One with no time left in wake: its line as the sprint wrote it, and why.
     shown = sprintTaken("bob", m, exited(0, answer(m, taken1 + "\n" + d2)), 6);
-    CHECK(shown.starts_with(taken1 + "\n" + d2 + "\n\nNexus could not take c2@1 for you: nova-sprint's wake had no "
+    CHECK(shown.starts_with(taken1 + "\n" + d2 + "\n\nnexus could not take c2@1 for you: nova-sprint's wake had no "
                                                      "time left for its take"));
     // Deals for another row are not this AI's to take: nothing is said of them.
     const BusMessage other = mail("6-0", "DEAL", dealLine("c5", "c5@1", "carol"));
@@ -190,7 +190,7 @@ void testTaken() {
     CHECK(shown == other.body);
     // The helper could not take it: the message as it came, and why.
     const auto whole = [&](const std::string& s) {
-        return s.starts_with(m.body + "\n\nNexus could not take this deal for you (") &&
+        return s.starts_with(m.body + "\n\nnexus could not take this deal for you (") &&
                s.ends_with("); take it with nexus_sprint, as it says.");
     };
     shown = sprintTaken("bob", m, exited(0, "something else\n"), 6);
@@ -323,14 +323,14 @@ void testDesk() {
     f.end();
     f.end();
     CHECK(desk.receive("bob", "/w/bob", deal9, &body) == SprintDesk::Step::Show);
-    CHECK(body.starts_with(deal9.body + "\n\nNexus could not take this deal for you (the take did not finish within 6 s"));
+    CHECK(body.starts_with(deal9.body + "\n\nnexus could not take this deal for you (the take did not finish within 6 s"));
     CHECK(contains(f.reports.back(), "which was ended at its deadline"));
 
     // No helper: the deal is shown at once, saying it was not taken.
     Fake none;
     SprintDesk bare = none.desk("");
     CHECK(bare.receive("bob", "/w/bob", deal8, &body) == SprintDesk::Step::Show);
-    CHECK(body.starts_with(deal8.body + "\n\nNexus could not take this deal for you (the sprint helper, nexus-sprint, "
+    CHECK(body.starts_with(deal8.body + "\n\nnexus could not take this deal for you (the sprint helper, nexus-sprint, "
                                         "could not be started)"));
     CHECK(none.commands.empty() && none.held.empty());
     // No thread for the take: the same.

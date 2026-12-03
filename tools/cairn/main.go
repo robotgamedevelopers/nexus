@@ -121,10 +121,19 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	rest := args[1:]
 	switch args[0] {
 	case "mcp-call":
-		if len(rest) != 1 {
+		// mcp-call <store> [<session> [<previous store>]]: the session names this nexus session in the AI's own Cairn
+		// store, and the previous store is nexus's per-session store (docs/one-home.md, "Cairns come home").
+		if len(rest) < 1 || len(rest) > 3 {
 			return 2
 		}
-		if err := handleNote(rest[0], stdin, stdout); err != nil {
+		var session, previous string
+		if len(rest) > 1 {
+			session = rest[1]
+		}
+		if len(rest) > 2 {
+			previous = rest[2]
+		}
+		if err := handleNoteIn(rest[0], session, previous, stdin, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

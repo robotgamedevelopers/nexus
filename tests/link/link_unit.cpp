@@ -68,34 +68,46 @@ void new_request_states_the_format() {
             "new window-1 12 format", "new window-1 12 13", "news", "new  format 2", ""}) {
         CHECK(!server::parseNewRequest(bad, &read));
     }
-    // No format is refused today; a window stating none is served format 1.
+    // A window below the server's floor (kMinPeer, 6) is refused in one ERROR line that says to update nexus: one
+    // stating none (from before formats, read as format 1), and each format from 1 to 5.
     server::Client none;
-    CHECK(server::formatRefusalReply(none).empty());
+    const std::string noneRefused = server::formatRefusalReply(none);
+    CHECK(noneRefused.find("ERROR This window is too old for nexus-server") == 0);
+    CHECK(noneRefused.find("update nexus.") != std::string::npos && noneRefused.find('\n') == std::string::npos);
+    for (std::uint32_t f = 1; f < sync::kMinPeer; ++f) {
+        none.format = f;
+        CHECK(server::formatRefusalReply(none).find("ERROR This window is too old for nexus-server") == 0);
+    }
     none.format = 1;
-    CHECK(server::formatRefusalReply(none).empty());
     CHECK(server::helloOf(none) == sync::statedFormat(1));
     // A window of Hello states it after the format; the server reads it back, and decides on it.
     server::Client hello;
     hello.id = "window-1";
     hello.next = 12;
-    hello.format = 4;
+    hello.format = 6;
     hello.hasHello = true;
-    hello.hello = sync::Hello{4, 1};
+    hello.hello = sync::Hello{6, 1};
     const std::string asked = server::newRequest(hello);
-    CHECK(asked == "new window-1 12 format 4 hello " + sync::helloText(sync::Hello{4, 1}));
+    CHECK(asked == "new window-1 12 format 6 hello " + sync::helloText(sync::Hello{6, 1}));
     CHECK(server::parseNewRequest(asked, &read));
-    CHECK(read.id == "window-1" && read.next == 12 && read.format == 4 && read.hasHello);
-    CHECK(read.hello == (sync::Hello{4, 1}) && server::helloOf(read) == read.hello);
+    CHECK(read.id == "window-1" && read.next == 12 && read.format == 6 && read.hasHello);
+    CHECK(read.hello == (sync::Hello{6, 1}) && server::helloOf(read) == read.hello);
     CHECK(server::formatRefusalReply(read).empty());
+    // A window of 5 that states its Hello is refused alike.
+    server::Client five = hello;
+    five.format = 5;
+    five.hello = sync::Hello{5, 1};
+    CHECK(server::formatRefusalReply(five).find(
+        "ERROR This window is too old for nexus-server (it reads state format 5") == 0);
     for (const std::string& bad : {std::string("new hello"), std::string("new format 4 hello"),
                                    std::string("new format 4 hello zz"), std::string("new format 4 hello 00"),
                                    "new format 4 hello " + sync::helloText(sync::Hello{0, 1}),
                                    "new hello " + sync::helloText(sync::Hello{4, 1}) + " format 4"}) {
         CHECK(!server::parseNewRequest(bad, &read));
     }
-    // min_peer: a server that works only with windows from proto 5 refuses this one in one ERROR line, which says
+    // min_peer: a server that works only with windows from proto 7 refuses this one in one ERROR line, which says
     // what to do; a window whose own min_peer this server is below is refused too, so it hears why at once.
-    const std::string refused = server::formatRefusalReply(hello, sync::Hello{6, 5});
+    const std::string refused = server::formatRefusalReply(hello, sync::Hello{7, 7});
     CHECK(refused.find("ERROR This window is too old") == 0 && refused.find("update nexus.") != std::string::npos);
     CHECK(refused.find('\n') == std::string::npos);
     server::Client picky = hello;
@@ -299,6 +311,50 @@ void bootstrap_failures_say_why_without_key() {
     CHECK(why.find("did not finish in time") != std::string::npos);
 }
 
+// A server that does not start is said in plain words: the command it ran and what it printed, never the environment
+// the window states to it (NEXUS_HELLO's value, the format, the address), nor the login shell's line around it. The
+// cold run, 2026-12-02: the window started with SHELL unset showed the whole `sh -c exec "$SHELL" ... env
+// NEXUS_HELLO=<hex> ...` line. A shell that echoes the line back has the Hello's value cut from what is quoted.
+void bootstrap_failures_never_show_the_environment() {
+    const std::string hello = sync::helloText(sync::kWindowHello);
+    CHECK(!hello.empty());
+    for (const bool local : {true, false}) {
+        Bootstrap b;
+        b.host = local ? "localhost" : "studio";
+        b.local = local;
+        b.udpAddress = "127.0.0.1";
+        Connect c;
+        std::string why;
+        auto noShell = [](const Command&, int) {
+            return result(CommandResult::End::Exited, 127, "", "sh: 1: exec: : not found\n");
+        };
+        CHECK(!bootstrap(b, noShell, &c, &why));
+        CHECK(why.find("the server did not start") == 0);
+        CHECK(why.find("`nexus-server new`") != std::string::npos);
+        CHECK(why.find("exec: : not found") != std::string::npos);
+        CHECK(why.find(hello) == std::string::npos);
+        for (const char* hidden : {"NEXUS_HELLO", "NEXUS_STATE_FORMAT", "NEXUS_UDP_ADDRESS", "$SHELL", "sh -c", "env "})
+            if (why.find(hidden) != std::string::npos) {
+                std::fprintf(stderr, "%s: \"%s\" shown in: %s\n", local ? "local" : "ssh", hidden, why.c_str());
+                ++failures;
+            }
+        CHECK(why.find(local ? "SHELL names your login shell" : "install nexus-server on studio") != std::string::npos);
+        auto echoes = [&](const Command& command, int) {
+            return result(CommandResult::End::Exited, 1, "", "zsh: no such file: " + command.arguments.back() + "\n");
+        };
+        CHECK(!bootstrap(b, echoes, &c, &why));
+        CHECK(why.find(hello) == std::string::npos && why.find("the server did not start") == 0);
+    }
+    // The command's own words are shown; a leading env and its assignments (a mock's server command) are not.
+    Bootstrap mock;
+    mock.host = "h";
+    std::string why;
+    CHECK(serverCommandWords("/usr/bin/env HOME=/m/home /b/nexus-server new --dir /m/server", &mock.command, &why));
+    const Command shown = bootstrapCommand(mock);
+    CHECK(shown.shown.find("`/b/nexus-server new --dir /m/server`") != std::string::npos);
+    CHECK(shown.shown.find("HOME=") == std::string::npos && shown.shown.find("env") == std::string::npos);
+}
+
 void resolve_host_uses_ssh_hostname() {
     Bootstrap b;
     b.host = "studio";
@@ -370,6 +426,7 @@ const Case kCases[] = {
     {"bootstrap_command_local", bootstrap_command_local},
     {"bootstrap_reads_connect_line", bootstrap_reads_connect_line},
     {"bootstrap_failures_say_why_without_key", bootstrap_failures_say_why_without_key},
+    {"bootstrap_failures_never_show_the_environment", bootstrap_failures_never_show_the_environment},
     {"resolve_host_uses_ssh_hostname", resolve_host_uses_ssh_hostname},
     {"a_host_is_never_an_ssh_option", a_host_is_never_an_ssh_option},
     {"server_logins_stay_under_home", server_logins_stay_under_home},

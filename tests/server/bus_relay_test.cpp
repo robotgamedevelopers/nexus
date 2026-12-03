@@ -195,7 +195,7 @@ void testRefusals() {
         relay.ask(1, 100, kNonce, mail(), notes.of(kNonce));
         const auto answers = relay.answers();
         CHECK(answers.size() == 1 && !answers.empty() &&
-              contains(answers[0].why, "ada has no message bus inbox on this Nexus server"));
+              contains(answers[0].why, "ada has no message bus inbox on this nexus server"));
         CHECK(bus.held.empty() && notes.noted.empty());
         // Asked again: the same refusal, still nothing sent.
         relay.ask(1, 100, kNonce, mail(), notes.of(kNonce));
@@ -269,7 +269,7 @@ void testNames() {
     CHECK(sync::novaBusTooOld("nova-bus hook: unknown flag --nexus-server; run: nova-bus hook -h"));
     CHECK(sync::novaBusTooOld("nova-bus send: unknown flag --nexus-server; run: nova-bus send -h"));
     CHECK(!sync::novaBusTooOld("nova-bus hook: unknown flag --exec; run: nova-bus hook -h"));
-    CHECK(!sync::novaBusTooOld("nova-bus hook: --nexus-server refused: only the Nexus server holds it"));
+    CHECK(!sync::novaBusTooOld("nova-bus hook: --nexus-server refused: only the nexus server holds it"));
     // A sender's envelope may name '/', which the inbox refuses, and may be longer than an AI's name (a service's
     // hook); a recipient's name never holds '/'.
     CHECK(sync::busEnvelopeSender("nexus/rowan") && sync::busEnvelopeSender("sprint"));

@@ -248,7 +248,7 @@ void signIn() {
     }
 }
 
-// The /account dialog, the /login modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
+// The /account dialog, the /select modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
@@ -260,7 +260,7 @@ void dialogs() {
         }
         {
             Window w(size);
-            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Login));
+            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select));
             w.frames(4);
             CHECK(w.centred("account_modal"));
         }

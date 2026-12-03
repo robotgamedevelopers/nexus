@@ -11,7 +11,7 @@
     "tool": "bus",
     "verb": "hook",
     "status": "adapted",
-    "nexus": "Nexus delivers messages to the receiving session",
+    "nexus": "nexus delivers messages to the receiving session",
     "scope": "Addressed AI and receiving session",
     "evidence": "drivers/claude/test/unit/driver.test.ts"
   },
@@ -60,7 +60,7 @@
     "verb": "who",
     "status": "adapted",
     "nexus": "nexus_bus_status who",
-    "scope": "Configured Nexus AI roster",
+    "scope": "Configured nexus AI roster",
     "evidence": "tests/store/durable_test.cpp"
   },
   {
@@ -155,7 +155,7 @@
     "tool": "config",
     "verb": "friend add",
     "status": "available",
-    "nexus": "nexus_registry friend add (the fleet's registry); also nexus_config friend add (Nexus's own records)",
+    "nexus": "nexus_registry friend add (the fleet's registry); also nexus_config friend add (nexus's own records)",
     "scope": "The admin, or an AI granted registry.friend.add; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -163,7 +163,7 @@
     "tool": "config",
     "verb": "friend list",
     "status": "available",
-    "nexus": "nexus_registry friend list (the fleet's registry); also nexus_config friend list (Nexus's own records)",
+    "nexus": "nexus_registry friend list (the fleet's registry); also nexus_config friend list (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -171,7 +171,7 @@
     "tool": "config",
     "verb": "friend remove",
     "status": "available",
-    "nexus": "nexus_registry friend remove (the fleet's registry); also nexus_config friend remove (Nexus's own records)",
+    "nexus": "nexus_registry friend remove (the fleet's registry); also nexus_config friend remove (nexus's own records)",
     "scope": "The admin, or an AI granted registry.friend.remove; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -179,7 +179,7 @@
     "tool": "config",
     "verb": "friend set",
     "status": "available",
-    "nexus": "nexus_registry friend set (the fleet's registry); also nexus_config friend set (Nexus's own records)",
+    "nexus": "nexus_registry friend set (the fleet's registry); also nexus_config friend set (nexus's own records)",
     "scope": "The admin, or an AI granted registry.friend.set; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -187,7 +187,7 @@
     "tool": "config",
     "verb": "friend show",
     "status": "available",
-    "nexus": "nexus_registry friend show (the fleet's registry); also nexus_config friend show (Nexus's own records)",
+    "nexus": "nexus_registry friend show (the fleet's registry); also nexus_config friend show (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -195,7 +195,7 @@
     "tool": "config",
     "verb": "friend watch",
     "status": "adapted",
-    "nexus": "nexus_registry friend watch (the fleet's registry); also nexus_config friend watch (Nexus's own records)",
+    "nexus": "nexus_config friend watch (nexus's own records, waitSeconds up to 8); nexus_registry refuses it (a stream): nexus_registry friend list instead",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -203,7 +203,7 @@
     "tool": "config",
     "verb": "harness add",
     "status": "available",
-    "nexus": "nexus_registry harness add (the fleet's registry); also nexus_config harness add (Nexus's own records)",
+    "nexus": "nexus_registry harness add (the fleet's registry); also nexus_config harness add (nexus's own records)",
     "scope": "The admin, or an AI granted registry.harness.add; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -211,7 +211,7 @@
     "tool": "config",
     "verb": "harness list",
     "status": "available",
-    "nexus": "nexus_registry harness list (the fleet's registry); also nexus_config harness list (Nexus's own records)",
+    "nexus": "nexus_registry harness list (the fleet's registry); also nexus_config harness list (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -219,7 +219,7 @@
     "tool": "config",
     "verb": "harness remove",
     "status": "available",
-    "nexus": "nexus_registry harness remove (the fleet's registry); also nexus_config harness remove (Nexus's own records)",
+    "nexus": "nexus_registry harness remove (the fleet's registry); also nexus_config harness remove (nexus's own records)",
     "scope": "The admin, or an AI granted registry.harness.remove; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -227,7 +227,7 @@
     "tool": "config",
     "verb": "harness set",
     "status": "available",
-    "nexus": "nexus_registry harness set (the fleet's registry); also nexus_config harness set (Nexus's own records)",
+    "nexus": "nexus_registry harness set (the fleet's registry); also nexus_config harness set (nexus's own records)",
     "scope": "The admin, or an AI granted registry.harness.set; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -235,7 +235,7 @@
     "tool": "config",
     "verb": "harness show",
     "status": "available",
-    "nexus": "nexus_registry harness show (the fleet's registry); also nexus_config harness show (Nexus's own records)",
+    "nexus": "nexus_registry harness show (the fleet's registry); also nexus_config harness show (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -251,7 +251,7 @@
     "tool": "config",
     "verb": "history",
     "status": "available",
-    "nexus": "nexus_registry history (the fleet's registry); also nexus_config history (Nexus's own records)",
+    "nexus": "nexus_registry history (the fleet's registry); also nexus_config history (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -259,7 +259,7 @@
     "tool": "config",
     "verb": "inventory",
     "status": "available",
-    "nexus": "nexus_registry inventory (the fleet's registry; alone it answers a summary, --group <g> or --hosts a,b just those hosts, --list the whole inventory); also nexus_config inventory (Nexus's own records)",
+    "nexus": "nexus_registry inventory (the fleet's registry; alone it answers a summary, --group <g> or --hosts a,b just those hosts, --list the whole inventory); also nexus_config inventory (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -267,7 +267,7 @@
     "tool": "config",
     "verb": "machine add",
     "status": "available",
-    "nexus": "nexus_registry machine add (the fleet's registry); also nexus_config machine add (Nexus's own records)",
+    "nexus": "nexus_registry machine add (the fleet's registry); also nexus_config machine add (nexus's own records)",
     "scope": "The admin, or an AI granted registry.machine.add; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -275,7 +275,7 @@
     "tool": "config",
     "verb": "machine list",
     "status": "available",
-    "nexus": "nexus_registry machine list (the fleet's registry); also nexus_config machine list (Nexus's own records)",
+    "nexus": "nexus_registry machine list (the fleet's registry); also nexus_config machine list (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -283,7 +283,7 @@
     "tool": "config",
     "verb": "machine remove",
     "status": "available",
-    "nexus": "nexus_registry machine remove (the fleet's registry); also nexus_config machine remove (Nexus's own records)",
+    "nexus": "nexus_registry machine remove (the fleet's registry); also nexus_config machine remove (nexus's own records)",
     "scope": "The admin, or an AI granted registry.machine.remove; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -291,7 +291,7 @@
     "tool": "config",
     "verb": "machine set",
     "status": "available",
-    "nexus": "nexus_registry machine set (the fleet's registry); also nexus_config machine set (Nexus's own records)",
+    "nexus": "nexus_registry machine set (the fleet's registry); also nexus_config machine set (nexus's own records)",
     "scope": "The admin, or an AI granted registry.machine.set; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -299,7 +299,7 @@
     "tool": "config",
     "verb": "machine show",
     "status": "available",
-    "nexus": "nexus_registry machine show (the fleet's registry); also nexus_config machine show (Nexus's own records)",
+    "nexus": "nexus_registry machine show (the fleet's registry); also nexus_config machine show (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -307,7 +307,7 @@
     "tool": "config",
     "verb": "model add",
     "status": "available",
-    "nexus": "nexus_registry model add (the fleet's registry); also nexus_config model add (Nexus's own records)",
+    "nexus": "nexus_registry model add (the fleet's registry); also nexus_config model add (nexus's own records)",
     "scope": "The admin, or an AI granted registry.model.add; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -315,7 +315,7 @@
     "tool": "config",
     "verb": "model list",
     "status": "available",
-    "nexus": "nexus_registry model list (the fleet's registry); also nexus_config model list (Nexus's own records)",
+    "nexus": "nexus_registry model list (the fleet's registry); also nexus_config model list (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -323,7 +323,7 @@
     "tool": "config",
     "verb": "model remove",
     "status": "available",
-    "nexus": "nexus_registry model remove (the fleet's registry); also nexus_config model remove (Nexus's own records)",
+    "nexus": "nexus_registry model remove (the fleet's registry); also nexus_config model remove (nexus's own records)",
     "scope": "The admin, or an AI granted registry.model.remove; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -331,7 +331,7 @@
     "tool": "config",
     "verb": "model set",
     "status": "available",
-    "nexus": "nexus_registry model set (the fleet's registry); also nexus_config model set (Nexus's own records)",
+    "nexus": "nexus_registry model set (the fleet's registry); also nexus_config model set (nexus's own records)",
     "scope": "The admin, or an AI granted registry.model.set; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -339,7 +339,7 @@
     "tool": "config",
     "verb": "model show",
     "status": "available",
-    "nexus": "nexus_registry model show (the fleet's registry); also nexus_config model show (Nexus's own records)",
+    "nexus": "nexus_registry model show (the fleet's registry); also nexus_config model show (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -347,7 +347,7 @@
     "tool": "config",
     "verb": "provider add",
     "status": "available",
-    "nexus": "nexus_registry provider add (the fleet's registry); also nexus_config provider add (Nexus's own records)",
+    "nexus": "nexus_registry provider add (the fleet's registry); also nexus_config provider add (nexus's own records)",
     "scope": "The admin, or an AI granted registry.provider.add; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -355,7 +355,7 @@
     "tool": "config",
     "verb": "provider list",
     "status": "available",
-    "nexus": "nexus_registry provider list (the fleet's registry); also nexus_config provider list (Nexus's own records)",
+    "nexus": "nexus_registry provider list (the fleet's registry); also nexus_config provider list (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -363,7 +363,7 @@
     "tool": "config",
     "verb": "provider remove",
     "status": "available",
-    "nexus": "nexus_registry provider remove (the fleet's registry); also nexus_config provider remove (Nexus's own records)",
+    "nexus": "nexus_registry provider remove (the fleet's registry); also nexus_config provider remove (nexus's own records)",
     "scope": "The admin, or an AI granted registry.provider.remove; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -371,7 +371,7 @@
     "tool": "config",
     "verb": "provider set",
     "status": "available",
-    "nexus": "nexus_registry provider set (the fleet's registry); also nexus_config provider set (Nexus's own records)",
+    "nexus": "nexus_registry provider set (the fleet's registry); also nexus_config provider set (nexus's own records)",
     "scope": "The admin, or an AI granted registry.provider.set; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -379,7 +379,7 @@
     "tool": "config",
     "verb": "provider show",
     "status": "available",
-    "nexus": "nexus_registry provider show (the fleet's registry); also nexus_config provider show (Nexus's own records)",
+    "nexus": "nexus_registry provider show (the fleet's registry); also nexus_config provider show (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -387,7 +387,7 @@
     "tool": "config",
     "verb": "rented add",
     "status": "available",
-    "nexus": "nexus_registry rented add (the fleet's registry); also nexus_config rented add (Nexus's own records)",
+    "nexus": "nexus_registry rented add (the fleet's registry); also nexus_config rented add (nexus's own records)",
     "scope": "The admin, or an AI granted registry.rented.add; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -395,7 +395,7 @@
     "tool": "config",
     "verb": "rented list",
     "status": "available",
-    "nexus": "nexus_registry rented list (the fleet's registry); also nexus_config rented list (Nexus's own records)",
+    "nexus": "nexus_registry rented list (the fleet's registry); also nexus_config rented list (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -403,7 +403,7 @@
     "tool": "config",
     "verb": "rented remove",
     "status": "available",
-    "nexus": "nexus_registry rented remove (the fleet's registry); also nexus_config rented remove (Nexus's own records)",
+    "nexus": "nexus_registry rented remove (the fleet's registry); also nexus_config rented remove (nexus's own records)",
     "scope": "The admin, or an AI granted registry.rented.remove; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -411,7 +411,7 @@
     "tool": "config",
     "verb": "rented set",
     "status": "available",
-    "nexus": "nexus_registry rented set (the fleet's registry); also nexus_config rented set (Nexus's own records)",
+    "nexus": "nexus_registry rented set (the fleet's registry); also nexus_config rented set (nexus's own records)",
     "scope": "The admin, or an AI granted registry.rented.set; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -419,7 +419,7 @@
     "tool": "config",
     "verb": "rented show",
     "status": "available",
-    "nexus": "nexus_registry rented show (the fleet's registry); also nexus_config rented show (Nexus's own records)",
+    "nexus": "nexus_registry rented show (the fleet's registry); also nexus_config rented show (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -427,7 +427,7 @@
     "tool": "config",
     "verb": "schema",
     "status": "available",
-    "nexus": "nexus_tools schema (upstream reference SQL)",
+    "nexus": "nexus_tools schema with tool config: {\"action\":\"schema\",\"tool\":\"config\"} (upstream reference SQL)",
     "scope": "Read-only bundled data",
     "evidence": "tools/toolkit/check_ports.py"
   },
@@ -435,7 +435,7 @@
     "tool": "config",
     "verb": "service add",
     "status": "available",
-    "nexus": "nexus_registry service add (the fleet's registry); also nexus_config service add (Nexus's own records)",
+    "nexus": "nexus_registry service add (the fleet's registry); also nexus_config service add (nexus's own records)",
     "scope": "The admin, or an AI granted registry.service.add; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -443,7 +443,7 @@
     "tool": "config",
     "verb": "service list",
     "status": "available",
-    "nexus": "nexus_registry service list (the fleet's registry); also nexus_config service list (Nexus's own records)",
+    "nexus": "nexus_registry service list (the fleet's registry); also nexus_config service list (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -451,7 +451,7 @@
     "tool": "config",
     "verb": "service remove",
     "status": "available",
-    "nexus": "nexus_registry service remove (the fleet's registry); also nexus_config service remove (Nexus's own records)",
+    "nexus": "nexus_registry service remove (the fleet's registry); also nexus_config service remove (nexus's own records)",
     "scope": "The admin, or an AI granted registry.service.remove; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -459,7 +459,7 @@
     "tool": "config",
     "verb": "service set",
     "status": "available",
-    "nexus": "nexus_registry service set (the fleet's registry); also nexus_config service set (Nexus's own records)",
+    "nexus": "nexus_registry service set (the fleet's registry); also nexus_config service set (nexus's own records)",
     "scope": "The admin, or an AI granted registry.service.set; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
@@ -467,7 +467,7 @@
     "tool": "config",
     "verb": "service show",
     "status": "available",
-    "nexus": "nexus_registry service show (the fleet's registry); also nexus_config service show (Nexus's own records)",
+    "nexus": "nexus_registry service show (the fleet's registry); also nexus_config service show (nexus's own records)",
     "scope": "Every AI; writes recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },

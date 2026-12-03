@@ -135,3 +135,15 @@ func TestCorpusNeverWritesThroughALink(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "# C\n", string(data))
 }
+
+// A refused call names what nexus_cairn takes (Emma, 2026-12-02: action "list" got "unknown note action", and an args
+// field "invalid note arguments", neither saying what would work).
+func TestNoteRefusalsNameWhatTheToolTakes(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "1")
+	_, err := noteCall(store, map[string]any{"action": "list"})
+	require.ErrorContains(t, err, `unknown note action "list"`)
+	require.ErrorContains(t, err, "index (recent IDs)")
+	_, err = noteCall(store, map[string]any{"action": "receipt", "entry": "x", "args": []string{"--text"}})
+	require.ErrorContains(t, err, `"args"`)
+	require.ErrorContains(t, err, "nexus_cairn takes action, entry, text")
+}

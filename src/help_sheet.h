@@ -18,6 +18,7 @@
 
 #include "pr/color.h"
 #include "pr/vec.h"
+#include "style.h"
 
 namespace nexus {
 
@@ -73,6 +74,8 @@ struct HelpSheet {
     float dim = 0.5f;                       // how dark the window goes behind the popup, the strip included (help.dim)
     std::vector<std::string> closeKeys;
     std::string closeText;
+    std::string version;                    // the running version as the policy words it ("nexus v1.0.3";
+                                            // help.version_format): one quiet line in the card's bottom right; empty, none
     std::vector<HelpSection> sections;
     std::vector<std::string> ungrouped;     // row ids no group names (shown in a last group of their section)
     std::vector<std::string> unlisted;      // chords bound but left off the sheet (help.unlisted: a key anyone would guess)
@@ -87,8 +90,11 @@ bool readHelpColor(std::string_view text, PrColor& out);
 // colour or a number the policy leaves out keeps its default.
 bool readHelpSheet(const std::string& json, HelpSheet& sheet, std::string& why);
 
-// Asks `host` (the client policy, no bundle path: its applied rules) for the sheet.
-bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why);
+// Asks `host` (the client policy, no bundle path: its applied rules) for the sheet (given this build's version,
+// NEXUS_VERSION, to word as help.version_format says), its keys named as `platform`'s
+// keyboard prints them: "macos" (also iPad) the Mac's symbols, "linux" and "windows" a PC keyboard's words
+// ("Alt+Shift+/"; style.h kKeyboardPlatform, the window's own).
+bool helpSheetOf(policy::Host& host, HelpSheet& sheet, std::string& why, const char* platform = style::kKeyboardPlatform);
 
 // Every row of the sheet as one line, "<keys>  <text>  (<chords>)", under its section's and group's titles: what the tests and a
 // log read.

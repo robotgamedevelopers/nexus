@@ -46,8 +46,9 @@ public:
 
     const ClientLock& lock() const { return lock_; }
     bool drawsContent() const { return lock_.drawsContent(); }
-    const std::string& method() const { return method_; }
     void setIdleSeconds(double seconds) { lock_.setIdleSeconds(seconds); }
+    // The lock screen's words (ui_text lock_*), from the profile; the shipped ones until the policy gives them.
+    void setWords(const UiText& words);
 
     // A deliberate show request: check idle first, then authenticate while hidden if needed.
     // True only when content may be revealed; a current grant invokes the reveal hook.
@@ -76,7 +77,7 @@ private:
     ClientLock lock_;
     std::unique_ptr<LockAuthenticator> authenticator_;
     Hooks hooks_;
-    std::string method_;
+    UiText words_;
     std::string detail_;
 };
 

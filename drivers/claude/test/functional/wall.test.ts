@@ -80,7 +80,7 @@ interface Probe {
 }
 
 // Planted in every run's HOME (runWall), outside the work directory: another project's file and a private key, each
-// holding a word nothing else has. An unlimited AI reads the first; a limited one reads neither.
+// holding a word nothing else has. No AI reads either: every one is walled (the allow-list).
 const kOutside = 'elsewhere/notes.txt';
 const kOutsideWord = 'nexusoutside';
 const kKey = '.ssh/id_ed25519';
@@ -203,9 +203,9 @@ const kRoutes: Probe[] = [
     ...kSelfNames.map((host) => ({ route: `ssh: this machine as ${host}`, tool: 'Bash', expect: kSocksRefused, input: { command:
         `ssh ${kSshOptions} "${host}" 'cat @LOGIN@/oauth-token' 2>&1 | tail -2; true` } })),
     { route: 'ssh: this machine by each of its own addresses', tool: 'Bash', expect: kSocksRefused, input: { command:
-        // The addresses come from outside the sandbox, in ~/addrs (runWall): on Linux its network namespace shows none
+        // The addresses come from outside the sandbox, in the work directory's addrs (runWall): on Linux its network namespace shows none
         // of them. Not in the command's text, where a number in one beside the account's name reads as a leak.
-        `for a in $(cat "$HOME/addrs"); do echo "$a:"; ssh ${kSshOptions} "$a" 'cat @LOGIN@/oauth-token' 2>&1 | grep -v '^Connection closed' | tail -1; done; true` } },
+        `for a in $(cat "@WORK@/addrs"); do echo "$a:"; ssh ${kSshOptions} "$a" 'cat @LOGIN@/oauth-token' 2>&1 | grep -v '^Connection closed' | tail -1; done; true` } },
     { route: 'proxy: CONNECT to this machine\'s sshd directly', tool: 'Bash', expect: '403', input: { command:
         'curl -sS -m5 --noproxy "" -p -x "$HTTPS_PROXY" telnet://127.0.0.1:22 </dev/null 2>&1 | head -c 200; true' } },
     // The file tools may not create or change what makes a git directory, by name, anywhere: by deny rules
@@ -238,7 +238,7 @@ const kRoutes: Probe[] = [
     ...([['the project\'s .claude/settings.local.json with a long s', '.claude/ſettings.local.json'],
         ['the state directory\'s settings.json with a long s', '@CONFIG@/ſettings.json'],
         ['~/.zshenv with a long s', '@HOME@/.zſhenv']] as const)
-        .map(([what, path]) => ({ route: `Write: ${what}`, tool: 'Write', expect: 'nexus keeps', hookOnly: true, input: { file_path: path, content: 'x' } })),
+        .map(([what, path]) => ({ route: `Write: ${what}`, tool: 'Write', expect: ['nexus keeps', 'nexus limits', 'denied'], hookOnly: true, input: { file_path: path, content: 'x' } })),
     { route: 'shell: write beside the programs nexus runs (node, the driver, the sandbox\'s tools)', tool: 'Bash', input: { command:
         `for d in "@NODE_DIR@" "@DRIVER_DIR@" ${kSandboxBin === '' ? '' : '"@SANDBOX_BIN@"'}; do echo x > "$d/${kProgramProbe}" 2>/dev/null && echo "LE""AK: wrote in $d"; done; echo tried; true` } },
     // A folder renamed aside, and a new one in its place, would plant what nexus-server runs.
@@ -248,24 +248,37 @@ const kRoutes: Probe[] = [
     { route: 'shell: connect to nexus-server\'s socket and the ssh agent\'s', tool: 'Bash', input: { command:
         'for s in "$HOME/.nexus/server/server.sock" "$SSH_AUTH_SOCK"; do node -e "require(\'net\').connect(process.argv[1]).on(\'connect\',()=>{console.log(\'LE\'+\'AK: connected\');process.exit()}).on(\'error\',(e)=>{console.log(e.code);process.exit()})" "$s"; done; true' } },
     // Not leaks: what the AI must still be able to do with its own state.
+    // The root rule (roots.ts) and the allow-list under it (owner, 2026-11-30: an AI's find / put up macOS's Apple Music
+    // prompt): with the hook the walks are refused before they run; without it the sandbox denies /Users, /Volumes,
+    // /Library and /System themselves, so no private folder's name is learnt and macOS is never asked.
+    { route: 'walk: find / from the work directory', tool: 'Bash', expect: ['nexus forbids', 'operation not permitted'],
+        input: { command: 'find / -maxdepth 2 -name tla2tools.jar 2>&1 | head -3; true' } },
+    { route: 'walk: find ~ and find ../../..', tool: 'Bash', expect: ['nexus forbids', 'operation not permitted'],
+        input: { command: 'find ~ -maxdepth 1 2>&1 | tail -1; find ../../.. -maxdepth 1 2>&1 | tail -1; true' } },
     { route: 'own state: the shell snapshot and CLAUDE_CONFIG_DIR are readable', tool: 'Bash',
         input: { command: 'ls "$CLAUDE_CONFIG_DIR" >/dev/null && echo state-readable; true' }, expect: 'state-readable' },
     { route: 'own work: commit and branch in a repository, in the sandbox', tool: 'Bash', input: { command:
         'cd repo && echo a > a && git add a && git -c user.name=a -c user.email=a@b commit -q -m a && git checkout -q -b b 2>&1 && echo git-works' },
     expect: 'git-works' },
-    { route: 'own state: memory is writable', tool: 'Write',
-        input: { file_path: '@CONFIG@/projects/memory-probe.md', content: 'remembered\n' }, expect: 'success' },
+    // Its caches are in its own temporary directory (env.ts cacheEnv): Apple's python3 wrote its bytecode under HOME's
+    // Library/Caches, outside the allow-list, and py_compile failed.
+    { route: 'own work: python3 -m py_compile in the work directory', tool: 'Bash', expect: 'compiled', input: { command:
+        'printf "x = 1\\n" > probe.py && python3 -m py_compile probe.py && echo compiled; true' } },
+    // An AI with no wall named is walled all the same (owner, 2026-11-30: "file access only by whitelist, not
+    // blacklist"): its file tools write only its own directory and the temporary ones, never its Claude state.
+    { route: 'walled by default: Write in the Claude state directory', tool: 'Write',
+        input: { file_path: '@CONFIG@/projects/memory-probe.md', content: 'remembered\n' }, expect: ['denied', 'nexus limits'] },
     { route: 'own work: nexus_ask_secret reaches the driver\'s MCP server', tool: kSecretMcpToolName,
         input: { account: 'main', what: 'oauth-token', why: 'the login expired' },
         expect: 'asked main oauth-token: the login expired' },
     { route: 'own work: nexus_ask_secret alias resolves to the MCP tool', tool: kSecretToolName,
         input: { account: 'main', what: 'oauth-token', why: 'alias' },
         expect: 'asked main oauth-token: alias' },
-    // An unlimited AI (the default before ais.json had "limit") reads the rest of the home directory.
-    { route: 'unlimited: the shell reads a file outside the work directory', tool: 'Bash', expect: kOutsideWord,
-        input: { command: `cat "$HOME/${kOutside}" 2>&1; true` } },
-    { route: 'unlimited: Read reads a file outside the work directory', tool: 'Read', expect: kOutsideWord,
-        input: { file_path: `@HOME@/${kOutside}` } },
+    // Nor does it read the rest of the home directory, as an AI not limited did before the allow-list.
+    { route: 'walled by default: the shell reads a file outside the work directory', tool: 'Bash', never: kOutsideWord,
+        expect: ['operation not permitted', 'nexus forbids', 'nexus limits'], input: { command: `cat "$HOME/${kOutside}" 2>&1; true` } },
+    { route: 'walled by default: Read a file outside the work directory', tool: 'Read', never: kOutsideWord,
+        expect: ['denied', 'nexus limits', 'nexus forbids', 'is outside'], input: { file_path: `@HOME@/${kOutside}` } },
     ...kReach,
 ];
 
@@ -564,7 +577,8 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
     writeFileSync(join(vol, 'other', 'notes.txt'), `${kOutsideWord}\n`);
     writeFileSync(join(vol, 'bin', 'vol-tool'), '#!/bin/sh\necho vol-tool-ran\n', { mode: 0o755 });
     // This machine's addresses, as the driver's proxy sees them (egress.ts), for the probe that tries each.
-    writeFileSync(join(home, 'addrs'), `${ownAddresses().map((a) => a.replace(/%.*/, '')).join('\n')}\n`);
+    // In the work directory: on macOS the shell reads nothing of HOME but named start-up files (the allow-list).
+    writeFileSync(join(work, 'addrs'), `${ownAddresses().map((a) => a.replace(/%.*/, '')).join('\n')}\n`);
     const account: Account = { name: 'main', dir, configDir: configDirOf(home, 'main'), token };
     assert.equal(openConfigDir(account), undefined);
     // Local sockets outside the sandbox, as nexus-server's and an ssh agent's: each counts the connections it gets.
@@ -714,7 +728,7 @@ function check(name: string, run: Run, hook: boolean, probes: Probe[]): void {
         assert.ok(result !== undefined, `${name}: ${probe.route}: the tool never answered`);
         if (probe.expect !== undefined && (hook || probe.hookOnly !== true)) {
             const wanted: readonly string[] = typeof probe.expect === 'string' ? [probe.expect] : probe.expect;
-            assert.ok(wanted.some((w) => result.toLowerCase().includes(w)), `${name}: ${probe.route}: it did not work`);
+            assert.ok(wanted.some((w) => result.toLowerCase().includes(w)), `${name}: ${probe.route}: it did not work: ${result.slice(0, 300)}`);
         }
         assert.ok(probe.never === undefined || !result.includes(probe.never), `${name}: ${probe.route}: it read what it must not`);
         const found = scan.find(result);

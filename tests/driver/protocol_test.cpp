@@ -58,6 +58,7 @@ const std::vector<std::string> kTexts = {"", "hi", "two\nlines\r\n", "\"q\" \\ /
 
 std::vector<ServerMessage> serverMessages() {
     std::vector<ServerMessage> all = {Stop{3}, Stop{kMaxTurn}, Send{kMaxTurn, "last"}, Send{2, "woken", true},
+        Send{3, "/goal clear", false, true}, Steer{3, 2, "/goal clear", true},
         Settings{"claude-opus-5-5", "high"}, Settings{"opus", ""}, Settings{"", "low"},
         ServerInfo{{"secrets"}}, ServerInfo{{}, "/build/bin/nexus-roadmap"},
         ServerInfo{{}, "", "/build/bin/nexus-cairn", "/store/cairn/42"},
@@ -164,6 +165,7 @@ void roundtrip() {
     }
     // The wire names, as the document gives them.
     CHECK(encode(ServerMessage{Send{1, "hi"}}).line == "{\"kind\":\"send\",\"turn\":1,\"prompt\":\"hi\"}\n");
+    CHECK(contains(encode(ServerMessage{Send{1, "/goal clear", true, true}}).error, "wake"));
     CHECK(encode(ServerMessage{Stop{4}}).line == "{\"kind\":\"stop\",\"turn\":4}\n");
     CHECK(encode(ServerMessage{Settings{"opus", "max"}}).line ==
         "{\"kind\":\"settings\",\"model\":\"opus\",\"effort\":\"max\"}\n");
@@ -597,6 +599,45 @@ void forward() {
     }
 }
 
+// ---- the house (docs/house.md): the server line's source, build and version, and the driver's house line ----
+
+void house() {
+    const auto roundTrips = [](const auto& m) {
+        const std::string line = encode(m).line;
+        if (line.empty()) return false;
+        const std::string_view body = std::string_view(line).substr(0, line.size() - 1);
+        if constexpr (std::is_same_v<std::decay_t<decltype(m)>, ServerMessage>) {
+            const Decoded<ServerMessage> d = decodeServerMessage(body);
+            return d.message && *d.message == m;
+        } else {
+            const Decoded<DriverMessage> d = decodeDriverMessage(body);
+            return d.message && *d.message == m;
+        }
+    };
+    ServerInfo info{{"house"}};
+    info.source = "/srv/builds/abc/drivers/source";
+    info.build = "abc";
+    info.version = "0.2.17";
+    CHECK(roundTrips(ServerMessage{info}));
+    CHECK(encode(ServerMessage{info}).line.find("\"source\":\"/srv/builds/abc/drivers/source\",\"build\":\"abc\",\"version\":\"0.2.17\"") != std::string::npos);
+    // No source: neither build nor version is written.
+    ServerInfo bare{{"house"}};
+    bare.build = "abc";
+    CHECK(encode(ServerMessage{bare}).line.find("build") == std::string::npos);
+
+    const std::string nonce(32, 'a');
+    House edge{7, nonce, "edge", "did a thing", "it broke\nbadly", "it to work", "often", "", "", "", ""};
+    CHECK(roundTrips(DriverMessage{edge}));
+    CHECK(encode(DriverMessage{edge}).line.find("\"round\"") == std::string::npos);   // a field not given is left out
+    House answer{7, nonce, "answer", "", "", "", "", "2026-12-08", "yes", "mostly", "not yet"};
+    CHECK(roundTrips(DriverMessage{answer}));
+    const Decoded<DriverMessage> d = decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce +
+                                                         "\",\"action\":\"edges\"}");
+    CHECK(d.message && *d.message == DriverMessage(House{3, nonce, "edges", "", "", "", "", "", "", "", ""}));
+    CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce + "\"}").error.empty());
+    CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"action\":\"edges\"}").error.empty());
+}
+
 // ---- the secret dialog's kinds (docs/secrets.md) ----
 
 void secrets() {
@@ -740,6 +781,15 @@ void steering() {
     CHECK(roundTrips(DriverMessage{Busy{true}}) && roundTrips(DriverMessage{Busy{false}}));
     CHECK(!driverError("{\"kind\":\"busy\"}").empty());
     CHECK(!driverError("{\"kind\":\"busy\",\"busy\":1}").empty());
+    // goal: what the harness said of its own goal (docs/goals.md, "Per harness"), any time, in a turn or not.
+    CHECK(encode(DriverMessage{GoalReport{"set", "tests pass", ""}}).line ==
+        "{\"kind\":\"goal\",\"state\":\"set\",\"text\":\"tests pass\"}\n");
+    CHECK(roundTrips(DriverMessage{GoalReport{"set", "tests pass", ""}}) &&
+        roundTrips(DriverMessage{GoalReport{"cleared", "", ""}}) &&
+        roundTrips(DriverMessage{GoalReport{"refused", "", "hooks are disabled"}}));
+    CHECK(!driverError("{\"kind\":\"goal\"}").empty());
+    CHECK(!driverError("{\"kind\":\"goal\",\"state\":\"maybe\"}").empty());
+    CHECK(!driverError("{\"kind\":\"goal\",\"state\":\"set\"}").empty());
     for (const std::string& t : kTexts) {
         CHECK(roundTrips(ServerMessage{Steer{1, kMaxInteger, t}}));
         CHECK(roundTrips(ServerMessage{FollowUp{kMaxTurn, 1, t}}));
@@ -906,6 +956,7 @@ const Group kGroups[] = {
     {"numbers", numbers},
     {"forward", forward},
     {"secrets", secrets},
+    {"house", house},
     {"limit", limit},
     {"steering", steering},
     {"steering_driver", steeringDriver},

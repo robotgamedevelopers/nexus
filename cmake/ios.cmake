@@ -100,9 +100,17 @@ function(nexus_ios_targets)
     target_compile_options(nexus_ios_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_logic PUBLIC nexus_config nexus_model nexus_accounts prax::json prax::core_cpp)
 
-    # The window's tree: the same sources as the desktop's nexus_view.
+    # The window's tree: the same sources as the desktop's nexus_view, the help sheet and its banner
+    # (docs/nexus-banner.png, carried in the program as bytes) included.
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp
+        COMMAND ${CMAKE_COMMAND} -DIN=${PROJECT_SOURCE_DIR}/docs/nexus-banner.png
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp -DNAME=kHelpBanner
+            -P ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
+        DEPENDS ${PROJECT_SOURCE_DIR}/docs/nexus-banner.png ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
+        COMMENT "Embedding the help sheet's banner" VERBATIM)
     add_library(nexus_ios_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp
-        src/native_tabs.cpp src/font_prefetch.cpp src/ui_layer.cpp)
+        src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp src/ui_layer.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_ios_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_options(nexus_ios_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_view PUBLIC nexus_policy nexus_ios_logic nexus_sync nexus_hitch nexus_reply_images

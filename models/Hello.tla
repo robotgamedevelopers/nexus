@@ -27,7 +27,10 @@
 (* also raise the format for what reads through (format 7: a queue over    *)
 (* several frames); its floor then stays where it was, below its own       *)
 (* format, and it links with the release before it at that release's      *)
-(* format. The instances assume it; the witnesses break it.               *)
+(* format. A server's floor (SFloor) may rise to retire old windows       *)
+(* (formats 1 to 5, 2026-12-01), but never past the format of the release *)
+(* before it: a live server swap leaves that release's windows linked to  *)
+(* the new server. The instances assume it; the witnesses break it.       *)
 (*                                                                         *)
 (* State:                                                                  *)
 (*   w, s     the releases the window and the server run                  *)
@@ -42,8 +45,10 @@
 (*   NamesOlder    a refusal names the older end, the one to update       *)
 (*   Agreed        the line names the end sideToUpdate names              *)
 (*   SameLinks     a window and a server of one release always link      *)
-(*   NeededOnly    a refusal only where a link would drop a kind          *)
-(*                 (compatible but different releases link)               *)
+(*   NeededOnly    a window refuses a server only where a link would      *)
+(*                 drop a kind (compatible but different releases link)   *)
+(*   SwapLinks     a window of one release links to the server of the     *)
+(*                 next: what a live server swap leaves connected         *)
 (*   OlderFormat   a link speaks the older of the two formats             *)
 (*   LinkWithinBounds  a link's format is within both ends': no higher    *)
 (*                 than either's own, no lower than either's floor       *)
@@ -129,7 +134,10 @@ Agreed == said = side
 
 SameLinks == (w = s /\ outcome # "none") => outcome = "linked"
 
-NeededOnly == outcome = "refused" => ~(Sends(w) \subseteq Knows(s))
+NeededOnly == (outcome = "refused" /\ side = "server") => ~(Sends(w) \subseteq Knows(s))
+
+\* A live server swap puts the next release on the server while the windows stay on theirs: they must link.
+SwapLinks == (outcome # "none" /\ s = w + 1) => outcome = "linked"
 
 OlderFormat == outcome = "linked" => format = Min(Proto[w], Proto[s])
 
@@ -149,9 +157,12 @@ Acts(r) == LET q == CHOOSE q \in {j \in Releases : j <= r /\ Adds[j] # {}} :
 
 \* The design law, which the instances assume: the format never goes down, a release that adds a kind raises it, the
 \* window's floor is the first format that carries out all it sends (its own, or below it when the format rose for
-\* what reads through), and each server serves every older window.
+\* what reads through), and each server serves its own window and the windows of the release before it (SwapLinks); a
+\* server's floor never goes down.
 Law ==
-    /\ \A r \in Releases : WFloor[r] = Acts(r) /\ WFloor[r] <= Proto[r] /\ SFloor[r] = 1
+    /\ \A r \in Releases : WFloor[r] = Acts(r) /\ WFloor[r] <= Proto[r] /\ SFloor[r] <= Proto[r]
+    /\ \A r \in Releases : \A q \in Releases :
+        q = r + 1 => SFloor[q] <= Proto[r] /\ SFloor[q] >= SFloor[r]
     /\ \A r \in Releases : \A q \in Releases :
         q = r + 1 => (Adds[q] # {} => Proto[q] > Proto[r]) /\ Proto[q] >= Proto[r]
 =============================================================================

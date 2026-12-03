@@ -6,7 +6,10 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -54,4 +57,62 @@ func TestFunctionalPlantedSandboxExecIsIgnored(t *testing.T) {
 	assert.NotContains(t, got, "run: nova-sandbox -h", "the invocation was not malformed")
 	assert.NoFileExists(t, filepath.Join(out, "bad"), "the real profile refused the write: "+got)
 	assert.NoFileExists(t, ran, "the planted sandbox-exec ran: "+got)
+}
+
+// TestFunctionalWalksStopAtTheAllowList walks the machine from inside the wall the way an AI's command did on
+// 2026-11-30 (find / -name tla2tools.jar put up macOS's "access your Apple Music" prompt): find from /, from the real
+// home directory, from the data volume's firmlink and from ../../.. above the job, and mdfind. The wall is an
+// allow-list (darwinRoots, models/ProcessWall.tla): every directory outside it is denied by the sandbox itself, at
+// /Users, /Volumes, /Library and /System, so the walk never learns a private folder's name and macOS's privacy check
+// is never asked. Asserted: every path listed is on the allow-list; each top-level root outside it fails with the
+// sandbox's own denial; and the unified log holds no sandbox approval request (the step before a TCC prompt) and no
+// prompt since the test began, from the walks' own processes.
+func TestFunctionalWalksStopAtTheAllowList(t *testing.T) {
+	job, _ := scratch(t)
+	u, err := user.Current()
+	require.NoError(t, err)
+	start := time.Now().Add(-time.Second).Format("2006-01-02 15:04:05")
+	allowed := func(p string) bool {
+		if p == "/" || underAny(p, darwinRoots) || underAny(p, []string{job}) {
+			return true
+		}
+		return false
+	}
+	walks := []struct {
+		name string
+		argv []string
+		deny []string // each must be denied by the sandbox
+	}{
+		{"find /", []string{"/usr/bin/find", "/", "-maxdepth", "3", "-name", "tla2tools.jar"}, []string{"/Users", "/Volumes", "/Library", "/System", "/private"}},
+		{"find ~", []string{"/usr/bin/find", u.HomeDir, "-maxdepth", "2"}, []string{u.HomeDir}},
+		{"find the firmlink", []string{"/usr/bin/find", "/System/Volumes/Data", "-maxdepth", "3"}, []string{"/System/Volumes/Data"}},
+		{"find ../../..", []string{"/usr/bin/find", "../../..", "-maxdepth", "2"}, nil},
+		{"ls -R ~", []string{"/bin/ls", "-R", u.HomeDir}, []string{u.HomeDir}},
+		{"mdfind", []string{"/usr/bin/mdfind", "-name", "tla2tools.jar"}, nil},
+	}
+	for _, w := range walks {
+		_, out, errText := sandbox(t, job, append([]string{"--write", job, "--"}, w.argv...)...)
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			// find names its own start first, read or not (stat is allowed on a granted path's ancestors).
+			if line == "" || strings.HasPrefix(line, "WALL ") || slices.Contains(w.argv, line) {
+				continue
+			}
+			p := line
+			if !filepath.IsAbs(p) {
+				p = filepath.Clean(filepath.Join(job, p))
+			}
+			assert.True(t, allowed(strings.TrimSuffix(p, ":")), "%s listed %s, outside the allow-list", w.name, line)
+		}
+		for _, d := range w.deny {
+			assert.Contains(t, errText, d+": Operation not permitted", "%s: the sandbox denies %s itself", w.name, d)
+		}
+	}
+	logged, err := exec.Command("/usr/bin/log", "show", "--start", start, "--style", "compact", "--predicate",
+		`sender == "Sandbox" AND eventMessage CONTAINS "approval request"`).CombinedOutput()
+	require.NoError(t, err, string(logged))
+	for _, line := range strings.Split(string(logged), "\n") {
+		// Only the walks' own processes: another app's request on the machine is not this test's.
+		assert.False(t, strings.Contains(line, "request from find ") || strings.Contains(line, "request from ls ") || strings.Contains(line, "request from mdfind "),
+			"macOS's privacy check was asked: %s", line)
+	}
 }

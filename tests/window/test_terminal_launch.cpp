@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "terminal_launch.h"
+#include "wsl_foreground.h"
 
 namespace {
 
@@ -76,7 +77,10 @@ void posixIsTheLoginShell() {
 // Linux: never cmd.exe, PowerShell or COMSPEC, and never a Windows directory.
 void windowsIsAWsl2LoginBashInTheWsl2Home() {
     TerminalLaunch t = terminalLaunch(ShellHost::Wsl2, "", "");
-    CHECK(t.program == "wsl.exe");
+    CHECK(t.program == systemWsl());  // System32's, never the bare name (launch_paths.h)
+#if defined(_WIN32)
+    CHECK(isFullPath(t.program) && t.program.ends_with("\\wsl.exe"));
+#endif
     CHECK(t.arguments == wslArguments("~"));
     CHECK(t.directory.empty());
     for (const std::string& a : t.arguments) {
@@ -84,6 +88,19 @@ void windowsIsAWsl2LoginBashInTheWsl2Home() {
         CHECK(a.find("powershell") == std::string::npos);
         CHECK(a != "-d" && a != "--distribution");  // the default distribution
     }
+}
+
+// A marked shell has its mark in its environment, set by env beside TERM, so that it starts bash with it
+// (wsl_foreground.h); the mark changes nothing else, and a POSIX shell or a named program takes none.
+void windowsShellCarriesItsMark() {
+    Strings marked = {"--cd", "~", "--exec", "/usr/bin/env", "TERM=xterm-256color", "NEXUS_TERMINAL=4242-7", "/bin/bash",
+        "--login", "-i"};
+    CHECK(terminalLaunch(ShellHost::Wsl2, "", "", "4242-7").arguments == marked);
+    CHECK(terminalLaunch(ShellHost::Wsl2, "", "", "").arguments == wslArguments("~"));
+    CHECK(terminalLaunch(ShellHost::Wsl2, "C:\\test.exe", "", "4242-7").arguments.empty());
+    const TerminalLaunch posix = terminalLaunch(ShellHost::Posix, "", "/tmp", "4242-7");
+    CHECK(posix.program.empty() && posix.arguments.empty() && posix.directory == "/tmp");
+    CHECK(wslShellMark(4242, 7) == "4242-7");
 }
 
 // A saved directory that is a Linux path is where the restored shell starts; a Windows path (what a shell that never
@@ -111,7 +128,7 @@ void windowsNamedProgramRunsAsIs() {
 // The probe: /bin/true for a new tab, test -d for a saved Linux directory, in the default distribution.
 void probeCommands() {
     Command fresh = wsl2Probe("");
-    CHECK(fresh.program == "wsl.exe");
+    CHECK(fresh.program == systemWsl());
     CHECK(fresh.arguments == (Strings{"--exec", "/bin/true"}));
     CHECK(fresh.shown == "wsl.exe --exec /bin/true");
     CHECK(wsl2Probe("C:\\Users\\x").arguments == (Strings{"--exec", "/bin/true"}));
@@ -142,7 +159,13 @@ void verdictGoneDirectoryStartsHome() {
 // No wsl.exe at all: WSL2 is not installed, said in one line with the fix.
 void verdictNoWslExe() {
     for (CommandResult::End end : {CommandResult::End::NotFound, CommandResult::End::NotStarted}) {
-        Wsl2Verdict v = wsl2Verdict(wsl2Probe(""), ended(end), "", 60);
+        Command probe = wsl2Probe("");
+        probe.program = "C:\\Windows\\System32\\wsl.exe";  // as systemWsl gives it on Windows
+        Wsl2Verdict v = wsl2Verdict(probe, ended(end), "", 60);
+        // No system directory to find it in (systemWsl empty): said too, never tried on PATH.
+        probe.program.clear();
+        CHECK(wsl2Verdict(probe, ended(end), "", 60).problem.find("no system directory to find wsl.exe in") !=
+            std::string::npos);
         CHECK(v.problem.find("WSL2 is not installed") == 0);
         CHECK(v.problem.find("wsl.exe was not found") != std::string::npos);
         CHECK(v.problem.find("wsl --install") != std::string::npos);
@@ -204,6 +227,7 @@ void messages() {
 int main() {
     posixIsTheLoginShell();
     windowsIsAWsl2LoginBashInTheWsl2Home();
+    windowsShellCarriesItsMark();
     windowsDirectoryIsALinuxPathOrHome();
     windowsNamedProgramRunsAsIs();
     probeCommands();

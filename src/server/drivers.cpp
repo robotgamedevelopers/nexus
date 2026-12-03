@@ -5,7 +5,11 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 #include <unistd.h>
 
 #include <algorithm>
@@ -22,6 +26,7 @@
 
 #include "server/driver_messages.h"
 #include "server/home.h"
+#include "server/one_home.h"
 #include "policy/host.h"
 
 extern char** environ;
@@ -41,8 +46,8 @@ constexpr short kSpawnCloseOthers = 0;
 // The descriptor a driver holds its build on (Options::buildHold).
 constexpr int kDriverBuildHoldFd = 3;
 
-sync::EntryRef entry(EntryKind kind, std::string text) {
-    return std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, std::move(text), true});
+sync::EntryRef entry(EntryKind kind, std::string text, bool continues = false) {
+    return std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, std::move(text), true, 0, 0, false, continues});
 }
 
 // How a process ended, as a notice says it after "ada's driver ".
@@ -87,6 +92,7 @@ void append(Output& into, Output from) {
         if (from.limitResetAt != 0) into.limitResetAt = from.limitResetAt;
     }
     if (from.answeredOn) into.answeredOn = from.answeredOn;
+    for (auto& g : from.goals) into.goals.push_back(std::move(g));
     into.staleRetired = into.staleRetired || from.staleRetired;
     into.taken += from.taken;
 }
@@ -114,6 +120,23 @@ std::vector<std::string> wallTemp(const char* tmpdir) {
     add("/tmp");
     add("/private/tmp");
     return out;
+}
+
+// The temporary directory of its own for the AI working in `cwd` (policy::aiTemp), inside this server's TMPDIR as the
+// file system resolves it (or /tmp): made private to this login if it is not there, and refused (empty) unless it is
+// a directory of ours, not a link, that no one else can enter.
+std::string ownTemp(const std::string& cwd) {
+    const char* given = std::getenv("TMPDIR");
+    std::error_code ec;
+    const auto root = std::filesystem::canonical(given != nullptr && given[0] == '/' ? given : "/tmp", ec);
+    if (ec) return {};
+    const std::string dir = policy::aiTemp(root.string(), cwd);
+    if (dir.empty()) return {};
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return {};
+    struct stat st {};
+    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & 077) != 0)
+        return {};
+    return dir;
 }
 
 // Starts `argv` with its standard input and output on pipes (ours non-blocking), its standard error this process's,
@@ -298,6 +321,61 @@ std::string summaryOf(const std::string& aiName, const sync::StoredSession& sess
     return text + (busRequest ? "[nexus: the bus message follows.]\n\n" : "[nexus: the person's prompt follows.]\n\n");
 }
 
+// This user's processes (server/driver_jobs.h ProcRow): macOS from libproc (proc_listallpids, PROC_PIDTBSDINFO), Linux
+// from /proc/<pid>/stat. A process that ends while it is read is left out. Its start time tells a reused pid apart.
+std::vector<ProcRow> userProcesses() {
+    std::vector<ProcRow> rows;
+    const uid_t me = ::getuid();
+#if defined(__APPLE__)
+    std::vector<pid_t> pids(4096);
+    for (;;) {
+        const int n = proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
+        if (n < 0) return rows;
+        if (static_cast<std::size_t>(n) < pids.size()) {
+            pids.resize(static_cast<std::size_t>(n));
+            break;
+        }
+        pids.resize(pids.size() * 2);
+    }
+    for (pid_t pid : pids) {
+        if (pid <= 1) continue;
+        struct proc_bsdinfo info{};
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) continue;
+        if (info.pbi_uid != me) continue;
+        rows.push_back(ProcRow{pid, static_cast<pid_t>(info.pbi_ppid), static_cast<pid_t>(info.pbi_pgid),
+            info.pbi_start_tvsec * 1'000'000ull + info.pbi_start_tvusec, info.pbi_comm});
+    }
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (const fs::directory_entry& e : fs::directory_iterator("/proc", ec)) {
+        const std::string name = e.path().filename().string();
+        if (name.empty() || name.find_first_not_of("0123456789") != std::string::npos) continue;
+        struct stat st{};
+        if (::stat(e.path().c_str(), &st) != 0 || st.st_uid != me) continue;
+        std::ifstream in(e.path() / "stat");
+        std::string line;
+        if (!std::getline(in, line)) continue;
+        // pid (comm) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime
+        // priority nice threads itrealvalue starttime: the name may hold spaces and parentheses, so it is read to
+        // the last ')'.
+        const auto open = line.find('('), close = line.rfind(')');
+        if (open == std::string::npos || close == std::string::npos || close < open) continue;
+        std::istringstream rest(line.substr(close + 1));
+        std::string state;
+        long long ppid = 0, pgrp = 0, skip = 0;
+        unsigned long long start = 0;
+        rest >> state >> ppid >> pgrp;
+        for (int i = 0; i < 16 && rest; ++i) rest >> skip;
+        rest >> start;
+        if (!rest || state == "Z") continue;
+        rows.push_back(ProcRow{static_cast<pid_t>(std::stol(name)), static_cast<pid_t>(ppid), static_cast<pid_t>(pgrp),
+            start, line.substr(open + 1, close - open - 1)});
+    }
+#endif
+    return rows;
+}
+
 class PosixHost : public Drivers::Host {
 public:
     int hold = -1;  // Options::buildHold
@@ -330,6 +408,8 @@ public:
         }
         return howEnded(status);
     }
+    std::vector<ProcRow> processes() override { return userProcesses(); }
+    void killOne(pid_t pid, int sig) override { ::kill(pid, sig); }
 };
 
 PosixHost& posixHost() {
@@ -363,8 +443,73 @@ Drivers::~Drivers() {
         if (t.proc->out >= 0) {
             host_->close(t.proc->out);
         }
+        // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla).
+        lookAtTrees(t.proc.get());
+        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0});
         host_->killGroup(t.proc->pid, SIGKILL);
         host_->reap(t.proc->pid);
+    }
+    sweep(0, true);
+}
+
+void Drivers::lookAtTrees(Process* only) {
+    const std::vector<ProcRow> table = host_->processes();
+    if (table.empty()) return;
+    if (only != nullptr) {
+        only->tracked = track(only->tracked, table, only->pid);
+        return;
+    }
+    for (auto& [id, t] : slots_) {
+        if (t.proc) t.proc->tracked = track(t.proc->tracked, table, t.proc->pid);
+    }
+}
+
+void Drivers::endTree(sync::SessionId id, Slot& t, Output& out, Millis now) {
+    Process& p = *t.proc;
+    lookAtTrees(&p);
+    // The harness's background jobs (its shells, monitors and what runs in their groups), nothing else of the tree; never
+    // nexus's own program (an install the AI ran) nor what it started (planEnd; models/DriverEnd.tla Spared).
+    const EndPlan plan = planEnd(p.tracked, p.pid);
+    for (pid_t g : plan.groups) host_->killGroup(g, SIGTERM);
+    for (pid_t pid : plan.pids) host_->killOne(pid, SIGTERM);
+    log(id, "driver " + std::to_string(p.pid) + " ended: " + (plan.targets.empty() ? std::string("no background job it "
+        "started was still running") : describeEnded(plan.targets) + " of its background jobs ended with it (SIGTERM, "
+        "then SIGKILL after " + std::to_string(options_.timing.termGrace) + " ms)"));
+    if (plan.targets.empty()) return;
+    sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
+    const std::string what = describeEnded(plan.targets);
+    t.sup.noteEndedJobs(what);
+    Effect notice;
+    notice.what = Effect::What::Notice;
+    notice.text = "nexus ended the background work " + aiOf(id) + "'s driver had started, with the driver (" + what +
+        "); " + aiOf(id) + " is told at its next prompt.";
+    out.effects.push_back(std::move(notice));
+}
+
+void Drivers::sweep(Millis now, bool all) {
+    if (sweeps_.empty()) return;
+    std::vector<ProcRow> table;
+    bool read = false;
+    for (auto it = sweeps_.begin(); it != sweeps_.end();) {
+        if (!all && now < it->deadline) {
+            ++it;
+            continue;
+        }
+        if (!read) {
+            table = host_->processes();
+            read = true;
+        }
+        // What still runs of what the end signalled (by pid and start: the driver is gone, and a pid may name another
+        // process now); a group only while a member it hit still runs in it.
+        const Tracked left = stillRunning(it->plan.targets, table);
+        for (pid_t g : it->plan.groups)
+            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pgid == g; }))
+                host_->killGroup(g, SIGKILL);
+        for (pid_t pid : it->plan.pids)
+            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pid == pid; }))
+                host_->killOne(pid, SIGKILL);
+        if (!left.empty()) log(it->id, describeEnded(left) + " still running after the grace: SIGKILL");
+        it = sweeps_.erase(it);
     }
 }
 
@@ -453,7 +598,7 @@ ResolvedDriver Drivers::resolve(sync::SessionId id) const {
                                            "--auth-claude", options_.authClaude});
     }
     // The AI's own memory, the same whatever account the session is on (docs/accounts.md, "Where an AI's memory lives").
-    addMemoryDir(&r.command, harness, aiMemoryDir(options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName));
+    addMemory(&r.command, harness, options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName);
     return r;
 }
 
@@ -489,6 +634,20 @@ std::vector<std::string> Drivers::keepsOut() const {
     return hub_ != nullptr && hub_->accounts() != nullptr ? hub_->accounts()->keepsOut : std::vector<std::string>{};
 }
 
+std::vector<std::string> Drivers::readsOf(const std::string& aiName, const std::string& harness) const {
+    if (!takesReadDirs(harness)) {
+        return {};
+    }
+    std::vector<std::string> missing;
+    std::vector<std::string> out = oldHomesReadable(options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName,
+                                                    &missing);
+    for (const std::string& m : missing) {
+        std::fprintf(stderr, "nexus-server: %s's old home %s is not there now; its driver starts without it\n",
+                     aiName.c_str(), m.c_str());
+    }
+    return out;
+}
+
 std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) const {
     policy::WallContext context;
     context.home = options_.home;
@@ -518,11 +677,31 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     if (hub_ != nullptr) wall = hub_->processWall(context, why);
     else why = "no hub is attached";
     if (!why.empty()) std::fprintf(stderr, "nexus-server: the process wall is empty (nothing is granted): %s\n", why.c_str());
-    wall = policy::limitedWall(wall, argv, context.temp);
-    wall = policy::adminKeptOut(wall, argv, adminDirs, context.temp, context.home);
-    return {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
+    // An AI not configured admin gets a temporary directory of its own (policy::aiTemp), its TMPDIR, and no other:
+    // never /tmp, /private/tmp or the login's whole temporary directory, where other AIs' and the person's files are.
+    std::vector<std::string> temp = context.temp;
+    std::vector<std::string> extra;
+    if (std::find(argv.begin(), argv.end(), "--no-sandbox") == argv.end()) {
+        std::string cwd;
+        for (std::size_t i = 1; i + 1 < argv.size(); ++i)
+            if (argv[i] == "--cwd") cwd = argv[i + 1];
+        temp.clear();
+        const std::string own = ownTemp(cwd);
+        if (!own.empty()) {
+            temp.push_back(own);
+            extra = {"TMPDIR=" + own, "TMPPREFIX=" + own + "/zsh"};
+        } else {
+            std::fprintf(stderr, "nexus-server: no temporary directory of its own for the AI in %s: it writes none\n",
+                cwd.c_str());
+        }
+    }
+    wall = policy::limitedWall(wall, argv, temp);
+    wall = policy::adminKeptOut(wall, argv, adminDirs, temp, context.home);
+    std::vector<std::string> env = {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
+    env.insert(env.end(), extra.begin(), extra.end());
+    return env;
 }
 
 bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {
@@ -647,6 +826,7 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     c.command = driver.command;
     c.cwd = driver.cwd;
     c.keepsOut = keepsOut();
+    c.reads = readsOf(c.name, stored != nullptr ? stored->info.harness : std::string());
     if (stored != nullptr) {
         const accounts::Instance* in = instanceOf(stored->info);
         c.here = in == nullptr || sameMachine(in->machine, options_.machine, options_.hostName);
@@ -668,11 +848,28 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     };
     c.configured = options_.table;
     c.timing = options_.timing;
+    c.maxFailedStarts = options_.maxFailedStarts;
     c.maxRecoveries = options_.maxRecoveries;
     c.recoveryWindow = options_.recoveryWindow;
     c.recoveryBackoff = options_.recoveryBackoff;
     c.maxEntryBytes = hub_->limits().text;
     return c;
+}
+
+void Drivers::setLimits(const policy::ServerLimits& l) {
+    options_.timing.hello = l.helloMs;
+    options_.timing.stop = l.stopMs;
+    options_.timing.endGrace = l.endGraceMs;
+    options_.timing.termGrace = l.termGraceMs;
+    options_.timing.limitRefusalGrace = l.limitRefusalGraceMs;
+    options_.maxFailedStarts = static_cast<int>(l.maxFailedStarts);
+    options_.maxRecoveries = static_cast<int>(l.maxRecoveries);
+    options_.recoveryWindow = l.recoveryWindowMs;
+    options_.recoveryBackoff.assign(l.recoveryBackoffMs.begin(), l.recoveryBackoffMs.end());
+    for (auto& [id, slot] : slots_) {
+        slot.sup.adopt(options_.timing, options_.maxFailedStarts, options_.maxRecoveries, options_.recoveryWindow,
+                       options_.recoveryBackoff);
+    }
 }
 
 bool Drivers::start(Millis now) {
@@ -694,6 +891,7 @@ bool Drivers::start(Millis now) {
                 " waiting for " + stored->info.aiName + " when nexus-server stopped could not be sent: " +
                 r.problem;
             state.waiting.clear();
+            state.waitingGoals.clear();
         }
         Output out;
         slots_.emplace(id, Slot(Supervisor(config(id, r), state, now, &out, stored->queue)));
@@ -733,8 +931,20 @@ std::vector<sync::SessionChange> Drivers::send(sync::SessionId id, const std::st
     return preparePrompt(id, prompt, nullptr, true);
 }
 
+std::vector<sync::SessionChange> Drivers::sendGoal(sync::SessionId id, const std::string& prompt) {
+    return preparePrompt(id, prompt, nullptr, true, sessionHarness(id) == "codex");
+}
+
 std::vector<sync::SessionChange> Drivers::remind(sync::SessionId id, const std::string& prompt) {
     return preparePrompt(id, prompt, nullptr, false);
+}
+
+// Read from each harness itself (docs/goals.md, "Per harness", with the build and the evidence): Claude Code 2.1.322
+// (claude-agent-sdk 0.3.322) runs /goal <condition> and /goal clear in a non-interactive session and says "Goal set: ...";
+// Codex performs thread-scoped goal RPCs and reports the resulting state. Grok 1.0.92 reports its native goal through ACP goal_updated.
+std::string Drivers::nativeGoal(sync::SessionId id, const sync::SessionInfo&) const {
+    const auto harness = sessionHarness(id);
+    return harness == "claude" || harness == "codex" || harness == "grok" ? "/goal" : std::string();
 }
 
 bool Drivers::busHeld(sync::SessionId id) const {
@@ -748,7 +958,7 @@ std::vector<sync::SessionChange> Drivers::prepareBus(sync::SessionId id, const s
 }
 
 std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, const std::string& prompt,
-                                                       std::string* busRefusal, bool person) {
+                                                       std::string* busRefusal, bool person, bool goalCommand) {
     const Millis now = options_.clock();
     pendingSup_.reset();
     pendingOut_ = Output{};
@@ -794,9 +1004,18 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     // Steer; models/TurnStop.tla Steer, Accept). Otherwise, or when the turn cannot take it, it waits as the next prompt.
     // A driver adopted from an older build, idle, is retired first: this prompt starts one of this build.
     retireStale(id, sup, pendingOut_, now);
+    // An adopted driver may predate goalCommand and read a marked steer as model input.
+    // A retiring driver takes no input; pending prompts already go to its replacement.
+    if (goalCommand && sup.staleBuild() && sup.phase() != Phase::Ending && sup.phase() != Phase::None) {
+        pendingSup_.reset();
+        pendingOut_ = Output{};
+        return {{entry(EntryKind::Person, prompt), {}}, {entry(EntryKind::Notice,
+            "This Codex driver is still running an older build. Retry /goal once its replacement starts."), {}}};
+    }
     // Another AI's message never overtakes an older one that waits (Supervisor::bus).
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
-    auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now) : sup.prompt(prompt, now, person);
+    auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now, goalCommand) :
+        sup.prompt(prompt, now, person, goalCommand);
     if (busRefusal) {
         // The admission (the Prompt effect) comes before any effects of starting or advancing the turn; a steer that
         // could not go into the turn may first say why it waits. A refused bus message stays in its inbox. An admitted
@@ -815,17 +1034,37 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
 
 // The prompt at the end of the queue first: the supervisor's output follows it, and takes from the head.
 std::vector<sync::SessionChange> Drivers::queue(sync::SessionId id, const std::string& prompt) {
+    return prepareQueued(id, prompt, false);
+}
+
+std::vector<sync::SessionChange> Drivers::queueGoal(sync::SessionId id, const std::string& prompt) {
+    return sessionHarness(id) == "codex" ? prepareQueued(id, prompt, true) : sendGoal(id, prompt);
+}
+
+std::vector<sync::SessionChange> Drivers::prepareQueued(sync::SessionId id, const std::string& prompt, bool goalCommand) {
     const Millis now = options_.clock();
     pendingSup_.reset();
     pendingOut_ = Output{};
     std::vector<sync::SessionChange> out = {sync::SessionChange{nullptr, prompt}};
     const ResolvedDriver r = resolve(id);
     if ((!r.problem.empty() || !listed(id)) && slots_.find(id) == slots_.end()) {
+        if (goalCommand) {
+            const auto* stored = store_.find(id);
+            auto state = stored->driver;
+            state.queuedGoals.push_back(stored->queue.size());
+            out.push_back({nullptr, {}, std::move(state)});
+        }
         return out;     // no driver to give it to, or its AI not in ais.json: it stays queued until then
     }
     Supervisor& sup = pending(id, r, now);
     retireStale(id, sup, pendingOut_, now);   // a stale driver idle: the queued prompt starts one of this build
-    append(pendingOut_, sup.queued(prompt, now));
+    if (goalCommand && sup.staleBuild() && sup.phase() != Phase::Ending && sup.phase() != Phase::None) {
+        pendingSup_.reset();
+        pendingOut_ = Output{};
+        return {{entry(EntryKind::Notice, "The native goal was not queued: this driver is still running an older build. "
+            "Retry /goal once its replacement starts."), {}}};
+    }
+    append(pendingOut_, sup.queued(prompt, now, goalCommand));
     for (sync::SessionChange& c : changes(pendingOut_, sup)) {
         out.push_back(std::move(c));
     }
@@ -991,6 +1230,7 @@ Output Drivers::syncSlot(sync::SessionId id, Supervisor& sup, Millis now) {
     append(out, sup.setLimited(limitedOf(s->info), now));
     append(out, sup.setAdmin(adminOf(s->info), now));
     append(out, sup.setKeepsOut(keepsOut(), now));
+    append(out, sup.setReads(readsOf(s->info.aiName, s->info.harness), now));
     if (!none) {
         append(out, sup.configure(r.command, dir, options_.table, now));
     }
@@ -1041,7 +1281,7 @@ std::string Drivers::retireForSignOut(const std::string& account) {
     for (auto& [id, slot] : slots_)
         if (slot.sup.driverAccount() == account && slot.sup.phase() == Phase::Idle &&
                 !run(id, slot.sup.retireIdleLogin(now), now, false))
-            return "Nexus could not retire the driver for " + account + ". Check the server and retry /logout.";
+            return "nexus could not retire the driver for " + account + ". Check the server and retry /logout.";
     return {};
 }
 
@@ -1160,7 +1400,8 @@ bool Drivers::shutdown(Millis now) {
 }
 
 bool Drivers::alive() const {
-    return std::any_of(slots_.begin(), slots_.end(), [](const auto& t) { return t.second.proc != nullptr; });
+    return !sweeps_.empty() ||
+        std::any_of(slots_.begin(), slots_.end(), [](const auto& t) { return t.second.proc != nullptr; });
 }
 
 bool Drivers::busy() const {
@@ -1182,7 +1423,7 @@ bool Drivers::swappable(std::string* why) const {
         return false;
     }
     if (!relay_.idle()) {
-        *why = "a message to an AI outside Nexus is being sent on the message bus";
+        *why = "a message to an AI outside nexus is being sent on the message bus";
         return false;
     }
     for (const auto& [id, t] : slots_) {
@@ -1321,7 +1562,7 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
             continue;
         }
         sync::EntryRef plain = id != 0 && !e.problemCode.empty() ? plainEntry(id, e) : nullptr;
-        changes.push_back(sync::SessionChange{plain ? plain : entry(entryKind(e.what), e.text), {}});
+        changes.push_back(sync::SessionChange{plain ? plain : entry(entryKind(e.what), e.text, e.continues), {}});
     }
     if (out.durable) {
         changes.push_back(sync::SessionChange{nullptr, {}, sup.state()});
@@ -1372,7 +1613,7 @@ sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
 // The AI's text still growing, as the session's open entry, and what the AI is doing (the window's state
 // cursor): in memory only, never in the store. True when either changed.
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
-    const bool open = hub_->setOpen(id, t.sup.gathered());
+    const bool open = hub_->setOpen(id, t.sup.gathered(), t.sup.continuing());
     // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
     // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
     const sync::Activity shown = t.sup.shownActivity();
@@ -1437,6 +1678,9 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
         }
         if (o.staleRetired) {
             const Slot& r = slots_.at(id);
+            if (r.proc) {
+                retiredAtIdle_[id] = r.proc->pid;
+            }
             log(id, "driver " + (r.proc ? std::to_string(r.proc->pid) : std::string("(none)")) +
                 " retired at idle: it runs build " + (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_) +
                 ", the server " + (options_.build.empty() ? std::string("(none)") : options_.build));
@@ -1497,6 +1741,9 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             return;
         case Command::Kind::CloseInput:
             if (p != nullptr) {
+                // The driver is being ended: its tree is looked at while the driver still holds it together, so a
+                // harness that ends before its shells leaves none unseen (models/DriverEnd.tla EndLook).
+                lookAtTrees(p);
                 p->closeInput = true;
                 if (holding_) {
                     held_.push_back(Held{p->pid, 0});
@@ -1508,6 +1755,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
         case Command::Kind::Terminate:
         case Command::Kind::Kill:
             if (p != nullptr) {
+                lookAtTrees(p);
                 const int sig = c.kind == Command::Kind::Terminate ? SIGTERM : SIGKILL;
                 if (holding_) {
                     held_.push_back(Held{p->pid, sig});
@@ -1624,7 +1872,8 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (const auto* query = std::get_if<driver::BusQuery>(&*item.message)) {
             const bool active = p.nativeBus && hub_ && before == Phase::Working && t.sup.state().openTurn == query->turn &&
                 query->nonce.size() == 32 && query->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
-            auto result = active ? hub_->busStatus(id, query->action) : std::string{};
+            // With what the driver holds of the open turn, so pending counts mail held behind running sub-agents too.
+            auto result = active ? hub_->busStatus(id, query->action, t.sup.held(now)) : std::string{};
             tell(p, driver::encode(driver::BusResult{query->nonce, result, result.empty() ? "Bus status unavailable." : ""}).line, now);
             continue;
         }
@@ -1633,9 +1882,26 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 mail_.push_back({id, p.pid, *send});
             } else {
                 tell(p, driver::encode(driver::BusResult{send->nonce, {},
-                    "Send from a live Nexus session, after its last turn and not while it is being stopped."}).line, now);
+                    "Send from a live nexus session, after its last turn and not while it is being stopped."}).line, now);
             }
             continue;
+        }
+        if (const auto* house = std::get_if<driver::House>(&*item.message)) {
+            // The house (docs/house.md): answered as a bus-send is, from the session's last turn; the server adds who
+            // the AI is, its harness and the build. What the AI sent is data, kept and shown, never run.
+            const bool ok = options_.house && t.sup.takesBusSend(house->turn) && house->nonce.size() == 32 &&
+                house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            const driver::BusResult r = ok ? options_.house(id, aiOf(id), p.harness, *house) :
+                driver::BusResult{house->nonce, {}, "Use the house from a live nexus session on a server that keeps it."};
+            tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
+            continue;
+        }
+        if (options_.turnEnded) {
+            if (const auto* done = std::get_if<driver::Done>(&*item.message); done && done->outcome == driver::Outcome::Ok)
+                options_.turnEnded(aiOf(id), true);
+            if (const auto* error = std::get_if<driver::Error>(&*item.message);
+                error && (error->code == driver::ErrorCode::Harness || error->code == driver::ErrorCode::Protocol))
+                options_.turnEnded(aiOf(id), false);
         }
         if (const driver::AskSecret* ask = std::get_if<driver::AskSecret>(&*item.message); ask != nullptr && talking) {
             if (options_.secrets) {
@@ -1649,6 +1915,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (before == Phase::Starting && (after == Phase::Idle || after == Phase::Working)) {
             const auto* hello = std::get_if<driver::Hello>(&*item.message);
             p.nativeBus = hello && std::find(hello->features.begin(), hello->features.end(), "native-bus") != hello->features.end();
+            if (hello) p.harness = hello->harness;
             driver::ServerInfo info;
             if (options_.secrets) info.features.push_back("secrets");
             if (p.nativeBus) {
@@ -1659,6 +1926,14 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (!options_.cairnRoot.empty() && ::access(options_.cairn.c_str(), X_OK) == 0) {
                 info.cairn = options_.cairn;
                 info.cairnStore = options_.cairnRoot + "/" + std::to_string(id);
+                // Cairns come home (docs/one-home.md): an AI whose ais.json names its own Cairn store writes this
+                // session's notes there, as the session nexus-<id>; nexus's per-session store stays readable beside it.
+                const std::string own = aiCairnsDir(hub_ != nullptr ? hub_->accounts() : nullptr, aiOf(id));
+                if (!own.empty()) {
+                    info.cairnPrevious = info.cairnStore;
+                    info.cairnStore = own;
+                    info.cairnSession = cairnSessionName(id);
+                }
             }
             if (!options_.reserveRoot.empty() && ::access(options_.reserve.c_str(), X_OK) == 0) {
                 info.toolPrincipal = aiOf(id);
@@ -1668,6 +1943,12 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (::access(options_.toolkit.c_str(), X_OK) == 0) info.toolkit = options_.toolkit;
             if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
             if (::access(options_.nova.c_str(), X_OK) == 0) info.nova = options_.nova;
+            if (options_.house) info.features.push_back("house");
+            if (!options_.source.empty()) {
+                info.source = options_.source;
+                info.build = options_.sourceBuild;
+                info.version = options_.sourceVersion;
+            }
             const auto* binding = store_.find(id);
             if (binding && accounts::isName(binding->info.aiName) && accounts::isName(binding->info.account) &&
                 binding->info.account == t.sup.account() && !options_.vaultRoot.empty() && ::access(options_.vault.c_str(), X_OK) == 0) {
@@ -1688,7 +1969,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 info.sprint = options_.sprint;
                 info.sprintServices = options_.sprintServices;
             }
-            if (!info.nova.empty() || !info.sprint.empty() || !info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
+            if (!info.source.empty() || !info.nova.empty() || !info.sprint.empty() || !info.fleetConfig.empty() || !info.vault.empty() || !info.toolkit.empty() || !info.sandbox.empty() || !info.reserve.empty() || !info.cairn.empty() || !info.roadmap.empty() || !info.features.empty()) tell(p, driver::encode(info).line, now);
         }
     }
 }
@@ -1700,7 +1981,9 @@ void Drivers::collect(sync::SessionId id, Slot& t, Output& out, Millis now) {
         return;
     }
     // What it started in its process group (its harness) goes with it, while its pid, not yet collected, still names
-    // the group: a next driver for the session never works beside it.
+    // the group: a next driver for the session never works beside it. So does every other process it started, in a
+    // group of its own (a background shell): SIGTERM now, SIGKILL after the grace (endTree, sweep).
+    endTree(id, t, out, now);
     host_->killGroup(p.pid, SIGKILL);
     const std::string ended = host_->reap(p.pid);
     readSome(id, t, out, now, kReadChunk);
@@ -1759,6 +2042,7 @@ int Drivers::waitMs(Millis now) const {
     }
     // A send on the message bus has no descriptor to poll: its end is looked for soon.
     if (!relay_.idle()) wait = std::min<Millis>(wait, relay_.running() ? 20 : 0);
+    for (const Sweep& s : sweeps_) wait = std::min(wait, s.deadline > now ? s.deadline - now : 0);
     return static_cast<int>(wait);
 }
 
@@ -1786,6 +2070,13 @@ bool Drivers::serve(Millis now, bool* changed) {
         bool usageLimit;
     };
     std::vector<Report> reports;
+    std::vector<sync::SessionId> modelLimits;   // a model limit just committed: the server may switch the model
+    // The drivers' trees, looked at every kJobRefreshMs while they run; the ended drivers' processes past their grace.
+    if (now >= nextLook_ && alive()) {
+        nextLook_ = now + kJobRefreshMs;
+        lookAtTrees();
+    }
+    sweep(now, false);
     for (auto& [id, t] : slots_) {
         Output out;
         if (t.proc) {
@@ -1811,6 +2102,11 @@ bool Drivers::serve(Millis now, bool* changed) {
             if (hub_->reportLimit(out.account, out.limitResetAt) && changed != nullptr) *changed = true;
         }
         if (hub_ && out.answeredOn && hub_->reportAnswered(id, *out.answeredOn) && changed != nullptr) *changed = true;
+        if (hub_) {
+            for (const auto& g : out.goals)
+                if (hub_->goalReported(id, g.state, g.text, g.cause) && changed != nullptr) *changed = true;
+        }
+        out.goals.clear();
         if (t.sup.awaitingRotation()) {
             out.account = t.sup.account();
             out.usageLimit = true;
@@ -1830,6 +2126,8 @@ bool Drivers::serve(Millis now, bool* changed) {
             if (!run(id, std::move(out), now, true, changed)) {
                 return false;
             }
+            if (const sync::StoredSession* s = store_.find(id); hub_ && s && s->driver.modelLimitPending)
+                modelLimits.push_back(id);
         } else if (showOpen(id, t) && changed != nullptr) {
             *changed = true;    // text that only grew changes nothing durable: it shows as the open entry
         }
@@ -1870,6 +2168,15 @@ bool Drivers::serve(Millis now, bool* changed) {
                 *changed = true;
             }
         }
+    }
+    // A model limit is the model's, never the account's (OutOfCredits.tla ModelLimit): the policy may move the session
+    // to another model by itself (Hub::switchModelAfterLimit), and the work goes on there through configured().
+    for (const sync::SessionId id : modelLimits) {
+        const std::string words = hub_->switchModelAfterLimit(id);
+        if (hub_->failed()) return false;
+        if (words.empty()) continue;
+        log(id, "a model limit: " + words);
+        if (changed != nullptr) *changed = true;
     }
     // Receiving can start another driver. Finish traversing slots before admitting peer turns.
     for (const auto& send : mail_) {

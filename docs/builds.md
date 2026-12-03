@@ -1,15 +1,19 @@
 # Installed builds
 
+**Setting nexus up on a machine for the first time? Stop here and follow [the setup guide](setup.md):
+`build/nexus-server setup` places the build, writes the login items and starts everything. This page is for packaging
+builds for many machines and for what setup does underneath; nothing on it is a step of a first install.**
+
 Building `nexus-server` also builds the roadmap and Cairn helpers with Go. Stage
 `nexus-roadmap` and `nexus-cairn` beside the server, with each tool's `LICENSE` as
 `nexus-roadmap.LICENSE` and `nexus-cairn.LICENSE`. Both come from MIT-licensed nova-tools
 commit `07c6fed583b731a8b2c285d771136d761da68002`. The drivers invoke them on demand.
-Stage the Nexus implementation of host reservations, `nexus-reserve`, beside the server as well.
+Stage the nexus implementation of host reservations, `nexus-reserve`, beside the server as well.
 On macOS stage the build tree's `Nexus.app` whole (`ditto`) at the top of the stage, with the links in `bin/` ("One
 program" below); there is no separate `nexus-server.app` any more.
 The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Stage `nexus-config` with its LICENSE for fleet records, and `nexus-sprint` with its LICENSE (`tools/sprint/LICENSE`, as `nexus-sprint.LICENSE`) for nova-sprint's verbs. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand. Stage `nexus-nova` (`tools/nova`, the nova-tools commands as MCP tools) beside the server too; to pin the nova-fleet it runs rather than the login's installed one, build `cmd/nova-fleet` of nova-tools at the pinned commit into the same bin directory, and nexus-nova finds it there first.
 
-For the fleet controller in `STAGE/drivers/fleet` stage the relocatable CPython 3.13.18 distribution for the target platform, Ansible 14.6.0's wheel, and the pinned nova-tools Git repository using `python3 tools/fleet/stage.py STAGE --python-root PYTHON --collections WHEEL --source REPO --uv UV`. The packager verifies the wheel digest, reads the plays from the pinned Git commit, and installs the hash-locked dependencies. The release includes its own Python, Ansible, both required collections, the plays and their roles. The packaged push-guard role uses the Nexus helper on the target. Set `nexus_guard_binary` in the operator profile if its installed `bin/nexus-config` lives outside the login’s current Nexus release. Verify the staged release with `python3 tests/driver/fleet_package.py STAGE`. For Linux role fixtures, compile the pinned upstream `cmd/nova-fleet` tests with `go test -tags=functional -c`. In a disposable Linux VM with loopback only, run `python3 tests/driver/fleet_roles.py STAGE SUITE` as an unprivileged login. The suite reads the installed plays and treats skips as failures. The separate `fleet_guest_services.py` fixture verifies a service from a native inventory record using the disposable guest’s systemd.
+For the fleet controller in `STAGE/drivers/fleet` stage the relocatable CPython 3.13.18 distribution for the target platform, Ansible 14.6.0's wheel, and the pinned nova-tools Git repository using `python3 tools/fleet/stage.py STAGE --python-root PYTHON --collections WHEEL --source REPO --uv UV`, where UV is uv 0.13.10. The packager verifies the wheel digest, checks uv's version and the interpreter's implementation and version (it receives the extracted tree, so check the CPython archive against its published SHA-256 before extracting it), reads the plays from the pinned Git commit, and installs the hash-locked dependencies. The release includes its own Python, Ansible, both required collections, the plays and their roles. The packaged push-guard role uses the nexus helper on the target. Set `nexus_guard_binary` in the operator profile if its installed `bin/nexus-config` lives outside the login’s current nexus release. Verify the staged release with `python3 tests/driver/fleet_package.py STAGE`. For Linux role fixtures, compile the pinned upstream `cmd/nova-fleet` tests with `go test -tags=functional -c`. In a disposable Linux VM with loopback only, run `python3 tests/driver/fleet_roles.py STAGE SUITE` as an unprivileged login. The suite reads the installed plays and treats skips as failures. The separate `fleet_guest_services.py` fixture verifies a service from a native inventory record using the disposable guest’s systemd.
 
 For fleet enrollment, archive a tested release built for the target OS and CPU. On the controller, copy the archive and that release’s original test evidence into the owner-only fleet profile. For example, from outside the staging directory:
 
@@ -30,17 +34,19 @@ runs in server mode with a command line flag."). On macOS it is `Nexus.app`, who
 | start | mode |
 |---|---|
 | no argument (Finder, the Dock, the client's launch agent), or the window's options (`--server HOST`, `--windowed`, ...) | the window, exactly as before |
-| `Nexus server <verb> ...` (`nexus server <verb> ...` on Linux) | the server: every verb, flag, output and exit status `nexus-server` had |
+| `nexus server <verb> ...` (`nexus server <verb> ...` on Linux) | the server: every verb, flag, output and exit status `nexus-server` had |
 | `Nexus ui <verb> ...` (`nexus ui <verb> ...` on Windows) | the window's customization layer: `show`, `set`, `unset`, `undo`, `history`, `help` (docs/ui-configuration.md); none where there is no window |
 | under the name `nexus-server` (a link to the program) | the server, the same: `nexus-server <verb> ...` keeps working |
 | under the name `nexus-signin-open`, or a browser's name (`open`, `xdg-open`, ...) | in-app sign-in's stand-in for a browser |
 | under the name `nexus-link-relay` | the window's link inside WSL2, for the native window on Windows |
 
 The server word is a word, not a `--` flag, because the window already takes `--server HOST` (the machine whose server
-it shows), and the window takes no word of its own, so the two cannot be confused. Linux has no window: `nexus` with no
-server word says so and exits 2.
+it shows), and the window takes no word of its own, so the two cannot be confused. A Linux build without the window
+(a server's: `NEXUS_WINDOW` off, the default there) says so for `nexus` with no server word, and exits 2; a Linux
+desktop's build (`-DNEXUS_WINDOW=ON`) is the window too, a Wayland client, and its `nexus --toggle` asks the running
+window to show or hide, which is what the desktop's shortcut runs (src/overlay_toggle.h).
 
-No other program is built (Glenn, 2026-11-30: "The whole point is Nexus is single executable"). A new command is a
+No other program is built (Glenn, 2026-11-30: "The whole point is nexus is single executable"). A new command is a
 word of this program, and what an AI uses is an MCP tool the server serves, never a program it runs. `build_unit_one_program`
 holds it: every executable target of a configure is this program, a test (its sources under a `tests/` folder), or
 on the list in `tests/build/one_program_check.cmake`, which only shrinks (`docs/roadmap.sexp`, `t-one-app`).
@@ -60,7 +66,7 @@ bundle or separately signed program:
 | before | now |
 |---|---|
 | `nexus.app/Contents/MacOS/nexus` (the window, `com.robotgamedevelopers.nexus`) | `Nexus.app/Contents/MacOS/Nexus`, client mode |
-| `bin/nexus-server` (its own program, `com.robotgamedevelopers.nexus-server`) | `Nexus server`; `bin/nexus-server` is a link to the program |
+| `bin/nexus-server` (its own program, `com.robotgamedevelopers.nexus-server`) | `nexus server`; `bin/nexus-server` is a link to the program |
 | `bin/nexus-signin-open` (its own program) | the program under that name; `bin/nexus-signin-open` is a link |
 | `nexus-link-relay` (its own program, Linux/WSL2 only) | the Linux program under that name; a link |
 | `Contents/PlugIns/nexus-client-<rev>.bundle` | unchanged: the renderer, loaded into the window's own process (never a process of its own) |
@@ -80,6 +86,7 @@ bin/nexus-link-relay -> nexus      Linux only
 bin/nexus-roadmap, nexus-cairn, ... the helpers and their .LICENSE files (from the checkout: tools/<dir>/LICENSE); bin/sandbox/ on Linux
 bin/nexus-claude-auth
 drivers/, formats                  as before
+drivers/source/                    the checkout's tracked files and NEXUS-SOURCE (setup stages them; docs/house.md)
 ```
 
 `nexus server setup` (First install, below) stages, places and makes current all of this for you; by hand is for a
@@ -94,7 +101,7 @@ resolved `Nexus.app/Contents/MacOS/Nexus` or `bin/nexus`) carries the server wor
 (`src/server/swap.h` `swapArgv`), so a `--swap-back` lands in server mode and never opens the window; a path named
 `nexus-server` carries none, as a build from before the one program does not know the word. The service files name the program itself with the server word: `supervise unit --kind
 launchd` writes `<dir>/current/Nexus.app/Contents/MacOS/Nexus server supervise --launchd --dir <dir>` (with
-`AssociatedBundleIdentifiers` `com.robotgamedevelopers.nexus`, so System Settings shows the agent as Nexus's), and
+`AssociatedBundleIdentifiers` `com.robotgamedevelopers.nexus`, so System Settings shows the agent as nexus's), and
 `--kind systemd` writes `<dir>/current/bin/nexus server supervise --dir <dir>`. A build from before the one program
 has neither path: after `back` to one, write that build's unit again (`current/bin/nexus-server supervise unit`)
 before the next login or boot. The label stays `com.robotgamedevelopers.nexus-server`, and `~/.local/bin/nexus-server`
@@ -119,6 +126,12 @@ builds/
     drivers/              the driver tree (drivers/claude/...)
     Nexus.app/            the one program on macOS, the window and the server (nexus.app/ in an older build)
     formats               the formats this build writes and reads (below)
+    drivers/source/       the tracked files of the checkout it was built from, as they were, and NEXUS-SOURCE (the
+                          commit, whether it held changes not committed, the version, how many files): what
+                          nexus_source reads, so an AI reads the code that runs it (docs/house.md). Under drivers/
+                          because a program from before it takes only bin/, drivers/, formats and Nexus.app/ at a
+                          build's top: a build with its source stays one an older nexus-server places and reads.
+                          Optional: a build staged from no git checkout has none, and runs the same
     manifest              every file, directory and link in the folder, with its hash
   pair-<c>-<p>/           a pair: current -> ../<c>, previous -> ../<p> (pair-<c>-none: no previous)
   active -> pair-<c>-<p>  the pointer: the one pair in force
@@ -293,7 +306,7 @@ one grant nexus asks for: the window and the server are one program with one ide
 Disk Access, notifications, anything else macOS asks for) is a grant to both.
 
 Whose grant it is: launchd makes an agent's own process responsible for everything it starts, and children inherit
-that unless they disclaim it, so the server's supervisor (`Nexus server supervise --launchd`, the launch agent's job)
+that unless they disclaim it, so the server's supervisor (`nexus server supervise --launchd`, the launch agent's job)
 is responsible for `serve`, every `service-child`, the bus hooks, in-app sign-in's helper, the Go helpers and every
 driver: all are Nexus.app's executable or plain child processes of it, none an application of its own. Measured on a
 Mac with `responsibility_get_pid_responsible_for_pid` (before the one program): every one of them names the
@@ -352,7 +365,7 @@ the server loads) and no timestamp (signing stays off the network).
 
 **The one-time grant:** System Settings > Privacy & Security > Full Disk Access, the + button, then the application
 `~/.nexus/server/current/Nexus.app` (in the open panel, Command-Shift-G and paste the path; Command-Shift-. shows the
-hidden folder). The list then shows **Nexus**. Turn it on, and restart the server (`nexus-server handover` to the
+hidden folder). The list then shows **nexus**. Turn it on, and restart the server (`nexus-server handover` to the
 current build, or `launchctl kickstart -k gui/$(id -u)/com.robotgamedevelopers.nexus-server`; on Linux `systemctl --user
 restart nexus-server`) so the supervisor starts
 under it.
@@ -494,11 +507,18 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   a build of the one program"). The process stays the same process: its pid, its store lock (the open descriptor of the store's
   directory, never closed), its children (every driver and every service), and its login session, so a keychain that
   was readable stays readable.
-- **The swap record.** Versioned text (`nexus-swap 1`): the build swapped from and its binary; the store lock's
+- The server writes swap record version 1 for sessions carrying ordinary prompts. An open, queued, waiting or steered
+  Codex native goal command requires version 2, so the receiver can distinguish it from identical literal input.
+  The build advertises `server-swap 2 2` because reading its largest record requires a v2 reader. It can read both versions.
+
+- **The swap record.** Versioned text (`nexus-swap 1` or `nexus-swap 2`): the build swapped from and its binary; the store lock's
   descriptor; for each driver, its session, pid, the descriptors of its standard input and output, the bytes not yet
   written to it, the part of a line read but not yet whole, and its supervisor's whole state (the open turn, what was
   written into it, the queue it reported, its hello's features, its model and effort as started); and for each service,
   its name, its helper's pid and lifetime socket and its schedule.
+  A line written only when set reads in every build of version 1 that knows it, and is absent otherwise: `continuing`
+  (the AI's text gathered goes on a block a message taken into the turn cut, `Supervisor::continuing`). A build from
+  before it refuses a record that has it, and the swap goes back, as below; one without it reads everywhere.
 - **The new image.** Before anything else it reads the record and checks it (its version, every descriptor open and of
   the kind named). It takes the store lock from the inherited descriptor and never opens the store again, replays the
   store, listens, and adopts each driver and service as they were: no driver is started, no prompt is written again
@@ -554,7 +574,10 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   server goes on serving everything a draining one stops (the usage refresh, the bus listeners, the health check), and
   a usage refresh already running is always finished, so nothing it holds keeps the swap point away. Until 2026-11-30 a
   swap asked of a draining server waited for a usage refresh nothing would ever finish, and never came. The handover waits while it says `swapping`, and while
-  the control socket is gone during the exec it waits on that pid rather than concluding the server is down.
+  the control socket is gone during the exec it waits on that pid rather than concluding the server is down. A `swap`
+  with no answer (the server busy past the socket's 4 s) may have been taken, so the handover waits on that pid the
+  same way and starts nothing beside it (the studio, 2026-12-02: the gap read as a server gone, and a start was asked
+  mid-swap).
 - **The supervisor.** The launch agent's or systemd's supervisor sees its child go on serving. It judges a child stale
   by the build the child reports on `status`, never by the build it spawned, and looks again just before it drains
   (a swap may have finished between its look and the handover's lock coming free), so it never drains a swapped child
@@ -609,7 +632,7 @@ The steps:
 1. **check.** A build directory is placed (`builds place`) with its `--evidence`. Without evidence it is refused (exit
    3): an untested build is never installed. A hash must be placed and tested.
 2. **find.** The service manager's job for DIR: on macOS the launch agent in `gui/<uid>` whose program is
-   `nexus-server supervise`, or the one program's `Nexus server supervise` (`nexus server supervise` on Linux), for DIR (found as Handover finds it, whatever its label); on Linux the systemd user unit
+   `nexus-server supervise`, or the one program's `nexus server supervise` (`nexus server supervise` on Linux), for DIR (found as Handover finds it, whatever its label); on Linux the systemd user unit
    `supervise unit` names (`nexus-server.service`, or with the directory's suffix). No job, a job not loaded, or one
    whose program is `serve` is refused (exit 3) with what to do: install does not write or load units.
 3. **inspect.** The running server's `status` (its build and process) and `processes`, a control request that answers
@@ -626,7 +649,7 @@ The steps:
    The server runs under the job when its process is the job's or the job's child (`launchctl print` names the job's
    process, `systemctl --user show -p MainPID` the unit's). Otherwise it runs outside the job (a `serve` forked from
    ssh, or a `supervise` run by hand), and install repairs that. Its parent is that outside supervisor when the
-   parent's command line is `nexus-server supervise` (or the one program's `Nexus server supervise`) for DIR.
+   parent's command line is `nexus-server supervise` (or the one program's `nexus server supervise`) for DIR.
 4. **handover.** `handover <target>` (above) with two of its ports wrapped:
    - A swap is asked only of a server under the job, and only when the job's supervisor keeps a swapped server: the
      build of the job's process (its executable, under `builds/<hash>/`) states `supervise-swap`. A swap keeps the
@@ -651,7 +674,13 @@ The steps:
    and `processes` says `session login`. On macOS that is a security session with graphic access, the person's
    login session, where the login keychain is readable. A Background session (ssh, a room) has none. On Linux it means
    the process runs under the person's systemd user manager (`user@<uid>.service`). After a swap (the same process
-   before and after), every driver and every service that was up before is still up under the same process.
+   before and after), every driver and every service that was up before is still up under the same process, or, for a
+   driver, was retired at idle by the target ("Stale drivers" above): `processes` names it on a `retired <session>
+   <pid>` line, and the confirm takes it as carried through, since it ended at a quiet point by the server's own rule
+   with nothing of its work cut. Install says which (`1 idle driver of the build before retired at idle (session 5)`).
+   On 2026-12-02 the studio's install rolled a good build back for this: aurora's driver was idle (her account at its
+   usage limit), the target retired it at once, and the confirm read it as a driver that "did not go on through the
+   swap" (`models/Install.tla` `Confirm`, witness `retired-lost`).
 6. **canary.** Each AI's driver of the target is started fresh, with `--check` and never `--check-provider`, so no
    provider is asked: it lists its tools and passes its health check, all AIs at once ("The canary" below). An AI ready
    on the build before and not on the target is named with why in one line (`not kept: the target stops <ai>: <why>`),
@@ -661,7 +690,11 @@ The steps:
    that serves and cannot be swapped back (it runs outside the job, the job's supervisor is from before the swap, or
    the build before takes no swap) is left serving the target with nothing stopped, and install exits 1 saying so
    (`not rolled back: ... a rollback never stops work`; `NeverCutsWork` in `models/Install.tla`, witness
-   `rollback-stop`). Only when no server serves at all does the job start the build before. When the swap back does not
+   `rollback-stop`). A swap back ends no supervisor: the job's one supervised the build rolled back to and kept the
+   swap, so a start asked in the swap's gap finds the job running and restarts nothing (witness `rollback-restart`;
+   the studio, 2026-12-02: a swap back whose answer was lost, the server's loop busy past the socket's 4 s, read as a
+   server gone; the job's supervisor was ended mid-swap, its SIGTERM ended the server and three turns, and the job was
+   started afresh). Only when no server serves at all does the job start the build before. When the swap back does not
    finish (no swap point before its deadline: the server then drains at a quiet point by itself), install exits 1 and
    says to run `nexus-server handover status`. The rollback is a handover to the old build, so `builds/active`
    afterwards holds the old build current and the failed build previous.
@@ -719,14 +752,25 @@ stop an AI that was ready is never kept, unless `--force`), `InterruptNeverSwaps
 and `Ends`. Its reversed witnesses are a forked start, an outside supervisor ended before its server drained, a swap of
 a server outside the job, an install taken as done without the confirm, a swap under a supervisor from before the swap
 (`swap-stale`: the confirm refuses a server that serves the target), and a rollback that cannot swap handed over anyway
-(`rollback-stop`: the rollback cuts work), `--interrupt` asking a swap (`interrupt-swaps`), and the job's supervisor
-of another build kept to start the target (`keep-unreader`: it halts). `install_walk` drives the real engine (`Engine::run`) over a world of its own
+(`rollback-stop`: the rollback cuts work), `--interrupt` asking a swap (`interrupt-swaps`), the job's supervisor
+of another build kept to start the target (`keep-unreader`: it halts), and the confirm reading a driver the target
+retired at idle as lost (`retired-lost`: a good build swapped in under an idle AI is rolled back), and a swap back
+whose answer is lost ending the job's supervisor of the build rolled back to (`rollback-restart`: its SIGTERM stops the
+swapping server and cuts its work). `install_walk` drives the real engine (`Engine::run`) over a world of its own
 from every start (seeds 1 to 56: with the job's supervisor current or from before the swap, and the build before taking
 a swap or not; every third seed of 57 to 224 again with the job's supervisor of another build, with `--interrupt`,
 and both; 225 to 280 with a target whose drivers stop an AI, every fourth of 449 to 504 that with `--force`). TLC
-checks each trace against `InstallTrace.tla`, and rejects the walks of nine faulty engines. The tests:
+checks each trace against `InstallTrace.tla`, and rejects the walks of eleven faulty engines. Wherever a server serves, a
+second driver may be idle at the swap, and the target retires it; a swap back's answer may be lost, and a start is
+asked in its gap. The tests:
 `install_unit_*` (unit), `tlc_install*` (the model, its witnesses and the walks), and `link_e2e_install_swap`,
-`link_e2e_install_stale_supervisor` and `link_e2e_install_interrupt` (functional, every pull request). The first serves a placed build as the test's child, with a fake driver streaming a
+`link_e2e_install_swap_idle`, `link_e2e_install_stale_supervisor`, `link_e2e_install_interrupt` and (macOS)
+`link_e2e_install_rollback_supervised` (functional, every pull request). The last runs the server under a real
+supervisor of the build before, rolls the install back, and holds the server past the socket's timeout at the swap
+back so its answer is lost: the same server process serves the build before, the supervisor still runs, the job is
+never asked to start, and the open turn ends with every word. `link_e2e_install_swap_idle` is the first with a second AI whose driver is idle at the swap: the target
+retires it at once, install keeps the swap (exit 0, nothing rolled back), and that AI's next prompt starts a driver of
+the target. The first serves a placed build as the test's child, with a fake driver streaming a
 turn and a service under it, and installs a second build mid-turn with the test's process as the job. It checks the
 same server, driver and service processes, the turn's done arriving after the swap, the prompt written to the driver
 once and nothing after the swap, and the person's entries only the one prompt. The confirm's session is the test's own

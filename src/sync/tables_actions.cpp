@@ -42,12 +42,6 @@ wire::ActionKind actionOut(ActionKind k) {
     return wire::ActionKind::None;
 }
 
-bool isSignIn(ActionKind k) {
-    return k == ActionKind::SignOut || k == ActionKind::SignInClaim ||
-        k == ActionKind::SignInOpened || k == ActionKind::SignInCallback || k == ActionKind::SignInCancel ||
-        k == ActionKind::SignInCode;
-}
-
 // A kind this build does not know (None: a later window's) is Unknown, which the server counts and never applies.
 ActionKind actionIn(wire::ActionKind k) {
     switch (k) {
@@ -83,9 +77,7 @@ ActionKind actionIn(wire::ActionKind k) {
 
 } // namespace
 
-std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& held, std::size_t from,
-                               std::uint32_t format) {
-    const bool signIn = format >= kSignInFormat;
+std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& held, std::size_t from) {
     bool secret = false;
     for (std::size_t i = from; i < held.size(); ++i) {
         secret = secret || !held[i].secret.empty();
@@ -101,12 +93,6 @@ std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& h
     for (std::size_t i = from; i < held.size(); ++i) {
         const Action& a = held[i];
         wire::Action* x = added(wire::ActionsDiffActionsAdd(b.main, d->actions));
-        if (isSignIn(a.kind) && !signIn) {
-            // A link below 5 carries no sign-in: a stop naming session 0 and nothing else, refused by every server,
-            // so the numbers stay unbroken and nothing of the sign-in leaves.
-            x->kind = wire::ActionKind::Stop;
-            continue;
-        }
         x->kind = actionOut(a.kind);
         x->pastes_code = a.pastesCode;
         x->session = a.session;
@@ -121,8 +107,7 @@ std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& h
         "actions diff");
 }
 
-std::vector<Action> readActionsTables(const std::string& diff, std::uint32_t format, int* unknown) {
-    const bool signIn = format >= kSignInFormat;
+std::vector<Action> readActionsTables(const std::string& diff, int* unknown) {
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(diff.data());
     const int64_t size = static_cast<int64_t>(diff.size());
     const std::size_t space = readNeed(diff, [](const std::uint8_t* b, int64_t n) {
@@ -155,9 +140,6 @@ std::vector<Action> readActionsTables(const std::string& diff, std::uint32_t for
         Action a;
         a.num = num++;
         a.kind = actionIn(x.kind);
-        if (isSignIn(a.kind) && !signIn) {
-            a.kind = ActionKind::Unknown;     // taken only from a link of 5 or later; nothing of it is kept
-        }
         if (a.kind != ActionKind::Unknown) {
             a.pastesCode = x.pastes_code;
             a.session = x.session;

@@ -9,14 +9,17 @@
 (* Each record names the step and what the supervisor's output made of the *)
 (* session after it: whether a turn is open, the pieces streamed, the      *)
 (* pieces of the block still growing (Supervisor::gathered) and the        *)
-(* stored transcript, entry by entry, as its effects wrote it. The window  *)
-(* is the model's alone here (drivers_functional steer_place checks the    *)
-(* windows' mirrors), so each step leaves it as it is. TraceMatches holds  *)
+(* stored transcript, entry by entry, as its effects wrote it (each AI    *)
+(* entry with whether it goes on the one before, Effect::continues), and  *)
+(* whether the block growing goes on it (Supervisor::continuing). The     *)
+(* window is the model's alone here (drivers_functional steer_place     *)
+(* checks the windows' mirrors), so each step leaves it as it is.         *)
+(* TraceMatches holds                                                      *)
 (* on every state, and the model's invariants are checked on the trace.    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, SteerPlaceTraceData
 
-VARIABLES turn, pieces, open, log, steers, turns, win, i
+VARIABLES turn, pieces, open, log, steers, turns, win, cont, fresh, bs, i
 
 Q == INSTANCE SteerPlace WITH MaxPieces <- TracePieces, MaxSteers <- TraceSteers, MaxTurns <- TraceTurns,
                               Fault <- "none"
@@ -33,16 +36,16 @@ Step(r) ==
       [] OTHER          -> FALSE
 
 \* The model's session is the code's in record r.
-Is(r) == turn = r.turn /\ pieces = r.pieces /\ open = r.open /\ log = r.log
+Is(r) == turn = r.turn /\ pieces = r.pieces /\ open = r.open /\ log = r.log /\ cont = r.cont
 
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
-traceVars == <<turn, pieces, open, log, steers, turns, win, i>>
+traceVars == <<turn, pieces, open, log, steers, turns, win, cont, fresh, bs, i>>
 
 TraceInit == Q!Init /\ i = 1
 
 \* The code's session in record r, after the step.
-Becomes(r) == turn' = r.turn /\ pieces' = r.pieces /\ open' = r.open /\ log' = r.log
+Becomes(r) == turn' = r.turn /\ pieces' = r.pieces /\ open' = r.open /\ log' = r.log /\ cont' = r.cont
 
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ i' = i + 1
 
@@ -55,4 +58,5 @@ TypeOK == Q!TypeOK
 Placed == Q!Placed
 StoredPlaced == Q!StoredPlaced
 EachPieceOnce == Q!EachPieceOnce
+OneTextPerBlock == Q!OneTextPerBlock
 =============================================================================

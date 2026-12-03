@@ -483,6 +483,7 @@ void preparationRendersWithoutNetwork() {
     const int polls = h.server.polls;
     h.board->prepare(h.extent);
     h.view.pendingBoardId = h.model.tab(0).id;
+    h.model.select_tab(0);    // selected on the press (view.cpp select); the page prepares behind it
     h.frames(3);
     CHECK(h.board->prepared() && h.model.active() == 0);
     CHECK(h.server.pages == pages && h.server.polls == polls);
@@ -850,10 +851,12 @@ void largeDashboardRefresh(bool reuse) {
         h.model.select_tab(1); h.frame();
         h.board->prepare(h.extent);
         h.view.pendingBoardId = h.model.tab(0).id;
-        // Selection only waits for the worker to prepare the local frame. No new fetch or document load.
-        for (int f = 0; f < 200 && h.model.active() != 0; ++f)
-            h.frame();
+        h.model.select_tab(0);    // selected on the press (view.cpp select); the page prepares behind it
+        // The selection never waits; the worker prepares the local frame behind it. No new fetch or document load.
         CHECK(h.model.active() == 0);
+        for (int f = 0; f < 200 && h.view.pendingBoardId; ++f)
+            h.frame();
+        CHECK(!h.view.pendingBoardId);
     }
     CHECK(h.server.pages == 1 && h.server.polls == 1);
     std::printf("250 streams, five returns (%s): %.0f ms\n", reuse ? "reuse" : "reload",
@@ -915,6 +918,7 @@ void dashboardReaderState() {
         h.frame();
         h.board->prepare(h.extent);
         h.view.pendingBoardId = h.model.tab(0).id;
+        h.model.select_tab(0);    // selected on the press (view.cpp select); the page prepares behind it
         h.frames(10);
         CHECK(h.server.pages == 1 && h.server.polls == 0 && h.model.active() == 0);
         CHECK(h.scrollTop() == 550);

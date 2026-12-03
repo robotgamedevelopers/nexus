@@ -523,9 +523,7 @@ struct Walk {
         // which one client's counter would refuse; the counter is the link's, not sign-in's.
         ++num;
         sync::Actions mine(1);
-        mine.setFormat(sync::kStateFormat);
         sync::Actions base(1);
-        base.setFormat(sync::kStateFormat);
         const std::uint64_t id = action.request;
         mine.add(std::move(action));
         up.push_back(Flight{mine.diff_from(base), kind, id, w.name, match, ok, w.name + "-" + std::to_string(num)});
@@ -766,7 +764,7 @@ int main(int argc, char** argv) {
             const std::size_t i = pick(w.up.size());
             Flight m = w.up[i];
             w.up.erase(w.up.begin() + static_cast<std::ptrdiff_t>(i));
-            const std::vector<sync::Action> actions = sync::Actions::parse(m.wire, sync::kStateFormat);
+            const std::vector<sync::Action> actions = sync::Actions::parse(m.wire);
             sync::wipeBytes(m.wire);
             if (actions.size() != 1) {
                 fail("an action in flight read back as " + std::to_string(actions.size()));

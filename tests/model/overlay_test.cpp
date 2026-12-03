@@ -42,6 +42,7 @@ struct Overlay {
     OverlayAct escape() { return carry(rules.escape(visible)); }
     OverlayAct frame() { return carry(rules.observe(visible, active)); }
     OverlayAct keyCheck() { return carry(rules.keyCheck(visible, active)); }
+    OverlayAct switched() { return carry(rules.switchedAway(visible)); }
 };
 
 // Launch shows the overlay as a hotkey press does, and it takes the keyboard at once.
@@ -215,7 +216,139 @@ void dismissGivesTheKeyboardBack() {
     CHECK(o.keyCheck() == OverlayAct::Hide && !nexus::overlayReturnsFocus(had, false));
 }
 
+// Windows' hand-back (platform_win.cpp): the window in front at the show takes the keyboard back after a dismiss; one
+// the person went to while the overlay showed takes it instead; with none in front at the show (nexus itself was),
+// the last other window does. One that closed gives way to the window in front, then the last other. Nothing after a
+// hide that gives nothing back, and the owner is forgotten at every hide. Plants: keep the owner after a hide, or
+// prefer the window from before the show over the one the person went to.
+void windowsHandBackGoesToTheRightWindow() {
+    const auto all = [](std::uintptr_t) { return true; };
+    nexus::OverlayFocusOwner f;
+    f.otherActivated(10, false);                 // the person is in window 10
+    f.shown(10);
+    CHECK(f.hidden(true, 0, all) == 10);
+    CHECK(f.owner() == 0);
+    f.shown(10);
+    f.otherActivated(20, true);                  // a click on window 20 while the overlay shows
+    CHECK(f.hidden(true, 0, all) == 20);
+    f.shown(0);                                  // nexus itself was in front: the last other window
+    CHECK(f.owner() == 20);
+    CHECK(f.hidden(false, 0, all) == 0 && f.owner() == 0);
+    f.shown(30);
+    CHECK(f.hidden(true, 40, [](std::uintptr_t w) { return w != 30; }) == 40);
+    f.shown(30);
+    CHECK(f.hidden(true, 0, [](std::uintptr_t w) { return w != 30; }) == 20);
+    f.shown(30);
+    CHECK(f.hidden(true, 0, [](std::uintptr_t) { return false; }) == 0);
+    nexus::OverlayFocusOwner none;
+    none.shown(0);
+    CHECK(none.hidden(true, 0, all) == 0);
+}
+
+// The OS's app switcher (Command-Tab; Alt-Tab, Win-Tab; Alt-Tab, Super-Tab) hides a shown overlay at once, with the
+// keyboard or without, and protection can never take it back (Glenn, 2026-12-02: "When ctrl-tab is pressed (handled by
+// OS), please hide nexus overlay").
+void theAppSwitcherHides() {
+    Overlay o;
+    o.hotkey();
+    o.frame();
+    CHECK(o.visible && o.active && o.rules.keyed());
+    // On the press, while the overlay still has the keyboard (macOS): hidden at once, not after the switch completes.
+    CHECK(o.switched() == OverlayAct::Hide);
+    CHECK(!o.visible && !o.active);
+    CHECK(!o.rules.keyed());
+    CHECK(!nexus::overlayMayRestoreFocus(true, o.visible, o.rules.keyed(), false));
+    // The next hotkey press shows it again.
+    CHECK(o.hotkey() == OverlayAct::Show);
+    CHECK(o.visible && o.active);
+    // After the loss (Windows, Linux): hidden too, before any frame's observe.
+    o.frame();
+    o.active = false;
+    CHECK(o.switched() == OverlayAct::Hide);
+    CHECK(!o.visible);
+    // One shown without the keyboard, not yet keyed: hidden too.
+    o.grant = false;
+    CHECK(o.hotkey() == OverlayAct::Show);
+    CHECK(o.visible && !o.active && !o.rules.keyed());
+    CHECK(o.switched() == OverlayAct::Hide);
+    CHECK(!o.visible);
+    // A hidden overlay: nothing to do.
+    CHECK(o.switched() == OverlayAct::None);
+    CHECK(!o.visible);
+}
+
+// The switcher's hide is a hand-off: nexus gives no keyboard back, which would take it from the app the person picks.
+void theAppSwitcherGivesNoKeyboardBack() {
+    CHECK(!nexus::overlayReturnsFocus(true, true));
+    CHECK(!nexus::overlayReturnsFocus(false, true));
+}
+
+// Which keys are each platform's switcher.
+void theAppSwitcherKeysPerPlatform() {
+    using nexus::HeldKeys;
+    using nexus::SwitcherOs;
+    const auto keys = [](bool command, bool alt, bool super, bool tab) {
+        HeldKeys h;
+        h.command = command;
+        h.alt = alt;
+        h.super = super;
+        h.tab = tab;
+        return h;
+    };
+    for (int bits = 0; bits < 16; ++bits) {
+        const bool command = bits & 1, alt = bits & 2, super = bits & 4, tab = bits & 8;
+        const HeldKeys h = keys(command, alt, super, tab);
+        // macOS: Command-Tab, read while it is held; Command alone (Command-backtick, the hotkey) or Option-Tab is not.
+        CHECK(nexus::appSwitcherHeld(SwitcherOs::Mac, h) == (command && tab));
+        // Windows: Alt or Win held as the switcher's window takes the front; Tab may be up by the time it is read.
+        CHECK(nexus::appSwitcherHeld(SwitcherOs::Windows, h) == (alt || super));
+        // Linux: Alt or Super held as the compositor takes the keyboard; Tab is never seen.
+        CHECK(nexus::appSwitcherHeld(SwitcherOs::Linux, h) == (alt || super));
+    }
+}
+
+// Linux's signal: the loss of the keyboard with Alt or Super held, once, and only for an overlay that had it.
+void linuxSwitchIsTheLossWithAltOrSuper() {
+    using nexus::HeldKeys;
+    using nexus::SwitcherOs;
+    HeldKeys alt;
+    alt.alt = true;
+    HeldKeys super;
+    super.super = true;
+    nexus::SwitchOnLoss w;
+    CHECK(!w.frame(true, true, SwitcherOs::Linux));
+    // Alt-Tab: Alt pressed, then the compositor takes the keyboard.
+    w.keys(alt);
+    CHECK(w.frame(true, false, SwitcherOs::Linux));
+    // Once: the next frame sees the same loss and says nothing.
+    CHECK(!w.frame(true, false, SwitcherOs::Linux));
+    // A click on another app (no modifier held) is a loss, not the switcher: observe's to hide.
+    CHECK(!w.frame(true, true, SwitcherOs::Linux));
+    w.keys(HeldKeys{});
+    CHECK(!w.frame(true, false, SwitcherOs::Linux));
+    // Super-Tab.
+    CHECK(!w.frame(true, true, SwitcherOs::Linux));
+    w.keys(super);
+    CHECK(w.frame(true, false, SwitcherOs::Linux));
+    // Keys from before a loss are forgotten: a later loss with nothing new held is no switch.
+    CHECK(!w.frame(true, true, SwitcherOs::Linux));
+    CHECK(!w.frame(true, false, SwitcherOs::Linux));
+    // An overlay that never had the keyboard, or a hidden one, is no switch.
+    nexus::SwitchOnLoss never;
+    never.keys(alt);
+    CHECK(!never.frame(true, false, SwitcherOs::Linux));
+    nexus::SwitchOnLoss hidden;
+    CHECK(!hidden.frame(true, true, SwitcherOs::Linux));
+    hidden.keys(alt);
+    CHECK(!hidden.frame(false, false, SwitcherOs::Linux));
+}
+
 int main() {
+    theAppSwitcherHides();
+    theAppSwitcherGivesNoKeyboardBack();
+    theAppSwitcherKeysPerPlatform();
+    linuxSwitchIsTheLossWithAltOrSuper();
+    windowsHandBackGoesToTheRightWindow();
     for (int bits = 0; bits < 16; ++bits) {
         CHECK(nexus::overlayMayRestoreFocus(bits & 1, bits & 2, bits & 4, bits & 8) == (bits == 7));
     }

@@ -1,14 +1,26 @@
 # Using nexus
 
-nexus is a keyboard-driven macOS client for working with several AI harnesses. Each AI gets a named tab, a conversation and a working directory. The server runs the harnesses and keeps their state. You can close the client and reconnect while a turn continues on the server.
+nexus is a keyboard-driven client, on macOS and on a Linux desktop (Wayland), for working with several AI harnesses. Each AI gets a named tab, a conversation and a working directory. The server runs the harnesses and keeps their state. You can close the client and reconnect while a turn continues on the server.
 
-For a first install, point your current AI harness at the repository and ask it to [set up nexus](setup.md). The AI handles the commands. You handle your provider sign-in.
+For a first install, point your current AI harness at the repository and ask it to [set up nexus](setup.md). The AI handles the commands (on macOS and Linux they end in one, `build/nexus-server setup`). You handle your provider sign-in.
 
 ## Picking a setup
 
 The client and server can run on the same Apple silicon Mac with macOS 26 or newer. An always-on server can keep working while the laptop sleeps. Start with the harness you already use. You can add AIs or other harnesses later. [Accounts and AIs](accounts.md)
 
-On Windows the native window talks to `nexus-server` inside WSL2 (below, "The server"), and its terminal tabs are WSL2 shells. Wayland and Android clients are still development work. The iPhone and iPad app is in progress ([ios.md](ios.md)). The [Apple Watch app](watch.md) talks to your AIs by voice through the iPhone. The proposed heads-down timer and away report are also on the [roadmap](ROADMAP.md).
+On a [Linux desktop](setup.md#linux), build the Wayland window. On [Windows](windows.md), the window is native and the server and terminal tabs run in WSL2. The [iPhone and iPad guide](ios.md) covers the device and simulator builds. The [Apple Watch prototype](watch.md) runs against a Mac relay in the simulator. See its [remaining device work](watch.md#not-yet) and the [platform roadmap](ROADMAP.md).
+
+## Find a guide
+
+| What you want to do | Where to start |
+|---|---|
+| Send a message, use the keyboard, or give an AI a goal | [The window today](#the-window-today) · [Keyboard profile](policy.md#start-with-the-keyboard-driven-client) · [Session goals](goals.md) |
+| Add an AI or change its account | [Accounts and workspaces](accounts.md) · [Sign-in and secrets](secrets.md) |
+| Change the appearance, shortcuts, or tab types | [UI settings](ui-configuration.md) · [Preview and apply a profile](policy.md#edit-preview-and-apply) · [Plugin registration](plugins.md) |
+| Operate a server or update an installation | [The server](#the-server) · [Install an update](builds.md#install) · [Service migration](service-migration.md) · [Continuity across restarts](continuity.md) |
+| Understand access and authentication | [Desktop and server security](security.md) · [Authentication contracts](authentication.md) · [Account state machines](account-layer.md) |
+| Work on nexus itself | [Source map](the-code-that-runs-you.md) · [Driver protocol](driver-protocol.md) · [Wire and store formats](formats.md) · [CI tiers](ci-tiers.md) · [Formal models](../models/README.md) |
+| Try a client without a provider subscription | [Mock provider setup](setup.md#testing-without-an-ai-account) · [Scripted development server](mock.md) |
 
 ## The window today
 
@@ -43,7 +55,7 @@ Each AI the server holds (its `ais.json`, `docs/accounts.md`) has a tab, and an 
 gets or loses its tab as soon as the server applies the change (`nexus-server config reload`). The dashboards come
 first: one tab for each `dashboard <url> <name>` line in the server's config (`docs/accounts.md`), in its order,
 labelled with its name, and none when it has no such line. Cmd-1 to Cmd-0 select the first ten. Drag a tab to
-reorder the tabs; the order is kept across launches. In the [keyboard profile](policy.md#start-with-the-keyboard-driven-client), Enter stages the current message. Empty Enter sends the batch. Command-Enter sends the batch and current draft in order. Command-Delete clears the draft and all locally staged messages in this tab. Shift-Enter starts a new line. The stock profile binds Enter to send and Command-Enter to queue. Cmd-Escape is stop. Cmd-plus and Cmd-minus make all text larger and smaller,
+reorder the tabs; the order is kept across launches. The [shipped keyboard profile](policy.md#start-with-the-keyboard-driven-client) enables message staging. Enter holds ordinary text locally and an empty Enter releases the held text. With an empty composer and no local hold, Command-Enter gives feedback without interrupting a turn. For the other send and interrupt cases, see [prompt controls](ui-configuration.md#prompt-controls). Cmd-Escape is stop. Cmd-plus and Cmd-minus make all text larger and smaller,
 and the size is kept across launches.
 
 Cmd-T opens a terminal tab, the login shell in the home directory, after the AI tabs; its title stays blank until the shell name is available.
@@ -92,6 +104,9 @@ the Keychain, the environment or another tool's directory (`~/.claude` included)
     kept-drafts.txt, kept-drafts.lock
                                 the drafts of AIs taken off a server, kept by server and name until they return,
                                 and the lock every window's change of them takes
+    composers.txt, composers.lock
+                                every AI tab's held message and draft, by server and name, given back at the
+                                next launch, and the lock every window's change of them takes
     nexus.log                   Windows only: its errors
 ~/.nexus/server/                nexus-server (`--dir` gives another directory)
     config                      its settings (it takes none yet)
@@ -134,9 +149,13 @@ Linux. With the default server, `localhost`, it runs `nexus-server new` in WSL2 
 Actions sent to the old one and not yet acknowledged by the server are never sent again (the server might have applied
 one whose acknowledgement was lost, and would apply it twice): the window says how many may not have arrived, and puts
 a message among them back in its tab, pending, to send again after a look at the conversation. Actions not yet handed
-to the old relay go to the next. `NEXUS_WSL_RELAY`, when set (through `WSLENV`), is the relay's command in WSL2 in
-place of `nexus-link-relay`: its program, then what goes after the host, split at spaces (a test's
-`-- <command>` for the server).
+to the old relay go to the next. No action, sign-in steps and secrets included, is handed to a relay before its own
+Hello is read and found this build's: a relay that is missing or of another build is shown as the reason the link
+failed, and what waited goes, in order, to the next relay that is this build's. The window starts `wsl.exe` from Windows' system directory (System32), and ssh on
+macOS and Linux as `/usr/bin/ssh`, never by a name found on PATH; a missing one is an error that names the path. In a
+test build only (CMake option `NEXUS_TEST_WSL_RELAY`, refused in a Release build), `NEXUS_WSL_RELAY`, when set
+(through `WSLENV`), is the relay's command in WSL2 in place of `nexus-link-relay`: its program, then what goes after
+the host, split at spaces (a test's `-- <command>` for the server); a release never reads it.
 
 What syncs, so far: each prompt sent or queued in the window goes to the server once, in order, and the server
 runs the configured AI’s driver. Its reply appears in the same tab. Every window connected to the server shows every
@@ -151,7 +170,9 @@ killed, loses nothing a window was shown. A window that names itself (`nexus-ser
 can open a new session after a restart and send its actions again from action n under the same numbers; the server
 applies only those it had not, and refuses a session that would skip some. It listens on a Unix socket only its user
 can use, `~/.nexus/server/server.sock` (mode 0600, in a directory of mode 0700), logs to `~/.nexus/server/server.log`
-when started for you (by `setup`, its login item or `new`; `serve` run by hand logs to stderr) (never a key),
+when started for you (by `setup`, its login item or `new`; `serve` run by hand logs to stderr) (never a key; every line,
+its own and those of the drivers and helpers it starts, begins with the time it was written, UTC to the millisecond:
+`2026-12-01T01:00:55.123Z nexus-server: serving on ...`; src/server/log_stamp.h),
 and takes UDP on ports 60001 to 60999, one per window. `nexus-server stop` stops it. `nexus-server stop-turn <session|ai>` stops one AI's current turn,
 as Command–Escape does, for when no window can send it; the log records every stop with what it stopped. If the
 disk fails under the store, the server stops; started again, it opens the store from what is durable.
@@ -180,18 +201,18 @@ the driver refuses to start with a `no-credential` error naming the file. With t
 nexus-server config sign-in main
 ```
 
-Replace `main` with the account linked to the AI. Follow the sign-in in Nexus, select the AI’s tab, type
+Replace `main` with the account linked to the AI. Follow the sign-in in nexus, select the AI’s tab, type
 a message and use the send shortcut for your profile. The server reports the result of sign-in to the command.
 See [accounts and AIs](accounts.md) for configuration.
 
-If this machine also hosts Nova services, Nexus can run its Sprint scheduler, workers and other configured
+If this machine also hosts Nova services, nexus can run its Sprint scheduler, workers and other configured
 programs while every client is closed. Check the server's children with `nexus-server services status`.
 [Select services and transfer an existing installation](service-migration.md).
 
-Edit `policy/rules/client.star`, `server.star` and their JSON config in your Nexus fork. Both hosts run their own
+Edit `policy/rules/client.star`, `server.star` and their JSON config in your nexus fork. Both hosts run their own
 rules. Preview a change with `build/nexus-policy preview`, then use `apply` to pick it up at the next decision
 without rebuilding or restarting. The window application defines shortcuts, panels and tab registrations. The server application creates sessions, handles messages and selects accounts after a usage limit. See [wiring plugins in a fork](plugins.md) for the native and Starlark registration APIs.
-The driver launcher can load each AI's live nova-config definition, opening prompt and home documents. The Claude driver applies them on fresh and resumed sessions. See [customizing Nexus in your fork](policy.md).
+The driver launcher can load each AI's live nova-config definition, opening prompt and home documents. The Claude driver applies them on fresh and resumed sessions. See [customizing nexus in your fork](policy.md).
 
 Model and effort can be set in the drivers file and
 changed between turns. Build and test it:
@@ -237,12 +258,12 @@ build/nexus-server setup                           # the first install on this m
 ```
 
 On macOS the build is `build/Nexus.app`, the window and the server (`build/nexus-server` is a link to its program).
-On Linux, and inside WSL2 on Windows, the same commands build the server, `build/nexus`, the drivers and their tests,
-but not the window: nexus has no Linux window yet. Prax's Wayland backend and its fontconfig fonts are at the
-pinned commit, and the build leaves them out with the window (`NEXUS_WINDOW`), so a server needs none of their
-packages. It builds with clang and lld, which the configure picks where they are installed. The window and the server
-use Rust and Cargo (the dependency versions locked in `policy/native/Cargo.lock`) to embed Starlark, and Go for the
-Tailscale shim and the helpers.
+On Linux, and inside WSL2 on Windows, the same commands build the server, `build/nexus`, the drivers and their tests.
+On a Linux desktop, add `-DNEXUS_WINDOW=ON` for the window too: the same `build/nexus`, a Wayland client over Prax's
+Wayland backend with fontconfig's fonts and Vulkan (never X11). Without it Prax's desktop backends are left out, so a
+server needs none of their packages ([the setup guide](setup.md#linux) lists them). It builds with clang and lld, which
+the configure picks where they are installed. The window and the server use Rust and Cargo (the dependency versions
+locked in `policy/native/Cargo.lock`) to embed Starlark, and Go for the Tailscale shim and the helpers.
 
 Tests: `ctest --test-dir build -L unit`, `-L functional`, and `-L model` (needs Java and `TLA2TOOLS_JAR`; see
 [models/README.md](../models/README.md)). The link's functional tests run `nexus-server` over `ssh localhost`, which has

@@ -259,3 +259,14 @@ func TestServerHostPutsTheSystemDirectoriesBeforeTheLoginsOwn(t *testing.T) {
 	assert.Contains(t, host.environ, "PATH="+host.path)
 	assert.Equal(t, host.path, os.Getenv("PATH"))
 }
+
+// nova-config's "next:" hint names the nexus_* call, never the nova-fleet stand-in that refuses (Emma, 2026-12-02).
+func TestRegistryHintsNameTheNexusTool(t *testing.T) {
+	h := newHarness(t)
+	h.seed("ada", map[string]string{"NOVA_PG_CONFIG_PASSWORD": "pg-sealed"})
+	var runs []ran
+	text, status := registry(execHost(h, "CONFIG ADDED machine box\nnext: nova-fleet join box\n", 0, &runs), defaultRegistry,
+		"stella", []string{"machine", "add", "box"}, "/", 0)
+	assert.Equal(t, 0, status)
+	assert.Equal(t, "CONFIG ADDED machine box\nnext: nexus_fleet {\"action\":\"join\",\"args\":[\"box\"]}\n", text)
+}

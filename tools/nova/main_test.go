@@ -458,7 +458,7 @@ func TestGoCacheCleanMapping(t *testing.T) {
 	cache := goCacheDir(t)
 	var got ran
 	code, out := call(t, "go-cache-clean", nil, `{"action":"dry-run","cache":"`+cache+`","ageMinutes":60,"pressedMinutes":10,"warnPercent":90}`, env, fake("WOULD-DONE\n", 0, &got))
-	want := []string{"PATH=" + filepath.Dir(got.path), "DISK_CLEAN_CACHE=" + cache, "DISK_CLEAN_DRY=1", "DISK_CLEAN_AGE_MIN=60", "DISK_CLEAN_PRESSED_MIN=10", "DISK_WARN_PCT=90"}
+	want := []string{"PATH=" + filepath.Dir(got.path), "DISK_CLEAN_CACHE=" + cache, "DISK_CLEAN_DRY=1", "DISK_CLEAN_AGE_MIN=60", "DISK_CLEAN_PRESSED_MIN=10", "DISK_WARN_PCT=90", "TZ=UTC"}
 	if code != 0 || len(got.args) != 0 || !reflect.DeepEqual(got.env, want) {
 		t.Errorf("exit %d %q: ran %v env %v", code, out, got.args, got.env)
 	}
@@ -594,5 +594,20 @@ func TestSandboxEnvironmentHasNoAgentOrFleetSettings(t *testing.T) {
 	}
 	if fleet := commandEnv(env, nil); !reflect.DeepEqual(fleet[3:5], []string{"SSH_AUTH_SOCK=/private/tmp/agent", "NOVA_SECRETS_STORE=/s"}) {
 		t.Errorf("nova-fleet's env lost the agent or the fleet's settings: %v", fleet)
+	}
+}
+
+// A command's "next:" hint comes back as the nexus_* call that runs it, line by line, and its clock is UTC (Emma,
+// 2026-12-02: "next: nova-sandbox probe" pointed at a stand-in that refuses; -0500 beside the bus's Z).
+func TestHintsNameTheToolAndTimesAreUTC(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-fleet", "nova-go-cache-clean"), "HOME=/nonexistent"}
+	var got ran
+	code, out := call(t, "fleet", nil, `{"action":"plays"}`, env, fake("audit  checks the benches\nnext: nova-fleet show audit\nlast line, no newline; run: nova-sandbox probe", 0, &got))
+	want := "audit  checks the benches\nnext: nexus_fleet {\"action\":\"show\",\"args\":[\"audit\"]}\nlast line, no newline; run: nexus_sandbox {\"action\":\"probe\"}"
+	if code != 0 || out != want {
+		t.Errorf("exit %d:\n%s\nwant\n%s", code, out, want)
+	}
+	if !slices.Contains(got.env, "TZ=UTC") {
+		t.Errorf("fleet env %v: no TZ=UTC", got.env)
 	}
 }

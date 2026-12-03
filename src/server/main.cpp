@@ -71,6 +71,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -83,11 +84,16 @@
 #include "server/handover.h"
 #include "server/home.h"
 #include "server/install.h"
+#include "server/log_stamp.h"
 #include "server/server.h"
 #include "server/service_process.h"
 #include "server/setup.h"
 #include "server/supervision.h"
+#include "server/mock_signin.h"
+#include "driver/scripted.h"
+#include "server/house.h"
 #include "sync/formats.h"
+#include "wsl_version.h"
 
 namespace {
 
@@ -108,6 +114,10 @@ int usage() {
                          "       nexus-server config sign-in <account> [--dir DIR]\n"
                          "       nexus-server store check [--dir DIR]\n"
                          "       nexus-server check-ais [--here | --static] [--dir DIR]   (each AI's readiness)\n"
+                         "       nexus-server mock-driver|mock-signin ...   (the Mock provider: docs/setup.md)\n"
+                         "       nexus-server edges [--roadmap] [--dir DIR]   (the rough edges the AIs reported)\n"
+                         "       nexus-server asked [ROUND] [--dir DIR]   (the rounds of the three questions, and the answers)\n"
+                         "       nexus-server home plan|make <ai> [--repo URL] [--old DIR]... | moved <ai> <dir> | show [<ai>]\n"
                          "  accounts and ais: DIR/nexus-config/accounts.json, ais.json (docs/accounts.md)\n"
                          "ID is 1 to 64 letters, digits, '-' or '_'; N is a number from 1\n"
                          "DIR ($HOME/.nexus/server unless given) holds the file drivers, read at each prompt, with lines\n"
@@ -161,6 +171,16 @@ int nexusServerMain(int argc, char** argv) {
         ++argv;
         --argc;
     }
+    // The relay that stamps what the server and what it starts write to server.log (server/log_stamp.h).
+    if (argc >= 2 && std::strcmp(argv[1], "log-relay") == 0)
+        return argc == 2 ? nexus::server::logstamp::relayMain() : usage();
+    // A server or a supervisor writing to server.log stamps each line with its time, its own and those of everything it
+    // starts (server/log_stamp.h), before it writes anything.
+    if (argc >= 2 && (std::strcmp(argv[1], "serve") == 0 || std::strcmp(argv[1], "supervise") == 0)) {
+        const nexus::server::logstamp::Installed stamped = nexus::server::logstamp::stampThisProcess(
+            nexus::server::serverCommand(selfPath()), nexus::server::logstamp::systemWallMs);
+        if (!stamped.note.empty()) std::fprintf(stderr, "nexus-server: %s\n", stamped.note.c_str());
+    }
     // No core file holds a secret this process wrote (no_core.h).
     if (!nexus::noCoreDumps()) {
         std::fprintf(stderr, "nexus-server: core dumps could not be turned off: %s\n", std::strerror(errno));
@@ -169,6 +189,10 @@ int nexusServerMain(int argc, char** argv) {
         return usage();
     const std::string command = argv[1];
     if (command == "bus-deliver") return argc == 3 ? nexus::server::busDeliver(argv[2]) : usage();
+    // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in helper, each with
+    // argv[0] the verb.
+    if (command == "mock-driver") return nexus::driver::mockDriverMain(argc - 1, argv + 1);
+    if (command == "mock-signin") return nexus::server::mockSigninMain(argc - 1, argv + 1);
     if (command == "service-child")
         return nexus::server::runServiceChild(argc, argv);
     std::string dir;
@@ -203,7 +227,8 @@ int nexusServerMain(int argc, char** argv) {
                 return usage();
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
                    command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
-                   command == "vault-window" || command == "check-ais" || command == "stop-turn") {
+                   command == "vault-window" || command == "check-ais" || command == "stop-turn" ||
+                   command == "edges" || command == "asked" || command == "home") {
             configArgs.push_back(argv[i]);
         } else {
             return usage();
@@ -216,6 +241,17 @@ int nexusServerMain(int argc, char** argv) {
     if (!nexus::server::paths(dir, &paths, &why)) {
         std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
         return 1;
+    }
+    if (command == "edges" || command == "asked") {
+        // The house (docs/house.md): what the AIs reported and answered, read from DIR/house; changes nothing.
+        const bool roadmap = command == "edges" && configArgs.size() == 1 && configArgs[0] == "--roadmap";
+        if ((command == "edges" && !configArgs.empty() && !roadmap) || (command == "asked" && configArgs.size() > 1))
+            return usage();
+        std::string out;
+        const int code = command == "edges" ? nexus::server::house::edgesCommand(paths.dir + "/house", roadmap, &out)
+            : nexus::server::house::askedCommand(paths.dir + "/house", configArgs.empty() ? "" : configArgs[0], &out);
+        std::fputs(out.c_str(), code == 0 ? stdout : stderr);
+        return code;
     }
     if (command == "vault-window") return nexus::server::vaultWindow(paths, configArgs, selfPath());
     if (command == "history-page") return nexus::server::historyCommand(paths, configArgs);
@@ -362,8 +398,23 @@ int nexusServerMain(int argc, char** argv) {
 #if defined(__APPLE__)
         ctx.macos = true;
 #endif
+        ctx.window = nexus::programHasWindow();
         char host[256] = {};
         if (gethostname(host, sizeof host - 1) == 0) ctx.hostName = host;
+        if (const char* desktop = std::getenv("XDG_CURRENT_DESKTOP")) ctx.desktop = desktop;
+#if !defined(__APPLE__)
+        // Inside WSL the window is the Windows build (setup.h, --window); with no systemd the server has no login item.
+        ctx.wsl = std::getenv("WSL_DISTRO_NAME") != nullptr || ::access("/proc/sys/fs/binfmt_misc/WSLInterop", F_OK) == 0;
+        ctx.systemd = ::access("/run/systemd/system", F_OK) == 0;
+        // Windows needs WSL2: setup refuses WSL1 (wsl_version.h).
+        if (ctx.wsl) {
+            std::ifstream release("/proc/sys/kernel/osrelease");
+            std::string text;
+            std::getline(release, text);
+            ctx.wsl1 = nexus::isWsl1(text);
+            if (const char* distro = std::getenv("WSL_DISTRO_NAME")) ctx.distro = distro;
+        }
+#endif
         const long cores = sysconf(_SC_NPROCESSORS_ONLN);
         ctx.cores = cores > 0 ? static_cast<unsigned>(cores) : 4;
         nexus::server::setup::Result r;
@@ -394,6 +445,9 @@ int nexusServerMain(int argc, char** argv) {
     }
     if (command == "check-ais") {
         return nexus::server::checkAIs(paths, configArgs, selfPath());
+    }
+    if (command == "home") {
+        return nexus::server::home(paths, configArgs);
     }
     if (command == "store") {
         return nexus::server::storeCommand(paths, configArgs);

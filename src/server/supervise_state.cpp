@@ -99,10 +99,14 @@ Status removeSynced(store::Fs& fs, const std::string& superviseDir, const char* 
     return fs.sync_dir(superviseDir);
 }
 
+// The state as written, or the default when there is none. A damaged file is refused, as the supervisor refuses it
+// (loadEffectiveState), and never written over: a default written in its place would drop the builds it shuns and its
+// crash count (audit SWAP-22).
 Status loadExistingOrDefault(store::Fs& fs, const std::string& superviseDir, SuperviseState* out) {
     *out = SuperviseState{};
     store::Bytes raw;
-    const Status rs = fs.read_all(superviseDir + "/" + kStateFile, raw);
+    const std::string statePath = superviseDir + "/" + kStateFile;
+    const Status rs = fs.read_all(statePath, raw);
     if (!rs.is_ok()) {
         if (rs.code() == Status::Code::NotFound) {
             return Status::ok();
@@ -112,6 +116,7 @@ Status loadExistingOrDefault(store::Fs& fs, const std::string& superviseDir, Sup
     std::string why;
     if (!readState(fromBytes(raw), out, &why)) {
         *out = SuperviseState{};
+        return Status::failed(statePath + " is damaged: " + why);
     }
     return Status::ok();
 }

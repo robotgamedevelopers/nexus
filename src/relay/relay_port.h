@@ -35,7 +35,7 @@ public:
     struct Options {
         std::string host = "localhost";
         std::vector<std::string> relay;         // relayCommand's `relay` (relay/relay_words.h)
-        std::string wsl = "wsl.exe";            // found on the PATH (System32)
+        std::string wsl;                        // empty: System32's (launch_paths.h systemWsl), never PATH's
         std::function<void()> wake;             // called on the port's threads when poll has something new
     };
 

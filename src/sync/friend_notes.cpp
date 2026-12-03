@@ -97,7 +97,7 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             say(NoteKind::Restart, a, a + "'s driver was restarted to recover it: its background work may be gone.");
     }
     for (const auto& was : before)
-        if (!named(after, was.name)) say(NoteKind::AiRemoved, was.name, was.name + " was removed from this Nexus.");
+        if (!named(after, was.name)) say(NoteKind::AiRemoved, was.name, was.name + " was removed from this nexus.");
     return out;
 }
 

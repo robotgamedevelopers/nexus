@@ -186,7 +186,13 @@ version change. They land with the code, in the same pull request as `src/driver
 The driver gives its AI one tool, such as `nexus_ask_secret(account, what, why)`, which writes `ask-secret` and returns
 `stored` or `refused: <reason>` from the `secret` line. Both the server's side (the `server` line and both kinds) and
 the Claude driver's tool (`drivers/claude/src/driver.ts` `secretMcpServer`, an in-process SDK MCP server exposing
-`nexus_ask_secret` and checking `account`, `what` and `why` locally before writing `ask-secret`) are in. The AI then uses what the account can now do (its
+`nexus_ask_secret` and checking `account`, `what` and `why` locally before writing `ask-secret`) are in, and so is the
+rpc driver's, the same tool with the same name, schema, checks and answers for every other harness (Codex, Grok, Muse
+and Antigravity), served from its project tools (`drivers/rpc/nexus_rpc/secret_tool.py` `Asker`, bound in
+`project_tools.py`; `models/RpcAskSecret.tla`): one ask open at a time, only in an open turn and only once the server's
+`server` line named `"secrets"`, each number minted once, an answer resolving only its own ask (a late one, for an ask
+its turn's end already answered `refused: cancelled`, resolves nothing), and Codex waiting 11 minutes for the answer.
+Every AI in Nexus has it, by construction. The AI then uses what the account can now do (its
 driver starts with the credential, or the server's sign-in goes on). The design is that the AI never reads the value,
 and that each driver keeps the harness's own tools out of `~/.nexus/server/accounts/`. The Claude driver does: it hands
 the token to the harness on a descriptor, never in an environment, and walls the directory off from every tool its AI
@@ -260,7 +266,7 @@ See [the driver configuration](../drivers/rpc/README.md) for the launch contract
 ## Sign-in: a claude account, in the browser
 
 The sign-in card names the selected account and shows its configured email. Enter or a click opens the browser.
-Nexus keeps the account's login in its private server directory. The browser URL, callback code and credential
+nexus keeps the account's login in its private server directory. The browser URL, callback code and credential
 stay outside the conversation, logs and fork configuration.
 
 When a remote client explicitly starts signing in to a different account, it declines the previous account's
@@ -360,7 +366,7 @@ See [account selection and sign-in](accounts.md#signing-in-to-the-right-claude-a
 For a slot without an email, the server accepts the long-lived token printed by Claude's
 `setup-token` flow. The steps below describe that flow.
 
-The state machine is `models/SignIn.tla`, bound to the code by `tests/sync/signin_walk` and `models/SignInTrace.tla`
+The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace walk](../tests/sync/signin_walk.cpp) and `models/SignInTrace.tla`
 (`models/README.md`). The code: `src/sync/signin.h` (the server's `SignInDesk`, the window's `SignInOpener` and
 `CallbackGate`, the scanners), `src/sync/hub.cpp` (the desk in the hub), `src/server/signin_runner.h` (the processes),
 `src/server/signin_open.cpp` (the URL helper), `src/signin_gate.h` (the window's gate) and `src/frame_host.h`
@@ -418,7 +424,7 @@ The state machine is `models/SignIn.tla`, bound to the code by `tests/sync/signi
    name is the window's own), Claude Code's own listener takes the browser's redirect, and the window binds nothing.
    On another machine, the window first binds a gate on 127.0.0.1 (and ::1 where it can) at the redirect's port, on a
    thread of its own. The gate takes exactly one GET on the redirect's path whose `state` matches the URL's and that
-   carries a `code` or an `error`; it answers that one with a plain page ("Sign-in response received. Return to Nexus."), sends
+   carries a `code` or an `error`; it answers that one with a plain page ("Sign-in response received. Return to nexus."), sends
    its query up in one action, keeps nothing, and closes. Receiving a callback wakes the app; it forwards the
    response and applies the server’s result even when the overlay is hidden behind the browser. The page confirms
    receipt only: the server still has to verify and save the login. Any other request is answered "not found" and changes
@@ -495,7 +501,7 @@ helper or opens a browser by its own path is not measured; the terminal's URL is
 ## Versions
 
 A window, a server and a driver of different versions always work together; the asker learns in one plain answer
-when the secret cannot be asked for.
+when the secret cannot be asked for. Since 2026-12-01 a server refuses a window of state format 5 or older at connect (`docs/formats.md`, "Formats 1 to 5, retired"), so the rows below on windows of 4 or older, and on servers of 4 or older (which every window of 6 already refused), are history; the server keeps the paste fallback while no window that takes a sign-in is linked.
 
 | pairing | what happens |
 |---|---|
@@ -519,7 +525,7 @@ model's do).
 
 ## Binding and leak tests
 
-**The trace binding.** `tests/sync/secrets_walk` drives the hub, the state's codec, the actions, each window's prompt,
+**The trace binding.** [secret-request trace walk](../tests/sync/secrets_walk.cpp) drives the hub, the state's codec, the actions, each window's prompt,
 the real `AccountFiles` (over the in-memory filesystem, at every write), the real `SecretLines` (the server's encoder
 of each driver line and each `server.log` line) and the real `Drivers` (over an in-memory `Drivers::Host` harness, with
 `Drivers::hold` and `Drivers::release` around each step) at random, and TLC checks each trace against
@@ -549,7 +555,7 @@ the account's name), and each fake value is made up by the test:
 - `tests/server/secrets_test leak` (unit): a value pasted, answered late, cancelled and dropped across three windows,
   an asker and a restart; every output (the bytes the server's own `SecretLines` writes for the driver and the log,
   the session lines, the store's files, each state sent to each window, each action's description) is searched.
-- `tests/server/drivers_functional` `secret_ask` and `secret_sign_in` (functional): real driver processes, the file
+- [driver functional tests](../tests/server/drivers_functional.cpp) `secret_ask` and `secret_sign_in` (functional): real driver processes, the file
   0600 in a 0700 directory, and every other file in the test's directory (the store, what the driver read, the
   driver's whole environment), the transcript and the bytes written to the driver and the log searched.
 - `tests/link/link_e2e secret` (functional): the real `nexus-server`, started by the test with a HOME of the test's own
@@ -563,7 +569,7 @@ the account's name), and each fake value is made up by the test:
 - `tests/server/signin_test leak` (unit): a whole sign-in with stray callbacks, an API key, a held login and a
   restart; every log line, transcript, store file and state sent (the other window's whole) searched for the URL's
   state, the code and the token.
-- `tests/server/signin_functional` (functional): the runner with the FAKE `claude` under a pty, the helper, the gate
+- [sign-in functional tests](../tests/server/signin_functional.cpp) (functional): the runner with the FAKE `claude` under a pty, the helper, the gate
   on loopback and the replay; each case's log lines searched. `crashed`: a runner's process outlives its server and
   the next runner ends it and removes `.signin`.
 - `tests/link/link_e2e signin` (functional): the real `nexus-server` with the FAKE `claude` and two windows over the
@@ -1017,6 +1023,6 @@ Each AI and account slot has its own encrypted store under the server’s `vault
 
 The `nexus_secrets` MCP tool can list secret names and registered seats. Its names are the session's vault: the AI's on the account the session runs on (`vault/AI/SLOT/`), bound by the server the same way for every harness; an empty vault answers `None.` and names the AI and account it read, so a value stored for the AI on another account is not taken for a lost binding. Initializing a vault, changing seats or granting named values requires the corresponding operator capability in `tool-grants` (for example `rowan secrets.seat.add`). A grant writes an encrypted recipient file using the supplied age public key. Upstream's grant-ledger protection applies when removing seats. The MCP tool returns a human-entry command for `set`.
 
-To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. Nexus runs the installed program with the named values and returns its success or failure. Child output stays private.
+To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. nexus runs the installed program with the named values and returns its success or failure. Child output stays private.
 
 `nexus_secrets exec` with `only` and `command` is nova-secrets exec of the server login's own store: it runs a command of the AI's choosing on the server, as the server's login, with the named values in its environment. That is the login's whole reach, so it needs the capability `secrets.exec`. The AI marked admin in ais.json (docs/accounts.md, "admin") holds it with no grant; any other AI only by a line in `tool-grants` such as `stella secrets.exec`, and losing the line takes it away at the next call. An AI without it is refused before anything runs or is looked up, with the same line whatever names it gave. The output comes back with each value printed as-is replaced by its name. It is kept to its first 1 MiB, never ending in the start of a value, and whatever the command leaves running in its process group is stopped when it exits. That is hygiene, not a wall: a command can encode a value, write it to a file or send it over the network, and a short value can be guessed from where its name lands. Grant `secrets.exec` only to an AI you would trust with the values themselves; for anything narrower, install a named job.

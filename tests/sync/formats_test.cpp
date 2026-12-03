@@ -25,12 +25,12 @@ int failures = 0;
 // The wire version (t-wire-version, models/Hello.tla): a window of this build names the format it speaks and the oldest
 // server that carries out what it sends (kOldestServer), and schema's build version of the tables; a server of 5,
 // which reads the action kinds added within 5 as unknown and drops them, is refused by the window and by such a server
-// itself (its refusalOfWindow, unchanged since Hello), in the one line that says to update nexus-server. A window of 5
-// on this build's server is served (compatible but different), at format 5. Plant: kOldestServer = kMinPeer (a server
-// of 5 linked, its drops silent), or sideToUpdate naming the window.
+// itself (its refusalOfWindow, unchanged since Hello), in the one line that says to update nexus-server. Plant:
+// kOldestServer = 1 (a server of 5 linked, its drops silent), or sideToUpdate naming the window.
 void wire_version_floors() {
     CHECK(kWindowHello.proto == kStateFormat && kWindowHello.minPeer == kActsFormat && kActsFormat == 6);
     CHECK(kWindowHello.schema == kSchemaBuild && kHello.schema == kSchemaBuild && kHello.minPeer == kMinPeer);
+    CHECK(kMinPeer == kActsFormat);
     const Hello format5Server{5, 1, 0};
     const std::string fromWindow = refusalOfServer(format5Server, kWindowHello);
     const std::string fromServer = refusalOfWindow(kWindowHello, format5Server);
@@ -52,8 +52,8 @@ void wire_version_floors() {
     CHECK(schemaDifference(kWindowHello, format6Server).empty());
     const Hello format6Window{6, 1, 0};
     CHECK(refusalOfWindow(format6Window, kHello).empty() && refusalOfServer(kHello, format6Window).empty());
-    // Older windows on this build's server: served, at their own format.
-    for (std::uint32_t w = 1; w < kStateFormat; ++w) {
+    // Windows of 6 on this build's server: served, at 6 (the neighbouring version a swap leaves linked).
+    for (std::uint32_t w = kMinPeer; w < kStateFormat; ++w) {
         const Hello window{w, 1, 0};
         CHECK(refusalOfWindow(window, kHello).empty() && refusalOfServer(kHello, window).empty());
         CHECK(linkFormat(w, kHello.proto) == w);
@@ -62,6 +62,31 @@ void wire_version_floors() {
     const Hello strict{kStateFormat + 1, kStateFormat + 1, 0};
     CHECK(sideToUpdate(kWindowHello, strict) == UpdateSide::Window);
     CHECK(refusalOfWindow(kWindowHello, strict).find("This window is too old for nexus-server") == 0);
+}
+
+// A window below the server's floor (kMinPeer, 6; formats 1 to 5 are gone, 2026-12-01) is refused by this build's
+// server in one plain line that names the window as the end to update, whether it stated a Hello (4 and 5) or only a
+// format (1 to 3, statedFormat) or nothing at all (a window from before formats). Plant: kMinPeer = 1 (every old
+// window served, through codecs this build no longer has).
+void wire_version_old_window_refused() {
+    CHECK(kMinPeer == 6 && kHello.minPeer == 6);
+    const std::string expected = "This window is too old for nexus-server (it reads state format 5, and the server "
+        "sends 6 or later): update nexus.";
+    CHECK(refusalOfWindow(Hello{5, 1, 0}) == expected);
+    CHECK(refusalOfWindow(Hello{5, 1, 0}) == windowRefusal(5));
+    for (std::uint32_t w = 1; w < kMinPeer; ++w) {
+        const Hello withHello{w, 1, 0x1122334455667788ull};
+        for (const Hello& window : {withHello, statedFormat(w)}) {
+            const std::string line = refusalOfWindow(window);
+            CHECK(line.find("This window is too old for nexus-server") == 0 && line.find('\n') == std::string::npos);
+            CHECK(line.find("update nexus.") != std::string::npos);
+            CHECK(sideToUpdate(window, kHello) == UpdateSide::Window);
+            CHECK(schemaDifference(window, kHello).empty());     // refused, never called compatible
+            CHECK(refusalIn("nexus-server: " + line) == line);   // the line the window shows, read back whole
+        }
+    }
+    CHECK(!refusalOfWindow(statedFormat(0)).empty());          // a window that stated no format reads format 1
+    CHECK(refusalOfWindow(Hello{kMinPeer, 1, 0}).empty());
 }
 
 // Two ends of formats that link and different schema build versions: compatible, and the line both log names both;
@@ -98,6 +123,7 @@ void wire_version_refusal_in_a_bootstrap_line() {
 
 int main() {
     wire_version_floors();
+    wire_version_old_window_refused();
     wire_version_schema_difference();
     wire_version_refusal_in_a_bootstrap_line();
     if (failures) {

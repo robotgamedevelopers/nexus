@@ -195,7 +195,7 @@ std::string sprintWakeRequest(const BusMessage& message) {
 
 std::string sprintTaken(std::string_view ai, const BusMessage& message, const CommandResult& wake, int seconds) {
     const auto notTaken = [&](const std::string& why) {
-        return message.body + "\n\nNexus could not take this deal for you (" + why +
+        return message.body + "\n\nnexus could not take this deal for you (" + why +
                "); take it with nexus_sprint, as it says.";
     };
     switch (wake.end) {
@@ -237,10 +237,10 @@ std::string sprintTaken(std::string_view ai, const BusMessage& message, const Co
         const std::string receipt = "TAKEN " + std::string(cardOf(ref)) + " ";
         if (std::ranges::any_of(lines, [&](std::string_view l) { return l.starts_with(receipt); })) continue;
         if (std::ranges::find(lines, line) != lines.end())
-            notes += "\n\nNexus could not take " + ref + " for you: nova-sprint's wake had no time left for its take, so "
+            notes += "\n\nnexus could not take " + ref + " for you: nova-sprint's wake had no time left for its take, so "
                      "its line above is as the sprint wrote it. Take it as it says.";
         else
-            notes += "\n\nNexus could not take " + ref + " for you: nova-sprint's answer is in its place above. The deal "
+            notes += "\n\nnexus could not take " + ref + " for you: nova-sprint's answer is in its place above. The deal "
                      "as the sprint wrote it:\n" + std::string(line);
     }
     return *shown + notes;

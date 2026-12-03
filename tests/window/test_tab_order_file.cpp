@@ -215,11 +215,14 @@ int main() {
     std::vector<AIInfo> again = loadTabOrder(store, loaded, &warning);
     CHECK(warning.empty());
     CHECK(again.size() == 3 && again[0].name == "b" && again[1].name == "c" && again[2].name == "a");
-    // A write into a path whose directory cannot exist fails with the path and a cause.
-    TabOrderStore bad = fileTabOrderStore("/dev/null/nexus/tab-order.txt");
+    // A write into a path whose directory cannot exist (under a plain file, on every platform; /dev/null is a directory
+    // that can be made on Windows) fails with the path and a cause.
+    const std::string plainFile = "tab-order-test/plain-file";
+    CHECK(prFileWrite(PrStringView{plainFile.data(), plainFile.size()}, PrByteView{reinterpret_cast<const uint8_t*>("x"), 1}));
+    TabOrderStore bad = fileTabOrderStore(plainFile + "/nexus/tab-order.txt");
     CHECK(!saveTabOrder(bad, model, &error));
     std::fprintf(stderr, "  expected failure: %s\n", error.c_str());
-    CHECK(error.find("/dev/null/nexus/tab-order.txt") != std::string::npos);
+    CHECK(error.find(plainFile + "/nexus/tab-order.txt") != std::string::npos);
     // The selected tab, in a file beside it: saved by name, and found again after the order changed.
     const std::string selectedPath = "tab-order-test/nexus/selected-tab.txt";
     prFileRemove(PrStringView{selectedPath.data(), selectedPath.size()});

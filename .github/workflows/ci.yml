@@ -162,6 +162,11 @@ jobs:
           cmake --build "$NEXUS_BUILD/device" --parallel "$JOBS"
           cmake "-DAPP=$NEXUS_BUILD/device/watch/nexus.app/nexus" -P watch/tests/no_test_options.cmake
 
+  # The Python tests run in two jobs side by side, each in 2 minutes: server-policy (the policy host's tests and the Go
+  # helpers' unit tests) and server-policy-rpc (the rpc drivers' tests, the larger part). .github/python-tests.py runs
+  # each test in its own worker process, one worker per core, and lists the slowest tests at the end. Measured
+  # 2026-12-02 when both were one job, serial: 52 s on an idle amd-2 (drivers/rpc 304 tests in 36 s, policy 16 in 7 s),
+  # and cancelled at 2 minutes on a vision runner at load 45, still in drivers/rpc after 61 s (policy took 29 s there).
   server-policy:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
@@ -174,9 +179,7 @@ jobs:
       # .github/python-tests.py fails on any skip, an empty run or a test the tier list names but cannot find. The tests
       # that need a real Mac (.github/python-mac-tests.txt) are python-macos's, and those that need a vendor's CLI
       # (.github/python-vendor-tests.txt) the nightly python-native job's.
-      # The project tools' MCP tests run the roadmap, Cairn and reservation helpers, built here from tools/ as
-      # CMakeLists.txt builds them for nexus-server, with the fleet's Go (on the PATH or in ~/sdk/bin).
-      - name: Exercise the installed Starlark host and driver launcher
+      - name: The Go helpers' unit tests and the installed Starlark host
         shell: bash
         run: |
           set -euo pipefail
@@ -193,14 +196,35 @@ jobs:
           (cd tools/sprint && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
           # The fleet records helper (tools/config): its unit tests, on rows alone.
           (cd tools/config && GOTOOLCHAIN=local "$go" vet ./... && GOTOOLCHAIN=local "$go" test -count=1 ./...)
+          python3 -m venv "$runtime/venv"
+          "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy
+          "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
+
+  # The rpc drivers' Python tests (the driver launcher among them). The project tools' MCP tests run the roadmap, Cairn
+  # and reservation helpers, built here from tools/ as CMakeLists.txt builds them for nexus-server, with the fleet's Go
+  # (on the PATH or in ~/sdk/bin).
+  server-policy-rpc:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Exercise the driver launcher and the rpc drivers
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime=$(mktemp -d "$RUNNER_TEMP/nexus-rpc.XXXXXX")
+          trap 'rm -rf "$runtime"' EXIT
+          go=$(command -v go || echo "$HOME/sdk/bin/go")
           for helper in roadmap cairn reserve; do
-            (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .)
+            (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .) &
           done
-          export NEXUS_TEST_ROADMAP="$runtime/nexus-roadmap" NEXUS_TEST_CAIRN="$runtime/nexus-cairn"
-          export NEXUS_TEST_RESERVE="$runtime/nexus-reserve"
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
-          "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
+          for build in $(jobs -p); do wait "$build"; done
+          export NEXUS_TEST_ROADMAP="$runtime/nexus-roadmap" NEXUS_TEST_CAIRN="$runtime/nexus-cairn"
+          export NEXUS_TEST_RESERVE="$runtime/nexus-reserve"
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
 
   # The Python tests that need a real Mac and no vendor CLI (.github/python-mac-tests.txt: macOS Seatbelt, APFS's
@@ -306,7 +330,7 @@ jobs:
         working-directory: drivers/claude
         run: npm ci --omit=optional --no-audit --no-fund
       # Two unit tests drive the packaged roadmap and reserve helpers (tools/roadmap, tools/reserve), named by
-      # NEXUS_TEST_ROADMAP and NEXUS_TEST_RESERVE; built here with the fleet's Go, as server-policy builds them, so they
+      # NEXUS_TEST_ROADMAP and NEXUS_TEST_RESERVE; built here with the fleet's Go, as server-policy-rpc builds them, so they
       # run on every pull request. node-tests.sh fails the run on any skipped test, a test file with no test, or no test.
       - name: Compile, lint and unit tests
         working-directory: drivers/claude
@@ -499,11 +523,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          changed=$(git status --porcelain -- schema tests/wire/next tests/wire/prev)
+          changed=$(git status --porcelain -- schema tests/wire/next)
           if [ -n "$changed" ]; then
             echo "$changed"
-            git --no-pager diff --stat -- schema tests/wire/next tests/wire/prev
-            echo "::error::the generated code differs from what schema at the pin makes of the schema files: run cmake -P cmake/schema.cmake (or build the target schema_generate) and commit schema/gen, tests/wire/next/gen and tests/wire/prev/gen"
+            git --no-pager diff --stat -- schema tests/wire/next
+            echo "::error::the generated code differs from what schema at the pin makes of the schema files: run cmake -P cmake/schema.cmake (or build the target schema_generate) and commit schema/gen, and tests/wire/next/gen"
             exit 1
           fi
 

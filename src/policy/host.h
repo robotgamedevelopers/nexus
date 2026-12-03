@@ -35,10 +35,13 @@ public:
 
     // Returns a JSON value, or an empty string and an actionable error on failure.
     std::string decide(const std::string& bundlePath, const char* event, const std::string& context, std::string& why);
+    // How many decisions this host has been asked for: the seam a test counts Starlark evaluations through.
+    uint64_t decisions() const { return decisions_; }
 
 private:
     NexusPolicyHost* host_;
     std::string initError_;
+    uint64_t decisions_ = 0;
 };
 
 // A plan is validated in full before the caller executes its first command.
@@ -62,6 +65,10 @@ int longTurnSeconds(Host& host, const std::string& path);
 // kDefaultCreditsReuseSeconds.
 constexpr int kDefaultCreditsReuseSeconds = 300;
 int creditsReuseSeconds(Host& host, const std::string& path);
+// The server's timers and limits (policy/limits.h): the server policy's decide("server_limits"), the object of
+// config.json "server_limits" with the keys it names, as JSON text. Empty with `why` set when the policy fails;
+// parseServerLimits says whether the keys and values are good.
+std::string serverLimitsJson(Host& host, const std::string& path, std::string& why);
 
 // An empty Enter while the AI works with prompts queued (sync::ActionKind::TakeQueue): the server policy's
 // decide("take_queue") says whether the open turn stops and the queue goes as the next turn's one prompt, and the text
@@ -73,6 +80,12 @@ bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t q
 int textZoom(Host& host, const std::string& path, int current, int delta, int low, int high);
 // Returns an empty string when the bundle disables the fallback or returns an invalid model.
 std::string modelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
+    const std::string& account, const std::string& model);
+// Whether a model limit switches the session to modelAfterLimit's model by itself, the interrupted work going on there
+// at once (decide("switch_model_after_limit"), same context; stock: config.json fable_fallback_auto, true: Glenn,
+// 2026-12-02, "If you are out of fable on Claude, please automatically switch to opus."). False: the person's choice
+// is offered, as before. A policy that fails or answers anything but a bool reads false.
+bool switchModelAfterLimit(Host& host, const std::string& path, const std::string& aiName,
     const std::string& account, const std::string& model);
 std::string accountCommand(Host& host, const std::string& path, const std::string& current,
     const std::vector<std::string>& linked, const std::string& command, std::string& why);
@@ -102,10 +115,18 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
 // caller is nexus-server). Each dropped path goes to `dropped`.
 std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
     std::vector<std::string>* dropped = nullptr);
-// The wall of a driver started limited to its directory (`--limit cwd` in `argv`): writable, its own directory (`--cwd`),
-// its `--write-dir`s and the temporary directories (`temp`); readable, those, its `--read-dir`s and the read-only part
-// of `wall`; each only as far as `wall` already grants it; denied, its `--keep-out`s, even inside those. Never another AI's directory or the AIs' work root, which
-// `wall` grants every driver. Any other driver's wall is `wall` itself.
+// The temporary directory of the AI working in `cwd`, inside `tmpRoot` (the server's TMPDIR, resolved): a directory of
+// its own, `nexus-ai-<cwd's name>-<8 hex of cwd>`, never /tmp, /private/tmp or the login's whole temporary directory,
+// which every process of the login writes and other AIs' and the person's files sit in (owner's security sweep,
+// 2026-11-30: a stale scratchpad there held the person's keys, readable by every AI). Empty when either is not absolute.
+std::string aiTemp(const std::string& tmpRoot, const std::string& cwd);
+// The wall of every driver but an AI configured admin (`--no-sandbox`, which keeps `wall`), limited or not (an
+// allow-list; owner, 2026-11-30): writable, its own
+// directory (`--cwd`), its `--write-dir`s (each an extra directory named in ais.json for that AI) and the temporary
+// directories (`temp`); readable, those, its `--read-dir`s and the read-only part of `wall`; each only as far as
+// `wall` already grants it; denied, its `--keep-out`s, even inside those. Never another AI's directory or the AIs'
+// work root, which `wall`, the server's own, holds. The server passes as `temp` the AI's own temporary directory
+// (aiTemp) alone.
 ProcessWall limitedWall(const ProcessWall& wall, const std::vector<std::string>& argv,
     const std::vector<std::string>& temp);
 // The wall of a driver that is not the admin's (no `--no-sandbox` in `argv`) never writes the admin AI's directories
@@ -119,8 +140,7 @@ ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>
 // Why a driver that is not the admin's (no `--no-sandbox` in `argv`) may not start, or empty when it may: its `--cwd`
 // is `home` or a folder that holds it (compared as the file system resolves them). Its wall would then hold the
 // rest of the home directory beside its own files, so every AI but the admin works in a directory of its own.
-std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home);
-// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
+std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home);// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
 inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
 inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";
 inline constexpr const char* kWallDenyVariable = "NEXUS_WALL_DENY";

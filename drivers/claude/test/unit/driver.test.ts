@@ -21,6 +21,8 @@ import {
     assistant,
     blockStop,
     init,
+    messageStop,
+    moreText,
     kSubscription,
     openText,
     rateLimit,
@@ -452,7 +454,9 @@ void test('fresh and resumed harnesses receive their standing instructions and o
     }
 });
 
-void test('fresh and resumed primary sessions use only the initial session context', async () => {
+void test('fresh and resumed primary sessions use only the initial session context and the file-access rule', async () => {
+    // The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden") is every session's, the primary too.
+    const rule = readFileSync(new URL('../../../../rpc/nexus_rpc/file-access-rule.txt', import.meta.url), 'utf8').trim();
     for (const resume of [undefined, 'existing']) {
         const args = parseArguments(['--account', 'main', '--cwd', '/work', '--primary-context-fd', '3']);
         assert.ok(!('error' in args));
@@ -462,7 +466,7 @@ void test('fresh and resumed primary sessions use only the initial session conte
         const driver = new Driver(host, { ...args, startupContext: context, ...(resume ? { resume } : {}) });
         driver.start();
         await settle();
-        assert.equal(host.harness.start.startupContext, context);
+        assert.equal(host.harness.start.startupContext, `${context}\n\n${rule}`);
     }
 });
 
@@ -624,13 +628,15 @@ void test('the usage limit fails the turn with its cause; the driver goes on', a
     assert.equal(e.code, 'usage-limit');
     assert.equal(e.turn, 1);
     assert.ok(e.cause.includes(said));
+    // The reset time Claude's words name, in the host's zone (New York, EST) since they name none: 4 am is 9:00 UTC.
+    assert.equal(e.resets_at, Date.UTC(2026, 10, 14, 9) / 1000);
     assert.deepEqual(out[1], { kind: 'done', turn: 1, outcome: 'error',
         usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 5, cache_write_tokens: 0 } });
     assert.equal(host.exitCode, undefined);
 });
 
 void test('a reported Fable cap is a model choice; a transient throttle stays an ordinary error', async () => {
-    for (const [message, code] of [['Fable limit reached', 'model-limit'], ['Too many requests', 'harness']] as const) {
+    for (const [message, code] of [['Fable limit reached', 'model-limit'], ['Too many requests', 'rate-limit']] as const) {
         const { host, driver } = await started();
         driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
         await settle();
@@ -641,9 +647,45 @@ void test('a reported Fable cap is a model choice; a transient throttle stays an
     }
 });
 
+void test('"switch to another model" is a model limit, whatever window the rejection names (Glenn, 2026-12-02)', async () => {
+    // The text Claude gave when Fable's credits ran out on an account with credits on its other models.
+    const said = 'You\'re out of usage credits. Switch to another model to continue.';
+    for (const window of [undefined, 'seven_day_fable', 'seven_day_opus', 'overage'] as const) {
+        const { host, driver } = await started();
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+        await settle();
+        host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: said }], 'rate_limit'),
+            ...(window ? [rateLimit(S, { status: 'rejected', rateLimitType: window })] : []),
+            result(S, { isError: true, result: said, cost: 0 }));
+        await settle();
+        const e = errorOf(host.take());
+        assert.equal(e.code, 'model-limit', `window ${window ?? 'none'}`);
+        assert.equal(e.resets_at, undefined);
+    }
+    // Out of usage credits with no word of another model stays the account's limit.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'You\'re out of usage credits.' }], 'rate_limit'),
+        result(S, { isError: true, result: 'You\'re out of usage credits.', cost: 0 }));
+    await settle();
+    assert.equal(errorOf(host.take()).code, 'usage-limit');
+});
+
+void test('an overloaded provider is a throttle, not a failure to recover from', async () => {
+    // Owner, 2026-11-30: "I would like you to avoid doing things like refreshing the token twice or anything else like that."
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'Overloaded' }], 'server_error'),
+        result(S, { isError: true, result: 'Overloaded', cost: 0 }));
+    await settle();
+    assert.equal(errorOf(host.take()).code, 'rate-limit');
+});
+
 void test('the rejected subscription window scopes a failed turn, even when it follows the assistant error', async () => {
     for (const [window, code] of [['five_hour', 'usage-limit'], ['seven_day_fable', 'model-limit'],
-        ['seven_day_opus', 'harness']] as const) {
+        ['seven_day_opus', 'rate-limit']] as const) {
         const { host, driver } = await started();
         driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
         await settle();
@@ -684,6 +726,39 @@ void test('out of credits: the usage limit carries when the rejected window rese
     const m = errorOf(host.take());
     assert.equal(m.code, 'model-limit');
     assert.equal(m.resets_at, undefined);
+});
+
+void test('out of credits: with no rejected window, the reset time is the one Claude\'s message names, with its zone', async () => {
+    // Glenn, 2026-12-01: "Aurora is out of credits. I'd love to see when she resets!" The server log of that day:
+    // "rate_limit: You've hit your weekly limit · resets Dec 3 at 12am (America/New_York)".
+    const cases: [string, number | undefined][] = [
+        ['You\'ve hit your weekly limit · resets Dec 3 at 12am (America/New_York)', Date.UTC(2026, 11, 3, 5) / 1000],
+        ['You\'ve hit your session limit · resets 5pm (Europe/London)', Date.UTC(2026, 11, 1, 17) / 1000],
+        ['You\'ve hit your weekly limit · resets soon', undefined],
+        ['You\'ve hit your weekly limit · resets Dec 3 at 12am (Mars/Olympus_Mons)', undefined],
+    ];
+    for (const [said, resets] of cases) {
+        const { host, driver } = await started();
+        host.nowMs = Date.UTC(2026, 11, 1, 15);
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+        await settle();
+        host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: said }], 'rate_limit'),
+            result(S, { isError: true, result: said, cost: 0 }));
+        await settle();
+        const e = errorOf(host.take());
+        assert.equal(e.code, 'usage-limit', said);
+        assert.equal(e.resets_at, resets, said);
+    }
+    // The rejected window's own time comes first.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    const said = 'You\'ve hit your weekly limit · resets Nov 14 at 4am (America/New_York)';
+    host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: said }], 'rate_limit'),
+        rateLimit(S, { status: 'rejected', rateLimitType: 'seven_day', resetsAt: 1796090400 }),
+        result(S, { isError: true, result: said, cost: 0 }));
+    await settle();
+    assert.equal(errorOf(host.take()).resets_at, 1796090400);
 });
 
 void test('a login that fails ends the turn and the driver with no-credential', async () => {
@@ -751,6 +826,28 @@ void test('whole characters: a pair split across deltas is written together', as
     const texts = host.take().flatMap((m) => (m.kind === 'text' ? [m.delta] : []));
     assert.deepEqual(texts, ['hi ', face + '!']);
     assert.ok(texts.every((t) => t.isWellFormed()));
+});
+
+void test('a content_block_stop mid-word does not split the reply into two text blocks', async () => {
+    // Claude closes a content block in the middle of a word and continues it in the next one
+    // ("sc" | "oring"). That stop is not a paragraph: one text block is stored, so the window
+    // has no second entry to draw a gap between.
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
+    await settle();
+    host.harness.emit(
+        ...openText(S, 'm1', 'her count needs the sc'),
+        blockStop(S),
+        ...moreText(S, 'oring receipts'),
+        messageStop(S),
+        result(S),
+    );
+    await settle();
+    assert.deepEqual(host.take().flatMap((m) => (m.kind === 'text' || m.kind === 'text-end' ? [m] : [])), [
+        { kind: 'text', turn: 1, delta: 'her count needs the sc' },
+        { kind: 'text', turn: 1, delta: 'oring receipts' },
+        { kind: 'text-end', turn: 1 },
+    ]);
 });
 
 void test('a subagent\'s stream is dropped; Claude\'s messages after a turn\'s result never reach that turn but wake the AI', async () => {
@@ -1133,7 +1230,7 @@ function mail(start: HarnessStart): NativeSend {
     return send;
 }
 
-void test('nexus_bus_send from a turn the harness began itself, with no Nexus turn open, sends as the last turn', async () => {
+void test('nexus_bus_send from a turn the harness began itself, with no nexus turn open, sends as the last turn', async () => {
     const {host, driver} = await started();
     driver.feed(line({kind: 'server', features: ['native-bus']}));
     driver.feed(line({kind: 'send', turn: 1, prompt: 'start a background agent'}));
@@ -1179,7 +1276,7 @@ void test('nexus_bus_send is refused before any turn, without native-bus, while 
         assert.match(r.error, why);
         assert.ok(!host.take().some(m => m.kind === 'bus-send'));
     };
-    const live = /live Nexus session/;
+    const live = /live nexus session/;
 
     // Before the server has sent a turn: nothing to send as.
     const first = await started();
@@ -1497,7 +1594,7 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
         assert.ok(schema['to']?.safeParse(to).success, to);
     for (const to of ['a/b', 'nexus/', 'nexus/a/b', '/rowan', 'rowan/', 'a'.repeat(129), '-rowan', ''])
         assert.ok(!schema['to']?.safeParse(to).success, to);
-    assert.match(nativeBusTool(send).description, /an AI outside Nexus in your message bus roster/u);
+    assert.match(nativeBusTool(send).description, /an AI outside nexus in your message bus roster/u);
 
     const over = await nativeBusTool(send, legacy, () => true).handler(reply, {});
     assert.deepEqual(legacyCalls, [reply]);

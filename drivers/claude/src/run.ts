@@ -93,8 +93,8 @@ export function readStartupContext(args: Arguments): Extract<DriverMessage, { ki
     } catch {
         return { kind: 'error', code: 'other',
             cause: args.primarySession ? 'Could not read the initial session context' : 'Could not read the AI startup context',
-            fix: args.primarySession ? 'Check the initial session launcher on the Nexus server.'
-                : 'Check the AI definition and its configured home files on the Nexus server.' };
+            fix: args.primarySession ? 'Check the initial session launcher on the nexus server.'
+                : 'Check the AI definition and its configured home files on the nexus server.' };
     }
     return undefined;
 }

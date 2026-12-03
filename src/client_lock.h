@@ -22,6 +22,8 @@
 #include <mutex>
 #include <string>
 
+#include "ui_settings.h"
+
 namespace nexus {
 
 enum class LockState {
@@ -102,10 +104,11 @@ inline constexpr LockInput kLockInput = LockInput::KeyOrClick;
 #endif
 
 // What the lock screen says: one line for the reason, and what to do. `method` names the system's authentication
-// ("Touch ID or your password", "Windows Hello"). Nothing of nexus's content.
-std::string lockTitle(LockState state);
+// ("Touch ID or your password", "Windows Hello"). Nothing of nexus's content. The words are `words`' lock_* (ui_text;
+// docs/ui-configuration.md), the shipped profile's by default; only the text is the profile's, never when it locks.
+std::string lockTitle(LockState state, const UiText& words = UiText{});
 std::string lockMessage(LockState state, LockReason why, const std::string& method, const std::string& detail,
-                        LockInput input = kLockInput);
+                        LockInput input = kLockInput, const UiText& words = UiText{});
 
 // The systems' codes, mapped to the lock's terms. Each platform file checks the numbers against its SDK
 // (static_assert), so a change there fails the build rather than the lock.

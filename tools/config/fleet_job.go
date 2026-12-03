@@ -72,7 +72,7 @@ func profile(dir, name string) (jobProfile, string, error) {
 	}
 	if p.bootstrap() {
 		if !hostDigest.MatchString(p.ReleaseSHA256) {
-			return p, "", errors.New("Nexus bootstrap needs a pinned release SHA-256")
+			return p, "", errors.New("nexus bootstrap needs a pinned release SHA-256")
 		}
 		for _, file := range []string{"release.tar.gz", "release.evidence"} {
 			if err := ownerPath(filepath.Join(base, file), false); err != nil {
@@ -80,7 +80,7 @@ func profile(dir, name string) (jobProfile, string, error) {
 			}
 		}
 	} else if p.ReleaseSHA256 != "" {
-		return p, "", errors.New("releaseSHA256 belongs to a Nexus bootstrap")
+		return p, "", errors.New("releaseSHA256 belongs to a nexus bootstrap")
 	}
 	for _, step := range p.plays() {
 		if !jobName.MatchString(step) || step == "up" || step == "requirements" || step == "nexus-bootstrap" && !p.bootstrap() {
@@ -124,7 +124,7 @@ func (p jobProfile) missing(dir, actor, name string) string {
 		return grant
 	}
 	if p.bootstrap() {
-		return "" // fleet.up.PROFILE covers only the built-in Nexus enrollment.
+		return "" // fleet.up.PROFILE covers only the built-in nexus enrollment.
 	}
 	for _, play := range p.plays() {
 		if grant := "fleet." + play + "." + name; !capabilities.Granted(filepath.Dir(dir), actor, grant) {

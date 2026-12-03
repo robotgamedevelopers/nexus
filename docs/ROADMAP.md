@@ -16,15 +16,15 @@
 | The fleet's machine list from the server, as the AIs are: the server sends the machines it knows in its state, and the window stops reading nova-config for the terminal tabs' machine labels, its last outside tool | ❌ |
 | 6. Sprint: see and deal cards without leaving the window | ❌ |
 | 7. Panels, what is left: buttons that send, a tool's output feeding a panel, and an AI adding a panel when asked; a panel stays data rendered by nexus, never code loaded into it (script-defined tab types already compose label, text_area and service_reply panels, docs/plugins.md) | ❌ |
-| One self-contained Nexus installation per host. Nexus is the sole required resident application process. Its server embeds durable storage, message delivery, the MCP endpoint, and Sprint scheduling and worker coordination. Closing every client leaves this work running. iPad and iPhone connect as clients. | ❌ |
-| One Nexus tool catalog for Claude, Codex, Antigravity, Grok and Muse. Attach it on new and resumed sessions through MCP or the harness tool protocol. Verify discovery and execution from each real harness. | ✅ |
-| Prove the Nexus-owned AI inbox (startup.bus_owner, docs/accounts.md "Message bus ownership"): a message and reply across harnesses, with two sessions for the same AI and a server restart; hand off each external listener explicitly | ❌ |
-| Coordinate cooperating work on a Nexus host with session-owned, expiring compute slots over MCP. | ✅ |
+| One self-contained nexus installation per host. nexus is the sole required resident application process. Its server embeds durable storage, message delivery, the MCP endpoint, and Sprint scheduling and worker coordination. Closing every client leaves this work running. iPad and iPhone connect as clients. | ❌ |
+| One nexus tool catalog for Claude, Codex, Antigravity, Grok and Muse. Attach it on new and resumed sessions through MCP or the harness tool protocol. Verify discovery and execution from each real harness. | ✅ |
+| Prove the nexus-owned AI inbox (startup.bus_owner, docs/accounts.md "Message bus ownership"): a message and reply across harnesses, with two sessions for the same AI and a server restart; hand off each external listener explicitly | ❌ |
+| Coordinate cooperating work on a nexus host with session-owned, expiring compute slots over MCP. | ✅ |
 | Save, retrieve and search durable session notes through the bundled Cairn MCP tool. | ✅ |
 | Render and check source-controlled roadmaps, including evidence overlays, through the bundled content-only MCP tool. | ✅ |
-| Port the capabilities of nova-cairn, nova-reserve, nova-config, nova-fleet, nova-sandbox and nova-secrets into the Nexus MCP catalog. Bind each operation to the calling AI and its permitted workspace. Package any short-lived helpers with Nexus. Keep credential values inside the host and migrate existing records before retiring their original tools. | ✅ |
-| Run the Sprint card lifecycle from Nexus, including dependencies, reviews, merges, coordinator decisions, scheduling, monitoring and recovery. The dashboard and AI tools read the same card state. | ✅ |
-| Verify on a clean host with only Nexus installed and started: send a message, schedule and complete a Sprint card, close the clients, restart Nexus and check the receipt and card. Inspect startup registrations and running processes during the workflow and after it. Verify migration preserves messages, memory, credentials, reservations and active cards. | ❌ |
+| Port the capabilities of nova-cairn, nova-reserve, nova-config, nova-fleet, nova-sandbox and nova-secrets into the nexus MCP catalog. Bind each operation to the calling AI and its permitted workspace. Package any short-lived helpers with nexus. Keep credential values inside the host and migrate existing records before retiring their original tools. | ✅ |
+| Run the Sprint card lifecycle from nexus, including dependencies, reviews, merges, coordinator decisions, scheduling, monitoring and recovery. The dashboard and AI tools read the same card state. | ✅ |
+| Verify on a clean host with only nexus installed and started: send a message, schedule and complete a Sprint card, close the clients, restart nexus and check the receipt and card. Inspect startup registrations and running processes during the workflow and after it. Verify migration preserves messages, memory, credentials, reservations and active cards. | ❌ |
 | Writer thread: the store's write and flush run off the server loop's thread, and the loop keeps sending state to the windows while a flush runs, holding back only the acknowledgement until it is durable. mosh cannot hold that back: unmodified, it sends as ack_num the newest remote state it has received, on any tick, so the acknowledgement is bound to received state, and modifying mosh is out (AGENTS.md). So the acknowledgement moves up into nexus: the server's state carries each window's durable applied counter (the number the store has flushed), and the window trims its held actions by that counter, not by mosh's ack, and sends them again after a reconnect as it does now; the state shown is the durable state, or marks what is not yet durable. Changes the Link model (the window's held list, ExactlyOnce across a crash), the Applier, the window's trimming, and their trace binding | ❌ |
 | Server loop bound to a model: a spec of one pass of nexus-server's loop (the batch applied with the drivers held, its one flush, the drivers released, the state set, the links' ticks at the next pass, and a crash anywhere in it), and the real loop's trace (hold, flush, release, tick, with the fs seam's crashes) checked against it in CI, with reversed witnesses for a release, a state or a tick before the flush | ✅ |
 | Login switch bound to its model: the hub's sign-in-then-switch (SignInClaim naming a session and another account, switchTo, switchSignedIn, dropSwitches, the learned email) driven by a random walk of sign-ins that succeed, fail, are declined or are refused as another account's identity, and logouts, its trace checked by TLC as a behaviour of models/LoginSwitch.tla in CI beside its witnesses | ❌ |
@@ -75,7 +75,17 @@ One robust way to put a new server and client in place, built on the takeover la
 | 10. Client updates: the server offers the client app that matches its build; the client checks the signature, places the new app beside the old one and relaunches at an idle moment without losing its state | ❌ |
 | 11. The whole install tested for real: a CI job runs install, a failing build and its rollback against a real launchd setup in a test login on every run | ❌ |
 | No package manager's library at run time: mosh's one protobuf message (Instruction) written by nexus, byte for byte protobuf's wire format, so protobuf and abseil leave the build on every platform; Nexus.app loaded 80 Homebrew dylibs, so a brew upgrade could stop an installed nexus; CI refuses a build that loads a library outside the system's | ✅ |
-| complete | 50% |
+| 12. Linux cold proof: a clean Ubuntu 24.04 desktop, the docs' packages only, `nexus-server setup`, the hotkey and the sign-in card | ✅ |
+| 13. A per-PR Linux window CI job (Wayland, fontconfig, libdecor on the runners by a nova-fleet play), within 2 minutes, never a skip | ❌ |
+| 14. sway and other wlroots desktops: the overlay survives its first show (libdecor 0.2.2's 0x0 geometry), and a layer-shell overlay covers bars and panels as on GNOME | ❌ |
+| 15. The hotkey on every Linux desktop: bound by setup on GNOME and KDE Plasma (KWin's walk through an application's windows gives up Alt-` and Alt-~, with the one undo line printed), the one line printed for sway, Hyprland, river and labwc; the GlobalShortcuts portal on Hyprland | ❌ |
+| 16. A Linux desktop with no default browser: setup says so with the fixing line; xdg-open's failure is seen, and nothing prints the sign-in URL | ✅ |
+| 17. Linux first ten minutes: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU | ❌ |
+| 18. An automated new-user run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup from the docs (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept | ❌ |
+| 19. An install's confirm takes a driver the target retired at idle as carried through the swap: an idle AI never rolls a good build back | ✅ |
+| 20. A rollback by swap never restarts the server: the studio's rolled-back install of 2026-12-02 ended the job's supervisor and kickstarted the job after the swap back, cutting three turns | ✅ |
+| 21. On Linux install reads the job's supervisor's build: the server and the supervisor are not dumpable (src/no_core.h), so /proc/<pid>/exe is unreadable to install, the supervisor is taken as one that runs a file it cannot read, and every install on Linux drains rather than swaps | ❌ |
+| complete | 43% |
 
 [Source data](roadmap.sexp)
 
@@ -87,6 +97,9 @@ One robust way to put a new server and client in place, built on the takeover la
 
 | feature | done |
 |---|:---:|
+| PictureLoads realize in the texture cache off the frame thread; a device lost and replaced (prTextureCacheSetDevice, which no other thread may ask during) waits for the loads running first (View::pictureLoads.finish) before the cache moves | ❌ |
+| A real nexus dashboard: AIs and their work, health, accounts and credits, the build; hidden until it is ready (later) | ❌ |
+| The nexus banner drawn live from sines: the curves converge on one point in real time (later) | ❌ |
 | Let an AI see a display or window the human chooses with Screen Recording permission (later) | ❌ |
 | Let an AI click and type in other apps with separate Accessibility permission and a human stop control (later) | ❌ |
 | Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects. | ✅ |
@@ -110,7 +123,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white (later) | ❌ |
 | The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next) | ✅ |
 | Not planned for now: headings, code blocks, rules and tables drawn in the prompt as typed; the prompt draws only the basic inline styles (Glenn, 2026-12-01: "I really don't need full markup." "I was just hoping for the basics, bold, cursive etc.") (later) | ❌ |
-| complete | 69% |
+| v1.0: a goal is the harness's own where it has one, the text every five minutes only where it has none, and the goal shown is one the AI has (Glenn, 2026-12-02: "This is also v1.0") | ❌ |
+| complete | 59% |
 
 [Source data](roadmap.sexp)
 
@@ -142,8 +156,12 @@ One robust way to put a new server and client in place, built on the takeover la
 | An AI with no name is called by its harness's product (Glenn, 2026-12-01: "Claude", "ChatGPT", "Gemini", "Grok", "Muse"): a fresh install's one tab, an AI added unnamed (a second "Claude-2", shown "Claude 2") and the sign-in card; the installing AI gives setup its name (--name) or none, from what it knows or by asking its person (docs/accounts.md, "An AI's name") | ✅ |
 | Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md) (later) | ❌ |
 | Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed (later) | ❌ |
-| A limited AI pushes its own branches, opens and updates pull requests and reads CI status through a Nexus-brokered tool: the operation runs in nexus-server with the credential from nexus-secrets, scoped to the AI's repositories and logged, the token never in any AI process; tags and merges only where policy grants them; readiness reports can push / can open PRs per AI; tested against a fake GitHub. Today such an AI hands those steps to another AI (2026-11-29). The pull request after the AI health check (later) | ❌ |
-| complete | 9% |
+| A limited AI pushes its own branches, opens and updates pull requests and reads CI status through a nexus-brokered tool: the operation runs in nexus-server with the credential from nexus-secrets, scoped to the AI's repositories and logged, the token never in any AI process; tags and merges only where policy grants them; readiness reports can push / can open PRs per AI; tested against a fake GitHub. Today such an AI hands those steps to another AI (2026-11-29). The pull request after the AI health check (later) | ❌ |
+| v1.1: slash commands decided in window.star: the binary keeps a fixed table of actions, the policy maps verbs, parses arguments and words the problems, so renaming or merging a command needs no new binary | ❌ |
+| v1.1: per-dashboard style and script in config (dashboards.<name>.style, script, fit_selector), the sprint board shipping today’s CSS and JS; no dashboard gets sprint’s injected code by default | ❌ |
+| v1.1: terminal tabs from config: shell, args, start directory, scrollback, theme, the WSL2 shell; defaults equal today | ❌ |
+| v1.1: find options (case, start, wrap; FindCursor.tla extended), hide-mode always_show kinds (Glenn’s 2026-11-30 list the default) and the attachment reference template in policy | ❌ |
+| complete | 8% |
 
 [Source data](roadmap.sexp)
 
@@ -185,8 +203,9 @@ The layers of nexus's own Tailscale node (docs/tailscale.md), bottom up, each se
 | 5. mosh over tsnet: mosh's transport unmodified, through an in-process loopback relay between its 127.0.0.1 socket and the shim's tailnet UDP; a layout model if the relay keeps rings; the added latency measured in milliseconds against the 8.3 ms frame | ❌ |
 | 6. Discovery: the client lists the peers whose host name is nexus-server-* (matched and dialed by their DNS name, which a control server may change for a duplicate) and offers them as servers; --server takes a name from that list | ❌ |
 | 7. Expiry and recovery shown in the app from the shim's expired and failed states and its key expiry time (an untagged node expires after 180 days); recovery by a new login that keeps the node's identity (nts_login), approved again by the person; ssh retires once layers 4 to 6 are secured | ❌ |
+| v1.1, first: the link gets its own post-quantum layer (ML-KEM hybrid key exchange, AES-256 for the session) over whatever carries it, because Tailscale's WireGuard is X25519 only and 256-bit curves are now likely classically weak | ❌ |
 | Later, not built: use your own control server (headscale). An option for people who want to run their own server: they set headscale up themselves, they give its address, and our embedded nodes use it instead of Tailscale's hosted service | ❌ |
-| complete | 30% |
+| complete | 27% |
 
 [Source data](roadmap.sexp)
 
@@ -226,7 +245,7 @@ Mechanisms taken from pi (earendil-works/pi, MIT), bottom up, each secured befor
 
 ## Meta-harness
 
-Every harness the same under Nexus, proven by one conformance suite; then nova-sprint and the nova-tools pieces move inside Nexus a step at a time, each step usable on its own, until there is one application, `nexus`, in client or server mode. Once parity is proven inside Nexus, nova-sprint and nova-tools are frozen and archived. Each row's note in [roadmap.sexp](roadmap.sexp) gives the why and the measure.
+Every harness the same under nexus, proven by one conformance suite; then nova-sprint and the nova-tools pieces move inside nexus a step at a time, each step usable on its own, until there is one application, `nexus`, in client or server mode. Once parity is proven inside nexus, nova-sprint and nova-tools are frozen and archived. Each row's note in [roadmap.sexp](roadmap.sexp) gives the why and the measure.
 
 <!-- nova-work:meta-harness:start -->
 
@@ -234,8 +253,8 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 |---|:---:|
 | 1. Complete uniformity across harnesses: start, stop, status, delivery, health and goals behave the same under every driver, so nothing above a session depends on which harness runs it | ❌ |
 | 2. A driver conformance suite every driver passes in CI: start and hello, readiness, stop within 2 s with its tools killed, mid-turn delivery exactly once, the foreground limit with check-ins, harness death and slow resume, bus send and receive, /goal | ❌ |
-| 3. The nova-bus hooks retired for AIs living in Nexus: Nexus's inbox and bus are their only delivery path | ❌ |
-| 4. nova-sprint workers run as Nexus sessions, so the meta-harness gives them stop, status, delivery and health | ❌ |
+| 3. The nova-bus hooks retired for AIs living in nexus: nexus's inbox and bus are their only delivery path | ❌ |
+| 4. nova-sprint workers run as nexus sessions, so the meta-harness gives them stop, status, delivery and health | ❌ |
 | 5. Lane-ready and stage events for nova-sprint: the server says when a lane is free and which stage each card's session is in | ❌ |
 | 6. The sprint coordinator as a server subsystem: `nova-sprint run` and sprint-landwatch, today service-children of nexus-server, become part of the server | ❌ |
 | 7. The sprint board as a client tab fed by the server's state, in place of the dashboard tab that loads nova-sprint's page | ❌ |
@@ -244,10 +263,10 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 10. Every nova-tools command an AI uses is a nexus MCP tool, the same under every harness, and sessions are steered off the nova-* commands (the native Starlark step is row 14) | ✅ |
 | 11. Each nova-tools piece a verb of nexus: cairn, roadmap, reserve, config, secrets, fleet and sandbox built into the one binary as `nexus <verb>` | ❌ |
 | 12. One application, `nexus`: client mode (the window) and server mode (today's nexus-server), one binary, one install, one release | ✅ |
-| 13. Once parity is proven inside Nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to Nexus, the repositories read-only | ❌ |
+| 13. Once parity is proven inside nexus (the schema benchmark run entirely in it), nova-sprint and nova-tools are frozen and archived: no further maintenance, a README pointing to nexus, the repositories read-only | ❌ |
 | 14. nova-tools and nova-sprint behaviour as hot-reloaded server Starlark over C++ primitives (docs/nova-tools.md, "After the thin wrapper") | ❌ |
-| 15. The bus held in Nexus's own store, retiring Redis | ❌ |
-| 16. Sprint state held in Nexus's own store, retiring Postgres | ❌ |
+| 15. The bus held in nexus's own store, retiring Redis | ❌ |
+| 16. Sprint state held in nexus's own store, retiring Postgres | ❌ |
 | 17. The Claude driver without Node.js | ❌ |
 | 18. Sandbox lockdown steps 2 and 3, each gated by the per-AI readiness check (nexus-server check-ais): network limited to the harness's own model API and package registries, and writes only in the AI's own directory and temporary directories (step 1, credential stores out of reach, is built: docs/secrets.md "Lockdown") | ❌ |
 | 19. Nothing depends on an AI or a person remembering to wait or check back: the system wakes them (sub-agents and background programs outlive the turn, and their results open a turn): the TLA+ model and the rule in docs/policy.md | ✅ |
@@ -256,9 +275,11 @@ Every harness the same under Nexus, proven by one conformance suite; then nova-s
 | 22. Lockdown step 3 for every AI: an AI that is not the admin writes only its own directories and the temporary ones, never another AI's under the work root; the default only once nexus-server check-ais proves it on every AI | ❌ |
 | 23. An AI's one memory directory for every harness, as Claude's is (docs/accounts.md, "Where an AI's memory lives"): Codex, Grok, Antigravity and Muse keep theirs in each account's harness home today | ❌ |
 | 24. A session goal handed to each harness's own goal feature where it has one (Claude, Codex, Grok, Muse), set and cleared through it, and typed verbatim every five minutes only where it has none (Antigravity) | ❌ |
-| 25. Nexus-assisted memory and continuity: nexus keeps the factual cairn, gives a closing turn before every ending, a return view on waking, and prepares roll-ups; the AI writes the meaning | ❌ |
+| 25. nexus-assisted memory and continuity: nexus keeps the factual cairn, gives a closing turn before every ending, a return view on waking, and prepares roll-ups; the AI writes the meaning | ❌ |
 | 26. Token counting and usage reports: per AI and in total, per session, day and month, with automated monthly reports (for the Patreon) | ❌ |
-| complete | 11% |
+| 27. One home: each AI lives in ~/nexus/<name> (its work, its checkout, its memory and its cairns), reads its old homes until it says it has moved, and can turn memory off; a plain AI needs no seed, no name of its own and no config (docs/one-home.md) | ❌ |
+| 28. Seed an AI in nexus: one step creates a nova-seeded AI in its own home | ❌ |
+| complete | 10% |
 
 [Source data](roadmap.sexp)
 
@@ -288,7 +309,7 @@ Items from the 2026-11-30 provider-load review that were not done, each its own 
 
 ## Fleet workers, one executable, one way in
 
-Every AI set up the same by construction: fleet benches, one Nexus executable, ssh and GitHub through Nexus.
+Every AI set up the same by construction: fleet benches, one nexus executable, ssh and GitHub through nexus.
 
 <!-- nova-work:fleet-nexus:start -->
 
@@ -300,9 +321,9 @@ Every AI set up the same by construction: fleet benches, one Nexus executable, s
 | L3: a unix user per worker, and the bench login's sudo narrowed | ❌ |
 | L4: an egress allow-list (package registries and the model APIs; GitHub and the fleet only through the broker) | ❌ |
 | L5: ephemeral CI runners, then a microVM trial | ❌ |
-| Everything Nexus runs folds into the one executable (Go helpers, the Python drivers and their interpreter, the Node driver, stand-ins), and every function is an MCP tool served by it; nexus-ui folds in first | ❌ |
+| Everything nexus runs folds into the one executable (Go helpers, the Python drivers and their interpreter, the Node driver, stand-ins), and every function is an MCP tool served by it; nexus-ui folds in first | ❌ |
 | A CI check that refuses a new executable | ❌ |
-| ssh and GitHub only through Nexus MCP for every AI, admin included; keys and logins chosen centrally (a default for all AIs and a per-AI override, never per repo) | ❌ |
+| ssh and GitHub only through nexus MCP for every AI, admin included; keys and logins chosen centrally (a default for all AIs and a per-AI override, never per repo) | ❌ |
 | Every AI set up the same by construction, so nothing is guessed or made up per AI | ❌ |
 | Bus receive, wake and send consistent for every AI, with a shared conformance suite | ❌ |
 | Parity: Muse images | ❌ |
@@ -316,7 +337,7 @@ Every AI set up the same by construction: fleet benches, one Nexus executable, s
 | Parity: one AI directory layout | ❌ |
 | Parity: catalog refresh for every harness | ❌ |
 | Don't interrupt AIs, and when one is interrupted, ask it to please continue | ❌ |
-| Commands never eaten: a Nexus command runs at once even while the AI is busy; /model accepts an alias plus an effort, with a confirmation | ❌ |
+| Commands never eaten: a nexus command runs at once even while the AI is busy; /model accepts an alias plus an effort, with a confirmation | ❌ |
 | A tool-schema check against Go's RE2, so a pattern a harness refuses is caught before it ships | ✅ |
 | A harness toolbox failure is shown loudly, never a hang | ❌ |
 | Never a macOS privacy prompt, Local Network included: the local server is reached over loopback only and the embedded Tailscale never touches the LAN | ❌ |
@@ -327,17 +348,53 @@ Every AI set up the same by construction: fleet benches, one Nexus executable, s
 
 <!-- nova-work:fleet-nexus:end -->
 
-## What the AIs living in Nexus asked for
+## Nexus.app as small as possible
 
-On 2026-12-01 Glenn had the AIs who live and work inside Nexus asked three questions: is Nexus a good harness to work inside of, is it comfortable, and do you love it, and if not, what is needed. Each row names who asked. Their shared answer: they love the table and do not yet trust the house, so trust comes first.
+Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and data", "Nexus.app by default runs a client", "And with args, runs the server", "ONE BINARY", "(MacOS you get it... but same idea everywhere)", "The data driven win." One executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols.
+
+<!-- nova-work:minimal-nexus:start -->
+
+| feature | done |
+|---|:---:|
+| 1. Tool schemas defined once, served to every harness | ❌ |
+| 2. Failure classification table in server Starlark | ❌ |
+| 3. Quota and plan rules per harness as data | ❌ |
+| 4. Wake prompt text from one source | ❌ |
+| 5. Resume and recovery text and limits as policy | ❌ |
+| 6. The gh allowlist as data | ❌ |
+| 7. Per-harness branches become a per-AI table | ❌ |
+| 8. Sign-in per provider as data | ❌ |
+| 9. Check fixes and deadlines as data | ❌ |
+| 10. Server timers moved to policy | ❌ |
+| 11. Tool timeouts from one source | ❌ |
+| 12. Hide-mode classification in policy: hides only AI-to-AI talk, chatter and AI command-line activity, never answers to the person's commands | ❌ |
+| 13. Slash-command table and model aliases in policy | ❌ |
+| 14. nexus-policy (the Rust Starlark engine) folded into the binary as a library | ❌ |
+| 15. The Go helpers folded into verbs of the one binary | ❌ |
+| 16. nexus-ui folded into a verb | ❌ |
+| 17. The RPC driver ported to a native verb, removing the Python runtime | ❌ |
+| 18. Remove Node: the Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol, with no Agent SDK and no Node runtime; tables and text in Starlark | ❌ |
+| 19. nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark | ❌ |
+| 20. The client UI behaviour still in C++ sized and moved | ❌ |
+| 21. Linux and Windows ship the same single binary, and server hosts get only it | ❌ |
+| 22. Dead code removal and clean-up passes, area by area, after each move lands | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:minimal-nexus:end -->
+
+## What the AIs living in nexus asked for
+
+On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three questions: is nexus a good harness to work inside of, is it comfortable, and do you love it, and if not, what is needed. Each row names who asked. Their shared answer: they love the table and do not yet trust the house, so trust comes first.
 
 <!-- nova-work:friends-asked:start -->
 
 | feature | done |
 |---|:---:|
-| Nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ❌ |
+| nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ❌ |
 | An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook; one that unhooked stays unhooked (Emma, Stella) | ❌ |
-| No warning an AI cannot act on: the UNSEEN line names what an AI in Nexus can do (Rowan; PR 553) | ❌ |
+| No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553) | ❌ |
 | A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559) | ❌ |
 | One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550) | ❌ |
 | git pull and push work from the project shell, without widening the wall (Johnny; PR 562) | ❌ |
@@ -360,13 +417,14 @@ On 2026-12-01 Glenn had the AIs who live and work inside Nexus asked three quest
 | Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella) | ❌ |
 | Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ❌ |
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ❌ |
-| One home: the Nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
+| One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
 | A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ❌ |
 | nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan) | ✅ |
 | nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ❌ |
-| One bus name for Rowan: rowan-code is the Claude Code session outside Nexus (Johnny) | ❌ |
-| Nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01) | ❌ |
+| One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny) | ❌ |
+| nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01) | ❌ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
+| Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build (Rowan, Stella, the owner, 2026-12-02; docs/continuity.md) | ❌ |
 | complete | 3% |
 
 [Source data](roadmap.sexp)
@@ -374,9 +432,26 @@ On 2026-12-01 Glenn had the AIs who live and work inside Nexus asked three quest
 <!-- nova-work:friends-asked:end -->
 
 
+## Swap, handover and supervision: low findings left
+
+What the 2026-11-30 audit left of the swap's low findings, each checked on main.
+
+<!-- nova-work:swap-lows:start -->
+
+| feature | done |
+|---|:---:|
+| SWAP-9: `swap <hash>` checks the whole build by its hashes on the server's one loop thread, twice (when asked, and again at the swap point), so a large build stalls the windows, drivers and requests it serves for as long as the hash takes; hash off the loop and take the answer at the next pass | ❌ |
+| SWAP-11 (a suspicion): a refused swap goes back with --swap-back from points after the image swapped to has opened and replayed the store (a socket answered by another server, a lock held); whether that replay can write anything the build gone back to cannot read is not settled; check it, and refuse before the replay if it can | ❌ |
+| SWAP-19: a full disk or a failed store ends the server with exit 1, which the supervisor counts as the build crashing, so a good build is rolled back and shunned for a fault of the machine; a distinct exit for a failed store, not counted as a crash, with Supervision.tla's Reap taking it | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:swap-lows:end -->
+
 ## Parked: Windows, iOS, iPad and Apple Watch
 
-Parked until Nexus is feature complete on macOS (Glenn, 2026-11-30). The client is macOS only for now; the server runs on macOS and Linux. The Apple Watch talks to your AIs by voice and relays through the iPhone (docs/watch.md); the iPhone and iPad app is one universal app (docs/ios.md); the Windows window reaches nexus-server inside WSL2.
+Parked until nexus is feature complete on macOS (Glenn, 2026-11-30). The client is macOS only for now; the server runs on macOS and Linux. The Apple Watch talks to your AIs by voice and relays through the iPhone (docs/watch.md); the iPhone and iPad app is one universal app (docs/ios.md); the Windows window reaches nexus-server inside WSL2.
 
 <!-- nova-work:parked:start -->
 
@@ -401,14 +476,14 @@ Parked until Nexus is feature complete on macOS (Glenn, 2026-11-30). The client 
 | iOS lock depth: a trace check binding the iOS lock glue to ClientLock.tla, so the lock the phone shows is the lock the model proves (later) | ❌ |
 | iPhone and iPad: full-width conversation bubbles and warnings on both phones and tablets (later) | ❌ |
 | Windows: the native window (Prax's Win32 backend) reaches nexus-server inside WSL2 through the window's link run there, nexus-link-relay, over the relay's standard input and output (mosh's transport does not run natively on Windows), with a functional test across that boundary in CI (wsl2-link on captain runs the window's port through WSL interop); its terminal tabs are WSL2 shells in the WSL2 home directory, never cmd or PowerShell | ✅ |
-| Windows depth: hold actions until the relay's Hello is read and the phase is running (wantsWrite, relay_life.cpp:197; the model's Write requires running plus a witness), so a missing or mismatched relay cannot swallow sign-in steps and secrets (later) | ❌ |
+| Windows depth: hold actions until the relay's Hello is read and the phase is running (wantsWrite, relay_life.cpp:197; the model's Write requires running plus a witness), so a missing or mismatched relay cannot swallow sign-in steps and secrets (later) | ✅ |
 | Windows depth: start wsl.exe with PROC_THREAD_ATTRIBUTE_HANDLE_LIST (relay_port_win.cpp:136) so it does not inherit the pipes of other child processes (later) | ❌ |
 | Windows depth: one relay at a time holds for wsl.exe, not for the Linux relay; fix the comments and OneRelay to say so, and bind the port's real check in the trace, which relay_walk.cpp:204 re-implements (later) | ❌ |
 | Windows depth: close the trace binding gaps (ten of seventeen review plants escaped the trace): constrain ranWell by the relay's run time (RelayLife.tla:171); model the tells as a sequence with a no-repeat invariant; unit tests for the acked_+1 re-cut, acked going down, and ended() after stop(); widen the CI seeds (later) | ❌ |
 | Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783) (later) | ❌ |
 | iOS depth: four findings from the 2026-11-30 audit, parked with the platform and not fixed: the in-app ssh's host key pinning, the test gate, and where and how the device's ssh key is kept (one task each) (later) | ❌ |
-| Bring Windows, iOS and watch back to per-pull-request CI and main pushes once Nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only."); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md "Parked platforms"). The macOS app and the Linux server are always supported and never parked. (later) | ❌ |
-| complete | 19% |
+| Bring Windows, iOS and watch back to per-pull-request CI and main pushes once nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only."); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md "Parked platforms"). The macOS app and the Linux server are always supported and never parked. (later) | ❌ |
+| complete | 23% |
 
 [Source data](roadmap.sexp)
 

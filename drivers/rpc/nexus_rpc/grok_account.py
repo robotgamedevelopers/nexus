@@ -33,7 +33,7 @@ _MAX_AUTH_BYTES = 1024 * 1024
 # registration. Grok's hosted searches run at xAI and have no local workspace.
 _AGENT = """---
 name: nexus-conversation
-description: Nexus text conversation
+description: nexus text conversation
 discoverSkills: false
 agentsMd: false
 mcpInheritance: none
@@ -81,8 +81,8 @@ _SERVED_AGENT = (_AGENT.replace("mcpInheritance: none", "mcpInheritance:\n  name
 # nothing else, as its parent has, and no spawn tool of its own (Grok's depth limit is 1 on this route anyway).
 WORKER = "nexus-worker"
 _WORKER_AGENT = (_SERVED_AGENT.replace("name: nexus-conversation", "name: " + WORKER)
-                 .replace("description: Nexus text conversation",
-                          "description: A sub-agent with the same Nexus tools as you, for work you hand it"))
+                 .replace("description: nexus text conversation",
+                          "description: A sub-agent with the same nexus tools as you, for work you hand it"))
 
 # Grok's sub-agent tool (the model sees task as spawn_subagent, get_task_output as get_command_or_subagent_output,
 # wait_tasks as wait_commands_or_subagents, kill_task as kill_command_or_subagent). Grok refuses a profile with task
@@ -128,7 +128,7 @@ def _write(fd, target, content):
         except FileNotFoundError:
             pass
 def project_profile(profile):
-    """The sandbox profile with the Nexus project tools: Grok starts /usr/bin/nc for its nexus_project MCP server, which
+    """The sandbox profile with the nexus project tools: Grok starts /usr/bin/nc for its nexus_project MCP server, which
     takes a fork (without it, the server never connects and Grok has only its hosted search) and an exec of nc alone,
     which reaches only the driver's socket."""
     return (profile + "\n(allow process-fork)\n"

@@ -1,6 +1,8 @@
-"""Vendor session protocols. Each invocation owns one provider process and one Nexus turn."""
+"""Vendor session protocols. Each invocation owns one provider process and one nexus turn."""
 
+import asyncio
 import base64
+from datetime import datetime
 import os
 import re
 import secrets
@@ -8,27 +10,76 @@ import stat
 import time
 import uuid
 import logging
-from datetime import datetime
 
+from . import secret_tool
 from .catalog import acp_catalog, acp_option, acp_values, discover
+from .codex_goal import CodexGoal, goal_request
 from .codex_account import PERSONAL_PAID_PLANS
+from . import spawn_slots
+from .spawn_slots import SpawnSlots
 from pathlib import Path
 
 
 class Failure(Exception):
-    def __init__(self, message, code="harness", *, revoked=False):
+    def __init__(self, message, code="harness", *, revoked=False, resets_at=None):
         super().__init__(message)
         self.code = code
         self.revoked = revoked
+        self.resets_at = resets_at  # a usage limit's reset, Unix seconds, when the provider's failure said it
 
 
-def usage_limit():
-    return Failure("The provider reports that this account has exhausted its included usage.", "usage-limit")
+def usage_limit(resets_at=None):
+    return Failure("The provider reports that this account has exhausted its included usage.", "usage-limit",
+                   resets_at=resets_at)
+
+
+def _ms_reset(value):
+    """A reset time a harness gives in epoch milliseconds (Muse's resetsAtMs), as Unix seconds; None for anything else."""
+    if type(value) is int and 0 < value <= 2**53 * 1000:
+        return value // 1000
+    return None
+
+
+def quota_reset(provider, error):
+    """When an exhausted quota resets, as the provider's own turn failure says it, Unix seconds; None when it does not.
+    Muse's TurnError (and an RPC error's data) carries QuotaDetail {limitKind, resetsAtMs} (the strings of Muse's MSP
+    schema in the deployed binary: TurnError kind, message, retryable, quota; QuotaDetail limitKind, resetsAtMs).
+    Codex, Grok and Antigravity give no reset time in a failure: theirs comes from the usage the driver reads."""
+    if provider != "muse" or not isinstance(error, dict):
+        return None
+    data = error.get("data", error)
+    quota = data.get("quota") if isinstance(data, dict) else None
+    return _ms_reset(quota.get("resetsAtMs")) if isinstance(quota, dict) else None
 
 
 def grok_quota_kind(fields):
     kind = fields.get("errorKind") or fields.get("kind") or fields.get("code")
     return kind in ("usage_limit_reached", "usage_pool_exhausted") if isinstance(kind, str) else None
+
+
+def rate_limit(provider):
+    return Failure(f"The {provider} provider throttled the turn or was overloaded, after its program's own retries.",
+                   "rate-limit")
+
+
+# HTTP statuses that say the provider throttled or is overloaded: Nexus does not try again on top of the program's own
+# retries (docs/driver-protocol.md rate-limit).
+THROTTLE_STATUSES = {429, 503, 529}
+
+
+def turn_throttle(error):
+    """Whether a provider's turn failure is a throttle or an overload, from its typed fields only."""
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") in THROTTLE_STATUSES:
+        return True
+    data = error.get("data", error)
+    fields = data if isinstance(data, dict) else {}
+    info = fields.get("codexErrorInfo")
+    if info in ("rateLimitExceeded", "serverOverloaded") or fields.get("kind") == "global_rate_limit":
+        return True
+    return isinstance(info, dict) and any(
+        isinstance(detail, dict) and detail.get("httpStatusCode") in THROTTLE_STATUSES for detail in info.values())
 
 
 def turn_quota(provider, error):
@@ -319,6 +370,8 @@ def grok_quota(turn, billing):
     days = (end - start) / 86400
     minutes = 10080 if 6.5 <= days <= 7.5 else 43200 if 27.5 <= days <= 31.5 else round(days * 1440)
     turn.quota(minutes, used)
+    # The period used up resets when it ends: that is when the credits come back. Nothing else is read as a reset.
+    turn.resets_at = int(end) if used >= 100 and 0 < end <= 2**53 else None
 
 
 def codex_quota(turn, limits):
@@ -335,6 +388,33 @@ def codex_quota(turn, limits):
                         and (resets is None or at > resets)):
                     resets = at
         turn.resets_at = resets
+
+
+def uncached(total, *cached):
+    """The input not read from or written to a cache, where the harness's input count holds the cached tokens too."""
+    if type(total) is not int:
+        return None
+    return max(0, total - sum(c for c in cached if type(c) is int))
+
+
+def codex_usage(turn, usage):
+    """A thread/tokenUsage/updated of the turn: `last` is one model call's counts, OpenAI's way, the cached input
+    inside inputTokens (fixtures/codex-0.167.2-steer-late.json). Codex reports no cost."""
+    last = usage.get("last") if isinstance(usage, dict) else None
+    if isinstance(last, dict):
+        read, write = last.get("cachedInputTokens"), last.get("cacheWriteInputTokens")
+        turn.tokens(uncached(last.get("inputTokens"), read, write), last.get("outputTokens"), read, write)
+
+
+def acp_usage(turn, usage):
+    """The token counts of an ACP prompt's result: Antigravity's `usage` (cachedWriteTokens,
+    fixtures/antigravity-1.5.16-subagent-cancel.json), Grok's `_meta.usage` (cacheCreationTokens, its turn_completed's
+    `usage` alike). Each counts the cached input inside inputTokens (Grok's headless-mode guide: ACP
+    `_meta.usage.inputTokens` is the full prompt sum)."""
+    if isinstance(usage, dict):
+        read = usage.get("cachedReadTokens")
+        write = usage.get("cachedWriteTokens", usage.get("cacheCreationTokens"))
+        turn.tokens(uncached(usage.get("inputTokens"), read, write), usage.get("outputTokens"), read, write)
 
 
 class CodexAgents:
@@ -474,7 +554,7 @@ class MuseAgents:
 # (agents.execution_capacity, 8 with the root's own unless configured): Muse 1.4.25 refuses a spawn with
 # root_capacity_exhausted while they are full.
 MUSE_ENDED = {"resultReady", "closed"}
-MUSE_CLOSE_REASON = ("Nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (a restart). "
+MUSE_CLOSE_REASON = ("nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (a restart). "
                      "Spawn it again to run its work.")
 
 
@@ -490,14 +570,15 @@ async def muse_close(rpc, sid, child):
     return True
 
 
-async def muse_sweep(rpc, sid):
+async def muse_sweep(rpc, sid, slots=None):
     """Run at every start of a Muse host, before any turn: closes each child the session's roster holds that has not
     ended (models/MuseRoster.tla Sweep). Muse runs its sub-agents in the host's own process, so at a host's start none
     is running, whatever the roster says. Muse 1.4.25 keeps holding a root slot for each of them: one still
     accepted, starting or running until its recovery scan, which runs after session/resume answers (and passes over a
     child that was never bound to a session), and then one recoveryPending until something waits on it. Aurora's
     spawns were refused root_capacity_exhausted all evening of 2026-11-30 by children of hosts that had stopped at
-    15:25 and 15:54. Returns the children closed."""
+    15:25 and 15:54. A child it cannot close stays a holder of `slots` (spawn_slots.SpawnSlots). Returns the children
+    closed."""
     try:
         listed = await rpc.call("subagent/list", {"sessionId": sid})
     except Failure as error:
@@ -510,8 +591,11 @@ async def muse_sweep(rpc, sid):
     closed = []
     for row in rows:
         child = row.get("subagentId") if isinstance(row, dict) else None
-        if isinstance(child, str) and row.get("controlStatus") not in MUSE_ENDED and await muse_close(rpc, sid, child):
-            closed.append(child)
+        if isinstance(child, str) and row.get("controlStatus") not in MUSE_ENDED:
+            if await muse_close(rpc, sid, child):
+                closed.append(child)
+            elif slots is not None:
+                slots.update("item/updated", {"item": {**row, "kind": "subagent"}})
     if closed:
         logging.warning("muse: closed %d sub-agent%s left from the host's last run, whose runtime ended with it: %s",
                         len(closed), "" if len(closed) == 1 else "s", ", ".join(closed))
@@ -527,6 +611,46 @@ async def muse_recovered(rpc, sid, method, params):
             and isinstance(item.get("subagentId"), str)):
         return await muse_close(rpc, sid, item["subagentId"])
     return False
+
+
+async def muse_say(rpc, turn, tid, line):
+    """Steers one line of the driver's own into the running turn tid; returns whether Muse took it in (it refuses a
+    turn that has ended)."""
+    try:
+        await rpc.call("turn/steer", {"commandId": uuid7(), "sessionId": turn.sid, "expectedTurnId": tid,
+                                      "input": [text(line)]})
+    except Failure as error:
+        logging.warning("muse: the turn did not take the driver's line (%s): %s", error, line.split("\n", 1)[0])
+        return False
+    return True
+
+
+async def muse_slots(rpc, turn, method, params, tid=None):
+    """The AI's sub-agent slots (spawn_slots.SpawnSlots, models/SpawnSlots.tla), on one notification of its session:
+    a refused spawn is logged and answered in the running turn tid with who holds the slots; a holder that ends while
+    a refusal stands frees one, and the AI is told in the running turn, or, when there is none or it does not take
+    the line, at its next turn's start (muse_turn)."""
+    slots = getattr(turn, "slots", None)
+    event = slots.update(method, params) if slots is not None else None
+    if event == "refused":
+        logging.warning("muse: a sub-agent spawn was refused root_capacity_exhausted. %s",
+                        slots.readout().replace("\n", " "))
+        if tid:
+            await muse_say(rpc, turn, tid, slots.refusal())
+    elif event == "freed":
+        said = bool(tid) and await muse_say(rpc, turn, tid, spawn_slots.FREE)
+        slots.told(said)
+        logging.warning("muse: a sub-agent slot freed after a refused spawn; the AI is told %s",
+                        "now" if said else "at its next turn")
+
+
+async def muse_owed(rpc, turn, tid):
+    """At a turn's start: the free-slot line the AI is owed (a slot freed after a refused spawn while no turn took the
+    line) is steered into it; one the turn does not take waits for the next (models/SpawnSlots.tla Start)."""
+    slots = getattr(turn, "slots", None)
+    owed = slots.take_notice() if slots is not None else None
+    if owed and not await muse_say(rpc, turn, tid, owed):
+        slots.notice = True
 
 
 class GrokAgents:
@@ -666,17 +790,41 @@ async def codex(rpc, turn):
     turn.sid = sid
     turn.session_model = turn.model
     turn.agents = CodexAgents(sid)
+    from .driver import emit
+    rpc.goal = turn.codex_goal = CodexGoal(sid, emit)
+    snapshot = await rpc.call("thread/goal/get", {"threadId": sid}, optional=True)
+    if isinstance(snapshot, dict) and "goal" in snapshot:
+        turn.codex_goal.answer("thread/goal/get", snapshot, 0)
     await codex_prompt(rpc, turn)
 
 
 async def codex_prompt(rpc, turn):
-    """One Nexus turn on a Codex app server that is up. Codex begins no turn of its own when sub-agents end
+    """One nexus turn on a Codex app server that is up. Codex begins no turn of its own when sub-agents end
     (fixtures/codex-0.167.2-subagent-after-turn.json), and its model sees their results only through wait_agent, so
     the results codex_idle gathered go to the AI in full ahead of the prompt; a wake's turn has them alone. An agent
     that ends during the turn has its result gathered too (codex_gather), and held for a wake after the turn unless the
     AI waits for it: a wait_agent call that completes takes what was gathered before it, the agents' final answers in
     its mailbox (fixtures/codex-0.167.2-subagent-interrupt-wait.json); models/RpcWake.tla, Finish and Taken."""
-    sid, agents = turn.sid, turn.agents
+    sid = turn.sid
+    request = goal_request(turn.prompt, sid) if turn.goal_prompt else None
+    if request is not None:
+        method, params = request
+        try:
+            revision = turn.codex_goal.revision
+            turn.codex_goal.answer(method, await rpc.call(method, params), revision)
+        except Failure as exc:
+            turn.codex_goal.report("goal", state="refused", cause=str(exc))
+            turn.goal_prompt = False
+            return
+        turn.goal_prompt = False
+        tid = await codex_goal_turn_id(rpc, turn, check=method == "thread/goal/set")
+        if tid:
+            await codex_turn(rpc, turn, tid)
+        return
+    tid = await codex_goal_turn_id(rpc, turn, check=False)
+    if tid and turn.wake and not turn.results:
+        await codex_turn(rpc, turn, tid)
+        return
     prompt, images = with_images(turn, True)
     results, turn.results = turn.results, {}
     if results:
@@ -685,14 +833,60 @@ async def codex_prompt(rpc, turn):
                   + ("" if turn.wake else "\n\n---\n\n" + prompt))
     opts = {"threadId": sid, "input": [text(prompt)] + [
         {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"} for _, kind, data in images]}
+    # A resumed or kept thread may already have started autonomous work. Steer an observed turn;
+    # if none was observed, turn/start accepts this input once even when a native start races it.
+    # Codex selects the settings for its autonomous turns. turn/steer has no model or effort fields;
+    # preserve the selection until Nexus can send it on the next turn/start below.
+    if tid:
+        try:
+            await rpc.call("turn/steer", {"threadId": sid, "expectedTurnId": tid, "input": opts["input"]})
+        except Failure as exc:
+            if exc.code != "turn-ended":
+                raise
+            # The old turn did not take the input. turn/start atomically enters the replacement if one
+            # has begun, or starts an ordinary turn. Its returned ID is authoritative for this input.
+        else:
+            await codex_turn(rpc, turn, tid)
+            return
     if turn.model and turn.model != turn.session_model:
         # A model chosen since the host started: Codex runs this turn and those after it on it.
         opts["model"] = turn.model
     if turn.effort:
         opts["effort"] = turn.effort
+    may_join_native = turn.codex_goal.active or tid is not None
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turn"]["id"]
-    turn.session_model = turn.model
+    # A raced start can join Codex's existing turn. Repeat a model selection at the next explicit start
+    # if this reply did not establish that the requested model was installed on a fresh turn.
+    turn.session_model = None if may_join_native and "model" in opts else turn.model
+    await codex_turn(rpc, turn, tid)
+
+
+async def codex_goal_turn_id(rpc, turn, *, check):
+    """Take a native start already observed, or ask once if an active goal has a running turn."""
+    if turn.adopt is not None:
+        tid, turn.adopt = turn.adopt, None
+        return tid
+    def buffered_start():
+        return next((tid for method, params in rpc.events if (tid := codex_started(turn, method, params))), None)
+
+    tid = buffered_start()  # codex_turn consumes the buffered notifications in order
+    if tid or not check or not turn.codex_goal.active:
+        return tid
+    # A confirmed set may start work before or after its reply. Query once for its latest ID.
+    # If it starts later, codex_idle adopts it; an active goal alone never promises another turn.
+    page = await rpc.call("thread/turns/list", {
+        "threadId": turn.sid, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded",
+    }, optional=True)
+    rows = page["data"] if page is not None else []
+    tid = buffered_start()
+    if tid or not rows:
+        return tid
+    return rows[0]["id"] if rows[0]["status"] == "inProgress" else None
+
+
+async def codex_turn(rpc, turn, tid):
+    sid = turn.sid
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
     # Messages the server writes into the turn go to Codex as they come (fixtures/codex-0.167.2-steer-wait.json).
     await turn.steering(rpc, "turn/steer",
@@ -700,14 +894,11 @@ async def codex_prompt(rpc, turn):
     failure_notice = None
     while True:
         method, params = await rpc.event()
-        if method == "account/rateLimits/updated":
-            codex_quota(turn, params.get("rateLimits"))
-            continue
-        codex_programs(turn, agents, method, params)
-        turn.child_agents(agents.update(method, params))
-        codex_gather(turn, agents, method, params)
+        codex_background(turn, method, params)
         if params.get("threadId") != sid:
             continue
+        if method == "thread/tokenUsage/updated" and params.get("turnId") == tid:
+            codex_usage(turn, params.get("tokenUsage"))
         if method == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
             if item.get("type") == "agentMessage":
@@ -722,6 +913,8 @@ async def codex_prompt(rpc, turn):
             completed = params["turn"]
             if completed["status"] == "failed" and turn_quota("codex", completed.get("error") or failure_notice):
                 raise usage_limit()
+            if completed["status"] == "failed" and turn_throttle(completed.get("error") or failure_notice):
+                raise rate_limit("codex")
             if completed["status"] != "completed":
                 raise Failure("Codex did not complete the turn.")
             return
@@ -740,20 +933,33 @@ def codex_gather(turn, agents, method, params):
         turn.results[turn.paths.get(thread, thread)] = "\n".join(said) or f"no result text (status {completed.get('status')})"
 
 
+def codex_background(turn, method, params):
+    if method == "account/rateLimits/updated":
+        codex_quota(turn, params.get("rateLimits"))
+    else:
+        codex_programs(turn, turn.agents, method, params)
+        turn.child_agents(turn.agents.update(method, params))
+        codex_gather(turn, turn.agents, method, params)
+
+
+def codex_started(turn, method, params):
+    if method == "turn/started" and params.get("threadId") == turn.sid:
+        return params["turn"]["id"]
+    return None
+
+
 async def codex_idle(rpc, turn):
     """The app server between turns while sub-agents or programs outlive the last turn, or their results wait for the
     AI (driver.Turn.idle): reads it, counting each one's end and gathering its result (codex_gather). Once none runs
     and there are results, returns the wake's prompt; the results themselves go to the AI with the next turn
     (codex_prompt). models/RpcWake.tla, Wake."""
-    agents = turn.agents
     while not (turn.children == 0 and turn.results):
         method, params = await rpc.event()
-        if method == "account/rateLimits/updated":
-            codex_quota(turn, params.get("rateLimits"))
-            continue
-        codex_programs(turn, agents, method, params)
-        turn.child_agents(agents.update(method, params))
-        codex_gather(turn, agents, method, params)
+        tid = codex_started(turn, method, params)
+        if tid:
+            turn.adopt = tid
+            return "Codex started a turn to continue its goal."
+        codex_background(turn, method, params)
     return woke([f"{path}: {result}" for path, result in turn.results.items()])
 
 
@@ -792,10 +998,10 @@ def served_methods(turn):
     project = getattr(turn, "project_enabled", False)
     get = lambda name: getattr(turn, name, None)
     return {tool["name"] for tool in project_tools.listed_tools(
-        shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
+        health=bool(get("project_socket")), shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
         fleet_config=get("fleet_config"), sprint=get("sprint"), vault=get("vault"), cairn=get("cairn"),
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
-        native_send=get("native_bus"), sender=get("bus_sender"))}
+        native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn))}
 
 
 def serve_project_methods(rpc, turn, sid):
@@ -921,8 +1127,32 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
     turn.configs, turn.session_model, turn.session_effort = configs, turn.model, turn.effort
 
 
+def grok_goal(method, params):
+    """A Grok goal_updated notification as a protocol goal line, or None.
+
+    Grok 1.0.92 (fixtures/grok-1.0.92-goal.json, grok-1.0.92-goal-pause.json): the overlay is set
+    only from `_x.ai/session_notification` `goal_updated` whose status is `active` or `user_paused`
+    (the objective), and cleared on `cleared` or `complete`. `budget_limited`, a status answer and
+    the typed `/goal` prompt do not set or clear it (docs/goals.md).
+    """
+    if method != "_x.ai/session_notification" or not isinstance(params, dict):
+        return None
+    update = params.get("update")
+    if not isinstance(update, dict) or update.get("sessionUpdate") != "goal_updated":
+        return None
+    status = update.get("status")
+    if status in ("active", "user_paused"):
+        objective = update.get("objective")
+        if isinstance(objective, str) and objective:
+            return {"state": "set", "text": objective}
+        return None
+    if status in ("cleared", "complete"):
+        return {"state": "cleared"}
+    return None
+
+
 def acp_update(turn):
-    """The handler of an ACP turn's notifications: its replies, its sub-agents and its quota."""
+    """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal."""
     sid, agents = turn.sid, turn.agents
 
     def update(method, params):
@@ -931,6 +1161,9 @@ def acp_update(turn):
         if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
                 and params.get("sessionId") == sid and grok_quota_kind(params)):
             raise usage_limit()
+        report = grok_goal(method, params) if turn.harness == "grok" and params.get("sessionId") == sid else None
+        if report:
+            turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
         if (
             method == "session/update"
@@ -938,11 +1171,17 @@ def acp_update(turn):
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
             turn.delta(u["content"]["text"])
+        if method == "session/update" and params.get("sessionId") == sid and u.get("sessionUpdate") == "usage_update":
+            # ACP's usage_update may carry the session's cumulative cost; Antigravity 1.5.16 gives none
+            # (fixtures/antigravity-1.5.16-subagent-spawn.json), so then nothing is said.
+            cost = u.get("cost")
+            if isinstance(cost, dict) and cost.get("currency") == "USD":
+                turn.cost(cost.get("amount"))
     return update
 
 
 async def acp_prompt(rpc, turn):
-    """One Nexus turn on an ACP host that is up: first the turn Grok began itself to give the AI its sub-agents'
+    """One nexus turn on an ACP host that is up: first the turn Grok began itself to give the AI its sub-agents'
     results, if one waits (grok_idle), read to its turn_completed, then, unless this turn opened for that wake, the
     prompt."""
     sid, caps = turn.sid, turn.caps
@@ -956,6 +1195,7 @@ async def acp_prompt(rpc, turn):
         u = params.get("update") if isinstance(params.get("update"), dict) else {}
         if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
                 and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
+            acp_usage(turn, u.get("usage"))
             break
     if turn.wake:
         return
@@ -989,6 +1229,10 @@ async def acp_prompt(rpc, turn):
                             quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
     await turn.steered_end(rpc, update)
     metadata = result.get("_meta")
+    if turn.harness == "grok":
+        acp_usage(turn, metadata.get("usage") if isinstance(metadata, dict) else None)
+    else:
+        acp_usage(turn, result.get("usage"))
     if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
         raise usage_limit()
     if result.get("stopReason") != "end_turn":
@@ -999,14 +1243,60 @@ MUSE_APPROVAL = "promptUnmatched"
 
 
 def muse_quota(turn, usage):
+    """Muse's SubscriptionUsage {window, weekly, tier, observedAtMs}: the window {usedPercent, windowDurationMins,
+    resetsAtMs} and the weekly one {usedPercent, resetsAtMs}, usedPercent over 100 when over quota. A window used up says
+    when it resets: the latest of them is when the credits come back (as codex_quota reads Codex's)."""
     if not isinstance(usage, dict):
         return
+    resets = None
     window = usage.get("window")
     if isinstance(window, dict):
         turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
     weekly = usage.get("weekly")
     if isinstance(weekly, dict):
         turn.quota(10080, weekly.get("usedPercent"))
+    for row in (window, weekly):
+        if isinstance(row, dict):
+            used, at = row.get("usedPercent"), _ms_reset(row.get("resetsAtMs"))
+            if type(used) in (int, float) and used >= 100 and at is not None and (resets is None or at > resets):
+                resets = at
+    turn.resets_at = resets
+
+
+# One query of the harness's own usage read, for a usage limit whose failure gave no reset time (Turn.ask_reset;
+# Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). Each reads what the
+# driver already reads elsewhere: Muse's usage cache (usage/read, no credential mint), Codex's rate-limit windows
+# (account/rateLimits/read, as nexus_rpc.usage does), Grok's billing (_x.ai/billing, as the turn's start does).
+# Antigravity's ACP reports no quota at all, so it has none.
+async def muse_reset_query(rpc, turn):
+    snapshot = await rpc.call("usage/read", {}, optional=True)
+    muse_quota(turn, snapshot.get("usage") if isinstance(snapshot, dict) else None)
+
+
+async def codex_reset_query(rpc, turn):
+    snapshot = await rpc.call("account/rateLimits/read", {})
+    if isinstance(snapshot, dict):
+        codex_quota(turn, (snapshot.get("rateLimitsByLimitId") or {}).get("codex") or snapshot.get("rateLimits"))
+
+
+async def grok_reset_query(rpc, turn):
+    grok_quota(turn, await rpc.call("_x.ai/billing", {}))
+
+
+RESET_QUERIES = {"muse": muse_reset_query, "codex": codex_reset_query, "grok": grok_reset_query}
+
+
+def muse_usage(turn, params):
+    """A session/tokenUsage of the turn, one per model call (fixtures/muse-1.4.25-steer-late.json): promptTokens is the
+    prompt counted once under the provider's cache convention, the cache reads and writes inside it; the cumulative
+    cost is Muse's own estimate for the session, said only when no leg of it lacked a price (MSP CumulativeCost)."""
+    usage = params.get("usage") if isinstance(params.get("usage"), dict) else {}
+    read, write = usage.get("cacheReadTokens"), usage.get("cacheWriteTokens")
+    turn.tokens(uncached(params.get("promptTokens"), read, write), usage.get("outputTokens"), read, write)
+    cumulative = params.get("cumulative")
+    cost = cumulative.get("cost") if isinstance(cumulative, dict) else None
+    if isinstance(cost, dict) and cost.get("partial") is False:
+        turn.cost(cost.get("usd"))
 
 
 async def muse(rpc, turn):
@@ -1024,7 +1314,9 @@ async def muse(rpc, turn):
     # are the only ones: the empty preset and toolset leave Muse no built-in tool. Under denyUnmatched the policy
     # denied the served tools too, before the driver was asked.
     opts = {"commandId": uuid7(), "workspaceRoot": turn.cwd, "approvalMode": MUSE_APPROVAL}
-    resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True}
+    # missingInputAssets: a pasted image Muse kept with the conversation and can no longer read is replaced with a
+    # marker on resume, never a resume that fails and loses the conversation.
+    resume_opts = {"commandId": uuid7(), "sessionId": turn.resume, "excludeItems": True, "missingInputAssets": "report"}
     if getattr(turn, "project_socket", None):
         config = {"mcpServers": {"nexus": {"transport": "stdio", "command": "/usr/bin/nc",
                   "args": ["-U", str(turn.project_socket)], "framing": "lineDelimitedJson"}}}
@@ -1051,7 +1343,10 @@ async def muse(rpc, turn):
         await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
     turn.session_model = turn.model
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
-    await muse_sweep(rpc, sid)
+    # The slots outlive a host: a refused AI's are all free once the sweep has closed its sub-agents (restart).
+    turn.slots = getattr(turn, "slots", None) or SpawnSlots()
+    turn.slots.restart()
+    await muse_sweep(rpc, sid, turn.slots)
     turn.sid = sid
     turn.agents = MuseAgents()
     await muse_prompt(rpc, turn)
@@ -1063,6 +1358,7 @@ async def muse_turn(rpc, turn, tid):
     sid, agents = turn.sid, turn.agents
     await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
                                                          "expectedTurnId": tid, "input": [text(said)]})
+    await muse_owed(rpc, turn, tid)
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -1070,8 +1366,11 @@ async def muse_turn(rpc, turn, tid):
             continue
         if params.get("sessionId") != sid:
             continue
+        if method == "session/tokenUsage" and params.get("turnId") == tid:
+            muse_usage(turn, params)
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params)
+        await muse_slots(rpc, turn, method, params, tid)
         if method == "item/completed":
             item = params["item"]
             if item.get("turnId") == tid and item.get("kind") == "agentMessage":
@@ -1079,14 +1378,20 @@ async def muse_turn(rpc, turn, tid):
         if method == "turn/completed" and params["turnId"] == tid:
             await turn.steered_end(rpc)
             if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
-                raise usage_limit()
+                raise usage_limit(quota_reset("muse", params.get("error")))
             if params["terminal"] != "completed":
                 raise Failure("Muse did not complete the turn.")
             return
 
 
+def muse_image(kind, data):
+    width, height = image_extent(data, kind)
+    return {"type": "image", "mediaType": kind, "base64Data": base64.b64encode(data).decode("ascii"),
+            "width": width, "height": height}
+
+
 async def muse_prompt(rpc, turn):
-    """One Nexus turn on a host that is up: first the turn Muse began itself to give the AI its sub-agents' results,
+    """One nexus turn on a host that is up: first the turn Muse began itself to give the AI its sub-agents' results,
     if one waits (muse_idle), then, unless this turn opened for that wake, the prompt."""
     sid = turn.sid
     own = turn.adopt
@@ -1097,11 +1402,14 @@ async def muse_prompt(rpc, turn):
         await muse_turn(rpc, turn, own)
     if turn.wake:
         return
+    prompt, images = with_images(turn, True)
+    # Muse 1.4.25's MSP TurnInputPart takes an image part: its media type, base64 bytes, and pixel width and height
+    # together (`muse schema generate-json-schema`).
     opts = {
         "sessionId": sid,
         "commandId": uuid7(),
         "input": ([text(turn.instructions + "\n\n")] if take_instructions(turn) else [])
-        + [text(with_images(turn, False)[0])],
+        + [text(prompt)] + [muse_image(kind, data) for _, kind, data in images],
         "displayText": turn.prompt,
     }
     if turn.model and turn.model != turn.session_model:
@@ -1124,7 +1432,7 @@ async def muse_idle(rpc, turn):
     """The host between turns while sub-agents outlive the last one (driver.Turn.idle): reads its notifications, so
     each sub-agent's tool calls are approved and its end is counted, until Muse begins a turn of its own, which it does
     to give the AI the results once its sub-agents have them (fixtures/muse-1.4.25-subagent-after-turn.json). That
-    turn's start is left for the Nexus turn that takes it (muse_prompt); returns the wake's prompt: the results as the
+    turn's start is left for the nexus turn that takes it (muse_prompt); returns the wake's prompt: the results as the
     session shows them. Muse begins no such turn after the AI's turn was interrupted: it gives the results with the next
     prompt instead (fixtures/muse-1.4.25-subagent-interrupt-wait.json)."""
     sid, agents = turn.sid, turn.agents
@@ -1138,6 +1446,7 @@ async def muse_idle(rpc, turn):
             continue
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params)
+        await muse_slots(rpc, turn, method, params)
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         if item.get("kind") == "subagent" and item.get("controlStatus") == "resultReady":
             result = item.get("result") if isinstance(item.get("result"), dict) else {}
@@ -1154,7 +1463,7 @@ async def grok_idle(rpc, turn):
     """The host between turns while sub-agents outlive the last one (driver.Turn.idle), as muse_idle: Grok reports
     each one's end (subagent_finished, its output the result) and then begins a turn of its own to give the AI the
     results, a queue/changed naming the prompt it runs (fixtures/grok-1.0.88-subagent-after-turn.json); that is left
-    for the Nexus turn that takes it (acp_prompt)."""
+    for the nexus turn that takes it (acp_prompt)."""
     sid, update = turn.sid, acp_update(turn)
     done = {}
     while True:

@@ -12,7 +12,9 @@
 // back, and its link's state as real StateWriter frames carrying the server's first unapplied action of that relay's
 // link; the server applying what each relay's link delivered, per link in order, a relay that ended included (what
 // was in flight); relays that end, by a crash or by bytes that are not the protocol (refused by RelayLife, then ended
-// by the port); the clock, by whole seconds while RelayLife waits; and at the end, sometimes, the window's exit.
+// by the port), among them, before their Hello, another build's Hello and a shell's "not found" (a missing relay),
+// which must find no action written to them (RelayLifeTrace.tla: HeldUntilHello, NoSwallow); the clock, by whole
+// seconds while RelayLife waits; and at the end, sometimes, the window's exit.
 //
 // --faulty-resend writes again to the next relay the actions a relay that ended cut (a port that "loses nothing");
 // --faulty-early-end tells RelayLife a relay ended when its output closes, before its process exits; and
@@ -31,6 +33,7 @@
 
 #include "relay/relay_ends.h"
 #include "relay/relay_life.h"
+#include "relay/relay_wire.h"
 
 namespace {
 
@@ -130,6 +133,20 @@ std::uint64_t numberOf(const sync::Action& a) {
     return std::strtoull(a.text.c_str() + std::strlen("action "), nullptr, 10);
 }
 
+// What a relay that is not this build's, or not there at all, writes first: another build's Hello (its version one
+// past this build's), or a shell's complaint that wsl.exe ran in its place. RelayLife refuses both.
+std::string notThisRelay(bool missing) {
+    if (missing) return "sh: 1: nexus-link-relay: not found\n";
+    FrameReader reader;
+    const std::string mine = helloFrame();
+    reader.feed(mine.data(), mine.size());
+    Frame hello;
+    std::string why;
+    reader.next(&hello, &why);
+    hello.body[11] = static_cast<char>(kRelayVersion + 1);
+    return frameBytes(FrameKind::Hello, hello.body);
+}
+
 // The relay's state frame: its link's state, with the server's first unapplied action of its link.
 std::string stateOf(Relay* r, std::uint64_t next) {
     LinkState s;
@@ -175,7 +192,7 @@ int main(int argc, char** argv) {
     World w;
     RelayLife life;
     std::vector<std::string> trace{record(w, life)};
-    int crashes = 0, refused = 0, starts = 0, applied = 0, acks = 0, polls = 0;
+    int crashes = 0, refused = 0, mismatched = 0, starts = 0, applied = 0, acks = 0, polls = 0;
     bool stopped = false;
     // The relay whose output closed while its process runs on (--faulty-early-end).
     Relay* lingering = nullptr;
@@ -269,7 +286,17 @@ int main(int argc, char** argv) {
                 if (w.live == nullptr || rng.below(5) != 0) break;
                 Relay* r = w.live;
                 std::string why = "crashed";
-                if (r->hello && rng.below(3) == 0) {
+                if (!r->hello && rng.below(2) == 0) {
+                    // Another build's relay, or none (a shell's "not found"), refused before its Hello is read:
+                    // nothing was written to it, so its end cuts nothing.
+                    const std::string first = notThisRelay(rng.below(2) == 0);
+                    if (life.feed(first.data(), first.size(), &why)) {
+                        std::fprintf(stderr, "relay_walk: the window took a relay that is not this build's\n");
+                        return 1;
+                    }
+                    trace.push_back(record(w, life));
+                    ++mismatched;
+                } else if (r->hello && rng.below(3) == 0) {
                     const std::string junk = std::string(1, '\x09') + "junk";
                     if (life.feed(junk.data(), junk.size(), &why)) {
                         std::fprintf(stderr, "relay_walk: the window took bytes that are not the protocol\n");
@@ -346,9 +373,9 @@ int main(int argc, char** argv) {
         out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     }
     out << ">>\n====\n";
-    std::printf("relay_walk: %zu records, %d relays started, %d crashed, %d refused, %llu actions, %d applied, "
-        "%d states, %zu cut, %d polls%s\n", trace.size(), starts, crashes, refused,
-        static_cast<unsigned long long>(life.sent()), applied, acks, life.cut().size(), polls,
+    std::printf("relay_walk: %zu records, %d relays started, %d crashed, %d refused, %d not this build's, "
+        "%llu actions, %d applied, %d states, %zu cut, %d polls%s\n", trace.size(), starts, crashes, refused,
+        mismatched, static_cast<unsigned long long>(life.sent()), applied, acks, life.cut().size(), polls,
         stopped ? ", the window exited" : "");
     return 0;
 }

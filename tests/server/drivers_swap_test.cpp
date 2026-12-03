@@ -198,6 +198,7 @@ struct Image {
     BusRelay::Runner busRun;     // nova-bus, for a send to an AI outside Nexus: none unless a test gives one
     BusRelay::Spawn busSpawn;
     std::string build;           // the build this image runs (Options::build)
+    std::string harness = "claude";
     std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
     std::string from;            // the build the swap adopts from (Drivers::adopt)
     std::vector<std::string> logged;   // the drivers' log lines (Options::logged)
@@ -221,8 +222,8 @@ struct Image {
         o.clock = [] { return kNow; };
         o.machine = "box";
         o.host = &host;
-        o.readTable = [](std::string* text, std::string*) {
-            *text = "driver claude /fake/driver\nai ada claude /work\n";
+        o.readTable = [this](std::string* text, std::string*) {
+            *text = "driver " + harness + " /fake/driver\nai ada " + harness + " /work\n";
             return true;
         };
         o.quiet = true;
@@ -272,10 +273,10 @@ struct Run {
 
     FakeHost::Proc& proc() { return *host.find(pid); }
 
-    void send(const std::string& text) {
+    void send(const std::string& text, sync::ActionKind kind = sync::ActionKind::Send) {
         sync::Action a;
         a.num = ++num;
-        a.kind = sync::ActionKind::Send;
+        a.kind = kind;
         a.session = id;
         a.text = text;
         std::string why;
@@ -285,7 +286,7 @@ struct Run {
 
     // Boot, a session for ada, its driver's hello (naming native-bus, with nativeBus), and a prompt sent: the driver is
     // in a turn.
-    void begin(bool nativeBus = false) {
+    void begin(bool nativeBus = false, bool canSteer = false) {
         std::string why;
         CHECK(image.open(fs, host, nullptr, &why));
         sync::Action ensure;
@@ -309,7 +310,8 @@ struct Run {
         CHECK(contains(starting, "is starting"));
         std::vector<std::string> features{"limit"};
         if (nativeBus) features.push_back("native-bus");
-        proc().out += driver::encode(driver::Hello{1, "claude", features}).line;
+        if (canSteer) features.insert(features.end(), {"steer", "settled"});
+        proc().out += driver::encode(driver::Hello{1, image.harness, features}).line;
         proc().out += driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
         CHECK(image.serve());
         CHECK(image.drivers->supervisor(id)->phase() == Phase::Working);
@@ -548,7 +550,7 @@ void testRelay() {
     busSend(second, "stranger");
     told = results();
     CHECK(told.size() == 2 && told.back().nonce == second && told.back().receipt.empty() &&
-          contains(told.back().error, "stranger is not an AI of this Nexus and not in your message bus roster"));
+          contains(told.back().error, "stranger is not an AI of this nexus and not in your message bus roster"));
     CHECK(held.empty() && runs.size() == 1);
 
     // nova-bus refuses it: the AI is told why, and the message sent again (a new nonce) goes.
@@ -684,9 +686,76 @@ void testStaleIdle() {
     CHECK(sup->phase() == Phase::Working && !sup->staleBuild());
 }
 
+// Follow a held goal through the window action, policy, store, supervisor and driver protocol.
+void testQueuedGoal() {
+    for (bool intoTurn : {false, true}) {
+        Run codex;
+        codex.image.harness = "codex";
+        codex.begin(false, intoTurn);
+        if (codex.pid <= 0) return;
+        const auto written = codex.proc().got.size();
+        codex.send("/goal held objective", sync::ActionKind::Queue);
+        const auto* held = codex.image.store->find(codex.id);
+        CHECK(held && held->driver.queuedGoals == std::vector<std::uint64_t>{0});
+        CHECK(codex.proc().got.size() == written);
+        if (intoTurn) codex.send("", sync::ActionKind::TakeQueue);
+        else {
+            codex.proc().out += driver::encode(driver::Done{codex.turn, driver::Outcome::Ok, {}, {}}).line;
+            CHECK(codex.image.serve());
+        }
+        auto& messages = codex.proc().got;
+        CHECK(messages.size() == written + 1);
+        if (messages.size() != written + 1) continue;
+        if (intoTurn) {
+            const auto* m = std::get_if<driver::Steer>(&messages.back());
+            CHECK(m && m->goalCommand && m->text == "/goal held objective");
+        } else {
+            const auto* m = std::get_if<driver::Send>(&messages.back());
+            CHECK(m && m->goalCommand && m->prompt == "/goal held objective");
+        }
+        const auto* delivered = codex.image.store->find(codex.id);
+        CHECK(delivered && delivered->queue.empty() && delivered->driver.queuedGoals.empty() && delivered->info.goal.empty());
+    }
+}
+
 // A driver adopted mid-turn from the build before runs its turn to the done, every word, nothing written to it; then,
 // idle, it is retired, and a prompt queued while it ends starts the new build's driver.
 void testStaleWorking() {
+    // A working Codex driver from the earlier build may ignore the new field. The person's
+    // command is refused with a visible notice until the replacement can receive it intact.
+    {
+        Run codex;
+        codex.image.harness = "codex";
+        codex.image.build = "a";
+        codex.begin();
+        auto sessions = swapToB(codex);
+        std::string why;
+        CHECK(codex.image.open(codex.fs, codex.host, &sessions, &why));
+        auto before = codex.host.events;
+        codex.send("/goal clear");
+        CHECK(codex.host.events == before);
+        auto* tab = codex.image.store->find(codex.id);
+        CHECK(tab && tab->transcript.size() >= 2);
+        if (tab && tab->transcript.size() >= 2)
+            CHECK(contains(tab->transcript[tab->transcript.size() - 2]->text, "older build"));
+        codex.proc().out += driver::encode(driver::Done{codex.turn, driver::Outcome::Ok, {}, {}}).line;
+        CHECK(codex.image.serve());
+        CHECK(codex.image.serve());  // collect the retiring process
+        CHECK(codex.image.drivers->pid(codex.id) == -1);
+        const auto oldPid = codex.pid;
+        codex.send("/goal clear");
+        codex.pid = codex.image.drivers->pid(codex.id);
+        CHECK(codex.pid > 0 && codex.pid != oldPid);
+        if (codex.pid > 0) {
+            codex.proc().out += driver::encode(driver::Hello{1, "codex", {"limit"}}).line;
+            CHECK(codex.image.serve());
+            auto& lines = codex.proc().got;
+            CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& m) {
+                const auto* send = std::get_if<driver::Send>(&m);
+                return send && send->goalCommand && send->prompt == "/goal clear";
+            }));
+        }
+    }
     Run r;
     r.image.retireAtIdle = std::set<std::string>{"claude"};
     r.image.build = "a";
@@ -787,7 +856,7 @@ int main(int argc, char** argv) {
     };
     const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals},
                             {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
-                            {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking},
+                            {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
                             {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld}};
     bool ran = false;
     for (const Group& g : groups) {

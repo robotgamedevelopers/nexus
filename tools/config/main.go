@@ -409,10 +409,23 @@ func runHistory(ctx context.Context, args []string, d deps, stdout io.Writer) er
 			fmt.Fprintln(stdout, strings.Join(append([]string{head}, changeLines(map[bool]*kind{true: kinds[e.Kind], false: {}}[kinds[e.Kind] != nil], e.Op, e.Before, e.After)...), "\n")) // a kind this tool does not know has no fields: every column of its row prints as text
 		}
 	}
+	// No writes in Nexus's own records says where the fleet's registry history is, as an empty list does (registryVerb):
+	// "rows 0" read as "nothing has changed" while the registry held the fleet's writes (Emma, 2026-12-02).
+	pointer := ""
+	if len(entries) == 0 {
+		pointer = "nexus_registry history"
+	}
 	if str(fs, "json") == "true" {
-		_, err = fmt.Fprintf(stdout, `{"result":{"verb":"history","status":"ok","exit":0},"facts":{"rows":%d,"more":%t},"items":[%s]}`+"\n", len(entries), more, strings.Join(items, ","))
+		registry := ""
+		if pointer != "" {
+			registry = `,"registry":` + jsonString(pointer)
+		}
+		_, err = fmt.Fprintf(stdout, `{"result":{"verb":"history","status":"ok","exit":0},"facts":{"rows":%d,"more":%t%s},"items":[%s]}`+"\n", len(entries), more, registry, strings.Join(items, ","))
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "CONFIG HISTORY rows=%d%s\n", len(entries), map[bool]string{true: " more=true"}[more])
+	if err == nil && pointer != "" {
+		_, err = fmt.Fprintf(stdout, "none in nexus's own records; the fleet's registry history is read with %s\n", pointer)
+	}
 	return err
 }

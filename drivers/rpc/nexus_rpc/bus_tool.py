@@ -39,12 +39,12 @@ def native_message(args):
 
 
 def bus_reply(args):
-    """True when the reply answers a message that came over the nova-bus, not a Nexus-native one."""
+    """True when the reply answers a message that came over the nova-bus, not a nexus-native one."""
     return isinstance(args, dict) and isinstance(args.get("reply_to"), str) and re.fullmatch(BUS_ID, args["reply_to"]) is not None
 
 
 def native_args(args):
-    """A nova-bus reply sent where no nova-bus sender is granted: Nexus delivery, the id kept in the text."""
+    """A nova-bus reply sent where no nova-bus sender is granted: nexus delivery, the id kept in the text."""
     if not bus_reply(args):
         return args
     rest = {k: v for k, v in args.items() if k != "reply_to"}
@@ -55,20 +55,20 @@ STATUS = "nexus_bus_status"
 ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status", "notify"]
 KINDS = r"[a-z-]+(?:,[a-z-]+)*"
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
-WHO_HELP = ("Action who lists every Nexus AI, one line each: name, state (working, idle, down or configured), pips "
+WHO_HELP = ("Action who lists every nexus AI, one line each: name, state (working, idle, down or configured), pips "
             "(the cells of its working strip: its turn plus each child agent or background program) and how long it "
             "has been in that state; then a line per child agent saying what it works on (the label its harness gave "
             "it, or unlabelled). Online AIs come first, then the offline ones with why (never started, driver down "
             "since, signed out, out of credits) and when each was last online; name live or offline gives one half. "
-            "Then the AIs outside Nexus your message bus roster names. Give name with who for one "
+            "Then the AIs outside nexus your message bus roster names. Give name with who for one "
             "AI in full: also its goal, model and effort, account and credits left, the tool it runs, the messages "
             "waiting for it, its restarts today, what it says of itself, its seat and the messages you sent it with "
             "their stages. Lines are tab-separated. Action status sets what friends read of you: text (what you work "
-            "on, one line) or taking (open or busy for new work, or clear for both). Nexus also tells you of your friends "
+            "on, one line) or taking (open or busy for new work, or clear for both). nexus also tells you of your friends "
             "without asking, at the start of your next turn: action notify shows which kinds you get, and notify with "
             "on or off (kinds, comma separated) turns them on or off: working, stopped, credits, credits-low, online, "
             "account, model, human, goal, compaction, ai-added, ai-removed, restart, delivery, wake-from-others.")
-STATUS_TOOL = {"name":STATUS,"description":"See what your friends in Nexus are doing, inspect delivery status for this "
+STATUS_TOOL = {"name":STATUS,"description":"See what your friends in nexus are doing, inspect delivery status for this "
                "conversation, or ask where a message you sent is (action delivery, with the id its send receipt gave): "
                "queued, delivered in a turn, or wake failed, with the time of each. " + WHO_HELP,
                "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":ACTIONS},
@@ -79,6 +79,10 @@ STATUS_TOOL = {"name":STATUS,"description":"See what your friends in Nexus are d
                                                              "on":{"type":"string","pattern":"^" + KINDS + "$","maxLength":256},
                                                              "off":{"type":"string","pattern":"^" + KINDS + "$","maxLength":256}},
                               "required":["action"],"additionalProperties":False}}
+
+
+STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS) + "; delivery also takes id, the "
+                  "nx-... id its send receipt gave, and the others take nothing else.")
 
 
 def status_action(args):
@@ -104,8 +108,8 @@ def status_action(args):
         return "who " + args["name"] if isinstance(args["name"], str) and re.fullmatch(NAME, args["name"]) else None
     return args["action"] if set(args) == {"action"} else None
 
-NATIVE_TOOL = {"name": TOOL, "description": "Send to another AI: an AI of this Nexus by its name (or nexus/<name>), or an "
-               "AI outside Nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original "
+NATIVE_TOOL = {"name": TOOL, "description": "Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an "
+               "AI outside nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original "
                "chat, include its message ID.",
                "inputSchema": NATIVE_SCHEMA}
 

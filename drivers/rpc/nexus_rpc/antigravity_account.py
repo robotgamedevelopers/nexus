@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -22,7 +23,7 @@ NEEDS_SANDBOX = True
 # The harness needs its own state; its dialogue agent gets no filesystem, shell, or MCP tools.
 _AGENT = """---
 name: nexus-dialogue
-description: Nexus text conversation
+description: nexus text conversation
 mainAgent: true
 subagent: false
 commandExecutionPolicy: "off"
@@ -47,7 +48,7 @@ _PROJECT_AGENT = (_AGENT.replace("nexus-dialogue", "nexus-project").replace("inh
                   .replace("  - send_message\n", "  - send_message\n  - invoke_subagent\n  - manage_subagents\n"))
 _WORKER_AGENT = f"""---
 name: {WORKER}
-description: A sub-agent with the same Nexus tools as you, for work you hand it
+description: A sub-agent with the same nexus tools as you, for work you hand it
 mainAgent: false
 subagent: true
 commandExecutionPolicy: "off"
@@ -56,14 +57,43 @@ inheritCustomizations: false
 tools:
   - send_message
 ---
-Do the work you are given with your Nexus tools, then report what you found.
+Do the work you are given with your nexus tools, then report what you found.
 """
 
 
-def write_project_agents(config, mcp=None):
+def project_lines(project):
+    """What the room's agents are told of the folder they run in. agy runs in the room (its agents are found there), so
+    it names the room as the workspace and working directory; the AI's work is in its project, through project_shell,
+    and the room is outside the shell's wall (Emma, 2026-12-02: a sub-agent wrote to room/project-... and was refused)."""
+    if not project:
+        return ""
+    return (f"\n\nYour assigned project is {project}: use the nexus_project project_shell tool there for files, Git, "
+            "builds and tests. The workspace and command directory Antigravity names (a room/project-... folder) is "
+            "nexus's configuration room, not your project: never read or write files there.")
+
+
+def write_project_agents(config, mcp=None, *, instructions=None, project=None):
     """Writes the agents of a room with the served tools, and its MCP configuration `mcp` when given, into its .agents
-    directory `config`, each file replaced whole: a kept room's are written again at each turn's start."""
-    for name, text in (("nexus-project", _PROJECT_AGENT), (WORKER, _WORKER_AGENT)):
+    directory `config`, each file replaced whole: a kept room's are written again at each turn's start.
+
+    `instructions` are the AI's standing instructions (its home files, AGENTS.md and README.md among them), and
+    `project` its project directory. The main agent has the instructions appended to its system prompt (backends.acp);
+    a nexus-worker sub-agent inherits no customization and had none of them, so its definition carries them whole
+    (Emma, 2026-12-02). The main agent's definition is its prompt's base, kept through a compaction: it says where its
+    instructions come from, to read them again if a compaction dropped them."""
+    project_agent, worker_agent = _PROJECT_AGENT, _WORKER_AGENT
+    where = project_lines(project)
+    if instructions:
+        home = re.search(r"^Home checkout: (/[^\n]+)$", instructions, re.MULTILINE)
+        project_agent += where + (
+            "\n\nYour standing instructions are appended to this prompt"
+            + (f" from the files of your home checkout, {home.group(1)}" if home else "")
+            + ". If they are no longer in your context (after a compaction), read those files again before you act.")
+        worker_agent += where + "\n\nThe standing instructions of the AI you work for, which hold for you too:\n\n" + instructions
+    elif where:
+        project_agent += where
+        worker_agent += where
+    for name, text in (("nexus-project", project_agent), (WORKER, worker_agent)):
         with _directory(config.parent, (config.name, "agents", name)) as fd:
             _write_config(fd, "agent.md", text)
     if mcp is not None:

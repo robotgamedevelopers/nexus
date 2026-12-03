@@ -6,13 +6,18 @@
 //
 // Usage: setup_functional first <program> <dir>
 //        setup_functional docs <program> <docs/setup.md> <dir>
+//        setup_functional wsl <program> <dir>
+//        setup_functional macwindow <program> <dir>
+//        setup_functional mock <program> <dir>
 
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
@@ -26,6 +31,10 @@
 #include "server/install.h"
 #include "server/setup.h"
 #include "server/supervision.h"
+#include "mock_link.h"
+#include "model.h"
+#include "sync/actions.h"
+#include "sync/sessions.h"
 
 namespace fs = std::filesystem;
 using namespace nexus::server;
@@ -136,6 +145,9 @@ struct Fakes {
     std::string root;
     int ctest = 0, npm = 0, uv = 0, registered = 0, started = 0;
     std::map<std::string, std::string> loaded;   // name -> file
+    std::vector<std::string> order;              // the names registered, in turn
+    std::string session = "Aqua";                // what the fake `launchctl managername` says
+    int sessionAsked = 0;
     std::vector<pid_t> supervisors;
 };
 
@@ -164,6 +176,12 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
     };
     p.run = [&f, real](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
         const std::string name = fs::path(argv[0]).filename().string();
+        // The desktop session check (macOS): never the real launchctl.
+        if (argv == std::vector<std::string>{"/bin/launchctl", "managername"}) {
+            ++f.sessionAsked;
+            return Run{0, f.session + "\n"};
+        }
+        if (name == "launchctl") return Run{1, "launchctl is faked here"};
         if (argv[0] == f.root + "/fake/ctest") {
             ++f.ctest;
             return Run{0, "Test project\n100% tests passed out of 3\n"};
@@ -173,6 +191,13 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
             if (argv[1] == "ci") fs::create_directories(cwd + "/node_modules/sdk");
             if (argv[1] == "run") write(cwd + "/dist/src/main.js", "// the driver\n");
             return Run{0, ""};
+        }
+        // git in the test's checkout: its tracked files, a commit, and no change (setup stages them as the build's source).
+        if (argv[0] == "git") {
+            const auto said = [&](const char* w) { return std::find(argv.begin(), argv.end(), w) != argv.end(); };
+            if (said("ls-files")) return Run{0, "CMakeLists.txt\ndrivers/claude/package.json\ndrivers/claude/bin/bus\n"};
+            if (said("rev-parse")) return Run{0, std::string(40, 'a') + "\n"};
+            if (said("status")) return Run{0, ""};
         }
         if (argv[0] == f.root + "/fake/uv") {
             ++f.uv;
@@ -187,6 +212,7 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
     };
     p.registerItem = [&f, dir](const std::string& file, const std::string& name, std::string* why) {
         ++f.registered;
+        f.order.push_back(name);
         if (!fs::exists(file)) {
             *why = "no file " + file;
             return false;
@@ -271,6 +297,15 @@ int first(const std::string& program, const std::string& root) {
     // The placed build is tested, and its Claude driver holds production modules only.
     CHECK(fs::exists(ctx.serverDir + "/current/drivers/claude/dist/src/main.js"));
     CHECK(fs::exists(ctx.serverDir + "/current/drivers/claude/node_modules/sdk"));
+    // The source it was built from, in the build (docs/house.md): what nexus_source reads.
+    {
+        std::string facts;
+        std::ifstream in(ctx.serverDir + "/current/drivers/source/NEXUS-SOURCE");
+        facts.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        CHECK(has(facts, "commit " + std::string(40, 'a')) && has(facts, "changes none") && has(facts, "files 3"));
+        CHECK(fs::exists(ctx.serverDir + "/current/drivers/source/drivers/claude/bin/bus"));
+        CHECK(access((ctx.serverDir + "/current/drivers/source/CMakeLists.txt").c_str(), W_OK) != 0);
+    }
     CHECK(has(read(ctx.serverDir + "/builds/" + rec.build + "/manifest"), "tested " + rec.build + " pass"));
     // Nothing outside the test's directory: no PATH links for a directory that is not the default.
     CHECK(!fs::exists(home + "/.local/bin/nexus-server"));
@@ -328,6 +363,32 @@ int first(const std::string& program, const std::string& root) {
     CHECK(has(joined(taken.err), "another server's"));
     CHECK(h.ctest == 0 && h.registered == 0 && !fs::exists(tctx.serverDir + "/builds"));
 
+    // macOS outside the person's desktop session (over ssh: `launchctl managername` says Background): refused before
+    // anything is written, naming both ways on; with --no-login-item the session is not asked. Linux never asks.
+    CHECK(kMac ? f.sessionAsked >= 1 : f.sessionAsked == 0);
+    if (kMac) {
+        Context sctx = ctx;
+        sctx.serverDir = root + "/sixth";
+        Fakes k;
+        k.root = root;
+        k.session = "Background";
+        Ports sports = fakePorts(sctx, k, sctx.serverDir);
+        const auto homeAt = snapshot(home);
+        Result outside;
+        const int scode = run(sctx, o, sports, outside);
+        CHECK(scode == kExitRefused && has(joined(outside.err), "desktop session") &&
+              has(joined(outside.err), "--no-login-item") &&
+              has(joined(outside.err), sctx.serverDir + "/current/Nexus.app"));
+        CHECK(k.sessionAsked == 1 && k.ctest == 0 && k.registered == 0 && outside.out.empty());
+        CHECK(!fs::exists(sctx.serverDir) && snapshot(home) == homeAt);
+        Options none = o;
+        none.loginItem = false;
+        none.dryRun = true;
+        Result asked;
+        (void)run(sctx, none, sports, asked);
+        CHECK(k.sessionAsked == 1 && !has(joined(asked.err), "desktop session"));
+    }
+
     // Not a build tree: refused.
     Context nctx = ctx;
     nctx.serverDir = root + "/fourth";
@@ -336,6 +397,256 @@ int first(const std::string& program, const std::string& root) {
     CHECK(run(nctx, o, tports, notTree) == kExitRefused && has(joined(notTree.err), "build/nexus-server setup"));
 
     stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
+    if (failures == 0) removeAll(root);
+    return failures ? 1 : 0;
+}
+
+// Inside WSL (setup.h Context::wsl) with no systemd: no login item for the server, which is started from the session;
+// the relay's link beside nexus-server; the Windows window, found through wslpath, put in the Run key and started
+// through PowerShell. The Windows programs (wslpath, reg.exe, tasklist.exe, powershell.exe) are faked: they keep what
+// they were asked. Without --window, setup names the window as missing and does nothing. A second run puts nothing in
+// the Run key and starts nothing.
+int wslRun(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = home + "/.nexus/server";   // the default: the PATH links are made
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = false;
+    ctx.wsl = true;
+    ctx.systemd = false;
+    ctx.cores = 2;
+    if (ctx.serverDir.size() + 12 > 100) {   // the socket's address: the test's /tmp directory is short
+        std::fprintf(stderr, "wsl: %s is too long for a server socket\n", ctx.serverDir.c_str());
+        return 1;
+    }
+    const std::string exe = root + "/win/nexus.exe";
+    write(exe, "MZ");
+    struct Windows {
+        std::string runKey;   // the Run key's nexus value
+        bool running = false;
+        int adds = 0, starts = 0;
+    } win;
+    Fakes f;
+    f.root = root;
+    Ports base = fakePorts(ctx, f, ctx.serverDir);
+    Ports ports = base;
+    std::vector<std::string> calls;
+    ports.run = [&](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
+        const std::string& name = argv[0];
+        if (name == "wslpath") {
+            calls.push_back("wslpath " + argv[1]);
+            if (argv[1] == "-w" && argv[2] == exe) return Run{0, "C:\\src\\nexus\\build\\Release\\nexus.exe\n"};
+            if (argv[1] == "-u" && argv[2] == "C:\\src\\nexus\\build\\Release\\nexus.exe") return Run{0, exe + "\n"};
+            return Run{1, "wslpath: no such path\n"};
+        }
+        if (name == "reg.exe") {
+            CHECK(cwd == "/" || cwd == "/mnt/c");
+            if (argv[1] == "query") {
+                if (win.runKey.empty()) return Run{1, "ERROR: The system was unable to find the specified registry key or value.\r\n"};
+                return Run{0, "\r\nHKEY_CURRENT_USER\\...\\Run\r\n    nexus    REG_SZ    " + win.runKey + "\r\n"};
+            }
+            if (argv[1] == "add") {
+                ++win.adds;
+                CHECK(argv.size() == 10 && argv[3] == "/v" && argv[4] == "Nexus" && argv[7] == "/d" && argv[9] == "/f");
+                win.runKey = argv[8];
+                return Run{0, "The operation completed successfully.\r\n"};
+            }
+        }
+        if (name == "tasklist.exe") return Run{0, win.running ? "nexus.exe   4284 Console  1  80,000 K\r\n"
+                                                              : "INFO: No tasks are running which match the specified criteria.\r\n"};
+        if (name == "powershell.exe") {
+            ++win.starts;
+            CHECK(argv.back() == "Start-Process -FilePath 'C:\\src\\nexus\\build\\Release\\nexus.exe'");
+            win.running = true;
+            return Run{0, ""};
+        }
+        return base.run(argv, cwd, capture);
+    };
+    Options o;
+    o.workspace = root + "/work";
+
+    // No --window: the window is named as missing, and nothing is done.
+    Result none;
+    CHECK(run(ctx, o, ports, none) == kExitMissing);
+    CHECK(has(joined(none.err), "--window"));
+    CHECK(f.ctest == 0 && !fs::exists(ctx.serverDir + "/builds"));
+
+    // The window given as Windows names it.
+    o.window = "C:\\src\\nexus\\build\\Release\\nexus.exe";
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "wsl run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitOk);
+    CHECK(f.ctest == 1 && f.registered == 0 && f.started == 1);
+    CHECK(!fs::exists(home + "/.config/systemd"));
+    CHECK(has(joined(r.out), "SERVING: build "));
+    CHECK(win.adds == 1 && win.runKey == "\"C:\\src\\nexus\\build\\Release\\nexus.exe\"");
+    CHECK(win.starts == 1);
+    CHECK(fs::read_symlink(home + "/.local/bin/nexus-link-relay").string() == ctx.serverDir + "/current/bin/nexus-server");
+    CHECK(fs::read_symlink(home + "/.local/bin/nexus-server").string() == ctx.serverDir + "/current/bin/nexus-server");
+    CHECK(has(joined(r.out), "next: press Alt-`"));
+    CHECK(!has(joined(r.out), "loginctl"));
+
+    // The second run: the window is in the Run key and running; nothing is put there or started.
+    Result again;
+    CHECK(run(ctx, o, ports, again) == kExitOk);
+    std::fprintf(stderr, "wsl second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
+    CHECK(win.adds == 1 && win.starts == 1 && f.started == 1);
+    for (const std::string& line : again.out) CHECK(line.rfind("SERVING", 0) == 0 || line.rfind("next:", 0) == 0 ||
+                                                     has(line, "no systemd here"));
+
+    // A window that is not there: a usage error, before anything else.
+    Options gone = o;
+    gone.window = root + "/nowhere/nexus.exe";
+    Result g;
+    CHECK(run(ctx, gone, ports, g) == kExitUsage && has(joined(g.err), "no such file"));
+
+    stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
+    if (failures == 0) removeAll(root);
+    return failures ? 1 : 0;
+}
+
+// The Mock provider end to end (docs/setup.md, "Testing without an AI account"): setup with --harness mock and
+// --auto-sign-in, then a client over the real link on loopback, as a window: the primary Mock AI signs in through the
+// real path (a claim, the runner starting `nexus server mock-signin`, its URL handed over through nexus-signin-open,
+// the receipt, the hub's probe) and answers a prompt; then a second Mock AI, Ada, on a second Mock account (mock2,
+// shown as mock2@localhost), signs in and answers in its own session, each reply naming its AI. No account, no
+// network past loopback, nothing outside the test's directory.
+namespace mock = nexus::mock;
+namespace sync = nexus::sync;
+using nexus::EntryKind;
+
+const sync::SessionView* sessionOf(mock::Client& c, const std::string& ai) { return c.session->state().first(ai); }
+
+bool replied(mock::Client& c, const std::string& ai, const std::string& text) {
+    const sync::SessionView* v = sessionOf(c, ai);
+    if (v == nullptr || v->activity != sync::Activity::Idle) return false;
+    for (const sync::EntryRef& e : v->entries)
+        if (e->kind == EntryKind::AI && e->text.starts_with(text)) return true;
+    return false;
+}
+
+bool needsSignIn(mock::Client& c, const std::string& ai, const std::string& account) {
+    for (const sync::ServerAI& f : c.session->state().ais())
+        for (const sync::AccountChoice& a : f.accounts)
+            if (f.name == ai && a.name == account) return a.needsSignIn;
+    const sync::SessionView* v = sessionOf(c, ai);
+    return v == nullptr || !v->info.primaryAccount || v->info.primaryAccount->name != account ||
+           v->info.primaryAccount->needsSignIn;
+}
+
+void signIn(mock::Client& c, const std::string& ai, const std::string& account) {
+    const sync::SessionView* v = sessionOf(c, ai);
+    CHECK(v != nullptr && needsSignIn(c, ai, account));
+    if (v == nullptr) return;
+    sync::Action claim;
+    claim.kind = sync::ActionKind::SignInClaim;
+    claim.session = v->id;
+    claim.account = account;
+    claim.text = "mocktest" + account;
+    c.session->add(claim);
+    std::string why;
+    const bool in = c.until([&] { return !needsSignIn(c, ai, account); }, 30, &why);
+    if (!in) std::fprintf(stderr, "mock: %s did not sign in to %s: %s\n", ai.c_str(), account.c_str(), why.c_str());
+    CHECK(in);
+}
+
+void prompt(mock::Client& c, const std::string& ai, const std::string& text) {
+    const sync::SessionView* v = sessionOf(c, ai);
+    CHECK(v != nullptr);
+    if (v == nullptr) return;
+    sync::Action send;
+    send.kind = sync::ActionKind::Send;
+    send.session = v->id;
+    send.text = text;
+    c.session->add(send);
+}
+
+int mockRun(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = root + "/srv";
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = kMac;
+    ctx.cores = 2;
+    Fakes f;
+    f.root = root;
+    Ports ports = fakePorts(ctx, f, ctx.serverDir);
+    Options o;
+    o.harness = "mock";
+    o.account = "mock";
+    o.autoSignIn = true;
+    o.workspace = root + "/work";
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "mock run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitOk);
+    CHECK(has(joined(r.out), "tab: Mock (no name given)"));
+    const std::string bin = ctx.serverDir + "/current/bin/nexus-server";
+    const std::string drivers = read(ctx.serverDir + "/drivers");
+    CHECK(has(drivers, "primary mock mock " + root + "/work\n"));
+    CHECK(has(drivers, "signin mock [\"" + bin + "\",\"mock-signin\",\"--auto\"]\n"));
+    if (code != kExitOk) return 1;
+
+    mock::Client c;
+    std::string why;
+    const std::string command = "/usr/bin/env HOME=" + home + " " + bin + " new --dir " + ctx.serverDir;
+    if (!c.connect(command, "mock-provider-test", &why)) {
+        std::fprintf(stderr, "mock: cannot connect: %s\n", why.c_str());
+        stopServer(bin, ctx.serverDir, f);
+        return 1;
+    }
+    const std::string primary = "@primary";
+    CHECK(c.until([&] { return c.session->state().aisKnown() && sessionOf(c, primary) != nullptr; }, 30, &why));
+    // The primary Mock AI: sign in, a prompt, its reply naming it and the prompt.
+    signIn(c, primary, "mock");
+    prompt(c, primary, "hello mock");
+    CHECK(c.until([&] { return replied(c, primary, "**Mock** (Mock) heard: hello mock\n\n"); }, 30, &why));
+
+    // A second Mock account and a second Mock AI on it: its own sign-in, its own session, its own reply.
+    const auto act = [&](sync::ActionKind kind, const std::string& ai, const std::string& text, const std::string& account) {
+        sync::Action a;
+        a.kind = kind;
+        a.aiName = ai;
+        a.text = text;
+        a.account = account;
+        c.session->add(a);
+    };
+    act(sync::ActionKind::AddAccount, "", "mock", "mock2");
+    act(sync::ActionKind::AddAI, "Ada", "", "");
+    act(sync::ActionKind::LinkAccount, "Ada", "", "mock2");
+    act(sync::ActionKind::SetDefault, "Ada", "", "mock2");
+    act(sync::ActionKind::Ensure, "Ada", "", "");
+    CHECK(c.until([&] { return sessionOf(c, "Ada") != nullptr && sessionOf(c, "Ada")->info.account == "mock2"; }, 30,
+                  &why));
+    bool shown = false;
+    for (const sync::ServerAI& ai : c.session->state().ais())
+        for (const sync::AccountChoice& a : ai.accounts)
+            shown = shown || (ai.name == "Ada" && a.name == "mock2" && a.email == "mock2@localhost");
+    CHECK(shown);
+    signIn(c, "Ada", "mock2");
+    prompt(c, "Ada", "hello Ada");
+    CHECK(c.until([&] { return replied(c, "Ada", "**Ada** (Mock) heard: hello Ada\n\n"); }, 30, &why));
+    // Each reply in its own session alone.
+    CHECK(!replied(c, primary, "**Ada**") && !replied(c, "Ada", "**Mock**"));
+    // The receipts the hub checks, and nothing more: no credential anywhere.
+    for (const std::string account : {"mock", "mock2"})
+        CHECK(read(home + "/.nexus/server/harness/mock/" + account + "/.nexus-enrolled") == "mock\n");
+    if (failures != 0) std::fprintf(stderr, "--- server log ---\n%s\n", read(ctx.serverDir + "/server.log").c_str());
+    c.close();
+    stopServer(bin, ctx.serverDir, f);
     if (failures == 0) removeAll(root);
     return failures ? 1 : 0;
 }
@@ -401,9 +712,11 @@ int docs(const std::string& program, const std::string& page, const std::string&
             }
             const int exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
             // setup's dry run may find a prerequisite missing on this machine (4), or this machine's own server
-            // loaded under the login item's name (3, "another server's"); never a usage error or another refusal.
+            // loaded under the login item's name (3, "another server's"), or (macOS) a run outside a desktop session
+            // (3, "desktop session"); never a usage error or another refusal.
             const bool ok = setupVerb ? (exit == kExitOk || exit == kExitMissing ||
-                                         (exit == kExitRefused && has(said, "another server's")))
+                                         (exit == kExitRefused && (has(said, "another server's") ||
+                                                                   has(said, "desktop session"))))
                                       : exit == 0 || exit == 1;   // a verb that ran (1: no server in that directory)
             if (!ok) std::fprintf(stderr, "%s", said.c_str());
             if (!ok) std::fprintf(stderr, "docs/setup.md: `%s` exited %d\n", line.c_str(), exit);
@@ -432,6 +745,271 @@ int docs(const std::string& program, const std::string& page, const std::string&
     return failures ? 1 : 0;
 }
 
+// A Linux build with the window, in the default directory under the test's HOME: beside the server's login item, the
+// window's unit is written and registered, GNOME's shortcut for Alt-backtick runs `nexus --toggle` (gsettings, faked
+// as a small store), GNOME's own use of the key is taken, and the person's step names the key. A second run changes
+// nothing and sets nothing. A desktop without GNOME's settings gets the line to bind instead.
+int window(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = home + "/.nexus/server";
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = false;
+    ctx.window = true;
+    ctx.cores = 2;
+    const std::string unitFile = home + "/.config/systemd/user/" + kWindowUnitName;
+    const std::string toggle = ctx.serverDir + "/current/bin/nexus --toggle";
+
+    Fakes f;
+    f.root = root;
+    Ports base = fakePorts(ctx, f, ctx.serverDir);
+    Ports ports = base;
+    bool gnome = true;
+    int sets = 0, windowRegistered = 0;
+    std::map<std::string, std::string> settings = {
+        {"org.gnome.settings-daemon.plugins.media-keys custom-keybindings", "@as []"},
+        {"org.gnome.desktop.wm.keybindings switch-group", "['<Super>Above_Tab', '<Alt>Above_Tab']"},
+        {"org.gnome.desktop.wm.keybindings cycle-windows", "['<Alt>Escape']"},
+    };
+    const std::string gsettings = root + "/fake/gsettings";
+    const std::string xdgMime = root + "/fake/xdg-mime";
+    bool hasXdgMime = true;
+    std::string browser = "firefox.desktop";
+    ports.which = [&, base](const std::string& name) {
+        if (name == "gsettings") return gnome ? gsettings : std::string();
+        if (name == "xdg-mime") return hasXdgMime ? xdgMime : std::string();
+        return base.which(name);
+    };
+    ports.run = [&, base](const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
+        if (argv[0] == xdgMime) return Run{0, browser.empty() ? std::string() : browser + "\n"};
+        if (argv[0] != gsettings) return base.run(argv, cwd, capture);
+        const std::string key = argv[2] + " " + argv[3];
+        if (argv[1] == "get") {
+            const auto it = settings.find(key);
+            return Run{0, (it == settings.end() ? std::string("''") : it->second) + "\n"};
+        }
+        ++sets;
+        settings[key] = argv[4];
+        return Run{0, ""};
+    };
+    ports.registerItem = [&, base](const std::string& file, const std::string& name, std::string* why) {
+        if (name != kWindowUnitName) return base.registerItem(file, name, why);
+        f.order.push_back(name);
+        ++windowRegistered;
+        if (!fs::exists(file)) {
+            *why = "no file " + file;
+            return false;
+        }
+        f.loaded[name] = file;
+        return true;
+    };
+
+    Options o;
+    o.workspace = root + "/work";
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "first run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitOk);
+    CHECK(f.registered == 1 && windowRegistered == 1);
+    // The server's login item before the window's: one that does not load still leaves a server running.
+    CHECK((f.order == std::vector<std::string>{
+        supervision::serviceUnitPaths(ctx.serverDir, home, home + "/.nexus/server").systemdUnitName + ".service",
+        kWindowUnitName}));
+    CHECK(read(unitFile) == windowUnit(ctx.serverDir + "/current/bin/nexus", home, ctx.path));
+    CHECK(has(read(unitFile), "ConditionEnvironment=WAYLAND_DISPLAY") &&
+          has(read(unitFile), "WantedBy=graphical-session.target"));
+    const std::string keySchema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:"
+                                  "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/";
+    CHECK(settings[keySchema + " command"] == "'" + toggle + "'");
+    CHECK(settings[keySchema + " binding"] == "'<Alt>grave'");
+    CHECK(settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] ==
+          "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/']");
+    CHECK(settings["org.gnome.desktop.wm.keybindings switch-group"] == "['<Super>Above_Tab']");
+    CHECK(settings["org.gnome.desktop.wm.keybindings cycle-windows"] == "@as []");   // Alt-Escape is the stop key
+    CHECK(sets == 6);
+    CHECK(has(joined(r.out), "next: press Alt-`"));
+
+    // The second run: nothing registered, nothing set, every file as it was.
+    const auto before = snapshot(ctx.serverDir);
+    const auto homeBefore = snapshot(home + "/.config");
+    Result again;
+    CHECK(run(ctx, o, ports, again) == kExitOk);
+    std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
+    CHECK(f.registered == 1 && windowRegistered == 1 && sets == 6);
+    CHECK(snapshot(ctx.serverDir) == before);
+    CHECK(snapshot(home + "/.config") == homeBefore);
+
+    // A shortcut list that holds others keeps them.
+    settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] = "['/other/']";
+    Result third;
+    CHECK(run(ctx, o, ports, third) == kExitOk);
+    CHECK(settings["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"] ==
+          "['/other/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nexus/']");
+
+    // Another desktop: no gsettings, so the line to bind, and nothing set.
+    gnome = false;
+    const int setsBefore = sets;
+    Result other;
+    CHECK(run(ctx, o, ports, other) == kExitOk);
+    CHECK(sets == setsBefore);
+    CHECK(has(joined(other.out), "hotkey: bind Alt-`") && has(joined(other.out), toggle));
+
+    // A desktop that names itself gets its own line, and GNOME's settings are left alone even where they answer (sway
+    // and GNOME on one machine): sway's bindsym, Hyprland's bind, KDE's settings.
+    gnome = true;
+    for (const auto& [name, line] : std::vector<std::pair<std::string, std::string>>{
+             {"sway", "bindsym Mod1+grave exec " + toggle},
+             {"Hyprland", "bind = ALT, grave, exec, " + toggle},
+             {"KDE", "Keyboard, Shortcuts"}}) {
+        ctx.desktop = name;
+        Result named;
+        CHECK(run(ctx, o, ports, named) == kExitOk);
+        CHECK(sets == setsBefore);
+        if (!has(joined(named.out), line)) std::fprintf(stderr, "%s: no line %s in\n%s", name.c_str(), line.c_str(),
+                                                        joined(named.out).c_str());
+        CHECK(has(joined(named.out), line));
+    }
+    // GNOME by name binds as before (Ubuntu says "ubuntu:GNOME").
+    ctx.desktop = "ubuntu:GNOME";
+    Result ubuntu;
+    CHECK(run(ctx, o, ports, ubuntu) == kExitOk);
+    CHECK(sets == setsBefore && !has(joined(ubuntu.out), "bindsym") && !has(joined(ubuntu.out), "keyboard shortcuts"));
+    CHECK(!has(joined(ubuntu.out), "browser:"));
+
+    // No default browser (a lean desktop: xdg-mime answers nothing): said, with the line that fixes it; no xdg-mime at
+    // all: xdg-utils named.
+    browser.clear();
+    Result noBrowser;
+    CHECK(run(ctx, o, ports, noBrowser) == kExitOk);
+    CHECK(has(joined(noBrowser.out), "browser: this desktop has no default web browser") &&
+          has(joined(noBrowser.out), "xdg-settings set default-web-browser"));
+    hasXdgMime = false;
+    Result noMime;
+    CHECK(run(ctx, o, ports, noMime) == kExitOk);
+    CHECK(has(joined(noMime.out), "browser: xdg-open is missing (sudo apt install xdg-utils)"));
+
+    // --no-login-item (no systemd user manager): the window's login item is left out and nothing else. GNOME's
+    // shortcut is still bound and the browser still checked, since a window started by hand needs both (the cold
+    // Linux run, 2026-12-02: with both inside the login item's block, Alt-` did nothing).
+    hasXdgMime = true;
+    ctx.desktop.clear();
+    settings = {
+        {"org.gnome.settings-daemon.plugins.media-keys custom-keybindings", "@as []"},
+        {"org.gnome.desktop.wm.keybindings switch-group", "['<Super>Alt_Tab']"},
+        {"org.gnome.desktop.wm.keybindings cycle-windows", "@as []"},
+    };
+    const int registeredBefore = windowRegistered;
+    Options manual = o;
+    manual.loginItem = false;
+    Result noItem;
+    CHECK(run(ctx, manual, ports, noItem) == kExitOk);
+    std::fprintf(stderr, "--no-login-item:\n%s%s", joined(noItem.out).c_str(), joined(noItem.err).c_str());
+    CHECK(windowRegistered == registeredBefore);
+    CHECK(settings[keySchema + " command"] == "'" + toggle + "'");
+    CHECK(settings[keySchema + " binding"] == "'<Alt>grave'");
+    CHECK(has(joined(noItem.out), "browser: this desktop has no default web browser"));
+    CHECK(has(joined(noItem.out), "next: run " + ctx.serverDir + "/current/bin/nexus in your desktop session") &&
+          has(joined(noItem.out), "press Alt-`"));
+    // Another desktop with --no-login-item: its line to bind.
+    gnome = false;
+    Result noItemOther;
+    CHECK(run(ctx, manual, ports, noItemOther) == kExitOk);
+    CHECK(has(joined(noItemOther.out), "hotkey: bind Alt-`") && has(joined(noItemOther.out), toggle));
+
+    stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
+    return failures ? 1 : 0;
+}
+
+// macOS in the default directory under the test's HOME, where the window has a login item of its own: a dry run says
+// it registers both (the server's, then the window's); the server's is registered before the window's, so a window's
+// that does not load (launchd's 125 outside the desktop session) still leaves a server serving; a second run then
+// registers only the window's. launchctl is faked throughout.
+int macWindow(const std::string& program, const std::string& root) {
+    removeAll(root);
+    fs::create_directories(root);
+    const std::string home = root + "/home";
+    fs::create_directories(home);
+    ::setenv("HOME", home.c_str(), 1);
+    Context ctx;
+    ctx.home = home;
+    ctx.serverDir = home + "/.nexus/server";   // the default: the window's login item is setup's
+    ctx.self = makeTree(program, root);
+    ctx.path = "/usr/bin:/bin";
+    ctx.macos = true;
+    ctx.cores = 2;
+    const std::string clientLabel = "com.robotgamedevelopers.nexus-client";
+    const std::string clientFile = home + "/Library/LaunchAgents/" + clientLabel + ".plist";
+    const auto unit = supervision::serviceUnitPaths(ctx.serverDir, home, home + "/.nexus/server");
+
+    Fakes f;
+    f.root = root;
+    Ports base = fakePorts(ctx, f, ctx.serverDir);
+    Ports ports = base;
+    bool windowLoads = false;
+    ports.registerItem = [&, base](const std::string& file, const std::string& name, std::string* why) {
+        if (name != clientLabel) return base.registerItem(file, name, why);
+        f.order.push_back(name);
+        if (!windowLoads) {
+            *why = "launchctl bootstrap gui/501 " + file + ": Bootstrap failed: 125: Domain does not support specified "
+                   "action";
+            return false;
+        }
+        f.loaded[name] = file;
+        return true;
+    };
+
+    // The dry run: both registrations said, the server's first; nothing written.
+    Options o;
+    o.workspace = root + "/work";
+    Options dry = o;
+    dry.dryRun = true;
+    Result d;
+    const int dcode = run(ctx, dry, ports, d);
+    std::fprintf(stderr, "dry run:\n%s%s", joined(d.out).c_str(), joined(d.err).c_str());
+    CHECK(dcode == kExitOk);
+    std::size_t serverLine = d.out.size(), windowLine = d.out.size();
+    for (std::size_t i = 0; i < d.out.size(); ++i) {
+        if (d.out[i] == "would: register " + unit.launchdLabel + " with the service manager and start it") serverLine = i;
+        if (d.out[i].rfind("would: register the window's login item " + clientLabel, 0) == 0) windowLine = i;
+    }
+    CHECK(serverLine < d.out.size() && windowLine < d.out.size() && serverLine < windowLine);
+    CHECK(has(joined(d.out), "would: write the window's login item " + clientFile));
+    CHECK(f.registered == 0 && f.order.empty() && !fs::exists(clientFile) && !fs::exists(ctx.serverDir + "/builds"));
+
+    // The window's login item does not load: setup fails, saying so, and the server registered before it serves.
+    Result r;
+    const int code = run(ctx, o, ports, r);
+    std::fprintf(stderr, "first run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
+    CHECK(code == kExitFailed && has(joined(r.err), "the window's login item did not load"));
+    CHECK((f.order == std::vector<std::string>{unit.launchdLabel, clientLabel}));
+    CHECK(f.sessionAsked >= 2);
+    ServerSeen seen = ports.status();
+    for (int i = 0; i < 300 && !seen.serving; ++i) {
+        ::usleep(100'000);
+        seen = ports.status();
+    }
+    CHECK(seen.serving);
+
+    // Run again where it loads: only the window's is registered, and setup is done.
+    windowLoads = true;
+    Result again;
+    const int code2 = run(ctx, o, ports, again);
+    std::fprintf(stderr, "second run:\n%s%s", joined(again.out).c_str(), joined(again.err).c_str());
+    CHECK(code2 == kExitOk);
+    CHECK((f.order == std::vector<std::string>{unit.launchdLabel, clientLabel, clientLabel}));
+    CHECK(has(joined(again.out), "loaded the window's login item") && has(joined(again.out), "SERVING: build "));
+
+    stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
+    if (failures == 0) removeAll(root);
+    return failures ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -445,6 +1023,11 @@ int main(int argc, char** argv) {
     }
     if (which == "first" && argc == 4) return first(argv[2], pattern);
     if (which == "docs" && argc == 5) return docs(argv[2], argv[3], pattern);
-    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | docs <program> <setup.md> <dir>\n");
+    if (which == "window" && argc == 4) return window(argv[2], pattern);
+    if (which == "wsl" && argc == 4) return wslRun(argv[2], pattern);
+    if (which == "macwindow" && argc == 4) return macWindow(argv[2], pattern);
+    if (which == "mock" && argc == 4) return mockRun(argv[2], pattern);
+    std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | wsl <program> <dir> | mock <program> <dir> | "
+                         "macwindow <program> <dir> | docs <program> <setup.md> <dir>\n");
     return 2;
 }

@@ -1,6 +1,6 @@
 // Unit tests of switching an AI's account (src/account_menu.h, docs/accounts.md "Switching accounts"): the menu that a
 // press on the active AI's tab opens under the tab's highlight, its one gesture (press, slide, lift), its layout, and the
-// /account, /login and /logout commands. The window's real frame code (frame_host.h) over a kit with no window, the
+// /account, /select and /logout commands. The window's real frame code (frame_host.h) over a kit with no window, the
 // server's AIs and accounts through a fake link, the pointer and keys as the window gets them. Each test names the
 // plant that turns it red.
 //
@@ -531,15 +531,18 @@ void accountCommandOpensTheSelector() {
     CHECK(w.switches().empty());
 }
 
-// The menu's last row runs /login: its card lists all linked accounts. Plant: filter saved logins out.
+// The menu's last row opens the /select card: it lists all linked accounts, signed in or not, the current one marked.
+// Plant: filter saved logins out.
 void signInRowRunsLogin() {
     Window w;
     w.doublePress(w.centre(w.tabNode("rowan")));
     const PrVec2 last = w.below(w.centre(w.tabNode("rowan")), 2);
     w.slide(last);
     w.lift(last);
-    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::SelectLogin);
-    CHECK(w.view.accounts.dialogRows.size() == 1 && w.view.accounts.dialogRows[0].account == "a3");
+    CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Select);
+    const auto& rows = w.view.accounts.dialogRows;
+    CHECK(rows.size() == 3 && rows[0].account == "a1" && rows[0].current && rows[1].account == "a2" &&
+          rows[2].account == "a3" && !rows[2].current);
     CHECK(w.switches().empty());
 }
 
@@ -555,9 +558,9 @@ void loginCardUsesTheOriginalLayout() {
         w.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
         w.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Escape, PrAppKeyCode_Escape));
         w.frame();
-        w.command("/login");
+        w.command("/select");
         w.frame();
-        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Login);
+        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Select);
         CHECK(w.view.accountMenu != kPrLayoutNodeNone);
         CHECK(w.view.accountRows.size() == 3);
         if (w.view.accountRows.size() != 3) continue;
@@ -589,7 +592,7 @@ void loginCardUsesTheOriginalLayout() {
         CHECK(w.switches() == std::vector<std::string>{"7:a3"});
     }
     Window pointer;
-    pointer.command("/login");
+    pointer.command("/select");
     pointer.frame();
     CHECK(pointer.view.accountRows.size() == 3);
     if (pointer.view.accountRows.size() == 3) {
@@ -601,21 +604,21 @@ void loginCardUsesTheOriginalLayout() {
 }
 
 // Studio installs a native portal host on desktop. Overlay dialogs must remain in the main window so opening
-// /login cannot hand keyboard focus to a child window and trigger the overlay's focus-loss dismissal.
+// /select cannot hand keyboard focus to a child window and trigger the overlay's focus-loss dismissal.
 void overlayKeepsDialogsInsideItsWindow() {
     const PrUiHost native{.window = [](void*, PrUiViewport) -> PrAppWindow* { return nullptr; }};
     Window normal;
     prUiSetHost(normal.ui, &native);
-    normal.command("/login");
+    normal.command("/select");
     normal.frame();
     CHECK(prUiViewports(normal.ui, nullptr, 0) == 1);
 
     Window overlay;
     overlay.look.overlay = true;
     prUiSetHost(overlay.ui, &native);
-    overlay.command("/login");
+    overlay.command("/select");
     overlay.frame();
-    CHECK(overlay.view.accounts.dialog == AccountMenuView::Dialog::Login);
+    CHECK(overlay.view.accounts.dialog == AccountMenuView::Dialog::Select);
     CHECK(overlay.view.accountMenu != kPrLayoutNodeNone);
     CHECK(prUiViewports(overlay.ui, nullptr, 0) == 0);
     overlay.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
@@ -624,7 +627,7 @@ void overlayKeepsDialogsInsideItsWindow() {
     CHECK(overlay.view.accounts.dialog == AccountMenuView::Dialog::None);
     CHECK(overlay.switches().empty());
     CHECK(prUiFocus(overlay.ui) == overlay.view.prompt);
-    overlay.command("/login");
+    overlay.command("/select");
     overlay.frame();
     overlay.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Up, PrAppKeyCode_ArrowUp));
     overlay.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Up, PrAppKeyCode_ArrowUp));
@@ -640,7 +643,7 @@ void loginMouseClickDoesNotSelectTheTranscript() {
     for (int i = 0; i < 35; ++i)
         w.model.append(w.model.active(), {EntryKind::AI, "A transcript line underneath the sign-in card."});
     w.frame();
-    w.command("/login");
+    w.command("/select");
     w.frame();
     CHECK(w.view.accountRows.size() == 3);
     if (w.view.accountRows.size() != 3) return;
@@ -695,6 +698,19 @@ void selectChoosesTheSessionSlot() {
     direct.command("/select " + kLong);
     CHECK(direct.switches() == std::vector<std::string>{"set:7:a2"});
 
+    // A signed-in row of the /select card switches at once.
+    Window card;
+    card.command("/select");
+    card.frame();
+    CHECK(card.view.accountRows.size() == 3);
+    if (card.view.accountRows.size() == 3) {
+        const auto at = card.centre(card.view.accountRows[1]);
+        card.press(at);
+        card.lift(at);
+        card.frame();
+        CHECK(card.switches() == std::vector<std::string>{"set:7:a2"});
+    }
+
     Window invalid;
     invalid.command("/select unknown@example.test");
     CHECK(invalid.switches().empty());
@@ -707,13 +723,13 @@ void selectChoosesTheSessionSlot() {
     CHECK(picker.view.accounts.dialog == AccountMenuView::Dialog::Select);
     CHECK(picker.view.accountRows.size() == 3);
     if (picker.view.accountRows.size() != 3) return;
+    // One card for every linked account (the /login card folded in): a signed-out row signs in, then switches.
+    CHECK(picker.view.accounts.dialogRows.size() == 3 && picker.view.accounts.dialogRows.back().account == "a3");
     auto point = picker.centre(picker.view.accountRows.back());
     picker.press(point);
     picker.lift(point);
     picker.frame();
-    CHECK(picker.view.accounts.dialog == AccountMenuView::Dialog::SelectLogin);
-    CHECK(picker.view.accounts.dialogRows.size() == 1 && picker.view.accounts.dialogRows.front().account == "a3");
-    picker.enter();
+    CHECK(picker.view.accounts.dialog == AccountMenuView::Dialog::None);
     CHECK(picker.switches() == std::vector<std::string>{"7:a3"});
     picker.model.select_tab(picker.tabOf("stella"));
     picker.rowan.back().needsSignIn = false;
@@ -768,16 +784,54 @@ void switchWorksOutOfCredits() {
     CHECK(arrows.switches().empty());
 }
 
-// /login <email> or /login <name> starts that account's sign-in at once, the one the /login card's row starts, and the
-// card is that account's; nothing goes to the AI and no notice says it was a command (Glenn, 2026-12-01, of the generic
-// line a typed "/login <email>" got: "Please do not show me noise like this"). An account that is not this AI's gets one short line naming the ones that are, and the draft
-// stays; the line goes on the next key. Tab completes the email after /login and /select. Plants: bind /login only
-// alone (window.star), or drop "/login" from AccountMenu's argument path (view.cpp): no claim is sent; drop the
-// problem's clear in FrameHost::event: the line sticks.
-void loginWithAnAccountStartsItsSignIn() {
+// Out of credits on a1, /select <email> of an account that is signed out starts its sign-in, and once the server has it
+// signed in the tab switches to it; with the sign-in card up over the tab too (a sign-in offer open for a1, as while
+// its login was being renewed). Glenn, 2026-12-02, on v0.2.20: "/select glenn@spacegame.dev" + Enter in an
+// out-of-credits tab did nothing at all: no sign-in, no switch, no line, the draft left as typed. The card's Enter was
+// replaced by /select's (client/window.star binds the account commands over the card), and the window then dropped
+// /select's binding because the card showed (view.cpp captureShortcuts), so Enter had no key. Plant: take
+// WindowCommand::AccountMenu out of captureShortcuts' bindings that fire while the card shows; the card case goes red.
+void selectSignedOutAccountOutOfCredits() {
+    for (const bool cardUp : {false, true}) {
+        Window w;
+        w.credits = sync::Credits{true, 1764720000, "person@home.test"};
+        if (cardUp) w.offers = {sync::SignInOffer{.id = 9, .account = "a1", .provider = "claude"}};
+        w.publish();
+        for (int i = 0; i < 3; ++i) w.frame();
+        CHECK(w.view.selectorVisible() == cardUp);
+        w.command("/select spare@example.test");
+        w.frame();
+        if (w.switches() != std::vector<std::string>{"7:a3"}) {
+            std::string sent;
+            for (const auto& s : w.switches()) sent += s + " ";
+            std::fprintf(stderr, "out of credits%s, /select spare@example.test: sent [%s], problem \"%s\", draft \"%s\"\n",
+                cardUp ? ", sign-in card up" : "", sent.c_str(), w.view.problem.c_str(),
+                w.model.tab(w.model.active()).draft.c_str());
+            ++failures;
+        }
+        CHECK(w.model.tab(w.model.active()).draft.empty());
+        // The server signs a3 in: the tab switches to it.
+        w.offers.clear();
+        w.rowan.back().needsSignIn = false;
+        w.publish();
+        w.frame();
+        w.frame();
+        CHECK((w.switches() == std::vector<std::string>{"7:a3", "set:7:a3"}));
+    }
+}
+
+// /select <email> or /select <name> of a signed-out account starts that account's sign-in at once, the one the /select
+// card's row starts, and the card is that account's; nothing goes to the AI and no notice says it was a command (Glenn,
+// 2026-12-01, of the generic line a typed "/login <email>" got: "Please do not show me noise like this"). An account
+// that is not this AI's gets one short line naming the ones that are, and the draft stays; the line goes on the next
+// key. Tab completes the email after /select. /login is gone (Glenn, 2026-12-02: "Maybe there is no need to have two
+// separate commands. They both need to the same thing exactly"): typed, it sends nothing and says "Use /select
+// <email>.". Plants: bind /select only alone (window.star): no claim is sent; drop the problem's clear in
+// FrameHost::event: the line sticks; take "/login" out of _REMOVED_COMMANDS: the line goes.
+void selectWithAnAccountStartsItsSignIn() {
     for (const std::string typed : {"spare@example.test", "SPARE@Example.test", "a3"}) {
         Window w;
-        w.command("/login " + typed);
+        w.command("/select " + typed);
         w.frame();
         CHECK(w.switches() == std::vector<std::string>{"7:a3"});
         for (const auto& a : w.link.sent)
@@ -785,22 +839,33 @@ void loginWithAnAccountStartsItsSignIn() {
         CHECK(w.model.tab(w.model.active()).draft.empty());
         CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
         CHECK(w.host.signIn.activeAccount == "a3");
-        CHECK(w.view.problem.find("Nexus command") == std::string::npos);
+        CHECK(w.view.problem.find("nexus command") == std::string::npos);
     }
     Window unknown;
-    unknown.command("/login glenn@x.dev");
+    unknown.command("/select glenn@x.dev");
     unknown.frame();
     CHECK(unknown.switches().empty());
     for (const auto& a : unknown.link.sent)
         CHECK(a.kind != sync::ActionKind::Send && a.kind != sync::ActionKind::Queue);
     CHECK(unknown.view.problem == "No account glenn@x.dev here. Accounts: person@home.test, " + kLong + ", spare@example.test");
-    CHECK(unknown.model.tab(unknown.model.active()).draft == "/login glenn@x.dev");
+    CHECK(unknown.model.tab(unknown.model.active()).draft == "/select glenn@x.dev");
     unknown.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Left, PrAppKeyCode_ArrowLeft));
     unknown.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Left, PrAppKeyCode_ArrowLeft));
     unknown.frame();
     CHECK(unknown.view.problem.empty());
 
-    for (const char* verb : {"/login ", "/select "}) {
+    for (const char* text : {"/login", "/login spare@example.test"}) {
+        Window gone;
+        gone.command(text);
+        gone.frame();
+        CHECK(gone.switches().empty());
+        for (const auto& a : gone.link.sent)
+            CHECK(a.kind != sync::ActionKind::Send && a.kind != sync::ActionKind::Queue);
+        CHECK(gone.view.problem == "Use /select <email>.");
+        CHECK(gone.view.accounts.dialog == AccountMenuView::Dialog::None);
+    }
+
+    for (const char* verb : {"/select "}) {
         Window tab;
         tab.model.set_draft(tab.model.active(), std::string(verb) + "sp");
         tab.view.prompted = ~std::size_t(0);
@@ -837,7 +902,7 @@ void windowCommandsTakeAWordAfterThem() {
             sends |= w.link.sent[i].kind == sync::ActionKind::Send || w.link.sent[i].kind == sync::ActionKind::Queue;
         const std::string t = text;
         const auto draft = w.model.tab(w.model.active()).draft;
-        bool ok = !sends && w.view.problem.find("Nexus command") == std::string::npos &&
+        bool ok = !sends && w.view.problem.find("nexus command") == std::string::npos &&
                   w.view.problem.find("not sent to the AI") == std::string::npos && quits == 0 && restarts == 0;
         if (t == "/help me") ok = ok && w.view.help.open && draft.empty();
         else if (t == "/account x") ok = ok && w.view.accounts.dialog == D::Account && draft.empty();
@@ -887,7 +952,6 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
         {"/account", Does::Dialog, D::Account},
         {"/select", Does::Dialog, D::Select},
         {"/select EMAIL", Does::Switch},     // EMAIL: the other account, a1 out of credits on a2, a2 signed out of a1
-        {"/login", Does::Dialog, D::Login},
         {"/logout", Does::Dialog, D::Logout},
         {"/quiet", Does::Quiet},
         {"/quiet off", Does::Quiet},
@@ -945,8 +1009,7 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
             case Does::Picker: ok = ok && !sendsText && w.view.choiceKind == std::string(row.text).substr(1); break;
             case Does::Secrets: ok = ok && !sendsText && draft.empty() && w.view.problem.empty(); break;
             case Does::Dialog:
-                ok = ok && !sendsText && draft.empty() && (w.view.accounts.dialog == row.dialog ||
-                     (row.dialog == D::Login && w.view.accounts.dialog == D::SelectLogin));
+                ok = ok && !sendsText && draft.empty() && w.view.accounts.dialog == row.dialog;
                 break;
             case Does::Switch: ok = ok && !sendsText && draft.empty() && w.switches() == std::vector<std::string>{signedOut ? "set:7:a2" : "set:7:a1"}; break;
             case Does::Quiet: ok = ok && !sendsText && draft.empty() && quiet.size() == 1; break;
@@ -1023,7 +1086,55 @@ void rowsFromTheRoster() {
 
 } // namespace
 
+// The sign-in card is a new person's first screen, and help opens over it (the cold runs, 2026-12-02: Command-? did
+// nothing there). Escape closes help and leaves the card up; Enter on the card then still starts the sign-in, and
+// Escape still puts the card aside.
+void helpOpensOverTheSignInCard() {
+    constexpr auto kCommandShift = PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift);
+    auto key = [](Window& w, PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0) {
+        PrAppEvent down = keyEvent(PrAppEventKind_KeyDown, k, code);
+        down.modifiers = modifiers;
+        PrAppEvent up = keyEvent(PrAppEventKind_KeyUp, k, code);
+        up.modifiers = modifiers;
+        w.send(down);
+        w.send(up);
+        w.frame();
+    };
+    for (const PrAppKey help : {PrAppKey('?'), PrAppKey('/')}) {
+        Window w;
+        w.rowan[0].needsSignIn = true;
+        w.publish();
+        for (int i = 0; i < 3; ++i) w.frame();
+        CHECK(w.view.selectorVisible());
+        key(w, help, PrAppKeyCode_Slash, kCommandShift);
+        if (!w.view.help.open) std::fprintf(stderr, "help did not open over the sign-in card (key '%c')\n", char(help));
+        CHECK(w.view.help.open);
+        CHECK(w.switches().empty());
+        // Escape closes help, and the card is still there, its keys its own.
+        key(w, PrAppKey_Escape, PrAppKeyCode_Escape);
+        CHECK(!w.view.help.open && w.view.selectorVisible() && w.switches().empty());
+        // Help again: modal until Escape (the help key again does nothing), Enter not reaching the card under it.
+        key(w, help, PrAppKeyCode_Slash, kCommandShift);
+        CHECK(w.view.help.open);
+        key(w, help, PrAppKeyCode_Slash, kCommandShift);
+        w.enter();
+        CHECK(w.view.help.open && w.switches().empty());
+        key(w, PrAppKey_Escape, PrAppKeyCode_Escape);
+        CHECK(!w.view.help.open && w.view.selectorVisible());
+        if (help == PrAppKey('?')) {
+            // Enter on the card starts the sign-in, as before.
+            w.enter();
+            CHECK(!w.switches().empty());
+        } else {
+            // Escape on the card puts it aside, as before.
+            key(w, PrAppKey_Escape, PrAppKeyCode_Escape);
+            CHECK(!w.view.selectorVisible() && !w.view.help.open && w.switches().empty());
+        }
+    }
+}
+
 int main() {
+    helpOpensOverTheSignInCard();
     rowsFromTheRoster();
     pressOnTheActiveTabOpensTheMenu();
     pressSlideAndLiftSwitches();
@@ -1044,7 +1155,8 @@ int main() {
     arrowsSwitchNoAccount();
     selectChoosesTheSessionSlot();
     switchWorksOutOfCredits();
-    loginWithAnAccountStartsItsSignIn();
+    selectSignedOutAccountOutOfCredits();
+    selectWithAnAccountStartsItsSignIn();
     windowCommandsTakeAWordAfterThem();
     everyCommandRunsOutOfCreditsAndSignedOut();
     loginEnrollsOnlyItsSlot();

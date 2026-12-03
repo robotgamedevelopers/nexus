@@ -2,7 +2,7 @@
 // open, the steers and follow-ups it took and has not yet given its harness, and when each goes in. Pure: no OS, no
 // time, no harness. A driver feeds it the server's send, stop, steer and follow-up lines and its harness's moments (a
 // tool-call boundary, the end of a model run, the turn's end), and writes the lines it returns. The fake driver
-// (tests/driver/fake_driver.cpp) plays it from a script; tests/driver/steering_walk.cpp binds it, with the server's
+// (src/driver/scripted.cpp, the fake driver) plays it from a script; tests/driver/steering_walk.cpp binds it, with the server's
 // supervisor, to models/Steering.tla (Read, Boundary, RunEnd, Settle, Finish).
 //
 // The rules (the model's): a steer or follow-up is taken only for the open turn, before it settles, from a server that

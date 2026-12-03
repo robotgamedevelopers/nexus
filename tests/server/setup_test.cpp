@@ -3,14 +3,24 @@
 //
 // Usage: setup_test <group>
 
+#include <algorithm>
 #include <cstdio>
+#include <filesystem>
+#include <map>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "accounts/registry.h"
 #include "server/driver_table.h"
 #include "server/setup.h"
+#include "wsl_version.h"
 
 using namespace nexus::server;
 using namespace nexus::server::setup;
+using nexus::isWsl1;
+namespace accounts = nexus::accounts;
 
 namespace {
 
@@ -82,6 +92,28 @@ void drivers() {
     CHECK(sp.primary && sp.primary->cwd == "/Users/My Name/NexusWorkspaces/claude");
     CHECK(sp.primaryDrivers.at("claude")[0] == spaced.python);
     CHECK(sp.drivers.empty());
+
+    // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in are verbs of the
+    // placed program, with no launcher; the primary's replies name it Mock (or its --name), an added AI's its own.
+    o.harness = "mock";
+    o.account = "mock";
+    const DriverPaths m{"/h/v/bin/python", "", "", "/h/.nexus/server/current/bin/nexus-server"};
+    const DriverTable mk = parseDriverTable(driversText(o, "/h/w", m), "/h");
+    CHECK(mk.errors.empty());
+    CHECK(mk.primary && mk.primary->harness == "mock" && mk.primary->account == "mock");
+    CHECK((mk.primaryDrivers.at("mock") == std::vector<std::string>{m.binary, "mock-driver", "--ai", "Mock"}));
+    CHECK((mk.drivers.at("mock") == std::vector<std::string>{m.binary, "mock-driver", "--ai", "{ai}", "--account",
+                                                              "mock"}));
+    CHECK((mk.signins.at("mock") == std::vector<std::string>{m.binary, "mock-signin"}));
+    // Seeded from it, the Mock account is shown as mock@localhost, never a real address.
+    const accounts::Registry seeded = accountsFromDrivers(mk, "");
+    CHECK(seeded.account("mock") != nullptr && seeded.account("mock")->email == "mock@localhost");
+    // --auto-sign-in: the sign-in completes with no click; --name: the primary's replies use it.
+    o.autoSignIn = true;
+    o.name = "Ida";
+    const DriverTable ma = parseDriverTable(driversText(o, "/h/w", m), "/h");
+    CHECK((ma.signins.at("mock") == std::vector<std::string>{m.binary, "mock-signin", "--auto"}));
+    CHECK(ma.primaryDrivers.at("mock").back() == "Ida");
 }
 
 // The installing AI's name (docs/setup.md, "Your name"; docs/accounts.md, "An AI's name"): with --name, the drivers
@@ -159,6 +191,9 @@ void usage() {
     CHECK(command(ctx, {"--frobnicate"}, r) == kExitUsage && !r.err.empty());
     CHECK(command(ctx, {"help"}, r) == kExitOk && !r.out.empty());
     CHECK(has(help(), "--dry-run") && has(help(), "--no-login-item"));
+    // --auto-sign-in is the Mock's alone: refused for a real provider before any step.
+    CHECK(command(ctx, {"--auto-sign-in"}, r) == kExitUsage && has(joined(r.err), "--harness mock"));
+    CHECK(has(help(), "--harness mock") && has(help(), "--auto-sign-in"));
 
     // A directory whose socket path does not fit is refused before any step runs (no port is called).
     Context deep = ctx;
@@ -166,6 +201,316 @@ void usage() {
     Ports none;
     Options o;
     CHECK(run(deep, o, none, r) == kExitUsage && has(joined(r.err), "longer than a Unix socket"));
+}
+
+// Windows needs WSL2 (src/wsl_version.h): WSL1's kernel release is told from WSL2's and a Linux machine's, and setup
+// inside WSL1 is refused before any step, with the fix named (no port is called: they are all empty).
+void wsl1() {
+    CHECK(isWsl1("4.4.0-26100-Microsoft"));
+    CHECK(isWsl1("4.4.0-19041-Microsoft\n"));
+    CHECK(!isWsl1("6.6.87.2-microsoft-standard-WSL2"));
+    CHECK(!isWsl1("5.15.153.1-microsoft-standard-WSL2\n"));
+    CHECK(!isWsl1("6.8.0-49-generic"));
+    CHECK(!isWsl1(""));
+
+    Context ctx;
+    ctx.home = "/home/kim";
+    ctx.serverDir = "/home/kim/.nexus/server";
+    ctx.wsl = true;
+    ctx.wsl1 = true;
+    ctx.distro = "Ubuntu";
+    Ports none;
+    Options o;
+    o.window = "C:\\src\\nexus\\build\\Release\\nexus.exe";
+    Result r;
+    CHECK(run(ctx, o, none, r) == kExitRefused);
+    CHECK(r.err.size() == 1 && has(joined(r.err), "WSL2") && has(joined(r.err), "wsl --set-version Ubuntu 2"));
+    CHECK(r.out.empty());
+    // A dry run is refused the same way, and an unknown distribution is named as a placeholder.
+    o.dryRun = true;
+    ctx.distro.clear();
+    CHECK(run(ctx, o, none, r) == kExitRefused && has(joined(r.err), "wsl --set-version <distro> 2"));
+}
+
+// macOS: setup's login items load only into the person's own desktop (Aqua) session, so outside it setup is refused
+// before anything is written, naming both ways on; --no-login-item asks nothing. The launchctl runner is the fake
+// below (no launchctl runs), and every other port is empty, so a step past the check that reached one would throw.
+void desktop() {
+    Context ctx;
+    ctx.home = "/nowhere-h";
+    ctx.serverDir = "/nowhere-h/.nexus/server";
+    ctx.self = "/nowhere-h/build/Nexus.app/Contents/MacOS/Nexus";
+    ctx.macos = true;
+    std::string session = "Background";
+    std::vector<std::vector<std::string>> asked;
+    Ports ports;
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return argv == std::vector<std::string>{"/bin/launchctl", "managername"} ? Run{0, session + "\n"} : Run{1, ""};
+    };
+    Options o;
+    Result r;
+    // Over ssh (Background): refused, exit 3, nothing written or done, both ways on named.
+    CHECK(run(ctx, o, ports, r) == kExitRefused);
+    CHECK(asked.size() == 1 && asked[0] == (std::vector<std::string>{"/bin/launchctl", "managername"}));
+    CHECK(r.out.empty() && r.err.size() == 1);
+    CHECK(has(joined(r.err), "desktop session") && has(joined(r.err), "\"Background\""));
+    CHECK(has(joined(r.err), "--no-login-item") && has(joined(r.err), "/nowhere-h/.nexus/server/current/Nexus.app"));
+    // A dry run is refused the same way: it would fail at the login items.
+    o.dryRun = true;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && has(joined(r.err), "desktop session"));
+    o.dryRun = false;
+    // launchctl that does not answer: refused.
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return Run{-1, ""};
+    };
+    CHECK(run(ctx, o, ports, r) == kExitRefused && has(joined(r.err), "desktop session"));
+    // In the desktop session (Aqua): past the check, to the next one (this is not a build tree).
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return Run{0, "Aqua\n"};
+    };
+    asked.clear();
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.size() == 1 && !has(joined(r.err), "desktop session") &&
+          has(joined(r.err), "CMakeCache.txt"));
+    // --no-login-item: nothing asked of launchctl, and no refusal for the session.
+    session = "Background";
+    ports.run = [&](const std::vector<std::string>& argv, const std::string&, bool) {
+        asked.push_back(argv);
+        return Run{0, session + "\n"};
+    };
+    asked.clear();
+    o.loginItem = false;
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && !has(joined(r.err), "desktop session") &&
+          has(joined(r.err), "CMakeCache.txt"));
+    // Linux: no such check.
+    o.loginItem = true;
+    ctx.macos = false;
+    ctx.self = "/nowhere-h/build/nexus";
+    CHECK(run(ctx, o, ports, r) == kExitRefused && asked.empty() && !has(joined(r.err), "desktop session"));
+}
+
+// KDE Plasma's kglobalaccel, faked as the busctl calls setup makes of it: each action's key sequences, by its component
+// and name, as KWin 6 ships them (Meta-` and Alt-` walk through an application's windows; Meta-~ and Alt-~ back), and
+// `rm` of a file. The undo line setup prints is run through the same fake, word by word, as a shell would split it.
+struct FakeKglobalaccel {
+    using Keys = std::vector<std::vector<long long>>;
+    std::map<std::string, Keys> keys = {
+        {"kwin/Walk Through Windows of Current Application", {{0x10000060, 0, 0, 0}, {0x08000060, 0, 0, 0}}},
+        {"kwin/Walk Through Windows of Current Application (Reverse)", {{0x1000007e, 0, 0, 0}, {0x0800007e, 0, 0, 0}}},
+    };
+    std::set<std::string> present;   // actions marked live (setShortcutKeys' SetPresent)
+    bool answers = true;
+    std::string refuse;              // a method that fails
+    int sets = 0;                    // calls that change anything
+    std::vector<std::string> methods;
+
+    static std::string text(const Keys& k) {
+        std::string out = "a(ai) " + std::to_string(k.size());
+        for (const auto& s : k) {
+            out += " " + std::to_string(s.size());
+            for (const long long c : s) out += " " + std::to_string(c);
+        }
+        return out + "\n";
+    }
+
+    Run operator()(const std::vector<std::string>& argv) {
+        if (argv.size() >= 3 && argv[0] == "rm" && argv[1] == "-f") {
+            ++sets;
+            std::remove(argv[2].c_str());
+            return Run{0, ""};
+        }
+        // busctl --user call org.kde.kglobalaccel /kglobalaccel org.kde.KGlobalAccel METHOD SIGNATURE 4 comp action ...
+        if (!answers || argv.size() < 13 || argv[1] != "--user" || argv[3] != "org.kde.kglobalaccel" || argv[7].empty())
+            return Run{1, "Failed to connect to bus"};
+        const std::string& method = argv[6];
+        methods.push_back(method);
+        if (method == refuse) return Run{1, "Call failed: refused"};
+        CHECK(argv[8] == "4");
+        const std::string id = argv[9] + "/" + argv[10];
+        std::size_t at = 13;
+        const auto readKeys = [&] {
+            Keys k;
+            const long long n = std::stoll(argv.at(at++));
+            for (long long i = 0; i < n; ++i) {
+                const long long length = std::stoll(argv.at(at++));
+                std::vector<long long> s;
+                for (long long j = 0; j < length; ++j) s.push_back(std::stoll(argv.at(at++)));
+                k.push_back(s);
+            }
+            return k;
+        };
+        if (method == "shortcutKeys") return Run{0, text(keys.count(id) ? keys[id] : Keys{})};
+        ++sets;
+        if (method == "doRegister") {
+            keys.emplace(id, Keys{});
+            return Run{0, ""};
+        }
+        if (method == "unRegister") {
+            keys.erase(id);
+            present.erase(id);
+            return Run{0, ""};
+        }
+        if (!keys.count(id)) return Run{0, method == "setShortcutKeys" ? "a(ai) 0\n" : ""};
+        Keys wanted = readKeys();
+        // A key one shortcut holds is given to no other, as kglobalaccel does.
+        for (const auto& [other, held] : keys)
+            if (other != id)
+                for (const auto& s : held)
+                    wanted.erase(std::remove(wanted.begin(), wanted.end(), s), wanted.end());
+        keys[id] = wanted;
+        if (method == "setShortcutKeys") {
+            CHECK(argv.size() == at + 1 && argv[at] == "6");
+            present.insert(id);
+            return Run{0, text(wanted)};
+        }
+        return Run{0, ""};
+    }
+};
+
+// A shell line `a b 'c d' && e` as its commands, each as its words (single quotes, and '\'' inside them).
+std::vector<std::vector<std::string>> shellCommands(const std::string& line) {
+    std::vector<std::vector<std::string>> commands(1);
+    std::string word;
+    bool inWord = false, quoted = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (quoted) {
+            if (c == '\'') quoted = false;
+            else word += c;
+        } else if (c == '\'') {
+            quoted = inWord = true;
+        } else if (c == '\\' && i + 1 < line.size()) {
+            word += line[++i];
+            inWord = true;
+        } else if (c == ' ') {
+            if (inWord) commands.back().push_back(word);
+            word.clear();
+            inWord = false;
+        } else if (c == '&' && i + 1 < line.size() && line[i + 1] == '&') {
+            commands.emplace_back();
+            ++i;
+        } else {
+            word += c;
+            inWord = true;
+        }
+    }
+    if (inWord) commands.back().push_back(word);
+    return commands;
+}
+
+std::string readAll(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return "";
+    std::string out;
+    char buf[4096];
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) out.append(buf, n);
+    std::fclose(f);
+    return out;
+}
+
+// KDE's hotkey step (kdeHotkey), against the fake kglobalaccel and a fake HOME in the test's working directory: Plasma's
+// defaults lose Alt-` and Alt-~ only, Nexus's shortcut gets Alt-` and its desktop entry is written; the undo line puts
+// every shortcut and file back as it was; a second run changes nothing; a KWin already moved off Alt-` is left alone;
+// no kglobalaccel changes nothing; a refusal is said.
+void kde() {
+    namespace fs = std::filesystem;
+    const std::string home = fs::absolute("setup-kde-home").string();
+    fs::remove_all(home);
+    fs::create_directories(home);
+    const std::string file = home + "/.local/share/applications/nexus-toggle.desktop";
+    const std::string toggle = home + "/.nexus/server/current/bin/nexus --toggle";
+    const std::string walk = "kwin/Walk Through Windows of Current Application";
+    const std::string reverse = walk + " (Reverse)";
+    const std::string ours = "nexus-toggle.desktop/_launch";
+    using Keys = FakeKglobalaccel::Keys;
+    const long long altGrave = 0x08000060, metaGrave = 0x10000060, metaTilde = 0x1000007e;
+
+    FakeKglobalaccel bus;
+    const FakeKglobalaccel before = bus;
+    const auto run = [&bus](const std::vector<std::string>& argv) {
+        std::vector<std::string> words = argv;
+        if (!words.empty() && words[0] == "/usr/bin/busctl") words[0] = "busctl";
+        return bus(words);
+    };
+    KdeHotkey k = kdeHotkey("/usr/bin/busctl", home, toggle, run);
+    std::fprintf(stderr, "first:\n%sundo: %s\nfail: %s\n", joined(k.did).c_str(), k.undo.c_str(), k.fail.c_str());
+    CHECK(k.reached && k.fail.empty());
+    CHECK(bus.keys[walk] == (Keys{{metaGrave, 0, 0, 0}}));
+    CHECK(bus.keys[reverse] == (Keys{{metaTilde, 0, 0, 0}}));
+    CHECK(bus.keys[ours] == (Keys{{altGrave, 0, 0, 0}}) && bus.present.count(ours));
+    CHECK(bus.keys.size() == 3);   // nothing else touched
+    CHECK(readAll(file) == kdeDesktopEntry(toggle));
+    CHECK(has(readAll(file), "Exec=" + toggle + "\n") && has(readAll(file), "NoDisplay=true\n") &&
+          has(readAll(file), "StartupNotify=false\n"));
+    CHECK(k.did.size() == 3);
+    CHECK(has(joined(k.did), "took Alt-` from KWin's \"Walk Through Windows of Current Application\" and Alt-~ from "
+                             "\"Walk Through Windows of Current Application (Reverse)\""));
+    CHECK(has(joined(k.did), "wrote " + file));
+    CHECK(has(joined(k.did), "bound Alt-` in KDE to `" + toggle + "`"));
+    // The undo: one line, which frees Alt-` from Nexus, gives KWin back exactly what it had, and removes the file.
+    CHECK(has(k.undo, "busctl --user call org.kde.kglobalaccel /kglobalaccel org.kde.KGlobalAccel unRegister as 4 "
+                      "nexus-toggle.desktop _launch Nexus 'Show or hide nexus' && "));
+    CHECK(has(k.undo, "setForeignShortcutKeys 'asa(ai)' 4 kwin 'Walk Through Windows of Current Application' KWin "
+                      "'Walk Through Windows of Current Application' 2 4 268435552 0 0 0 4 134217824 0 0 0"));
+    CHECK(has(k.undo, "&& rm -f " + file));
+    const auto commands = shellCommands(k.undo);
+    CHECK(commands.size() == 4);
+
+    // A second run: nothing changes, nothing to undo.
+    const int sets = bus.sets;
+    KdeHotkey again = kdeHotkey("/usr/bin/busctl", home, toggle, run);
+    CHECK(again.reached && again.did.empty() && again.undo.empty() && again.fail.empty() && bus.sets == sets);
+
+    // The undo line run: every shortcut as before setup, Nexus's gone, the file gone.
+    for (const auto& argv : commands) CHECK(run(argv).code == 0);
+    CHECK(bus.keys == before.keys);
+    CHECK(!fs::exists(file));
+
+    // The person had moved KWin's walk off Alt-` (and its reverse off Alt-~): KWin is left as it is.
+    bus.keys[walk] = Keys{{metaGrave, 0, 0, 0}};
+    bus.keys[reverse] = Keys{{metaTilde, 0, 0, 0}};
+    const auto kwinBefore = std::pair{bus.keys[walk], bus.keys[reverse]};
+    KdeHotkey moved = kdeHotkey("/usr/bin/busctl", home, toggle, run);
+    CHECK(moved.reached && moved.fail.empty() && moved.did.size() == 2 && !has(joined(moved.did), "took"));
+    CHECK((std::pair{bus.keys[walk], bus.keys[reverse]}) == kwinBefore);
+    CHECK(bus.keys[ours] == (Keys{{altGrave, 0, 0, 0}}));
+    CHECK(!has(moved.undo, "setForeignShortcutKeys") && has(moved.undo, "unRegister"));
+    for (const auto& argv : shellCommands(moved.undo)) CHECK(run(argv).code == 0);
+    CHECK(!bus.keys.count(ours) && !fs::exists(file));
+
+    // No kglobalaccel (no Plasma session on this bus), or no busctl: nothing changed, nothing written.
+    bus = before;
+    bus.answers = false;
+    KdeHotkey away = kdeHotkey("/usr/bin/busctl", home, toggle, run);
+    CHECK(!away.reached && away.did.empty() && away.undo.empty() && away.fail.empty() && !fs::exists(file));
+    bus.answers = true;
+    KdeHotkey none = kdeHotkey("", home, toggle, run);
+    CHECK(!none.reached && bus.methods.empty() && !fs::exists(file));
+
+    // kglobalaccel refuses Nexus's shortcut: said, with the undo of what was done before it.
+    bus = before;
+    bus.refuse = "setShortcutKeys";
+    KdeHotkey refused = kdeHotkey("/usr/bin/busctl", home, toggle, run);
+    CHECK(refused.reached && has(refused.fail, "kglobalaccel refused setShortcutKeys"));
+    CHECK(has(refused.undo, "setForeignShortcutKeys") && !has(refused.undo, "unRegister"));
+    CHECK(has(refused.undo, "&& rm -f " + file));   // the entry it wrote goes too
+    for (const auto& argv : shellCommands(refused.undo)) CHECK(run(argv).code == 0);
+    CHECK(bus.keys[walk] == before.keys.at(walk) && !fs::exists(file));
+    // Another shortcut holds Alt-` (not KWin's walk): Nexus does not get it, and that is said.
+    bus = before;
+    bus.keys["other/thing"] = Keys{{altGrave, 0, 0, 0}};
+    KdeHotkey held = kdeHotkey("/usr/bin/busctl", home, toggle, run);
+    CHECK(has(held.fail, "did not give Alt-` to nexus"));
+    CHECK(bus.keys["other/thing"] == (Keys{{altGrave, 0, 0, 0}}));
+
+    // The desktop entry's Exec, quoted where the path needs it ("Desktop Entry Specification", Exec key).
+    CHECK(has(kdeDesktopEntry("/home/a b/.nexus/server/current/bin/nexus --toggle"),
+              "Exec=\"/home/a b/.nexus/server/current/bin/nexus\" --toggle\n"));
+    CHECK(has(kdeDesktopEntry("/home/a$b/nexus --toggle"), "Exec=\"/home/a\\\\$b/nexus\" --toggle\n"));
+    CHECK(has(kdeDesktopEntry("/home/100%/nexus --toggle"), "Exec=/home/100%%/nexus --toggle\n"));
+    fs::remove_all(home);
 }
 
 } // namespace
@@ -178,8 +523,11 @@ int main(int argc, char** argv) {
     else if (group == "tree") tree();
     else if (group == "usage") usage();
     else if (group == "name") name();
+    else if (group == "wsl1") wsl1();
+    else if (group == "desktop") desktop();
+    else if (group == "kde") kde();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|ctest|tree|usage|name\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|ctest|tree|usage|name|wsl1|desktop|kde\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

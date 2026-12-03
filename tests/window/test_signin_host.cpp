@@ -437,29 +437,6 @@ void lockedClaimsNothing() {
     CHECK(g.opened.size() == 1);
 }
 
-// A server from before sign-in by a pasted code sends its private loopback page for an Antigravity flow: a window on
-// another machine opens nothing and says the server is too old; one on the server's machine opens the page as before.
-void oldServerSaysSo() {
-    const std::string page = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'b');
-    std::pair<sync::SessionId, std::string> tab{9, "antigravity-main"};
-    Fixture remote("studio.local", "ipad");
-    remote.signIn.activeTab = [&] { return tab; };
-    remote.signIn.received(offering("tokWindowA1", page, "studio", "antigravity"));
-    remote.signIn.step();
-    CHECK(remote.opened.empty() && remote.gates.empty() && remote.port.sent.empty());
-    // The whole line: the attempt this window claimed holds the flow until its deadline, so it says when to retry.
-    CHECK(remote.signIn.problem ==
-          "nexus-server is too old to sign in to antigravity-main from another machine. Update nexus-server, or once "
-          "this attempt ends (within 10 minutes), press Sign in in a Nexus window on the server's machine.");
-    Fixture near("127.0.0.1", "studio");
-    near.signIn.loopback = true;
-    near.signIn.activeTab = [&] { return tab; };
-    near.signIn.received(offering("tokWindowA1", page, "studio", "antigravity"));
-    near.signIn.step();
-    CHECK(near.opened.size() == 1 && near.opened.front() == page && near.gates.empty() && near.signIn.problem.empty());
-    CHECK(near.port.sent.size() == 1 && near.port.sent.back().kind == sync::ActionKind::SignInOpened);
-}
-
 } // namespace
 
 int main() {
@@ -475,7 +452,6 @@ int main() {
     unrelatedSessionCannotCancelEnrollment();
     privateSignInPages();
     deliberateSwitchOnly();
-    oldServerSaysSo();
     if (failures != 0) {
         std::fprintf(stderr, "signin host: %d check(s) failed\n", failures);
         return 1;

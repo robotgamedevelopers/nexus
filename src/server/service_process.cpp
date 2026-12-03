@@ -16,6 +16,9 @@
 #include <utility>
 
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 #include <poll.h>
 #include <spawn.h>
 #include <sys/file.h>
@@ -32,6 +35,9 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr auto grace = std::chrono::seconds(2);
 constexpr int deferred = 75;
+// A helper that found its service's process group from an earlier run still present (the lease marker names it, and
+// it is not a group that has since taken the same number): it starts nothing, and the server says so once.
+constexpr int wedged = 76;
 // Carry the service's literal environment through exec without applying its loader settings to the guard.
 constexpr std::string_view childEnvPrefix = "NEXUS_SERVICE_ENV_";
 
@@ -196,22 +202,69 @@ std::string executable(const std::string& cmd) {
     return {};
 }
 
-bool knownGroup(int lock, pid_t& group) {
-    char data[32];
+// When the process `pid` started, as its kernel keeps it: a number compared only with another read the same way. 0
+// when it cannot be read (no such process).
+std::uint64_t startOf(pid_t pid) {
+#if defined(__APPLE__)
+    proc_bsdinfo info{};
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) return 0;
+    return static_cast<std::uint64_t>(info.pbi_start_tvsec) * 1000000 + info.pbi_start_tvusec;
+#else
+    // /proc/<pid>/stat: the 22nd field, starttime; the command (the 2nd) is in parentheses and may hold spaces.
+    Fd fd(open(("/proc/" + std::to_string(pid) + "/stat").c_str(), O_RDONLY | O_CLOEXEC));
+    if (fd.value < 0) return 0;
+    char bytes[1024];
+    const auto n = read(fd.value, bytes, sizeof bytes);
+    if (n <= 0) return 0;
+    std::string_view stat(bytes, static_cast<std::size_t>(n));
+    const auto paren = stat.rfind(')');
+    if (paren == stat.npos) return 0;
+    stat.remove_prefix(paren + 1);
+    for (int field = 3; field <= 22; ++field) {
+        while (!stat.empty() && stat.front() == ' ') stat.remove_prefix(1);
+        const auto end = std::min(stat.find(' '), stat.size());
+        std::uint64_t value = 0;
+        if (field == 22) return number(stat.substr(0, end), value) ? value : 0;
+        stat.remove_prefix(end);
+    }
+    return 0;
+#endif
+}
+
+// The lease marker: the process group its last helper made (its leader's pid), and when that leader started (0: not
+// known, as in a marker written before the start was kept). Empty: no group.
+bool knownGroup(int lock, pid_t& group, std::uint64_t& start) {
+    char data[48];
     const auto n = pread(lock, data, sizeof data, 0);
     if (n < 0) return false;
-    if (n == 0) { group = 0; return true; }
+    group = 0;
+    start = 0;
+    if (n == 0) return true;
+    std::string_view text(data, static_cast<std::size_t>(n));
+    const auto colon = text.find(':');
     std::uint64_t value = 0;
-    if (number({data, static_cast<std::size_t>(n)}, value) && value > 1 &&
-        value <= static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max())) {
+    if (number(text.substr(0, colon), value) && value > 1 &&
+        value <= static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max()) &&
+        (colon == text.npos || number(text.substr(colon + 1), start))) {
         group = static_cast<pid_t>(value); return true;
     }
     errno = EINVAL;
     return false;
 }
 
+// Whether the group the marker names is still the one its helper made. A group stays while any member lives, and its
+// number is never given to a new process while it does, so a live group with no leader is that one. A leader that
+// started at another time than the marker says is a process that took the number after the group had ended: not
+// ours, and no reason to wait (audit SWAP-20).
+bool ourGroupPresent(pid_t group, std::uint64_t start) {
+    if (group <= 0 || !groupAlive(group)) return false;
+    if (start == 0) return true;
+    const std::uint64_t now = startOf(group);
+    return now == 0 || now == start;
+}
+
 bool markGroup(int lock, pid_t group) {
-    const auto marker = std::to_string(group);
+    const auto marker = std::to_string(group) + ":" + std::to_string(startOf(group));
     return ftruncate(lock, 0) == 0 && write(lock, marker.data(), marker.size()) == static_cast<ssize_t>(marker.size()) &&
         fsync(lock) == 0;
 }
@@ -251,6 +304,16 @@ bool finishGroup(pid_t pid, bool ordinaryExit, int& status) {
     } while (Clock::now() < until);
     return false;
 }
+// The process group the lease marker of `name` names (0: none, or it cannot be read), for the server to say.
+long markedGroup(const std::string& leaseDir, const std::string& name) {
+    Fd dir(open(leaseDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (dir.value < 0) return 0;
+    Fd lock(openat(dir.value, (name + ".lock").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    pid_t group = 0;
+    std::uint64_t start = 0;
+    if (lock.value < 0 || !knownGroup(lock.value, group, start)) return 0;
+    return static_cast<long>(group);
+}
 } // namespace
 
 int runServiceChild(int argc, char** argv) {
@@ -276,13 +339,11 @@ int runServiceChild(int argc, char** argv) {
         if (ownerGone(100)) return 0;
     }
     pid_t previous = 0;
-    if (!knownGroup(lock.value, previous)) { report(name, "read service lease", errno); return 1; }
-    if (previous > 0 && groupAlive(previous)) {
-        // An externally killed helper may have left descendants. Never signal a group we cannot still identify.
-        std::fprintf(stderr, "nexus-server: service %s: previous process group %ld is still present. "
-                     "inspect its owner before starting this service again\n", name.c_str(), static_cast<long>(previous));
-        return deferred;
-    }
+    std::uint64_t previousStart = 0;
+    if (!knownGroup(lock.value, previous, previousStart)) { report(name, "read service lease", errno); return 1; }
+    // An externally killed helper may have left descendants. Never signal a group we cannot still identify, and never
+    // start beside it: the server says the service is wedged, once, and tries again until the group has ended.
+    if (ourGroupPresent(previous, previousStart)) return wedged;
     if (ownerGone(0)) return 0;
     const std::string command = executable(argv[8]);
     if (command.empty()) { report(name, "locate service executable in its configured PATH", ENOENT); return 1; }
@@ -378,12 +439,17 @@ void ServiceProcesses::configure(const std::vector<ManagedService>& services, st
     for (const auto& service : services) {
         if (!safeName(service.name) || service.argv.empty()) continue;
         auto& slot = slots_[service.name];
-        if (slot.desired == service) continue;
+        if (slot.desired == service) {
+            // A reload is how the person clears a wedged service once its old group is gone: it is tried at once.
+            if (slot.wedged && slot.helper < 0) slot.next = now;
+            continue;
+        }
         end(slot);
         slot.desired = service;
         slot.next = now;
         slot.failures = 0;
         slot.dueWall = 0;
+        slot.wedged = false;
         if (service.everySeconds) schedule(slot, now);
     }
 }
@@ -462,6 +528,11 @@ void ServiceProcesses::tick(std::uint64_t now) {
             if (!slot.running && slot.control >= 0) {
                 char byte = 0;
                 if (recv(slot.control, &byte, 1, MSG_DONTWAIT) == 1 && byte == 'R') slot.running = true;
+                if (slot.running && slot.wedged) {
+                    slot.wedged = false;
+                    std::fprintf(stderr, "nexus-server: service %s: its earlier process group has ended; started\n",
+                        it->first.c_str());
+                }
             }
             int status = 0;
             if (!reaped(slot.helper, status)) { ++it; continue; }
@@ -475,7 +546,16 @@ void ServiceProcesses::tick(std::uint64_t now) {
                     retry(slot, now);
                     if (slot.desired->everySeconds) slot.dueWall = 0;
                 }
-                if (WIFSIGNALED(status) || (WIFEXITED(status) && WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != deferred)) {
+                const bool nowWedged = WIFEXITED(status) && WEXITSTATUS(status) == wedged;
+                if (nowWedged && !slot.wedged) {
+                    std::fprintf(stderr, "nexus-server: service %s is wedged: process group %ld from its earlier run is "
+                        "still present, and it is not started beside it. It starts once that group has ended (end the "
+                        "group, then `nexus-server services reload` starts it at once)\n", it->first.c_str(),
+                        markedGroup(leasePath_(), it->first));
+                }
+                slot.wedged = nowWedged;
+                if (WIFSIGNALED(status) || (WIFEXITED(status) && WEXITSTATUS(status) != 0 &&
+                        WEXITSTATUS(status) != deferred && WEXITSTATUS(status) != wedged)) {
                     std::fprintf(stderr, "nexus-server: service %s ended (%s %d). See its configured log\n",
                         it->first.c_str(), WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
                 }
@@ -508,7 +588,7 @@ std::string ServiceProcesses::status() const {
     std::string result;
     for (const auto& [name, slot] : slots_) {
         result += "service " + name + " " + (slot.stopping ? "stopping" : slot.running ? "running" :
-                  slot.helper > 0 ? "starting" : "waiting") + "\n";
+                  slot.wedged ? "wedged" : slot.helper > 0 ? "starting" : "waiting") + "\n";
     }
     return result;
 }

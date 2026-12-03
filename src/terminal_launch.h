@@ -11,7 +11,7 @@
 // interactive login bash, with TERM=xterm-256color, in the WSL2 home directory, and the distribution's own .profile and
 // .bashrc set the prompt, as on the fleet's Linux machines:
 //
-//     wsl.exe --cd ~ --exec /usr/bin/env TERM=xterm-256color /bin/bash --login -i
+//     wsl.exe --cd ~ --exec /usr/bin/env TERM=xterm-256color [NEXUS_TERMINAL=<mark>] /bin/bash --login -i
 //
 // --exec runs bash directly rather than through a shell's -c; env sets TERM inside Linux, because wsl.exe passes a
 // Windows variable (Prax's TERM among them) into Linux only when WSLENV names it. A saved directory that is a Linux
@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "command.h"
+#include "launch_paths.h"
 
 namespace nexus {
 
@@ -45,7 +46,8 @@ constexpr ShellHost kShellHost = ShellHost::Wsl2;
 constexpr ShellHost kShellHost = ShellHost::Posix;
 #endif
 
-// The program WSL2 is reached through: the system's wsl.exe, found on the search path (System32).
+// The name WSL2 is shown by in a command. It is started by its full path in System32, never found on PATH
+// (launch_paths.h systemWsl).
 constexpr const char* kWslProgram = "wsl.exe";
 // How long the start thread waits for the probe, in seconds: a stopped WSL2 machine starts within it.
 constexpr int kWsl2ProbeTimeoutSeconds = 60;
@@ -67,7 +69,11 @@ bool isLinuxPath(std::string_view dir);
 // named one runs as is (a test's own program). `dir` is the directory asked for, empty for the home directory: on Posix
 // it is the process's directory (the caller checks it is still a directory); on Wsl2 it is the shell's --cd when it is a
 // Linux path, and ~ otherwise (a Windows path, or none).
-TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const std::string& dir);
+//
+// `mark`, when given, marks a Wsl2 shell (the empty program) so that its foreground process can be read inside WSL2
+// (wsl_foreground.h): env sets NEXUS_TERMINAL=<mark> beside TERM. Not used on Posix or for a named program.
+TerminalLaunch terminalLaunch(ShellHost host, const std::string& program, const std::string& dir,
+    const std::string& mark = {});
 
 // The command that probes WSL2 before a shell starts in `dir` (above).
 Command wsl2Probe(const std::string& dir);

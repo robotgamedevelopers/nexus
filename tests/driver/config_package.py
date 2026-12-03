@@ -1,12 +1,16 @@
 """Run every config operation on disposable state using the shipped helper."""
 import concurrent.futures
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
 def check(binary):
+    # The fleet's bench logins run with umask 0002 (a group of one's own), CI's runners with 0022: run as a bench
+    # does, so a file this test writes with the default mode is group-writable here too.
+    os.umask(0o002)
     fixtures = {
         "machine": ("bench", {"user":"tester","os":"darwin"}),
         "service": ("build", {"machine":"bench","keepalive":"true","argv":'["/bin/true"]'}),
@@ -36,7 +40,11 @@ def check(binary):
         def guard(rev):
             return subprocess.run([binary,"mcp-call",root/"fleet-config","tester",project],input=json.dumps({"action":"fleet commit-guard","name":rev}),capture_output=True,text=True)
         assert guard("HEAD").returncode
-        (root/"fleet-config"/"commit-guard").write_text("person fixture@example.invalid\nmarker test ai marker\n")
+        rules=root/"fleet-config"/"commit-guard"
+        rules.write_text("person fixture@example.invalid\nmarker test ai marker\n")
+        # The guard refuses rules anyone but their owner can change (tools/config/guard.go readGuardRules).
+        assert "invalid commit-guard rules file" in guard(first).stderr
+        rules.chmod(0o644)
         assert json.loads(guard(first).stdout)=={"ok":True,"checked":1,"refused":[]}
         assert json.loads(guard(first+"..HEAD").stdout)=={"ok":False,"checked":1,"refused":[git("rev-parse","HEAD")]}
         assert guard("--all").returncode and guard("../other").returncode

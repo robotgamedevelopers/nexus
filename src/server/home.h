@@ -24,7 +24,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <string_view>
 #include <optional>
 #include <string>
 #include <vector>
@@ -43,9 +45,10 @@ namespace nexus::server {
 // and bus-names, bare or prefixed, the names this server's AIs go by on the message bus (kPrefixedBusNamesDefault);
 // and retire-at-idle, the harnesses whose drivers, adopted from an older build by a swap, are retired at their next
 // idle point (server/drivers.h kRetireAtIdleHarnesses by default; `none` for no harness), each one whose driver
-// reports every kind of live work its harness runs between turns.
+// reports every kind of live work its harness runs between turns. And asked-every, how many days apart the three
+// questions are asked of every AI again (docs/house.md; 0, the default, for never: the owner turns it on).
 inline const std::vector<std::string> kServerConfigKeys{"machine", "claude", "bus-launcher", "bus-names",
-                                                         "retire-at-idle"};
+                                                         "retire-at-idle", "asked-every"};
 
 // The bus-names default: bare (each AI on the message bus by its own name, as before), until nova-tools after v2.0.93
 // and nova-sprint after v2.0.64 are on the fleet; then a later change makes it prefixed, nexus/<name> (owner,
@@ -64,6 +67,7 @@ struct ServerSettings {
     bool prefixedBusNames = kPrefixedBusNamesDefault;
     std::optional<std::vector<std::string>> retireAtIdle;   // not given: the default harnesses
     std::vector<sync::Dashboard> dashboards;
+    std::uint64_t askedEvery = 0;                           // asked-every, in days; 0: never (docs/house.md)
 };
 
 // The machine this server runs on, by the name an AI's instance gives it: `configured` (the config's machine) when
@@ -95,13 +99,62 @@ inline const char* const kAIsUnderHome = ".nexus/server/ais";
 // it runs on and in every directory it works in. Empty when there is neither (no absolute home, or not a name).
 std::string aiMemoryDir(const std::string& home, const accounts::Registry* registry, const std::string& name);
 
-// The harnesses whose driver takes the AI's memory directory as `--memory-dir <dir>`: Claude's (drivers/claude).
-// Another harness keeps its memory its own way, per account (docs/accounts.md, "Where an AI's memory lives").
-inline const char* const kMemoryHarness = "claude";
+// Whether `harness`'s driver takes the AI's memory directory as `--memory-dir <dir>`: Claude's (drivers/claude), which
+// hands it to Claude as its auto-memory, and the RPC drivers' (drivers/rpc: Codex, Grok, Antigravity, Muse), whose
+// shell writes it (drivers/rpc/nexus_rpc/memory.py). Those four harnesses still keep their own memory their own way,
+// per account (docs/accounts.md, "Where an AI's memory lives").
+bool takesMemoryDir(const std::string& harness);
+
+// Whether `harness`'s driver takes "--no-memory" (memory off: the harness's own memory turned off too): Claude's.
+bool takesNoMemory(const std::string& harness);
+
+// Whether `harness`'s driver takes "--read-dir <dir>" (an old home granted read only, docs/one-home.md): Claude's. An
+// RPC driver is given none until it takes the flag, so an RPC AI's old homes are not readable to it yet.
+bool takesReadDirs(const std::string& harness);
 
 // `command` (a driver's) with `--memory-dir <dir>` added when `harness` takes it and `dir` is not empty; a value the
 // command already gives is replaced, so the AI's own memory is the one a driver starts with.
 void addMemoryDir(std::vector<std::string>* command, const std::string& harness, const std::string& dir);
+
+// The AI name's memory as its driver is told it (docs/one-home.md, "No memory"): with memory on (Registry::memoryOn,
+// on with no registry), addMemoryDir with aiMemoryDir; off, "--no-memory" in place of any --memory-dir, so that no
+// directory is made, given or loaded. Only for a harness that takesMemoryDir; "--no-memory" only for one that
+// takesNoMemory, whose own memory it turns off (the Claude driver). An RPC driver with memory off is given no
+// directory at all until it takes --no-memory.
+void addMemory(std::vector<std::string>* command, const std::string& harness, const std::string& home,
+               const accounts::Registry* registry, const std::string& name);
+
+// One home (docs/one-home.md): every AI lives in <home_root>/<name>, its own repository checked out there, its memory
+// and its cairns inside it, and its nexus work directory that home. home_root is ais.json's "home_root", else the
+// server's HOME with kHomeRootUnderHome. Kept apart from ~/.nexus, the server's own state, by name: "nexus" is not
+// ".nexus", and aiHomeRoot is refused when it is or is inside ~/.nexus (homeRootRefusal).
+inline const char* const kHomeRootUnderHome = "nexus";
+
+// The directory every AI's home is in: the registry's home_root when it gives one, else HOME/nexus. Empty when there is
+// neither (no absolute home).
+std::string aiHomeRoot(const std::string& home, const accounts::Registry* registry);
+
+// The AI name's home, <aiHomeRoot>/<name>; empty when there is no root or the name is not a name.
+std::string aiHomeDir(const std::string& home, const accounts::Registry* registry, const std::string& name);
+
+// Why root cannot be the home root with HOME home, or empty: the root, HOME itself or above it, or ~/.nexus or
+// anything in it (the server's own state, which no AI's home may be in).
+std::string homeRootRefusal(const std::string& root, const std::string& home);
+
+// The file in an AI's home where the AI itself says it has finished moving out of an old home: one absolute directory
+// per line, each one of its "old_homes". Read at each driver start; a directory named there is no longer granted.
+inline const char* const kOldHomesDone = ".old-homes-done";
+
+// The old homes the AI is still granted to read: its "old_homes" in the file's order, less each line of
+// doneText (the text of kOldHomesDone in its home; lines compared whole, surrounding blanks trimmed, a line not
+// an old home of its ignored). Only ever fewer than the file's list.
+std::vector<std::string> oldHomesGranted(const std::vector<std::string>& oldHomes, std::string_view doneText);
+
+// The AI name's Cairn store when ais.json names one ("cairns"), else empty: nexus's own per-session store.
+std::string aiCairnsDir(const accounts::Registry* registry, const std::string& name);
+
+// The session name a nexus session's notes take in the AI's own Cairn store: "nexus-<id>" (sessions/nexus-<id>.md).
+std::string cairnSessionName(std::uint64_t id);
 
 // The one program (launch_mode.h) inside its macOS application, below the folder that holds it: a build's
 // Nexus.app/Contents/MacOS/Nexus (docs/builds.md "The layout").

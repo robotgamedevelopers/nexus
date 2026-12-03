@@ -3,7 +3,7 @@
 // sign-ins (docs/mock.md). This is its pure part: what the mock writes before it starts the server, and what it sends
 // to seed each AI's conversation. No files, no time, no processes; tests/mock/nexus_mock.cpp does those.
 //
-// Each AI's driver is the fake driver (tests/driver/fake_driver.cpp) playing a script of its own over the driver
+// Each AI's driver is the fake driver (src/driver/scripted.cpp) playing a script of its own over the driver
 // protocol (docs/driver-protocol.md): a block for each seeded prompt (`prompt <text>`), answered whenever that prompt
 // comes, and replies for any other prompt, taken in turn round and round (`option cycle`). No AI has an account, so
 // none needs a sign-in; the sign-in preset adds one AI whose account has no login, only to show that screen.

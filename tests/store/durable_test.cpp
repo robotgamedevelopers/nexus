@@ -637,7 +637,7 @@ void test_bus_history() {
         CHECK(ada && ada->first == 0 && ada->entries.size() == 6);
         CHECK(di && di->first == 0 && di->entries.size() == 2);
         if (!ada || ada->entries.size() != 6 || !di || di->entries.size() != 2) return;
-        const auto busKind = window.format() >= kTablesFormat ? EntryKind::Bus : EntryKind::Notice;
+        const auto busKind = EntryKind::Bus;
         CHECK(*ada->entries[0] == *entry(EntryKind::Person, human));
         CHECK(*ada->entries[1] == *entry(busKind, ""));
         CHECK(*ada->entries[2] == *entry(EntryKind::AI, "AI reply"));
@@ -646,17 +646,13 @@ void test_bus_history() {
         CHECK(*ada->entries[5] == *entry(EntryKind::Notice, "notice"));
         CHECK(*di->entries[0] == *entry(busKind, ""));
         CHECK(*di->entries[1] == *entry(busKind, grantedNow ? otherAllowed : ""));
-        if (window.format() >= kTablesFormat) {
-            std::vector<std::string> adaSenders, diSenders;
-            if (grantedNow) {
-                adaSenders = {"bo", "cy"};
-                diSenders = {"eve"};
-            }
-            CHECK(ada->busSenders == adaSenders);
-            CHECK(di->busSenders == diSenders);
-        } else {
-            CHECK(!ada->busSenders && !di->busSenders);
+        std::vector<std::string> adaSenders, diSenders;
+        if (grantedNow) {
+            adaSenders = {"bo", "cy"};
+            diSenders = {"eve"};
         }
+        CHECK(ada->busSenders == adaSenders);
+        CHECK(di->busSenders == diSenders);
     };
     for (std::uint32_t format = kMinPeer; format <= kStateFormat; ++format) {
         Sessions window, previous;
@@ -730,12 +726,25 @@ void test_native_bus() {
         CHECK(hub.busStatus(3, "show codex-agents").find("nexus_bus_send") != std::string::npos);
         CHECK(hub.busStatus(3, "show agents") == hub.busStatus(3, "show codex-agents"));
         CHECK(hub.busStatus(3, "show codex-wake").find("Waiting 0") != std::string::npos);
+        // Written into the open turn and held by the driver (Emma, 2026-12-02: Antigravity's sub-agents ran, and
+        // pending said "Waiting 0" for 59 minutes): counted, with the oldest one's age; a person's prompt is not.
+        const std::string mail = recipient->busPrompts.begin()->second;
+        const auto held = hub.busStatus(3, "pending", {{mail, 18 * 60 * 1000 + 5000}, {"private human prompt", 1}});
+        CHECK(held.starts_with("Waiting 1 (1 in driver, oldest 18m)\n"));
+        CHECK(held.find("Review  (held in the driver, 18m)") != std::string::npos);
+        CHECK(held.find("private human prompt") == std::string::npos);
+        CHECK(hub.busStatus(3, "pending", {{mail, std::nullopt}}).starts_with("Waiting 1 (1 in driver)\n"));
+        CHECK(hub.busStatus(3, "pending", {{mail, 2 * 3600 * 1000 + 5 * 60 * 1000}}).starts_with(
+            "Waiting 1 (1 in driver, oldest 2h 5m)\n"));
+        CHECK(hub.busStatus(3, "show codex-wake", {{mail, 40000}}).find("Waiting 1 (1 in driver, oldest 40s)") !=
+              std::string::npos);
         auto queued = recipient->driver;
         queued.waiting = {recipient->busPrompts.begin()->second, "private human prompt"};
         CHECK(ds.commit(3, {SessionChange{nullptr, {}, queued}}, "", 0, &why));
         const auto pending = hub.busStatus(3, "pending");
         CHECK(pending.find(receipt) != std::string::npos && pending.find("Review") != std::string::npos);
         CHECK(pending.find("private human prompt") == std::string::npos);
+        CHECK(hub.busStatus(3, "pending", {{mail, 60000}}).starts_with("Waiting 2 (1 in driver, oldest 1m)\n"));
         CHECK(hub.busStatus(2, "pending").find(receipt) == std::string::npos);
         CHECK(hub.busStatus(9999, "pending").empty());
         CHECK(hub.state().init_diff().find("Please check.") != std::string::npos);
@@ -864,7 +873,7 @@ void test_friend_status() {
     // Out of credits is offline too; then nothing is online.
     CHECK(hub.setCredits(bo, Credits{true, 0, {}}));
     CHECK(has(hub.busStatus(bo, "who"), "\nbo\toffline\tout of credits, back "));
-    CHECK(has(hub.busStatus(bo, "who live"), "No Nexus AI is online."));
+    CHECK(has(hub.busStatus(bo, "who live"), "No nexus AI is online."));
     CHECK(hub.setCredits(bo, Credits{}));
     CHECK(hub.setActivity(ada, Activity::Idle, 0));
     CHECK(has(hub.busStatus(bo, "who"), "\nada\tidle\tpips 0\tfor 0s\n"));
@@ -1092,7 +1101,7 @@ void test_friend_notes_hub() {
             CHECK(!hub.sendBus(ada, std::string(31, '0') + (activity == Activity::Busy ? "1" : "2"), "bo", "hi", "hello",
                                {}, why).empty());
             CHECK(driver.sends == std::vector<std::string>{"steer"});
-            CHECK(driver.buses.size() == 1 && driver.buses[0].find("Nexus friend status") == std::string::npos);
+            CHECK(driver.buses.size() == 1 && driver.buses[0].find("nexus friend status") == std::string::npos);
             CHECK(hub.friendNotes().held().contains("bo"));
             CHECK(busText(hub, bo).find("nexus/friends") == std::string::npos);
         }
@@ -1103,7 +1112,7 @@ void test_friend_notes_hub() {
         driver.buses.clear();
         CHECK(hub.sendBus(ada, std::string(31, '0') + "3", "bo", "hi", "hello", {}, why).empty());
         driver.refuseBus = false;
-        CHECK(driver.buses.size() == 1 && has(driver.buses[0], "\n\nNexus friend status") &&
+        CHECK(driver.buses.size() == 1 && has(driver.buses[0], "\n\nnexus friend status") &&
               has(driver.buses[0], "- ada started working."));   // offered, after the message, and refused
         CHECK(hub.friendNotes().held().contains("bo"));
         // A person's prompt never waits behind a note: the note rides on the turn the prompt starts, after its text, in
@@ -1112,7 +1121,7 @@ void test_friend_notes_hub() {
         driver.buses.clear();
         CHECK(hub.apply(act(5, ActionKind::Send, bo, "hello"), &why, "w"));
         CHECK(driver.buses.empty() && driver.sends.size() == 1);
-        CHECK(driver.sends.size() == 1 && driver.sends[0].starts_with("hello\n\nNexus friend status") &&
+        CHECK(driver.sends.size() == 1 && driver.sends[0].starts_with("hello\n\nnexus friend status") &&
               has(driver.sends[0], "- ada started working."));
         CHECK(has(entries(hub, bo), "bus:nexus/friends\nYour friends since your last turn:\n- ada started working.\nperson:hello\n"));
         CHECK(!hub.friendNotes().held().contains("bo"));
@@ -1233,7 +1242,7 @@ void test_native_bus_held() {
         CHECK(ds.find(bo) && ds.find(bo)->info.aiName == "bo" && ds.find(bo)->busPrompts.size() == 1);
         CHECK(driver.given.empty());
         const auto queued = hub.busDelivery(1, first);
-        CHECK(queued.starts_with("QUEUED since 2025-12-01T12:03:07Z: Nexus holds it.") &&
+        CHECK(queued.starts_with("QUEUED since 2025-12-01T12:03:07Z: nexus holds it.") &&
               has(queued, "bo's account w is signed out"));
         // A retry of the same send is the same message, held once.
         CHECK(hub.sendBus(1, std::string(32, 'a'), "bo", "Plan", "Stop the build.", {}, why) == first);
@@ -1274,7 +1283,7 @@ void test_native_bus_held() {
         clock += 1000;
         hub.busWakeFailed(bo, {driver.given[0]});
         CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn. "
-              "WAKE FAILED at 2025-12-01T12:03:10Z: bo's driver could not be started for it; Nexus starts it again for "
+              "WAKE FAILED at 2025-12-01T12:03:10Z: bo's driver could not be started for it; nexus starts it again for "
               "what waits.");
         clock += 1000;
         hub.busWritten(bo, "2 messages from other AIs waited for you.\n\n[1 of 2]\n" + driver.given[0] + "\n\n[2 of 2]\n" +
@@ -1350,17 +1359,17 @@ void test_native_bus_outside() {
         CHECK(relay.to == "outside" && relay.replyTo == "1730800000000-0");
         relay = {};
         CHECK(hub.sendBus(1, nonce, "outside", "Re", "Yes.", "nx-2-" + std::string(32, 'a'), why, &relay).empty());
-        CHECK(has(why, "Reply to an AI outside Nexus with the message bus id") && relay.to.empty());
+        CHECK(has(why, "Reply to an AI outside nexus with the message bus id") && relay.to.empty());
         // In neither list: refused, with why and what to do.
         CHECK(hub.sendBus(1, nonce, "stranger", "Hello", "Hi.", {}, why, &relay).empty());
-        CHECK(has(why, "stranger is not an AI of this Nexus and not in your message bus roster") &&
+        CHECK(has(why, "stranger is not an AI of this nexus and not in your message bus roster") &&
               has(why, "nexus_bus_status who") && relay.to.empty());
         // nexus/<name> is the Nexus AI <name>, delivered here; nexus/ before a name that is not one is refused.
         const auto receipt = hub.sendBus(1, nonce, "nexus/bo", "Hello", "Hi bo.", {}, why, &relay);
         CHECK(receipt == "nx-1-" + nonce && why.empty() && relay.to.empty());
         CHECK(ds.find(2) && ds.find(2)->info.aiName == "bo" && ds.find(2)->busPrompts.size() == 1);
         CHECK(hub.sendBus(1, std::string(32, 'd'), "nexus/outside", "Hello", "Hi.", {}, why, &relay).empty());
-        CHECK(has(why, "No Nexus AI here is named outside") && relay.to.empty());
+        CHECK(has(why, "No nexus AI here is named outside") && relay.to.empty());
         CHECK(hub.sendBus(1, std::string(32, 'd'), "nexus/ada", "Hello", "Hi.", {}, why, &relay).empty());
         CHECK(has(why, "Choose another AI"));
         for (const auto* slashed : {"a/b", "nexus/", "nexus/a/b", "/bo", "outside/"}) {
@@ -1375,7 +1384,7 @@ void test_native_bus_outside() {
         CHECK(hub.sendBus(1, std::string(32, 'f'), "outside", "Hello", "Hi.", {}, why, nullptr).empty());
         CHECK(has(why, "cannot send on the message bus"));
         // who names the AIs outside Nexus that ada can reach.
-        CHECK(has(hub.busStatus(1, "who"), "outside\toutside Nexus"));
+        CHECK(has(hub.busStatus(1, "who"), "outside\toutside nexus"));
         // The relay's note: none, then written, then read.
         CHECK(!hub.busRelayNoted(1, nonce));
         CHECK(hub.noteBusRelay(1, nonce, &why));

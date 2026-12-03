@@ -36,8 +36,10 @@ a fake clock (`tests/window/test_hitch.cpp`, label `unit`).
 `tests/window/test_frames.cpp`, CTest `window_frame_budget`, label `functional`: it uses real time, real shells
 (`/bin/sh`) and the real link's thread over a stand-in ssh, and stays inside its working directory. It drives the
 window's own code (`src/frame_host.h` `FrameHost`, the same frame start, rounds and events the app runs) with no
-window: frames are laid out and played into a draw list, not presented. Each case runs in a window of its own and
-reports every hitch with its frame and phases.
+window: frames are laid out and played into a draw list, not presented. Its images are drawn from a texture cache
+with no task pool, as the app's (main.cpp gives Prax none), on Prax's memory device, so that an image decoded and
+uploaded inside the ask that first draws it is that frame's work here as in the app. Each case runs in a window of its
+own and reports every hitch with its frame and phases.
 
 | Case | What it does |
 | --- | --- |
@@ -46,6 +48,9 @@ reports every hitch with its frame and phases.
 | `stalled_link_then_a_long_transcript` | the server goes quiet for seconds, comes back, and 4,000 entries arrive at once |
 | `streaming_reply` | a reply streams a few hundred bytes a frame to 32 KB |
 | `big_paste` | 1 MB pasted with Command-V (through the prompt's own paste), another tab the next frame, edits of the full prompt, typing at the limit, the prompt selected and typed over, 40 KB pasted and sent the next frame |
+| `paste_a_screenshot_and_send` | a 5K screenshot's PNG from the clipboard: listed at once, loaded, its stamp's picture decoded and uploaded off the frame thread (`View::pictureLoads`), sent with Command-Enter, its upload answered, and the server's entry drawn with the image from the same picture (one load); the worst frame from the paste to its picture and from Enter to the sent bubble are printed |
+| `paste_a_large_text_and_send` | 4 MB of text pasted (an attachment, read off the frame thread) and sent with Command-Enter, as above |
+| `drop_a_large_file_and_send` | a 24 MB file dropped on the window, read from its path off the frame thread, and sent with Command-Enter, as above |
 | `switching_tabs` | Command-digits between AIs with 3,000 entries each and the sprint tab |
 | `broken_client_policy` | an applied client policy whose window rules fail, and four tabs chosen in one frame, four times: the window falls back to the packaged rules, made and compiled once off the frame (`stockClient`, `window_app.h`), never on a frame |
 | `sprint_tab` | the board's page made, loaded and painted for the first time, polled, left and shown again |
@@ -88,6 +93,11 @@ on real time) pass only when the test reports that frame as a hitch in every run
 In CI the frame budget runs after the other functional tests, alone, under `nova-reserve run --exclusive` when every
 slot on the host is free within 20 s, and shared otherwise.
 
+The budget is kept by a Release build, as the app ships: the nightly's frame-budget job builds Release, and the Debug
+jobs leave the test out. Unoptimised, every frame's work takes four to six times as long, evenly across the cases (on
+the studio, 2026-12-02: `sign_in`'s first frame 2.18 ms in Release and 10 ms in Debug, `text_scale`'s 2.17 and 12 ms),
+so a Debug run fails on its first frames and says it is a Debug build.
+
 ## What it found, and the fixes
 
 Every hitch below failed the test before its fix.
@@ -104,6 +114,7 @@ Every hitch below failed the test before its fix.
 | 197 ms on the frame the board first painted; 8 to 12 ms of page tasks a frame | the board's page made, run and painted on the frame | the page runs on its own thread, as Prax's browser runs a tab (`src/board.h`) |
 | 184 ms on the first emoji or CJK text | the font set finding and loading the fallback faces on the frame | `FontPrefetch` (`src/font_prefetch.h`) loads them on a thread at launch (98 to 122 ms remain: below) |
 | 3.4 to 5.2 ms on every window's first frame (9 to 9.7 ms with every core busy) | the shaper making each text font's face (CoreText reading the font's tables) the first time it shapes with it: over half the frame, and nearly all of it with no history | `warmShaper` (`src/font_prefetch.h`): when the window opens, before its first frame, a line of Latin text is set in every text role of the window's theme over the Studio app's shaper, which keeps the faces; first frames are now 0.2 to 1.1 ms |
+| 6 ms on the first frame over any history on the studio, 14 to 23 ms on x86 Linux (10 of 18 cases over 4 ms) | the replies' orphan check (`replyOrphanBreak`) shaping every greedy slice of a paragraph (each line's first words, again and again) to measure it | each piece of the paragraph is shaped once and a slice measures as the distance between its carets (`orphanCaretSpan` in `src/view.cpp`); first frames are 2.2 to 2.8 ms on the studio and on amd-1 (2.9 at most, every slot free) |
 | a swap chain made twice at the first show | the overlay made at one size and resized to the screen as it showed | the window is given the screen's frame at launch, while hidden (not covered by the test: there is no window in it) |
 
 Prax starts a terminal process in its first measured frame. The worker runs that frame at the tab’s measured size and pixel ratio before handing the terminal to the window. A Prax API to launch at a supplied view extent would remove the need for the worker’s temporary layout tree.

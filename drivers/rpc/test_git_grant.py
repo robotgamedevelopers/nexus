@@ -42,6 +42,7 @@ def fleet_ssh_argv(arguments, home, cwd, tmp=()):
 
 class FakeGrant:
     directory = Path("/private/var/tmp/nexus-git-x")
+    helper = Path("/private/var/tmp/nexus-git-501")
     sockets = (Path("/private/var/tmp/nexus-git-x/git-upload-pack"), Path("/private/var/tmp/nexus-git-x/git-receive-pack"))
     env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "user"}
 
@@ -86,8 +87,15 @@ class Profile(unittest.TestCase):
     def test_the_ai_has_its_own_writable_tmpdir(self):
         command = self.command()
         self.assertEqual(self.filesystem(command)[json.dumps(str(self.tmp.resolve()))], '"write"')
-        with mock.patch.object(codex_account, "user_temp_dir", return_value=self.tmp.parent.resolve() / "user"):
-            self.assertEqual(self.filesystem(self.command())[json.dumps(str(self.tmp.parent.resolve() / "user"))], '"write"')
+        # The shared temporary directories, the login's own among them, are none, never write (owner's sweep,
+        # 2026-11-30: a stale scratchpad there held the person's keys, readable by every AI).
+        user = self.tmp.parent.resolve() / "user" / "T"
+        with mock.patch.object(codex_account, "user_temp_dir", return_value=user):
+            access = self.filesystem(self.command())
+        for shared in (user, user.parent, Path("/tmp").resolve(), Path("/private/tmp").resolve()):
+            self.assertEqual(access[json.dumps(str(shared))], '"none"', shared)
+        self.assertEqual(access[json.dumps(str(self.tmp.resolve()))], '"write"')
+        self.assertEqual({v for k, v in access.items() if ".ssh" in k}, {'"none"'}, "no ~/.ssh file is read")
         self.assertNotIn('":slash_tmp"', self.filesystem(command))
         self.assertIn(f"TMPPREFIX={json.dumps(str(self.tmp.resolve() / 'zsh'))}", setting(command, "shell_environment_policy.set="))
         self.assertIn(f"TMPDIR={json.dumps(str(self.tmp.resolve()))}", setting(command, "shell_environment_policy.set="))
@@ -101,6 +109,8 @@ class Profile(unittest.TestCase):
             self.assertEqual(setting(command, "features.network_proxy="), "features.network_proxy=true")
             self.assertEqual(setting(command, profile + ".unix_sockets="), profile + ".unix_sockets=" + sockets)
         self.assertIn('GIT_CONFIG_KEY_0="protocol.ext.allow"', setting(command, "shell_environment_policy.set="))
+        # The login's helper directory, which every URL names, is read and never written.
+        self.assertEqual(self.filesystem(command)[json.dumps(str(FakeGrant.helper))], '"read"')
 
     def test_a_limited_ai_runs_git_without_the_persons_gitconfig(self):
         self.assertNotIn("GIT_CONFIG_GLOBAL", setting(self.command(), "shell_environment_policy.set="))
@@ -160,6 +170,43 @@ class Broker(unittest.TestCase):
         self.assertEqual(ai_name(SimpleNamespace(bus_sender="stella@studio", tool_principal="x")), "stella")
         self.assertEqual(ai_name(SimpleNamespace(bus_sender=None, tool_principal="johnny")), "johnny")
         self.assertEqual(ai_name(SimpleNamespace()), "")
+
+    def test_the_tools_come_from_the_one_file_the_claude_driver_reads_too(self):
+        listed = json.loads(Path(broker_tools.__file__).with_name("broker_tools.json").read_text())
+        self.assertEqual(broker_tools.TOOLS, listed)
+        self.assertEqual(broker_tools.NAMES, {"nexus_github", "nexus_ssh"})
+
+    def test_mcp_call_runs_one_call_from_standard_input(self):
+        # The Claude driver's way in (drivers/claude/src/broker.ts): no process starts; the call is a fake.
+        import io
+        calls = []
+
+        async def fake(name, arguments, **binding):
+            calls.append((name, arguments, binding))
+            return broker_tools.text(0, b"ok")
+
+        def run(request):
+            out = io.StringIO()
+            body = request if isinstance(request, bytes) else json.dumps(request).encode()
+            self.assertEqual(broker_tools.mcp_call(io.BytesIO(body), out, call_tool=fake), 0)
+            return json.loads(out.getvalue())
+
+        result = run({"name": "nexus_ssh", "arguments": {"action": "run", "host": "h", "command": "true"},
+                      "ai": "rowan", "home": "/w/rowan", "registry": ["/b/nexus-secrets", "/s/store", "/w/rowan"]})
+        self.assertEqual(result, {"content": [{"type": "text", "text": "Exit 0\nok"}], "isError": False})
+        self.assertEqual(calls, [("nexus_ssh", {"action": "run", "host": "h", "command": "true"},
+                                  {"ai": "rowan", "home": "/w/rowan",
+                                   "registry": ("/b/nexus-secrets", "/s/store", "/w/rowan")})])
+        calls.clear()
+        run({"name": "nexus_github", "arguments": {"args": ["pr", "list"]}, "ai": "", "home": "", "registry": None})
+        self.assertEqual(calls, [("nexus_github", {"args": ["pr", "list"]}, {"ai": "", "home": None, "registry": None})])
+        calls.clear()
+        for bad in ({"name": "project_shell", "ai": "a", "home": "/h"}, {"name": "nexus_ssh", "ai": 1, "home": "/h"},
+                    {"name": "nexus_ssh", "ai": "a", "home": "relative"}, [], b"{not json",
+                    {"name": "nexus_ssh", "ai": "a", "home": "/h", "registry": ["relative"]},
+                    b" " * (broker_tools.CALL_LIMIT + 1)):
+            self.assertTrue(run(bad)["isError"], bad)
+        self.assertEqual(calls, [])
 
     def test_gh_runs_on_the_persons_login_but_never_reaches_a_credential(self):
         self.assertEqual(broker_tools.gh_argv(["pr", "create", "--repo", "o/r", "--title", "t", "--body", "a@b"],
@@ -436,6 +483,20 @@ class Broker(unittest.TestCase):
             with self.assertRaises(ValueError):
                 broker_tools.fleet_machines(("/v",))
 
+    def test_a_field_nexus_ssh_does_not_take_is_named_with_the_ones_it_does(self):
+        # Emma, 2026-12-02: localPath and remotePath (for path and remote) got a refusal that named neither.
+        async def runner(argv, cwd):
+            raise AssertionError("ssh ran")
+
+        with tempfile.TemporaryDirectory() as root, mock.patch("sys.stderr"):
+            result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "copy_to", "host": "hetzner2",
+                                                                 "localPath": "a", "remotePath": "/tmp/a"},
+                                                   ai="stella", home=root, registry=None, runner=runner))
+        self.assertTrue(result["isError"])
+        text = result["content"][0]["text"]
+        self.assertIn("localPath, remotePath", text)
+        self.assertIn("path, remote", text)
+
     def test_this_machine_by_its_names_and_its_addresses(self):
         class Probe:
             local = ()
@@ -706,6 +767,48 @@ class GrantFunctional(unittest.TestCase):
         self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack"] + ["git-upload-pack"] * 3)
 
 
+    @unittest.skipUnless(shutil.which("git") and Path("/usr/bin/nc").exists(), "requires git and /usr/bin/nc")
+    def test_a_remote_kept_from_a_turn_that_did_not_hold_the_directory_fetches_the_next_turn(self):
+        # Johnny, 2026-12-02: a remote set to the URL a turn's git used failed the next turn ("No such file or
+        # directory" on git-connect) when that turn had served from a fresh directory.
+        root = Path(tempfile.mkdtemp(dir="/private/tmp" if sys.platform == "darwin" else None))
+        self.addCleanup(shutil.rmtree, root)
+        bare = root / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        work = root / "work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+        (work / "a").write_text("a\n")
+        git = ["git", "-C", str(work), "-c", "user.name=T", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "add", "a"], check=True)
+        subprocess.run([*git, "commit", "-qm", "a"], check=True)
+
+        async def spawn(argv):
+            service, _ = argv[-1].split()
+            return await asyncio.create_subprocess_exec(service, str(bare), stdin=asyncio.subprocess.PIPE,
+                                                        stdout=asyncio.subprocess.PIPE)
+
+        async def call(grant, *args):
+            env = {**os.environ, **grant.env, "GIT_CONFIG_GLOBAL": "/dev/null"}
+            proc = await asyncio.create_subprocess_exec(*git, *args, env=env, stderr=asyncio.subprocess.PIPE)
+            _, err = await asyncio.wait_for(proc.communicate(), 30)
+            return proc.returncode, err
+
+        async def run():
+            async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)):
+                async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)) as second:
+                    # The URL this turn's git used, kept in the remote by hand, as Johnny did.
+                    key = next(second.env[k] for k in second.env if second.env[k].startswith("url.ext::"))
+                    url = key[len("url."):-len(".insteadOf")] + "o/r.git"
+                    self.assertEqual(await call(second, "remote", "add", "origin", url), (0, b""))
+                    code, err = await call(second, "push", "-q", "origin", "main")
+                    self.assertEqual(code, 0, err)
+            async with GitGrant("github.com", ai="t", spawn=spawn, base=str(root)) as later:
+                code, err = await call(later, "fetch", "-q", "origin", "main")
+                self.assertEqual(code, 0, err)
+
+        asyncio.run(run())
+
+
 class GrantDirectory(unittest.TestCase):
     """An ext:: URL naming the git-connect helper, kept in a remote, failed the next turn ("No such file"): each turn's
     grant had a fresh directory. An AI's grant directory is now the same every turn and across driver restarts."""
@@ -732,6 +835,38 @@ class GrantDirectory(unittest.TestCase):
         # Another AI has its own.
         other, _, _ = self.open(GitGrant(ai="stella", base=str(self.base)))
         self.assertNotEqual(other, first)
+
+    def test_a_url_from_any_turn_names_a_helper_that_stays(self):
+        """Johnny, 2026-12-02: "The first fetch died with 'No such file or directory' on git-connect and 'fatal: Could
+        not read from remote repository,' and I had to point the remote at the new helper by hand." A turn that could
+        not hold the AI's own directory (another driver of the same AI held it, or the AI had no name) served from a
+        fresh directory and named it in its URL; the directory went with the turn, and a remote kept with that URL
+        broke. Every URL now names the login's own helper, which stays; the helper finds the turn's sockets through
+        NEXUS_GIT_GRANT."""
+        def helper(env):
+            # url.ext::/bin/sh <helper> <directory> %S .insteadOf
+            return Path(env["GIT_CONFIG_KEY_1"].split()[1])
+
+        async def run():
+            kept = []
+            async with GitGrant(ai="johnny", base=str(self.base)) as held:
+                kept.append((held.env, held.directory))
+                async with GitGrant(ai="johnny", base=str(self.base)) as second:
+                    kept.append((second.env, second.directory))
+            async with GitGrant(ai="", base=str(self.base)) as nameless:
+                kept.append((nameless.env, nameless.directory))
+            return kept
+        kept = asyncio.run(run())
+        self.open(GitGrant(ai="johnny", base=str(self.base)))
+        for env, directory in kept:
+            self.assertTrue(helper(env).is_file(), helper(env))
+            self.assertEqual(helper(env), self.base / f"nexus-git-{os.getuid()}" / "git-connect")
+            self.assertEqual(env.get("NEXUS_GIT_GRANT"), str(directory))
+        # The login's helper directory is its own, mode 0700, and holds the helper alone.
+        shared = self.base / f"nexus-git-{os.getuid()}"
+        self.assertEqual(shared.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(sorted(p.name for p in shared.iterdir()), ["git-connect"])
+
 
     def test_a_link_the_sandbox_left_is_replaced_never_written_through(self):
         directory, _, _ = self.open(GitGrant(ai="johnny", base=str(self.base)))

@@ -26,6 +26,8 @@ BusInbox::BusInbox(const std::string& home, const std::string& self, std::string
     listeners.setClaimed([this](const std::string& inbox) {
         if (inboxes_.contains(inbox)) sprint_.rehook(inbox);
     });
+    // A long body is staged as it arrives in the server's own directory, on its disk (server/bus_frame.h).
+    listeners.setStagingDir(serverDirFd_);
 }
 
 BusInbox::~BusInbox() {
@@ -110,10 +112,18 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     if (!filtered && hub.hasBusReceipt(recipient, message.id)) return BusAccept::Admit;
     // The sprint's message as the AI is shown it: a nag is acknowledged with nothing shown or kept, and a deal is taken
     // first (its take runs off the poll loop: asked again on a later pass).
-    BusMessage sprintShown;
+    BusMessage sprintShown, sprintRead;
     if (admit == BusAdmit::Sprint) {
-        sprintShown = message;
-        switch (sprint_.receive(recipient, workspace->second, message, &sprintShown.body)) {
+        // The sprint's mail is sorted line by line, so a staged body is read back: the sprint's own few lines.
+        if (message.bodyFile) {
+            sprintRead = message;
+            sprintRead.bodyFile.reset();
+            std::string why;
+            if (!loadBusBody(message, sprintRead.body, why)) return refuse(recipient, why);
+        }
+        const BusMessage& sprintMail = message.bodyFile ? sprintRead : message;
+        sprintShown = sprintMail;
+        switch (sprint_.receive(recipient, workspace->second, sprintMail, &sprintShown.body)) {
         case SprintDesk::Step::Quiet: errors_.erase(recipient); return BusAccept::Admit;
         case SprintDesk::Step::Wait: return BusAccept::Wait;
         case SprintDesk::Step::Show: break;
@@ -121,7 +131,7 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     }
     const BusMessage& mail = admit == BusAdmit::Sprint ? sprintShown : message;
     Prepared prepared;
-    if (!filtered && mail.body.size() <= kBusInlineBytes) {
+    if (!filtered && mail.bodySize() <= kBusInlineBytes) {
         // The bus permits subjects with empty bodies. Give these messages a visible label as well.
         const auto& label = mail.body.find_first_not_of(" \t\r\n") == std::string::npos
             ? mail.subject : mail.body;
@@ -135,7 +145,7 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
                                                               filtered, fd = serverDirFd_] {
                     Prepared staged;
                     if (filtered) retainFilteredBus(fd, address, recipient, message, staged.problem);
-                    else prepareBusBody(dir, recipient, message.id, message.body, staged.body, staged.problem);
+                    else prepareBusBody(dir, recipient, message, staged.body, staged.problem);
                     return staged;
                 });
                 writing_.emplace(recipient, Writing{workspace->second, address, message.id, filtered, std::move(result)});
@@ -155,14 +165,14 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
             // Retained and synced: the envelope is the receipt, and the store is not touched.
             if (slashed)
                 reportBus(recipient + ": refused message " + message.id + " from " + message.from +
-                          ": a name outside Nexus never holds '/'");
+                          ": a name outside nexus never holds '/'");
             errors_.erase(recipient);
             return BusAccept::Admit;
         }
     }
     // Its header says when it was sent (its stream id's time), not only that it arrived (sync/bus_peer.h).
     const std::string prompt = sync::busInboxPrompt(message.from, message.id, message.replyTo, message.subject,
-        (mail.body.size() > kBusInlineBytes ? "Text attachment: " : "") + prepared.body.promptBody);
+        (mail.bodySize() > kBusInlineBytes ? "Text attachment: " : "") + prepared.body.promptBody);
 
     std::string why;
     if (!hub.receiveBus(recipient, message.id, message.from, prepared.body.displayBody, prompt, &why))

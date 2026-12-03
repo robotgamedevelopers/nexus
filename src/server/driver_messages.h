@@ -53,7 +53,7 @@ std::vector<std::string_view> driverMessageIds();
 enum class MessageShown { Shown, Quiet, Broken };
 MessageShown driverMessageShown(std::string_view id);
 
-// The cause as a sentence for a message that quotes it ({cause}): without the launcher's "Nexus driver policy: "
+// The cause as a sentence for a message that quotes it ({cause}): without the launcher's "nexus driver policy: "
 // prefix, and its first letter upper-case.
 std::string causeInWords(std::string_view cause);
 

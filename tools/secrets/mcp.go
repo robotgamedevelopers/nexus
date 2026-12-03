@@ -236,7 +236,7 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		if !envName.MatchString(q.Name) || len(q.Name) > 128 {
 			return errors.New("provide a secret name")
 		}
-		_, err = fmt.Fprintf(out, "The account owner can enter the value in Nexus with /secrets set %s.", q.Name)
+		_, err = fmt.Fprintf(out, "The account owner can enter the value in nexus with /secrets set %s.", q.Name)
 		return err
 	default:
 		return errors.New("unknown vault operation")

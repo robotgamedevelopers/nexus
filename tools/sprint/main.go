@@ -56,8 +56,30 @@ var cold = []string{"help", "version"}
 // kDeadline is under the driver's MCP timeout (11 minutes), so a verb that runs long is ended here, and says so.
 const kDeadline = 10 * time.Minute
 
-// kMaxOutput bounds what is returned to the AI.
-const kMaxOutput = 1 << 20
+// kMaxOutput bounds what is returned to the AI: the drivers' shared cap on every nexus_* result (64 KiB, the notice
+// included; drivers/claude/src/result-cap.ts, drivers/rpc/nexus_rpc/result_cap.py), cut here first so the notice
+// carries nova-sprint's full size and the driver passes it unchanged.
+const kMaxOutput = 64 << 10
+
+// kMaxRequest bounds a request: the drivers send at most 1 MiB (tool-helper.ts, tool_helper.py).
+const kMaxRequest = 1 << 20
+
+// kNarrowing is the drivers' hint for nexus_sprint, word for word.
+const kNarrowing = `Name one record: action show with args [<name>]; for the queue, action queue with args ["--state", <state>] or ["--json"] (nova-sprint help show, help queue).`
+
+// capOutput is out unchanged when it fits kMaxOutput; otherwise its start, cut between UTF-8 characters, and the
+// drivers' notice naming the full size and how to ask for less, kMaxOutput bytes in all.
+func capOutput(out []byte) []byte {
+	if len(out) <= kMaxOutput {
+		return out
+	}
+	notice := fmt.Sprintf("\n\n[Result truncated: the full result is %d bytes; only its start is shown, %d KiB with this note. %s]", len(out), kMaxOutput>>10, kNarrowing)
+	cut := max(0, kMaxOutput-len(notice))
+	for cut > 0 && out[cut]&0xC0 == 0x80 { // out[cut] continues a character: back to its first byte
+		cut--
+	}
+	return append(slices.Clip(out[:cut]), notice...)
+}
 
 var aiName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -110,7 +132,7 @@ func (r request) check() error {
 	}
 	for _, a := range r.Args {
 		if actingName.MatchString(a) {
-			return errors.New("--as is the calling AI, set by Nexus; leave it out")
+			return errors.New("--as is the calling AI, set by nexus; leave it out")
 		}
 		if a == "--" {
 			return errors.New("-- is refused: nova-sprint's flags go anywhere in the arguments")
@@ -325,7 +347,7 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	if !aiName.MatchString(ai) {
 		return result{}, errors.New("the calling AI's name is not a nova-bus name")
 	}
-	body, err := io.ReadAll(io.LimitReader(in, kMaxOutput+1))
+	body, err := io.ReadAll(io.LimitReader(in, kMaxRequest+1))
 	if err != nil {
 		return result{}, err
 	}
@@ -385,9 +407,9 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 // hookFix is what a "hook in first" refusal of verb gets beside it: that Nexus ran no hook, why the verb needs one, and
 // the call the AI makes itself if it means to act in the sprint, with the role nova-sprint has for its row.
 func hookFix(verb, role string) string {
-	return fmt.Sprintf("nexus: Nexus did not hook you in: it never hooks you in, takes a seat or picks a role for you; it "+
+	return fmt.Sprintf("nexus: nexus did not hook you in: it never hooks you in, takes a seat or picks a role for you; it "+
 		"only keeps a hook you made when your bus hook starts again. nova-sprint %s needs your sprint hook, and yours is "+
-		"not current (you unhooked, or your Nexus bus hook started again and has not yet claimed your name, or keeping "+
+		"not current (you unhooked, or your nexus bus hook started again and has not yet claimed your name, or keeping "+
 		"your hook was refused). If you mean to act in the sprint, hook in yourself, in the role you mean to "+
 		"hold (nova-sprint has %s for your row): nexus_sprint {\"action\":\"hook\",\"args\":[\"--role\",\"%s\"]}, then "+
 		"%s again. show, queue, check and next need no hook.\n", verb, role, role, verb)
@@ -470,10 +492,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	out := r.Output
-	if len(out) > kMaxOutput {
-		out = append(out[:kMaxOutput:kMaxOutput], "\n(nova-sprint's output was cut at 1 MiB)\n"...)
-	}
+	out := capOutput(r.Output)
 	if r.Code != 0 {
 		os.Stderr.Write(out)
 		fmt.Fprintf(os.Stderr, "\nnova-sprint exited %d\n", r.Code)

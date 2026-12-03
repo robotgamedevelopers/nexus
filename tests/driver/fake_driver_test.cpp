@@ -1,4 +1,4 @@
-// Functional tests of the fake driver (fake_driver.cpp) as a real child process over pipes (Prax's lib/process), read
+// Functional tests of the fake driver (src/driver/scripted.cpp) as a real child process over pipes (Prax's lib/process), read
 // with the protocol's reader: a scripted exchange with stops, the protocol rules the fake keeps (turn order, a send
 // while a turn is open, a bad line from the server), hang, the options that break those rules, and what the server's
 // tests will script (a cut last line, a flood, recorded arguments and environment, a count of starts, standard error,
@@ -72,9 +72,10 @@ struct Waker {
 // The fake driver as a child, its output read as driver messages and its standard error kept as text.
 class Driver {
 public:
-    explicit Driver(const std::string& script, const std::string& cwd = ".") {
+    explicit Driver(const std::string& script, const std::string& cwd = ".")
+        : Driver(std::vector<std::string>{"--cwd", cwd, "--resume", "s-0", "--script", script}) {}
+    explicit Driver(const std::vector<std::string>& args) {
         launcher_ = prProcessLauncherCreate(PrProcessBackend_Default);
-        const std::vector<std::string> args = {"--cwd", cwd, "--resume", "s-0", "--script", script};
         std::vector<PrStringView> views;
         for (const std::string& a : args)
             views.push_back(pr(a));
@@ -548,6 +549,79 @@ void ignoreEof() {
     CHECK(!info.exited);
 }
 
+// The items of turn `turn` from `from` on, read until its done (or the patience runs out); the index past its done.
+std::size_t untilDone(Driver& d, std::size_t from, std::uint64_t turn) {
+    for (std::size_t want = from + 1;; ++want) {
+        const std::vector<DriverReader::Item>& items = d.readUntil(want);
+        if (items.size() < want)
+            return items.size();
+        const Done* done = items.back().message ? std::get_if<Done>(&*items.back().message) : nullptr;
+        if (done != nullptr && done->turn == turn)
+            return items.size();
+    }
+}
+
+// The text of the items in [from, to).
+std::string textOf(const std::vector<DriverReader::Item>& items, std::size_t from, std::size_t to) {
+    std::string out;
+    for (std::size_t i = from; i < to && i < items.size(); ++i) {
+        if (const Text* t = items[i].message ? std::get_if<Text>(&*items[i].message) : nullptr)
+            out += t->delta;
+    }
+    return out;
+}
+
+// The Mock provider's driver (nexus server mock-driver, here as nexus-fake-driver --mock): its hello, a reply naming
+// the AI and its prompt, in markdown; a reply stopped part way; /mock out-of-credits as a usage limit; and a reply
+// after it.
+void mock() {
+    Driver d(std::vector<std::string>{"--mock", "--cwd", ".", "--ai", "Ada", "--account", "mock"});
+    if (!d.started())
+        return;
+    const std::vector<DriverReader::Item>& items = d.readUntil(2);
+    CHECK(items.size() == 2);
+    if (items.size() != 2)
+        return;
+    CHECK(is(items[0], Hello{kProtocolVersion, "mock", {"limit"}}));
+    CHECK(is(items[1], Credential{Billing::Subscription, "mock"}));
+
+    d.send(Send{1, "hi there"});
+    std::size_t end = untilDone(d, 2, 1);
+    CHECK(end > 3 && is(items[end - 1], Done{1, Outcome::Ok, std::nullopt, std::nullopt}));
+    const std::string reply = textOf(items, 2, end);
+    CHECK(reply.starts_with("**Ada** (Mock) heard: hi there\n\n"));
+    CHECK(reply.find("\n## What this reply shows\n") != std::string::npos);
+    CHECK(reply.find("\n```\n") != std::string::npos && reply.find("\n> ") != std::string::npos);
+
+    // A stop mid-reply: the text-end, then done stopped, and nothing of the rest.
+    d.send(Send{2, "stop me"});
+    const std::size_t from = end;
+    d.readUntil(from + 2);
+    d.send(Stop{2});
+    end = untilDone(d, from, 2);
+    CHECK(end >= from + 2 && is(items[end - 2], TextEnd{2}) &&
+          is(items[end - 1], Done{2, Outcome::Stopped, std::nullopt, std::nullopt}));
+    CHECK(textOf(items, from, end).size() < reply.size());
+
+    // Out of credits: a usage limit, then done with an error.
+    d.send(Send{3, "/mock out-of-credits"});
+    const std::size_t limitFrom = end;
+    end = untilDone(d, limitFrom, 3);
+    CHECK(end == limitFrom + 2);
+    if (end == limitFrom + 2) {
+        CHECK(isError(items[limitFrom], 3, ErrorCode::UsageLimit, "out of credits"));
+        CHECK(is(items[limitFrom + 1], Done{3, Outcome::Error, std::nullopt, std::nullopt}));
+    }
+
+    // The next prompt is answered as before.
+    d.send(Send{4, "back"});
+    const std::size_t backFrom = end;
+    end = untilDone(d, backFrom, 4);
+    CHECK(textOf(items, backFrom, end).starts_with("**Ada** (Mock) heard: back\n\n"));
+    d.closeInput();
+    CHECK(d.exitStatus() == 0);
+}
+
 struct Case {
     const char* name;
     void (*run)();
@@ -567,6 +641,7 @@ const Case kCases[] = {
     {"ignore_eof", ignoreEof},
     {"stream", stream},
     {"prompts", prompts},
+    {"mock", mock},
 };
 
 } // namespace
