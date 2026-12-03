@@ -5708,7 +5708,28 @@ struct Builder {
         PrLayoutRect bounds{};
         if (!prLayoutNodeTextCaret(tree, caret.position.node, caret.position.offset, caret.affinity,
                 PrLayoutCoordinates_Viewport, &bounds)) return;
-        const auto at = prLayoutRectToPx(bounds);
+        auto at = prLayoutRectToPx(bounds);
+        // At the end of a span's hidden closing marker the caret's leaf has no height (hiddenLook: no line height of its
+        // own), so its rect sits on the line's baseline and the caret would stand lower than on any other text: the
+        // caret takes the line's top and bottom from the last leaf before it that has a height, where that leaf ends.
+        if (at.bottom - at.top < 1) {
+            PrLayoutNode before = kPrLayoutNodeNone;
+            bool reached = false;
+            textNodes(tree, edit, [&](PrLayoutNode leaf) {
+                reached |= leaf == caret.position.node;
+                if (reached) return;
+                PrLayoutRect end{};
+                if (prLayoutNodeTextCaret(tree, leaf, uint32_t(prLayoutNodeText(tree, leaf).size), PrLayoutTextAffinity_Downstream,
+                        PrLayoutCoordinates_Viewport, &end) && prLayoutRectToPx(end).bottom - prLayoutRectToPx(end).top >= 1)
+                    before = leaf;
+            });
+            PrLayoutRect end{};
+            if (before != kPrLayoutNodeNone && prLayoutNodeTextCaret(tree, before, uint32_t(prLayoutNodeText(tree, before).size),
+                    PrLayoutTextAffinity_Downstream, PrLayoutCoordinates_Viewport, &end)) {
+                at.top = prLayoutRectToPx(end).top;
+                at.bottom = prLayoutRectToPx(end).bottom;
+            }
+        }
         const auto field = prLayoutRectToPx(prLayoutNodeBounds(tree, edit, PrLayoutCoordinates_Viewport));
         const auto origin = prLayoutRectToPx(prLayoutNodeBounds(tree, parent, PrLayoutCoordinates_Viewport));
         prLayoutTreeFrameSetCarets(tree, nullptr, 0);
@@ -6420,6 +6441,12 @@ struct Builder {
                     if (styleHere == kPromptCode) inlineCodeLook(box);
                     else if (styleHere == kPromptHidden) hiddenLook(box);
                     else promptFace(box, styleHere);
+                    // A style's box has an ink of its own (its tone), which stands over the value's: the prompt's text
+                    // peak (prompt_style.text_peak, the whole draft's HDR brightness) is put on each box, or the draft
+                    // drew in plain SDR white, dimmer than before it held a span. A quote keeps the muted ink
+                    // (promptMarkdown) and a hidden marker none.
+                    if (styleHere != kPromptQuote && styleHere != kPromptHidden)
+                        ink(box, look.prompt.ink, false, std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.textPeak));
                     if (quoteText) quoteLinePitch(box);
                     offset += size;
                 });
