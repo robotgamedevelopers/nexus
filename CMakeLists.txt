@@ -119,10 +119,16 @@ FetchContent_Declare(prax
     # scales 1, 1.25 and 2. And a fourth (the fork's wayland-layer-shell-overlay, 2fdca7b8): where the compositor has
     # wlr-layer-shell (sway, river, labwc, Hyprland, KDE), an Overlay window is a layer surface of the overlay layer,
     # over the whole output, bars and panels included, taking the keyboard once focused; GNOME keeps the fullscreen
-    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. Prax is not patched here: the pin is a
-    # commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/2fdca7b8ba12a2d34aa25263464a72a3e7a0ca03
-    URL_HASH SHA256=6172cff5d415c639bf7e5559352616468d65c9aa2b44a0f8f81f1d09aec681bc
+    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And the Android client's three (the fork's
+    # nexus-android, 74409a85: 2fdca7b8 merged with each, a branch of its own offered to Prax): android-surface, a
+    # PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow) that the Vulkan backend presents through
+    # VK_KHR_android_surface; android-app, lib/app's Android backend over NativeActivity and the NDK's
+    # native_app_glue (pr/app_android.h: android_main hands the glue's activity over with prAppAndroidSetActivity,
+    # then prAppCreate's default backend is Android's), its lifecycle a TLA+ module of its own; and android-font,
+    # lib/font's Android backend (PrFontSystemBackend_Android, the default there), the system's fonts as
+    # /system/etc/fonts.xml lists them. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/74409a8515043de0591b99518a42d547fbf058bd
+    URL_HASH SHA256=edb130825b17ed89a09c794b7dababd88f689a2c5197cfea8a21fceb1018251b
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)

@@ -12,6 +12,9 @@
 # (src/build_parts.h NEXUS_PROCESSES is 0 under __ANDROID__). The window's logic that needs none of these is built on
 # its own (nexus_android_logic), from the same sources as iOS's nexus_ios_logic.
 #
+# The app (NEXUS_ANDROID_WINDOW, on by default) is the shared library libnexus.so of a NativeActivity (src/main_android.cpp,
+# over Prax's Android backend), packed into an APK with no Gradle by tools/android-apk.sh (docs/android.md, "The app").
+#
 # The tests are built as static programs and run on the build machine through qemu's user mode (qemu-aarch64), ctest's
 # emulator: no device and no emulator of a whole system (docs/android.md, "Tests").
 
@@ -27,7 +30,9 @@ if(NOT ANDROID_PLATFORM_LEVEL OR ANDROID_PLATFORM_LEVEL LESS 33)
 endif()
 
 # The desktop window, its logic over lib/process, and the desktop link and nexus-server are not Android's. The
-# defaults are set here, before CMakeLists.txt's options read them; turning one on fails.
+# defaults are set here, before CMakeLists.txt's options read them; turning one on fails. NEXUS_WINDOW is the desktop's
+# window (the overlay, its terminals, over lib/process); Android's window is NEXUS_ANDROID_WINDOW below, from the iOS
+# app's sources.
 set(NEXUS_WINDOW OFF CACHE BOOL "Build the window (the app, its view, terminals and sprint tab, and their tests)")
 set(NEXUS_WINDOW_LOGIC OFF CACHE BOOL "Build the window's logic over Prax's lib/process, and what uses it")
 set(NEXUS_LINK OFF CACHE BOOL "Build nexus-server and the window's --server over mosh's transport")
@@ -37,6 +42,7 @@ foreach(desktop NEXUS_WINDOW NEXUS_WINDOW_LOGIC NEXUS_LINK NEXUS_TAILSCALE)
             "without it")
     endif()
 endforeach()
+option(NEXUS_ANDROID_WINDOW "Build the Android app's window, libnexus.so (src/main_android.cpp), and its APK's manifest" ON)
 
 # Starlark (cmake/policy.cmake) is Rust, built for aarch64-linux-android: its standard library must be installed for
 # the toolchain that builds it (rustup target add aarch64-linux-android). rustup's cargo is chosen where rustup is, as
@@ -113,6 +119,78 @@ function(nexus_android_targets)
     target_compile_options(nexus_android_link PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android_link PUBLIC nexus_sync mosh_transport Threads::Threads PRIVATE nexus_libssh2
         nexus_libcrypto)
+
+    # What the app reads at launch, apart from the activity (src/android_launch.h): the intent's extras as arguments,
+    # the arguments, and the app's directories. Pure, for its unit test.
+    add_library(nexus_android_launch STATIC src/android_launch.cpp)
+    target_include_directories(nexus_android_launch PUBLIC src)
+    target_compile_options(nexus_android_launch PRIVATE ${NEXUS_WARNINGS})
+
+    if(NEXUS_ANDROID_WINDOW)
+        nexus_android_window()
+    endif()
     include(${PROJECT_SOURCE_DIR}/tests/android/tests.cmake)
+endfunction()
+
+# The app's window: the iOS app's view, board and frame host (cmake/ios.cmake, the same sources), and the app itself, a
+# NativeActivity's shared library.
+function(nexus_android_window)
+    # The window's tree: the same sources as the desktop's nexus_view and iOS's nexus_ios_view, the help sheet and its
+    # banner (docs/nexus-banner.png, carried in the program as bytes) included.
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp
+        COMMAND ${CMAKE_COMMAND} -DIN=${PROJECT_SOURCE_DIR}/docs/nexus-banner.png
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp -DNAME=kHelpBanner
+            -P ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
+        DEPENDS ${PROJECT_SOURCE_DIR}/docs/nexus-banner.png ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
+        COMMENT "Embedding the help sheet's banner" VERBATIM)
+    add_library(nexus_android_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp
+        src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp src/ui_layer.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
+    target_include_directories(nexus_android_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_compile_options(nexus_android_view PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_android_view PUBLIC nexus_policy nexus_android_logic nexus_sync nexus_hitch
+        nexus_reply_images prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp
+        prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
+
+    # The sprint tab's page (board.h), the board at the address the server sends, as on iOS (no lookup: sprint.h
+    # findSprintBoard runs a process). Prax's TLS is off on Android for now (CMakeLists.txt), so it reaches http only.
+    add_library(nexus_android_board STATIC src/board.cpp src/sprint.cpp)
+    target_compile_definitions(nexus_android_board PRIVATE NEXUS_DISPLAY_VERSION="v${PROJECT_VERSION}")
+    target_include_directories(nexus_android_board PUBLIC src)
+    target_compile_options(nexus_android_board PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_android_board PUBLIC nexus_android_view nexus_scroll prax::html prax::html_quickjs
+        prax::svg_quickjs prax::url_quickjs prax::dom prax::fetch prax::net prax::tls prax::http prax::image_select
+        prax::compress_select prax::text prax::font prax::draw prax::layout prax::ui prax::studio_kit prax::app
+        prax::core_cpp)
+
+    # What the window does around the view each frame (frame_host.h), with the board and without terminals or uploads
+    # (NEXUS_PROCESSES is 0 here), and its offscreen frame (offscreen.h).
+    add_library(nexus_android_frame STATIC src/frame_host.cpp src/url_opener.cpp src/offscreen.cpp src/state_window.cpp)
+    target_include_directories(nexus_android_frame PUBLIC src)
+    target_compile_options(nexus_android_frame PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_android_frame PUBLIC nexus_android_view nexus_android_board nexus_sync nexus_hitch
+        nexus_signin_gate prax::image_select prax::compress_select prax::gpu_select prax::draw_select Threads::Threads)
+
+    # The app: libnexus.so, the library android.app.NativeActivity loads (the manifest's android.app.lib_name). Prax's
+    # Android backend links native_app_glue and keeps its ANativeActivity_onCreate, the activity's entry, exported
+    # from the library (lib/app/CMakeLists.txt); android_main is src/main_android.cpp's.
+    add_library(nexus_android SHARED src/main_android.cpp)
+    target_compile_options(nexus_android PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_android PRIVATE nexus_android_frame nexus_android_view nexus_android_link
+        nexus_android_launch prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select
+        prax::compress_select android log)
+    set_target_properties(nexus_android PROPERTIES OUTPUT_NAME nexus)
+    # The activity's entry is the library's only export (cmake/android_exports.map): everything else stays inside it,
+    # and what nothing reaches is left out.
+    target_link_options(nexus_android PRIVATE "LINKER:--version-script=${PROJECT_SOURCE_DIR}/cmake/android_exports.map"
+        "LINKER:--gc-sections")
+    set_property(TARGET nexus_android APPEND PROPERTY LINK_DEPENDS ${PROJECT_SOURCE_DIR}/cmake/android_exports.map)
+
+    # The APK's manifest (cmake/android_manifest.xml.in), with the version, for tools/android-apk.sh: its version code
+    # is the version's three numbers, two digits each for the second and the third.
+    math(EXPR NEXUS_ANDROID_VERSION_CODE
+        "${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
+    configure_file(${PROJECT_SOURCE_DIR}/cmake/android_manifest.xml.in ${CMAKE_BINARY_DIR}/android/AndroidManifest.xml
+        @ONLY)
 endfunction()
 cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL nexus_android_targets)

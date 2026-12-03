@@ -1,0 +1,8 @@
+/* What libnexus.so exports (cmake/android.cmake): the entry android.app.NativeActivity calls, native_app_glue's, and
+   nothing else. */
+{
+  global:
+    ANativeActivity_onCreate;
+  local:
+    *;
+};
