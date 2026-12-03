@@ -11,12 +11,22 @@ namespace nexus::server {
 Tracked track(const Tracked& before, const std::vector<ProcRow>& table, pid_t root) {
     std::map<pid_t, const ProcRow*> rows;
     for (const ProcRow& r : table) rows[r.pid] = &r;
+    // A job: a group of its own, its parent the driver or in the driver's group (the harness). Asked at every look, not
+    // only at the first: a shell is started in the driver's group and leaves it (setsid) a moment later, and a look in
+    // that moment once marked it no job for good, so the driver's end passed over it and it ran on (CI, 2026-12-03,
+    // drivers_functional_jobs_end; models/DriverEnd.tla Lead, witness WDriverEndFirstSight). Once a job, a job while
+    // it lives: an orphan's parent is init.
+    const auto leads = [&](const ProcRow& r) {
+        const auto parent = rows.find(r.ppid);
+        return r.pgid == r.pid && r.pgid != root &&
+               (r.ppid == root || (parent != rows.end() && parent->second->pgid == root));
+    };
     std::map<pid_t, ProcRow> kept;
     for (const ProcRow& b : before) {
         const auto it = rows.find(b.pid);
         if (it != rows.end() && it->second->start == b.start && b.pid != root) {
             kept[b.pid] = *it->second;
-            kept[b.pid].job = b.job;
+            kept[b.pid].job = b.job || leads(*it->second);
         }
     }
     // Descendants of the driver, or of a process already followed (an orphan's own children), to a fixed point.
@@ -27,10 +37,7 @@ Tracked track(const Tracked& before, const std::vector<ProcRow>& table, pid_t ro
         for (const ProcRow& r : table) {
             if (r.pid == root || r.pid <= 1 || kept.contains(r.pid) || !parents.contains(r.ppid)) continue;
             kept[r.pid] = r;
-            // A job: a group of its own, its parent the driver or in the driver's group (the harness).
-            const auto parent = rows.find(r.ppid);
-            kept[r.pid].job = r.pgid == r.pid && r.pgid != root &&
-                (r.ppid == root || (parent != rows.end() && parent->second->pgid == root));
+            kept[r.pid].job = leads(r);
             parents.insert(r.pid);
             grew = true;
         }

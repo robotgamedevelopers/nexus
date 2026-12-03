@@ -15,21 +15,23 @@ EXTENDS Integers, Sequences, TLC, DriverEndTraceData
 
 CONSTANTS Procs, Jobs, Inst, Det, Bug
 
-VARIABLES drv, started, live, attached, seen, turn, srv, cut, hit, l
+VARIABLES drv, started, live, attached, seen, led, known, turn, srv, cut, hit, l
 
 S == INSTANCE DriverEnd
 
-specVars == <<drv, started, live, attached, seen, turn, srv, cut, hit>>
-traceVars == <<drv, started, live, attached, seen, turn, srv, cut, hit, l>>
+specVars == <<drv, started, live, attached, seen, led, known, turn, srv, cut, hit>>
+traceVars == <<drv, started, live, attached, seen, led, known, turn, srv, cut, hit, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
     /\ drv = r.drv /\ started = r.started /\ live = r.live /\ attached = r.attached /\ seen = r.seen
+    /\ led = r.led /\ known = r.known
     /\ turn = r.turn /\ srv = r.srv /\ cut = r.cut /\ hit = r.hit
 
 Becomes(k) ==
     LET r == Trace[k] IN
     /\ drv' = r.drv /\ started' = r.started /\ live' = r.live /\ attached' = r.attached /\ seen' = r.seen
+    /\ led' = r.led /\ known' = r.known
     /\ turn' = r.turn /\ srv' = r.srv /\ cut' = r.cut /\ hit' = r.hit
 
 TraceMatches == Is(l)

@@ -72,6 +72,17 @@ void pure() {
     table = {{100, 50, 100, 1, "node"}, {102, 1, 102, 3, "zsh"}, {103, 1, 103, 99, "reused"}};
     t = track(t, table, 100);
     CHECK(t.size() == 1 && has(t, 102));
+    // A shell starts in the driver's group and leaves it (setsid) a moment later. A look in that moment sees no job;
+    // the next look that sees it lead its group does, and the end then takes it. Kept no job for good, it ran on after
+    // the driver (CI, 2026-12-03, drivers_functional_jobs_end; models/DriverEnd.tla Lead).
+    Tracked early = track({}, {{100, 50, 100, 1, "node"}, {101, 100, 100, 2, "sh"}}, 100);
+    CHECK(early.size() == 1 && !early[0].job);
+    early = track(early, {{100, 50, 100, 1, "node"}, {101, 100, 101, 2, "sleep"}}, 100);
+    CHECK(early.size() == 1 && early[0].job);
+    CHECK((planEnd(early, 100).groups == std::vector<pid_t>{101}));
+    // Once a job, a job while it lives: orphaned to init, it is still ended with the driver.
+    early = track(early, {{100, 50, 100, 1, "node"}, {101, 1, 101, 2, "sleep"}}, 100);
+    CHECK(early.size() == 1 && early[0].job);
     // The plan: the group of each background job the harness started, nothing else of the tree. The harness (101)
     // started two shells (102, 107), each leading its own group. In 102's group: a sleep (103), and an install the AI
     // ran (104, nexus-server), which started the new server (105, a group of its own). 102 also started a daemon that

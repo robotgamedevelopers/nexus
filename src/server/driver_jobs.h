@@ -36,8 +36,8 @@ struct ProcRow {
     pid_t pgid = 0;
     std::uint64_t start = 0;
     std::string name;
-    // A background job: when first seen, it led a group of its own and its parent was in the driver's group (the
-    // harness's shells and monitors, as Claude Code starts them). Kept while the process lives (track).
+    // A background job: at a look, it led a group of its own and its parent was in the driver's group (the harness's
+    // shells and monitors, as Claude Code starts them). Once a job, kept a job while the process lives (track).
     bool job = false;
     bool operator==(const ProcRow&) const = default;
 };
