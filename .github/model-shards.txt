@@ -3,8 +3,9 @@
 # slices: the pack and slices lines at the end, .github/model-jobs.sh). The largest instances (label model_nightly)
 # and the macOS-only traces run in the nightly alone (nightly.yml model-large and model-window).
 #
-# A row is `<shard> <tier> <run> <node> <skip>`: tier is pr (every pull request and push to main, through ci.yml, and
-# the nightly) or nightly (the nightly alone); run and skip are ctest regexes (-R and -E over the model label; `-` for
+# A row is `<shard> <tier> <run> <node> <skip>`: tier is pr (the shards that fit 2 minutes: run by the nightly and by hand,
+# and by every pull request whenever ci.yml calls models.yml again; it does not since 2026-12-02) or nightly (the nightly
+# alone, the large instances); run and skip are ctest regexes (-R and -E over the model label; `-` for
 # none); node is `node` for a shard whose traces run the Claude driver under Node, `-` otherwise. The programs come
 # from models.yml's build job, which builds what the model tests run (.github/build-tests.sh). A model test no row
 # names runs in the last row, window.
