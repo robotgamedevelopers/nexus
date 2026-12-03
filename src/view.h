@@ -763,9 +763,10 @@ struct View {
     // "Disconnected" card (disconnectedCard, its node in the last round; none, kPrLayoutNodeNone).
     bool disconnected = false;
     PrLayoutNode disconnectedCard = kPrLayoutNodeNone;
-    // The last modal outline drawn (Builder::modalOutline): its width in pixels, its colour, and the caret's light level
-    // it was drawn at. Read by the tests.
+    // The last modal outline drawn (Builder::modalOutline): the node it is on, its width in pixels, its colour, and the
+    // caret's light level it was drawn at. Read by the tests.
     struct ModalOutline {
+        PrLayoutNode node = kPrLayoutNodeNone;
         float width = 0;
         PrColor ink{};
         uint8_t level = 0;

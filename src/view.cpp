@@ -1163,7 +1163,7 @@ struct Builder {
         decoration.outlineOffset = -decoration.outlineWidth;
         group = prLayoutDecorationStyleIntern(tree, &decoration);
         prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
-        view.modalOutlineDrawn = {look.transcriptStyle.modalOutlineWidth * k(), lamp.body, level};
+        view.modalOutlineDrawn = {card, look.transcriptStyle.modalOutlineWidth * k(), lamp.body, level};
     }
 
     // Prax places an embedded dialog immediately after its input-blocking cover in the overlay.
@@ -1209,9 +1209,12 @@ struct Builder {
             group = prLayoutBoxStyleIntern(tree, &box);
             prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
         }
-        modalOutline(card);     // modal: the account picker's modal card, or the signed-out selector (modal within its tab)
         view.accountMenu = card;
-        element(card, Part::SelectorBackground);
+        // The card's face is its background (SelectorBackground: the fill and the corner, past the card's own box by
+        // message_card's extensions), painted over the card's own box; so the modal outline goes on the face, or the
+        // face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the golden outline
+        // treatment"). Every selector: /select's modal, the signed-out selector, and the model, effort and AI choices.
+        modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
         bool afterHeading = false;
         for (const auto& item : items) {
@@ -1280,6 +1283,7 @@ struct Builder {
         const auto appearance = prUiFocus(ui) == button || prUiIsHovered(ui, button) ?
             Part::FocusedCard : Part::MessageCard;
         prLayoutTreeFrameSetStyle(tree, button, style(ui, look, appearance));
+        modalOutline(button);   // the login card takes the tab's input: the modal outline (Glenn, 2026-12-03)
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         label(button, uiFormat(look.words.sign_in_action, {{"account", selected.label.empty() ? selected.name : selected.label}}), large);

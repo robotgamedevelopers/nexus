@@ -20,6 +20,7 @@
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
 #include "pr/layout_query.h"
+#include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
 #include "pr/ui.h"
@@ -27,6 +28,7 @@
 #include "frame_host.h"
 #include "ui_compositor.h"
 #include "model.h"
+#include "scanner_glow.h"
 #include "test_link_port.h"
 #include "view.h"
 
@@ -86,6 +88,7 @@ struct Window {
     double time = 1000;
     PrVec2 extent;
     std::string current = "a1";
+    std::string catalog;
 
     explicit Window(PrVec2 size) : extent(size) {
         prFontSetSetSystem(fonts, system);
@@ -143,6 +146,7 @@ struct Window {
             r->entries.push_back(e);
         }
         r->info = {"rowan", "claude", current, "", ""};
+        r->info.catalog = catalog;
         link.state.phase = sync::LinkPhase::Connected;
         link.state.heardMsAgo = 0;
         link.state.sessions = sync::Sessions({r});
@@ -360,6 +364,144 @@ void everyKindWalked() {
     CHECK(walked == named);
 }
 
+
+// --- The golden outline (Glenn, 2026-12-03: "Please give the select and login pages the golden outline treatment") ---
+//
+// The help sheet's thick pulsing outline (view.cpp modalOutline: the caret's lamp, its pulse modal_pulse_slowdown times
+// slower, held lit when idle animation is off) is on every select page and the login page too, through the same code:
+// the /select modal ("account_modal"), the signed-out selector and the model and effort choices ("account_selector"),
+// the /account dialog, and the sign-in card ("sign_in"). Each is checked on the node the outline is on: that node is the
+// popup's card face (the popup's own card or the face drawn over it), its decoration holds the lamp, and nothing inside
+// it that paints a fill reaches into the outline's band, which would cover it (Prax paints an outline with its box, so
+// a box painted later covers it). Plants: outline the selector's card rather than its face (SelectorBackground covers
+// it); leave the sign-in card without one; give a page a lamp of its own.
+
+struct Outlined {
+    bool drawn = false;
+    PrColor ink{};
+    int level = -1;
+};
+
+// Whether a node paints a fill of its own.
+bool paintsFill(const Window& w, PrLayoutNode node) {
+    const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
+    const PrColor fill = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]).background;
+    return fill.a > 0;
+}
+
+// A fill inside `node`, at any depth, that reaches into the band `width` wide inside node's edge.
+bool coversBand(const Window& w, PrLayoutNode node, const PrRect& edge, float width) {
+    for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c)) {
+        const PrRect b = w.bounds(c);
+        const bool reaches = b.right > b.left && b.bottom > b.top && (b.left < edge.left + width - 0.5f ||
+            b.top < edge.top + width - 0.5f || b.right > edge.right - width + 0.5f || b.bottom > edge.bottom - width + 0.5f);
+        if (reaches && paintsFill(w, c)) return true;
+        if (coversBand(w, c, edge, width)) return true;
+    }
+    return false;
+}
+
+// The popup of `kind` is drawn with the modal outline, on its card face, uncovered.
+Outlined outlined(Window& w, const std::string& kind) {
+    Outlined out;
+    const PrLayoutNode card = w.popup(kind);
+    const auto& drawn = w.view.modalOutlineDrawn;
+    if (card == kPrLayoutNodeNone || drawn.node == kPrLayoutNodeNone || !prLayoutNodeIsValid(w.tree, drawn.node)) {
+        std::fprintf(stderr, "%s: no popup (%d) or no outline drawn\n", kind.c_str(), card != kPrLayoutNodeNone);
+        return out;
+    }
+    // On the card or the face drawn over it (a child of the card).
+    const bool onCard = drawn.node == card || prLayoutNodeParent(w.tree, drawn.node) == card;
+    const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, drawn.node));
+    const auto d = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
+    const PrColor color = d.outlineColor;
+    const PrColor ink = prColor16FromColor(drawn.ink);
+    const bool lamp = d.outlineStyle == PrDrawBorderStyle_Solid && std::fabs(prLayoutUnitToPx(d.outlineWidth) - drawn.width) < 0.01f &&
+        color.r == ink.r && color.g == ink.g && color.b == ink.b && color.a == ink.a;
+    const PrRect edge = w.bounds(drawn.node);
+    const bool shows = paintsFill(w, drawn.node) && !coversBand(w, drawn.node, edge, drawn.width);
+    if (!onCard || !lamp || !shows)
+        std::fprintf(stderr, "%s: outline on the card %d, the lamp %d, uncovered on a face %d\n", kind.c_str(), onCard, lamp, shows);
+    out.drawn = onCard && lamp && shows;
+    out.ink = drawn.ink;
+    out.level = drawn.level;
+    return out;
+}
+
+// Each page, its window made by `open`, at a frame time `at`.
+template <class Open>
+Outlined pageAt(const std::string& kind, double at, Open open, bool idle = true) {
+    Window w(kSizes[0]);
+    w.look.transcriptStyle.idleAnimations = idle;
+    open(w);
+    w.frames(4);
+    w.time = at - kFrame;
+    w.frame();
+    return outlined(w, kind);
+}
+
+void goldenOutlines() {
+    const Look look;
+    const auto& style = look.transcriptStyle;
+    const PipPulse pulse{&style.scannerCurve, style.scannerSeconds * std::max(1.0f, style.modalPulseSlowdown),
+        style.scannerPulseFloor, style.scannerMotion};
+    const auto help = [](Window& w) { CHECK(openHelp(w.view)); };
+    const auto select = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); };
+    const auto account = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); };
+    const auto signedOut = [](Window& w) { w.current = "a3"; w.publish(); };
+    const auto choice = [](const char* kind) {
+        return [kind](Window& w) {
+            w.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"]}})";
+            w.publish();
+            w.frames(2);
+            w.view.choiceKind = kind;
+            w.view.choiceTab = w.model.tab(w.model.active()).id;
+        };
+    };
+    for (const double at : {1000.0, 1000.375, 1000.75, 1001.5}) {
+        const auto expected = int(std::lround(pulse.opposite(at) * 255));
+        const Outlined pages[] = {
+            pageAt("help", at, help),
+            pageAt("account_modal", at, select),
+            pageAt("account_dialog", at, account),
+            pageAt("account_selector", at, signedOut),
+            pageAt("account_selector", at, choice("model")),
+            pageAt("account_selector", at, choice("effort")),
+        };
+        for (const auto& page : pages) {
+            CHECK(page.drawn);
+            // The same lamp: the help sheet's colour and light, the slowed pulse at the frame's time.
+            CHECK(page.level == expected);
+            CHECK(page.ink.r == pages[0].ink.r && page.ink.g == pages[0].ink.g && page.ink.b == pages[0].ink.b);
+        }
+    }
+    // Idle animation off: every page holds the lamp lit, at any time.
+    for (const double at : {1000.0, 1000.375}) {
+        for (const auto& page : {pageAt("help", at, help, false), pageAt("account_modal", at, select, false),
+                                 pageAt("account_selector", at, signedOut, false)}) {
+            CHECK(page.drawn);
+            CHECK(page.level == 255);
+        }
+    }
+}
+
+// The login page: the sign-in card (accountPanel), drawn when the shipped profile gives no selector. Driven directly:
+// the signed-out account's sign-in, with no selector items.
+void loginOutline() {
+    Window w(kSizes[0]);
+    w.view.signInAccount = [] { return SignInAccount{"a3", "Spare", "spare@example.test"}; };
+    w.current = "a3";
+    w.publish();
+    w.frames(4);
+    if (w.popup("sign_in") == kPrLayoutNodeNone) {
+        std::fprintf(stderr, "login outline: no sign_in card drawn (account_selector %d)\n",
+            w.popup("account_selector") != kPrLayoutNodeNone);
+        CHECK(w.popup("account_selector") != kPrLayoutNodeNone);
+        return;
+    }
+    CHECK(outlined(w, "sign_in").drawn);
+}
+
 } // namespace
 
 int main() {
@@ -371,6 +513,8 @@ int main() {
     help();
     lines();
     everyKindWalked();
+    goldenOutlines();
+    loginOutline();
     if (failures) {
         std::fprintf(stderr, "popup tests: %d failure(s)\n", failures);
         return 1;
