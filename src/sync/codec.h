@@ -3,9 +3,7 @@
 // reads it back, in the link's format (sync/formats.h). Sessions::apply_string and Actions::apply_string then check what
 // was read against the state it is applied to.
 //
-//   format 4 on   schema's variable tables, generated from schema/Nexus.schema (sync/tables_codec.cpp)
-//   formats 1-3   the hand-written codecs from before schema (sync/legacy_codec.cpp, sync/wire.h), kept for windows and
-//                 servers from before format 4 and never extended
+//   schema's variable tables, generated from schema/Nexus.schema (sync/tables_codec.cpp, sync/tables_actions.cpp)
 //
 // Internal to src/sync.
 
@@ -56,13 +54,12 @@ struct SessionChange {
     std::uint32_t activeAgents = 0;
     std::optional<std::vector<std::string>> busSenders{};
     AttentionMark attention{};
-    Credits credits{};                  // state format 4 on (the tables); none before
+    Credits credits{};
 };
 
 // A sessions diff: every session of the state, in id order, then the open secret requests, then the server's AIs
 // when this diff carries them (aisSent: they changed from the state diffed from), whether it holds a list
-// (aisKnown) and the list, and then the live sign-in flows as this link's window sees them (format 5 on; none in
-// formats 1 to 4).
+// (aisKnown) and the list, and then the live sign-in flows as this link's window sees them.
 struct SessionsChange {
     std::vector<SessionChange> sessions;
     std::vector<SecretRequest> requests;
@@ -71,25 +68,16 @@ struct SessionsChange {
     std::vector<ServerAI> ais;
     std::vector<SignInOffer> offers;
     std::uint64_t nextAction = 0;
-    std::vector<Dashboard> dashboards;  // the dashboards the server offers, in order (format 4 on; none before)
-    SessionId viewing = 0;              // what the server holds this window to view (format 4 on; none before)
+    std::vector<Dashboard> dashboards;  // the dashboards the server offers, in order
+    SessionId viewing = 0;              // what the server holds this window to view
 };
-
-// Formats 1 to 3. A format that lacks a field does not write it (activity before 2, the instance before 2, the
-// requests before 3, the AIs in every one of them: read, aisKnown is false), and writes a Tool entry as AI
-// in format 1. Reading throws BadDiff on malformed bytes.
-std::string writeLegacy(const SessionsChange& change, std::uint32_t format);
-SessionsChange readLegacy(const std::string& diff, std::uint32_t format);
-std::string writeActionsLegacy(std::uint64_t start, const std::vector<Action>& held, std::size_t from,
-                               std::uint32_t format);
-std::vector<Action> readActionsLegacy(const std::string& diff, std::uint32_t format);
 
 // The most one diff can be: mosh's link carries a diff inside one instruction, which its receiver decompresses into a
 // buffer of Compressor::BUFFER_SIZE bytes, 2048 * 2048 (mosh's src/network/compressor.h), and refuses past it. A diff
-// longer than that never crossed the link, so a format 4 read refuses it before measuring it.
+// longer than that never crossed the link, so a read refuses it before measuring it.
 constexpr std::size_t kMaxDiffBytes = 2048 * 2048;
 
-// The most one format 4 read allocates for the loaded tables (the generated LoadMeasure's region), four times the
+// The most one read allocates for the loaded tables (the generated LoadMeasure's region), four times the
 // longest diff: 16 MiB. Measured, the region of a real diff is 1.05 times its bytes for a large sessions diff (280,752
 // for 267,496) and up to 2.1 times for a small one (840 for 404, 2,344 for 1,863 of actions); bytes crafted as many
 // tiny elements measure 32 to 37 times. Four times keeps every real diff of any length the link carries, and bounds a
@@ -101,27 +89,24 @@ constexpr std::size_t kMaxReadBytes = 4 * kMaxDiffBytes;
 void checkDiffSize(std::size_t diffBytes, const char* what);
 void checkReadSize(std::size_t diffBytes, std::int64_t need, const char* what);
 
-// Format 4 on: schema's tables. Reading throws BadDiff when the bytes do not load (damaged, cut short, or refused),
-// when the diff is longer than kMaxDiffBytes, or when loading it would allocate more than kMaxReadBytes;
-// what a later version adds is skipped and counted in `unknown` (fields, enum values: report.unknown), and an entry kind
-// this build does not know reads as a notice, an activity as busy and an action kind as Unknown.
+// Schema's tables. Reading throws BadDiff when the bytes do not load (damaged, cut short, or refused), when the diff is
+// longer than kMaxDiffBytes, or when loading it would allocate more than kMaxReadBytes; what a later version adds is
+// skipped and counted in `unknown` (fields, enum values: report.unknown), and an entry kind this build does not know
+// reads as a notice, an activity as busy and an action kind as Unknown.
 //
-// The sign-in (format 5 on, sync/signin.h) rides on these tables only on a link of 5 or later (`format`): below it,
-// writeTables leaves the flows out and writeActionsTables writes a sign-in's action as a stop naming session 0 and
-// nothing else (which every server refuses), and readActionsTables reads a sign-in's kind as Unknown. A flow's URL is
-// written only from the offer of the window that holds it (Hub::stateFor), the one route a sign-in secret has into a
-// table down; a callback's query, the one route up, rides in an action's `secret` as an answer's value does.
+// The sign-in (sync/signin.h) rides on these tables. A flow's URL is written only from the offer of the window that
+// holds it (Hub::stateFor), the one route a sign-in secret has into a table down; a callback's query, the one route up,
+// rides in an action's `secret` as an answer's value does.
 // A complete picker roster can share a snapshot with transcripts, requests and offers. Reserve one
 // quarter of both link limits for those other fields. Check the generated representation near the limits.
 constexpr std::size_t kRosterWireBytes = kMaxDiffBytes * 3 / 4;
 constexpr std::size_t kRosterReadBytes = kMaxReadBytes * 3 / 4;
 bool rosterFits(std::vector<ServerAI> ais);
 
-std::string writeTables(const SessionsChange& change, std::uint32_t format);
+std::string writeTables(const SessionsChange& change);
 SessionsChange readTables(const std::string& diff, int* unknown);
-std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& held, std::size_t from,
-                               std::uint32_t format);
-std::vector<Action> readActionsTables(const std::string& diff, std::uint32_t format, int* unknown);
+std::string writeActionsTables(std::uint64_t start, const std::vector<Action>& held, std::size_t from);
+std::vector<Action> readActionsTables(const std::string& diff, int* unknown);
 
 // True when `text` is text schema's tables carry as it is: well-formed UTF-8 with no zero byte. Other text is written
 // with each byte that breaks the rule as U+FFFD, so a diff never sends an offset into text whose bytes the window

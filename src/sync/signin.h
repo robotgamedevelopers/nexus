@@ -94,9 +94,7 @@ std::string_view urlHost(std::string_view url);
 // using a private page. The latter sets only the private page's loopback port.
 bool parseSignInUrl(std::string_view provider, std::string_view url, SignInTarget* out);
 // Whether `url` is the exact private page an enrollment helper serves on the server's loopback
-// (http://127.0.0.1:<port>/nexus-signin/<64 hex>). For a provider that signs in by a pasted code, only a server from
-// before that sends one: SignInOpener opens it from a window on the server's machine, and says the server is too old
-// from any other (Step::Kind::OldServer).
+// (http://127.0.0.1:<port>/nexus-signin/<64 hex>).
 bool isLocalSignInPage(std::string_view url);
 // Google's account page for an Antigravity enrollment, which the claiming window opens as it is (no gate, no forward).
 bool vendorCodePage(std::string_view provider, std::string_view url);
@@ -318,10 +316,7 @@ public:
 
     struct Step {
         // Refused: the offer's URL is not a sign-in page of its provider's (parseSignInUrl); nothing is opened.
-        // OldServer: a flow that ends in a pasted code, whose server is from before that and serves its private page
-        // on its own loopback, held by a window on another machine: nothing can be opened from here, and the window
-        // says the server is too old.
-        enum class Kind : std::uint8_t { None, Claim, Open, Refused, OldServer } kind = Kind::None;
+        enum class Kind : std::uint8_t { None, Claim, Open, Refused } kind = Kind::None;
         std::uint64_t id = 0;
         std::string account;
         SecretValue url;            // with Open

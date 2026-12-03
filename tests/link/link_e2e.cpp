@@ -8,7 +8,8 @@
 //   link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver>
 //       the window's own link thread (link/client.h) through ssh <host>: a prompt sent to one AI comes back with
 //       its reply from the AI's driver (the fake, named in <dir>/drivers), one queued to another shows queued;
-//       then the same from a window that states no state format (one from before formats), read in format 1;
+//       then a window that states no state format (one from before formats) is refused in the one line that says to
+//       update nexus, and stops trying;
 //       then the link shuts down and the server ends the session
 //   link_e2e <nexus-server> <dir> outage
 //       through a relay on loopback that the test can cut: prompts sent while the network is down for 8 s arrive once
@@ -301,17 +302,13 @@ int roundtrip(const std::string& binary, const std::string& dir, const std::stri
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n" + reply + reply));
     CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) +
         "\n"));
-    // A window of this build, then one that states no state format, as a window from before formats: the server
-    // answers it in format 1, which carries no activity and no tool line, so it reads the tool line as the AI's
-    // text, as such a window always has.
-    for (const std::uint32_t format : {sync::kStateFormat, std::uint32_t(0)}) {
-        const bool older = format == 0;
+    // A window of this build.
+    {
         Model model(kAIs, {"sprint"});
         sync::Mirror mirror;
         const auto start = Clock::now();
         link::ClientLink::Options options;
         options.bootstrap = server.bootstrap(host);
-        options.bootstrap.stateFormat = format;
         link::ClientLink link(options);
         link::ClientLink::Snapshot s;
         auto pump = [&] {
@@ -331,39 +328,51 @@ int roundtrip(const std::string& binary, const std::string& dir, const std::stri
         if (s.phase == sync::LinkPhase::Failed)
             std::fprintf(stderr, "link_e2e: %s\n", s.problem.c_str());
         CHECK(s.phase == sync::LinkPhase::Connected);
-        std::printf("%s window connected to %s in %.2f s\n", older ? "an older" : "this build's", host.c_str(),
+        std::printf("this build's window connected to %s in %.2f s\n", host.c_str(),
             seconds(start));
         const auto sent = Clock::now();
         for (const sync::Action& a : ensures()) {
             link.send(a);
         }
-        link.send(act(sync::ActionKind::Send, sid("ada"), older ? "hello from an older window" : "hello over mosh"));
-        if (!older) {
-            link.send(act(sync::ActionKind::Queue, sid("bo"), "for later"));
-        }
+        link.send(act(sync::ActionKind::Send, sid("ada"), "hello over mosh"));
+        link.send(act(sync::ActionKind::Queue, sid("bo"), "for later"));
         const std::size_t ada = tabOf(model, "ada");
         const std::size_t bo = tabOf(model, "bo");
-        const std::size_t want = older ? 6 : 3;
+        const std::size_t want = 3;
         CHECK(until([&] { return model.tab(ada).transcript.size() == want && model.tab(bo).queue.size() == 1; }));
         std::printf("round trip in %.3f s\n", seconds(sent));
         const std::vector<Entry>& t = model.tab(ada).transcript;
         CHECK(t.size() == want);
         if (t.size() == want) {
             CHECK(t[want - 3].kind == EntryKind::Person);
-            CHECK(t[want - 3].text == (older ? "hello from an older window" : "hello over mosh"));
+            CHECK(t[want - 3].text == "hello over mosh");
             CHECK(t[want - 2].kind == EntryKind::AI && t[want - 2].text == "hello back");
-            CHECK(t[want - 1].kind == (older ? EntryKind::AI : EntryKind::Tool));
+            CHECK(t[want - 1].kind == EntryKind::Tool);
             CHECK(t[want - 1].text == "Read: a file");
         }
-        // The AI is idle once its turn ends; a window of format 1 hears no activity, and reads idle.
+        // The AI is idle once its turn ends.
         const std::size_t adaId = model.tab(ada).id;
         CHECK(until([&] { const sync::Activity* a = mirror.activity(adaId); return a != nullptr &&
             *a == sync::Activity::Idle; }));
         CHECK(model.tab(bo).queue == std::vector<std::string>{"for later"});
         CHECK(model.tab(bo).transcript.empty());
-        CHECK(until([&] { return s.acknowledged && s.sent == (older ? 4u : 5u); }));
+        CHECK(until([&] { return s.acknowledged && s.sent == 5u; }));
         CHECK(sessionsAsMinted(s.sessions));
-    }   // each link shuts down at the end of its pass
+    }   // the link shuts down at the end of its block
+    // A window from before formats (it states none: format 1, below the server's floor of 6) is refused at once, in
+    // the one plain line that says to update nexus, and stops trying: only a new window can link (2026-12-01).
+    {
+        link::ClientLink::Options options;
+        options.bootstrap = server.bootstrap(host);
+        options.bootstrap.stateFormat = 0;
+        link::ClientLink link(options);
+        link::ClientLink::Snapshot s;
+        CHECK(waitFor([&] { link.poll(&s); return s.phase == sync::LinkPhase::Failed && s.refused; },
+            10 + options.bootstrap.timeoutSeconds + kStallSeconds));
+        CHECK(s.problem.find("This window is too old for nexus-server") == 0);
+        CHECK(s.problem.find("update nexus.") != std::string::npos && s.problem.find('\n') == std::string::npos);
+        std::printf("an older window refused: %s\n", s.problem.c_str());
+    }
     // Each session's UDP was bound on the address the window sent to, never on every interface: loopback for
     // localhost.
     std::ifstream logFile(dir + "/server.log");
@@ -373,10 +382,10 @@ int roundtrip(const std::string& binary, const std::string& dir, const std::stri
         for (std::size_t at = log.find(part); at != std::string::npos; at = log.find(part, at + 1)) ++n;
         return n;
     };
-    CHECK(count(" on UDP port ") == 2);
+    CHECK(count(" on UDP port ") == 1);    // the refused window made no session
     CHECK(log.find(" at ::,") == std::string::npos && log.find(" at 0.0.0.0,") == std::string::npos);
     if (host == "localhost")
-        CHECK(count(" at 127.0.0.1, ") == 2);
+        CHECK(count(" at 127.0.0.1, ") == 1);
     std::printf("roundtrip through %s: %s\n", host.c_str(), failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }
@@ -1116,7 +1125,7 @@ int secret(const std::string& binary, const std::string& dir, const std::string&
             std::fprintf(stderr, "link_e2e: %s\n", why.c_str());
             return 1;
         }
-        CHECK(connect.format >= sync::kSecretsFormat);
+        CHECK(connect.format >= sync::kMinPeer);
         w.session = std::make_unique<link::ClientSession>(connect.key, "127.0.0.1", connect.port, 1, connect.format);
     }
     std::vector<Window*> ws{&w};

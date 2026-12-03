@@ -564,7 +564,7 @@ void wire() {
     change.ais = {ai, ok};
     int unknown = 0;
     const auto back = nexus::sync::codec::readTables(
-        nexus::sync::codec::writeTables(change, nexus::sync::kStateFormat), &unknown);
+        nexus::sync::codec::writeTables(change), &unknown);
     CHECK(back.ais.size() == 2);
     CHECK(back.ais[0] == ai);
     CHECK(back.ais[1] == ok);

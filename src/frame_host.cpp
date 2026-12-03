@@ -328,9 +328,7 @@ namespace {
 bool browserCanReachPage(const sync::SignInOffer& offer, const void* context) {
     const LinkSignIn* s = static_cast<const LinkSignIn*>(context);
     if (sync::signsInByPastedCode(offer.provider)) {
-        // Its browser goes to the vendor's own pages: nothing to bind, wherever the window runs. A server from before
-        // that sends its private loopback page instead, which only a window on its machine can open.
-        return !sync::isLocalSignInPage(offer.url.bytes()) || s->loopback;
+        return true;    // its browser goes to the vendor's own pages: nothing to bind, wherever the window runs
     }
     if (sync::usesLocalSignInPage(offer.provider)) {
         return s->canOpenPage(offer.provider);
@@ -498,14 +496,6 @@ void LinkSignIn::step() {
         // deadline. The URL is never shown.
         problemAccount = next.account;
         problem = next.account + "'s sign-in address failed validation. Restart sign-in on the server.";
-    } else if (next.kind == sync::SignInOpener::Step::Kind::OldServer) {
-        // A server from before sign-in by a pasted code: its page is on its own machine alone. This window's claim
-        // holds the attempt until that server's deadline (kSignInDeadlineMs), so a window on the server's machine can
-        // start one only once it ends.
-        problem = "nexus-server is too old to sign in to " + next.account + " from another machine. Update "
-                  "nexus-server, or once this attempt ends (within " +
-                  std::to_string(sync::kSignInDeadlineMs / 60000) + " minutes), press Sign in in a nexus window on "
-                  "the server's machine.";
     } else if (next.kind == sync::SignInOpener::Step::Kind::Open) {
         if (!loopback && next.privatePage) {
             auto& page = forwards_[next.id];

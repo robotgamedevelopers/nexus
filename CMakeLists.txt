@@ -307,7 +307,7 @@ target_link_libraries(nexus_accounts PUBLIC prax::json prax::core nexus_policy)
 # From state format 4 the bytes are schema's tables (nexus_wire, cmake/schema.cmake); before it the hand-written codecs.
 add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/actions.cpp src/sync/sessions.cpp
     src/sync/pacer.cpp
-    src/sync/legacy_codec.cpp src/sync/tables_codec.cpp src/sync/tables_actions.cpp
+    src/sync/tables_codec.cpp src/sync/tables_actions.cpp
     src/sync/hub.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp
     src/sync/signin.cpp src/sync/redial.cpp src/sync/disconnected.cpp src/sync/dashboards.cpp src/sync/attention.cpp
     src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp)

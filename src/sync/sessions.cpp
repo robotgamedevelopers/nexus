@@ -33,16 +33,16 @@ std::string named(SessionId id) {
 }
 
 // One entry of the diff: its kind, closed flag, the length of text `had` holds of it (non-zero only for an entry `had`
-// holds open that only grew) and the rest of its text. In schema's tables (`tables`) an entry whose text is not a
-// table's text goes whole, offset 0: the window holds such text with U+FFFD in place of the bytes it could not carry
+// holds open that only grew) and the rest of its text. An entry whose text is not a schema table's text goes
+// whole, offset 0: the window holds such text with U+FFFD in place of the bytes it could not carry
 // (codec::tableText), so an offset into it would not be where the server's is. Both texts are checked: the one held can
 // be cut inside a character that the new one completes ("ab\xC3" growing to "ab\xC3\xA9"), and the window holds the cut
 // text with U+FFFD, three bytes where the server's had one, so a growth from it would be refused on every later diff.
-codec::EntryChange entryChange(const SessionEntry& e, const EntryRef* had, bool tables) {
+codec::EntryChange entryChange(const SessionEntry& e, const EntryRef* had) {
     std::size_t offset = 0;
     if (had != nullptr && !(*had)->closed && (*had)->kind == e.kind && (*had)->text.size() <= e.text.size() &&
             e.text.compare(0, (*had)->text.size(), (*had)->text) == 0 &&
-            (!tables || (codec::tableText((*had)->text) && codec::tableText(e.text)))) {
+            codec::tableText((*had)->text) && codec::tableText(e.text)) {
         offset = (*had)->text.size();
     }
     return codec::EntryChange{e.kind, e.closed, offset, e.text.substr(offset), e.accountEmailEnd, e.detailStart,
@@ -52,18 +52,16 @@ codec::EntryChange entryChange(const SessionEntry& e, const EntryRef* had, bool 
 // One changed session: what it is, its activity, its first index, the index k of the first entry `a` does not hold as
 // it is, the entries from k to the end, and its queue if that changed: on a link of format 7 or later (`runs`) the run of
 // `a`'s queue it keeps and the prompts after it (queueRun), so a queue sends what changed; before 7, whole.
-codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, bool tables, bool runs) {
+codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, bool runs) {
     codec::SessionChange c;
     c.id = b.id;
     c.changed = true;
     c.info = b.info;
     c.activity = b.activity;
     c.activeAgents = b.activeAgents;
-    if (tables) {
-        c.busSenders = b.busSenders;
-        c.attention = b.attention;
-        c.credits = b.credits;
-    }
+    c.busSenders = b.busSenders;
+    c.attention = b.attention;
+    c.credits = b.credits;
     c.first = b.first;
     std::uint64_t k = b.first;
     while (k < b.total()) {
@@ -76,7 +74,7 @@ codec::SessionChange sessionChange(const SessionView& b, const SessionView* a, b
     c.keepFrom = k;
     c.entries.reserve(static_cast<std::size_t>(b.total() - k));
     for (std::uint64_t i = k; i < b.total(); ++i) {
-        c.entries.push_back(entryChange(*b.entries[static_cast<std::size_t>(i - b.first)], entryAt(a, i), tables));
+        c.entries.push_back(entryChange(*b.entries[static_cast<std::size_t>(i - b.first)], entryAt(a, i)));
     }
     c.queueChanged = a == nullptr || a->queue != b.queue;
     if (c.queueChanged) {
@@ -328,13 +326,11 @@ const SessionView* Sessions::first(const std::string& aiName) const {
 
 // A diff: for each session in id order, its id and whether `existing` holds it as it is; if not, the session
 // (sessionChange). A session `existing` holds and this state lacks is not named, which removes it. Then the open secret
-// requests, and the server's AIs when it set them (a format before 4 carries none). Written in this state's format
-// (sync/codec.h).
+// requests, the server's AIs when it set them, and the sign-in flows. Written in this state's format (sync/codec.h).
 std::string Sessions::diff_from(const Sessions& existing) const {
     if (*this == existing) {
         return std::string();
     }
-    const bool tables = format_ >= kTablesFormat;
     codec::SessionsChange change;
     change.sessions.reserve(sessions_->size());
     for (const SessionRef& b : *sessions_) {
@@ -345,7 +341,7 @@ std::string Sessions::diff_from(const Sessions& existing) const {
             change.sessions.push_back(std::move(kept));
             continue;
         }
-        change.sessions.push_back(sessionChange(*b, a, tables, format_ >= kQueueRunFormat));
+        change.sessions.push_back(sessionChange(*b, a, format_ >= kQueueRunFormat));
     }
     change.requests = *requests_;
     // The AIs only when they changed: the reader keeps the list it holds otherwise, so an unchanged list costs no
@@ -357,14 +353,11 @@ std::string Sessions::diff_from(const Sessions& existing) const {
         change.aisKnown = aisKnown_;
         change.ais = *ais_;
     }
-    // The sign-in flows ride only on a link of 5 or later (sync/formats.h); a window below it gets none.
-    if (format_ >= kSignInFormat) {
-        change.offers = *offers_;
-        change.nextAction = nextAction_;
-    }
-    change.dashboards = dashboards_;    // whole in every diff; the tables carry them (format 4 on), the legacy codecs do not
-    change.viewing = viewing_;          // likewise
-    return tables ? codec::writeTables(change, format_) : codec::writeLegacy(change, format_);
+    change.offers = *offers_;
+    change.nextAction = nextAction_;
+    change.dashboards = dashboards_;    // whole in every diff
+    change.viewing = viewing_;
+    return codec::writeTables(change);
 }
 
 std::string Sessions::init_diff() const {
@@ -376,11 +369,7 @@ void Sessions::apply_string(const std::string& diff) {
         return;
     }
     int unknown = 0;
-    codec::SessionsChange change = format_ >= kTablesFormat ? codec::readTables(diff, &unknown) :
-        codec::readLegacy(diff, format_);
-    if (format_ < kSignInFormat) {
-        change.offers.clear();      // taken only on a link of 5 or later (sync/formats.h)
-    }
+    codec::SessionsChange change = codec::readTables(diff, &unknown);
     std::vector<SessionRef> sessions;
     sessions.reserve(change.sessions.size());
     SessionId primary = 0;

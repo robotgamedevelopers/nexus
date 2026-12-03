@@ -1,4 +1,4 @@
-// Format 4 on (sync/formats.h, docs/formats.md): the state and the actions as schema's variable tables, SessionsDiff and
+// The state and the actions as schema's variable tables (sync/formats.h, docs/formats.md), SessionsDiff and
 // ActionsDiff of schema/Nexus.schema, through the generated code (schema/gen, src/wire/tables.h). Nothing here encodes
 // a byte by hand: this file and tables_actions.cpp copy between nexus's own types and the generated ones. This file
 // holds the sessions and the text rule, tables_actions.cpp the actions, tables_shared.h what they share; two files so
@@ -110,14 +110,12 @@ void checkReadSize(std::size_t diffBytes, std::int64_t need, const char* what) {
     }
 }
 
-std::string writeTables(const SessionsChange& change, std::uint32_t format) {
-    // The flows only on a link of 5 or later (sync/formats.h). A URL is in an offer only in the state of the window
-    // that holds it (Hub::stateFor), and it is the one sign-in secret this writer ever puts in a table: the builder
-    // then wipes its memory as an actions diff with a value does.
-    const bool signIns = format >= kSignInFormat;
+std::string writeTables(const SessionsChange& change) {
+    // A URL is in an offer only in the state of the window that holds it (Hub::stateFor), and it is the one sign-in
+    // secret this writer ever puts in a table: the builder then wipes its memory as an actions diff with a value does.
     bool url = false;
     for (const SignInOffer& o : change.offers) {
-        url = url || (signIns && !o.url.empty());
+        url = url || !o.url.empty();
     }
     const wire::TableAllocator wipes = wiping();
     wire::SessionsDiffBuilder b(url ? wipes : wire::TableDefaultAllocator());
@@ -232,19 +230,17 @@ std::string writeTables(const SessionsChange& change, std::uint32_t format) {
         putText(b.main, w->name, x.name, scratch);
         putText(b.main, w->url, x.url, scratch);
     }
-    if (signIns) {
-        d->next_action = change.nextAction;
-        for (const SignInOffer& o : change.offers) {
-            wire::SignInOffer* x = added(wire::SessionsDiffSigninsAdd(b.main, d->signins));
-            x->id = o.id;
-            x->code_wanted = o.codeWanted;
-            x->cancel_supported = o.cancelSupported;
-            putText(b.main, x->account, o.account, scratch);
-            putText(b.main, x->provider, o.provider, scratch);
-            putText(b.main, x->opener, o.opener, scratch);
-            putText(b.main, x->host, o.host, scratch);
-            putBytes(b.main, x->url, o.url.bytes());
-        }
+    d->next_action = change.nextAction;
+    for (const SignInOffer& o : change.offers) {
+        wire::SignInOffer* x = added(wire::SessionsDiffSigninsAdd(b.main, d->signins));
+        x->id = o.id;
+        x->code_wanted = o.codeWanted;
+        x->cancel_supported = o.cancelSupported;
+        putText(b.main, x->account, o.account, scratch);
+        putText(b.main, x->provider, o.provider, scratch);
+        putText(b.main, x->opener, o.opener, scratch);
+        putText(b.main, x->host, o.host, scratch);
+        putBytes(b.main, x->url, o.url.bytes());
     }
     return saved(b, [](const wire::SessionsDiffBuilder& x) { return wire::SessionsDiffMeasure(x); },
         [](const wire::SessionsDiffBuilder& x, std::uint8_t* out, int64_t n) { return wire::SessionsDiffSave(x, out, n); },
@@ -256,7 +252,7 @@ bool rosterFits(std::vector<ServerAI> ais) {
     state.aisSent = true;
     state.aisKnown = true;
     state.ais = std::move(ais);
-    const std::string bytes = writeTables(state, kStateFormat);
+    const std::string bytes = writeTables(state);
     if (bytes.size() > kRosterWireBytes) {
         return false;
     }

@@ -637,7 +637,7 @@ void test_bus_history() {
         CHECK(ada && ada->first == 0 && ada->entries.size() == 6);
         CHECK(di && di->first == 0 && di->entries.size() == 2);
         if (!ada || ada->entries.size() != 6 || !di || di->entries.size() != 2) return;
-        const auto busKind = window.format() >= kTablesFormat ? EntryKind::Bus : EntryKind::Notice;
+        const auto busKind = EntryKind::Bus;
         CHECK(*ada->entries[0] == *entry(EntryKind::Person, human));
         CHECK(*ada->entries[1] == *entry(busKind, ""));
         CHECK(*ada->entries[2] == *entry(EntryKind::AI, "AI reply"));
@@ -646,17 +646,13 @@ void test_bus_history() {
         CHECK(*ada->entries[5] == *entry(EntryKind::Notice, "notice"));
         CHECK(*di->entries[0] == *entry(busKind, ""));
         CHECK(*di->entries[1] == *entry(busKind, grantedNow ? otherAllowed : ""));
-        if (window.format() >= kTablesFormat) {
-            std::vector<std::string> adaSenders, diSenders;
-            if (grantedNow) {
-                adaSenders = {"bo", "cy"};
-                diSenders = {"eve"};
-            }
-            CHECK(ada->busSenders == adaSenders);
-            CHECK(di->busSenders == diSenders);
-        } else {
-            CHECK(!ada->busSenders && !di->busSenders);
+        std::vector<std::string> adaSenders, diSenders;
+        if (grantedNow) {
+            adaSenders = {"bo", "cy"};
+            diSenders = {"eve"};
         }
+        CHECK(ada->busSenders == adaSenders);
+        CHECK(di->busSenders == diSenders);
     };
     for (std::uint32_t format = kMinPeer; format <= kStateFormat; ++format) {
         Sessions window, previous;
