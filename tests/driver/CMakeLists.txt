@@ -413,6 +413,19 @@ foreach(fault running-only reap no-busy)
     tlc_test(tlc_rpc_wake_trace_faulty_${fault}_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
              PYWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+# nexus_ask_secret for every rpc harness (models/RpcAskSecret.tla, drivers/rpc/nexus_rpc/secret_tool.py Asker): one
+# ask open, only in an open turn and only once the server said "secrets", numbers minted once, an answer resolving
+# only its own ask, the open ask dropped at a turn's end. The spec per commit and a reversed witness each: a driver
+# that asks without the feature (nofeature), one that resolves its open ask with any answer (anyanswer), one that
+# keeps the open ask past its turn's end (keptatend).
+tlc_test(tlc_rpc_ask_secret RpcAskSecret RpcAskSecret.cfg pass)
+foreach(witness NoFeature:AskOnlyWithFeature AnyAnswer:AnswerOwnAsk KeptAtEnd:OpenInTurn)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_rpc_ask_secret_witness_${lower} WAsk${fault} WAsk${fault}.cfg invariant PROPERTY ${property})
+endforeach()
 # The background work the Claude driver reports (models/ClaudeChildAgents.tla: Driver.children, busy): the spec per
 # commit and a wider instance nightly, a reversed witness each for a driver that counts every task, one that ends a
 # run on any run's notification, one that keeps its tasks across a new harness, the driver before busy (grey while a

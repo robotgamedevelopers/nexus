@@ -16,6 +16,7 @@ from collections import deque
 from contextlib import AsyncExitStack
 from pathlib import Path
 
+from . import secret_tool
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
 from .backends import BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, turn_quota, usage_limit
 from .tool_link import RECONNECT, ToolLink
@@ -631,6 +632,9 @@ class Turn:
         self.end()
 
     async def run(self):
+        asker = getattr(self, "asker", None)
+        if asker:
+            asker.opened()   # RpcAskSecret.tla Open
         home = self.account_home
         env = process_env(self.harness, home)
         if self.parked and not self.signed_in():
@@ -706,7 +710,10 @@ class Turn:
             broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
-            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova:
+            # nexus_ask_secret for every harness (secret_tool), as the Claude driver's AI has it, on a server that
+            # takes asks (its features line named "secrets"); a driver with no such server runs as it did.
+            asker = secret_tool.served(self)
+            if project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint or nova or asker:
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness)
                 room, socket = await resources.enter_async_context(project_tools(
@@ -720,7 +727,8 @@ class Turn:
                     conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None,
                     memory=getattr(self, "memory_dir", None) if project else None,
                     # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
-                    instructions=self.instructions if self.harness == "antigravity" else None))
+                    instructions=self.instructions if self.harness == "antigravity" else None,
+                    ask_secret=asker.ask if asker else None))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -812,6 +820,9 @@ class Turn:
                 turn=self.number,
             )
         finally:
+            if asker:
+                # The turn's end, before its done: its open ask is cancelled (RpcAskSecret.tla Close).
+                asker.closed()
             # A turn that ends well while sub-agents it started still run, or with results of theirs the AI has not
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
             # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
@@ -948,6 +959,9 @@ async def serve(args, reader=None):
             lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
         )
     line = asyncio.create_task(reader.readline())
+    # nexus_ask_secret's asks, the driver's own across its turns (secret_tool.Asker, models/RpcAskSecret.tla).
+    from .secret_tool import Asker
+    args.asker = Asker(emit)
     active = None
     watch = None        # Turn.idle on a host kept for its sub-agents, with no turn open
     turn = None
@@ -1012,6 +1026,8 @@ async def serve(args, reader=None):
                 active = asyncio.create_task(turn.run())
             elif kind == "stop":
                 if turn_number(msg) == last and active:
+                    # A stopping turn takes no ask, and its open one is cancelled (RpcAskSecret.tla Close).
+                    args.asker.closed()
                     active.cancel()
                 elif turn_number(msg) == last and turn and turn.host:
                     # The person's stop with no turn open: the sub-agents that outlived the last turn end.
@@ -1034,6 +1050,9 @@ async def serve(args, reader=None):
                     await turn.push_steers()
             elif kind == "follow-up":
                 raise ValueError("This driver takes no follow-up.")
+            elif kind == "secret":
+                # The server's one answer to an ask-secret (RpcAskSecret.tla Answer); a late one resolves nothing.
+                args.asker.answer(msg)
             elif kind == "bus-result" and turn:
                 pending = turn.mail.get(msg.get("nonce"))
                 if pending and not pending.done() and all(isinstance(msg.get(k), str) for k in ("receipt", "error")):
@@ -1096,6 +1115,7 @@ async def serve(args, reader=None):
                         raise ValueError(f"Invalid {name} helper")
                     setattr(args, name, path)
                 args.native_bus = "native-bus" in msg["features"]
+                args.asker.features(msg["features"])
                 args.bus_status = "bus-status" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):

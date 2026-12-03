@@ -186,7 +186,13 @@ version change. They land with the code, in the same pull request as `src/driver
 The driver gives its AI one tool, such as `nexus_ask_secret(account, what, why)`, which writes `ask-secret` and returns
 `stored` or `refused: <reason>` from the `secret` line. Both the server's side (the `server` line and both kinds) and
 the Claude driver's tool (`drivers/claude/src/driver.ts` `secretMcpServer`, an in-process SDK MCP server exposing
-`nexus_ask_secret` and checking `account`, `what` and `why` locally before writing `ask-secret`) are in. The AI then uses what the account can now do (its
+`nexus_ask_secret` and checking `account`, `what` and `why` locally before writing `ask-secret`) are in, and so is the
+rpc driver's, the same tool with the same name, schema, checks and answers for every other harness (Codex, Grok, Muse
+and Antigravity), served from its project tools (`drivers/rpc/nexus_rpc/secret_tool.py` `Asker`, bound in
+`project_tools.py`; `models/RpcAskSecret.tla`): one ask open at a time, only in an open turn and only once the server's
+`server` line named `"secrets"`, each number minted once, an answer resolving only its own ask (a late one, for an ask
+its turn's end already answered `refused: cancelled`, resolves nothing), and Codex waiting 11 minutes for the answer.
+Every AI in Nexus has it, by construction. The AI then uses what the account can now do (its
 driver starts with the credential, or the server's sign-in goes on). The design is that the AI never reads the value,
 and that each driver keeps the harness's own tools out of `~/.nexus/server/accounts/`. The Claude driver does: it hands
 the token to the harness on a descriptor, never in an environment, and walls the directory off from every tool its AI

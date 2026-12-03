@@ -11,6 +11,7 @@ import uuid
 import logging
 from datetime import datetime
 
+from . import secret_tool
 from .catalog import acp_catalog, acp_option, acp_values, discover
 from .codex_goal import CodexGoal, goal_request
 from .codex_account import PERSONAL_PAID_PLANS
@@ -859,7 +860,7 @@ def served_methods(turn):
         shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
         fleet_config=get("fleet_config"), sprint=get("sprint"), vault=get("vault"), cairn=get("cairn"),
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
-        native_send=get("native_bus"), sender=get("bus_sender"))}
+        native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn))}
 
 
 def serve_project_methods(rpc, turn, sid):
