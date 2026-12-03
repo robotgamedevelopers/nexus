@@ -202,8 +202,23 @@ int main(int argc, char** argv) {
         turn = false;
     };
 
+    int leads = 0, seenFirst = 0;
+    // A job still attached and in the driver's group leaves it (setsid), leading a group of its own: p if it is one,
+    // else the first (models/DriverEnd.tla Lead).
+    const auto lead = [&](int p) {
+        const std::set<int> a = attached(), s = seen();
+        int j = isJob(p) && !led.contains(p) && a.contains(p) ? p : 0;
+        for (int q : {1, 2}) if (j == 0 && !led.contains(q) && a.contains(q)) j = q;
+        if (j == 0) return false;
+        table[pidOf(j)].pgid = pidOf(j);
+        led.insert(j);
+        ++leads;
+        seenFirst += s.contains(j) ? 1 : 0;
+        return true;
+    };
+
     std::vector<std::string> trace{record()};
-    int ends = 0, drains = 0, sweeps = 0, orphans = 0, spawned = 0, leads = 0, seenFirst = 0;
+    int ends = 0, drains = 0, sweeps = 0, orphans = 0, spawned = 0;
     int lives = 1;
     for (long k = 0; k < steps; ++k) {
         if (drv == "gone") {
@@ -252,8 +267,8 @@ int main(int argc, char** argv) {
         }
         if (r < 3) {
             // A process starts: the harness, or a job under the harness (or under the driver, before the harness
-            // runs), some ignoring SIGTERM; each in the driver's group. Once p has started, a job still attached and in
-            // the driver's group leaves it instead (setsid), leading a group of its own: p if it is one, else the first.
+            // runs), some ignoring SIGTERM; each in the driver's group. Once p has started, a job leaves it instead
+            // (lead).
             const int p = 1 + static_cast<int>(rng.below(3));
             if (!started.contains(p)) {
                 started.insert(p);
@@ -262,15 +277,7 @@ int main(int argc, char** argv) {
                 table[pid] = ProcRow{pid, parent, kDriver, ++clock, isJob(p) ? "zsh" : "claude"};
                 if (isJob(p) && rng.below(2) == 0) ignores.insert(p);
             } else {
-                const std::set<int> a = attached(), s = seen();
-                int j = isJob(p) && !led.contains(p) && a.contains(p) ? p : 0;
-                for (int q : {1, 2}) if (j == 0 && !led.contains(q) && a.contains(q)) j = q;
-                if (j != 0) {
-                    table[pidOf(j)].pgid = pidOf(j);
-                    led.insert(j);
-                    ++leads;
-                    seenFirst += s.contains(j) ? 1 : 0;
-                }
+                lead(p);
             }
         } else if (r < 5) {
             // Under an attached job: the AI runs nexus's own program from its shell (in the job's group), or starts a
@@ -302,7 +309,8 @@ int main(int argc, char** argv) {
             // A look (Drivers::serve every kJobRefreshMs).
             if (!faultyGroup) look();
         } else if (r < 14) {
-            turn = !turn;
+            // A job leaves the driver's group, or else a turn opens or closes.
+            if (r == 13 || !lead(0)) turn = !turn;
         } else if (r < 16) {
             // A drain's pass (Server::run quietNow over Drivers::busy).
             if (srv == "serving") {
