@@ -519,12 +519,18 @@ class ShellOutput:
         return out.decode(errors="replace")
 
 
-def listed_tools(*, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
+HEALTH = "nexus_health"
+HEALTH_TOOL = {"name": HEALTH, "description": "Check before long work, in one short answer: are your nexus tools up, is "
+               "the bus delivering, and how many sub-agent slots are in use (used/limit, and who holds them).",
+               "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}
+
+
+def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
                  vault=None, cairn=None, roadmap=None, nova=None, sandbox=None, query_bus=None, native_send=None,
                  sender=None, ask_secret=None):
     """The tools this server lists for a session with these bindings. Codex runs with approval_policy never, so every
     one but project_shell must be in codex_account.APPROVED_TOOLS, or Codex refuses its call."""
-    tools = [TOOL] if shell else []
+    tools = ([TOOL] if shell else []) + ([HEALTH_TOOL] if health else [])
     if ask_secret:
         tools.append(secret_tool.TOOL)
     if broker:
@@ -647,7 +653,7 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=()):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=()):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
@@ -702,7 +708,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                     result = {}
                 elif method == "tools/list":
                     result = {"tools": listed_tools(
-                        shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
+                        health=bool(health), shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
                         fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
                         nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
                         sender=sender, ask_secret=ask_secret)}
@@ -738,6 +744,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
                     result = await shell(wall, root, scratch, params["arguments"]["command"],
                                          conversation_setup(setup, home, None if admin else conversation), banner)
+                elif method == "tools/call" and health and params.get("name") == HEALTH:
+                    result = await health()
                 elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                     result = await query_bus(params.get("arguments"))
                 elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
