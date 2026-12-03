@@ -13134,7 +13134,9 @@ int main(int argc, char** argv) {
         h.type("/effort");
         h.enter();
         h.frame();
-        CHECK(h.view.choiceKind == "effort" && h.view.accountRows.size() == 2);
+        // The /model sent shows from its press (ac50e98d), before the server takes it: the effort picker offers
+        // model-b's efforts, "high" alone.
+        CHECK(h.view.choiceKind == "effort" && h.view.accountRows.size() == 1);
         CHECK(near(fillOf(h, prLayoutNodePreviousSibling(h.tree, prLayoutNodeParent(h.tree, h.view.accountMenu))).a, 0.5f));
         CHECK(prUiFocus(h.ui) == h.view.accountRows.front());
         CHECK(host.event(textEvent(PrAppEventKind_Paste, {"stray text", 10})));
@@ -13165,12 +13167,13 @@ int main(int argc, char** argv) {
         h.key('M', PrAppKeyCode_KeyM, style::kCommand);
         h.frame();
         CHECK(h.view.choiceKind == "model" && h.active().draft == "keep this");
+        // The picker opens on model-b, the model sent (shown from its press); a repeat steps on, wrapping to model-a.
         h.key('M', PrAppKeyCode_KeyM, style::kCommand);
         h.frame();
-        CHECK(h.view.choiceValue == "model-b");
+        CHECK(h.view.choiceValue == "model-a");
         h.enter();
         h.frame();
-        CHECK(h.view.choiceKind.empty() && !link.sent.empty() && link.sent.back().text == "/model model-b");
+        CHECK(h.view.choiceKind.empty() && !link.sent.empty() && link.sent.back().text == "/model model-a");
         CHECK(h.active().draft == "keep this");
         h.key('E', PrAppKeyCode_KeyE, style::kCommand);
         h.frame();
@@ -13284,8 +13287,13 @@ int main(int argc, char** argv) {
         CHECK(std::abs(backdrop.right - card.right - extension) < 2);
 
         const auto otherAI = h.centre(h.tabs()[2]);
+        // The menu's layer is the whole window (centreOverWholeWindow: every modal centred over the entire window) and
+        // passes the pointer through to the strip; the dim behind it starts below the strip, so the other AI's tab
+        // stays in sight and takes the click below.
         const auto layer = h.bounds(prLayoutNodeParent(h.tree, h.view.accountMenu));
-        CHECK(layer.top >= h.bounds(h.tabs()[2]).bottom);
+        const auto dim = h.bounds(prLayoutNodePreviousSibling(h.tree, prLayoutNodeParent(h.tree, h.view.accountMenu)));
+        CHECK(layer.top <= 0.5f && layer.left <= 0.5f && layer.bottom >= h.extent.y - 0.5f && layer.right >= h.extent.x - 0.5f);
+        CHECK(dim.top >= h.bounds(h.tabs()[2]).bottom);
         h.pointer(PrAppEventKind_PointerDown, otherAI);
         h.pointer(PrAppEventKind_PointerUp, otherAI);
         h.frame();
