@@ -1218,9 +1218,53 @@ def grok_goal(method, params):
     return None
 
 
+# Antigravity answers a prompt whose agent cannot start with that error as the reply's text, not as an RPC error, and
+# may then hold the prompt open: "agent executor error: building toolbox: tool "mcp_nexus_project_nexus_sprint"
+# advertises an invalid parameter schema: ... is not valid regex: ... unsupported Perl syntax: `(?!`" (agy 1.5.16 on
+# 2026-11-30, Emma's turns, after a lookahead in nexus_sprint's schema). No turn can run until the cause is fixed.
+EXECUTOR_ERROR = "agent executor error:"
+REFUSED_TOOL = re.compile(r'building toolbox: tool "?([^"\s]+)"? advertises an invalid parameter schema')
+SERVED_PREFIX = "mcp_nexus_project_"
+
+
+def executor_failure(said):
+    """The turn failure for Antigravity's agent executor error `said`, naming the refused tool when agy named one."""
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    why = " ".join(lines[-1].split())[:200] if len(lines) > 1 else ""
+    tool = REFUSED_TOOL.search(said)
+    if tool:
+        name = tool.group(1).removeprefix(SERVED_PREFIX)
+        return Failure(f"Antigravity refused the nexus tool {name}: its parameter schema is invalid to agy"
+                       + (f" ({why})" if why else "") + ". No turn can run until that tool's schema is fixed.")
+    return Failure("Antigravity could not start its agent: " + " ".join(said.split())[:300])
+
+
 def acp_update(turn):
-    """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal."""
+    """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal.
+    On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
+    turn (executor_failure), at once when agy names the refused tool, else when the prompt ends (acp_prompt)."""
     sid, agents = turn.sid, turn.agents
+    held = []
+
+    def said(chunk):
+        if turn.harness != "antigravity" or held is None:
+            turn.delta(chunk)
+            return
+        held.append(chunk)
+        text = "".join(held)
+        if text.startswith(EXECUTOR_ERROR):
+            if REFUSED_TOOL.search(text):
+                raise executor_failure(text)
+        elif not EXECUTOR_ERROR.startswith(text):
+            release()
+
+    def release():
+        nonlocal held
+        text, held = "".join(held or []), None
+        if text.startswith(EXECUTOR_ERROR):
+            raise executor_failure(text)
+        if text:
+            turn.delta(text)
 
     def update(method, params):
         if agents:
@@ -1237,13 +1281,14 @@ def acp_update(turn):
             and params.get("sessionId") == sid
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
-            turn.delta(u["content"]["text"])
+            said(u["content"]["text"])
         if method == "session/update" and params.get("sessionId") == sid and u.get("sessionUpdate") == "usage_update":
             # ACP's usage_update may carry the session's cumulative cost; Antigravity 1.5.16 gives none
             # (fixtures/antigravity-1.5.16-subagent-spawn.json), so then nothing is said.
             cost = u.get("cost")
             if isinstance(cost, dict) and cost.get("currency") == "USD":
                 turn.cost(cost.get("amount"))
+    update.release = release
     return update
 
 
@@ -1295,6 +1340,7 @@ async def acp_prompt(rpc, turn):
     result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
                             quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
     await turn.steered_end(rpc, update)
+    update.release()
     metadata = result.get("_meta")
     if turn.harness == "grok":
         acp_usage(turn, metadata.get("usage") if isinstance(metadata, dict) else None)
