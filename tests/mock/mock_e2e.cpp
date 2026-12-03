@@ -129,30 +129,6 @@ void fiveAndSignIn(const std::string& mock, const std::string& dir) {
         }
     }
     CHECK((listed == std::vector<std::string>{"Ada", "Grace", "Linus", "Margaret", "Alan", "Ida"}));
-    // A window showing Ida ensures her session, and a prompt to her starts her driver: it refuses for want of a
-    // credential (mock::signInScript), and then her account needs a sign-in, which is the screen the preset is for.
-    {
-        sync::Action a;
-        a.kind = sync::ActionKind::Ensure;
-        a.aiName = mock::kSignInName;
-        c.session->add(a);
-        CHECK(c.until([&] { return c.session->allAcknowledged() && c.session->state().first(mock::kSignInName); },
-            kStallSeconds, &why));
-        if (const sync::SessionView* ida = c.session->state().first(mock::kSignInName)) {
-            sync::Action prompt;
-            prompt.kind = sync::ActionKind::Send;
-            prompt.session = ida->id;
-            prompt.text = "Hello, Ida";
-            c.session->add(prompt);
-        }
-        const auto needsSignIn = [&] {
-            for (const sync::ServerAI& f : c.session->state().ais())
-                if (f.name == mock::kSignInName)
-                    return f.accounts.size() == 1 && f.accounts[0].needsSignIn;
-            return false;
-        };
-        CHECK(c.until(needsSignIn, kStallSeconds, &why));
-    }
 
     // Each AI's seeded conversation, as a client is sent it (the newest entries: sync::Tail): idle, ending with the last
     // seeded reply, each of its last four prompts in once, and the turns its order ends with.
@@ -229,6 +205,36 @@ void fiveAndSignIn(const std::string& mock, const std::string& dir) {
         CHECK(count(*v, EntryKind::Person, "A prompt from the mock's test") == 1);
         CHECK(count(*v, EntryKind::AI, mock::firstReplyText()) == 1);
         CHECK(v->entries.back()->kind == EntryKind::AI && v->entries.back()->text == mock::firstReplyText());
+    }
+    // Last, as it steps the link (which `state` above does not outlive): a window showing Ida ensures her session, and a
+    // prompt to her starts her driver: it refuses for want of a credential (mock::signInScript), and then her account
+    // needs a sign-in, which is the screen the preset is for.
+    {
+        sync::Action a;
+        a.kind = sync::ActionKind::Ensure;
+        a.aiName = mock::kSignInName;
+        c.session->add(a);
+        CHECK(c.until([&] { return c.session->allAcknowledged() && c.session->state().first(mock::kSignInName); },
+            kStallSeconds, &why));
+        if (const sync::SessionView* ida = c.session->state().first(mock::kSignInName)) {
+            sync::Action prompt;
+            prompt.kind = sync::ActionKind::Send;
+            prompt.session = ida->id;
+            prompt.text = "Hello, Ida";
+            c.session->add(prompt);
+        }
+        const auto needsSignIn = [&] {
+            for (const sync::ServerAI& f : c.session->state().ais())
+                if (f.name == mock::kSignInName)
+                    return f.accounts.size() == 1 && f.accounts[0].needsSignIn;
+            return false;
+        };
+        const bool refused = c.until(needsSignIn, kStallSeconds, &why);
+        CHECK(refused);
+        if (!refused) {
+            std::fprintf(stderr, "mock_e2e: %s\n", why.c_str());
+            printLog(dir);
+        }
     }
     c.close();
 }
