@@ -65,6 +65,7 @@
 #include "frame_host.h"
 #include "frame_trace.h"
 #include "hitch.h"
+#include "idiom.h"
 #include "keyboard_room.h"
 #include "link/bootstrap.h"
 #include "link/client_port.h"
@@ -89,6 +90,47 @@ using namespace nexus;
 
 // The system log's tag for nexus's own lines (Prax's are `prax`).
 constexpr const char* kLogTag = "nexus";
+
+// What the activity's Java reports (NexusActivity.java), on its UI thread, before the window opens as well as while it
+// is open: the window's insets, in the window's pixels. Kept here, and handed to the window's application
+// (prAppAndroidSetInsets) as they come while it is open, and at once when it opens, so the first ones are never lost.
+struct SystemUi {
+    std::mutex lock;
+    PrApp* app = nullptr;           // the open window's application, while it is open
+    bool haveInsets = false;
+    int32_t insets[5]{};            // left, top, right and bottom of the system's bars and the cutout; the ime's bottom
+};
+
+SystemUi& systemUi() {
+    static SystemUi ui;
+    return ui;
+}
+
+void handInsets(const SystemUi& ui) {
+    if (ui.app != nullptr && ui.haveInsets)
+        prAppAndroidSetInsets(ui.app, ui.insets[0], ui.insets[1], ui.insets[2], ui.insets[3], ui.insets[4]);
+}
+
+// NexusActivity.nativeInsets: the decor view's insets changed.
+void JNICALL nativeInsets(JNIEnv*, jclass, jint left, jint top, jint right, jint bottom, jint ime) {
+    SystemUi& ui = systemUi();
+    std::lock_guard<std::mutex> hold(ui.lock);
+    ui.insets[0] = left;
+    ui.insets[1] = top;
+    ui.insets[2] = right;
+    ui.insets[3] = bottom;
+    ui.insets[4] = ime;
+    ui.haveInsets = true;
+    handInsets(ui);
+}
+
+// The window opened over `app`, or closed (null): what the activity reports goes to it from now on.
+void systemUiWindow(PrApp* app) {
+    SystemUi& ui = systemUi();
+    std::lock_guard<std::mutex> hold(ui.lock);
+    ui.app = app;
+    handInsets(ui);
+}
 
 // stdout and stderr, which go nowhere in an app, to the system's log: each line read off a pipe on a thread of its own.
 // Once per process (the activity may be made again in the same process, and android_main run again).
@@ -231,7 +273,9 @@ struct App {
     bool linked = false;                    // the window reaches a server (not a state file): it has the sprint tab
     std::string home;                       // the client home, for the board's storage
     std::unique_ptr<PraxBoard> board;       // the sprint tab's page, while the window is open
-    PrAppInsets safeArea{};                 // the frame's safe area (the content rect the system's bars leave)
+    PrAppInsets safeArea{};                 // the frame's safe area (the system's bars and the cutout, as the activity
+                                            // reports them: NexusActivity.java)
+    PrRect keyboard{};                      // the frame's on-screen keyboard, as last said in the log
     float keyboardRoom = 0;                 // px of content above the on-screen keyboard this frame; 0: none covers it
     bool framed = false;                    // a frame has begun: the first is said in the log
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
@@ -311,6 +355,7 @@ bool open(void* context, PrStudioWindow* window) {
     prAppTimerSet(prStudioWindowApp(window), 5, 1, 1);
     a.window = window;
     a.wakeApp = prStudioWindowApp(window);
+    systemUiWindow(prStudioWindowApp(window));
     PrKitTheme theme = windowTheme(a.fonts, false);
     prKitSetTheme(prStudioWindowKit(window), &theme);
     a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window)));
@@ -346,6 +391,7 @@ bool open(void* context, PrStudioWindow* window) {
 
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     App& a = appOf(context);
+    systemUiWindow(nullptr);
     a.frameTrace.flush();
     a.window = nullptr;
     a.wakeApp = nullptr;
@@ -383,12 +429,21 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     }
     updateLocalCalendar(a.view.calendar);
     a.hitch.begin();
+    const auto same = [](const PrAppInsets& x, const PrAppInsets& y) {
+        return x.top == y.top && x.left == y.left && x.bottom == y.bottom && x.right == y.right;
+    };
+    if (!same(a.safeArea, f->safeArea) || !(a.keyboard == f->keyboard))
+        std::fprintf(stderr, "nexus: %.0fx%.0f, safe area %.0f %.0f %.0f %.0f (top left bottom right), keyboard %.0f to %.0f\n",
+            double(f->extent.x), double(f->extent.y), double(f->safeArea.top), double(f->safeArea.left),
+            double(f->safeArea.bottom), double(f->safeArea.right), double(f->keyboard.top), double(f->keyboard.bottom));
     a.safeArea = f->safeArea;
+    a.keyboard = f->keyboard;
     a.keyboardRoom = roomAboveKeyboard(f->extent, f->safeArea, f->keyboard);
-    // A tablet's width takes the iPad's regular-width column (android_launch.h regularWidthAt), and on every Android
-    // window, as on iPad and iPhone, the AI's replies and the person's messages take the column's whole width
-    // (View::fullWidthMessages).
-    a.view.columnScale = android::regularWidthAt(f->extent.x) ? a.view.windowApp.surface.ui.regular_width_column : 1;
+    // The form factor (idiom.h): a tablet's from a smaller side of 600 logical pixels, as Android draws the line, else a
+    // phone's. Every phone and tablet rule follows from it in shared code, as on iPad and iPhone: a tablet's content
+    // stands ui_style.tablet_edge from its sides (promptWidthFor), and on both the AI's replies and the person's messages
+    // take the column's whole width (View::fullWidthMessages).
+    a.view.idiom = idiomForWindow(f->extent.x, f->extent.y);
     a.view.fullWidthMessages = a.view.windowApp.surface.flags.mobile_full_width_replies;
     a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
     a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;
@@ -651,4 +706,27 @@ extern "C" void android_main(struct android_app* activity) {
         std::fprintf(stderr, "nexus: stopped (status %d)\n", status);
         ANativeActivity_finish(native);
     }
+}
+
+// The natives of NexusActivity.java, registered when its static block loads this library (System.loadLibrary), before
+// NativeActivity opens it again for the window. A library loaded by anything else finds no such class and registers none.
+extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
+    jclass activity = env->FindClass("com/robotgamedevelopers/nexus/NexusActivity");
+    if (activity == nullptr) {
+        env->ExceptionClear();
+        __android_log_write(ANDROID_LOG_WARN, kLogTag, "no NexusActivity class: the activity's insets are not reported");
+        return JNI_VERSION_1_6;
+    }
+    static const JNINativeMethod methods[] = {
+        {"nativeInsets", "(IIIII)V", reinterpret_cast<void*>(nativeInsets)},
+    };
+    if (env->RegisterNatives(activity, methods, sizeof methods / sizeof methods[0]) != JNI_OK) {
+        env->ExceptionClear();
+        __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity's natives could not be registered");
+        return JNI_ERR;
+    }
+    env->DeleteLocalRef(activity);
+    return JNI_VERSION_1_6;
 }

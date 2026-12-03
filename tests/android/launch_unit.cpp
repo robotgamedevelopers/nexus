@@ -140,11 +140,20 @@ void directoriesRefused() {
     }
 }
 
-// A tablet's width is regular from 600 logical pixels, as Android's sw600dp.
-void regularWidth() {
-    expect(!nexus::android::regularWidthAt(599.5f), "599.5 is compact");
-    expect(nexus::android::regularWidthAt(600), "600 is regular");
-    expect(nexus::android::regularWidthAt(1691), "the SM-X940 landscape is regular");
+// The activity's own extras (NexusActivity.java) are checked and give no argument; a value it does not know is refused.
+void activityExtras() {
+    std::vector<std::string> args;
+    std::string why;
+    expect(nexus::android::argsFromExtras({{"orientation", "portrait"}, {"hide-bars", "navigation"}, {"state", "s"}},
+        &args, &why) && joined(args) == "--state s", "orientation and hide-bars give no argument", joined(args) + why);
+    expect(nexus::android::argsFromExtras({{"orientation", "landscape"}, {"hide-bars", "all"}}, &args, &why) &&
+        args.empty(), "landscape and all", joined(args) + why);
+    why.clear();
+    expect(!nexus::android::argsFromExtras({{"orientation", "sideways"}}, &args, &why) &&
+        why.find("portrait or landscape") != std::string::npos, "an orientation it does not know is refused", why);
+    why.clear();
+    expect(!nexus::android::argsFromExtras({{"hide-bars", "status"}}, &args, &why) &&
+        why.find("navigation or all") != std::string::npos, "a hide-bars it does not know is refused", why);
 }
 
 } // namespace
@@ -159,7 +168,7 @@ int main(int argc, char** argv) {
         {"argumentsRefused", argumentsRefused},
         {"directories", directories},
         {"directoriesRefused", directoriesRefused},
-        {"regularWidth", regularWidth},
+        {"activityExtras", activityExtras},
     };
     int ran = 0;
     for (const auto& [name, run] : cases) {
