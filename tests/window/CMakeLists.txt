@@ -346,6 +346,14 @@ target_include_directories(nexus_scanner_glow_tests PRIVATE ${PROJECT_SOURCE_DIR
 add_test(NAME scanner_glow_unit COMMAND nexus_scanner_glow_tests)
 set_tests_properties(scanner_glow_unit PROPERTIES LABELS unit)
 
+# One Command-V's two clipboard reads (src/paste_read.h): forms and text asked together on the press, joined in either
+# order. Pure logic: no clipboard, no clock.
+add_executable(nexus_paste_read_tests test_paste_read.cpp)
+target_compile_options(nexus_paste_read_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_paste_read_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME paste_read_unit COMMAND nexus_paste_read_tests)
+set_tests_properties(paste_read_unit PROPERTIES LABELS unit)
+
 # The tests that draw or set text: on when the window is built (NEXUS_WINDOW in CMakeLists.txt).
 if(NEXUS_WINDOW)
     # The sprint tab's page (src/board.h) headless over Prax's HTML stack: a fixture board served from memory on Prax's null

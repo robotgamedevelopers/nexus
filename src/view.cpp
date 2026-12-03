@@ -1585,18 +1585,22 @@ struct Builder {
         return {view.extent.x, std::max(0.0f, view.extent.y - view.headerHeight)};
     }
 
+    // The selection shows on the click or the key, whatever the tab (Glenn, 2026-12-02: every visual change driven by
+    // input happens on the input event; nothing blocks input). A dashboard tab is selected at once and its page
+    // prepares its latest local frame behind it: until that is ready the pane shows the last frame the page recorded,
+    // never a blank one (Board::show), and the preparation ends in build once the board has it.
     void select(std::size_t index) {
         if (index >= model.tab_count()) return;
         const auto& tab = model.tab(index);
         if (view.board && tab.kind == TabKind::Dashboard && model.active() != index) {
             if (view.pendingBoardId != tab.id) view.board->prepare(boardExtent());
             view.pendingBoardId = tab.id;
-            if (!view.board->prepared()) { prUiRequestFrame(ui); return; }
-        } else if (view.board && tab.kind == TabKind::Dashboard) {
-            view.board->home();
+            if (!view.board->prepared()) prUiRequestFrame(ui);
+        } else {
+            if (view.pendingBoardId && view.board) view.board->cancelPreparation();
+            view.pendingBoardId.reset();
+            if (view.board && tab.kind == TabKind::Dashboard) view.board->home();
         }
-        if (view.pendingBoardId && view.board) view.board->cancelPreparation();
-        view.pendingBoardId.reset();
         model.select_tab(index);
     }
 
@@ -5905,11 +5909,10 @@ struct Builder {
             lockScreen(parent);
             return;
         }
+        // A dashboard tab selected on its press (select) has its page's latest local frame prepared behind it: once
+        // the board has it the preparation ends. The selection never waits for it.
         if (view.pendingBoardId && view.board) {
             if (view.board->prepared()) {
-                for (std::size_t i = 0; i < model.tab_count(); ++i) {
-                    if (model.tab(i).id == *view.pendingBoardId) { model.select_tab(i); break; }
-                }
                 view.board->cancelPreparation();
                 view.pendingBoardId.reset();
             } else prUiRequestFrame(ui);

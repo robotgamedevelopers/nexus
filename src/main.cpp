@@ -102,6 +102,7 @@
 #include "pr/ui.h"
 
 #include "board.h"
+#include "paste_read.h"
 #include "client_home.h"
 #include "client_lock.h"
 #include "client_restart.h"
@@ -624,31 +625,64 @@ void imagePng(void* ctx, PrStatus read, PrByteView bytes) {
     prAppDataReadImage(prStudioWindowApp(raw->app.window), kPrAppDataSourceClipboard, imagePixels, raw);
 }
 
+// One Command-V (paste_read.h PasteJoin): the clipboard's forms and its text are asked for together on the press, and
+// the paste is decided by what it holds, whichever answer comes first. Text goes to the composer that asked, if it still
+// has the focus in the same tab.
+struct PasteRead {
+    App& app;
+    size_t tab;
+    PasteJoin join;
+};
+
+void pasteStep(const std::shared_ptr<PasteRead>& r, PasteJoin::Step step) {
+    App& a = r->app;
+    if (!a.window || step == PasteJoin::Step::Wait || step == PasteJoin::Step::Nothing) return;
+    auto* app = prStudioWindowApp(a.window);
+    switch (step) {
+        case PasteJoin::Step::Failed:
+            a.view.problem = a.view.windowApp.surface.words.clipboard_failed;
+            prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+            break;
+        case PasteJoin::Step::Files:
+            attachFilesOf(a, kPrAppDataSourceClipboard);
+            break;
+        case PasteJoin::Step::Image: {
+            const auto id = a.host.beginAttachment("pasted-image.png");
+            if (id != 0)
+                prAppDataReadCustom(app, kPrAppDataSourceClipboard, {"public.png", 10}, imagePng, new ImageRead{a, id});
+            prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
+            break;
+        }
+        case PasteJoin::Step::Text: {
+            const auto& text = r->join.pasteText();
+            if (a.model->tab_count() && a.model->tab(a.model->active()).id == r->tab &&
+                    a.view.prompt != kPrLayoutNodeNone && prUiFocus(a.host.ui) == a.view.prompt)
+                pasted(&a, PrStatus_Ok, {text.data(), text.size()});
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 void clipboardForms(void* context, PrStatus status, PrAppDataFormFlags forms) {
-    App& a = appOf(context);
+    std::unique_ptr<std::shared_ptr<PasteRead>> r(static_cast<std::shared_ptr<PasteRead>*>(context));
+    pasteStep(*r, (*r)->join.formsRead(status == PrStatus_Ok, forms & PrAppDataFormFlag_Files,
+        forms & PrAppDataFormFlag_Image, forms & PrAppDataFormFlag_Text));
+}
+
+void clipboardText(void* context, PrStatus status, PrStringView text) {
+    std::unique_ptr<std::shared_ptr<PasteRead>> r(static_cast<std::shared_ptr<PasteRead>*>(context));
+    pasteStep(*r, (*r)->join.textRead(status == PrStatus_Ok, {text.data, text.size}));
+}
+
+// Command-V: both reads start on the press.
+void readClipboard(App& a) {
     if (!a.window) return;
     auto* app = prStudioWindowApp(a.window);
-    if (status != PrStatus_Ok) {
-        a.view.problem = a.view.windowApp.surface.words.clipboard_failed;
-        prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
-    } else if (forms & PrAppDataFormFlag_Files) {
-        attachFilesOf(a, kPrAppDataSourceClipboard);
-    } else if (forms & PrAppDataFormFlag_Image) {
-        const auto id = a.host.beginAttachment("pasted-image.png");
-        if (id != 0)
-            prAppDataReadCustom(app, kPrAppDataSourceClipboard, {"public.png", 10}, imagePng, new ImageRead{a, id});
-        prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
-    } else if (forms & PrAppDataFormFlag_Text) {
-        // The text goes to the composer that asked, if it still has the focus in the same tab.
-        struct TextPaste { App& app; size_t tab; };
-        prAppDataReadText(app, kPrAppDataSourceClipboard, [](void* ctx, PrStatus read, PrStringView text) {
-            std::unique_ptr<TextPaste> r(static_cast<TextPaste*>(ctx));
-            App& a = r->app;
-            if (a.window && a.model->tab_count() && a.model->tab(a.model->active()).id == r->tab &&
-                    a.view.prompt != kPrLayoutNodeNone && prUiFocus(a.host.ui) == a.view.prompt)
-                pasted(&a, read, text);
-        }, new TextPaste{a, a.model->tab_count() ? a.model->tab(a.model->active()).id : 0});
-    }
+    auto r = std::make_shared<PasteRead>(PasteRead{a, a.model->tab_count() ? a.model->tab(a.model->active()).id : 0, {}});
+    prAppDataReadForms(app, kPrAppDataSourceClipboard, clipboardForms, new std::shared_ptr<PasteRead>(r));
+    prAppDataReadText(app, kPrAppDataSourceClipboard, clipboardText, new std::shared_ptr<PasteRead>(r));
 }
 
 // The window's kit theme (view.h). Over the overlay's Transparent backdrop the window draws no background of its own,
@@ -758,11 +792,7 @@ bool open(void* context, PrStudioWindow* window) {
     };
     // Files dropped on the window: attachments above the prompt.
     a.view.dropFiles = [&a](PrAppDataSource source) { attachFilesOf(a, source); };
-    a.view.paste = [&a] {
-        if (a.window != nullptr) {
-            prAppDataReadForms(prStudioWindowApp(a.window), kPrAppDataSourceClipboard, clipboardForms, &a);
-        }
-    };
+    a.view.paste = [&a] { readClipboard(a); };
     // In-app sign-in's URL, in the default browser off the frame thread (frame_host.h LinkSignIn, url_opener.h); a URL
     // the system cannot open is the flow's to end at its deadline, and is never printed. A window that is not an overlay
     // shows from the start, so it may claim now.
