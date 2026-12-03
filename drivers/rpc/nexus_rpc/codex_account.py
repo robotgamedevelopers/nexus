@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .account_runtime import EnrollmentRefused, cache_env, nova_reserve_dir, nova_stand_ins
+from .git_grant import push_guard, with_push_guard
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -95,7 +96,7 @@ MULTI_AGENT = "features.multi_agent=true"
 
 
 def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=(), tmp_dir=None,
-                        git_grant=None, memory_dir=None):
+                        git_grant=None, memory_dir=None, environ=None):
     """The working directory, resolved, the -c settings of the permission profile the AI's commands run under (its
     filesystem: what it reads, writes and never reaches; and its network), and the environment its shell is given.
     tmp_dir: the AI's own temporary directory, writable and its TMPDIR. git_grant: the driver's GitHub grant
@@ -220,6 +221,11 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     for name in ("known_hosts", "config", "config.d"):
         if (operator / ".ssh" / name).exists():
             access[str((operator / ".ssh" / name).resolve())] = "read"
+    # The push guard the launcher gave this driver (nexus_policy push_guard): Codex's git runs its hooks, so they and
+    # what they run are read (docs/security.md, "The push guard").
+    hooks = push_guard(os.environ if environ is None else environ)
+    if hooks:
+        access[str(Path(hooks).parent)] = "read"
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
@@ -236,6 +242,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         shell_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     if git_grant:
         shell_env.update(git_grant.env)
+    if hooks:
+        shell_env = with_push_guard(shell_env, hooks)
     return workspace, [
         f'default_permissions="{PROFILE}"',
         f"permissions.{PROFILE}.filesystem={{{filesystem}}}",

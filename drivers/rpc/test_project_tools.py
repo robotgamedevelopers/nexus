@@ -8,7 +8,7 @@ from unittest import mock
 
 TMP = str(Path("/tmp").resolve())
 
-from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
+from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, guarded, login_path, permission, room_setup,
                                      shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
 
 
@@ -223,6 +223,28 @@ class RoomEnvironment(unittest.TestCase):
                     for key in ("write_dirs", "read_dirs"):
                         with self.subTest(bad=bad, key=key), self.assertRaises(ValueError):
                             room_setup(keep, None, None, path="/usr/bin", **{key: [bad]})
+
+    def test_shell_git_runs_the_push_guard_the_launcher_gave(self):
+        # nexus_policy push_guard gives the driver core.hooksPath among its git settings; the shell's git gets it after
+        # the GitHub grant's own settings, and the wall reads the guard (its hooks, its nova-fleet and its rules).
+        grant = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "user",
+                 "GIT_CONFIG_KEY_1": "url.x.insteadOf", "GIT_CONFIG_VALUE_1": "git@github.com:"}
+        setup = {"path": "/usr/bin", "reads": [Path("/sdk")], "env": dict(grant)}
+        launcher = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                    "GIT_CONFIG_VALUE_0": "/guard/git-hooks"}
+        setup = guarded(setup, launcher)
+        self.assertEqual(setup["env"], {**grant, "GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_2": "core.hooksPath",
+                                        "GIT_CONFIG_VALUE_2": "/guard/git-hooks"})
+        self.assertEqual(setup["reads"], [Path("/sdk"), Path("/guard")])
+        argv, env = shell_command("/wall", "/root", "/scratch", "git push", setup)
+        self.assertIn("--read", argv)
+        self.assertEqual(argv[argv.index("/guard") - 1], "--read")
+        for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2"):
+            self.assertEqual(argv[argv.index(name) - 1], "--env")
+        self.assertEqual(env["GIT_CONFIG_VALUE_2"], "/guard/git-hooks")
+        # No guard given: the setup is as it was.
+        bare = {"path": "/usr/bin", "reads": [], "env": dict(grant)}
+        self.assertEqual(guarded(bare, {}), bare)
 
     def test_admin_shell_runs_with_no_wall_in_the_login_home(self):
         # ais.json's admin (--no-sandbox): the command runs as itself, with the login's HOME, never the wall.

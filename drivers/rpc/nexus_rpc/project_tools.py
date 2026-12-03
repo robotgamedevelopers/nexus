@@ -17,7 +17,7 @@ from . import result_cap
 from .account_runtime import cache_env, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
-from .git_grant import SOCKET_ROOT
+from .git_grant import SOCKET_ROOT, push_guard, with_push_guard
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
@@ -288,6 +288,18 @@ def extra_dirs(dirs, keep_out=(), account=None):
         if path not in out:
             out.append(path)
     return out
+
+
+def guarded(setup, environ=os.environ):
+    """The shell's setup with the push guard the launcher gave this driver (nexus_policy push_guard): its hooks as the
+    git's core.hooksPath, after the GitHub grant's settings, and its directory (the hooks and what they run) read in
+    the wall (docs/security.md, "The push guard")."""
+    hooks = push_guard(environ)
+    if not hooks:
+        return setup
+    root = Path(hooks).parent
+    return {**setup, "env": with_push_guard(setup["env"], hooks),
+            "reads": [*setup["reads"], *([] if root in setup["reads"] else [root])]}
 
 
 def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir, write_dirs=(),
@@ -662,6 +674,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                  "env": {**git_grant.env, **setup["env"]}}
     if setup and not admin:
         setup = with_memory(setup, memory)
+        setup = guarded(setup)
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)

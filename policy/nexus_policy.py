@@ -86,6 +86,38 @@ def project_agents(project, room):
         os.close(directory)
     return f"\n\n{PROJECT_AGENTS_BEGIN}\n{note}\n{PROJECT_AGENTS_END}\n"
 
+# The push guard (docs/security.md, "The push guard"): git hooks that refuse a push sending a commit an AI made under a
+# guarded person's address. Installed in one well-known place, a directory or a link to one holding git-hooks/, and given
+# to every AI's driver by this launcher, whatever its harness, so no AI is left without it.
+PUSH_GUARD = ".nexus/server/push-guard"
+
+
+def push_guard(environ, home=None):
+    """Add core.hooksPath = the push guard's git-hooks to `environ`, after the git settings it already carries
+    (GIT_CONFIG_COUNT and its pairs), as with-push-guard did for Claude alone. Returns the hooks directory, or None,
+    with one line in the server's log, when no guard is installed. A guard another user owns or could change is
+    refused."""
+    place = Path(home or Path.home()) / PUSH_GUARD
+    try:
+        root = place.resolve(strict=True)
+    except FileNotFoundError:
+        print(f"nexus_policy: no push guard is installed at {place} (a directory, or a link to one, holding "
+              "git-hooks/): this AI's git runs without it", file=sys.stderr)
+        return None
+    hooks = root / "git-hooks"
+    for path in (root, hooks):
+        info = os.stat(path)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError(f"the push guard {path} must be a directory of this user's that no one else can change")
+    count = environ.get("GIT_CONFIG_COUNT", "0")
+    if not re.fullmatch(r"[0-9]{1,4}", count):
+        raise ValueError(f"GIT_CONFIG_COUNT is not a number: {count[:40]}")
+    i = int(count)
+    environ[f"GIT_CONFIG_KEY_{i}"] = "core.hooksPath"
+    environ[f"GIT_CONFIG_VALUE_{i}"] = str(hooks)
+    environ["GIT_CONFIG_COUNT"] = str(i + 1)
+    return hooks
+
 
 def publish_ai_info(identity, cwd, model, effort):
     directory = Path.home() / ".nexus/server/ai-info"
@@ -318,6 +350,8 @@ def cli():
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])
                 elif identity["github_ssh_alias"]:
                     extra.extend(["--git-alias", alias])
+            # Every AI's git gets the push guard, whatever its harness (push_guard).
+            push_guard(os.environ)
             if not checking:
                 publish_ai_info(identity, option("--cwd"), defaults.get("model", ""), defaults.get("effort", ""))
             # The project's AGENTS.md for every harness, once per session: it rides the startup context, which each

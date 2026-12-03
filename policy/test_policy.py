@@ -220,6 +220,65 @@ class PersonalPolicy(unittest.TestCase):
                 got = json.loads(run.stdout.splitlines()[-1])
                 self.assertEqual(json.loads(got) if got else got, expected)
 
+    def test_every_ai_driver_gets_the_push_guard(self):
+        # The launcher gives every AI's driver the push guard installed at ~/.nexus/server/push-guard, whatever its
+        # harness, after the git settings its environment already carries (as with-push-guard did for Claude alone).
+        root = self.profile.parent
+        checkout = root / "home"
+        checkout.mkdir()
+        (checkout / "standing.md").write_text("standing instructions")
+        for git in (["init"], ["add", "standing.md"],
+                    ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "home"]):
+            subprocess.run(["git", "-C", str(checkout), *git], check=True, capture_output=True)
+        registry = root / "registry"
+        capture = root / "driver.py"
+        capture.write_text("import json,os\nprint(json.dumps({k: v for k, v in os.environ.items() "
+                           "if k.startswith('GIT_CONFIG')}))\n")
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
+        home = root / "login"
+        installed = root / "installed-guard"
+        (installed / "git-hooks").mkdir(parents=True)
+        inherited = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false"}
+
+        def launch(harness, extra=None):
+            fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": {
+                "name": "review", "harness": harness, "enabled": True,
+                "startup": {"home": str(checkout), "prefix": "open the home", "files": ["standing.md"]}}}]}
+            registry.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(fixture)) + ")\n")
+            registry.chmod(0o700)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG")}
+            return subprocess.run([*self.command, "ai-driver", str(self.profile), "review", harness, sys.executable,
+                                   str(capture), "--cwd", str(root)],
+                                  env={**env, "HOME": str(home), **inherited, **(extra or {})}, text=True,
+                                  capture_output=True)
+
+        harnesses = ("claude", "codex", "grok", "muse", "antigravity")
+        for harness in ("grok",):
+            with self.subTest(harness=harness, guard="absent"):
+                run = launch(harness)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), inherited)
+                self.assertIn("no push guard is installed at " + str(home / ".nexus/server/push-guard"), run.stderr)
+        (home / ".nexus/server").mkdir(parents=True, exist_ok=True)
+        (home / ".nexus/server/push-guard").symlink_to(installed)
+        for harness in harnesses:
+            with self.subTest(harness=harness, guard="installed"):
+                run = launch(harness)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), {
+                    **inherited, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "core.hooksPath",
+                    "GIT_CONFIG_VALUE_1": str((installed / "git-hooks").resolve())})
+                self.assertNotIn("push guard", run.stderr)
+        with self.subTest("a count that is not a number"):
+            from nexus_policy import push_guard
+            with self.assertRaisesRegex(ValueError, "GIT_CONFIG_COUNT is not a number"):
+                push_guard({"GIT_CONFIG_COUNT": "x"}, home)
+        with self.subTest("a guard others can change"):
+            (installed / "git-hooks").chmod(0o777)
+            run = launch("muse")
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("no one else can change", run.stdout)
+
     def test_ai_identity_reaches_the_selected_driver(self):
         root = self.profile.parent
         checkout = root / "home"
