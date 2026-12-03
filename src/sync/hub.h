@@ -363,6 +363,12 @@ public:
     // makes a native goal active or stops it, so the goal shown is the one the harness holds. True when it changed
     // what a window gets.
     bool goalReported(SessionId id, const std::string& state, const std::string& text, const std::string& cause);
+    // An action applied outside the hub (a terminal's, server/terminal_host.h): only `client`'s counter moves to its
+    // number, in the store's step, so that it is applied once across a reconnect. False, with why, when the store did
+    // not take it.
+    bool countAction(const Action& action, std::string* why, const std::string& client);
+    // The server's terminals in the state every window receives (sync/terminal_state.h).
+    void setTerminals(bool served, std::uint64_t epoch, std::vector<TerminalRef> terminals);
 
     // Admit this bus envelope once into the recipient's first session on its default instance. Its transcript
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.

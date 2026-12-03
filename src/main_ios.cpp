@@ -1,8 +1,9 @@
 // nexus on iOS and iPadOS: the window as a UIKit app (Prax's UIKit backend through its Studio app), filling its scene
 // on iPhone and iPad. A second client of nexus-server, a thin portal as the desktop window is (AGENTS.md): it sends the
 // person's input and shows the server's state. There is no overlay and no hotkey (an app's window is the system's to
-// show), and what an iOS app cannot run is left out of this build (platform.h NEXUS_PROCESSES): no terminal tabs and no
-// attachment upload. The sprint tab shows the board at the address the server sends (board.h offer).
+// show), and what an iOS app cannot run is left out of this build (platform.h NEXUS_PROCESSES): no shell of its own (a
+// terminal tab shows one that runs on the server, remote_terminals.h) and no attachment upload. The sprint tab shows
+// the board at the address the server sends (board.h offer).
 //
 // It reaches nexus-server as the desktop window does, over mosh's transport after `nexus-server new` over ssh
 // (link/client.h), with the ssh inside the app (link/inapp_ssh.h): the server is `--server user@host`, the client
@@ -33,6 +34,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -73,6 +75,7 @@
 #include "style.h"
 #include "tab_order.h"
 #include "url_opener.h"
+#include "remote_terminals.h"
 #include "view.h"
 #include "window_app.h"
 
@@ -116,6 +119,8 @@ struct App {
     std::string lockMethod;                 // how the lock screen names the authentication: "Face ID or your passcode"
     UiText lockWords;                       // the profile's words lockMethod was named in
     LockState lockShown = LockState::Locked; // the lock's state as the window last showed it
+    // The terminal tabs, whose shells run on the server (remote_terminals.h), while the window is open and linked.
+    std::unique_ptr<RemoteTerminals> terminals;
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
         HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
 };
@@ -174,6 +179,15 @@ struct AskedServer : ServerChoice {
         if (!kept.empty()) open = false;
     }
 };
+
+// A token of this launch's, which names the terminals this window asks the server for (TerminalView::opener): random,
+// so that two devices' windows never take each other's new terminal for their own.
+std::string windowToken() {
+    std::random_device random;
+    char token[33];
+    std::snprintf(token, sizeof token, "%08x%08x%08x%08x", random(), random(), random(), random());
+    return std::string("ios-") + token;
+}
 
 App& appOf(void* context) {
     return *static_cast<App*>(context);
@@ -317,6 +331,11 @@ bool open(void* context, PrStudioWindow* window) {
         a.board = std::make_unique<PraxBoard>(board);
         a.view.board = a.board.get();
         a.host.board = a.board.get();
+        a.terminals = std::make_unique<RemoteTerminals>(prStudioWindowApp(window), a.fonts, windowToken());
+        a.terminals->setLink(a.link.get());
+        a.terminals->setKit(prStudioWindowKit(window));
+        a.view.terminals = a.terminals.get();
+        a.view.newTerminalButton = true;
     }
     PrAppDisplayInfo info{};
     a.hitch.setRefreshRate(prAppDisplays(prStudioWindowApp(window), &info, 1) != 0 ? double(info.refreshRate) : 0);
@@ -336,6 +355,8 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     a.host.board = nullptr;
     a.view.board = nullptr;
     a.board.reset();
+    a.view.terminals = nullptr;
+    a.terminals.reset();
     a.urls.reset();
 }
 
@@ -587,6 +608,7 @@ int main(int argc, char** argv) {
                     prAppWake(app);
             };
             a.link = std::make_unique<link::ClientPort>(std::move(options));
+            if (a.terminals) a.terminals->setLink(a.link.get());
             a.host.connect(a.link.get(), serverHost);
         };
         a.linked = true;

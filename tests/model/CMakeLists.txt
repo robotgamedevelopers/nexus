@@ -1404,4 +1404,36 @@ if(NEXUS_SERVER_PARTS)
                  PROPERTY TraceMatches SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500
                  FAULTY ${fault})
     endforeach()
+    # The server terminals' walk (src/server/terminal_book.h, sync::Applier, sync::terminalFate), for
+    # ServerTerminalsTrace.tla.
+    add_executable(terminals_walk terminals_walk.cpp)
+    target_link_libraries(terminals_walk PRIVATE nexus_terminal_book)
+    target_compile_options(terminals_walk PRIVATE ${warnings})
+    add_dependencies(model_checks terminals_walk)
+
+    # The server's terminals (docs/terminals.md, ServerTerminals.tla): the bounded state space with liveness, a reversed
+    # witness per property, code traces of TerminalBook, sync::Applier and sync::terminalFate, and faulty traces
+    # rejected.
+    tlc_test(tlc_terminals_spec ServerTerminals ServerTerminals.cfg pass WORKERS 4 CAP 300)
+    tlc_test(tlc_terminals_witness_replay WTermReplay witnesses/WTermReplay.cfg invariant PROPERTY InputOnceInOrder)
+    tlc_test(tlc_terminals_witness_any_epoch WTermAnyEpoch witnesses/WTermAnyEpoch.cfg invariant
+             PROPERTY InputOnlyToItsRun)
+    tlc_test(tlc_terminals_witness_input_after_end WTermInputAfterEnd witnesses/WTermInputAfterEnd.cfg action
+             PROPERTY NoInputUnlessRunning)
+    tlc_test(tlc_terminals_witness_detach_kills WTermDetachKills witnesses/WTermDetachKills.cfg action
+             PROPERTY DetachKeepsRunning)
+    tlc_test(tlc_terminals_witness_restart_silent WTermRestartSilent witnesses/WTermRestartSilent.cfg action
+             PROPERTY RestartShown)
+    tlc_test(tlc_terminals_witness_exit_hidden WTermExitHidden witnesses/WTermExitHidden.cfg liveness)
+    tlc_test(tlc_terminals_witness_restart_kept WTermRestartKept witnesses/WTermRestartKept.cfg liveness)
+    tlc_test(tlc_terminals_witness_apply_stalls WTermApplyStalls witnesses/WTermApplyStalls.cfg liveness)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_terminals_trace_seed_${seed} ServerTerminalsTrace ServerTerminalsTrace.cfg pass
+                 SIMPLEWALK terminals_walk DATA ServerTerminalsTraceData SEED ${seed} STEPS 600)
+    endforeach()
+    foreach(fault replay fate epoch)
+        tlc_test(tlc_terminals_trace_faulty_${fault}_rejected ServerTerminalsTrace ServerTerminalsTrace.cfg invariant
+                 PROPERTY TraceMatches SIMPLEWALK terminals_walk DATA ServerTerminalsTraceData SEED 1 STEPS 600
+                 FAULTY ${fault})
+    endforeach()
 endif()
