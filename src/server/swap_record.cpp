@@ -278,6 +278,7 @@ void putState(Writer& w, const sync::DriverState& d, std::uint32_t version) {
     if (version >= 2) {
         putIds(w, "waiting-goal", d.waitingGoals);
         w.flag("goal-turn", d.goalTurn);
+        putIds(w, "queued-goal", d.queuedGoals);
     }
 }
 
@@ -295,7 +296,8 @@ bool getState(Reader& r, sync::DriverState* d, std::uint32_t version) {
     if (!(r.str("continuation-prompt", &d->continuationPrompt) && r.list("exhausted-account", &d->exhaustedAccounts) &&
           r.flag("model-limit-pending", &d->modelLimitPending) && r.flag("working", &d->working))) return false;
     if (version == 1) return true;
-    if (!getIds(r, "waiting-goal", &d->waitingGoals) || !r.flag("goal-turn", &d->goalTurn)) return false;
+    if (!getIds(r, "waiting-goal", &d->waitingGoals) || !r.flag("goal-turn", &d->goalTurn) ||
+        !getIds(r, "queued-goal", &d->queuedGoals)) return false;
     for (std::size_t i = 0; i < d->waitingGoals.size(); ++i) {
         const auto index = d->waitingGoals[i];
         if (index >= d->waiting.size() || (i && d->waitingGoals[i - 1] >= index))
@@ -396,6 +398,11 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
           r.small("child-agents", &s->childAgents, 0xffffffffu) && r.flag("harness-busy", &s->harnessBusy) &&
           r.flag("wake-next", &s->wakeNext) && r.flag("joining", &joining) && r.str("join", &join)))
         return false;
+    const auto& goals = s->state.queuedGoals;
+    for (std::size_t i = 0; i < goals.size(); ++i) {
+        if (goals[i] >= s->queue.size() || (i && goals[i - 1] >= goals[i]))
+            return r.fail("invalid queued goal position");
+    }
     if (!joining && !join.empty()) return r.fail("line " + std::to_string(r.line()) + ": a join with joining 0");
     s->joinNext = joining ? std::optional<std::string>(std::move(join)) : std::nullopt;
     if (!(r.flag("finished", &s->finished) && r.small("failed", &s->failed, 0x7fffffff) && r.flag("held", &s->held) &&
@@ -537,7 +544,7 @@ std::vector<int> SwapRecord::descriptors() const {
 
 std::uint32_t swapRecordVersion(const std::vector<SwapSession>& sessions) {
     const bool carriesGoals = std::any_of(sessions.begin(), sessions.end(), [](const SwapSession& s) {
-        return s.sup.state.goalTurn || !s.sup.state.waitingGoals.empty() ||
+        return s.sup.state.goalTurn || !s.sup.state.waitingGoals.empty() || !s.sup.state.queuedGoals.empty() ||
             std::any_of(s.sup.written.begin(), s.sup.written.end(), [](const Supervisor::Written& m) { return m.goalCommand; });
     });
     return carriesGoals ? 2u : 1u;

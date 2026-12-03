@@ -309,6 +309,18 @@ foreach(fault no-sweep pending-only)
              PROPERTY TraceMatches PYWALK PYSCRIPT muse_roster_walk.py DATA MuseRosterTraceData SEED 1 STEPS 600
              FAULTY ${fault})
 endforeach()
+# Codex's actual goal RPC reader, pending mutations, and ordinary/autonomous turn handoff.
+tlc_test(tlc_codex_goal_driver_spec CodexGoalDriver CodexGoalDriver.cfg pass)
+foreach(seed 1 2 3)
+    tlc_test(tlc_codex_goal_driver_seed_${seed} CodexGoalDriverTrace CodexGoalDriverTrace.cfg pass
+             PYWALK PYSCRIPT codex_goal_walk.py DATA CodexGoalDriverTraceData SEED ${seed} STEPS 120)
+endforeach()
+foreach(fault flight stale native fallback)
+    tlc_test(tlc_codex_goal_driver_faulty_${fault}_rejected CodexGoalDriverTrace CodexGoalDriverTrace.cfg
+             invariant PROPERTY TraceMatches PYWALK PYSCRIPT codex_goal_walk.py DATA CodexGoalDriverTraceData
+             SEED 1 STEPS 120 FAULTY ${fault})
+endforeach()
+
 # The AI's connection to its Nexus tools across a harness's forfeit (models/ToolLink.tla; drivers/rpc/nexus_rpc/
 # tool_link.py, driver.Rpc.read, driver.Turn.run, project_tools.serve): Muse forfeits the tools when a call passes its
 # deadline and reconnects only when told; the driver tells it, asks again after a refusal, and replaces a host whose

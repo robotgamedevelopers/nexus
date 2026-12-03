@@ -500,7 +500,7 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   a build of the one program"). The process stays the same process: its pid, its store lock (the open descriptor of the store's
   directory, never closed), its children (every driver and every service), and its login session, so a keychain that
   was readable stays readable.
-- The server writes swap record version 1 for sessions carrying ordinary prompts. An open, waiting or steered
+- The server writes swap record version 1 for sessions carrying ordinary prompts. An open, queued, waiting or steered
   Codex native goal command requires version 2, so the receiver can distinguish it from identical literal input.
   The build advertises `server-swap 2 2` because reading its largest record requires a v2 reader. It can read both versions.
 

@@ -69,6 +69,7 @@ struct DriverState {
     // Positions in waiting for which the hub requested a native goal. Older stores contain only ordinary prompts.
     std::vector<std::uint64_t> waitingGoals{};
     bool goalTurn = false;      // the open or quota-interrupted turn is a native goal operation
+    std::vector<std::uint64_t> queuedGoals{};   // positions in the held queue, before delivery
     bool operator==(const DriverState&) const = default;
 };
 
@@ -214,6 +215,8 @@ public:
     // The changes a queue of `prompt` makes: the prompt at the end of the queue first, then anything that follows (the
     // oldest taken at once, when the AI is free), committed the same way.
     virtual std::vector<SessionChange> queue(SessionId id, const std::string& prompt) = 0;
+    // Drivers with queued command provenance preserve a person's Queue intent. Others submit as before.
+    virtual std::vector<SessionChange> queueGoal(SessionId id, const std::string& prompt) { return sendGoal(id, prompt); }
     // The changes a stop of the AI's work in session `id` makes (a start cancelled: its prompt no longer waiting,
     // and a notice; none for an open turn or nothing running), committed the same way.
     virtual std::vector<SessionChange> resetContext(SessionId, const DriverState& state, bool compact) {

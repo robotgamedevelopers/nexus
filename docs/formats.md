@@ -255,8 +255,9 @@ server's state is.
   loses nothing before it.
 - A native goal command waiting for Codex, or an open goal command, adds the optional trailing tag `0xA7` to the
   driver change or snapshot. Its payload is an open-command flag (`u8`), then the count (`u32`) and sorted zero-based
-  positions (`u32`) of marked waiting prompts. Identical neighboring prompts can have different origins. With the tag
-  absent, every prompt is ordinary input.
+  positions (`u32`) of marked waiting prompts. While the held queue contains goal commands, tag `0xA8` follows with
+  their count and sorted zero-based positions (all `u32`). Identical neighboring prompts can have different origins.
+  Absent `0xA7`, every prompt is ordinary input. Absent `0xA8`, every held prompt is ordinary input.
 - Absent summary flag: **none owed**. An absent session account means the owner of the harness ID is unknown.
   The server starts a new harness session and provides recent transcript entries on its first send. An explicitly
   empty account identifies the accountless harness. A known account may resume in the same working directory,

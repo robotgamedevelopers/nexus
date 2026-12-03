@@ -964,17 +964,37 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
 
 // The prompt at the end of the queue first: the supervisor's output follows it, and takes from the head.
 std::vector<sync::SessionChange> Drivers::queue(sync::SessionId id, const std::string& prompt) {
+    return prepareQueued(id, prompt, false);
+}
+
+std::vector<sync::SessionChange> Drivers::queueGoal(sync::SessionId id, const std::string& prompt) {
+    return sessionHarness(id) == "codex" ? prepareQueued(id, prompt, true) : sendGoal(id, prompt);
+}
+
+std::vector<sync::SessionChange> Drivers::prepareQueued(sync::SessionId id, const std::string& prompt, bool goalCommand) {
     const Millis now = options_.clock();
     pendingSup_.reset();
     pendingOut_ = Output{};
     std::vector<sync::SessionChange> out = {sync::SessionChange{nullptr, prompt}};
     const ResolvedDriver r = resolve(id);
     if ((!r.problem.empty() || !listed(id)) && slots_.find(id) == slots_.end()) {
+        if (goalCommand) {
+            const auto* stored = store_.find(id);
+            auto state = stored->driver;
+            state.queuedGoals.push_back(stored->queue.size());
+            out.push_back({nullptr, {}, std::move(state)});
+        }
         return out;     // no driver to give it to, or its AI not in ais.json: it stays queued until then
     }
     Supervisor& sup = pending(id, r, now);
     retireStale(id, sup, pendingOut_, now);   // a stale driver idle: the queued prompt starts one of this build
-    append(pendingOut_, sup.queued(prompt, now));
+    if (goalCommand && sup.staleBuild() && sup.phase() != Phase::Ending && sup.phase() != Phase::None) {
+        pendingSup_.reset();
+        pendingOut_ = Output{};
+        return {{entry(EntryKind::Notice, "The native goal was not queued: this driver is still running an older build. "
+            "Retry /goal once its replacement starts."), {}}};
+    }
+    append(pendingOut_, sup.queued(prompt, now, goalCommand));
     for (sync::SessionChange& c : changes(pendingOut_, sup)) {
         out.push_back(std::move(c));
     }

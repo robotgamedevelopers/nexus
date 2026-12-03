@@ -19,7 +19,6 @@ class CodexGoal:
         self.last = None
         self.revision = 0
         self.steer = None
-        self.awaiting_start = False
 
     @property
     def active(self):

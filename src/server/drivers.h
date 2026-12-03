@@ -202,6 +202,7 @@ public:
     std::vector<sync::SessionChange> prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) override;
     bool busHeld(sync::SessionId id) const override;
     std::vector<sync::SessionChange> queue(sync::SessionId id, const std::string& prompt) override;
+    std::vector<sync::SessionChange> queueGoal(sync::SessionId id, const std::string& prompt) override;
     std::vector<sync::SessionChange> resetContext(sync::SessionId, const sync::DriverState&, bool compact) override;
     std::string aiInfo(const std::string&) const override;
     std::string catalog(const sync::SessionInfo&) const override;
@@ -352,6 +353,7 @@ private:
     bool run(sync::SessionId id, Output out, Millis now, bool committed, bool* changed = nullptr);
     Supervisor& pending(sync::SessionId id, const ResolvedDriver& driver, Millis now);
     // `person`: typed by the person (a send), or the server's (a bus message, a goal reminder: Supervisor::prompt).
+    std::vector<sync::SessionChange> prepareQueued(sync::SessionId id, const std::string& prompt, bool goalCommand);
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal,
                                                    bool person, bool goalCommand = false);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.

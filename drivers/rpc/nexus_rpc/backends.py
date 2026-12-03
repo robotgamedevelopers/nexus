@@ -656,11 +656,11 @@ async def codex_prompt(rpc, turn):
             turn.goal_prompt = False
             return
         turn.goal_prompt = False
-        tid = await codex_goal_turn_id(rpc, turn, wait=method == "thread/goal/set")
+        tid = await codex_goal_turn_id(rpc, turn, check=method == "thread/goal/set")
         if tid:
             await codex_turn(rpc, turn, tid)
         return
-    tid = await codex_goal_turn_id(rpc, turn, wait=True)
+    tid = await codex_goal_turn_id(rpc, turn, check=False)
     if tid and turn.wake and not turn.results:
         await codex_turn(rpc, turn, tid)
         return
@@ -672,19 +672,18 @@ async def codex_prompt(rpc, turn):
                   + ("" if turn.wake else "\n\n---\n\n" + prompt))
     opts = {"threadId": sid, "input": [text(prompt)] + [
         {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"} for _, kind, data in images]}
-    # A resumed or kept thread with an active goal starts its own turn. A real prompt crossing it belongs
-    # in that turn: never turn/start a second one or send the synthetic wake as user input.
+    # A resumed or kept thread may already have started autonomous work. Steer an observed turn;
+    # if none was observed, turn/start accepts this input once even when a native start races it.
     # Codex selects the settings for its autonomous turns. turn/steer has no model or effort fields;
     # preserve the selection until Nexus can send it on the next turn/start below.
-    while tid:
+    if tid:
         try:
             await rpc.call("turn/steer", {"threadId": sid, "expectedTurnId": tid, "input": opts["input"]})
         except Failure as exc:
             if exc.code != "turn-ended":
                 raise
-            # The command was not taken. Consume that turn's output, then deliver the same input once.
-            await codex_turn(rpc, turn, tid)
-            tid = await codex_goal_turn_id(rpc, turn, wait=True)
+            # The old turn did not take the input. turn/start atomically enters the replacement if one
+            # has begun, or starts an ordinary turn. Its returned ID is authoritative for this input.
         else:
             await codex_turn(rpc, turn, tid)
             return
@@ -693,32 +692,36 @@ async def codex_prompt(rpc, turn):
         opts["model"] = turn.model
     if turn.effort:
         opts["effort"] = turn.effort
+    may_join_native = turn.goal.active or tid is not None
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turn"]["id"]
-    turn.session_model = turn.model
+    # A raced start can join Codex's existing turn. Repeat a model selection at the next explicit start
+    # if this reply did not establish that the requested model was installed on a fresh turn.
+    turn.session_model = None if may_join_native and "model" in opts else turn.model
     await codex_turn(rpc, turn, tid)
 
 
-async def codex_goal_turn_id(rpc, turn, *, wait):
-    """The native turn already adopted, buffered during an RPC, or about to start for the active goal."""
+async def codex_goal_turn_id(rpc, turn, *, check):
+    """Take a native start already observed, or ask once if an active goal has a running turn."""
     if turn.adopt is not None:
         tid, turn.adopt = turn.adopt, None
         return tid
-    buffered = any(codex_started(turn, method, params) for method, params in rpc.events)
-    if not buffered and not (wait and turn.goal.active):
-        return None
-    turn.goal.awaiting_start = True
-    try:
-        async with asyncio.timeout(45):
-            while buffered or turn.goal.active:
-                method, params = await rpc.event()
-                tid = codex_started(turn, method, params)
-                if tid:
-                    return tid
-                codex_background(turn, method, params)
-        return None
-    finally:
-        turn.goal.awaiting_start = False
+    def buffered_start():
+        return next((tid for method, params in rpc.events if (tid := codex_started(turn, method, params))), None)
+
+    tid = buffered_start()  # codex_turn consumes the buffered notifications in order
+    if tid or not check or not turn.goal.active:
+        return tid
+    # A confirmed set may start work before or after its reply. Query once for its latest ID.
+    # If it starts later, codex_idle adopts it; an active goal alone never promises another turn.
+    page = await rpc.call("thread/turns/list", {
+        "threadId": turn.sid, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded",
+    }, optional=True)
+    rows = page["data"] if page is not None else []
+    tid = buffered_start()
+    if tid or not rows:
+        return tid
+    return rows[0]["id"] if rows[0]["status"] == "inProgress" else None
 
 
 async def codex_turn(rpc, turn, tid):

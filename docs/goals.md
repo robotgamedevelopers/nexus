@@ -32,7 +32,10 @@ a goal feature and drawing it in big gold bar ... then it does nothding... is pr
 When upgrading a Codex session with an older text reminder, Nexus retires the reminder and shows its objective in a
 notice. The person can issue `/goal <objective>` to set it in Codex. When a thread already has an active native goal,
 the app-server supplies its objective on attachment. Codex chooses the settings for its autonomous turns. A new
-model or effort selection applies on the next turn Nexus starts.
+model or effort selection applies on the next turn Nexus starts. Codex 0.167.2 started a second goal turn after the
+first completed in a local Responses fixture. A person's message can enter that turn once, or start an ordinary
+turn when Codex is idle. Nexus sends it immediately in either case. A queued Codex goal waits its turn in FIFO
+order. Each command travels separately so adjacent text cannot change its objective.
 
 ## The goal on the server
 

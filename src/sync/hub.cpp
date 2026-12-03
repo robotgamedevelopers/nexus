@@ -1136,7 +1136,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 refresh(action.session);
                 return true;
             }
-            kind = plan.delivery == policy::Delivery::Send || plan.delivery == policy::Delivery::Goal ? ActionKind::Send : ActionKind::Queue;
+            if (goalAsked) kind = action.kind;  // retain the person's queue intent for a native command
+            else kind = plan.delivery == policy::Delivery::Send || plan.delivery == policy::Delivery::Goal ?
+                ActionKind::Send : ActionKind::Queue;
         }
     }
     if (refused.empty()) {
@@ -1192,7 +1194,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         changes.push_back(SessionChange{entry(EntryKind::Person, *text), {}});
         changes.push_back(SessionChange{entry(EntryKind::AI, kReceived), {}});
     } else if (kind == ActionKind::Queue && responder_ != nullptr) {
-        changes = responder_->queue(action.session, *text);
+        changes = goalAsked ? responder_->queueGoal(action.session, *text) : responder_->queue(action.session, *text);
     } else if (kind == ActionKind::Queue) {
         changes.push_back(SessionChange{nullptr, *text});
     } else if (responder_ != nullptr) {
@@ -1207,7 +1209,13 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         return false;
     }
     if (goalSet) logGoal("set", action.session, ai, goalSet);
-    if (goalAsked) logGoal("command handed to the harness", action.session, ai, goalAsked);
+    if (goalAsked) {
+        const bool queued = std::any_of(changes.begin(), changes.end(), [](const SessionChange& c) {
+            return !c.entry && !c.prompt.empty();
+        });
+        if (queued) logGoal("command queued for the harness", action.session, ai, goalAsked);
+        else if (responder_->admitted()) logGoal("command handed to the harness", action.session, ai, goalAsked);
+    }
     if (goalReminder) logGoal("reminder handed to its driver", action.session, ai, text->size());
     refresh(action.session);
     return true;

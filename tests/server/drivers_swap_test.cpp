@@ -273,10 +273,10 @@ struct Run {
 
     FakeHost::Proc& proc() { return *host.find(pid); }
 
-    void send(const std::string& text) {
+    void send(const std::string& text, sync::ActionKind kind = sync::ActionKind::Send) {
         sync::Action a;
         a.num = ++num;
-        a.kind = sync::ActionKind::Send;
+        a.kind = kind;
         a.session = id;
         a.text = text;
         std::string why;
@@ -286,7 +286,7 @@ struct Run {
 
     // Boot, a session for ada, its driver's hello (naming native-bus, with nativeBus), and a prompt sent: the driver is
     // in a turn.
-    void begin(bool nativeBus = false) {
+    void begin(bool nativeBus = false, bool canSteer = false) {
         std::string why;
         CHECK(image.open(fs, host, nullptr, &why));
         sync::Action ensure;
@@ -310,6 +310,7 @@ struct Run {
         CHECK(contains(starting, "is starting"));
         std::vector<std::string> features{"limit"};
         if (nativeBus) features.push_back("native-bus");
+        if (canSteer) features.insert(features.end(), {"steer", "settled"});
         proc().out += driver::encode(driver::Hello{1, image.harness, features}).line;
         proc().out += driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
         CHECK(image.serve());
@@ -685,6 +686,38 @@ void testStaleIdle() {
     CHECK(sup->phase() == Phase::Working && !sup->staleBuild());
 }
 
+// Follow a held goal through the window action, policy, store, supervisor and driver protocol.
+void testQueuedGoal() {
+    for (bool intoTurn : {false, true}) {
+        Run codex;
+        codex.image.harness = "codex";
+        codex.begin(false, intoTurn);
+        if (codex.pid <= 0) return;
+        const auto written = codex.proc().got.size();
+        codex.send("/goal held objective", sync::ActionKind::Queue);
+        const auto* held = codex.image.store->find(codex.id);
+        CHECK(held && held->driver.queuedGoals == std::vector<std::uint64_t>{0});
+        CHECK(codex.proc().got.size() == written);
+        if (intoTurn) codex.send("", sync::ActionKind::TakeQueue);
+        else {
+            codex.proc().out += driver::encode(driver::Done{codex.turn, driver::Outcome::Ok, {}, {}}).line;
+            CHECK(codex.image.serve());
+        }
+        auto& messages = codex.proc().got;
+        CHECK(messages.size() == written + 1);
+        if (messages.size() != written + 1) continue;
+        if (intoTurn) {
+            const auto* m = std::get_if<driver::Steer>(&messages.back());
+            CHECK(m && m->goalCommand && m->text == "/goal held objective");
+        } else {
+            const auto* m = std::get_if<driver::Send>(&messages.back());
+            CHECK(m && m->goalCommand && m->prompt == "/goal held objective");
+        }
+        const auto* delivered = codex.image.store->find(codex.id);
+        CHECK(delivered && delivered->queue.empty() && delivered->driver.queuedGoals.empty() && delivered->info.goal.empty());
+    }
+}
+
 // A driver adopted mid-turn from the build before runs its turn to the done, every word, nothing written to it; then,
 // idle, it is retired, and a prompt queued while it ends starts the new build's driver.
 void testStaleWorking() {
@@ -823,7 +856,7 @@ int main(int argc, char** argv) {
     };
     const Group groups[] = {{"midturn", testMidturn}, {"refusals", testRefusals},
                             {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
-                            {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking},
+                            {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
                             {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld}};
     bool ran = false;
     for (const Group& g : groups) {

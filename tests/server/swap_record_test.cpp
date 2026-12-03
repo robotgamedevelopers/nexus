@@ -78,6 +78,7 @@ Supervisor::Snapshot fullSnapshot() {
     s.state.modelLimitPending = true;
     s.state.working = true;
     s.queue = {"q1", awkward()};
+    s.state.queuedGoals = {1};
     s.phase = Phase::Stopping;
     s.stage = Stage::Termed;
     s.deadline = 123456789012345ull;
@@ -185,13 +186,14 @@ void testCodec() {
     for (std::size_t at = text.find('\n') + 1; at < text.size();) {
         auto end = text.find('\n', at) + 1;
         auto line = text.substr(at, end - at);
-        if (!line.starts_with("waiting-goal") && !line.starts_with("goal-turn ") && !line.starts_with("written-goal "))
+        if (!line.starts_with("queued-goal") && !line.starts_with("waiting-goal") && !line.starts_with("goal-turn ") && !line.starts_with("written-goal "))
             legacy += line;
         at = end;
     }
     SwapRecord old;
     CHECK(decodeSwapRecord(legacy, &old, &why));
     auto expected = r;
+    expected.sessions.front().sup.state.queuedGoals.clear();
     expected.sessions.front().sup.state.waitingGoals.clear();
     expected.sessions.front().sup.state.goalTurn = false;
     expected.sessions.front().sup.written.front().goalCommand = false;

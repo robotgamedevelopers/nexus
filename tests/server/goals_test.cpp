@@ -45,6 +45,7 @@ struct HarnessResponder : sync::Responder {
     bool admit = true;
     bool last = true;
     int goalCommands = 0;
+    int queuedGoalCommands = 0;
     sync::SessionInfo defaults(const std::string& ai) const override { return {ai, "test", {}, {}, {}}; }
     std::vector<sync::SessionChange> send(sync::SessionId, const std::string& text) override {
         last = admit;
@@ -62,6 +63,10 @@ struct HarnessResponder : sync::Responder {
     std::vector<sync::SessionChange> sendGoal(sync::SessionId id, const std::string& text) override {
         ++goalCommands;
         return send(id, text);
+    }
+    std::vector<sync::SessionChange> queueGoal(sync::SessionId id, const std::string& text) override {
+        ++queuedGoalCommands;
+        return queue(id, text);
     }
     std::string nativeGoal(sync::SessionId, const sync::SessionInfo& info) const override {
         return info.harness == "claude" || info.harness == "codex" ? "/goal" : "";
@@ -104,6 +109,20 @@ struct Fixture {
     }
 };
 void checks() {
+    {
+        HarnessResponder responder;
+        Fixture queued("codex");
+        queued.drive(responder);
+        sync::Action action;
+        action.kind = sync::ActionKind::Queue;
+        action.session = 1;
+        for (const auto* text : {"ordinary", "/goal queued objective", "/goal clear"}) {
+            action.text = text;
+            CHECK(queued.hub->apply(action));
+        }
+        CHECK(queued.info().goal.empty() && responder.goalCommands == 0 && responder.queuedGoalCommands == 2);
+        CHECK((queued.store.find(1)->queue == std::vector<std::string>{"ordinary", "/goal queued objective", "/goal clear"}));
+    }
     for (const auto* harness : {"claude", "codex", "antigravity", "grok", "muse"}) {
         Fixture f(harness);
         CHECK(f.command("/goal keep working"));
@@ -258,15 +277,17 @@ void checks() {
             sync::DriverState state;
             state.waiting = {"/goal clear", "/goal clear"};
             state.waitingGoals = {1};
+            state.queuedGoals = {0};
             state.openTurn = 5;
             state.goalTurn = true;
-            CHECK(disk.commit(1, {sync::infoChange(info), {nullptr, {}, state}}, {}, 0, &why));
+            CHECK(disk.commit(1, {sync::infoChange(info), {nullptr, "/goal clear"}, {nullptr, {}, state}}, {}, 0, &why));
         }
         {
             server::DurableStore disk; std::string why;
             CHECK(disk.open(fs, dir, &why));
             const auto& recovered = disk.find(1)->driver;
             CHECK((recovered.waiting == std::vector<std::string>{"/goal clear", "/goal clear"}));
+            CHECK((recovered.queuedGoals == std::vector<std::uint64_t>{0}));
             CHECK((recovered.waitingGoals == std::vector<std::uint64_t>{1}) && recovered.goalTurn);
             CHECK(disk.find(1)->info.goal == "persisted" && disk.find(1)->info.goalNextMs == 123456789);
             auto info = disk.find(1)->info; info.goal.clear(); info.goalNextMs = 0;

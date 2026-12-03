@@ -243,7 +243,7 @@ public:
     Output prompt(const std::string& text, Millis now, bool person = true, bool goalCommand = false);
     // The person queued `text` for later, which the hub has put at the end of the session's queue (any number, of any size):
     // it is taken at once if no turn is open and nothing waits. Like a prompt, it lifts the hold on starting drivers.
-    Output queued(const std::string& text, Millis now);
+    Output queued(const std::string& text, Millis now, bool goalCommand = false);
     // The session's account signed in (its login arrived through the secret dialog, docs/secrets.md): like a prompt,
     // it lifts the hold on starting drivers, without a restart, so what waits goes on (models/Supervisor.tla SignIn).
     // Nothing when starting is not held back.
@@ -573,6 +573,7 @@ private:
     // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
     void putFirst(std::string prompt);
     void popWaiting();
+    void popQueued(std::size_t count);
     // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.
     void abandon(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});

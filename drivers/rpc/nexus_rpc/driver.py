@@ -215,9 +215,7 @@ class Rpc:
                 if self.goal is None:
                     continue
                 self.goal.notification(msg["method"], msg.get("params") or {})
-                if self.goal.active or not self.goal.awaiting_start:
-                    continue
-                return msg   # wake the idle-set reader if Codex finished the goal before opening a turn
+                continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
                     ident = int(msg["id"][len(STEER):])
@@ -285,7 +283,11 @@ class Rpc:
                                                   "not logged in"}
                     ):
                         code = "no-credential"
-                    elif method == "turn/steer" and err.get("code") == -32600 and detail == "no active turn to steer":
+                    elif method == "turn/steer" and err.get("code") == -32600 and (
+                        detail == "no active turn to steer"
+                        or re.fullmatch(r"expected active turn id `" + re.escape(params["expectedTurnId"])
+                                        + r"` but found `[^`]+`", str(err.get("message", "")))
+                    ):
                         code = "turn-ended"
                     elif quota_provider and turn_quota(quota_provider, err):
                         raise usage_limit()

@@ -98,6 +98,7 @@ struct Driver {
     bool working = false;     // the AI was working when this was committed (tag 0xA6)
     std::vector<std::uint64_t> waiting_goals{};
     bool goal_turn = false;
+    std::vector<std::uint64_t> queued_goals{};
     bool operator==(const Driver&) const = default;
 };
 

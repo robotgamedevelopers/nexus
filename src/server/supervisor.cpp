@@ -591,7 +591,11 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
     return finish();
 }
 
-Output Supervisor::queued(const std::string& text, Millis now) {
+Output Supervisor::queued(const std::string& text, Millis now, bool goalCommand) {
+    if (goalCommand) {
+        state_.queuedGoals.push_back(queue_.size());
+        out_.durable = true;
+    }
     queue_.push_back(text);
     if (held_) {
         held_ = false;
@@ -663,7 +667,10 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
     }
     std::string joined;
     std::size_t parts = 0;
+    const auto& goals = state_.queuedGoals;
+    const bool goal = !goals.empty() && goals.front() == 0;
     for (const std::string& next : queue_) {
+        if (parts && (goal || (!goals.empty() && parts == goals.front()))) break;
         const std::size_t size = joined.size() + (parts != 0 ? join.size() : 0) + next.size();
         if (parts != 0 && size > config_.maxEntryBytes) {
             break;
@@ -675,16 +682,16 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
         ++parts;
     }
     const std::uint64_t id = nextWritten_;
-    const Encoded line = encode(driver::Steer{state_.openTurn, id, joined});
+    const Encoded line = encode(driver::Steer{state_.openTurn, id, joined, goal});
     if (!line.error.empty()) {
         return false;
     }
-    queue_.erase(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(parts));
+    popQueued(parts);
     out_.taken += parts;
     ++nextWritten_;
     flush();    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
     effect(Effect::What::Prompt, joined, state_.openTurn);
-    written_.push_back(Written{id, false, joined});
+    written_.push_back(Written{id, false, joined, goal});
     writtenAt_[id] = now;
     command(Command::Kind::Write, {}, line.line);
     return true;
@@ -1537,12 +1544,15 @@ void Supervisor::take() {
            !down_ && config_.here && config_.present && !queue_.empty()) {
         std::string joined;
         std::size_t parts = 0;
+        bool goal = false;
         while (!queue_.empty()) {
+            const bool nextGoal = !state_.queuedGoals.empty() && state_.queuedGoals.front() == 0;
+            if (parts && (goal || nextGoal)) break;
             const std::string& next = queue_.front();
             if (!encode(sendOf(state_.nextTurn, next)).error.empty()) {
                 effect(Effect::What::Notice, "A queued prompt to " + config_.name + " was not sent: " +
                     sentence(encode(sendOf(state_.nextTurn, next)).error));
-                queue_.erase(queue_.begin());
+                popQueued(1);
                 ++out_.taken;
                 continue;
             }
@@ -1554,8 +1564,9 @@ void Supervisor::take() {
                 joined += *joinNext_;
             }
             joined += next;
+            goal = nextGoal;
             ++parts;
-            queue_.erase(queue_.begin());
+            popQueued(1);
             ++out_.taken;
         }
         if (queue_.empty()) {
@@ -1563,6 +1574,7 @@ void Supervisor::take() {
         }
         if (parts != 0) {
             effect(Effect::What::Prompt, joined);
+            if (goal) state_.waitingGoals.push_back(state_.waiting.size());
             state_.waiting.push_back(std::move(joined));
             out_.durable = true;
         }
@@ -1572,8 +1584,9 @@ void Supervisor::take() {
     }
     while (!config_.command.empty() && state_.openTurn == 0 && state_.waiting.empty() && !held_ && !down_ &&
            config_.here && config_.present && !queue_.empty()) {
+        const bool goal = !state_.queuedGoals.empty() && state_.queuedGoals.front() == 0;
         std::string text = std::move(queue_.front());
-        queue_.erase(queue_.begin());
+        popQueued(1);
         ++out_.taken;
         const Encoded line = encode(sendOf(state_.nextTurn, text));
         if (!line.error.empty()) {
@@ -1582,6 +1595,7 @@ void Supervisor::take() {
             continue;
         }
         effect(Effect::What::Prompt, text);
+        if (goal) state_.waitingGoals.push_back(state_.waiting.size());
         state_.waiting.push_back(std::move(text));
         out_.durable = true;
     }
@@ -1687,6 +1701,14 @@ void Supervisor::recover(Millis now) {
         }
     }
     advance(now);
+}
+
+void Supervisor::popQueued(std::size_t count) {
+    queue_.erase(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(count));
+    if (state_.queuedGoals.empty()) return;
+    std::erase_if(state_.queuedGoals, [count](auto pos) { return pos < count; });
+    for (auto& pos : state_.queuedGoals) pos -= count;
+    out_.durable = true;
 }
 
 void Supervisor::popWaiting() {

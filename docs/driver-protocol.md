@@ -232,7 +232,8 @@ a notice. The reference drivers (`drivers/claude/src/images.ts`, `drivers/rpc/ne
 The server marks a Codex native goal command with `goalCommand: true` after its command policy accepts the person's
 `/goal`. Unmarked sends and steers remain ordinary input even when they contain those same words. The driver reports
 the resulting thread state in a `goal` line. A Codex turn started by the goal uses the same numbered output stream
-as other work. A subsequent native turn wakes the server through the existing driver protocol.
+as other work. A subsequent native turn wakes the server through the existing driver protocol. A held command
+retains its marker on both ordinary delivery and take-queue steering. The server joins only adjacent ordinary prompts.
 
 `settings` came into version 1 after it was first written. A driver that does not know it skips it, as any unknown kind
 (sequence rule 8), so the version stays 1; a server that needs to know whether a driver honours it asks of the driver's

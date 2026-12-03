@@ -75,6 +75,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.pipe.result(1, FIRST_SET)
         self.pipe.event(*THREAD_ACTIVE)
         self.pipe.event(*NATIVE_START)
+        self.pipe.result(2, {"data": [], "nextCursor": None})
         self.turn.take_steer(5, "Keep the report short.")
         self.pipe.result(driver.STEER + "5", {"turnId": "native-turn"})
         self.pipe.event("item/completed", dict(threadId="parent", turnId="native-turn",
@@ -84,8 +85,9 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.pipe.sent[0]["params"],
                          dict(threadId="parent", objective="Local wire fixture", origin="user", status="active"))
         self.assertEqual(self.goal_lines(), [dict(kind="goal", state="set", text="Local wire fixture")])
-        self.assertEqual([m["method"] for m in self.pipe.sent], ["thread/goal/set", "turn/steer"])
-        self.assertEqual(self.pipe.sent[1]["params"]["expectedTurnId"], "native-turn")
+        self.assertEqual([m["method"] for m in self.pipe.sent],
+                         ["thread/goal/set", "thread/turns/list", "turn/steer"])
+        self.assertEqual(self.pipe.sent[-1]["params"]["expectedTurnId"], "native-turn")
         self.assertFalse(self.turn.steers)
         self.assertTrue(any(e.get("delta") == "Done." and e["turn"] == 1 for e in self.events))
         self.assertTrue(self.turn.goal.active)
@@ -175,21 +177,26 @@ class Goals(unittest.IsolatedAsyncioTestCase):
                 if started_before_reply:
                     pipe.event(*NATIVE_START)
                 pipe.result(5, ACTIVE_SNAPSHOT)
-                if not started_before_reply:
+                if started_before_reply:
+                    method = "turn/steer"
+                    params = {"threadId": "parent", "expectedTurnId": "native-turn"}
+                    pipe.result(6, {"turnId": "native-turn"})
+                else:
+                    method = "turn/start"
+                    params = {"threadId": "parent", "effort": "low"}
                     pipe.event(*NATIVE_START)
-                pipe.result(6, {"turnId": "native-turn"})
+                    pipe.result(6, {"turn": NATIVE_START[1]["turn"]})
                 pipe.complete_turn("native-turn")
                 await self.run_handshake(rpc, turn)
-                self.assertEqual([m["method"] for m in pipe.sent if m["method"].startswith("turn/")], ["turn/steer"])
-                self.assertEqual(pipe.sent[-1]["params"],
-                                 dict(threadId="parent", expectedTurnId="native-turn", input=[backends.text(turn.prompt)]))
+                self.assertEqual([m["method"] for m in pipe.sent if m["method"].startswith("turn/")], [method])
+                self.assertEqual(pipe.sent[-1]["params"], {**params, "input": [backends.text(turn.prompt)]})
 
     async def test_model_and_effort_selection_waits_for_next_nexus_started_turn(self):
         self.turn.goal.updated(ACTIVE_SNAPSHOT["goal"])
         self.turn.args.model = "selected-model"
         self.turn.args.effort = "high"
         self.turn.renew("Continue.", 2, False)
-        self.pipe.event(*NATIVE_START)
+        self.rpc.events.append(NATIVE_START)
         self.pipe.result(1, {"turnId": "native-turn"})
         self.pipe.event(*CLEAR_NOTICE)
         self.pipe.complete_turn("native-turn")
@@ -209,6 +216,48 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(start["params"]["model"], "selected-model")
         self.assertEqual(start["params"]["effort"], "high")
         self.assertEqual(self.turn.session_model, "selected-model")
+
+    async def test_active_goal_without_observed_start_delivers_ordinary_prompt_once(self):
+        self.turn.goal.updated(ACTIVE_SNAPSHOT["goal"])
+        self.turn.renew("Please continue.", 2, False)
+        self.pipe.result(1, {"turn": {"id": "ordinary"}})
+        self.pipe.complete_turn("ordinary")
+        await backends.codex_prompt(self.rpc, self.turn)
+        self.assertEqual([m["method"] for m in self.pipe.sent], ["turn/start"])
+        self.assertEqual(self.pipe.sent[0]["params"]["input"], [backends.text("Please continue.")])
+
+    async def test_stale_steer_falls_back_once_even_when_previous_native_turn_failed(self):
+        for error in ("no active turn to steer", "expected active turn id `old` but found `native-turn`"):
+            with self.subTest(error=error):
+                pipe = Pipe()
+                rpc = driver.Rpc(pipe)
+                rpc.goal = self.turn.goal
+                self.turn.goal.updated(ACTIVE_SNAPSHOT["goal"])
+                self.turn.renew("Add the missing case.", 2, False)
+                self.turn.adopt = "old"
+                pipe.event("turn/completed", {"threadId": "parent", "turn": {"id": "old", "status": "failed"}})
+                pipe.give({"id": 1, "error": {"code": -32600, "message": error}})
+                pipe.event(*NATIVE_START)
+                pipe.result(2, {"turn": NATIVE_START[1]["turn"]})
+                pipe.complete_turn("native-turn")
+                await backends.codex_prompt(rpc, self.turn)
+                self.assertEqual([m["method"] for m in pipe.sent], ["turn/steer", "turn/start"])
+                self.assertEqual(pipe.sent[1]["params"]["input"], [backends.text("Add the missing case.")])
+
+    async def test_unrecognized_steer_refusal_does_not_resubmit_the_input(self):
+        self.turn.adopt = "old"
+        self.pipe.give({"id": 1, "error": {"code": -32600, "message": "unexpected refusal"}})
+        with self.assertRaises(driver.Failure):
+            await backends.codex_prompt(self.rpc, self.turn)
+        self.assertEqual([m["method"] for m in self.pipe.sent], ["turn/steer"])
+
+    async def test_set_with_no_native_turn_acknowledges_without_starting_work(self):
+        self.turn.goal_prompt = True
+        self.pipe.result(1, FIRST_SET)
+        self.pipe.result(2, {"data": [], "nextCursor": None})
+        await backends.codex_prompt(self.rpc, self.turn)
+        self.assertEqual([m["method"] for m in self.pipe.sent], ["thread/goal/set", "thread/turns/list"])
+        self.assertTrue(self.turn.goal.active)
 
     async def test_late_snapshot_or_set_ack_cannot_revive_a_completed_goal(self):
         for method in ("thread/goal/get", "thread/goal/set"):
