@@ -139,6 +139,14 @@ struct App {
     // The terminal tabs, whose shells run on the server (remote_terminals.h), while the window is open and linked.
     std::unique_ptr<RemoteTerminals> terminals;
     std::unique_ptr<VoiceWindow> voice;
+    // What the window keeps for its server (tab_order.h ServerKept), set up once the server is known (keepServer): the
+    // kept files' writer and stores, and what the AI strip starts from, as keepHome read it.
+    StoreWriter* writer = nullptr;
+    KeptDraftsStore keptDrafts;
+    ComposerStore composerStore;
+    std::vector<std::string> savedOrder;
+    std::string savedAI;                    // the saved tab's AI, which waits for its tab; empty: none waits
+    bool chose = false;                     // the strip's selection is the person's (AIStrip::personSelected)
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
         HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
 };
@@ -289,6 +297,29 @@ void stopLock(App& a) {
     a.iosLock.reset();
 }
 
+// What the window keeps for `server`, the one its link is about to reach (main.cpp does the same at launch, where the
+// server is known from the start): the drafts kept for AIs without a tab, given back as each AI's tab arrives, and
+// every AI tab's held message and draft (tab_order.h ServerKept), each change then saved for that server. Before the
+// link starts no state has come, so the strip has taken nothing and is made again from what keepHome read.
+void keepServer(App& a, const std::string& server) {
+    if (!a.host.keep || a.host.strip.taken()) return;
+    std::vector<std::string> warnings;
+    ServerKept kept = loadServerKept(a.keptDrafts, a.composerStore, server, &warnings);
+    for (const std::string& line : warnings) std::fprintf(stderr, "nexus: %s\n", line.c_str());
+    a.host.strip = sync::AIStrip(a.savedOrder, a.chose ? std::string() : a.savedAI, std::move(kept.drafts));
+    if (a.chose) a.host.strip.personSelected();
+    a.host.keptStore = kept.draftsReadable ? &a.keptDrafts : nullptr;
+    a.host.composers = ComposerKeeper(std::move(kept.composers));
+    a.host.composerStore = kept.composersReadable ? &a.composerStore : nullptr;
+}
+
+// Saves every AI tab's held message and draft as they are now and waits for the write: the app is leaving the
+// foreground or closing, and the system may end it without another frame (a swipe away in the app switcher).
+void keepNow(App& a) {
+    a.host.keepComposers();
+    if (a.writer) a.writer->flush();
+}
+
 // The app's own events (PrStudioAppDesc::event): the local clock's timer, the app's lifecycle, the screen lock, and the
 // lock's idle timer.
 void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
@@ -300,7 +331,10 @@ void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
     if (!a.iosLock || !a.window) return;
     PrApp* app = prStudioWindowApp(a.window);
     switch (e->kind) {
-    case PrAppEventKind_LifecycleChanged: a.iosLock->lifecycle(iosLifecycle(prAppLifecycle(app))); break;
+    case PrAppEventKind_LifecycleChanged:
+        a.iosLock->lifecycle(iosLifecycle(prAppLifecycle(app)));
+        if (prAppLifecycle(app) != PrAppLifecycle_Active) keepNow(a);
+        break;
     case PrAppEventKind_ScreenLocked: a.iosLock->screenLocked(); break;
     case PrAppEventKind_Timer: {
         if (e->tag != kLockTimer) return;
@@ -362,6 +396,7 @@ bool open(void* context, PrStudioWindow* window) {
 
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     App& a = appOf(context);
+    keepNow(a);
     a.frameTrace.flush();
     stopLock(a);
     a.window = nullptr;
@@ -474,6 +509,7 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
 // (policy.bundle.json, docs/policy.md), the AIs' saved order, the tab layout, the selected tab and the text scale.
 void keepHome(App& a, const std::string& home) {
     static StoreWriter writer;
+    a.writer = &writer;
     static TabOrderStore order;
     static TabOrderStore selection;
     static TabOrderStore scale;
@@ -488,6 +524,8 @@ void keepHome(App& a, const std::string& home) {
     scale = writer.wrap(fileTextScaleStore());
     hideStore = writer.wrap(fileHideModeStore());
     layoutStore = writer.wrap(fileLayoutStore());
+    a.keptDrafts = writer.wrap(fileKeptDraftsStore());
+    a.composerStore = writer.wrap(fileComposerStore());
     std::string warning;
     std::vector<std::string> savedOrder = loadTabOrderNames(order, &warning);
     if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
@@ -520,9 +558,13 @@ void keepHome(App& a, const std::string& home) {
         savedTab = loadSavedTab(selection, &warning, &savedSelection);
         if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
     }
+    // The strip as it starts; keepServer makes it again with the drafts kept for the server, once that is known.
     const bool waitForSaved = savedTab.kind == TabKind::AI;
-    a.host.strip = sync::AIStrip(std::move(savedOrder), waitForSaved ? savedTab.name : std::string(), {});
-    if (savedSelection && !waitForSaved) a.host.strip.personSelected();
+    a.savedOrder = savedOrder;
+    a.savedAI = waitForSaved ? savedTab.name : std::string();
+    a.chose = savedSelection && !waitForSaved;
+    a.host.strip = sync::AIStrip(std::move(savedOrder), a.savedAI, {});
+    if (a.chose) a.host.strip.personSelected();
     a.view.moved = [&a] {
         if (!a.host.strip.taken()) return;
         std::string why;
@@ -530,7 +572,10 @@ void keepHome(App& a, const std::string& home) {
     };
     a.host.keep = true;
     a.host.selectionStore = &selection;
-    a.view.selected = [&a] { a.host.personSelected(); };
+    a.view.selected = [&a] {
+        a.chose = true;
+        a.host.personSelected();
+    };
     warning.clear();
     a.view.askedTextSteps = loadTextScale(scale, -a.view.windowApp.surface.ui.stepsDown(), a.view.windowApp.surface.ui.stepsUp(), &warning,
         a.view.windowApp.surface.ui.defaultSteps(true));
@@ -728,6 +773,7 @@ int main(int argc, char** argv) {
             };
             a.link = std::make_unique<link::ClientPort>(std::move(options));
             if (a.terminals) a.terminals->setLink(a.link.get());
+            keepServer(a, serverHost);
             a.host.connect(a.link.get(), serverHost);
         };
         a.linked = true;
