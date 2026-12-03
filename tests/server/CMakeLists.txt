@@ -748,6 +748,11 @@ if(NOT WIN32)
         placement_tlc_test(tlc_placement_trace_${fault}_rejected PlacementTrace.cfg PlacementTrace pass
                            WALK ${seed} 800 --fault ${fault})
     endforeach()
+    # A walk cut short leaves its sealed builds writable, so its WORK, and a CI runner's checkout, can be emptied.
+    add_test(NAME tlc_placement_walk_unsealed COMMAND ${CMAKE_COMMAND}
+             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/tlc/tlc_placement_walk_unsealed -DMODELS=${placement_models}
+             -DTLC=${placement_tlc} -P ${PROJECT_SOURCE_DIR}/tests/store/tlc_unsealed.cmake)
+    set_tests_properties(tlc_placement_walk_unsealed PROPERTIES LABELS model TIMEOUT 60)
 endif()
 
 # One pass of nexus-server's loop (models/LoopPass.tla): tick, hold, apply, flush, release, state and crashes.
