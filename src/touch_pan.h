@@ -21,6 +21,9 @@
 //
 // Pure: time is an argument, the events' own and the frame's (seconds); nothing here reads a clock. Its unit test is
 // tests/window/test_touch_pan.cpp; models/TouchPan.tla is the machine, bound by its walk's traces (touch_pan_walk).
+// The model: models/TouchPan.tla (phases, the caught finger, what the window takes), with its code traces checked by
+// TouchPanTrace.tla (tests/model/touch_pan_walk.cpp) and reversed witnesses (models/witnesses/WTouchPan*.tla).
+
 #pragma once
 
 #include <array>

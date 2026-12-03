@@ -134,13 +134,6 @@ function(nexus_android_targets)
 
     # A finger's drag as the pan iOS makes of it (src/touch_pan.h), for a system that gives a finger only as pointer
     # events: shared code, over finger_scroll.h's constants and Prax's event types alone (headers; nothing linked).
-    add_library(nexus_touch_pan STATIC src/touch_pan.cpp)
-    target_include_directories(nexus_touch_pan PUBLIC src)
-    target_include_directories(nexus_touch_pan SYSTEM PUBLIC $<TARGET_PROPERTY:pr_app,INTERFACE_INCLUDE_DIRECTORIES>
-        $<TARGET_PROPERTY:pr_core,INTERFACE_INCLUDE_DIRECTORIES>)
-    target_compile_options(nexus_touch_pan PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_touch_pan PUBLIC nexus_scroll)
-
     if(NEXUS_ANDROID_WINDOW)
         nexus_android_window()
     endif()
