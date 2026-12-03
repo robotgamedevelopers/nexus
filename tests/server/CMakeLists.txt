@@ -1717,6 +1717,46 @@ foreach(fault group quiet whole)
     tlc_test(tlc_driver_end_trace_faulty_${fault}_rejected DriverEndTrace DriverEndTrace.cfg deadlock
              SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# The credential choice (policy/rules/server/credentials.star through src/server/credentials.h): which GitHub login
+# and ssh key each AI's call runs on, from nexus-config/credentials.json, a default and a per-AI override, the grants,
+# loud refusals, show and the log line (unit: the packaged rules in this process, no files); the owner-only read of
+# the file on the real filesystem (functional, in a directory of its own).
+add_executable(credentials_test credentials_test.cpp)
+target_link_libraries(credentials_test PRIVATE nexus_credentials)
+target_compile_options(credentials_test PRIVATE ${warnings})
+add_test(NAME server_unit_credentials COMMAND credentials_test)
+set_tests_properties(server_unit_credentials PROPERTIES LABELS unit TIMEOUT 30)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/credentials_work)
+add_test(NAME server_functional_credentials_file COMMAND credentials_test file
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/credentials_work)
+set_tests_properties(server_functional_credentials_file PROPERTIES LABELS functional TIMEOUT 30)
+add_executable(credentials_walk credentials_walk.cpp)
+target_link_libraries(credentials_walk PRIVATE nexus_credentials)
+target_compile_options(credentials_walk PRIVATE ${warnings})
+add_dependencies(model_checks credentials_test credentials_walk)
+
+# Its model (models/Credentials.tla): the decision per commit, for an AI and for the admin; a reversed witness each
+# for a server that falls back to the person's own login (the server before this model), takes the default before
+# the AI's own, takes another AI's login, runs a call with no grant, and takes an ssh identity whatever its hosts;
+# and the binding, credentials_walk over the packaged rules, each seed's trace a behaviour of the spec and each fault
+# planted in the walk rejected.
+tlc_test(tlc_credentials Credentials Credentials.cfg pass)
+tlc_test(tlc_credentials_admin Credentials CredentialsAdmin.cfg pass)
+tlc_test(tlc_credentials_witness_personal WCredPersonal WCredPersonal.cfg invariant PROPERTY NeverPersonal)
+tlc_test(tlc_credentials_witness_default_first WCredDefaultFirst WCredDefaultFirst.cfg invariant PROPERTY OwnThenDefault)
+tlc_test(tlc_credentials_witness_other_ai WCredOtherAI WCredOtherAI.cfg invariant PROPERTY OwnThenDefault)
+tlc_test(tlc_credentials_witness_no_grant WCredNoGrant WCredNoGrant.cfg invariant PROPERTY GrantKept)
+tlc_test(tlc_credentials_witness_any_ident WCredAnyIdent WCredAnyIdent.cfg invariant PROPERTY IdentForHost)
+foreach(seed 1 2 3)
+    tlc_test(tlc_credentials_trace_seed_${seed} CredentialsTrace CredentialsTrace.cfg pass
+             SIMPLEWALK credentials_walk DATA CredentialsTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault personal default-first no-grant)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_credentials_trace_faulty_${name}_rejected CredentialsTrace CredentialsTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK credentials_walk DATA CredentialsTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
 # nexus_ssh and git-connect's primitives (server/ssh_call.h) and the fleet as the server reads it (server/fleet_read.h),
 # with the shipped server policy's ssh_target and fleet (policy/rules/server/fleet.star) on a made-up inventory and
 # tailnet. Unit groups run no process and open no socket; ssh_here_shell runs the ssh_here command under /bin/sh in its
