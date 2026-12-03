@@ -401,11 +401,16 @@ if(NEXUS_WINDOW)
     target_compile_options(nexus_input_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
         prax::image_select prax::compress_select)
-    # With the server's supervisor where it is built, --take-queue-shot DIR draws an empty Enter taking the queue,
-    # through the window and the server's own state machine, before and after.
+    # `nexus_input_queue_shot --take-queue-shot DIR`, where the server's supervisor is built, draws an empty Enter taking
+    # the queue, through the window and the server's own state machine, before and after. A program of its own, run by
+    # hand and by no test: linked into nexus_input_tests it made the window's tests build the server, so that a change
+    # to a header both include rebuilt the server in ci.yml's linux-window job, past its 2 minutes (#832).
     if(TARGET nexus_supervisor)
-        target_link_libraries(nexus_input_tests PRIVATE nexus_supervisor)
-        target_compile_definitions(nexus_input_tests PRIVATE NEXUS_TAKE_QUEUE_SHOT)
+        add_executable(nexus_input_queue_shot test_input.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
+        target_compile_options(nexus_input_queue_shot PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_input_queue_shot PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+            prax::image_select prax::compress_select nexus_supervisor)
+        target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT)
     endif()
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"

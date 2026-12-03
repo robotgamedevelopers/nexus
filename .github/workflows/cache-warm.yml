@@ -82,7 +82,8 @@ jobs:
           # As ci.yml builds this directory (NEXUS_LTO off), so it stays warm for the pull requests.
           lto: "OFF"
 
-  # ci.yml's linux-window build directory: the window's tier_pr targets alone (tier_pr_build_window), as that job builds
+  # ci.yml's linux-window build directory: the window's tier_pr targets alone (tier_pr_build_window and
+  # tier_pr_build_window_program), as its linux-window and linux-window-program jobs build them,
   # them, so it stays warm for the pull requests; the shared ccache keeps Prax's Wayland and fontconfig backends warm.
   linux-window:
     if: inputs.only == '' || inputs.only == 'linux-window'
@@ -118,7 +119,7 @@ jobs:
         with:
           config: linux-window
           dir: ${{ env.NEXUS_BUILD }}
-          targets: tier_pr_build_window
+          targets: tier_pr_build_window tier_pr_build_window_program
           # As ci.yml builds this directory (NEXUS_LTO off), so it stays warm for the pull requests.
           lto: "OFF"
 
