@@ -2773,9 +2773,11 @@ struct Builder {
     // (Glenn, 2026-12-03, of a quote that wrapped to a full line and "stopped." alone: "I have no problem if you
     // reformat a quote so it fits, balances whatever."). Each paragraph is measured as the bubble draws it: its text
     // without the Markdown that marks it, in its face, in the room its indent leaves (a quote's bar and gap, a list's
-    // gutter), so a quote's lines are broken at the bubble's width less the bar. It applies when some paragraph wraps
-    // and none wraps to more than four lines. Zero keeps the cap: no paragraph wraps, one wraps to five or more, a code
-    // block, table or image, or a word already wider than its room (that wrap still splits inside the word). Measured
+    // gutter), so a quote's lines are broken at the bubble's width less the bar. It applies whenever some paragraph
+    // wraps, however many lines it takes (Glenn, 2026-12-02: "you should wholistically balance the whole thing."; until
+    // 2026-12-03 a paragraph of five lines or more kept the cap and could end in one word alone). Zero keeps the cap: no
+    // paragraph wraps, a code block, table or image, or a word already wider than its room (that wrap still splits
+    // inside the word). Measured
     // once per text, face and room (View::balancedWidths): a round that draws the bubble again makes no text layout.
     float balancedSentMaxWidth(const Tab& tab, std::string_view text) {
         if (text.empty()) return 0;
@@ -2886,15 +2888,16 @@ struct Builder {
             }
             return static_cast<uint32_t>(wrapped.size());
         };
-        // The line count first, and each run's from the same breaking: a bubble with no run that wraps, or one that
-        // wraps to five lines and more, is settled by one.
+        // The line count first, and each run's from the same breaking: a bubble with no run that wraps is settled by one.
+        // A run that takes five lines or more at the cap is a long run, weighed as below at every width tried.
         const uint32_t lines = linesAt(innerCap);
         uint32_t most = 0, run = 0;
+        std::vector<bool> longRun;
         for (uint32_t i = 0; i < lines; ++i) {
             most = std::max(most, ++run);
-            if (wrapped[i].last) run = 0;
+            if (wrapped[i].last) { longRun.push_back(run > 4); run = 0; }
         }
-        if (most < 2 || most > 4) return 0;
+        if (most < 2) return 0;
         // The widest word, from the bubble's text edge: no width narrower than it is tried.
         float longest = 0;
         for (const auto& p : paragraphs) {
@@ -2920,26 +2923,40 @@ struct Builder {
         // each line leaves as a share of that width, squared, the last line's three times over, since a short tail is
         // what looks worst. A line more is a term more, so a narrower wrap wins only when it is more even. One-line
         // runs cost nothing. The cheapest wins; a tie goes to the wider, the fewer lines.
+        //
+        // A run of five lines and more at the cap is balanced too, bounded so that a long message is not drawn in to make its
+        // lines even: only its last line weighs in, and only for the part of its room past two fifths of the width (a
+        // last line at least three fifths as wide as the bubble is a good end and costs nothing), so a long run that
+        // ends well keeps the cap, and one that would end short takes the widest width that ends it well. Its widths are
+        // tried in steps of at least a hundredth of the span from the cap down to its narrowest, so that the wrap
+        // changes a long text makes every fraction of a pixel are not walked one by one: at most about a hundred
+        // breakings of the text, once per text (balancedWidths). Runs of up to four lines are tried and costed as
+        // before.
         float best = innerCap, bestCost = std::numeric_limits<float>::max();
         float width = innerCap;
         const float narrowest = std::max(longest - 0.5f, innerCap / 2);
-        for (int step = 0; step < 64 && width >= narrowest; ++step) {
+        const bool longRuns = most > 4;
+        const float stride = longRuns ? (innerCap - narrowest) / 100 : 0.f;
+        for (int step = 0; step < 128 && width >= narrowest; ++step) {
             const uint32_t count = linesAt(width);
             float widest = 0;
             for (uint32_t i = 0; i < count; ++i) widest = std::max(widest, wrapped[i].width);
             if (!(widest > 0)) break;
             float cost = 0;
-            for (uint32_t i = 0, first = 0; i < count; ++i) {
+            for (uint32_t i = 0, first = 0, r = 0; i < count; ++i) {
                 if (!wrapped[i].last) continue;
+                const bool longOne = r < longRun.size() && longRun[r];
                 if (i > first)
-                    for (uint32_t j = first; j <= i; ++j) {
-                        const float room = (widest - wrapped[j].width) / widest;
+                    for (uint32_t j = longOne ? i : first; j <= i; ++j) {
+                        float room = (widest - wrapped[j].width) / widest;
+                        if (longOne) room = std::max(0.f, room - 0.4f);
                         cost += room * room * (j == i ? 3 : 1);
                     }
                 first = i + 1;
+                ++r;
             }
             if (cost < bestCost) { bestCost = cost; best = widest; }
-            width = std::min(width, widest) - 0.5f;
+            width = std::min(std::min(width, widest) - 0.5f, width - stride);
         }
         // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
         const float inner = std::min(innerCap, std::ceil(best) + 1.f);
