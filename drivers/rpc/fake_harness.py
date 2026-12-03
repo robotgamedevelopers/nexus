@@ -237,6 +237,9 @@ for line in sys.stdin:
             assert Path.cwd() == (home / "room").resolve()
             if m == "session/start":
                 assert Path(p["workspaceRoot"]) == home / "room"
+            else:
+                # A pasted image Muse can no longer read is a marker on resume, never a lost conversation.
+                assert p.get("missingInputAssets") == "report"
         if mode == "antigravity" and not (home / "catalog-only").exists():
             # A catalog refresh (refresh_catalog.account_catalog) opens a session for its models alone, with no AI.
             check_context(p["_meta"]["antigravity"]["systemPrompt"]["append"])
@@ -364,7 +367,9 @@ for line in sys.stdin:
         prompts += 1
         # The pasted images given with the prompt, as the harness took them, and the text it read.
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
-            x.get("url") or x.get("mimeType") + ";" + x.get("data") for x in parts if x.get("type") == "image"]}))
+            x.get("url") or (f"{x['mediaType']};{x['width']}x{x['height']};{x['base64Data']}" if mode == "muse"
+                             else x.get("mimeType") + ";" + x.get("data"))
+            for x in parts if x.get("type") == "image"]}))
         (home / "sent").touch()
         if mode == "codex" and "model" in p:
             chose(p["model"])
