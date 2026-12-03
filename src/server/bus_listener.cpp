@@ -49,6 +49,8 @@ constexpr auto kReleaseWait = 5s;
 constexpr char kCutAtDeadline[] = "a delivery was not taken within nova-bus's 8 s --exec deadline; it stays on the bus "
                                   "and is tried again (a body too large to arrive and be put in place in 8 s is never "
                                   "delivered)";
+constexpr char kNarrowSocket[] = "the system refused a delivery socket of 1 MiB each way (raise kern.ipc.maxsockbuf "
+                                 "on macOS, net.core.wmem_max and rmem_max on Linux); the message stays on the bus";
 constexpr char kCutShort[] = "a delivery ended before its whole message arrived (nova-bus's 8 s --exec deadline, or "
                              "its helper's end); it stays on the bus and is tried again (a body too large to arrive "
                              "in 8 s is never delivered)";
@@ -104,6 +106,24 @@ bool safeWrites(int fd) {
     return true;
 #endif
 }
+
+} // namespace
+
+bool widenBusSocket(int fd) {
+    for (int option : {SO_SNDBUF, SO_RCVBUF}) {
+        int size = kBusSocketBuffer;
+        if (::setsockopt(fd, SOL_SOCKET, option, &size, sizeof size) != 0) return false;
+        socklen_t length = sizeof size;
+        if (::getsockopt(fd, SOL_SOCKET, option, &size, &length) != 0) return false;
+        if (size < static_cast<int>(kBusStageBuffer)) {
+            errno = ENOBUFS;
+            return false;
+        }
+    }
+    return true;
+}
+
+namespace {
 
 ssize_t writeSocket(int fd, const char* bytes, std::size_t size) {
 #ifdef MSG_NOSIGNAL
@@ -333,6 +353,13 @@ struct BusListeners::Hook {
             const int fd = ::accept(listenFd, nullptr, nullptr);
             if (fd < 0) return false;
             if (!prepareFd(fd) || !safeWrites(fd) || !ownedHelper(fd, pid)) {
+                ::close(fd);
+                return false;
+            }
+            // Refused only if the system will not give a delivery's socket a stage buffer each way: said, so a long
+            // message that then crosses too slowly for nova-bus's 8 s is never a mystery (kBusSocketBuffer).
+            if (!widenBusSocket(fd)) {
+                reportOnce(name, kNarrowSocket, report);
                 ::close(fd);
                 return false;
             }
@@ -597,7 +624,8 @@ int busDeliver(const std::string& path) {
     if (fd < 0) return 1;
     // nova-bus also enforces its --exec deadline from outside this process.
     timeval timeout{8, 0};
-    bool ok = safeWrites(fd) && ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0 &&
+    bool ok = safeWrites(fd) && widenBusSocket(fd) &&
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0 &&
         ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) == 0 &&
         ::connect(fd, reinterpret_cast<const sockaddr*>(&local), sizeof local) == 0;
     std::vector<char> buffer(kBusStageBuffer);
