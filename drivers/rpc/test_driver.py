@@ -1116,6 +1116,40 @@ class Protocol(unittest.TestCase):
                         self.assertEqual(events[-1]["outcome"], "error")
                         self.assertTrue((home / account_runtime.RECEIPT).exists())
 
+    def test_antigravity_toolbox_refusal_fails_the_turn_loudly(self):
+        # agy 1.5.16 refused Emma's whole toolbox on 2026-11-30 (a lookahead in nexus_sprint's schema): it answered
+        # each prompt with its agent executor error as reply text, and a held prompt hung her with nothing shown.
+        # The driver fails the turn naming the tool, never shows the error as her words, and does not wait on agy.
+        said = ('agent executor error: building toolbox: tool "mcp_nexus_project_nexus_sprint" advertises an invalid '
+                'parameter schema: "schema://tool-parameters.json#" is not valid against metaschema\n'
+                "    - at '/properties/action/pattern': '^(?!x)' is not valid regex: error parsing regexp: invalid or "
+                "unsupported Perl syntax: `(?!`")
+        chunks = [said[:9], said[9:40], said[40:]]
+        events = [{"method": "session/update", "params": {"sessionId": "provider-session", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": c}}}} for c in chunks]
+        for held in (False, True):
+            with self.subTest(held=held), self.driver("antigravity") as (p, home):
+                fault = {"events": events}
+                if not held:
+                    fault["response"] = {"result": {"stopReason": "end_turn"}}
+                (home / "prompt-errors.json").write_text(json.dumps(fault))
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-1]["outcome"], "error", reply)
+                self.assertEqual(reply[-2]["code"], "harness", reply)
+                self.assertIn("Antigravity failed the turn: it refused the nexus tool nexus_sprint", reply[-2]["cause"])
+                self.assertIn("unsupported Perl syntax", reply[-2]["cause"])
+                self.assertFalse([e for e in reply if e["kind"] == "text"], reply)
+        # Words that only begin like the error are the AI's own and are shown whole.
+        with self.driver("antigravity") as (p, home):
+            words = [{"method": "session/update", "params": {"sessionId": "provider-session", "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": c}}}}
+                     for c in ("agent ", "executor is fine")]
+            (home / "prompt-errors.json").write_text(json.dumps(
+                {"events": words, "response": {"result": {"stopReason": "end_turn"}}}))
+            reply = self.reply(p, 1)
+            self.assertEqual(reply[-1]["outcome"], "ok", reply)
+            self.assertEqual("".join(e["delta"] for e in reply if e["kind"] == "text"), "agent executor is fine")
+
     def test_out_of_credits_resets_at_only_as_the_harness_said(self):
         # Glenn, 2026-11-30: "if you can show something nice as well in the bubble like "Resets at <date and time>"",
         # and 2026-12-01: "Aurora is out of credits. I'd love to see when she resets!" A usage limit carries the reset

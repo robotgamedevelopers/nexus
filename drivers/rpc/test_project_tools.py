@@ -877,7 +877,7 @@ class HelperLog(unittest.TestCase):
                 log = io.StringIO()
                 with mock.patch.object(tool_helper.subprocess, "run", return_value=ran) as run, \
                         mock.patch.object(tool_helper.sys, "stderr", log):
-                    result = tool_helper.call("/srv/nexus-secrets", {"action": "exec", "name": "hunter2-job"}, "/ctx")
+                    result = tool_helper.call("/srv/nexus-secrets", {"action": "exec", "name": "hunter2-job"}, "/ctx", tool="nexus_secrets")
                 self.assertEqual(run.call_args.args[0], ["/srv/nexus-secrets", "mcp-call", "/ctx"])
                 self.assertEqual(run.call_args.kwargs["input"], b'{"action":"exec","name":"hunter2-job"}')
                 self.assertEqual(log.getvalue(), f"nexus-mcp: nexus-secrets exec exit {code}\n")

@@ -172,8 +172,10 @@ class Broker(unittest.TestCase):
         self.assertEqual(ai_name(SimpleNamespace()), "")
 
     def test_the_tools_come_from_the_one_file_the_claude_driver_reads_too(self):
-        listed = json.loads(Path(broker_tools.__file__).with_name("broker_tools.json").read_text())
-        self.assertEqual(broker_tools.TOOLS, listed)
+        served = json.loads(Path(broker_tools.__file__).with_name("tools.json").read_text())
+        self.assertEqual(broker_tools.TOOLS, [{"name": name, "description": served[name]["description"],
+                                               "inputSchema": served[name]["inputSchema"]}
+                                              for name in ("nexus_github", "nexus_ssh")])
         self.assertEqual(broker_tools.NAMES, {"nexus_github", "nexus_ssh"})
 
     def test_mcp_call_runs_one_call_from_standard_input(self):
