@@ -47,6 +47,7 @@ import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { kNovaTimeoutMs, novaTools, type NovaContext } from './nova.js';
 import { roadmapTool } from './roadmap.js';
+import { capped } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
 import { nativeBusStatus, type BusStatus, busSendTool, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
@@ -469,6 +470,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
         alwaysLoad: true,
         // A play or a sandboxed build runs for hours (nova.ts); the secret dialog's own deadline still answers first.
         timeout: nova ? Math.max(kSecretToolTimeoutMs, kNovaTimeoutMs + 60000) : kSecretToolTimeoutMs,
+        // Every nexus_* result is held to kToolResultCap (result-cap.ts), so the harness never spills one to a file.
         tools: [
             ...(toolkit ? [toolkitTool(toolkit)] : []),
             ...(nova ? novaTools(nova) : []),
@@ -495,7 +497,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
                     content: [{ type: 'text' as const, text: await askSecret(account, what, why) }],
                 }),
             ),
-        ],
+        ].map((t) => capped(t)),
     });
 }
 
