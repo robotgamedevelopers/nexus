@@ -718,7 +718,9 @@ class Turn:
                     link=self.tool_link,
                     # Its own conversation's harness data (project_tools.antigravity_grants), by the id it has then.
                     conversation=(lambda: self.args.resume) if self.harness == "antigravity" and project else None,
-                    memory=getattr(self, "memory_dir", None) if project else None))
+                    memory=getattr(self, "memory_dir", None) if project else None,
+                    # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
+                    instructions=self.instructions if self.harness == "antigravity" else None))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
