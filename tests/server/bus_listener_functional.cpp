@@ -1,10 +1,14 @@
 // The production receiver, launched by a fake nova-bus hook. Only a zero exit from the receiver lets the fake bus
 // acknowledge, just as it would on Redis. Each run owns its tools, child processes and receipts.
+#include "server/bus_frame.h"
 #include "server/bus_listener.h"
 
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -13,6 +17,7 @@
 #include <cstdint>
 #include <chrono>
 #include <climits>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -221,11 +226,60 @@ void prefixedNames(const fs::path& home, const fs::path& self) {
     listeners.release();
 }
 
+// A delivery's helper hands the server a body in large pieces: its socket holds a quarter of a MiB unread, so a long
+// body crosses in a few hand-offs, not thousands. macOS gives a local stream socket 8 KiB each way, and a 33 MiB body
+// then took over 4,000 hand-offs between the helper and the server; on a loaded Mac that passed nova-bus's 8 s --exec
+// deadline and "replacement listener received nothing" (CI, 2026-12-03). The server's end is widened as it accepts
+// (BusListeners::Hook::receive), as this test's is.
+void wideHandOff(const fs::path& home, const fs::path& self) {
+    constexpr std::size_t held = 4 * nexus::server::kBusStageBuffer;
+    const auto path = home / "wide.sock";
+    const auto input = home / "wide.wire";
+    writeFile(input, std::string(4 * held, 'w'));
+    const int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    require(path.string().size() < sizeof address.sun_path, "the hand-off socket's path is too long");
+    std::memcpy(address.sun_path, path.c_str(), path.string().size() + 1);
+    require(listener >= 0 && ::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0 &&
+            ::listen(listener, 1) == 0, "could not open the hand-off socket");
+    const pid_t helper = ::fork();
+    if (helper == 0) {
+        const int in = ::open(input.c_str(), O_RDONLY);
+        if (in < 0 || ::dup2(in, STDIN_FILENO) < 0) _exit(126);
+        ::execl(self.c_str(), self.c_str(), "server", "bus-deliver", path.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    require(helper > 0, "could not start the delivery helper");
+    pollfd arrival{listener, POLLIN, 0};
+    require(::poll(&arrival, 1, 8000) == 1, "the delivery helper did not connect");
+    const int connection = ::accept(listener, nullptr, nullptr);
+    ::close(listener);
+    require(connection >= 0, "the delivery helper did not connect");
+    require(nexus::server::widenBusSocket(connection), "a delivery socket could not be given a stage buffer each way");
+    // Nothing is read until the helper has put a quarter of a MiB in the socket: with 8 KiB buffers it never can.
+    int queued = 0;
+    const auto deadline = std::chrono::steady_clock::now() + 8s;
+    while (true) {
+        require(::ioctl(connection, FIONREAD, &queued) == 0, "could not ask how much the helper has handed over");
+        if (static_cast<std::size_t>(queued) >= held) break;
+        require(std::chrono::steady_clock::now() < deadline,
+                "the delivery helper's socket holds less than a quarter of a MiB: a long body crosses in small pieces");
+        pollfd more{connection, POLLIN, 0};
+        ::poll(&more, 1, 5);
+    }
+    ::close(connection);
+    int status = 0;
+    while (::waitpid(helper, &status, 0) < 0 && errno == EINTR) {}
+    require(WIFEXITED(status) && WEXITSTATUS(status) == 1, "the delivery helper did not refuse a delivery left unanswered");
+}
+
 void exercise(const fs::path& executable) {
     Home home;
     // The hook passes the helper invocation through sh -c. Real install paths can contain shell punctuation.
     const auto self = home.root / "test's nexus server";
     fs::create_symlink(executable, self);
+    wideHandOff(home.root, self);
     std::vector<std::string> reports;
     BusListeners listeners(home.root.string(), self.string(), [&](const std::string& message) {
         require(message.find("fixture-only") == std::string::npos, "hook diagnostic disclosed the fake credential");

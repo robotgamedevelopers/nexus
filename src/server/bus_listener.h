@@ -123,4 +123,13 @@ void endBusThenServices(BusListeners& bus, const std::function<void()>& stopServ
 // Mode of the server executable invoked by nova-bus hook --exec, with the escaped message line on stdin.
 int busDeliver(const std::string& socketPath);
 
+// The send and receive buffers of each end of a delivery's socket. macOS gives a local stream socket 8 KiB each way,
+// so a 33 MiB body crossed in over 4,000 hand-offs between the helper and the server, each waiting for the scheduler;
+// on a loaded Mac that passed nova-bus's 8 s --exec deadline and the message was never delivered (CI, 2026-12-03,
+// bus_listener_functional on the Studio). With these a whole stage buffer, and many more, crosses per hand-off.
+inline constexpr int kBusSocketBuffer = 1024 * 1024;
+// Asks for kBusSocketBuffer each way on fd (Linux caps it at its own maximum, well above what is needed); false, with
+// errno, when the system refuses or leaves either buffer below one stage buffer (kBusStageBuffer, server/bus_frame.h).
+bool widenBusSocket(int fd);
+
 } // namespace nexus::server
