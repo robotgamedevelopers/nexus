@@ -691,10 +691,18 @@ void blankDraftsSendNothing() {
     h.enter();
     CHECK(h.active().transcript.empty());
     h.type("   ");
+    // A plain Enter on a blank draft is the empty Enter (window.star prompt_key, LOCKED: AGENTS.md, Stopping): the
+    // nudge, cosmetic here, which sends and queues nothing and leaves the blank draft cleared (FrameHost promptKey).
     h.enter();
+    CHECK(h.active().transcript.empty());
+    CHECK(h.active().queue.empty());
+    CHECK(h.active().draft.empty());
+    // Command-Enter on a blank draft is no nudge: it sends, queues and holds nothing, and the draft stays as typed.
+    h.type("   ");
     h.enter(style::kCommand);
     CHECK(h.active().transcript.empty());
     CHECK(h.active().queue.empty());
+    CHECK(h.active().held.empty());
     CHECK(h.active().draft == "   ");
 }
 
