@@ -645,7 +645,7 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(re.fullmatch(pattern, ok), ok)
         for bad in ("a/b", "nexus/", "nexus/a/b", "/rowan", "rowan/", "a" * 129, "-rowan", ""):
             self.assertIsNone(re.fullmatch(pattern, bad), bad)
-        self.assertIn("an AI outside Nexus in your message bus roster", bus_tool.NATIVE_TOOL["description"])
+        self.assertIn("an AI outside nexus in your message bus roster", bus_tool.NATIVE_TOOL["description"])
         # The tool that sends as a granted bus name keeps the plain names.
         self.assertIsNone(re.fullmatch(bus_tool.SCHEMA["properties"]["to"]["pattern"], "nexus/rowan"))
 
@@ -898,7 +898,7 @@ class OneConnection(unittest.IsolatedAsyncioTestCase):
 class ShellResult(unittest.IsolatedAsyncioTestCase):
     """What project_shell hands back. Johnny, 2026-12-02: "Every project_shell result starts with the WALL read line,
     and a long show is cut near 19.5KB, so the middle of the file I asked for is gone." The result starts with the
-    command's own output, the wall's line comes after it, and a long output is cut by Nexus at a marker that says which
+    command's own output, the wall's line comes after it, and a long output is cut by nexus at a marker that says which
     bytes were left out and how to read them, small enough that the harness never cuts it again unmarked."""
 
     WALL = "WALL read=/r write=/w net=open"

@@ -90,7 +90,7 @@ void pure() {
     // Still running, by pid and start: a reused pid is not the one hit.
     const Tracked left = stillRunning(plan.targets, {{102, 1, 102, 3, "zsh"}, {103, 1, 103, 99, "reused"}});
     CHECK(left.size() == 1 && left[0].pid == 102);
-    CHECK(nexusProgram(ProcRow{1, 0, 1, 0, "Nexus"}) && !nexusProgram(ProcRow{1, 0, 1, 0, "nexus-sandbox"}));
+    CHECK(nexusProgram(ProcRow{1, 0, 1, 0, "nexus"}) && !nexusProgram(ProcRow{1, 0, 1, 0, "nexus-sandbox"}));
     CHECK(describeEnded({}).empty());
     CHECK(describeEnded({{1, 0, 1, 0, "zsh"}, {2, 0, 2, 0, "zsh"}, {3, 0, 3, 0, "sleep"}}) ==
           "3 processes: zsh (2), sleep");

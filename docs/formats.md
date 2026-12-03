@@ -95,8 +95,8 @@ later field goes after them.
   needed a new number (that server had to know, before any claim, which windows read flows at all). Each mix of
   versions ends in a plain line, never a silent wait for the flow's deadline:
   - An earlier window on this server: its claim of an Antigravity flow reads `pastes_code` false, and the server
-    refuses it with a line in that session ("... signs in with a code pasted into Nexus, which this window cannot
-    take. Update this Nexus window, ..."); the flow stays needed, for an updated window to claim.
+    refuses it with a line in that session ("... signs in with a code pasted into nexus, which this window cannot
+    take. Update this nexus window, ..."); the flow stays needed, for an updated window to claim.
   - This window on an earlier server: that server still offers its private loopback page for an Antigravity flow. A
     window on the server's machine opens it as before; one on another machine opens nothing and says "nexus-server is
     too old to sign in to <account> from another machine", and that a window on the server's machine can press Sign
@@ -286,7 +286,7 @@ server's state is.
   reader bytes under the store's shared lock without mutating anything on disk (`models/rollback/Rollback.tla`).
 - A server layout from before `~/.nexus/server` existed (`~/.nexus/{store,drivers,config,server.log,server.sock}`, or a
   `~/.nexus/server/.migrating` left by a cut move) is refused at startup, never moved (`server/home.h`
-  `oldLayoutRefusal`): the server exits `1` naming each path found, and says to start Nexus 0.2.17 or older once (it
+  `oldLayoutRefusal`): the server exits `1` naming each path found, and says to start nexus 0.2.17 or older once (it
   moves the layout) or to move those files into `~/.nexus/server` by hand. Releases up to 0.2.17 moved it once.
 
 ### One writer: the store's lock

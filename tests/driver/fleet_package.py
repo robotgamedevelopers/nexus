@@ -157,7 +157,7 @@ def verify(stage):
         (repo / ".git/fixture-forwarded").unlink()
         git(repo, "commit", "--allow-empty", "-m", "AI-MARKER")
         rejected = git(repo, "push", str(remote), "main", ok=False)
-        assert "Nexus refused commit" in rejected.stderr
+        assert "nexus refused commit" in rejected.stderr
         assert git(remote, "rev-parse", "refs/heads/main").stdout == before
         assert not (repo / ".git/fixture-forwarded").exists()
         git(repo, "config", "user.email", "fixture-ai@example.invalid")

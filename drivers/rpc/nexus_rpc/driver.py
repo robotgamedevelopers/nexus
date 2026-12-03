@@ -1,4 +1,4 @@
-"""Bridge a single Nexus session to a provider's stdio RPC server."""
+"""Bridge a single nexus session to a provider's stdio RPC server."""
 
 import argparse
 import asyncio
@@ -65,7 +65,7 @@ NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse":
 # The one action that fixes each step of a check (docs/driver-protocol.md, "Checking that a driver can start").
 CHECK_FIXES = {
     "arguments": "Correct this AI's line in the server's drivers file.",
-    "definition": "Start the driver through the Nexus AI launcher named in the drivers file, which supplies the AI's "
+    "definition": "Start the driver through the nexus AI launcher named in the drivers file, which supplies the AI's "
                   "instructions on a private descriptor.",
     "account": "Make the account's directory under ~/.nexus/server/harness owned by the server's user and private "
                "(mode 0700).",
@@ -79,12 +79,12 @@ def emit(kind, **fields):
 
 
 def sign_in_fix(account):
-    return f"Complete the sign-in prompt in Nexus. To open it for this account, run nexus-server config sign-in {account}."
+    return f"Complete the sign-in prompt in nexus. To open it for this account, run nexus-server config sign-in {account}."
 
 
 def error(code, cause, *, account=None, fix=None, **fields):
     fixes = {
-        "protocol": "Check the Nexus driver protocol.",
+        "protocol": "Check the nexus driver protocol.",
         "no-credential": sign_in_fix(account),
         "usage-limit": "Wait for the included usage to reset or select another signed-in account.",
         "session-not-found": "The next prompt uses a new harness session.",
@@ -154,7 +154,7 @@ class Rpc:
         self.events = deque()
         self.goal = None
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
-        self.link = None        # the AI's connection to its Nexus tools, for a harness that reconnects it (tool_link)
+        self.link = None        # the AI's connection to its nexus tools, for a harness that reconnects it (tool_link)
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -169,7 +169,7 @@ class Rpc:
             try:
                 line = await self.proc.stdout.readline()
             except ValueError as err:   # asyncio's LimitOverrunError, as readline raises it
-                raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes Nexus reads.") from err
+                raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes nexus reads.") from err
             if not line:
                 raise Failure("The harness closed its RPC stream.")
             msg = json.loads(line)
@@ -322,7 +322,7 @@ class Turn:
         self.host = None
         self.resources = None
         self.parked = False     # the host is parked (PARKS): kept with nothing on it, neither busy nor counted
-        self.tool_link = None   # the kept host's connection to the Nexus tools (tool_link.ToolLink)
+        self.tool_link = None   # the kept host's connection to the nexus tools (tool_link.ToolLink)
         self.goal_prompt = False
         self.goal_steers = set()
         self.codex_goal = None        # CodexGoal while a Codex host is attached
@@ -337,7 +337,7 @@ class Turn:
         self.configs = []
 
     def renew(self, prompt, number, wake):
-        """The next Nexus turn on the host this one kept, at the model and effort the server last set: the harness's
+        """The next nexus turn on the host this one kept, at the model and effort the server last set: the harness's
         prompt selects either one that changed (backends.PROMPTS)."""
         self.prompt, self.number, self.wake = prompt, number, wake
         self.goal_prompt = False
@@ -534,14 +534,14 @@ class Turn:
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
         if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
-            return result("The message exceeds the Nexus driver line limit.", True)
+            return result("The message exceeds the nexus driver line limit.", True)
         reply = self.mail[nonce] = asyncio.get_running_loop().create_future()
         try:
             emit(kind, **msg)
             answer = await asyncio.wait_for(reply, 30)
             return result(answer["error"] or answer["receipt"], bool(answer["error"]))
         except TimeoutError:
-            return result("Nexus did not confirm delivery before the timeout.", True)
+            return result("nexus did not confirm delivery before the timeout.", True)
         finally:
             self.mail.pop(nonce, None)
 
@@ -660,7 +660,7 @@ class Turn:
                 # The default project needs the sandbox packaged with the server; a named project root fails loudly
                 # without it (project_tools), the default says so to the AI and runs on without the shell.
                 project = False
-                self.instructions += "\nThis Nexus server has no packaged sandbox, so you have no project shell."
+                self.instructions += "\nThis nexus server has no packaged sandbox, so you have no project shell."
             grant = None
             if not admin and (self.harness == "codex" or project):
                 # Every AI's git reaches GitHub through its driver (git_grant.py): the person's login unless the AI
@@ -703,24 +703,24 @@ class Turn:
                     self.instructions += f"\nYour assigned project is {self.cwd}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
                 if self.harness == "muse" and project:
                     self.instructions += ("\nMuse's own shell and file tools are off here by design: your shell is the"
-                                          " Nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
+                                          " nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
                 if self.harness == "muse":
                     # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
-                    self.instructions += ("\nYou can start sub-agents with subagent_spawn: each has your Nexus tools and"
+                    self.instructions += ("\nYou can start sub-agents with subagent_spawn: each has your nexus tools and"
                                           " no others. They keep running after your reply ends, and when they finish"
-                                          " Nexus gives you their results in a new turn.")
+                                          " nexus gives you their results in a new turn.")
                 if self.harness == "grok":
-                    self.instructions += ("\nYour Nexus tools are MCP tools of the nexus_project server: find them with"
+                    self.instructions += ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
                                           " search_tool and call them with use_tool by their full names, for example"
                                           " nexus_project__project_shell. A sub-agent you start in the background keeps"
-                                          " running after your reply ends, and when it finishes Nexus gives you its"
+                                          " running after your reply ends, and when it finishes nexus gives you its"
                                           " result in a new turn.")
                 if self.harness == "antigravity":
                     self.cwd = str(room)
                     self.instructions += ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
-                                          " your Nexus tools and no others.")
+                                          " your nexus tools and no others.")
                 if native:
-                    self.instructions += "\nUse nexus_bus_send to contact another configured Nexus AI. Include reply_to to reply to its original conversation."
+                    self.instructions += "\nUse nexus_bus_send to contact another configured nexus AI. Include reply_to to reply to its original conversation."
             try:
                 command = await asyncio.to_thread(
                     self.provider.chat_command, self.binary, home, self.cwd, **options
@@ -766,7 +766,7 @@ class Turn:
                         cause = "The account sign-in changed while this turn was starting. Retry the turn."
                 except (OSError, ValueError):
                     code = "other"
-                    cause = "The provider refused the login, and Nexus could not update its enrollment receipt."
+                    cause = "The provider refused the login, and nexus could not update its enrollment receipt."
             # Out of credits: when they come back, only as the harness said it (docs/driver-protocol.md resets_at).
             resets = {"resets_at": self.resets_at} if code == "usage-limit" and self.resets_at else {}
             error(code, cause, account=self.account, turn=self.number, **resets)

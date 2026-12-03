@@ -1161,7 +1161,7 @@ void every_command_answered_out_of_credits_and_signed_out() {
             const auto* view = hub.state().find(1);
             const bool carried = command == "/clear" || setting || goalStop || (view && !view->entries.empty() && view->entries.back()->answer);
             if (prompted || !answered || !carried) {
-                std::fprintf(stderr, "%s, %s: %s was not answered by Nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
+                std::fprintf(stderr, "%s, %s: %s was not answered by nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
                     named, kind == ActionKind::Send ? "sent" : "queued", command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
                 ++failures;
             }
@@ -2543,10 +2543,10 @@ void mirror_signed_out_console() {
     model.set_draft(0, "new draft");
     model.restore_held(0, "pending prompt");
     model.append(1, Entry{EntryKind::AI, "other console"});
-    rows.push_back(entry(EntryKind::AI, "Signed out of work in Nexus."));
+    rows.push_back(entry(EntryKind::AI, "Signed out of work in nexus."));
     update();
     CHECK(model.tab(0).transcript.size() == 2);
-    rows.push_back(entry(EntryKind::Notice, "Signed out of work in Nexus."));
+    rows.push_back(entry(EntryKind::Notice, "Signed out of work in nexus."));
     rows.push_back(entry(EntryKind::Notice, "work needs signing in: show nexus's window (its hotkey) to sign in in the browser"));
     update();
     update();

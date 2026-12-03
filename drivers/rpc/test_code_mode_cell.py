@@ -1,4 +1,4 @@
-"""What Nexus sees of a Codex code-mode cell (the `exec` tool's JavaScript) that outlives its turn.
+"""What nexus sees of a Codex code-mode cell (the `exec` tool's JavaScript) that outlives its turn.
 
 Recorded from Codex 0.167.2's app server against a scripted Responses API (fixtures/codex-0.167.2-code-mode-cell.json):
 the AI starts a cell that runs a nested `tools.exec_command` every two seconds; the cell yields after a second and the

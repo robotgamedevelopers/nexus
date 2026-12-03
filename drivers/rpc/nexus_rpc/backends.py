@@ -1,4 +1,4 @@
-"""Vendor session protocols. Each invocation owns one provider process and one Nexus turn."""
+"""Vendor session protocols. Each invocation owns one provider process and one nexus turn."""
 
 import asyncio
 import base64
@@ -461,7 +461,7 @@ class MuseAgents:
 # (agents.execution_capacity, 8 with the root's own unless configured): Muse 1.4.25 refuses a spawn with
 # root_capacity_exhausted while they are full.
 MUSE_ENDED = {"resultReady", "closed"}
-MUSE_CLOSE_REASON = ("Nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (a restart). "
+MUSE_CLOSE_REASON = ("nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (a restart). "
                      "Spawn it again to run its work.")
 
 
@@ -638,7 +638,7 @@ async def codex(rpc, turn):
 
 
 async def codex_prompt(rpc, turn):
-    """One Nexus turn on a Codex app server that is up. Codex begins no turn of its own when sub-agents end
+    """One nexus turn on a Codex app server that is up. Codex begins no turn of its own when sub-agents end
     (fixtures/codex-0.167.2-subagent-after-turn.json), and its model sees their results only through wait_agent, so
     the results codex_idle gathered go to the AI in full ahead of the prompt; a wake's turn has them alone. An agent
     that ends during the turn has its result gathered too (codex_gather), and held for a wake after the turn unless the
@@ -1010,7 +1010,7 @@ def acp_update(turn):
 
 
 async def acp_prompt(rpc, turn):
-    """One Nexus turn on an ACP host that is up: first the turn Grok began itself to give the AI its sub-agents'
+    """One nexus turn on an ACP host that is up: first the turn Grok began itself to give the AI its sub-agents'
     results, if one waits (grok_idle), read to its turn_completed, then, unless this turn opened for that wake, the
     prompt."""
     sid, caps = turn.sid, turn.caps
@@ -1154,7 +1154,7 @@ async def muse_turn(rpc, turn, tid):
 
 
 async def muse_prompt(rpc, turn):
-    """One Nexus turn on a host that is up: first the turn Muse began itself to give the AI its sub-agents' results,
+    """One nexus turn on a host that is up: first the turn Muse began itself to give the AI its sub-agents' results,
     if one waits (muse_idle), then, unless this turn opened for that wake, the prompt."""
     sid = turn.sid
     own = turn.adopt
@@ -1192,7 +1192,7 @@ async def muse_idle(rpc, turn):
     """The host between turns while sub-agents outlive the last one (driver.Turn.idle): reads its notifications, so
     each sub-agent's tool calls are approved and its end is counted, until Muse begins a turn of its own, which it does
     to give the AI the results once its sub-agents have them (fixtures/muse-1.4.25-subagent-after-turn.json). That
-    turn's start is left for the Nexus turn that takes it (muse_prompt); returns the wake's prompt: the results as the
+    turn's start is left for the nexus turn that takes it (muse_prompt); returns the wake's prompt: the results as the
     session shows them. Muse begins no such turn after the AI's turn was interrupted: it gives the results with the next
     prompt instead (fixtures/muse-1.4.25-subagent-interrupt-wait.json)."""
     sid, agents = turn.sid, turn.agents
@@ -1222,7 +1222,7 @@ async def grok_idle(rpc, turn):
     """The host between turns while sub-agents outlive the last one (driver.Turn.idle), as muse_idle: Grok reports
     each one's end (subagent_finished, its output the result) and then begins a turn of its own to give the AI the
     results, a queue/changed naming the prompt it runs (fixtures/grok-1.0.88-subagent-after-turn.json); that is left
-    for the Nexus turn that takes it (acp_prompt)."""
+    for the nexus turn that takes it (acp_prompt)."""
     sid, update = turn.sid, acp_update(turn)
     done = {}
     while True:

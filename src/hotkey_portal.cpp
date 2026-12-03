@@ -22,7 +22,7 @@ constexpr char kPath[] = "/org/freedesktop/portal/desktop";
 constexpr char kInterface[] = "org.freedesktop.portal.GlobalShortcuts";
 constexpr char kRequest[] = "org.freedesktop.portal.Request";
 constexpr char kShortcut[] = "toggle";
-constexpr char kDescription[] = "Show or hide Nexus";
+constexpr char kDescription[] = "Show or hide nexus";
 // The XDG shortcuts specification's form: modifiers, then the key's xkb keysym name.
 constexpr char kTrigger[] = "ALT+grave";
 // How long a call to the portal may take: the first one starts xdg-desktop-portal if it is not running yet.

@@ -1,10 +1,10 @@
-"""Machine reservations bound to the calling Nexus session."""
+"""Machine reservations bound to the calling nexus session."""
 from .tool_helper import call as call_helper
 
 NAME = "nexus_reserve"
 TOOL = {
     "name": NAME,
-    "description": "Coordinate cooperating builds and profiling on this Nexus host. Acquire before starting work. If busy, wait and try again. Renew before expiry or release with your lease token. Run an argv in the bound project with run (reserved) or sandbox (unreserved), without network. Every AI may run; the packaged wall is the gate. slots is the number of slots to take on acquire or run (default 1; the host's capacity is its own, set with set). A run's result is the command's own exit; no slot within waitSeconds is a distinct error (helper exit 75, a no-slot line).",
+    "description": "Coordinate cooperating builds and profiling on this nexus host. Acquire before starting work. If busy, wait and try again. Renew before expiry or release with your lease token. Run an argv in the bound project with run (reserved) or sandbox (unreserved), without network. Every AI may run; the packaged wall is the gate. slots is the number of slots to take on acquire or run (default 1; the host's capacity is its own, set with set). A run's result is the command's own exit; no slot within waitSeconds is a distinct error (helper exit 75, a no-slot line).",
     "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False, "properties": {
         "action": {"type": "string", "enum": ["status", "acquire", "renew", "release", "set", "run", "sandbox"]},
         "argv": {"type":"array","minItems":1,"items":{"type":"string"}},

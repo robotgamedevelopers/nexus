@@ -22,7 +22,7 @@ NEEDS_SANDBOX = True
 # The harness needs its own state; its dialogue agent gets no filesystem, shell, or MCP tools.
 _AGENT = """---
 name: nexus-dialogue
-description: Nexus text conversation
+description: nexus text conversation
 mainAgent: true
 subagent: false
 commandExecutionPolicy: "off"
@@ -47,7 +47,7 @@ _PROJECT_AGENT = (_AGENT.replace("nexus-dialogue", "nexus-project").replace("inh
                   .replace("  - send_message\n", "  - send_message\n  - invoke_subagent\n  - manage_subagents\n"))
 _WORKER_AGENT = f"""---
 name: {WORKER}
-description: A sub-agent with the same Nexus tools as you, for work you hand it
+description: A sub-agent with the same nexus tools as you, for work you hand it
 mainAgent: false
 subagent: true
 commandExecutionPolicy: "off"
@@ -56,7 +56,7 @@ inheritCustomizations: false
 tools:
   - send_message
 ---
-Do the work you are given with your Nexus tools, then report what you found.
+Do the work you are given with your nexus tools, then report what you found.
 """
 
 

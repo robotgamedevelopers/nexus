@@ -43,7 +43,7 @@ std::string oldLayoutRefusal(const std::string& top, const std::string& dir,
         return {};
     }
     return "the old layout from before " + dir + " is still here (" + found + "), and this release no longer moves "
-        "it, so nothing was started or changed. Either start Nexus 0.2.17 or older once, which moves it into " + dir +
+        "it, so nothing was started or changed. Either start nexus 0.2.17 or older once, which moves it into " + dir +
         " (and finishes a cut move), or stop every nexus-server, move store, drivers, config and server.log from " +
         top + " into " + dir + " yourself and delete a server.sock left in " + top + "; then start again";
 }

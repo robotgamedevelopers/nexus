@@ -200,7 +200,7 @@ func checkPush(rulesPath string, updates io.Reader) error {
 	}
 	for _, c := range commits {
 		if rules.judge(c) != "" {
-			return fmt.Errorf("Nexus refused commit %s under a guarded identity", c.sha)
+			return fmt.Errorf("nexus refused commit %s under a guarded identity", c.sha)
 		}
 	}
 	return nil

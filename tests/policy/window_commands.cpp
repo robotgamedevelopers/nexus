@@ -47,7 +47,7 @@ bool sent(const nexus::policy::MessagePlan& p) {
 
 // The noise Glenn asked to be rid of, in any wording it had.
 bool noisy(const std::string& line) {
-    return line.find("not sent to the AI") != std::string::npos || line.find("is a Nexus command") != std::string::npos;
+    return line.find("not sent to the AI") != std::string::npos || line.find("is a nexus command") != std::string::npos;
 }
 
 bool quiet(const nexus::policy::MessagePlan& p) {

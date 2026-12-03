@@ -21,7 +21,7 @@ When the driver ends (`Drivers::endTree`), the server:
 2. Sends SIGTERM to the group of each background job (`planEnd`). A job is a process seen, when first seen, leading a
    group of its own with its parent the driver or in the driver's group: the harness's shells and Monitors. Nothing
    else in the tree is signalled.
-3. Never signals nexus's own program (`nexus`, `Nexus`, `nexus-server`) or anything below it. An AI that runs
+3. Never signals nexus's own program (`nexus`, `nexus`, `nexus-server`) or anything below it. An AI that runs
    `nexus install --interrupt` or a stop from its shell is ending its own driver, and its installer must outlive it. A
    job group that holds one is ended member by member around it.
 4. Never signals a program that left its job's group (`setsid`): a daemon, an ssh ControlMaster, a build server that
@@ -76,7 +76,7 @@ reports any live background job: a shell, an agent, a Monitor, or any other loca
 child-agents count).
 
 Remote work stays visible only while the AI keeps a local waiter for it, such as a Monitor or a background shell that
-polls. Nexus tracks nothing remote.
+polls. nexus tracks nothing remote.
 
 ## Memory is carried
 

@@ -87,7 +87,7 @@ export function readAccount(home: string | undefined, name: string, verified = f
             fix: 'fix the driver\'s --account in nexus-server\'s drivers file' };
     }
     const dir = `${accountsDir(home)}/${name}`;
-    const loginFix = verified ? `sign in to ${name} in Nexus with its configured email` : makeToken(dir);
+    const loginFix = verified ? `sign in to ${name} in nexus with its configured email` : makeToken(dir);
     let dirStat;
     try {
         dirStat = lstatSync(dir);

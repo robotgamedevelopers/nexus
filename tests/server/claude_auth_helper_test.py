@@ -1,4 +1,4 @@
-"""Exercise the staged Nexus helper with only temporary synthetic credentials and a fake Claude."""
+"""Exercise the staged nexus helper with only temporary synthetic credentials and a fake Claude."""
 import hashlib
 import json
 import os

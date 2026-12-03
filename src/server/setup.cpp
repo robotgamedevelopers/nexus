@@ -406,7 +406,7 @@ constexpr int kKdeSetPresentNoAutoloading = 2 | 4;
 using KeySequences = std::vector<std::vector<long long>>;
 
 std::vector<std::string> kdeWalkId(const char* action) { return {"kwin", action, "KWin", action}; }
-std::vector<std::string> kdeNexusId() { return {kKdeDesktopFile, "_launch", "Nexus", "Show or hide Nexus"}; }
+std::vector<std::string> kdeNexusId() { return {kKdeDesktopFile, "_launch", "Nexus", "Show or hide nexus"}; }
 
 // `busctl --user call` of kglobalaccel's `method` with these words after the signature.
 std::vector<std::string> kdeCall(const std::string& busctl, const char* method, const std::string& signature,
@@ -515,8 +515,8 @@ std::string kdeDesktopEntry(const std::string& toggle) {
     std::string out;
     out += "[Desktop Entry]\n";
     out += "Type=Application\n";
-    out += "Name=Nexus\n";
-    out += "Comment=Show or hide Nexus (Alt-`, bound by nexus server setup)\n";
+    out += "Name=nexus\n";
+    out += "Comment=Show or hide nexus (Alt-`, bound by nexus server setup)\n";
     out += "Exec=" + exec + "\n";
     out += "NoDisplay=true\n";
     // `nexus --toggle` opens no window of its own: without this, each press shows Plasma's launch feedback (a busy
@@ -603,11 +603,11 @@ KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const st
         removeFile = true;
         KeySequences got;
         if (!kdeParseKeys(trimmed(r.out), &got) || got != wanted) {
-            k.fail = "kglobalaccel did not give Alt-` to Nexus (it answered " + trimmed(r.out) + "): another " +
+            k.fail = "kglobalaccel did not give Alt-` to nexus (it answered " + trimmed(r.out) + "): another " +
                      "shortcut may hold it, in System Settings, Keyboard, Shortcuts";
             return finish();
         }
-        k.did.push_back("bound Alt-` in KDE to `" + toggle + "` (System Settings, Keyboard, Shortcuts: Nexus)");
+        k.did.push_back("bound Alt-` in KDE to `" + toggle + "` (System Settings, Keyboard, Shortcuts: nexus)");
     }
     return finish();
 }
@@ -615,7 +615,7 @@ KdeHotkey kdeHotkey(const std::string& busctl, const std::string& home, const st
 std::string windowUnit(const std::string& program, const std::string& home, const std::string& path) {
     std::string out;
     out += "[Unit]\n";
-    out += "Description=Nexus window (hidden until Alt-backtick)\n";
+    out += "Description=nexus window (hidden until Alt-backtick)\n";
     out += "PartOf=graphical-session.target\n";
     out += "After=graphical-session.target\n";
     // Only in a Wayland session: with nobody logged in, or on X11, the unit is skipped rather than failed.
@@ -1121,12 +1121,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             // Asked of the service manager in a dry run too (a read), so that it says the window's registration.
             if (ports.loadedFrom(kClientLabel).empty()) {
                 if (o.dryRun) {
-                    s.did("register the window's login item " + std::string(kClientLabel) + " (Nexus starts hidden at "
+                    s.did("register the window's login item " + std::string(kClientLabel) + " (nexus starts hidden at "
                           "login, and now)");
                 } else if (!ports.registerItem(clientFile, kClientLabel, &why)) {
                     return s.fail(kExitFailed, "the window's login item did not load: " + why);
                 } else {
-                    s.did("loaded the window's login item: Nexus starts hidden at login, and now");
+                    s.did("loaded the window's login item: nexus starts hidden at login, and now");
                 }
             }
         }
@@ -1148,12 +1148,12 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 }
                 if (ports.loadedFrom(kWindowUnitName).empty()) {
                     if (o.dryRun) {
-                        s.did("register the window's login item " + std::string(kWindowUnitName) + " (Nexus starts "
+                        s.did("register the window's login item " + std::string(kWindowUnitName) + " (nexus starts "
                               "hidden in each Wayland session)");
                     } else if (!ports.registerItem(clientFile, kWindowUnitName, &why)) {
                         return s.fail(kExitFailed, "the window's login item did not load: " + why);
                     } else {
-                        s.did("loaded the window's login item: Nexus starts hidden in each Wayland session, and now if "
+                        s.did("loaded the window's login item: nexus starts hidden in each Wayland session, and now if "
                               "one is up");
                     }
                 }
@@ -1217,7 +1217,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                           lastLines(done.out, 3) + "): bind Alt-` to `" + toggle + "` in Settings, "
                                           "Keyboard, Custom Shortcuts, and run setup again");
                     }
-                    s.did("bound Alt-` in GNOME to `" + toggle + "` (Settings, Keyboard, Custom Shortcuts: Nexus)");
+                    s.did("bound Alt-` in GNOME to `" + toggle + "` (Settings, Keyboard, Custom Shortcuts: nexus)");
                 }
                 // GNOME's own window keys are taken before any window sees them, so nexus takes back the two it binds
                 // as on a Mac: Alt-` (GNOME's next window of the same app; Super-` keeps doing that) and Alt-Escape,
@@ -1282,7 +1282,7 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 const Run a = ports.run({"reg.exe", "add", kRunKey, "/v", kRunValue, "/t", "REG_SZ", "/d", quoted, "/f"},
                                         cwd, true);
                 if (a.code != 0) return s.fail(kExitFailed, "reg.exe add " + std::string(kRunKey) + ": " + lastLines(a.out, 3));
-                s.did("put the window in " + std::string(kRunKey) + " as " + kRunValue + ": Nexus starts hidden at login");
+                s.did("put the window in " + std::string(kRunKey) + " as " + kRunValue + ": nexus starts hidden at login");
             }
         }
         const Run t = ports.run({"tasklist.exe", "/FI", "IMAGENAME eq nexus.exe", "/NH"}, cwd, true);
@@ -1305,18 +1305,18 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     const std::string_view product = accounts::productName(o.harness);
     const std::string harness = product.empty() ? o.harness : std::string(product);
     if (ctx.wsl) {
-        r.out.push_back("next: press Alt-` (Alt and the key left of 1) to show Nexus, and sign in to your " + harness +
+        r.out.push_back("next: press Alt-` (Alt and the key left of 1) to show nexus, and sign in to your " + harness +
                         " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
     } else if (ctx.macos) {
         if (o.loginItem && defaultDir) {
-            r.out.push_back("next: press Command-` (the key left of 1) to show Nexus, and sign in to your " + harness +
+            r.out.push_back("next: press Command-` (the key left of 1) to show nexus, and sign in to your " + harness +
                             " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
         } else {
             r.out.push_back("next: open " + dir + "/current/Nexus.app, press Command-` (the key left of 1), and sign in"
                             " to your " + harness + " account (" + acct + ") in the card it shows.");
         }
     } else if (ctx.window && o.loginItem && defaultDir) {
-        r.out.push_back("next: press Alt-` (Alt and the key left of 1) to show Nexus, and sign in to your " + harness +
+        r.out.push_back("next: press Alt-` (Alt and the key left of 1) to show nexus, and sign in to your " + harness +
                         " account (" + acct + ") in the card it shows. That is all; then type to your AI there.");
     } else if (ctx.window && defaultDir) {
         // --no-login-item: nothing starts the window, so it is started by hand, and the hotkey setup bound (or named
@@ -1330,9 +1330,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                         ") in the card it shows.");
     } else {
         r.out.push_back("next: this machine runs the server only (this build has no window). On your Mac, ask your AI to "
-                        "connect Nexus to `" + (ctx.hostName.empty() ? std::string("this machine") : ctx.hostName) +
+                        "connect nexus to `" + (ctx.hostName.empty() ? std::string("this machine") : ctx.hostName) +
                         "` (docs/setup.md, Linux, step 4), then sign in to your " + harness +
-                        " account (" + acct + ") in the card Nexus shows.");
+                        " account (" + acct + ") in the card nexus shows.");
         if (serverItem)
             r.out.push_back("to keep it running while you are logged out: `loginctl enable-linger` (the one step that "
                             "may ask for your password)");
@@ -1531,7 +1531,7 @@ std::string help() {
            "     registers nothing and starts the server from this session\n"
            "     inside WSL: no systemd, no login item for the server (the window's relay starts it); and the\n"
            "     Windows window (--window, its build's nexus.exe) put in the person's Run key and started\n"
-           "  7. confirm SERVING, and print the person's one step: the sign-in in Nexus's window\n"
+           "  7. confirm SERVING, and print the person's one step: the sign-in in nexus's window\n"
            "  --harness mock: the Mock provider, a scripted AI for testing with no AI account, no network and no cost\n"
            "     (docs/setup.md, \"Testing without an AI account\"); its account defaults to mock (mock@localhost), and\n"
            "     --auto-sign-in makes its sign-in complete with no click, for unattended runs\n"

@@ -171,7 +171,7 @@ process. Compile and test jobs should run at low priority (`nice -n 15`) so inte
 
 `ui_palette` accepts `accent`, `accentWeak`, `textSelection`, `accentText`, `accentHover`, `accentPress`, `success`,
 `warning`, `danger`, `bg0`…`bg4`, `bgViewport`, `line1`…`line3`, `text1`…`text4`, `textInverse`, `hudFill`, `hudBorder`,
-and `axisX`…`axisW`. Overrides apply after the Nexus theme. Terminal fonts use `ui_fonts.mono` and
+and `axisX`…`axisW`. Overrides apply after the nexus theme. Terminal fonts use `ui_fonts.mono` and
 `ui_style.terminal_size`; terminal application escape sequences still control their own colors.
 
 Sizes are logical points before zoom unless the name says percent, em, lines, scale, ratio or fraction. Font weights
@@ -371,7 +371,7 @@ next frame: `nexus ui set ui_flags.mac_mode false --who <person> --ai <name>` (a
 ui_flags.mac_mode ...` to go back). Setup asks (`docs/setup.md`). It changes nothing on macOS or iPad, and nothing in a
 terminal tab, whose Control and Alt are the shell's.
 
-Nexus's own chords are on Alt in both modes and come first, exactly as Command's do on macOS, so where a chord is both
+nexus's own chords are on Alt in both modes and come first, exactly as Command's do on macOS, so where a chord is both
 nexus's and a Mac editing key, nexus's wins on every platform. "Elsewhere" is a field where no window chord binds
 the key (the find bar or a dialog with no tabs open, a native tab's text area). The prompt's copy, cut and paste keys
 are `ui_keys` (`copy`, `cut`, `paste`): on `Command` they follow the mode on a PC, Alt's with it and Control's
@@ -557,7 +557,7 @@ Everything it shows is config under `help`, read the next time it opens, with no
 | `help.groups` | `_HELP_GROUPS` | The groups, in order: `{"title": ..., "items": [row ids], "section": id}` (`section` optional: the first section). A row id is a command (`/clear`) or a key row (`send_now`, `stop`, `find_open`, ...), and a group may mix them. Rows no group names show in a last group, `more_title`. |
 | `help.sections` | one, untitled | Each section's `id` and `title`, in order; a section with an empty title draws no heading. |
 | `help.dim` | `0.5` | How dark the window goes behind the popup, 0 (none) to 1 (black). |
-| `help.banner` | `false` | The Nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
+| `help.banner` | `false` | The nexus banner (`docs/nexus-banner.png`, carried in the program) at the top in place of the title; `false` shows the title text. |
 | `help.title`, `help.intro`, `help.close_text`, `help.more_title` | | The words. An empty intro is made from the send key. |
 | `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
@@ -566,7 +566,7 @@ Everything it shows is config under `help`, read the next time it opens, with no
 
 What the sheet lists, and how it names keys:
 
-- **What a person uses.** Slash commands and keys are for using Nexus; configuring it is done by talking with your AI
+- **What a person uses.** Slash commands and keys are for using nexus; configuring it is done by talking with your AI
   (Glenn, 2026-12-02: "I want to make the way we configure nexus to be TALKING WITH YOUR AI", "using nexus via slash
   and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is the UI"; "Secrets are handled by
   talking with you. That's configuration." "Same with fleet."). `/account` and `/secrets` work when typed and are not
@@ -622,7 +622,7 @@ terminal, or a tab type that declares `close`; nothing on the dashboard or an AI
 
 Not configurable today, and listed as fixed: the prompt's own editing keys (Shift-Return for a new line, Option-arrows,
 Option-delete, Up and Down, Command-C/X/V: Prax's text editing), Tab completing a model, effort or email,
-double-click to quote, and Command-Q (macOS's own Quit, which Nexus turns into hide). Slash commands are renamed,
+double-click to quote, and Command-Q (macOS's own Quit, which nexus turns into hide). Slash commands are renamed,
 added or taken out by editing the rules (`_COMMANDS`, `_COMMAND_HELP` in `policy/rules/client/window.star`), not by a
 setting; `command_help` adds or rewords a line.
 

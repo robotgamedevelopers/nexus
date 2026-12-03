@@ -85,7 +85,7 @@ int nexusLinkRelayMain(int argc, char** argv) {
         if (isWsl1(text)) {
             const char* distro = std::getenv("WSL_DISTRO_NAME");
             std::fprintf(stderr, "nexus-link-relay: %s\n",
-                         wsl1Refusal(distro ? distro : "", "quit Nexus and start it again").c_str());
+                         wsl1Refusal(distro ? distro : "", "quit nexus and start it again").c_str());
             return 3;
         }
     }

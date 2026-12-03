@@ -1306,7 +1306,7 @@ void busContinuation(Server& s, const std::string& dir, const std::string& fake)
     const std::string all = readFile(dir + "/sends");
     const std::string start = sends + "send 5:\n";
     const std::string finish = "\n\n2 messages from other AIs waited for you. They are given here together, oldest first, "
-        "each with the time it was sent. Nexus does not decide whether a later one replaces an earlier one: each stands "
+        "each with the time it was sent. nexus does not decide whether a later one replaces an earlier one: each stands "
         "as written, unless its own words say otherwise.\n\n[1 of 2]\n" + fresh + "\n\n[2 of 2]\n" + queued + "\n";
     CHECK(all.starts_with(start) && all.ends_with(finish));
     if (!all.starts_with(start) || !all.ends_with(finish)) return;

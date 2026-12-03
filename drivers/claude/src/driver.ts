@@ -645,7 +645,7 @@ export class Driver {
     private quit(code: number): void {
         this.ended = true;
         this.cancelAsk();
-        this.cancelMail('The Nexus driver ended.');
+        this.cancelMail('The nexus driver ended.');
         const harness = this.harness;
         const close = (): void => {
             this.prompts.close();
@@ -673,27 +673,27 @@ export class Driver {
      */
     private async sendMail(generation: number, args: PeerMessage | {action: string}) {
         if (this.ended || generation !== this.generation)
-            return {receipt: '', error: 'Send from a live Nexus session; this one has ended.'};
+            return {receipt: '', error: 'Send from a live nexus session; this one has ended.'};
         const nonce = randomUUID().replaceAll('-', '');
         let msg: {kind: 'bus-query'; turn: number; nonce: string; action: string} | ({kind: 'bus-send'; turn: number; nonce: string} & PeerMessage);
         if ('action' in args) {
             const t = this.current();
             if (!this.nativeBus || !t || t.stopping)
-                return {receipt: '', error: 'Send from an active turn on a Nexus server with native messaging.'};
+                return {receipt: '', error: 'Send from an active turn on a nexus server with native messaging.'};
             if (!this.busStatus) return {receipt: '', error: 'Bus status unavailable on this server.'};
             msg = {kind: 'bus-query' as const, turn: t.turn, nonce, action: args.action};
         } else {
             if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true) {
                 this.record('bus-refused');
-                return {receipt: '', error: 'Send from a live Nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
+                return {receipt: '', error: 'Send from a live nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
             }
             msg = {kind: 'bus-send' as const, turn: this.lastTurn, nonce, ...args};
         }
         if (Buffer.byteLength(encode(msg)) > 1024 * 1024)
-            return {receipt: '', error: 'This message exceeds the Nexus driver line limit.'};
+            return {receipt: '', error: 'This message exceeds the nexus driver line limit.'};
         return new Promise<{receipt: string; error: string}>(resolve => {
             const timer = setTimeout(() => {
-                finish({receipt: '', error: 'Nexus did not confirm delivery in time.'});
+                finish({receipt: '', error: 'nexus did not confirm delivery in time.'});
             }, 30000);
             const finish = (result: {receipt: string; error: string}) => {
                 clearTimeout(timer);

@@ -338,7 +338,7 @@ void before() {
     // The one program (docs/builds.md "One program"): the grant is to its application, Nexus.app, named as such.
     auto app = health::before(s[0], files, "/Users/me", w.tablePath,
                               "/Users/me/.nexus/server/builds/abc/Nexus.app/Contents/MacOS/Nexus");
-    CHECK(app && has(app->fix, "turn on Nexus (/Users/me/.nexus/server/builds/abc/Nexus.app)"));
+    CHECK(app && has(app->fix, "turn on nexus (/Users/me/.nexus/server/builds/abc/Nexus.app)"));
     files.places["/Volumes/data/ai/juno"] = health::Place::NetworkVolume;
     v = health::before(s[0], files, "/Users/me", w.tablePath, "");
     CHECK(v && has(v->fix, "Network Volumes"));
@@ -437,7 +437,7 @@ void judge() {
     // The night of 2026-11-29: the launcher's hello with no features, then its refusal. The refusal is the reason; the
     // limit is never blamed.
     Verdict v = j(juno, output({R"({"kind":"hello","protocol":1,"harness":"grok","features":[]})",
-        R"({"kind":"error","code":"other","cause":"Nexus driver policy: git could not read the configured friend definition or home revision","fix":"Check the server profile with nexus_policy check and retry."})"}, false, 256));
+        R"({"kind":"error","code":"other","cause":"nexus driver policy: git could not read the configured friend definition or home revision","fix":"Check the server profile with nexus_policy check and retry."})"}, false, 256));
     CHECK(v.state == Readiness::NotReady);
     CHECK(has(v.reason, "git could not read the configured friend definition"));
     CHECK(!has(v.reason, "limit"));

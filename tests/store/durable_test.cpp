@@ -848,7 +848,7 @@ void test_native_bus_held() {
         CHECK(ds.find(bo) && ds.find(bo)->info.aiName == "bo" && ds.find(bo)->busPrompts.size() == 1);
         CHECK(driver.given.empty());
         const auto queued = hub.busDelivery(1, first);
-        CHECK(queued.starts_with("QUEUED since 2025-12-01T12:03:07Z: Nexus holds it.") &&
+        CHECK(queued.starts_with("QUEUED since 2025-12-01T12:03:07Z: nexus holds it.") &&
               has(queued, "bo's account w is signed out"));
         // A retry of the same send is the same message, held once.
         CHECK(hub.sendBus(1, std::string(32, 'a'), "bo", "Plan", "Stop the build.", {}, why) == first);
@@ -889,7 +889,7 @@ void test_native_bus_held() {
         clock += 1000;
         hub.busWakeFailed(bo, {driver.given[0]});
         CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn. "
-              "WAKE FAILED at 2025-12-01T12:03:10Z: bo's driver could not be started for it; Nexus starts it again for "
+              "WAKE FAILED at 2025-12-01T12:03:10Z: bo's driver could not be started for it; nexus starts it again for "
               "what waits.");
         clock += 1000;
         hub.busWritten(bo, "2 messages from other AIs waited for you.\n\n[1 of 2]\n" + driver.given[0] + "\n\n[2 of 2]\n" +
@@ -965,17 +965,17 @@ void test_native_bus_outside() {
         CHECK(relay.to == "outside" && relay.replyTo == "1730800000000-0");
         relay = {};
         CHECK(hub.sendBus(1, nonce, "outside", "Re", "Yes.", "nx-2-" + std::string(32, 'a'), why, &relay).empty());
-        CHECK(has(why, "Reply to an AI outside Nexus with the message bus id") && relay.to.empty());
+        CHECK(has(why, "Reply to an AI outside nexus with the message bus id") && relay.to.empty());
         // In neither list: refused, with why and what to do.
         CHECK(hub.sendBus(1, nonce, "stranger", "Hello", "Hi.", {}, why, &relay).empty());
-        CHECK(has(why, "stranger is not an AI of this Nexus and not in your message bus roster") &&
+        CHECK(has(why, "stranger is not an AI of this nexus and not in your message bus roster") &&
               has(why, "nexus_bus_status who") && relay.to.empty());
         // nexus/<name> is the Nexus AI <name>, delivered here; nexus/ before a name that is not one is refused.
         const auto receipt = hub.sendBus(1, nonce, "nexus/bo", "Hello", "Hi bo.", {}, why, &relay);
         CHECK(receipt == "nx-1-" + nonce && why.empty() && relay.to.empty());
         CHECK(ds.find(2) && ds.find(2)->info.aiName == "bo" && ds.find(2)->busPrompts.size() == 1);
         CHECK(hub.sendBus(1, std::string(32, 'd'), "nexus/outside", "Hello", "Hi.", {}, why, &relay).empty());
-        CHECK(has(why, "No Nexus AI here is named outside") && relay.to.empty());
+        CHECK(has(why, "No nexus AI here is named outside") && relay.to.empty());
         CHECK(hub.sendBus(1, std::string(32, 'd'), "nexus/ada", "Hello", "Hi.", {}, why, &relay).empty());
         CHECK(has(why, "Choose another AI"));
         for (const auto* slashed : {"a/b", "nexus/", "nexus/a/b", "/bo", "outside/"}) {
@@ -990,7 +990,7 @@ void test_native_bus_outside() {
         CHECK(hub.sendBus(1, std::string(32, 'f'), "outside", "Hello", "Hi.", {}, why, nullptr).empty());
         CHECK(has(why, "cannot send on the message bus"));
         // who names the AIs outside Nexus that ada can reach.
-        CHECK(has(hub.busStatus(1, "who"), "outside\toutside Nexus"));
+        CHECK(has(hub.busStatus(1, "who"), "outside\toutside nexus"));
         // The relay's note: none, then written, then read.
         CHECK(!hub.busRelayNoted(1, nonce));
         CHECK(hub.noteBusRelay(1, nonce, &why));

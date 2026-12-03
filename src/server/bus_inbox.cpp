@@ -155,7 +155,7 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
             // Retained and synced: the envelope is the receipt, and the store is not touched.
             if (slashed)
                 reportBus(recipient + ": refused message " + message.id + " from " + message.from +
-                          ": a name outside Nexus never holds '/'");
+                          ": a name outside nexus never holds '/'");
             errors_.erase(recipient);
             return BusAccept::Admit;
         }

@@ -86,7 +86,7 @@ func registryGrant(args []string) (string, error) {
 	plain := func(v string) bool { return v != "" && !strings.HasPrefix(v, "-") }
 	for _, a := range args {
 		if serverFlag.MatchString(a) {
-			return "", errors.New("nova-config: --pg, --actor and --output are set by Nexus, never by an AI")
+			return "", errors.New("nova-config: --pg, --actor and --output are set by nexus, never by an AI")
 		}
 	}
 	if len(args) == 0 {

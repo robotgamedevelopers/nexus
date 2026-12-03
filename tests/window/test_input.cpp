@@ -4924,7 +4924,7 @@ void hideModeKeepsOnlyProseKinds() {
         CHECK(keeps(EntryKind::Notice, "**Session info**\n\n- **AI:** ada", hide, true));
         CHECK(keeps(EntryKind::Notice, "Unknown model ` gpt `. The choices: ` opus `.", hide, true));
         CHECK(keeps(EntryKind::Notice, "Ada's driver reports: the harness exited.", hide));
-        CHECK(keeps(EntryKind::Notice, "Sign in to ada@example.test in Nexus before sending a prompt.", hide));
+        CHECK(keeps(EntryKind::Notice, "Sign in to ada@example.test in nexus before sending a prompt.", hide));
         CHECK(keeps(EntryKind::Notice, "Switched to ada@example.test (work)", hide));
         CHECK(keeps(EntryKind::Notice, "Switched to model claude-sonnet-5", hide));
     }
@@ -11462,7 +11462,7 @@ int main(int argc, char** argv) {
             session->info = {"f1", "codex", name, "model-a", ""};
             session->info.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"]}})";
             if (signedOut) session->entries.push_back(std::make_shared<sync::SessionEntry>(
-                EntryKind::Notice, "Signed out of b in Nexus."));
+                EntryKind::Notice, "Signed out of b in nexus."));
             link.state.phase = sync::LinkPhase::Connected;
             link.state.loopback = true;
             link.state.sessions = sync::Sessions({session});

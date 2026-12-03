@@ -151,8 +151,8 @@ std::string relayEnded(const std::string& broken, unsigned long code, const std:
         std::transform(lowered.begin(), lowered.end(), lowered.begin(),
                        [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
         if (lowered.find("distribu") != std::string::npos)
-            return "WSL has no Linux distribution, so Nexus cannot start its link there. Install one with `wsl --install "
-                   "-d Ubuntu` in PowerShell, set it up as docs/setup.md says, then open Nexus again. WSL said: \"" +
+            return "WSL has no Linux distribution, so nexus cannot start its link there. Install one with `wsl --install "
+                   "-d Ubuntu` in PowerShell, set it up as docs/setup.md says, then open nexus again. WSL said: \"" +
                    text + "\"" + exit;
         return "nexus-link-relay did not start in WSL2: its output began with text, not the relay's hello: \"" + text +
                "\"" + exit + (lastLine.empty() ? std::string() : ": " + lastLine) + install;

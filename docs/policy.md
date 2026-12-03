@@ -1,4 +1,4 @@
-# Customizing Nexus in your fork
+# Customizing nexus in your fork
 
 The window and server each run Starlark locally. Edit the files under `policy/rules/` in your fork, preview
 an event, apply the revision on the machine running that side, and commit the files. The server uses the new revision on its next event. The window picks it up at a frame boundary after its background reader compiles it. Client decisions work when the server is offline.
@@ -34,7 +34,7 @@ Then apply on the machine running the corresponding host:
 build/nexus-policy apply client policy/rules
 build/nexus-policy apply server policy/rules
 git add policy/rules
-git commit -m "Customize Nexus policy"
+git commit -m "Customize nexus policy"
 ```
 
 Each apply compiles that side's entry point and imports. It atomically replaces
@@ -216,7 +216,7 @@ Use UI Events physical codes such as `Backquote`, `KeyJ` and `F8`. In-window sho
 continue to use logical key names. Applying a client profile updates the global binding.
 
 The legacy `lock` event and `lock_idle_minutes` value are retained for compatibility with the isolated lock
-component. The live desktop client does not read them: the signed-in OS session is sufficient, and Nexus adds
+component. The live desktop client does not read them: the signed-in OS session is sufficient, and nexus adds
 no unlock prompt or idle relock ([security](security.md)).
 
 Type `/help` in an AI tab, or press Command-? on any tab (Alt+Shift+/ on Linux and Windows, where the sheet names keys as a PC keyboard prints them), to open the help sheet: a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keys in groups by function, flowing down balanced columns (one when the window is narrow), one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live with `Nexus ui set`. A fork can reword or add command rows with the client config's `command_help` map.
@@ -323,7 +323,7 @@ reservation taken inside the wall opens its `gate`, `all` and slot locks there t
 and Codex's profile grant it (`drivers/rpc/nexus_rpc/account_runtime.py` `nova_reserve_dir`), and Claude's sandbox
 (`drivers/claude/src/wall.ts` `novaReserveDir`); a machine without one gets nothing more, since making it would need
 `/var/tmp` itself. The nova-reserve stand-in steers only `set` to nexus_reserve (`policy/nova_steer.py`): `run` and
-`status`, from the AI or from a test or a Makefile it runs, reach the real nova-reserve, so a build inside Nexus takes a
+`status`, from the AI or from a test or a Makefile it runs, reach the real nova-reserve, so a build inside nexus takes a
 slot in the host's one ledger, counted with every other build on the machine, and runs inside the same wall.
 
 - Codex, for an AI that is not limited (`drivers/rpc/nexus_rpc/codex_account.py`): its permission profile reads
@@ -542,7 +542,7 @@ carries `text`. A client `draft` replaces the current draft. A final `send` or `
 `text`. An empty list consumes the input. The server validates the entire plan before acting and commits its
 changes together with the request acknowledgement. The client accepts a single `sign_out` operation for Enter on
 the exact draft `/logout`. It targets the account the server confirmed for this conversation. The command stays in the
-window when queued or unsupported. Sign-out removes the selected Nexus login and returns the AI tab to its sign-in card. An active turn or browser sign-in must finish first. Stop, credential input and sign-in take dedicated engine paths.
+window when queued or unsupported. Sign-out removes the selected nexus login and returns the AI tab to its sign-in card. An active turn or browser sign-in must finish first. Stop, credential input and sign-in take dedicated engine paths.
 
 The shipped modules are `client/window.star`, `server/conversation.star` and `server/sessions.star`. Add modules in
 your fork, import them from an entry point, and check the imports in with the config. For a complete registration
@@ -655,12 +655,12 @@ drivers file's `friend <name> <harness>` lines and `{friend}` argument still rea
 
 A [driver startup](#claude-driver-startup) profile is read the old way too, for one release: its `policy.star`
 gets the AI's name as `context["friend"]` beside `context["ai"]`, and a `config.json` that keeps the AIs' settings
-under `"friends"` reads them as `"ais"` as well (`"ais"` wins when both are there). Nexus writes only the new names;
+under `"friends"` reads them as `"ais"` as well (`"ais"` wins when both are there). nexus writes only the new names;
 rename them in the profile before the release after.
 
 ## Install and use
 
-On the server, install the policy host once with Python 3.11 or newer. From the Nexus checkout:
+On the server, install the policy host once with Python 3.11 or newer. From the nexus checkout:
 
 ```sh
 runtime="$HOME/.nexus/server/policy-runtime"
@@ -691,7 +691,7 @@ To carry the AI roster too, copy the applied `accounts.json` and `ais.json` from
 `nexus-server config path` into your profile. These files contain the account names and links. On a new machine,
 adapt the instance machine and directory, install the driver binding, then use the normal `config check` and
 `config reload` workflow for the two files. An exported roster is a snapshot. Changes to those two copies take
-effect when applied to the server configuration. Each machine signs in through Nexus.
+effect when applied to the server configuration. Each machine signs in through nexus.
 
 
 ### The command table
@@ -700,10 +700,10 @@ Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work" and 
 commands and which ones MUST wowrk even when out of credits."; of the ones that need the model, "I'd prefer if you
 just queue these up or discard them. I don't need chatty responses."
 
-A command Nexus itself answers, or one that changes the conversation's own settings, runs in every state: out of
+A command nexus itself answers, or one that changes the conversation's own settings, runs in every state: out of
 credits, signed out (with the sign-in card put aside, as it is for typing anything), and while the AI works. It is never
 sent to the AI as a prompt. Only a command that needs the model to do work may wait, with no notice: it goes as any
-prompt does. None of Nexus's own needs the model. A line starting with `/` that is not in the table goes to the AI as
+prompt does. None of nexus's own needs the model. A line starting with `/` that is not in the table goes to the AI as
 any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/client/window.star`: the
 window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
@@ -757,11 +757,11 @@ nothing in the transcript (Glenn, 2026-11-30: "I don't want the model change stu
 ("model: claude-opus-5-5, effort medium"), and mid-turn it applies from the next turn. Input it does not know is refused
 in one line that lists the choices, and nothing changes.
 
-`/compact` asks the model for nothing: it releases the provider session and starts the next turn from Nexus's own
+`/compact` asks the model for nothing: it releases the provider session and starts the next turn from nexus's own
 bounded transcript handoff. `/goal <text>` stores the goal (a setting) and sends its text as the person's prompt, so
 while out of credits that prompt is the check, as any prompt of the person's is. `/usage` while out of credits shows
-what the server already knows of the account; Nexus sends no usage request of its own to the provider for it (AGENTS.md,
-"Nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
+what the server already knows of the account; nexus sends no usage request of its own to the provider for it (AGENTS.md,
+"nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
 `/usage` or by switching a session to the account, at most once per five minutes per account, and once more after the
 account's reset time arrived). There is no `/status`: that is a harness's command, and passes to the AI.
 
@@ -778,7 +778,7 @@ The stock server message handler implements `/model`, `/effort`, `/compact` and 
 The first two list choices or accept a value from the session's harness catalog. Switching
 models resets the effort to the new model's default. Clearing retains the AI, account
 and model settings. Compaction releases the provider session and starts the next turn with
-Nexus's bounded transcript handoff. Compaction requires an idle conversation. Clearing stops the current turn, retires its driver, and discards prompts already waiting in that conversation.
+nexus's bounded transcript handoff. Compaction requires an idle conversation. Clearing stops the current turn, retires its driver, and discards prompts already waiting in that conversation.
 When signed out, the stock client clears its own visible messages on `/clear`.
 
 `/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.
@@ -879,7 +879,7 @@ one thing:
 | Blue, pulsing (one cell per active agent) | Busy, Working | The AI is at work: a turn open or about to open, prompts waiting for it, sub-agents running, or its harness's own work. |
 | Solid red cell, steady | Down | Broken, or held for you: the driver crashed, will not start or has no login, the last turn ended in an error or a limit, or work is held behind a model limit for your choice (`modelLimitPending`, also after a server restart). |
 | Red, pulsing (a slow breathe from a dimmer red up to the down red) | CreditsCheck | Out of credits, and a turn runs to check whether they are back (below, "Out of credits"). When it ends still out, the cell is the steady red again. |
-| Hollow outline, the idle cell's size and place, a 1.5 pt stroke in the prompt fill, steady | Lost | Nexus does not know right now: the server has not been heard for 6 s (`kQuietMs`), the link is down, or no state holds the session yet. What the window holds is stale, so it is drawn as neither grey nor blue. |
+| Hollow outline, the idle cell's size and place, a 1.5 pt stroke in the prompt fill, steady | Lost | nexus does not know right now: the server has not been heard for 6 s (`kQuietMs`), the link is down, or no state holds the session yet. What the window holds is stale, so it is drawn as neither grey nor blue. |
 
 A link quiet for less than 6 s (mosh's heartbeat is every 3 s) keeps the state last heard, so a working AI stays blue
 through a short gap and turns to the outline only once the link is lost. A change of state never flickers: the new look

@@ -187,18 +187,18 @@ the driver refuses to start with a `no-credential` error naming the file. With t
 nexus-server config sign-in main
 ```
 
-Replace `main` with the account linked to the AI. Follow the sign-in in Nexus, select the AI’s tab, type
+Replace `main` with the account linked to the AI. Follow the sign-in in nexus, select the AI’s tab, type
 a message and use the send shortcut for your profile. The server reports the result of sign-in to the command.
 See [accounts and AIs](accounts.md) for configuration.
 
-If this machine also hosts Nova services, Nexus can run its Sprint scheduler, workers and other configured
+If this machine also hosts Nova services, nexus can run its Sprint scheduler, workers and other configured
 programs while every client is closed. Check the server's children with `nexus-server services status`.
 [Select services and transfer an existing installation](service-migration.md).
 
-Edit `policy/rules/client.star`, `server.star` and their JSON config in your Nexus fork. Both hosts run their own
+Edit `policy/rules/client.star`, `server.star` and their JSON config in your nexus fork. Both hosts run their own
 rules. Preview a change with `build/nexus-policy preview`, then use `apply` to pick it up at the next decision
 without rebuilding or restarting. The window application defines shortcuts, panels and tab registrations. The server application creates sessions, handles messages and selects accounts after a usage limit. See [wiring plugins in a fork](plugins.md) for the native and Starlark registration APIs.
-The driver launcher can load each AI's live nova-config definition, opening prompt and home documents. The Claude driver applies them on fresh and resumed sessions. See [customizing Nexus in your fork](policy.md).
+The driver launcher can load each AI's live nova-config definition, opening prompt and home documents. The Claude driver applies them on fresh and resumed sessions. See [customizing nexus in your fork](policy.md).
 
 Model and effort can be set in the drivers file and
 changed between turns. Build and test it:

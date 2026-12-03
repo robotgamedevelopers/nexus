@@ -1,4 +1,4 @@
-"""Roadmap operations from the helper packaged beside Nexus: document contents, or paths in the AI's project."""
+"""Roadmap operations from the helper packaged beside nexus: document contents, or paths in the AI's project."""
 from .tool_helper import call as call_helper
 
 NAME = "nexus_roadmap"

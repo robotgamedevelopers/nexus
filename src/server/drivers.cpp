@@ -1210,7 +1210,7 @@ std::string Drivers::retireForSignOut(const std::string& account) {
     for (auto& [id, slot] : slots_)
         if (slot.sup.driverAccount() == account && slot.sup.phase() == Phase::Idle &&
                 !run(id, slot.sup.retireIdleLogin(now), now, false))
-            return "Nexus could not retire the driver for " + account + ". Check the server and retry /logout.";
+            return "nexus could not retire the driver for " + account + ". Check the server and retry /logout.";
     return {};
 }
 
@@ -1807,7 +1807,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 mail_.push_back({id, p.pid, *send});
             } else {
                 tell(p, driver::encode(driver::BusResult{send->nonce, {},
-                    "Send from a live Nexus session, after its last turn and not while it is being stopped."}).line, now);
+                    "Send from a live nexus session, after its last turn and not while it is being stopped."}).line, now);
             }
             continue;
         }

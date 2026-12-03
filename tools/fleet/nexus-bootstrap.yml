@@ -1,5 +1,5 @@
 ---
-- name: Install the approved Nexus server release for the target login
+- name: Install the approved nexus server release for the target login
   hosts: all
   gather_facts: true
   gather_subset: [min]

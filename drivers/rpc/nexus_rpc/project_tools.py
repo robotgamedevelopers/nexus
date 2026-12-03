@@ -20,7 +20,7 @@ from .git_grant import SOCKET_ROOT
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
-TOOL = {"name": COMMAND, "description": "Run a shell command in your home, the assigned project, with write access: read and edit files, git commit, pull and push, build and test here. Your harness's own shell and file tools may be off in Nexus; this one is not.",
+TOOL = {"name": COMMAND, "description": "Run a shell command in your home, the assigned project, with write access: read and edit files, git commit, pull and push, build and test here. Your harness's own shell and file tools may be off in nexus; this one is not.",
         "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}},
                         "required": ["command"], "additionalProperties": False}}
 
@@ -598,7 +598,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
     if admin:
         wall = None
     elif root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
-        raise ValueError("Project work requires the sandbox packaged with this Nexus server")
+        raise ValueError("Project work requires the sandbox packaged with this nexus server")
     setup = (({"path": await asyncio.to_thread(login_path), "reads": [], "env": {}} if admin else
               await asyncio.to_thread(room_setup, keep_out, home, routes)) if root else None)
     if setup and git_grant and not admin:

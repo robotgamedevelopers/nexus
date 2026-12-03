@@ -39,12 +39,12 @@ def native_message(args):
 
 
 def bus_reply(args):
-    """True when the reply answers a message that came over the nova-bus, not a Nexus-native one."""
+    """True when the reply answers a message that came over the nova-bus, not a nexus-native one."""
     return isinstance(args, dict) and isinstance(args.get("reply_to"), str) and re.fullmatch(BUS_ID, args["reply_to"]) is not None
 
 
 def native_args(args):
-    """A nova-bus reply sent where no nova-bus sender is granted: Nexus delivery, the id kept in the text."""
+    """A nova-bus reply sent where no nova-bus sender is granted: nexus delivery, the id kept in the text."""
     if not bus_reply(args):
         return args
     rest = {k: v for k, v in args.items() if k != "reply_to"}
@@ -54,7 +54,7 @@ def native_args(args):
 STATUS = "nexus_bus_status"
 ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery"]
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
-STATUS_TOOL = {"name":STATUS,"description":"See Nexus peers and delivery status for this conversation, or ask where a "
+STATUS_TOOL = {"name":STATUS,"description":"See nexus peers and delivery status for this conversation, or ask where a "
                "message you sent is (action delivery, with the id its send receipt gave): queued, delivered in a turn, "
                "or wake failed, with the time of each.",
                "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":ACTIONS},
@@ -76,8 +76,8 @@ def status_action(args):
         return "delivery " + args["id"]
     return args["action"] if set(args) == {"action"} else None
 
-NATIVE_TOOL = {"name": TOOL, "description": "Send to another AI: an AI of this Nexus by its name (or nexus/<name>), or an "
-               "AI outside Nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original "
+NATIVE_TOOL = {"name": TOOL, "description": "Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an "
+               "AI outside nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original "
                "chat, include its message ID.",
                "inputSchema": NATIVE_SCHEMA}
 

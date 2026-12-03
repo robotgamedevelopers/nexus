@@ -36,9 +36,9 @@ def bind_nexus_helpers(plays):
     replace_pinned(tasks, 'argv: ["{{ nova_bin_dir }}/nova-fleet", help, commit-guard]',
                 'argv: ["{{ nexus_guard_binary }}", pre-push, --help]')
     replace_pinned(tasks, "{{ nova_bin_dir }}/nova-fleet has no commit-guard",
-                "{{ nexus_guard_binary }} has no Nexus pre-push guard")
+                "{{ nexus_guard_binary }} has no nexus pre-push guard")
     replace_pinned(tasks, "run: nova-fleet install -- -e nova_tools_version=<a release with commit-guard> -l {{ inventory_hostname }}",
-                "set nexus_guard_binary to the installed Nexus release's bin/nexus-config")
+                "set nexus_guard_binary to the installed nexus release's bin/nexus-config")
     replace_pinned(role / "templates/pre-push.j2",
                 "{{ (nova_bin_dir ~ '/nova-fleet') | quote }} commit-guard --rules {{ nova_push_guard_rules | quote }} --pre-push \"$@\"",
                 "{{ nexus_guard_binary | quote }} pre-push {{ nova_push_guard_rules | quote }}")
