@@ -1,14 +1,18 @@
 """nexus's server-side driver_start policy hook. Run with python -I -m nexus_policy."""
 import argparse
 import errno
+import io
 import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 from ai_identity import HomeUnreadable, bus_grants, bus_roster, resolve
 import nova_steer
@@ -206,19 +210,102 @@ def evaluate(profile, context):
     return settings(dict(answer.items()))
 
 
-def decision(profile, context):
-    # Bound evaluation independently of the real driver's lifetime and its process
-    # limits. The worker receives only the public context on stdin.
-    run = subprocess.run([sys.executable, "-I", "-m", "nexus_policy", "_evaluate", str(profile)],
-                         input=json.dumps(context), capture_output=True, text=True, timeout=3,
-                         cwd="/", env={})
-    if run.returncode:
-        raise ValueError(run.stderr.strip()[:500] or f"policy evaluator exited {run.returncode}")
-    # The evaluator's only other stderr is its old-name notices: passed on to the server's log.
-    for line in run.stderr.splitlines()[:4]:
-        if line.startswith(OLD_NAME_NOTICE):
-            print(line[:500], file=sys.stderr)
-    return settings(json.loads(run.stdout))
+# driver_start's limits: 3 s of wall time for the whole evaluation, 2 s of CPU and (on Linux) 256 MiB of address space
+# for the process that runs it. Never raised to make a slow machine pass (decision).
+EVALUATION_SECONDS = 3
+EVALUATION_CPU_SECONDS = 2
+EVALUATION_MEMORY = 256 * 1024 * 1024
+MAX_EVALUATION_REPLY = 64 * 1024
+
+
+def evaluate_in_child(profile, context, reply):
+    """The forked child's whole life: its limits, then driver_start, its answer or its error on `reply` as one JSON
+    object. Returns the exit status; the caller leaves with os._exit, so nothing of the launcher's runs twice."""
+    import resource
+    notices = io.StringIO()
+    try:
+        # As the old fresh evaluator had them: no environment, the root as its directory. Its CPU time began at 0 at
+        # the fork, so the limit counts the evaluation alone.
+        os.environ.clear()
+        os.chdir("/")
+        resource.setrlimit(resource.RLIMIT_CPU, (EVALUATION_CPU_SECONDS, EVALUATION_CPU_SECONDS))
+        if sys.platform.startswith("linux"):
+            resource.setrlimit(resource.RLIMIT_AS, (EVALUATION_MEMORY, EVALUATION_MEMORY))
+        sys.stderr = notices
+        answer = {"answer": evaluate(profile, context)}
+        status = 0
+    except Exception as exc:
+        answer = {"error": " ".join(str(exc).splitlines())[:500]}
+        status = 1
+    answer["notices"] = [line[:500] for line in notices.getvalue().splitlines()[:4] if line.startswith(OLD_NAME_NOTICE)]
+    data = json.dumps(answer).encode()
+    while data:
+        data = data[os.write(reply, data):]
+    return status
+
+
+def decision(profile, context, seconds=EVALUATION_SECONDS, clock=time.monotonic):
+    """driver_start's answer, bounded independently of the real driver's lifetime and its process limits.
+
+    It runs in a child forked from this launcher, which has already started Python and imported Starlark: before
+    2026-12-03 each decision started a second interpreter (`python -I -m nexus_policy _evaluate`) that imported it all
+    again, 30-150 ms of the limits before driver_start's first step, and on a loaded machine that start alone ran
+    past them (the wall limit on an overloaded Studio; SIGKILL from the CPU limit on a CI runner at load 104). The
+    child's limits are the same; only the evaluation is inside them now. `clock` is time.monotonic but for a test,
+    which passes its own to reach the deadline without waiting."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    reply, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            os.close(reply)
+            status = evaluate_in_child(profile, context, write)
+        finally:
+            os._exit(status)
+    os.close(write)
+    data, finished = b"", False
+    try:
+        deadline = clock() + seconds
+        while True:
+            left = deadline - clock()
+            if left <= 0:
+                raise ValueError(f"driver_start did not finish within {seconds} seconds (the policy evaluator was "
+                                 "stopped)")
+            ready, _, _ = select.select([reply], [], [], left)
+            if not ready:
+                continue
+            chunk = os.read(reply, 65536)
+            if not chunk:
+                finished = True
+                break
+            data += chunk
+            if len(data) > MAX_EVALUATION_REPLY:
+                raise ValueError("the policy evaluator's answer is too long")
+    finally:
+        os.close(reply)
+        if not finished:
+            os.kill(pid, signal.SIGKILL)
+        _, status = os.waitpid(pid, 0)
+    if os.WIFSIGNALED(status):
+        # SIGKILL or SIGXCPU: past its CPU limit (or stopped by the system); the cause is said, never swallowed.
+        raise ValueError(f"policy evaluator exited -{os.WTERMSIG(status)}"
+                         + (f" (stopped at its {EVALUATION_CPU_SECONDS} s CPU limit, or by the system)"
+                            if os.WTERMSIG(status) in (signal.SIGKILL, signal.SIGXCPU) else ""))
+    try:
+        answer = json.loads(data)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        raise ValueError(f"policy evaluator exited {os.waitstatus_to_exitcode(status)} without an answer")
+    # The evaluator's only other output is its old-name notices: passed on to the server's log.
+    for line in answer.get("notices", [])[:4]:
+        print(str(line)[:500], file=sys.stderr)
+    if "error" in answer or os.waitstatus_to_exitcode(status):
+        raise ValueError(str(answer.get("error") or "")[:500] or
+                         f"policy evaluator exited {os.waitstatus_to_exitcode(status)}")
+    return settings(answer.get("answer"))
 
 
 def cli():
@@ -404,16 +491,4 @@ def cli():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["_evaluate"] and len(sys.argv) == 3:
-        import resource
-        try:
-            resource.setrlimit(resource.RLIMIT_CPU, (2, 2))
-            if sys.platform.startswith("linux"):
-                memory = 256 * 1024 * 1024
-                resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-            print(json.dumps(evaluate(sys.argv[2], json.load(sys.stdin))))
-        except Exception as exc:
-            print(" ".join(str(exc).splitlines())[:500], file=sys.stderr)
-            sys.exit(1)
-    else:
-        sys.exit(cli())
+    sys.exit(cli())
