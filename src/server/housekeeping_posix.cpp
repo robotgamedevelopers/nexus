@@ -329,9 +329,10 @@ std::vector<Space> spaces(const std::vector<std::string>& paths) {
 
 // The run's watch on the process that started it: once that is gone (this process handed to another parent), the run
 // ends at once, whatever step it is in, so no run outlives a server that ended without ending it (Server::houseEnd).
-// A removal cut here is finished by the next run (Kind::Leftover).
-static void watchParent() {
-    const pid_t parent = ::getppid();
+// The server names itself (--parent, kParentFlag), so a server gone before the run got here is seen too; a run started
+// without it (a launchd or systemd timer, a play) watches the parent it found. A removal cut here is finished by the
+// next run (Kind::Leftover).
+static void watchParent(pid_t parent) {
     std::thread([parent] {
         while (::getppid() == parent) std::this_thread::sleep_for(std::chrono::milliseconds(200));
         constexpr char kGone[] = "nexus-server housekeep-run: the server that started this run is gone; ending it\n";
@@ -340,8 +341,18 @@ static void watchParent() {
     }).detach();
 }
 
-int runMain(const std::vector<std::string>& args, const std::string& dir, std::uint64_t holdMs) {
-    watchParent();
+int runMain(const std::vector<std::string>& given, const std::string& dir, std::uint64_t holdMs) {
+    // --parent <pid>: taken off before the run's own arguments are read.
+    std::vector<std::string> args;
+    pid_t parent = ::getppid();
+    for (std::size_t i = 0; i < given.size(); ++i) {
+        if (given[i] == kParentFlag && i + 1 < given.size()) {
+            parent = static_cast<pid_t>(std::strtol(given[++i].c_str(), nullptr, 10));
+            continue;
+        }
+        args.push_back(given[i]);
+    }
+    watchParent(parent);
     Settings settings;
     bool dryRun = false;
     std::string reason, why;

@@ -61,7 +61,8 @@ std::string readFile(const std::string& path) {
 
 bool alive(pid_t pid) { return ::kill(pid, 0) == 0 || errno != ESRCH; }
 
-// `args` as a child with `env` added to this process's environment, its output and errors to `log`.
+// `args` as a child with this process's environment, each of `env` (NAME=value) in place of any of the same name, its
+// output and errors to `log`.
 pid_t spawn(const std::vector<std::string>& args, const std::vector<std::string>& env, const std::string& log) {
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
@@ -69,7 +70,13 @@ pid_t spawn(const std::vector<std::string>& args, const std::vector<std::string>
     posix_spawn_file_actions_addopen(&files, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
     posix_spawn_file_actions_adddup2(&files, 1, 2);
     std::vector<std::string> a = args, e;
-    for (char** p = environ; *p != nullptr; ++p) e.emplace_back(*p);
+    for (char** p = environ; *p != nullptr; ++p) {
+        const std::string v = *p;
+        const bool replaced = std::any_of(env.begin(), env.end(), [&](const std::string& x) {
+            return v.compare(0, x.find('=') + 1, x, 0, x.find('=') + 1) == 0;
+        });
+        if (!replaced) e.push_back(v);
+    }
     e.insert(e.end(), env.begin(), env.end());
     std::vector<char*> argv, envp;
     for (auto& s : a) argv.push_back(s.data());
@@ -92,10 +99,11 @@ bool goneWithin(pid_t pid, int ms) {
     return true;
 }
 
-// The run's arguments as a server gives them (housekeeping::runArgs), with nothing to scan: one empty root.
-std::vector<std::string> runCommand(const std::string& server, const std::string& dir) {
-    return {server, "housekeep-run", "--home", dir + "/home", "--root", dir + "/root", "--reason", "asked", "--dir",
-            dir + "/run"};
+// The run's arguments as a server gives them (housekeeping::runArgs, then --parent with the starter's pid), with
+// nothing to scan: one empty root.
+std::vector<std::string> runCommand(const std::string& server, const std::string& dir, pid_t parent) {
+    return {server, "housekeep-run", "--home", dir + "/home", "--root", dir + "/root", "--reason", "asked", "--parent",
+            std::to_string(parent), "--dir", dir + "/run"};
 }
 
 // A run started by a process that exits at once: the run ends itself (watchParent), well inside a second.
@@ -107,7 +115,8 @@ void parentGone(const std::string& server, const std::string& dir) {
     const pid_t middle = ::fork();
     if (middle == 0) {
         ::close(fds[0]);
-        const pid_t run = spawn(runCommand(server, dir), {kHold}, dir + "/parent-run.log");
+        const pid_t run = spawn(runCommand(server, dir, ::getpid()), {kHold, "HOME=" + dir + "/home"},
+            dir + "/parent-run.log");
         (void)!::write(fds[1], &run, sizeof run);
         ::_exit(run > 0 ? 0 : 1);
     }
@@ -174,7 +183,7 @@ void serverStop(const std::string& server, const std::string& dir) {
     // At the server's exit, not after: the server reaped its run (a run left to notice its parent gone is still going).
     const bool goneAtExit = !alive(run);
     CHECK(goneAtExit);
-    CHECK(readFile(sdir + "/server.log").find("ended with the server") != std::string::npos);
+    CHECK(readFile(dir + "/serve.log").find("ended with the server") != std::string::npos);
     if (!goneAtExit && !goneWithin(run, 3000)) ::kill(run, SIGKILL);
 }
 

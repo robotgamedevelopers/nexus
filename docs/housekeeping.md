@@ -95,7 +95,8 @@ that server, whatever the policy says; a run asked for by name still runs. The b
   what it did.
 - `nexus-server housekeeping`: prints the last run's summary and lines, or `running` while a run is going.
 - `nexus-server housekeep-run ...`: the run itself, which the server starts. It takes `--root`, `--temp`,
-  `--jobs`, `--keep`, `--home`, `--dry-run` and the thresholds, so a fleet play can run it directly.
+  `--jobs`, `--keep`, `--home`, `--dry-run` and the thresholds, so a fleet play can run it directly. The server
+  adds `--parent <its pid>`; the run ends if that process goes.
 - `~/.nexus/server/housekeeping.log`: every line of every run, appended.
 - `~/.nexus/server/housekeeping.status`: the last run's summary and lines.
 

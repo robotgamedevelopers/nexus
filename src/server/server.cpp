@@ -1879,7 +1879,8 @@ bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why
     std::vector<std::string> args = serverCommand(paths_.self);
     args.push_back("housekeep-run");
     for (const auto& a : housekeeping::runArgs(houseSettings_, dryRun, reason, {})) args.push_back(a);
-    args.insert(args.end(), {"--dir", paths_.dir});
+    // The run watches this server and ends if it goes (housekeeping_posix.h kParentFlag).
+    args.insert(args.end(), {housekeeping::kParentFlag, std::to_string(::getpid()), "--dir", paths_.dir});
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);

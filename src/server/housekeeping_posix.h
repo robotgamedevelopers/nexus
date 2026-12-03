@@ -41,6 +41,8 @@ inline constexpr const char* kStatusName = "housekeeping.status";
 // went away first: the run never outlives what started it. `holdMs` (a test's seam alone, server/test_seams.h
 // houseHoldMs; 0 in the shipped program) holds the run that long before it looks at anything.
 int runMain(const std::vector<std::string>& args, const std::string& dir, std::uint64_t holdMs = 0);
+// The flag by which the server names itself to its run (`--parent <pid>`), which the run watches.
+inline constexpr const char* kParentFlag = "--parent";
 // `nexus-server housekeeping`: prints DIR's status (what the last run did, and whether one runs now).
 int statusMain(const std::string& dir);
 
