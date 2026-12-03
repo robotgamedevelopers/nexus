@@ -14,6 +14,26 @@ from .backends import Failure
 SUPPORTS_LIMIT = True
 
 
+# What every Muse sub-agent is told about its tools. Muse's own prompt for a child, from --disable-shell and
+# --disable-write, says "Shell execution is disabled for this session. Work read-only", and a child gets none of the
+# parent's Nexus instructions, so Aurora's children took themselves for read-only though Muse grants each the parent's
+# Nexus tools, served by the parent's own MCP server inside the parent's wall (2026-11-30). The parent's instructions
+# make every spawn objective begin with this note (subagent_instructions).
+CHILD_TOOLS_NOTE = (
+    "Your tools: your shell is the nexus MCP tool mcp__nexus__project_shell, which runs in your parent's project; "
+    "reach fleet machines with mcp__nexus__nexus_ssh and run work on a bench with mcp__nexus__nexus_reserve. Muse's "
+    "line that shell execution or file writes are disabled is about Muse's own tools only and does not apply to "
+    "these: use them.")
+
+
+def subagent_instructions():
+    """The parent's instructions for its sub-agents (driver.Turn): what they have, and the note each one is given."""
+    return ("\nYou can start sub-agents with subagent_spawn: each has your nexus tools and no others. They keep running"
+            " after your reply ends, and when they finish nexus gives you their results in a new turn. A sub-agent"
+            " does not see these instructions, and Muse tells it its shell is disabled: begin every subagent_spawn"
+            " objective with this note, word for word, then the task:\n" + CHILD_TOOLS_NOTE)
+
+
 def login_command(binary, home):
     return [str(binary), "login"]
 
