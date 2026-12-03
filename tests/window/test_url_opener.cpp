@@ -5,6 +5,7 @@
 //   running   closing while the browser call is stuck waits the 2 s bound by the clock, then leaves the call; from the
 //             close on, the call can borrow nothing of the window (what it would have touched is freed by then)
 //   borrow    while the opener lives a borrow runs, so a failed link reaches the window's `unopened`
+//   (Windows) windows      the browser over a stub ShellExecuteW: refused, or not UTF-8, reaches `unopened`
 //   (Linux)   handler      runOpener: exit 0 is true, non-zero is false, one that cannot start is false
 //   (Linux)   stuckchild   a handler that never exits: true once the wait passes by the clock, and it is left, not
 //                          waited on
@@ -243,6 +244,42 @@ void borrow() {
     CHECK(*unopened == 1);
 }
 
+#if defined(_WIN32)
+// Windows: the browser over a stub ShellExecuteW. A link it opens calls nothing more; one it refuses, or one never handed
+// to it (not UTF-8), reaches the window's `unopened`, so the window hidden for the browser shows again.
+void windows() {
+    TestClock time;
+    time.frozen = true;
+    struct Run {
+        int handed = 0;         // calls of ShellExecuteW
+        bool exact = false;     // it was given the link as it is, in UTF-16
+        int unopened = 0;
+    };
+    const auto run = [&](bool opens, const std::string& url) {
+        auto r = std::make_shared<Run>();
+        {
+            UrlOpener urls(windowsBrowser(
+                               [r, opens](const std::wstring& wide) {
+                                   ++r->handed;
+                                   r->exact = wide == L"https://a.example/sign-in";
+                                   return opens;
+                               },
+                               [r] { ++r->unopened; }),
+                           time.clock());
+            urls.open(url);
+            until([&] { return urls.opened() == 1; });
+        }
+        return *r;
+    };
+    Run r = run(true, "https://a.example/sign-in");
+    CHECK(r.handed == 1 && r.exact && r.unopened == 0);
+    r = run(false, "https://a.example/sign-in");
+    CHECK(r.handed == 1 && r.exact && r.unopened == 1);
+    r = run(true, std::string("https://a.example/\xff"));
+    CHECK(r.handed == 0 && r.unopened == 1);
+}
+#endif
+
 #if !defined(_WIN32) && !defined(__APPLE__)
 // Handlers that are never started: each answers poll() with what the test set, and records what the opener did.
 struct TestHandlers final : HandlerProcesses {
@@ -376,6 +413,9 @@ const Case kCases[] = {
     {"done", done},
     {"running", running},
     {"borrow", borrow},
+#if defined(_WIN32)
+    {"windows", windows},
+#endif
 #if !defined(_WIN32) && !defined(__APPLE__)
     {"handler", handler},
     {"stuckchild", stuckchild},
