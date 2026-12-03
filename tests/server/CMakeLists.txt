@@ -913,6 +913,8 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_cut_resume HandoverCutResume.cfg Handover pass WORKERS 4 CAP 80)
     handover_tlc_test(tlc_handover_legacy HandoverLegacy.cfg Handover pass WORKERS 4 CAP 80)
     handover_tlc_test(tlc_handover_large HandoverLarge.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
+    # A turn and background agents on the server at once (every other instance begins at most one piece of work).
+    handover_tlc_test(tlc_handover_turn_and_agents HandoverTurnAndAgents.cfg Handover pass WORKERS 4 NIGHTLY CAP 600)
     # Where a launchd agent's supervisor runs the server: starts handed to it, the lock with them (Sup, Await).
     handover_tlc_test(tlc_handover_agent HandoverAgent.cfg Handover pass WORKERS 4 CAP 120 NIGHTLY)
     handover_tlc_test(tlc_handover_agent_cut_resume HandoverAgentCutResume.cfg Handover pass WORKERS 4 CAP 80 NIGHTLY)
