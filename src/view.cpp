@@ -6123,7 +6123,7 @@ struct Builder {
         prJsonWriterBool(w, view.selection.hasAI());
         prJsonWriterKey(w, sv("find_open"));
         prJsonWriterBool(w, active && view.find.open && view.find.tab == active->id);
-        field("draft", active ? active->draft : std::string_view{});
+        // The draft goes to WindowApplication::update on its own (ui.draft there), so a plain keystroke re-runs no rules.
         prJsonWriterKey(w, sv("logout"));
         prJsonWriterBool(w, active && active->draft == "/logout");
         if (active && active->kind == TabKind::AI && view.sessionCapabilities) {
@@ -6193,7 +6193,8 @@ struct Builder {
                 !view.status.empty(), model.active(), model.tab_count(), active ? active->group : std::string(),
                 std::move(account),
                 view.accountPicker.has_value(),
-                active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active));
+                active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active),
+                nullptr, active ? &active->draft : nullptr);
         };
         describe();
         if (view.tabGroupGeneration != view.windowApp.layoutGeneration) {
