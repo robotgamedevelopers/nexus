@@ -161,6 +161,11 @@ bool regularWidth(const PrSurface& surface);
 // frame, makes it the first responder afresh and the system presents its keyboard whole (keyboard_start.h). Nothing
 // for any other surface.
 void releaseFirstResponder(const PrSurface& surface);
+// Lets the window's sounds (ui_sounds.h) mix with what other apps play and keep to the Ring/Silent switch, as a
+// keyboard's clicks do (AVAudioSessionCategoryAmbient). Without it the app's audio session is the system's default, solo
+// ambient, and the first cue would stop the person's music. Called once at launch; the voice (voice/speech_apple.mm)
+// sets a category of its own while it listens or speaks.
+void mixSoundsWithOthers();
 #endif
 
 } // namespace nexus
