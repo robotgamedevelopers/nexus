@@ -1069,7 +1069,7 @@ if(NOT WIN32)
     handover_tlc_test(tlc_handover_agent_swap HandoverAgentSwap.cfg Handover pass WORKERS 4 CAP 180 NIGHTLY)
     handover_tlc_test(tlc_handover_agent_swap_wide HandoverAgentSwapWide.cfg Handover pass WORKERS 8 NIGHTLY CAP 600)
     handover_tlc_test(tlc_handover_witness_await_superseded_fails witnesses/HAwaitSupersededFails.cfg Handover temporal
-                      PROPERTY StartServes WORKERS 8 NIGHTLY CAP 600)
+                      PROPERTY StartServes)
 
     handover_tlc_test(tlc_handover_witness_no_lock witnesses/HNoLock.cfg Handover invariant
                       PROPERTY OneHandover)
