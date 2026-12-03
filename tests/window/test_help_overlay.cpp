@@ -314,8 +314,9 @@ struct Window {
     }
     // Every text the sheet holds, the row descriptions and keys included: what a whole sheet draws.
     std::size_t sheetTexts() const {
-        // The title (unless the banner stands in its place), the intro, the close keys and their text.
-        std::size_t n = (view.help.plan.banner.shown ? 0 : 1) + 1 + view.help.sheet.closeKeys.size() + 1;
+        // The title (unless the banner stands in its place), the intro, the close keys and their text, the version.
+        std::size_t n = (view.help.plan.banner.shown ? 0 : 1) + 1 + view.help.sheet.closeKeys.size() + 1 +
+                        (view.help.sheet.version.empty() ? 0 : 1);
         for (const auto& section : view.help.sheet.sections) {
             n += section.title.empty() ? 0 : 1;   // a section with no title draws no heading
             for (const auto& group : section.groups) {
@@ -911,6 +912,31 @@ HelpSheet sheetWith(const std::string& settings) {
     return sheet;
 }
 
+// The running version on the sheet (Glenn, 2026-12-03: "Can you please put the version in the help", "nexus
+// v1.0.2"): the policy words it, "nexus v" and CMake's PROJECT_VERSION by default, and the card draws it in its bottom
+// right, below every other line of the sheet. help.version_format changes the words; "" shows none.
+void versionShown() {
+    const std::string expected = std::string("nexus v") + NEXUS_TEST_VERSION;
+    CHECK(sheetWith("{}").version == expected);
+    CHECK(sheetWith(R"({"help":{"version_format":"build {version}"}})").version == std::string("build ") + NEXUS_TEST_VERSION);
+    CHECK(sheetWith(R"({"help":{"version_format":""}})").version.empty());
+    Window w(PrVec2{1728, 1117});
+    w.commandQuestion();
+    CHECK(w.view.help.open && w.view.help.sheet.version == expected);
+    std::vector<Drawn> drawn;
+    w.texts(w.view.help.layer, drawn);
+    const auto at = std::find_if(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.text == expected; });
+    CHECK(at != drawn.end());
+    if (at == drawn.end()) {
+        std::fprintf(stderr, "the sheet does not draw \"%s\"\n", expected.c_str());
+        return;
+    }
+    const PrRect card = w.bounds(w.view.help.card);
+    CHECK(at->frame.right <= card.right && at->frame.bottom <= card.bottom && at->frame.left > (card.left + card.right) / 2);
+    for (const auto& d : drawn)
+        if (&d != &*at) CHECK(d.frame.bottom <= at->frame.top + 0.5f);
+}
+
 const HelpRow* rowOf(const HelpSheet& sheet, std::string_view id) {
     for (const auto& section : sheet.sections)
         for (const auto& group : section.groups)
@@ -1331,6 +1357,7 @@ int main(int argc, char** argv) {
     everyCharacterDraws();
     introIsTrue();
     sheetFollowsTheConfig();
+    versionShown();
     shippedEssentialsAndNoReload();
     modalOutlineIsTheCaret();
 #if defined(__APPLE__)

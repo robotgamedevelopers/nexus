@@ -567,6 +567,8 @@ if(NEXUS_WINDOW)
     add_library(nexus_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp
         src/ui_layer.cpp ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    # The version the help sheet shows (help_sheet.cpp helpSheetOf; window.star help.version_format words it).
+    target_compile_definitions(nexus_view PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")
     target_compile_options(nexus_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)

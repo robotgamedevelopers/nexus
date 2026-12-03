@@ -553,6 +553,7 @@ if(NEXUS_WINDOW)
     target_compile_options(nexus_help_overlay_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_help_overlay_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(nexus_help_overlay_tests PRIVATE nexus_frame)
+    target_compile_definitions(nexus_help_overlay_tests PRIVATE NEXUS_TEST_VERSION="${PROJECT_VERSION}")
     add_test(NAME help_overlay_unit COMMAND nexus_help_overlay_tests)
     set_tests_properties(help_overlay_unit PROPERTIES LABELS unit TIMEOUT 30)
 
