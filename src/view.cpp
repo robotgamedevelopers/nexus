@@ -5687,6 +5687,9 @@ struct Builder {
     uint32_t promptRows() {
         if (view.prompt == kPrLayoutNodeNone)
             return 1;
+        // A prompt of another tree (the window's, as an offscreen shot of the same view finds it) has no rows here yet.
+        if (!prLayoutNodeIsValid(tree, view.prompt))
+            return view.promptRows;
         PrLayoutNode text = prLayoutNodeFirstChild(tree, view.prompt);
         if (text == kPrLayoutNodeNone)
             return view.promptRows;
