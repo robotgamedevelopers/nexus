@@ -153,6 +153,7 @@ What each key does:
 | any | yes | working | Command-Enter | THE FULL SEND: the queued bubble (and any draft, last) is sent and the AI is interrupted to read it, one press | nudge sound + knight rider; no send sound |
 | any | yes | idle | Command-Enter | THE FULL SEND, cosmetic: the queued bubble (and any draft) is sent; nothing to interrupt | nudge sound + knight rider; no send sound |
 | text | no | any | Command-Enter | sent normally: no full send, no interrupt ("when i go cmd-enter, but there is no *queue*, that does not mean a "full send". it just means send normally") | send sound |
+| empty | no | any | Command-Enter | the cosmetic nudge, never a take or an interrupt ("cmd-enter on nothing." "--> cosmetic nudge.", Glenn, 2026-12-03) | nudge sound + knight rider |
 | any | any | working | Command-Shift-Enter | THE FORCE FULL SEND: the prompt (and any queued bubble) is sent and the AI is interrupted to read it, one press ("if i have no queued bubbles and i go cmd-shift-enter, that is force full send") | nudge sound + knight rider; no send sound |
 | any | any | idle | Command-Shift-Enter | THE FORCE FULL SEND, cosmetic: sent; nothing to interrupt | nudge sound + knight rider; no send sound |
 
