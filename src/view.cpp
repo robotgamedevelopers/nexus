@@ -2258,7 +2258,7 @@ struct Builder {
     }
 
     // The pieces of the entry at `i` (EntryPiece): one, the whole entry, unless it is long (piecedMarkdown). A long
-    // entry is cut between paragraphs where neither is a quote or an image, and a paragraph longer than a piece inside
+    // entry is cut between paragraphs where neither is a quote or an image and the gap is a paragraph's, and a paragraph longer than a piece inside
     // itself: a code block at a line feed, a table between rows, prose (not a list item or a quote) after a space. Each
     // piece holds about kPieceBytes of drawn text. Depends only on the entry's text, so both modes of hide mode, every
     // width and every text scale cut it the same.
@@ -2276,10 +2276,14 @@ struct Builder {
             spans.back().after = after;
             bytes = 0;
         };
-        const auto breakable = [&](std::size_t p) {   // between paragraphs p - 1 and p
+        // Between paragraphs p - 1 and p. Never under a heading or between a paragraph and the list it leads into: the
+        // whole entry sets those closer than a paragraph's gap (spaceAbove, chatGapAbove), and a piece's gap is a
+        // paragraph's, so a cut there would move every word after it (window_functional_long_entries).
+        const auto breakable = [&](std::size_t p) {
             const auto& a = paragraphs[p - 1];
             const auto& b = paragraphs[p];
-            return a.image.empty() && b.image.empty() && !quotedParagraph(a) && !quotedParagraph(b);
+            return a.image.empty() && b.image.empty() && !quotedParagraph(a) && !quotedParagraph(b) &&
+                chatGapAbove(paragraphs, p) == ChatGap::Paragraph;
         };
         for (std::size_t p = 0; p < paragraphs.size(); ++p) {
             const auto& paragraph = paragraphs[p];

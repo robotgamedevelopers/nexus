@@ -399,7 +399,16 @@ if(NEXUS_WINDOW)
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-group-close" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         -P "${PROJECT_SOURCE_DIR}/tests/policy/group_close.cmake")
     set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30)
-    add_test(NAME window_input COMMAND nexus_input_tests)
+    # The window's input cases (test_input.cpp kInputCases): the fast ones in shards run side by side, each well inside a
+    # pull request's 2 minutes (tier_pr, tests/tiers.txt), and the few over 5 s alone in window_input_slow (the nightly).
+    # Together they are every case of the plain `nexus_input_tests` run, each once.
+    set(window_input_shards 6)
+    math(EXPR window_input_last "${window_input_shards} - 1")
+    foreach(shard RANGE ${window_input_last})
+        add_test(NAME window_input_shard_${shard} COMMAND nexus_input_tests --shard ${shard}/${window_input_shards})
+        set_tests_properties(window_input_shard_${shard} PROPERTIES LABELS functional TIMEOUT 60)
+    endforeach()
+    add_test(NAME window_input_slow COMMAND nexus_input_tests --slow)
     # A heading sits close over what it heads in a reply and in the /info card, which is an aligned grid
     # (view.cpp spaceAbove, sessionInfo); it prints each gap, before and after 2026-12-03.
     add_test(NAME window_functional_markdown_spacing COMMAND nexus_input_tests --markdown-spacing)
@@ -498,7 +507,7 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_clean_notices PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_prompt_follow COMMAND nexus_input_tests --prompt-follow)
     set_tests_properties(window_functional_prompt_follow PROPERTIES LABELS functional TIMEOUT 30)
-    set_tests_properties(window_input PROPERTIES LABELS functional TIMEOUT 60)
+    set_tests_properties(window_input_slow PROPERTIES LABELS functional TIMEOUT 60)
 
     # A terminal tab with a real shell on a pseudoterminal: a functional test (a process, real time). Its working directory
     # is its own, under the build tree.

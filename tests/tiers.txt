@@ -77,3 +77,14 @@ window_functional_goal                     pr       NEXUS_WINDOW
 frame_trace_unit                          pr       NEXUS_WINDOW_LOGIC
 frame_trace_rotation                      pr       NEXUS_WINDOW_LOGIC
 window_functional_foreground_priority      pr       NEXUS_WINDOW+APPLE
+
+# The window's input cases (test_input.cpp kInputCases), in six shards side by side; the few over 5 s alone are
+# window_input_slow, in the nightly. Until 2026-12-03 the whole run was one test, window_input (146 s on a Mac at -O0),
+# tier_nightly, and the nightly's macOS jobs had no runner: three of its checks were red on main and no tier said so.
+window_input_shard_0                       pr       NEXUS_WINDOW        # the window's input cases, shard 0 of 6
+window_input_shard_1                       pr       NEXUS_WINDOW        # shard 1 of 6
+window_input_shard_2                       pr       NEXUS_WINDOW        # shard 2 of 6
+window_input_shard_3                       pr       NEXUS_WINDOW        # shard 3 of 6
+window_input_shard_4                       pr       NEXUS_WINDOW        # shard 4 of 6
+window_input_shard_5                       pr       NEXUS_WINDOW        # shard 5 of 6
+window_functional_long_entries             pr       NEXUS_WINDOW        # a long entry laid out by its pieces sets every word where the whole entry would

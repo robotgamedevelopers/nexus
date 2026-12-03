@@ -698,13 +698,25 @@ void blankDraftsSendNothing() {
     CHECK(h.active().transcript.empty());
     CHECK(h.active().queue.empty());
     CHECK(h.active().draft.empty());
-    // Command-Enter on a blank draft is no nudge: it sends, queues and holds nothing, and the draft stays as typed.
+    // Command-Enter on a blank draft, nothing held, is the cosmetic nudge, never a take or an interrupt (LOCKED:
+    // AGENTS.md "Prompts and sending", the row "empty | no | any | Command-Enter"; Glenn, 2026-12-03: "cmd-enter on
+    // nothing." "--> cosmetic nudge."): the nudge's sound alone, nothing sent, queued, held or stopped, and the blank
+    // draft cleared as the empty Enter's nudge clears it.
+    std::vector<std::string> played;
+    const auto& sounds = h.view.windowApp.surface;
+    h.view.playChirp = [&](const Chirp& cue) {
+        played.push_back(&cue == &sounds.nudgeChirp ? "nudge" : &cue == &sounds.sendChirp ? "send" : "other");
+    };
+    int takes = 0;
+    h.view.takeQueue = [&] { ++takes; };
     h.type("   ");
     h.enter(style::kCommand);
     CHECK(h.active().transcript.empty());
     CHECK(h.active().queue.empty());
     CHECK(h.active().held.empty());
-    CHECK(h.active().draft == "   ");
+    CHECK(h.active().draft.empty());
+    CHECK(takes == 0 && h.stops == 0);
+    CHECK((played == std::vector<std::string>{"nudge"}));
 }
 
 void commandDigitSelectsATabAndTypesNothing() {
@@ -10506,9 +10518,11 @@ void helpIsASheet() {
         }
     CHECK(rows >= 30);
     const std::string help = helpText(sheet);
-    for (const char* word : {"/goal <text>", "/select <email>", "/loud", "Command+Escape", "Shift+Enter", "click-drag",
+    for (const char* word : {"/goal <text>", "/select <email>", "/loud", "Command+Escape", "Shift+Enter",
                              "Command+Backspace", "double-click", "Quote in prompt"})
         CHECK(help.find(word) != std::string::npos);
+    // Click-drag is off the sheet (Glenn, 2026-12-02: "Remove click drag from help. that's obvious."; 2afa4f0a).
+    CHECK(help.find("click-drag") == std::string::npos);
     CHECK(h.view.help.layer != kPrLayoutNodeNone);
     CHECK(h.hasText(h.view.help.layer, "Conversation") && h.hasText(h.view.help.layer, "Essentials"));
     CHECK(h.hasText(h.view.help.layer, "/loud"));
@@ -12112,7 +12126,241 @@ void longEntriesLayOutAsWhole() {
     }
 }
 
+// The default run: every case below, in order. The pull request runs the fast ones as shards side by side, each well
+// inside its 2 minutes: `--shard K/N` runs the fast cases whose place among them modulo N is K (ctest
+// window_input_shard_K, tests/window/CMakeLists.txt; tier_pr in tests/tiers.txt). `--slow` runs the cases marked slow,
+// each over 5 s alone on a Mac at -O0 (2026-12-03: 81 s, 14 s, 13 s and 8 s), in the nightly (window_input_slow). The
+// shards and the slow run are every case, each once. `--list` names each one, "slow" after the slow ones.
+struct InputCase { const char* name; void (*run)(); bool slow = false; };
+const InputCase kInputCases[] = {
+    {"sprintTabIsFirstAndCommandOne", [] { sprintTabIsFirstAndCommandOne(); }},
+    {"choosingTheSprintTabGoesHome", [] { choosingTheSprintTabGoesHome(); }},
+    {"commandRReloadsOnlyTheDashboard", [] { commandRReloadsOnlyTheDashboard(); }},
+    {"commandDigitsWorkFromTheSprintTab", [] { commandDigitsWorkFromTheSprintTab(); }},
+    {"commandOneWithCapsLockSelectsTheSprintTab", [] { commandOneWithCapsLockSelectsTheSprintTab(); }},
+    {"arrowsFollowTheActiveTab", [] { arrowsFollowTheActiveTab(); }},
+    {"accountPickerIsAnExplicitChoice", [] { accountPickerIsAnExplicitChoice(); }},
+    {"fableLimitOffersKeyboardAndMouseChoices", [] { fableLimitOffersKeyboardAndMouseChoices(); }},
+    {"onlyTheActiveTabShowsSelected", [] { onlyTheActiveTabShowsSelected(); }},
+    {"sprintTabTakesNoText", [] { sprintTabTakesNoText(); }},
+    {"sprintTabNeverMoves", [] { sprintTabNeverMoves(); }},
+    {"hideAndShowKeepTheSelectedTab", [] { hideAndShowKeepTheSelectedTab(); }},
+    {"launchWithAlexLastShowsTheSprintTab", [] { launchWithAlexLastShowsTheSprintTab(); }},
+    {"selectionChangesAreSaved", [] { selectionChangesAreSaved(); }},
+    {"sprintTabKeysCloseNothing", [] { sprintTabKeysCloseNothing(); }},
+    {"sprintTabSaysWhyThereIsNoPage", [] { sprintTabSaysWhyThereIsNoPage(); }},
+    {"connectingUsesWhiteCursorPulse", [] { connectingUsesWhiteCursorPulse(); }},
+    {"textKeysZoomTheBoard", [] { textKeysZoomTheBoard(); }},
+    {"dashboardKeepsRosterDiagnosticsOffscreen", [] { dashboardKeepsRosterDiagnosticsOffscreen(); }},
+    {"regularWidthNarrowsThePromptAndTheColumn", [] { regularWidthNarrowsThePromptAndTheColumn(); }},
+    {"compactWidthRepliesTakeTheWholeColumn", [] { compactWidthRepliesTakeTheWholeColumn(); }},
+    {"desktopRepliesWrapAtTwoThirds", [] { desktopRepliesWrapAtTwoThirds(); }},
+    {"aFailedLinkShowsOnTheDashboard", [] { aFailedLinkShowsOnTheDashboard(); }},
+    {"typingFillsTheActiveDraft", [] { typingFillsTheActiveDraft(); }},
+    {"enterHoldsAndEmptyEnterSendsExactlyTheText", [] { enterHoldsAndEmptyEnterSendsExactlyTheText(); }},
+    {"emptyEnterWhileWorkingTakesTheQueue", [] { emptyEnterWhileWorkingTakesTheQueue(); }},
+    {"emptyEnterNudgeFlashesTheScanner", [] { emptyEnterNudgeFlashesTheScanner(); }},
+    {"logoutRequiresAnExplicitEnterAndNeverBecomesChat", [] { logoutRequiresAnExplicitEnterAndNeverBecomesChat(); }},
+    {"enterInThePromptLeavesSignInToTheAccountMenu", [] { enterInThePromptLeavesSignInToTheAccountMenu(); }},
+    {"commandEnterSendsTheHeldAndTheDraft", [] { commandEnterSendsTheHeldAndTheDraft(); }},
+    {"commandShiftArrowsSelectPromptEdges", [] { commandShiftArrowsSelectPromptEdges(); }},
+    {"shiftEnterInsertsOneLineFeed", [] { shiftEnterInsertsOneLineFeed(); }},
+    {"blankDraftsSendNothing", [] { blankDraftsSendNothing(); }},
+    {"commandDigitSelectsATabAndTypesNothing", [] { commandDigitSelectsATabAndTypesNothing(); }},
+    {"commandZeroSelectsTheTenthTab", [] { commandZeroSelectsTheTenthTab(); }},
+    {"capsLockKeepsTheBindings", [] { capsLockKeepsTheBindings(); }},
+    {"eachTabKeepsItsDraft", [] { eachTabKeepsItsDraft(); }},
+    {"enterWhileComposingCommitsOnly", [] { enterWhileComposingCommitsOnly(); }},
+    {"textKeysScaleTheTranscriptAndThePrompt", [] { textKeysScaleTheTranscriptAndThePrompt(); }},
+    {"textScaleIsClamped", [] { textScaleIsClamped(); }},
+    {"textScaleChangesAreSaved", [] { textScaleChangesAreSaved(); }},
+    {"textKeysWorkWithCapsLock", [] { textKeysWorkWithCapsLock(); }},
+    {"lockedWindowDrawsOnlyTheLockScreen", [] { lockedWindowDrawsOnlyTheLockScreen(); }},
+    {"nothingStagedOnceLocked", [] { nothingStagedOnceLocked(); }},
+    {"stagingStaysInsideTheBudget", [] { stagingStaysInsideTheBudget(); }},
+    {"pasteReturnsBeforeItsLoad", [] { pasteReturnsBeforeItsLoad(); }},
+    {"noPlusInThePrompt", [] { noPlusInThePrompt(); }},
+    {"typingDuringALoadKeepsTheDraft", [] { typingDuringALoadKeepsTheDraft(); }},
+    {"severalPastesInFlight", [] { severalPastesInFlight(); }},
+    {"trayStampsAreStillAndShowNoNames", [] { trayStampsAreStillAndShowNoNames(); }},
+    {"sendCarriesTheLoadingOnesOver", [] { sendCarriesTheLoadingOnesOver(); }},
+    {"sentImageStandsInFromTheCorner", [] { sentImageStandsInFromTheCorner(); }},
+    {"attachmentsNeverWaitAndLoadOnce", [] { attachmentsNeverWaitAndLoadOnce(); }},
+    {"problemStaysWithItsTab", [] { problemStaysWithItsTab(); }},
+    {"escapeHidesAndCommandEscapeStops", [] { escapeHidesAndCommandEscapeStops(); }},
+    {"forwardedCommandEscapeStops", [] { forwardedCommandEscapeStops(); }},
+    {"typedStopTargetsActiveTurn", [] { typedStopTargetsActiveTurn(); }},
+    {"quitCommandQuitsTheClientOnly", [] { quitCommandQuitsTheClientOnly(); }},
+    {"escapeWindowedHidesNothing", [] { escapeWindowedHidesNothing(); }},
+    {"escapeWhileComposingDoesNotHide", [] { escapeWhileComposingDoesNotHide(); }},
+    {"dragMovesATab", [] { dragMovesATab(); }},
+    {"clickBelowThresholdSelects", [] { clickBelowThresholdSelects(); }},
+    {"clickSelectsATab", [] { clickSelectsATab(); }},
+    {"savedOrderOnRelaunch", [] { savedOrderOnRelaunch(); }},
+    {"escapeCancelsADrag", [] { escapeCancelsADrag(); }},
+    {"draftAndScrollStayWithTheirAI", [] { draftAndScrollStayWithTheirAI(); }},
+    {"dragWithOneTabDoesNothing", [] { dragWithOneTabDoesNothing(); }},
+    {"insertionCaretAndPromptMargins", [] { insertionCaretAndPromptMargins(); }},
+    {"emptyPromptAndTranscriptShowNoText", [] { emptyPromptAndTranscriptShowNoText(); }},
+    {"promptIsARoundedBoxHoldingThePlus", [] { promptIsARoundedBoxHoldingThePlus(); }},
+    {"promptSegmentTracksInsertionAndUsesHeadroom", [] { promptSegmentTracksInsertionAndUsesHeadroom(); }},
+    {"newGlyphsFadeWithoutRelightingOldText", [] { newGlyphsFadeWithoutRelightingOldText(); }},
+    {"aPromptShownFirstIsBoldInItsFirstFrame", [] { aPromptShownFirstIsBoldInItsFirstFrame(); }},
+    {"noModelUnderThePrompt", [] { noModelUnderThePrompt(); }},
+    {"switchNoticeBubble", [] { switchNoticeBubble(); }},
+    {"switchRunIsOneBubble", [] { switchRunIsOneBubble(); }},
+    {"noAttentionDotOnTabs", [] { noAttentionDotOnTabs(); }},
+    {"driverErrorShowsItsDetailOneClickAway", [] { driverErrorShowsItsDetailOneClickAway(); }},
+    {"namedBusBubbles", [] { namedBusBubbles(); }},
+    {"transcriptEdgesAreShared", [] { transcriptEdgesAreShared(); }},
+    {"copyMarkdownConversation", [] { copyMarkdownConversation(); }},
+    {"checkMarkdownQuote", [] { Harness h; checkMarkdownQuote(h, false); }},
+    {"outputParagraphSelection", [] { outputParagraphSelection(); }},
+    {"quoteSelectionIntoPrompt", [] { quoteSelectionIntoPrompt(); }},
+    {"busMessagesShowWhole", [] { busMessagesShowWhole(); }},
+    {"copyButtons", [] { copyButtons(); }},
+    {"findInTranscript", [] { findInTranscript(); }},
+    {"listItemSelectionLeavesOutTheMarker", [] { listItemSelectionLeavesOutTheMarker(); }},
+    {"markdownTablesKeepColumns", [] { markdownTablesKeepColumns(); }},
+    {"markdownTableRowsMeetAndWrap", [] { markdownTableRowsMeetAndWrap(); }},
+    {"markdownTablesSizeColumnsToContent", [] { markdownTablesSizeColumnsToContent(); }},
+    {"markdownTablesKeepFormattingAndCopy", [] { markdownTablesKeepFormattingAndCopy(); }},
+    {"markdownTablesFitANarrowWindow", [] { markdownTablesFitANarrowWindow(); }},
+    {"usageReportBubble", [] { usageReportBubble(); }},
+    {"markdownListsAndLinks", [] { markdownListsAndLinks(); }},
+    {"replyParagraphsAndBulletsShareTheMeasure", [] { replyParagraphsAndBulletsShareTheMeasure(); }},
+    {"replyMeasureLeavesCodeWholeAndTakesPlainReplies", [] { replyMeasureLeavesCodeWholeAndTakesPlainReplies(); }},
+    {"replyOrphansInTheWindow", [] { replyOrphansInTheWindow(); }},
+    {"replyOrphanBreakAddsNoLine", [] { replyOrphanBreakAddsNoLine(); }},
+    {"longEntriesLayOutAsWhole", [] { longEntriesLayOutAsWhole(); }},
+    {"promptShowsLinksAsTyped", [] { promptShowsLinksAsTyped(); }},
+    {"toolLinesShowLinks", [] { toolLinesShowLinks(); }},
+    {"longReplyFirstLineSitsOnTheBubble", [] { longReplyFirstLineSitsOnTheBubble(); }},
+    {"longInlineCommandWrapsInTheReply", [] { longInlineCommandWrapsInTheReply(); }},
+    {"personBubblesWrapFromTheRight", [] { personBubblesWrapFromTheRight(); }},
+    {"sentBubblesBalanceTheirLines", [] { sentBubblesBalanceTheirLines(); }},
+    {"sentQuoteBalancesWithItsReply", [] { sentQuoteBalancesWithItsReply(); }},
+    {"sentQuoteGeometry", [] { sentQuoteGeometry(); }},
+    {"capturedQuoteReflowsAndBalances", [] { capturedQuoteReflowsAndBalances(); }},
+    {"sentTextDrawsNothingOfItsOwn", [] { sentTextDrawsNothingOfItsOwn(); }},
+    {"sentBubblesBalanceShortWraps", [] { sentBubblesBalanceShortWraps(); }},
+    {"sentBalanceMeasuresOnce", [] { sentBalanceMeasuresOnce(); }},
+    {"workLinesClipAtReplyWidth", [] { workLinesClipAtReplyWidth(); }},
+    {"warningsUseReplyWidthFromTheLeft", [] { warningsUseReplyWidthFromTheLeft(); }},
+    {"conversationBubblesAndSignInCard", [] { conversationBubblesAndSignInCard(); }},
+    {"signInCardInTheShippedMenu", [] { signInCardInTheShippedMenu(); }},
+    {"overlayKeepsAllButTheBackgroundOpaque", [] { overlayKeepsAllButTheBackgroundOpaque(); }},
+    {"longUnbrokenTextWraps", [] { longUnbrokenTextWraps(); }},
+    {"noAIsShowsTheNotice", [] { noAIsShowsTheNotice(); }},
+    {"primaryChatUsesTheOrdinaryComposer", [] { primaryChatUsesTheOrdinaryComposer(); }},
+    {"sentWhileWorkingShowsQueuedThenTheSecondEnterNudges", [] { sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); }},
+    {"goalShowsOnThePress", [] { goalShowsOnThePress(); }},
+    {"stopShowsNoGreyAheadOfTheServer", [] { stopShowsNoGreyAheadOfTheServer(); }},
+    {"copySoundsOncePerPress", [] { copySoundsOncePerPress(); }},
+    {"refusedSendMakesNoBlip", [] { refusedSendMakesNoBlip(); }},
+    {"busyStartsOnThePress", [] { busyStartsOnThePress(); }},
+    {"replyImagesShowThroughTheServer", [] { replyImagesShowThroughTheServer(); }},
+    {"longTranscriptDeclaresWhatIsInSight", [] { longTranscriptDeclaresWhatIsInSight(); }},
+    {"promptCutKeepsWholeCharacters", [] { promptCutKeepsWholeCharacters(); }},
+    {"promptRoomCountsTheSelection", [] { promptRoomCountsTheSelection(); }},
+    {"cutLineStaysWithItsTabAndDraft", [] { cutLineStaysWithItsTabAndDraft(); }},
+    {"scrollPastTheEndCountsTheLastItemOnce", [] { scrollPastTheEndCountsTheLastItemOnce(); }},
+    {"scrolledUpKeepsItsPlaceAsHeightsAreMeasured", [] { scrolledUpKeepsItsPlaceAsHeightsAreMeasured(); }},
+    {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(0)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(0); }},
+    {"appendsFollowAtTheBottomAndHoldAViewScrolledUp(3)", [] { appendsFollowAtTheBottomAndHoldAViewScrolledUp(3); }},
+    {"toolLinesAreOneCompactLine", [] { toolLinesAreOneCompactLine(); }},
+    {"workGroupsShowTheLatestThreeLines", [] { workGroupsShowTheLatestThreeLines(); }},
+    {"aDoubleClickOnAWorkGroupQuotesEveryLine", [] { aDoubleClickOnAWorkGroupQuotesEveryLine(); }},
+    {"aDoubleClickOnAWorkGroupDrawsNoPopup", [] { aDoubleClickOnAWorkGroupDrawsNoPopup(); }},
+    {"aDoubleClickQuotesEveryKindOfBlock", [] { aDoubleClickQuotesEveryKindOfBlock(); }},
+    {"hideModeKeepsOnlyProseKinds", [] { hideModeKeepsOnlyProseKinds(); }},
+    {"hideModeClassificationIsPolicy", [] { hideModeClassificationIsPolicy(); }},
+    {"commandAnswersShowInHideMode", [] { commandAnswersShowInHideMode(); }},
+    {"commandHTogglesHideMode", [] { commandHTogglesHideMode(); }},
+    {"hideModeKeepsTheTopEntryInPlace", [] { hideModeKeepsTheTopEntryInPlace(); }},
+    {"hideModeChangesWithoutFlicker", [] { hideModeChangesWithoutFlicker(); }, true},
+    {"aReplyCutByATakenMessageDrawsWhole", [] { aReplyCutByATakenMessageDrawsWhole(); }},
+    {"markupCutByATakenMessageDrawsWhole", [] { markupCutByATakenMessageDrawsWhole(); }},
+    {"aLinkCompletingLateDoesNotJump", [] { aLinkCompletingLateDoesNotJump(); }, true},
+    {"growingTextShowsAfterTheTranscript", [] { growingTextShowsAfterTheTranscript(); }},
+    {"stateCursorUnderTheLastText", [] { stateCursorUnderTheLastText(); }},
+    {"lostDrawsTheOutlineNotTheIdleSquare", [] { lostDrawsTheOutlineNotTheIdleSquare(); }},
+    {"stateCursorChangesNeverFlicker", [] { stateCursorChangesNeverFlicker(); }},
+    {"scannerDecaySettingIsDrawn", [] { scannerDecaySettingIsDrawn(); }},
+    {"scannerPipsComeAndGoWhole", [] { scannerPipsComeAndGoWhole(); }, true},
+    {"scannerCountThatComesAndGoesDrawsNothing", [] { scannerCountThatComesAndGoesDrawsNothing(); }, true},
+    {"scannerAwayKeepsTheHold", [] { scannerAwayKeepsTheHold(); }},
+    {"scannerKeepsItsTimeAcrossTabs", [] { scannerKeepsItsTimeAcrossTabs(); }},
+    {"scannerLampsGlowWithTheirLight", [] { scannerLampsGlowWithTheirLight(); }},
+    {"scannerGlowPixelsAroundTheLitLamps", [] { scannerGlowPixelsAroundTheLitLamps(); }},
+    {"glowMovesNothing", [] { glowMovesNothing(); }},
+    {"cursorsGlow", [] { cursorsGlow(); }},
+    {"caretIsTheBluePipOutOfPhase", [] { caretIsTheBluePipOutOfPhase(); }},
+    {"caretPixelsAreOutOfPhase", [] { caretPixelsAreOutOfPhase(); }},
+    {"glowSettingsAreDrawn", [] { glowSettingsAreDrawn(); }},
+    {"compactToolLabelsKeepTheirSourceEntries", [] { compactToolLabelsKeepTheirSourceEntries(); }},
+    {"nativeBusSendIsPrivateInHistory", [] { nativeBusSendIsPrivateInHistory(); }},
+    {"scannerHasPromptPadding", [] { scannerHasPromptPadding(); }},
+    {"promptTextStartsOnTheAIEdge", [] { promptTextStartsOnTheAIEdge(); }},
+    {"sendingKeepsBubbleOnScannerRow", [] { sendingKeepsBubbleOnScannerRow(); }},
+    {"nothingAroundTheOpenPrompt", [] { nothingAroundTheOpenPrompt(); }},
+    {"commandTAddsAndShowsATerminal", [] { commandTAddsAndShowsATerminal(); }},
+    {"commandWOnAAIDoesNothing", [] { commandWOnAAIDoesNothing(); }},
+    {"commandWClosesTheTerminal", [] { commandWClosesTheTerminal(); }},
+    {"commandWDrainsTheConsoleGroup", [] { commandWDrainsTheConsoleGroup(); }},
+    {"anEndedTerminalElsewhereKeepsTheSelection", [] { anEndedTerminalElsewhereKeepsTheSelection(); }},
+    {"escapeOnATerminalHidesNothing", [] { escapeOnATerminalHidesNothing(); }},
+    {"hiddenTerminalsAreServiced", [] { hiddenTerminalsAreServiced(); }},
+    {"aTerminalTakesTheFocusFromTheAITabBefore", [] { aTerminalTakesTheFocusFromTheAITabBefore(); }},
+    {"anEndedTerminalCloses", [] { anEndedTerminalCloses(); }},
+    {"aTerminalThatCannotStartLeavesNoTab", [] { aTerminalThatCannotStartLeavesNoTab(); }},
+    {"aTerminalWithNoShellShowsItsLine", [] { aTerminalWithNoShellShowsItsLine(); }},
+    {"dragsStayInTheirZone", [] { dragsStayInTheirZone(); }},
+    {"slashRestartRestartsTheWindowOnly", [] { slashRestartRestartsTheWindowOnly(); }},
+    {"helpIsASheet", [] { helpIsASheet(); }},
+};
+constexpr std::size_t kInputCaseCount = sizeof(kInputCases) / sizeof(kInputCases[0]);
+
+// Which cases a run takes: every one, the fast ones of a shard, or the slow ones.
+enum class CaseRun { All, Shard, Slow };
+
+int runCases(CaseRun which, std::size_t shard = 0, std::size_t shards = 1) {
+    std::size_t ran = 0, fast = 0;
+    for (const auto& c : kInputCases) {
+        const bool take = which == CaseRun::All || (which == CaseRun::Slow && c.slow) ||
+            (which == CaseRun::Shard && !c.slow && fast % shards == shard);
+        if (!c.slow) ++fast;
+        if (!take) continue;
+        c.run();
+        ++ran;
+    }
+    if (failures != 0) {
+        std::fprintf(stderr, "%d checks failed\n", failures);
+        return 1;
+    }
+    if (ran == 0) {
+        std::fprintf(stderr, "no case ran\n");
+        return 1;
+    }
+    std::printf("window input tests passed: %zu cases\n", ran);
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--list") {
+        for (const auto& c : kInputCases) std::printf("%s%s\n", c.name, c.slow ? " slow" : "");
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--slow") return runCases(CaseRun::Slow);
+    if (argc == 3 && std::string(argv[1]) == "--shard") {
+        unsigned k = 0, n = 0;
+        char rest = 0;
+        if (std::sscanf(argv[2], "%u/%u%c", &k, &n, &rest) != 2 || n == 0 || k >= n || n > kInputCaseCount) {
+            std::fprintf(stderr, "--shard %s: give K/N, 0 <= K < N <= %zu\n", argv[2], kInputCaseCount);
+            return 2;
+        }
+        return runCases(CaseRun::Shard, k, n);
+    }
     if (argc == 3 && std::string(argv[1]) == "--stella-shot") return stellaShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--long-entries") { longEntriesLayOutAsWhole(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--reply-orphans") { replyOrphansInTheWindow(); replyOrphanBreakAddsNoLine(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
@@ -12797,195 +13045,5 @@ int main(int argc, char** argv) {
         }
         return failures ? 1 : 0;
     }
-    sprintTabIsFirstAndCommandOne();
-    choosingTheSprintTabGoesHome();
-    commandRReloadsOnlyTheDashboard();
-    commandDigitsWorkFromTheSprintTab();
-    commandOneWithCapsLockSelectsTheSprintTab();
-    arrowsFollowTheActiveTab();
-    accountPickerIsAnExplicitChoice();
-    fableLimitOffersKeyboardAndMouseChoices();
-    onlyTheActiveTabShowsSelected();
-    sprintTabTakesNoText();
-    sprintTabNeverMoves();
-    hideAndShowKeepTheSelectedTab();
-    launchWithAlexLastShowsTheSprintTab();
-    selectionChangesAreSaved();
-    sprintTabKeysCloseNothing();
-    sprintTabSaysWhyThereIsNoPage();
-    connectingUsesWhiteCursorPulse();
-    textKeysZoomTheBoard();
-    dashboardKeepsRosterDiagnosticsOffscreen();
-    regularWidthNarrowsThePromptAndTheColumn();
-    compactWidthRepliesTakeTheWholeColumn();
-    desktopRepliesWrapAtTwoThirds();
-    aFailedLinkShowsOnTheDashboard();
-    typingFillsTheActiveDraft();
-    enterHoldsAndEmptyEnterSendsExactlyTheText();
-    emptyEnterWhileWorkingTakesTheQueue();
-    emptyEnterNudgeFlashesTheScanner();
-    logoutRequiresAnExplicitEnterAndNeverBecomesChat();
-    enterInThePromptLeavesSignInToTheAccountMenu();
-    commandEnterSendsTheHeldAndTheDraft();
-    commandShiftArrowsSelectPromptEdges();
-    shiftEnterInsertsOneLineFeed();
-    blankDraftsSendNothing();
-    commandDigitSelectsATabAndTypesNothing();
-    commandZeroSelectsTheTenthTab();
-    capsLockKeepsTheBindings();
-    eachTabKeepsItsDraft();
-    enterWhileComposingCommitsOnly();
-    textKeysScaleTheTranscriptAndThePrompt();
-    textScaleIsClamped();
-    textScaleChangesAreSaved();
-    textKeysWorkWithCapsLock();
-    lockedWindowDrawsOnlyTheLockScreen();
-    nothingStagedOnceLocked();
-    stagingStaysInsideTheBudget();
-    pasteReturnsBeforeItsLoad();
-    noPlusInThePrompt();
-    typingDuringALoadKeepsTheDraft();
-    severalPastesInFlight();
-    trayStampsAreStillAndShowNoNames();
-    sendCarriesTheLoadingOnesOver();
-    sentImageStandsInFromTheCorner();
-    attachmentsNeverWaitAndLoadOnce();
-    problemStaysWithItsTab();
-    escapeHidesAndCommandEscapeStops();
-    forwardedCommandEscapeStops();
-    typedStopTargetsActiveTurn();
-    quitCommandQuitsTheClientOnly();
-    escapeWindowedHidesNothing();
-    escapeWhileComposingDoesNotHide();
-    dragMovesATab();
-    clickBelowThresholdSelects();
-    clickSelectsATab();
-    savedOrderOnRelaunch();
-    escapeCancelsADrag();
-    draftAndScrollStayWithTheirAI();
-    dragWithOneTabDoesNothing();
-    insertionCaretAndPromptMargins();
-    emptyPromptAndTranscriptShowNoText();
-    promptIsARoundedBoxHoldingThePlus();
-    promptSegmentTracksInsertionAndUsesHeadroom();
-    newGlyphsFadeWithoutRelightingOldText();
-    aPromptShownFirstIsBoldInItsFirstFrame();
-    noModelUnderThePrompt();
-    switchNoticeBubble();
-    switchRunIsOneBubble();
-    noAttentionDotOnTabs();
-    driverErrorShowsItsDetailOneClickAway();
-    namedBusBubbles();
-    transcriptEdgesAreShared();
-    copyMarkdownConversation();
-    { Harness h; checkMarkdownQuote(h, false); }
-    outputParagraphSelection();
-    quoteSelectionIntoPrompt();
-    busMessagesShowWhole();
-    copyButtons();
-    findInTranscript();
-    listItemSelectionLeavesOutTheMarker();
-    markdownTablesKeepColumns();
-    markdownTableRowsMeetAndWrap();
-    markdownTablesSizeColumnsToContent();
-    markdownTablesKeepFormattingAndCopy();
-    markdownTablesFitANarrowWindow();
-    usageReportBubble();
-    markdownListsAndLinks();
-    replyParagraphsAndBulletsShareTheMeasure();
-    replyMeasureLeavesCodeWholeAndTakesPlainReplies();
-    replyOrphansInTheWindow();
-    replyOrphanBreakAddsNoLine();
-    longEntriesLayOutAsWhole();
-    promptShowsLinksAsTyped();
-    toolLinesShowLinks();
-    longReplyFirstLineSitsOnTheBubble();
-    longInlineCommandWrapsInTheReply();
-    personBubblesWrapFromTheRight();
-    sentBubblesBalanceTheirLines();
-    sentQuoteBalancesWithItsReply();
-    sentQuoteGeometry();
-    capturedQuoteReflowsAndBalances();
-    sentTextDrawsNothingOfItsOwn();
-    sentBubblesBalanceShortWraps();
-    sentBalanceMeasuresOnce();
-    workLinesClipAtReplyWidth();
-    warningsUseReplyWidthFromTheLeft();
-    conversationBubblesAndSignInCard();
-    signInCardInTheShippedMenu();
-    overlayKeepsAllButTheBackgroundOpaque();
-    longUnbrokenTextWraps();
-    noAIsShowsTheNotice();
-    primaryChatUsesTheOrdinaryComposer();
-    sentWhileWorkingShowsQueuedThenTheSecondEnterNudges();
-    goalShowsOnThePress();
-    stopShowsNoGreyAheadOfTheServer();
-    copySoundsOncePerPress();
-    refusedSendMakesNoBlip();
-    busyStartsOnThePress();
-    replyImagesShowThroughTheServer();
-    longTranscriptDeclaresWhatIsInSight();
-    promptCutKeepsWholeCharacters();
-    promptRoomCountsTheSelection();
-    cutLineStaysWithItsTabAndDraft();
-    scrollPastTheEndCountsTheLastItemOnce();
-    scrolledUpKeepsItsPlaceAsHeightsAreMeasured();
-    appendsFollowAtTheBottomAndHoldAViewScrolledUp(0);
-    appendsFollowAtTheBottomAndHoldAViewScrolledUp(3);
-    toolLinesAreOneCompactLine();
-    workGroupsShowTheLatestThreeLines();
-    aDoubleClickOnAWorkGroupQuotesEveryLine();
-    aDoubleClickOnAWorkGroupDrawsNoPopup();
-    aDoubleClickQuotesEveryKindOfBlock();
-    hideModeKeepsOnlyProseKinds();
-    hideModeClassificationIsPolicy();
-    commandAnswersShowInHideMode();
-    commandHTogglesHideMode();
-    hideModeKeepsTheTopEntryInPlace();
-    hideModeChangesWithoutFlicker();
-    aReplyCutByATakenMessageDrawsWhole();
-    markupCutByATakenMessageDrawsWhole();
-    aLinkCompletingLateDoesNotJump();
-    growingTextShowsAfterTheTranscript();
-    stateCursorUnderTheLastText();
-    lostDrawsTheOutlineNotTheIdleSquare();
-    stateCursorChangesNeverFlicker();
-    scannerDecaySettingIsDrawn();
-    scannerPipsComeAndGoWhole();
-    scannerCountThatComesAndGoesDrawsNothing();
-    scannerAwayKeepsTheHold();
-    scannerKeepsItsTimeAcrossTabs();
-    scannerLampsGlowWithTheirLight();
-    scannerGlowPixelsAroundTheLitLamps();
-    glowMovesNothing();
-    cursorsGlow();
-    caretIsTheBluePipOutOfPhase();
-    caretPixelsAreOutOfPhase();
-    glowSettingsAreDrawn();
-    compactToolLabelsKeepTheirSourceEntries();
-    nativeBusSendIsPrivateInHistory();
-    scannerHasPromptPadding();
-    promptTextStartsOnTheAIEdge();
-    sendingKeepsBubbleOnScannerRow();
-    nothingAroundTheOpenPrompt();
-    commandTAddsAndShowsATerminal();
-    commandWOnAAIDoesNothing();
-    commandWClosesTheTerminal();
-    commandWDrainsTheConsoleGroup();
-    anEndedTerminalElsewhereKeepsTheSelection();
-    escapeOnATerminalHidesNothing();
-    hiddenTerminalsAreServiced();
-    aTerminalTakesTheFocusFromTheAITabBefore();
-    anEndedTerminalCloses();
-    aTerminalThatCannotStartLeavesNoTab();
-    aTerminalWithNoShellShowsItsLine();
-    dragsStayInTheirZone();
-    slashRestartRestartsTheWindowOnly();
-    helpIsASheet();
-    if (failures != 0) {
-        std::fprintf(stderr, "%d checks failed\n", failures);
-        return 1;
-    }
-    std::printf("window input tests passed\n");
-    return 0;
+    return runCases(CaseRun::All);
 }
