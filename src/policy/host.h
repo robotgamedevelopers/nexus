@@ -65,6 +65,10 @@ int longTurnSeconds(Host& host, const std::string& path);
 // kDefaultCreditsReuseSeconds.
 constexpr int kDefaultCreditsReuseSeconds = 300;
 int creditsReuseSeconds(Host& host, const std::string& path);
+// The server's timers and limits (policy/limits.h): the server policy's decide("server_limits"), the object of
+// config.json "server_limits" with the keys it names, as JSON text. Empty with `why` set when the policy fails;
+// parseServerLimits says whether the keys and values are good.
+std::string serverLimitsJson(Host& host, const std::string& path, std::string& why);
 
 // An empty Enter while the AI works with prompts queued (sync::ActionKind::TakeQueue): the server policy's
 // decide("take_queue") says whether the open turn stops and the queue goes as the next turn's one prompt, and the text

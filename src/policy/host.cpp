@@ -317,6 +317,10 @@ int creditsReuseSeconds(Host& host, const std::string& path) {
     return seconds;
 }
 
+std::string serverLimitsJson(Host& host, const std::string& path, std::string& why) {
+    return host.decide(path, "server_limits", "{}", why);
+}
+
 bool takeQueue(Host& host, const std::string& path, bool turnOpen, std::size_t queued, std::string& join,
     std::string& why) {
     join.clear();

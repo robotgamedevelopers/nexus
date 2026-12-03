@@ -29,17 +29,17 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
-constexpr auto kRetry = 2s;
+// The restart wait after a hook exits, the cap on the refused restart's doubling, and nova-bus's --exec deadline for one
+// delivery are the policy's (policy/limits.h bus_retry_ms, bus_refused_retry_cap_ms, bus_delivery_timeout_ms), members
+// of BusListeners (bus_listener.h), whose defaults are today's values until the server gives it the policy's.
 // A refused delivery (a signed-out account, a busy queue) ends the hook by design: its helper exits nonzero so the
 // message stays on the bus. BusInbox already reported why, once. Restart after 1 s, doubling each time the same
 // inbox refuses again, up to 30 s; an admitted message resets it. A flat 2 s restart respawned nova-bus and logged
 // "hook exited" every 2 s for as long as an account stayed signed out (Studio, 2026-11-29).
-constexpr auto kRefusedRetryCap = 30s;
-Clock::duration refusedRetry(int refusals) {
+Clock::duration refusedRetry(int refusals, Clock::duration cap) {
     const auto wait = std::chrono::seconds(1) * (1LL << std::min(refusals - 1, 5));
-    return std::min<Clock::duration>(wait, kRefusedRetryCap);
+    return std::min<Clock::duration>(wait, cap);
 }
-constexpr auto kDeliveryTimeout = 8s; // nova-bus's --exec deadline
 // How long a hook asked to release its inbox (SIGTERM) is waited for before it is killed. nova-bus's own bound on a
 // clean exit is its read (readBlock, 1 s), an --exec helper's end (WaitDelay, 1 s) and the release of its presence key
 // (cleanupTimeout, 2 s): 4 s. The wait used to be 2.5 s, short of that, so a hook releasing over a slow Redis was
@@ -328,7 +328,7 @@ struct BusListeners::Hook {
     }
 
     bool receive(const std::string& name, const Accept& accept,
-                 const std::function<void(const std::string&)>& report) {
+                 const std::function<void(const std::string&)>& report, Clock::duration deliveryTimeout) {
         if (connection < 0) {
             const int fd = ::accept(listenFd, nullptr, nullptr);
             if (fd < 0) return false;
@@ -337,7 +337,7 @@ struct BusListeners::Hook {
                 return false;
             }
             connection = fd;
-            deadline = Clock::now() + kDeliveryTimeout;
+            deadline = Clock::now() + deliveryTimeout;
         }
         if (awaitingFlush) return false;
         // A delivery cut (nova-bus's 8 s deadline, the helper's end) stays on the bus and comes again whole, never
@@ -539,7 +539,7 @@ bool BusListeners::serve(const Accept& accept) {
             if (!running && hook->refused) {
                 hook->stop();
                 hook->refused = false;
-                hook->retryAt = Clock::now() + refusedRetry(++hook->refusals);
+                hook->retryAt = Clock::now() + refusedRetry(++hook->refusals, refusedRetryCap_);
                 continue;
             }
             if (!running && (hook->tooOld || hook->markRefused)) {
@@ -555,7 +555,7 @@ bool BusListeners::serve(const Accept& accept) {
             if (const auto problem = prefixed_ ? busNamesMarkProblem(home_) : std::string(); !problem.empty()) {
                 if (report_ && problem != markReported_) report_(problem + "; no inbox is hooked until it is");
                 markReported_ = problem;
-                hook->retryAt = Clock::now() + kRetry;
+                hook->retryAt = Clock::now() + retry_;
                 continue;
             }
             if (!markReported_.empty() && report_) report_("the server's mark is in place; the inboxes are hooked as nexus/<name>");
@@ -566,8 +566,8 @@ bool BusListeners::serve(const Accept& accept) {
             if (report_ && failure != hook->lastFailure) report_("message bus for " + name + ": " + failure + "; retrying");
             hook->lastFailure = failure;
             hook->stop();
-            hook->retryAt = Clock::now() + kRetry;
-        } else if (hook->pid > 0 && hook->receive(name, accept, report_)) {
+            hook->retryAt = Clock::now() + retry_;
+        } else if (hook->pid > 0 && hook->receive(name, accept, report_, deliveryTimeout_)) {
             accepted = true;
         }
     }

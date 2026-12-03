@@ -44,6 +44,7 @@
 #include "server/driver_table.h"
 #include "server/reply_image.h"
 #include "server/supervisor.h"
+#include "policy/limits.h"
 #include "server/swap_record.h"
 #include "sync/hub.h"
 
@@ -154,6 +155,7 @@ public:
         int maxRecoveries = kMaxRecoveries;
         Millis recoveryWindow = kRecoveryWindow;
         std::vector<Millis> recoveryBackoff{5'000, 30'000, 120'000};
+        int maxFailedStarts = kMaxFailedStarts;  // consecutive failed starts before none starts (policy server_limits)
         int buildHold = -1;             // the server's hold on its build (builds::BuildHold::fd): each driver the
                                         // PosixHost starts inherits it as descriptor 3, so the build whose helpers
                                         // the driver was given stays held while the driver lives, across any swap
@@ -182,6 +184,9 @@ public:
     Drivers& operator=(const Drivers&) = delete;
 
     void attach(sync::Hub& hub) { hub_ = &hub; }
+    // The policy's timers and limits (policy/limits.h) for every session, running or started later: a driver's steps,
+    // its failed starts and its recoveries. Takes effect from the next decision; writes and starts nothing.
+    void setLimits(const policy::ServerLimits& limits);
 
     // What the server finds when it starts: each session whose driver had a turn open has it cut, and each with prompts
     // waiting starts a driver for them. False when the store did not take a step.
