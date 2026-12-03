@@ -613,3 +613,20 @@ Appended within format 6 (`schema/Nexus.schema`, `src/server/credits.h`, `models
   envelope (`bus_prompt`, written empty when only the mark is set) then the byte. A store reader from before it
   counts the byte as skipped. A supervisor's waiting marks are in memory only: after a swap or a restart, a waiting
   bus message opens a turn that shows in full, which claims least.
+
+### Compaction
+
+Appended within format 7 (`schema/Nexus.schema`, docs/compaction.md, `models/Compaction.tla`):
+
+- `SessionChange.compacting` (`bool`, appended after `primary_name`): the session's harness compacts the AI's context
+  now; the window shows the "Compacting…" bubble. Absent reads false: an older server never says it, and an older
+  window skips it and shows nothing while it runs. The server holds it in memory only (`Hub::setCompacting`), like the
+  activity, and the store never writes it; a state file carries it as a link's state does.
+- `EntryChange.compaction` (`bool`, appended after `peer`) and `StoreEntry.compaction` (`bool`, appended after
+  `peer`): a Notice that records a compaction that ended, the harness's or Nexus's own `/compact` answer (which is
+  marked `answer` too); the window draws it as the green "Compacted" bubble. Absent: an ordinary notice. An older
+  window skips it and draws the notice as the text it carries ("Context compacted."). It reads through: no format
+  number moves (`sync::kSchemaBuild`). The store writes it in a Notice's tail as one byte 1 after the answer byte (the
+  detail written as 0 and the answer byte as 0 when they are not set); a notice never carries the `peer` byte, so the
+  compaction byte is the last of its tail. A store reader from before it reads what it knows and counts the byte as
+  skipped.

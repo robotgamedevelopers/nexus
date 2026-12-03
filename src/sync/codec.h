@@ -34,6 +34,7 @@ struct EntryChange {
     bool answer = false;    // SessionEntry::answer
     bool continues = false;     // an AI entry that goes on the block of the AI entry before it (SessionEntry)
     bool peer = false;      // SessionEntry::peer
+    bool compaction = false;    // SessionEntry::compaction
 };
 
 // One session of a diff. Unchanged: the state diffed from holds it as it is, and only its id is set. Changed: what it
@@ -57,6 +58,7 @@ struct SessionChange {
     std::optional<std::vector<std::string>> busSenders{};
     AttentionMark attention{};
     Credits credits{};
+    bool compacting = false;            // SessionView::compacting: the tables only; none before
 };
 
 // A sessions diff: every session of the state, in id order, then the open secret requests, then the server's AIs

@@ -621,6 +621,45 @@ void test_peer_reconnect() {
     }
 }
 
+// A compaction's entry (SessionEntry::compaction, the green bubble, docs/compaction.md) keeps its mark across journal
+// recovery and a snapshot, alone and beside the answer mark (Nexus's own /compact), and reaches a new window marked; a
+// plain notice stays unmarked. Plant: drop the compaction byte from put_entry (store.cpp), and the marks come back false.
+void test_compaction_reconnect() {
+    for (bool compact : {false, true}) {
+        store::MemFs fs;
+        {
+            server::DurableStore ds;
+            store::StoreOptions options;
+            if (compact) options.compact_bytes = 0;
+            CHECK(openOn(fs, ds, options));
+            Hub hub(ds);
+            CHECK(hub.apply(ensure(1, "ada"), nullptr, "w"));
+            SessionEntry harness{EntryKind::Notice, "Context compacted.", true};
+            harness.compaction = true;
+            SessionEntry own{EntryKind::Notice, "Context compacted for the next turn.", true};
+            own.answer = true;
+            own.compaction = true;
+            const SessionEntry plain{EntryKind::Notice, "The agent you started finished.", true};
+            CHECK(hub.commit(1, {SessionChange{std::make_shared<const SessionEntry>(harness), {}},
+                                 SessionChange{std::make_shared<const SessionEntry>(own), {}},
+                                 SessionChange{std::make_shared<const SessionEntry>(plain), {}}}, nullptr));
+        }
+        fs.crash(fs.plan_all(false));
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds);
+        Sessions window;
+        window.apply_string(hub.state().init_diff());
+        const auto* session = window.find(1);
+        CHECK(session && session->entries.size() == 3);
+        if (session && session->entries.size() == 3) {
+            CHECK(session->entries[0]->compaction && !session->entries[0]->answer);
+            CHECK(session->entries[1]->compaction && session->entries[1]->answer);
+            CHECK(!session->entries[2]->compaction && !session->entries[2]->answer);
+        }
+    }
+}
+
 // A new window can reconstruct the sender and body after journal recovery or compaction. An
 // identical human-authored payload remains a human entry, even when it resembles a bus record.
 void test_bus_reconnect() {
@@ -1863,6 +1902,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
+                         {"compaction_reconnect", test_compaction_reconnect},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text},
                          {"native_bus_outside", test_native_bus_outside}, {"friend_status", test_friend_status},
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},

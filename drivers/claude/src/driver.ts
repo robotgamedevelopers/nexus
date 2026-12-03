@@ -550,6 +550,10 @@ export class Driver {
     private claudeTurn = false;                  // Claude runs a turn: from a request's start to the turn's result
     private busy = false;                        // the busy the driver last wrote
     private quelled = false;                     // a turn of Claude's own the person stopped, until its result
+    // A compaction Claude Code said it began (status "compacting") and has not said it ended; and whether its
+    // compact_boundary came while it ran (docs/compaction.md).
+    private compacting = false;
+    private compactBoundary = false;
     // A wake was written: the turn Claude began itself, with no Nexus turn open, waits here for the next send.
     private held: SDKMessage[] | undefined;
     // Claude Code's own /goal (docs/goals.md, "Per harness"): the server sends `/goal <condition>` or `/goal clear` as a
@@ -851,7 +855,42 @@ export class Driver {
             : {kind: 'child-agents', count: this.children.size});
     }
 
+    /**
+     * Claude Code's compaction of the AI's context, as the server's one bubble (docs/compaction.md): its status
+     * "compacting" begins it (Claude Code says it again every 30 s while it runs: one start), and its next status
+     * that is no longer "compacting" or "requesting" (null, with compact_result "success" or "failed") ends it.
+     * An end with no compact_result counts as compacted only when its compact_boundary came while it ran; otherwise it
+     * is written as failed, which the server logs and never shows. A compact_boundary outside a compaction says nothing
+     * new. Measured from the SDK's types (SDKStatusMessage, SDKCompactBoundaryMessage) and Claude Code 2.1.322's own
+     * emitting code; no recording of a live compaction exists yet.
+     */
+    private compaction(m: SDKMessage): void {
+        if (m.type !== 'system') return;
+        if (m.subtype === 'compact_boundary') {
+            if (this.compacting) this.compactBoundary = true;
+            return;
+        }
+        if (m.subtype !== 'status') return;
+        if (m.status === 'compacting') {
+            if (!this.compacting) {
+                this.compacting = true;
+                this.compactBoundary = false;
+                this.write({ kind: 'compaction', phase: 'start' });
+            }
+            return;
+        }
+        if (m.status === 'requesting' || !this.compacting) return;
+        const ok = m.compact_result === 'success' || (m.compact_result === undefined && this.compactBoundary);
+        this.compacting = false;
+        this.compactBoundary = false;
+        this.write({ kind: 'compaction', phase: 'end', ok });
+    }
+
     private launch(resume: string | undefined): void {
+        // A compaction the old process left open ended with it: the server clears its bubble when the turn or the
+        // driver ends, and the new process begins with none.
+        this.compacting = false;
+        this.compactBoundary = false;
         if (this.children.size) {
             this.children.clear();
             this.write({kind: 'child-agents', count: 0});
@@ -1718,6 +1757,7 @@ export class Driver {
                         if (t.parent_task_id) this.nested.add(id); else this.background.add(id);
                     }
                 }
+                this.compaction(m);
                 // Rising before falling: the server never reads a count of zero ahead of the busy that follows it.
                 this.syncBusy();
                 if (this.children.size !== before) this.writeChildren();

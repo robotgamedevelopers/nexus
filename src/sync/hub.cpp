@@ -485,6 +485,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     children_.erase(id);
     restarts_.erase(id);
     credits_.erase(id);
+    compacting_.erase(id);
     checks_.closed(id);
     allOutSaid_.erase(id);
     busHistory_.erase(id);
@@ -1577,7 +1578,11 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         reset.clearTranscript = true;
                         changes.push_back(reset);
                     } else {
-                        changes.push_back({answer("Context compacted for the next turn."), {}});
+                        // The same green bubble as a harness's own compaction (docs/compaction.md): one presentation
+                        // of a compacted context, whichever did it; still an answer, so an older window shows it too.
+                        auto said = std::make_shared<SessionEntry>(*answer("Context compacted for the next turn."));
+                        said->compaction = true;
+                        changes.push_back({said, {}});
                     }
                     const bool ok = commit(changes);
                     if (responder_) responder_->sent(action.session, ok);
@@ -3873,6 +3878,19 @@ bool Hub::setCredits(SessionId id, Credits credits) {
     return true;
 }
 
+bool Hub::setCompacting(SessionId id, bool compacting) {
+    if (store_.find(id) == nullptr || compacting_.contains(id) == compacting) {
+        return false;
+    }
+    if (compacting) {
+        compacting_.insert(id);
+    } else {
+        compacting_.erase(id);
+    }
+    refresh(id);
+    return true;
+}
+
 // Compute the same offer for display and acceptance. An account can sign out or a fork
 // can change its policy between those two calls.
 void Hub::offerLimitChoice(SessionId id, const DriverState& driver, SessionInfo& info) {
@@ -4030,6 +4048,7 @@ void Hub::refresh(SessionId id) {
         if (const auto shown = checks_.shown(id, stored->info.account, goalClock_()))
             view.credits = Credits{true, shown->resetAt, creditsAccountText(shown->account)};
     }
+    view.compacting = compacting_.contains(id);
     view.attention = attention_.mark(id);
     // When what friends see of it last changed (friends(), nexus_bus_status who): its state as shown, and its tool.
     const int shownAs = view.activity == Activity::Working || view.activity == Activity::Busy ? 1

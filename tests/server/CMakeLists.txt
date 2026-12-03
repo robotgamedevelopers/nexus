@@ -38,6 +38,12 @@ target_include_directories(take_queue_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.
 target_compile_options(take_queue_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk take_queue_walk)
 include(goal_queue.cmake)
+# The compaction bubble's walk (models/CompactionTrace.tla), for the same shard.
+add_executable(compaction_walk compaction_walk.cpp)
+target_link_libraries(compaction_walk PRIVATE nexus_supervisor)
+target_include_directories(compaction_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
+target_compile_options(compaction_walk PRIVATE ${warnings})
+add_dependencies(supervisor_walk compaction_walk)
 # Where a message taken into a running turn stands (models/SteerPlace.tla), for the same shard.
 add_executable(steer_place_walk steer_place_walk.cpp)
 target_link_libraries(steer_place_walk PRIVATE nexus_supervisor)
@@ -160,7 +166,7 @@ add_dependencies(model_checks resume_walk)
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
-              credits_kept credits_switch credits_cursor stale_build stale_kept)
+              credits_kept credits_switch credits_cursor stale_build stale_kept compaction)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -590,6 +596,15 @@ foreach(seed 1 5 12)
 endforeach()
 tlc_test(tlc_supervisor_trace_swaps_reports_seed_6 SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS REPORTS
          SEED 6 STEPS 1000)
+# With the harness's compactions among the steps (Supervisor.tla CompactionReports): a start, an end ok or failed, in a
+# turn or between turns; an ok end appends its one entry ("C") after the text gathered so far. Their own rules are
+# models/Compaction.tla's (tlc_compaction_*); here the supervisor's whole trace still matches with them in it, reports too.
+foreach(seed 1 2 3)
+    tlc_test(tlc_supervisor_trace_compactions_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK COMPACTIONS
+             SEED ${seed} STEPS 1000)
+endforeach()
+tlc_test(tlc_supervisor_trace_compactions_reports_seed_4 SupervisorTrace SupervisorTrace.cfg pass SUPWALK COMPACTIONS
+         REPORTS SEED 4 STEPS 1000)
 # A restart that loses the continuation must be rejected (seed 12 restarts with one owed).
 tlc_test(tlc_supervisor_trace_faulty_continue_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK REPORTS SEED 12 STEPS 1000 FAULTY continue)
@@ -696,6 +711,26 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_bus_mail_trace_faulty_untracked_rejected BusMailTrace BusMailTrace.cfg deadlock
          SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY untracked)
+# The compaction bubble (models/Compaction.tla; Glenn, 2026-12-01: "Can we have compacting as a green bubble?"): the
+# spec on three starts and ends, two turns, two driver exits and a server restart, every invariant; a reversed witness
+# per bug class (a compaction left open by its turn's done or its driver's exit: NeverStuck; a second start opening a
+# second: AtMostOne; an entry for a start or a failed end: OneEntryPerCompaction; the window stacking a run: OneBubble);
+# the supervisor's walks (compaction_walk) checked against the spec, and a walk that never clears a compaction rejected.
+tlc_test(tlc_compaction Compaction Compaction.cfg pass)
+foreach(witness NoClearDone:NeverStuck NoClearExit:NeverStuck Twice:AtMostOne StartEntry:OneEntryPerCompaction
+                FailEntry:OneEntryPerCompaction Stack:OneBubble)
+    string(REPLACE ":" ";" parts ${witness})
+    list(GET parts 0 name)
+    list(GET parts 1 property)
+    string(TOLOWER ${name} lower)
+    tlc_test(tlc_compaction_witness_${lower} Compaction witnesses/WCompaction${name}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3)
+    tlc_test(tlc_compaction_trace_seed_${seed} CompactionTrace CompactionTrace.cfg pass SIMPLEWALK compaction_walk
+             DATA CompactionTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_compaction_trace_faulty_noclear_rejected CompactionTrace CompactionTrace.cfg deadlock
+         SIMPLEWALK compaction_walk DATA CompactionTraceData SEED 1 STEPS 400 FAULTY noclear)
 
 # Peer talk (docs/peer-talk.md, models/PeerTalk.tla): which entries are peer talk, and the window's fold over them. The
 # spec at 5 entries per PR and 6 nightly, a reversed witness per bug class, and the supervisor's walks (peer_talk_walk)

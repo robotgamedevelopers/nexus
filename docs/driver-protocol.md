@@ -351,6 +351,7 @@ cut and its cause (Glenn, 2026-11-29: "Hide these. they don't really add value t
 | `wake` | `prompt` (non-empty string, required) | the harness has work for the AI with no turn open: sub-agents that outlived the last turn have finished. The server opens the next turn for it (below, "Waking the AI") |
 | `ask-secret` | `ask` (whole number from 1, required: the driver's own number, unique within its process), `account` (non-empty string, required), `what` (non-empty string, required: a file the account's provider documents, as `"oauth-token"`), `why` (string, required: one line, no control characters, at most 200 bytes) | ask the person, in nexus's window, for a secret for the account (docs/secrets.md); written only after a `server` line naming `"secrets"`, while a turn is open, with no other ask of the driver's unanswered. Both drivers write it from the AI's `nexus_ask_secret` tool: the Claude driver's and the rpc driver's for every other harness (`drivers/rpc/nexus_rpc/secret_tool.py`, `models/RpcAskSecret.tla`). The server answers with one `secret` line; an ask it cannot take (an account not set up, a file not documented, a `why` past its limit) is refused as a malformed line: no request is made and, as for any line the server refuses, the driver is ended. |
 | `house` | `turn` (required), `nonce` (32 lowercase hex characters, required), `action` (required: `"edge"`, `"edges"`, `"asked"` or `"answer"`), `did`, `happened`, `expected`, `often`, `round`, `good`, `comfortable`, `love` (strings, optional) | a call of `nexus_rough_edge` or `nexus_asked` (above, "The house"); written only after a `server` line naming `"house"`. The server answers with one `bus-result` with the same nonce. |
+| `compaction` | `phase` (required: `"start"` or `"end"`; any other phase reads as an unknown kind and is skipped), `ok` (`true` or `false`, required with `end`) | the harness started or ended compacting the AI's context, in a turn or with none open (below, "Compaction") |
 
 `turn` is required wherever the table names it without saying optional.
 
@@ -662,6 +663,25 @@ the sample with the account assigned to that driver. Older servers skip this eve
 Claude reports its rate-limit windows; Codex its `account/rateLimits/updated` windows; Muse its `usage/changed`
 window and weekly; Grok the `config.creditUsagePercent` of the `_x.ai/billing` answer its session start reads, the
 window's minutes from its `currentPeriod` start and end. Antigravity's ACP reports no window, so its driver sends none.
+
+## Compaction
+
+A driver may write `{"kind":"compaction","phase":"start"}` after hello when its harness starts compacting the AI's
+context, and `{"kind":"compaction","phase":"end","ok":true}` when it ends: `ok` is `false` for a compaction the harness
+says failed. Both may come in a turn or with no turn open (Claude Code compacts an idle conversation), and carry no
+turn. A driver writes one start per compaction however often its harness repeats it, and an end only after its start.
+Older servers skip both (sequence rule 8).
+
+The server shows one "Compacting…" bubble from the start until the end, or until the turn ends, the driver is ended
+or exits, or the server stops: a compaction never stands after any of them. An end with `ok` stores one entry, drawn
+as "Compacted" in the bubble's place; a failed end stores nothing and is logged (docs/compaction.md, models/Compaction.tla).
+
+The end with `"ok":true` is the one line that says the harness compacted. A later feature that needs to know it (PR #597,
+held for now) reads that line and needs no new one; this protocol defines no summary.
+
+Today the Claude driver writes them from Claude Code's `status` messages (`"compacting"`, then `null` with
+`compact_result`) and the rpc driver from Codex's `contextCompaction` item (`item/started`, `item/completed`). The other
+harnesses write none: docs/compaction.md, "Per harness", says why and what would settle each.
 
 ## Packaged vault and fleet records
 

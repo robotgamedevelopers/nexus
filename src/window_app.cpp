@@ -11,6 +11,7 @@
 #include <set>
 #include <string_view>
 
+#include "help_sheet.h"
 #include "pr/json.h"
 #include "style.h"
 
@@ -319,7 +320,8 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
                 key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
                 key != "scanner_curve" && key != "scanner_motion" && key != "scanner_pause" && key != "scanner_ease" && key != "scanner_fade" &&
                 key != "scanner_gap" && key != "highlight_seconds" && key != "flash_seconds" &&
-                key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "scanner_nudge_peak" && key != "scanner_nudge_seconds" && key != "scanner_nudge_dark_seconds" && key != "scanner_count_hold" && key != "highlight_energy") {
+                key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "scanner_nudge_peak" && key != "scanner_nudge_seconds" && key != "scanner_nudge_dark_seconds" && key != "scanner_count_hold" && key != "highlight_energy" &&
+                key != "compaction") {
             why = "unknown transcript_style field: " + std::string(key);
             return false;
         }
@@ -406,6 +408,35 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
                 const auto text = stringAt(d, prJsonElement(d, fragments, i));
                 if (text.empty() || text.size() > 256) return invalid();
                 style.hideModeNoticeFragments.emplace_back(text);
+            }
+        }
+    }
+    // compaction: {"fill", "outline", "ink": "oklch(L C H)" or "#rrggbb"; "running", "done": the bubble's words}
+    // (docs/compaction.md). A field left out keeps its default.
+    const auto compaction = prJsonMember(d, obj, {"compaction", 10});
+    if (compaction != kPrJsonMissing) {
+        const auto invalid = [&] {
+            why = "transcript_style.compaction must be an object with \"fill\", \"outline\" and \"ink\" (\"oklch(L C H)\" or "
+                  "\"#rrggbb\") and \"running\" and \"done\" (nonempty strings of at most 64 bytes, one line)";
+            return false;
+        };
+        if (prJsonKind(d, compaction) != PrJsonKind_Object) return invalid();
+        for (auto i = prJsonFirst(d, compaction); i != kPrJsonMissing; i = prJsonAfter(d, compaction, i)) {
+            const auto key = stringAt(d, i);
+            const auto value = prJsonMember(d, compaction, {key.data(), key.size()});
+            if (prJsonKind(d, value) != PrJsonKind_String) return invalid();
+            const auto text = stringAt(d, value);
+            if (key == "fill" || key == "outline" || key == "ink") {
+                PrColor color{};
+                if (!readHelpColor(text, color)) return invalid();
+                const auto byte = [](float v) { return unsigned(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
+                (key == "fill" ? style.compaction.fill : key == "outline" ? style.compaction.outline : style.compaction.ink) =
+                    byte(color.r) << 16 | byte(color.g) << 8 | byte(color.b);
+            } else if (key == "running" || key == "done") {
+                if (text.empty() || text.size() > 64 || text.find('\n') != text.npos) return invalid();
+                (key == "running" ? style.compaction.running : style.compaction.done) = std::string(text);
+            } else {
+                return invalid();
             }
         }
     }

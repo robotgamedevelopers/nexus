@@ -946,7 +946,34 @@ struct Group {
     void (*run)();
 };
 
+// compaction (docs/driver-protocol.md, "Compaction"; docs/compaction.md): the harness compacting the AI's context, a
+// start and an end with ok, with no turn; both ways as the document writes them. An end must say ok. A phase this
+// version does not know is a later driver's and reads as Unknown, skipped (rule 8), never refused; so does the whole kind
+// for a server from before it, which decodes it as Unknown too (forward, below, reads an unknown kind the same way).
+void compaction() {
+    CHECK(encode(DriverMessage{Compaction{true, true}}).line == "{\"kind\":\"compaction\",\"phase\":\"start\"}\n");
+    CHECK(encode(DriverMessage{Compaction{false, true}}).line ==
+        "{\"kind\":\"compaction\",\"phase\":\"end\",\"ok\":true}\n");
+    CHECK(encode(DriverMessage{Compaction{false, false}}).line ==
+        "{\"kind\":\"compaction\",\"phase\":\"end\",\"ok\":false}\n");
+    CHECK(roundTrips(DriverMessage{Compaction{true, true}}));
+    CHECK(roundTrips(DriverMessage{Compaction{false, true}}) && roundTrips(DriverMessage{Compaction{false, false}}));
+    CHECK(contains(driverError("{\"kind\":\"compaction\"}"), "no \"phase\""));
+    CHECK(contains(driverError("{\"kind\":\"compaction\",\"phase\":\"end\"}"), "no \"ok\""));
+    CHECK(!driverError("{\"kind\":\"compaction\",\"phase\":1}").empty());
+    CHECK(!driverError("{\"kind\":\"compaction\",\"phase\":\"end\",\"ok\":\"yes\"}").empty());
+    // A later phase: skipped as an unknown kind is.
+    const Decoded<DriverMessage> later = decodeDriverMessage("{\"kind\":\"compaction\",\"phase\":\"summarising\"}");
+    CHECK(later.error.empty() && later.message && std::holds_alternative<Unknown>(*later.message));
+    // A field it does not define is ignored, as for every kind (a turn, say, which a later driver might add).
+    const Decoded<DriverMessage> extra =
+        decodeDriverMessage("{\"kind\":\"compaction\",\"phase\":\"start\",\"turn\":3,\"trigger\":\"auto\"}");
+    const DriverMessage start{Compaction{true, true}};
+    CHECK(extra.message && *extra.message == start);
+}
+
 const Group kGroups[] = {
+    {"compaction", compaction},
     {"roundtrip", roundtrip},
     {"encode_refusals", encode_refusals},
     {"property", property},

@@ -592,8 +592,8 @@ command line stuffs"):
   what it shows;
 - hidden, chatter: a notice the profile names as chatter (below; the stock profile names none);
 - shown, everything aimed at the person: the AI's prose, the person's messages, and every other notice: answers to the
-  person's commands, refusals, errors, sign-in, account switches, model fallbacks; the out of credits bubble is the
-  server's state and shows in either mode.
+  person's commands, refusals, errors, sign-in, account switches, model fallbacks, compactions; the out of credits
+  bubble and the "Compacting…" bubble are the server's state and show in either mode.
 
 The classification is policy, `transcript_style.hide_mode` in the window profile (`policy/rules/config.json`):
 `kinds`, the entry kinds hide mode hides, any of `"tool"`, `"bus"` and `"notice"` (stock `["tool", "bus"]`; the AI's
@@ -660,6 +660,11 @@ The Starlark `window` result accepts these color settings, also available in the
 | `transcript_style.link_ink` | HTTP and HTTPS links in the bubbles, the tool lines and the prompt as it is typed (defaults to the selected tab fill) |
 | `transcript_style.code_fill` | Rounded background behind inline code |
 | `transcript_style.code_ink` | Inline code text (defaults to the speaker’s color) |
+| `transcript_style.compaction.fill` | The compaction bubble's fill: `"oklch(L C H)"` or `"#rrggbb"` (default `oklch(0.50 0.13 150)`, `#137738`; docs/compaction.md) |
+| `transcript_style.compaction.outline` | Its thin outline, the same forms (default `oklch(0.72 0.15 150)`, `#53be70`) |
+| `transcript_style.compaction.ink` | The ink of its one bold line, the same forms (default `oklch(1 0 0)`, `#ffffff`) |
+| `transcript_style.compaction.running` | Its words while the harness compacts, 1 to 64 bytes, one line (default `Compacting…`) |
+| `transcript_style.compaction.done` | Its words once the compaction ended (default `Compacted`). A field left out keeps its default; any other field, or a malformed one, is refused with the reason |
 | `prompt_style.fill` | Prompt input background |
 | `prompt_style.ink` | Typed draft text |
 

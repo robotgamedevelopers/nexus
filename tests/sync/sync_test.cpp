@@ -2480,6 +2480,56 @@ void out_of_credits_reaches_the_window() {
           "Réinitialisé le mar. 1 déc. 2026 à 12:30");
 }
 
+// The compaction bubble (docs/compaction.md): a harness's compaction that is running is the session's `compacting`,
+// held in memory and never an entry; it crosses the link and a state file with the rest and reaches the window's
+// mirror; a compaction that ended is one entry marked `compaction`, which reaches the window's Entry; and Nexus's own
+// /compact answers with an entry marked the same. Plant: drop `compacting` from Hub's view or the codec, or the
+// `compaction` mark from the mirror's Entry, and this fails.
+void compaction_reaches_the_window() {
+    MemoryStore store;
+    Hub hub(store);
+    withSessions(hub, {"ada"});
+    const SessionId ada = sid("ada");
+    const std::size_t entries = hub.state().find(ada)->entries.size();
+    CHECK(!hub.state().find(ada)->compacting);
+    CHECK(hub.setCompacting(ada, true));
+    CHECK(!hub.setCompacting(ada, true));                       // the same: no change
+    CHECK(hub.state().find(ada)->compacting);
+    CHECK(hub.state().find(ada)->entries.size() == entries);    // never an entry
+    CHECK(!hub.setCompacting(99, true));                        // a session the store does not hold has none
+    Sessions read;
+    std::string why;
+    CHECK(readStateFile(stateFile(hub.state()), &read, &why) && read == hub.state());
+    CHECK(read.find(ada)->compacting);
+    // The window: compacting while the server says so, and a compaction's entry reaches the model marked.
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t id = m.tab(0).id;
+    SessionView v = tailFor("ada", {entry(EntryKind::Person, "go")}, {}, Tail{});
+    v.compacting = true;
+    CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
+    CHECK(mirror.compacting(id));
+    auto done = std::make_shared<SessionEntry>(*entry(EntryKind::Notice, "Context compacted."));
+    done->compaction = true;
+    v = tailFor("ada", {entry(EntryKind::Person, "go"), done}, {}, Tail{});
+    v.compacting = false;
+    CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
+    CHECK(!mirror.compacting(id));
+    CHECK(!m.tab(0).transcript.empty() && m.tab(0).transcript.back().compaction);
+    CHECK(!m.tab(0).transcript.front().compaction);
+    CHECK(hub.setCompacting(ada, false));
+    CHECK(!hub.state().find(ada)->compacting);
+    // Nexus's own /compact, idle: its answer is marked as a compaction, so it is the same green bubble.
+    {
+        RecordingResponder responder;
+        MemoryStore s2;
+        Hub h(s2, Limits{}, &responder, [] { return std::string(); });
+        withSessions(h, {"ada"});
+        h.apply(act(ActionKind::Send, 1, "/compact"));
+        const auto* s = s2.find(1);
+        CHECK(!s->transcript.empty() && s->transcript.back()->answer && s->transcript.back()->compaction);
+    }
+}
 void sessions_tail_carries_open_apart() {
     std::vector<EntryRef> t;
     for (int i = 0; i < 5; ++i) {
@@ -3611,6 +3661,7 @@ const Case kCases[] = {
     {"state_files", state_files},
     {"cursor_from_the_servers_state", cursor_from_the_servers_state},
     {"out_of_credits_reaches_the_window", out_of_credits_reaches_the_window},
+    {"compaction_reaches_the_window", compaction_reaches_the_window},
     {"actions_close_refuses_new_diffs", actions_close_refuses_new_diffs},
 };
 

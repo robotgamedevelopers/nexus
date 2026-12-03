@@ -97,6 +97,9 @@ void append(Output& into, Output from) {
     if (from.answeredOn) into.answeredOn = from.answeredOn;
     for (auto& g : from.goals) into.goals.push_back(std::move(g));
     into.staleRetired = into.staleRetired || from.staleRetired;
+    for (std::string& note : from.notes) {
+        into.notes.push_back(std::move(note));
+    }
     into.taken += from.taken;
 }
 
@@ -1633,6 +1636,13 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
         if (hiddenFailure(id, e)) {
             continue;
         }
+        if (e.what == Effect::What::Compacted) {
+            // The harness compacted the AI's context: the one entry of that compaction, drawn as the green bubble.
+            auto compacted = std::make_shared<sync::SessionEntry>(sync::SessionEntry{EntryKind::Notice, e.text, true});
+            compacted->compaction = true;
+            changes.push_back(sync::SessionChange{std::move(compacted), {}});
+            continue;
+        }
         sync::EntryRef plain = id != 0 && !e.problemCode.empty() ? plainEntry(id, e) : nullptr;
         if (!plain && e.peer) {
             // Peer talk: the AI's text or tool line in a turn another AI's message opened (models/PeerTalk.tla).
@@ -1705,7 +1715,9 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     for (; t.recoveries < t.sup.recoveries(); ++t.recoveries) hub_->noteRestart(id);
     t.recoveries = t.sup.recoveries();
     const bool credits = hub_->setCredits(id, t.sup.credits());
-    return open || activity || credits;
+    // The "Compacting…" bubble while the harness compacts (Supervisor::compacting; models/Compaction.tla).
+    const bool compacting = hub_->setCompacting(id, t.sup.compacting());
+    return open || activity || credits || compacting;
 }
 
 // The step's effects and durable state, in one step of the store.
@@ -1766,6 +1778,9 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
             log(id, "driver " + (r.proc ? std::to_string(r.proc->pid) : std::string("(none)")) +
                 " retired at idle: it runs build " + (swappedFrom_.empty() ? std::string("(none)") : swappedFrom_) +
                 ", the server " + (options_.build.empty() ? std::string("(none)") : options_.build));
+        }
+        for (const std::string& note : o.notes) {
+            log(id, note);
         }
         if (o.sessionCostUsd) {
             char cost[64];

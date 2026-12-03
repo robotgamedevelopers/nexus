@@ -3,7 +3,7 @@
 // processes, no clock: the walk plays the driver and the person, keeps the time itself, and commits each step's
 // durable state as the server's store does, so that a restart starts from exactly what was committed.
 //
-//   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--faulty-turn | --faulty-resume | --faulty-queue |
+//   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--compactions] [--faulty-turn | --faulty-resume | --faulty-queue |
 //                                   --faulty-setting | --faulty-account | --faulty-activity | --faulty-dir |
 //                                   --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove |
 //                                   --faulty-unknown | --faulty-continue] <out.tla>
@@ -21,6 +21,8 @@
 //             harness's own work (Busy), and a usage or model limit (an error of code usage-limit or model-limit) for
 //             the open turn, for none, or for another; a limit that hands the work on makes the prompt the session's
 //             continuation, written again by the next driver with the continuation's prefix
+//             with --compactions, also its harness's compactions: a start, or an end, ok or failed, in a turn or between
+//             turns (an ok end appends the one compaction entry, "C"; models/Compaction.tla has their own rules)
 //   broken    a line the server refuses, or the driver's output closing
 //   exit      the driver exits
 //   timeout   the clock reaches the supervisor's deadline (hello, a stop's done, a grace period); before each, the
@@ -170,6 +172,7 @@ const char* effectKind(Effect::What w) {
         case Effect::What::Error: return "E";
         case Effect::What::Stopped: return "K";
         case Effect::What::Cut: return "X";
+        case Effect::What::Compacted: return "C";
         case Effect::What::Notice: return "N";
     }
     return "?";
@@ -216,8 +219,8 @@ Config config() {
 
 class Walk {
 public:
-    Walk(Fault fault, bool churn, bool reports, bool swaps)
-        : fault_(fault), churn_(churn), reports_(reports), swaps_(swaps) {
+    Walk(Fault fault, bool churn, bool reports, bool swaps, bool compactions = false)
+        : fault_(fault), churn_(churn), reports_(reports), swaps_(swaps), compactions_(compactions) {
         Output out;
         sup_.emplace(configured(), committed_, now_, &out);
         carryOut(out);
@@ -610,6 +613,12 @@ private:
         if (reports_ && rng.below(4) == 0) {
             return report(rng, open);
         }
+        // With --compactions: a compaction's start, or its end, ok or failed (models/Compaction.tla), in a turn or between
+        // turns. Drawn only with the flag, so every other walk keeps its seeds' steps.
+        if (compactions_ && rng.below(5) == 0) {
+            const std::size_t c = rng.below(4);
+            return say(Compaction{c < 2, c != 3}, rng);
+        }
         const std::size_t r = rng.below(100);
         if (phase == Phase::Starting) {
             if (r < 82) {
@@ -732,6 +741,9 @@ private:
         } else if (const Busy* busy = std::get_if<Busy>(&m)) {
             kind = "busy";
             v = busy->busy ? "1" : "0";
+        } else if (const Compaction* c = std::get_if<Compaction>(&m)) {
+            kind = "compaction";
+            v = c->start ? "start" : c->ok ? "ok" : "failed";
         }
         return take("message", kind, t, v, sup_->message(m, now_));
     }
@@ -906,6 +918,7 @@ private:
     bool churn_ = false;        // the AI is taken out of ais.json and put back
     bool reports_ = false;      // the driver reports child agents, its harness's own work and limits
     bool swaps_ = false;        // swaps adopt the driver alive, and a stale one is retired at its idle point
+    bool compactions_ = false;  // the driver reports its harness's compactions
     std::size_t holds_ = 0;
     std::size_t adopts_ = 0;
     std::size_t retiredStale_ = 0;
@@ -960,9 +973,10 @@ bool parse(const char* s, std::uint64_t& v) {
     return end != s && *end == '\0';
 }
 
-int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool reports, bool swaps, const char* path) {
+int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool reports, bool swaps, bool compactions,
+         const char* path) {
     Rng rng{seed};
-    Walk w(fault, churn, reports, swaps);
+    Walk w(fault, churn, reports, swaps, compactions);
     for (std::uint64_t i = 0; i < steps && w.step(rng); ++i) {
     }
     std::ofstream out(path);
@@ -1051,6 +1065,7 @@ int main(int argc, char** argv) {
     bool churn = false;
     bool reports = false;
     bool swaps = false;
+    bool compactions = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ais-churn") {
@@ -1059,6 +1074,8 @@ int main(int argc, char** argv) {
             reports = true;
         } else if (a == "--swaps") {
             swaps = true;
+        } else if (a == "--compactions") {
+            compactions = true;
         } else if (a == "--faulty-continue") {
             fault = Fault::Continue;
             ++faults;
@@ -1105,7 +1122,7 @@ int main(int argc, char** argv) {
     std::uint64_t seed = 0, steps = 0;
     if (rest.size() != 3 || !parse(rest[0].c_str(), seed) || !parse(rest[1].c_str(), steps) || faults > 1 ||
         ((fault == Fault::Remove || fault == Fault::Unknown) && !churn) || (fault == Fault::Continue && !reports)) {
-        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--faulty-turn | "
+        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--compactions] [--faulty-turn | "
                      "--faulty-resume | --faulty-queue | --faulty-setting | --faulty-account | --faulty-activity | "
                      "--faulty-dir | --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove | "
                      "--faulty-unknown (both "
@@ -1113,5 +1130,5 @@ int main(int argc, char** argv) {
                      "<out.tla>\n");
         return 2;
     }
-    return walk(seed, steps, fault, churn, reports, swaps, rest[2].c_str());
+    return walk(seed, steps, fault, churn, reports, swaps, compactions, rest[2].c_str());
 }

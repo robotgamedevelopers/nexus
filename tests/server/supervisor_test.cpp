@@ -639,6 +639,104 @@ void testBusy() {
     CHECK(s.activity() != Activity::Busy && !s.holdsWork());
 }
 
+// ---- compaction: the harness compacts the AI's context (docs/compaction.md; models/Compaction.tla) ----
+
+// The effects of an output that are the compaction's entry.
+std::size_t compacted(const Output& o) {
+    std::size_t n = 0;
+    for (const Effect& e : o.effects) n += e.what == What::Compacted ? 1 : 0;
+    return n;
+}
+
+// Start then end: "Compacting…" while it runs (compacting()), then one entry, after the AI's text gathered before it,
+// and the bubble gone. A second start while one runs is the same compaction. Start then the turn ends, start then the
+// driver dies, start then the server stops and starts again: the bubble goes, nothing is stored, and the server log
+// says why (Output::notes). A failed end shows nothing and is logged. With no turn open (an idle conversation) it is
+// the same, and the next turn's end clears one left open. A server from before it skips the kind: Unknown.
+void testCompaction() {
+    {
+        Supervisor s = working();
+        s.message(Text{1, "before"}, kStart + 2);
+        Output o = s.message(Compaction{true, true}, kStart + 3);
+        CHECK(s.compacting() && o.effects.empty() && o.notes.empty());
+        o = s.message(Compaction{true, true}, kStart + 4);      // Claude Code says it again every 30 s while it runs
+        CHECK(s.compacting() && o.effects.empty());
+        o = s.message(Compaction{false, true}, kStart + 5);
+        CHECK(!s.compacting());
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Compacted}));   // below what the AI said before it
+        CHECK(compacted(o) == 1 && entryKind(What::Compacted) == EntryKind::Notice && shownInTranscript(o.effects[1]));
+        o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 6);
+        CHECK(!s.compacting() && compacted(o) == 0 && o.notes.empty());
+    }
+    {
+        // Start, then the turn ends with no end said: no bubble, no entry, a line in the log.
+        Supervisor s = working();
+        s.message(Compaction{true, true}, kStart + 2);
+        Output o = s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(!s.compacting() && compacted(o) == 0);
+        CHECK(o.notes.size() == 1 && contains(o.notes[0], "never said it ended before its turn ended"));
+    }
+    {
+        // Start, then the driver dies.
+        Supervisor s = working();
+        s.message(Compaction{true, true}, kStart + 2);
+        Output o = s.exited("was ended by signal 9 (Killed)", kStart + 3);
+        CHECK(!s.compacting() && compacted(o) == 0);
+        CHECK(o.notes.size() == 1 && contains(o.notes[0], "before its driver"));
+    }
+    {
+        // Start, then a stop: the stop's done ends the turn, and the compaction with it.
+        Supervisor s = working();
+        s.message(Compaction{true, true}, kStart + 2);
+        s.stop(kStart + 3);
+        CHECK(s.compacting());
+        Output o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 4);
+        CHECK(!s.compacting() && compacted(o) == 0 && o.notes.size() == 1);
+    }
+    {
+        // Start, then the server stops: the driver is being ended, and the bubble goes at once.
+        Supervisor s = working();
+        s.message(Compaction{true, true}, kStart + 2);
+        Output o = s.shutdown(kStart + 3);
+        CHECK(!s.compacting() && compacted(o) == 0 && o.notes.size() == 1);
+        // A server that starts again holds none: it is in memory only.
+        Supervisor again = make(s.state());
+        CHECK(!again.compacting());
+    }
+    {
+        // A failed end: nothing shown, logged.
+        Supervisor s = working();
+        s.message(Compaction{true, true}, kStart + 2);
+        Output o = s.message(Compaction{false, false}, kStart + 3);
+        CHECK(!s.compacting() && compacted(o) == 0 && o.effects.empty());
+        CHECK(o.notes.size() == 1 && contains(o.notes[0], "failed"));
+    }
+    {
+        // With no turn open: Claude Code compacts an idle conversation. An end with no start is still one compaction.
+        Supervisor s = working();
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        CHECK(s.phase() == Phase::Idle);
+        Output o = s.message(Compaction{true, true}, kStart + 3);
+        CHECK(s.compacting() && s.phase() == Phase::Idle && o.commands.empty());
+        o = s.message(Compaction{false, true}, kStart + 4);
+        CHECK(!s.compacting() && compacted(o) == 1 && o.effects[0].turn == 0);
+        o = s.message(Compaction{false, true}, kStart + 5);
+        CHECK(compacted(o) == 1);
+        // Left open while idle: the next turn's end clears it.
+        s.message(Compaction{true, true}, kStart + 6);
+        s.prompt("go", kStart + 7);
+        CHECK(s.compacting() && s.state().openTurn == 2);
+        o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 8);
+        CHECK(!s.compacting() && o.notes.size() == 1);
+    }
+    // A server from before the kind: it decodes as Unknown and is skipped, the turn going on.
+    const auto old = decodeDriverMessage("{\"kind\":\"compaction-v9\",\"phase\":\"start\"}");
+    CHECK(old.message && std::holds_alternative<Unknown>(*old.message));
+    Supervisor s = working();
+    Output o = s.message(*old.message, kStart + 2);
+    CHECK(s.phase() == Phase::Working && !s.compacting() && o.effects.empty());
+}
+
 // ---- stale build: a driver adopted from an older build by a swap ----
 
 // The supervisor a newer image adopts from `s` (Supervisor::snapshot, adopt), its driver marked as running the build before.
@@ -3967,6 +4065,7 @@ const Group kGroups[] = {
     {"holds_work", testHoldsWork},
     {"wake", testWake},
     {"busy", testBusy},
+    {"compaction", testCompaction},
     {"stale_build", testStaleBuild},
     {"stale_kept", testStaleKept},
     {"signin", testSignIn},

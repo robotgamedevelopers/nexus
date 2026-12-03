@@ -221,6 +221,20 @@ struct TranscriptStyle {
     float headingGapLines = 0.3f;
     float leadGapLines = 0.5f;
     float listGap = 0.4f; // em between a list marker and its text
+    // The compaction bubble (transcript_style.compaction; docs/compaction.md; Glenn, 2026-12-01: "Can we have compacting
+    // as a green bubble?", "bold white text" and "a new color -- not used yet."): its fill and its thin outline, as
+    // 0xRRGGBB (the policy gives "oklch(L C H)" or "#rrggbb"), the ink of its one bold line (white, oklch(1 0 0)), and
+    // its words while the harness compacts (`running`) and once it has (`done`). The defaults are the shipped profile's: oklch(0.50 0.13 150), sRGB #137738,
+    // white on it 5.6:1 (WCAG AA); outline oklch(0.72 0.15 150), #53be70. Green is no hue the client used before.
+    struct Compaction {
+        unsigned fill = 0x137738;
+        unsigned outline = 0x53be70;
+        unsigned ink = 0xffffff;
+        std::string running = "Compacting…";
+        std::string done = "Compacted";
+        bool operator==(const Compaction&) const = default;
+    };
+    Compaction compaction;
     bool markdown = true;
     bool conversationPanel = true;
     bool operator==(const TranscriptStyle&) const = default;

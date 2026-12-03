@@ -53,6 +53,11 @@ Credits Mirror::credits(std::size_t id) const {
     return it == seen_.end() || !it->second.held ? Credits{} : it->second.credits;
 }
 
+bool Mirror::compacting(std::size_t id) const {
+    auto it = seen_.find(id);
+    return it != seen_.end() && it->second.held && it->second.compacting;
+}
+
 const Activity* Mirror::activity(std::size_t id) const {
     auto it = seen_.find(id);
     return it == seen_.end() || !it->second.held ? nullptr : &it->second.activity;
@@ -163,11 +168,12 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         }
         seen.tailFirst = view->first;
         if (!seen.held || seen.activity != view->activity || seen.agents != view->activeAgents ||
-                !(seen.credits == view->credits)) {
+                !(seen.credits == view->credits) || seen.compacting != view->compacting) {
             seen.held = true;
             seen.activity = view->activity;
             seen.agents = view->activeAgents;
             seen.credits = view->credits;
+            seen.compacting = view->compacting;
             changed = true;
         }
         if (view->first > seen.next) {
@@ -210,7 +216,8 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 ++seen.next;
                 continue;
             }
-            model.append(i, Entry{e.kind, e.text, e.accountEmailEnd, seen.next + 1, e.detailStart, e.answer, e.continues, e.peer});
+            model.append(i, Entry{e.kind, e.text, e.accountEmailEnd, seen.next + 1, e.detailStart, e.answer, e.continues, e.peer,
+                                  e.compaction});
             ++seen.next;
             changed = true;
         }

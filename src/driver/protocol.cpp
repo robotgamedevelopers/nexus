@@ -356,6 +356,11 @@ struct DriverEncoder {
         if (!m.text.empty()) w.str("text", m.text);
         if (!m.cause.empty()) w.str("cause", m.cause);
     }
+    void operator()(const Compaction& m) {
+        w.str("kind", "compaction").str("phase", m.start ? "start" : "end");
+        if (!m.start)
+            w.boolean("ok", m.ok);
+    }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -898,6 +903,17 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         else if (f.error().empty() && m.state == "set" && m.text.empty())
             f.fail("is a goal \"set\" with no \"text\"");
         return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "compaction") {
+        // A phase this version does not know is a later driver's: skipped as an unknown kind is (rule 8), not refused.
+        const std::string phase = f.str("phase", true, true);
+        if (phase == "start")
+            return result<DriverMessage>(Compaction{true, true}, f);
+        if (phase == "end")
+            return result<DriverMessage>(Compaction{false, f.boolean("ok", true)}, f);
+        if (!phase.empty())
+            return result<DriverMessage>(Unknown{kind}, f);
+        return result<DriverMessage>(Compaction{}, f);
     }
     return result<DriverMessage>(Unknown{kind}, f);
 }
