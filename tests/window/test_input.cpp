@@ -2064,13 +2064,13 @@ void emptyEnterNudgeFlashesTheScanner() {
         bool sawDark = false;
         while (h.time + 1.0 / 60 < nudged + fade + dark) {
             h.frame();
-            const double since = h.time - nudged;
+            const double sinceNudge = h.time - nudged;
             const auto lamps = scannerLamps(h);
             if (lamps.size() != agents) { CHECK(lamps.size() == agents); break; }
             for (double v : lamps) CHECK(v == lamps[0]);      // no sweep: every lamp alike
             CHECK(lamps[0] <= last);                          // the flash only falls
             last = lamps[0];
-            if (since >= fade) {                              // the dark: every lamp as unlit as the sweep's darkest
+            if (sinceNudge >= fade) {                         // the dark: every lamp as unlit as the sweep's darkest
                 if (unlit < 0) unlit = lamps[0];
                 CHECK(lamps[0] == unlit && unlit <= dimmest);
                 sawDark = true;
@@ -8026,7 +8026,7 @@ int nudgeShot(const char* dir) {
         for (double t = last + 1.0 / 60; t < still.time - 1e-9; t += 1.0 / 60) {
             if (std::abs(t - nudged) < 1e-6) {
                 // The press: Enter down and up into the window's UI, as the window takes keys (Harness::push).
-                for (auto kind : {PrAppEventKind_KeyDown, PrAppEventKind_KeyUp}) {
+                for (PrAppEventKind kind : {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)}) {
                     auto e = keyEvent(kind, PrAppKey_Enter, PrAppKeyCode_Enter);
                     e.time = t;
                     if (!editKeyTaken(h.view, shot.ui(), e)) prUiPushEvent(shot.ui(), kPrUiViewportMain, &e);
