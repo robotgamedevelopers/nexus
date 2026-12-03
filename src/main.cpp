@@ -1000,6 +1000,9 @@ bool start(void* context, PrStudioApp* studio) {
 #endif
     PrSurface surface{};
     if (prAppWindowSurface(prStudioWindowAppWindow(a.window), &surface) == PrStatus_Ok) {
+#if NEXUS_MACOS
+        prepareOverlayPanel(surface);
+#endif
         coverScreen(surface);
     }
     a.hotkeyGeneration = a.view.application->refresh();

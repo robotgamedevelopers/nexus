@@ -15,6 +15,8 @@ from . import secret_tool
 from .catalog import acp_catalog, acp_option, acp_values, discover
 from .codex_goal import CodexGoal, goal_request
 from .codex_account import PERSONAL_PAID_PLANS
+from . import spawn_slots
+from .spawn_slots import SpawnSlots
 from pathlib import Path
 
 
@@ -543,14 +545,15 @@ async def muse_close(rpc, sid, child):
     return True
 
 
-async def muse_sweep(rpc, sid):
+async def muse_sweep(rpc, sid, slots=None):
     """Run at every start of a Muse host, before any turn: closes each child the session's roster holds that has not
     ended (models/MuseRoster.tla Sweep). Muse runs its sub-agents in the host's own process, so at a host's start none
     is running, whatever the roster says. Muse 1.4.25 keeps holding a root slot for each of them: one still
     accepted, starting or running until its recovery scan, which runs after session/resume answers (and passes over a
     child that was never bound to a session), and then one recoveryPending until something waits on it. Aurora's
     spawns were refused root_capacity_exhausted all evening of 2026-11-30 by children of hosts that had stopped at
-    15:25 and 15:54. Returns the children closed."""
+    15:25 and 15:54. A child it cannot close stays a holder of `slots` (spawn_slots.SpawnSlots). Returns the children
+    closed."""
     try:
         listed = await rpc.call("subagent/list", {"sessionId": sid})
     except Failure as error:
@@ -563,8 +566,11 @@ async def muse_sweep(rpc, sid):
     closed = []
     for row in rows:
         child = row.get("subagentId") if isinstance(row, dict) else None
-        if isinstance(child, str) and row.get("controlStatus") not in MUSE_ENDED and await muse_close(rpc, sid, child):
-            closed.append(child)
+        if isinstance(child, str) and row.get("controlStatus") not in MUSE_ENDED:
+            if await muse_close(rpc, sid, child):
+                closed.append(child)
+            elif slots is not None:
+                slots.update("item/updated", {"item": {**row, "kind": "subagent"}})
     if closed:
         logging.warning("muse: closed %d sub-agent%s left from the host's last run, whose runtime ended with it: %s",
                         len(closed), "" if len(closed) == 1 else "s", ", ".join(closed))
@@ -580,6 +586,46 @@ async def muse_recovered(rpc, sid, method, params):
             and isinstance(item.get("subagentId"), str)):
         return await muse_close(rpc, sid, item["subagentId"])
     return False
+
+
+async def muse_say(rpc, turn, tid, line):
+    """Steers one line of the driver's own into the running turn tid; returns whether Muse took it in (it refuses a
+    turn that has ended)."""
+    try:
+        await rpc.call("turn/steer", {"commandId": uuid7(), "sessionId": turn.sid, "expectedTurnId": tid,
+                                      "input": [text(line)]})
+    except Failure as error:
+        logging.warning("muse: the turn did not take the driver's line (%s): %s", error, line.split("\n", 1)[0])
+        return False
+    return True
+
+
+async def muse_slots(rpc, turn, method, params, tid=None):
+    """The AI's sub-agent slots (spawn_slots.SpawnSlots, models/SpawnSlots.tla), on one notification of its session:
+    a refused spawn is logged and answered in the running turn tid with who holds the slots; a holder that ends while
+    a refusal stands frees one, and the AI is told in the running turn, or, when there is none or it does not take
+    the line, at its next turn's start (muse_turn)."""
+    slots = getattr(turn, "slots", None)
+    event = slots.update(method, params) if slots is not None else None
+    if event == "refused":
+        logging.warning("muse: a sub-agent spawn was refused root_capacity_exhausted. %s",
+                        slots.readout().replace("\n", " "))
+        if tid:
+            await muse_say(rpc, turn, tid, slots.refusal())
+    elif event == "freed":
+        said = bool(tid) and await muse_say(rpc, turn, tid, spawn_slots.FREE)
+        slots.told(said)
+        logging.warning("muse: a sub-agent slot freed after a refused spawn; the AI is told %s",
+                        "now" if said else "at its next turn")
+
+
+async def muse_owed(rpc, turn, tid):
+    """At a turn's start: the free-slot line the AI is owed (a slot freed after a refused spawn while no turn took the
+    line) is steered into it; one the turn does not take waits for the next (models/SpawnSlots.tla Start)."""
+    slots = getattr(turn, "slots", None)
+    owed = slots.take_notice() if slots is not None else None
+    if owed and not await muse_say(rpc, turn, tid, owed):
+        slots.notice = True
 
 
 class GrokAgents:
@@ -925,7 +971,7 @@ def served_methods(turn):
     project = getattr(turn, "project_enabled", False)
     get = lambda name: getattr(turn, name, None)
     return {tool["name"] for tool in project_tools.listed_tools(
-        shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
+        health=bool(get("project_socket")), shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
         fleet_config=get("fleet_config"), sprint=get("sprint"), vault=get("vault"), cairn=get("cairn"),
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
         native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn))}
@@ -1270,7 +1316,10 @@ async def muse(rpc, turn):
         await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
     turn.session_model = turn.model
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
-    await muse_sweep(rpc, sid)
+    # The slots outlive a host: a refused AI's are all free once the sweep has closed its sub-agents (restart).
+    turn.slots = getattr(turn, "slots", None) or SpawnSlots()
+    turn.slots.restart()
+    await muse_sweep(rpc, sid, turn.slots)
     turn.sid = sid
     turn.agents = MuseAgents()
     await muse_prompt(rpc, turn)
@@ -1282,6 +1331,7 @@ async def muse_turn(rpc, turn, tid):
     sid, agents = turn.sid, turn.agents
     await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
                                                          "expectedTurnId": tid, "input": [text(said)]})
+    await muse_owed(rpc, turn, tid)
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -1293,6 +1343,7 @@ async def muse_turn(rpc, turn, tid):
             muse_usage(turn, params)
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params)
+        await muse_slots(rpc, turn, method, params, tid)
         if method == "item/completed":
             item = params["item"]
             if item.get("turnId") == tid and item.get("kind") == "agentMessage":
@@ -1368,6 +1419,7 @@ async def muse_idle(rpc, turn):
             continue
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params)
+        await muse_slots(rpc, turn, method, params)
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         if item.get("kind") == "subagent" and item.get("controlStatus") == "resultReady":
             result = item.get("result") if isinstance(item.get("result"), dict) else {}

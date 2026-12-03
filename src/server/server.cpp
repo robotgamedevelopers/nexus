@@ -42,6 +42,7 @@
 #include "server/drivers.h"
 #include "server/durable.h"
 #include "server/home.h"
+#include "server/house.h"
 #include "server/pass.h"
 #include "server/login_life.h"
 #include "server/secret_files.h"
@@ -523,6 +524,13 @@ private:
     bool healthFinish(const Ticket& ticket, const Verdict& verdict, Millis now);
     bool healthPublish();
     void healthReply(int fd, const std::string& request);
+    // The house (server/house.h, docs/house.md): the rough edges and the asked rounds, its pass each kHousePassMs.
+    std::unique_ptr<house::House> house_;
+    Millis nextHousePass_ = 0;
+    static constexpr Millis kHousePassMs = 60'000;
+    driver::BusResult houseCall(const std::string& ai, const std::string& harness, const driver::House& h);
+    bool housePass(Millis now);
+    std::set<std::string> houseRefused_;   // the messages whose wait is logged, once each
     ServerSettings settings_;
     std::vector<Link> links_;
     std::uint64_t nextId_ = 1;
@@ -652,6 +660,31 @@ bool Server::restoreAll(std::string* why) {
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
     // A native send to an AI outside Nexus goes on the message bus as its AI (server/bus_relay.h).
     driverOptions.busRun = runCommandWithInput;
+    // The house: the source of the build this server runs, if it holds one, and the AIs' rough edges and answers in
+    // <dir>/house (docs/house.md). A build tree has no source; the rest works the same.
+    {
+        const house::Source source = house::readSource(paths_.build.empty() ? std::string() :
+                                                       builds::folderOfProgram(paths_.self), paths_.build);
+        house_ = std::make_unique<house::House>(paths_.dir + "/house", house::posixDisk(), source);
+        std::string houseWhy;
+        if (!house_->load(static_cast<std::uint64_t>(wallMs()), &houseWhy)) {
+            std::fprintf(stderr, "nexus-server: house: %s; nexus_rough_edge and nexus_asked are off until it reads\n",
+                houseWhy.c_str());
+            house_.reset();
+        }
+        if (!source.dir.empty()) {
+            driverOptions.source = source.dir;
+            driverOptions.sourceBuild = source.build;
+            driverOptions.sourceVersion = source.version;
+        }
+        if (house_) {
+            driverOptions.house = [this](sync::SessionId, const std::string& ai, const std::string& harness,
+                                         const driver::House& h) { return houseCall(ai, harness, h); };
+            driverOptions.turnEnded = [this](const std::string& ai, bool ok) {
+                house_->turnEnded(ai, ok, static_cast<std::uint64_t>(wallMs()));
+            };
+        }
+    }
     drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
@@ -1657,6 +1690,55 @@ bool Server::healthServe(Millis now) {
     return healthPublish();
 }
 
+
+// An AI's nexus_rough_edge or nexus_asked (docs/house.md): the server adds who it is, its harness and the time.
+driver::BusResult Server::houseCall(const std::string& ai, const std::string& harness, const driver::House& h) {
+    driver::BusResult r{h.nonce, {}, {}};
+    if (!house_ || ai.empty()) {
+        r.error = "This server keeps no house (its log says why).";
+        return r;
+    }
+    const auto now = static_cast<std::uint64_t>(wallMs());
+    house::Reply reply;
+    if (h.action == "edge") reply = house_->report(ai, harness, h.did, h.happened, h.expected, h.often, now);
+    else if (h.action == "edges") reply = house_->mine(ai);
+    else if (h.action == "asked") reply = house_->show(ai);
+    else if (h.action == "answer") reply = house_->answer(ai, harness, h.round, h.good, h.comfortable, h.love, now);
+    else reply.error = "The house takes edge, edges, asked or answer.";
+    if (!house_->trouble().empty() && !reply.error.empty())
+        std::fprintf(stderr, "nexus-server: house: %s\n", house_->trouble().c_str());
+    r.receipt = reply.receipt;
+    r.error = reply.error;
+    return r;
+}
+
+// Each kHousePassMs: the edges the running build fixes noted, a round started when one is due, and what is owed sent
+// as a message from Nexus to each AI (sync::Hub::receiveBus keeps each id once; one it refuses now is tried again at the
+// next pass). A tell or a round goes through Nexus's own delivery only: no message bus, nothing off this machine.
+bool Server::housePass(Millis now) {
+    if (!house_ || !hub_ || hub_->accounts() == nullptr || now < nextHousePass_) return false;
+    nextHousePass_ = now + kHousePassMs;
+    std::vector<std::string> ais;
+    for (const auto& ai : hub_->accounts()->ais) ais.push_back(ai.name);
+    const auto wall = static_cast<std::uint64_t>(wallMs());
+    bool changed = false;
+    for (const house::Message& m : house_->pass(wall, settings_.askedEvery, ais)) {
+        const std::string prompt = "From nexus itself (not a person or another AI):\n\n" + m.body;
+        std::string why;
+        if (!hub_->receiveBus(m.to, m.id, house::kSender, m.body, prompt, &why)) {
+            if (houseRefused_.insert(m.id + "/" + m.to).second)
+                std::fprintf(stderr, "nexus-server: house: %s for %s waits: %s\n", m.id.c_str(), m.to.c_str(), why.c_str());
+            if (hub_->failed()) return changed;
+            continue;
+        }
+        changed = true;
+        if (!house_->delivered(m, wall, &why))
+            std::fprintf(stderr, "nexus-server: house: %s delivered to %s, not recorded (%s); the next pass records it, and it is not delivered twice\n",
+                m.id.c_str(), m.to.c_str(), why.c_str());
+    }
+    return changed;
+}
+
 // `nexus-server check-ais`'s questions: `check-ais recheck` checks every AI again now (and answers OK); `check-ais`
 // answers each AI's row and whether every check it waits for has come (health::rowsText).
 void Server::healthReply(int fd, const std::string& request) {
@@ -2238,6 +2320,7 @@ PassOrder::Outcome Server::apply(std::string* why) {
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveGoals()) changed = true;
     // Nexus AIs' messages held for a recipient that could not take them go on once it can (Hub::deliverHeld).
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->deliverHeld()) changed = true;
+    if (!hub_->failed() && !drain_.draining() && !stopping_ && housePass(nowMs())) changed = true;
     if (hub_->failed()) {
         // What reached the disk is unknown: stop before acknowledging anything more. A restart reopens the store from
         // what is durable, and the windows reconnect.

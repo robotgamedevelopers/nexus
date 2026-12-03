@@ -12,12 +12,12 @@ import subprocess
 import sys
 import tempfile
 
-from . import broker_tools, bus_tool, secret_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, sprint_tool, toolkit
+from . import broker_tools, bus_tool, secret_tool, config_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
-from .account_runtime import nova_reserve_dir, nova_stand_ins
+from .account_runtime import cache_env, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
-from .git_grant import SOCKET_ROOT
+from .git_grant import SOCKET_ROOT, push_guard, with_push_guard
 from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
@@ -80,7 +80,11 @@ PROTECTED = (".nexus", ".ssh", ".config", ".codex", ".claude", ".gemini", ".grok
 # The PATH a shell gets when the person's own shell startup gives none.
 SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Directories the wall reads without a grant, so a PATH folder in one needs none.
-_SYSTEM = tuple(map(Path, ("/usr", "/bin", "/sbin", "/System", "/Library", "/Applications", "/opt/homebrew")))
+# An allow-list, the wall's own (tools/sandbox darwinRoots, models/MCProcessWall.tla): never /System, /Library or
+# /Applications whole.
+_SYSTEM = tuple(map(Path, ("/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local", "/System/Library", "/System/Cryptexes",
+                           "/System/Volumes/Preboot/Cryptexes", "/System/iOSSupport", "/System/DriverKit",
+                           "/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java")))
 # An install prefix the wall reads while refusing its parent's own metadata: a tool that resolves its links (Go
 # finding its GOROOT from /opt/homebrew/bin/go) then fails, so a PATH folder in one also gets the parent read.
 _PREFIX_PARENTS = {"darwin": (Path("/opt"),)}.get(sys.platform, ())
@@ -265,8 +269,42 @@ def with_memory(setup, memory):
     return {**setup, "writes": [*setup.get("writes", []), Path(memory)]}
 
 
-def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir):
-    """The shell's PATH, its read grants and its extra environment, worked out once per driver."""
+def extra_dirs(dirs, keep_out=(), account=None):
+    """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each as its real path, for
+    the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, or that is or
+    overlaps the home itself, a protected directory of the login (PROTECTED), the account or a kept-out directory."""
+    home = Path.home().resolve()
+    guarded = [(home / p).resolve() for p in PROTECTED] + [Path(p).resolve() for p in keep_out]
+    if account:
+        guarded.append(Path(account).resolve())
+    out = []
+    for item in dirs:
+        if not os.path.isabs(item) or not Path(item).is_dir():
+            raise ValueError(f"The extra directory {item} must be an existing absolute directory.")
+        path = Path(item).resolve(strict=True)
+        if _under(home, path) or any(_under(path, g) or _under(g, path) for g in guarded):
+            raise ValueError(f"The extra directory {item} is or overlaps the home or a protected directory; "
+                             "name a directory of its own in ais.json.")
+        if path not in out:
+            out.append(path)
+    return out
+
+
+def guarded(setup, environ=os.environ):
+    """The shell's setup with the push guard the launcher gave this driver (nexus_policy push_guard): its hooks as the
+    git's core.hooksPath, after the GitHub grant's settings, and its directory (the hooks and what they run) read in
+    the wall (docs/security.md, "The push guard")."""
+    hooks = push_guard(environ)
+    if not hooks:
+        return setup
+    root = Path(hooks).parent
+    return {**setup, "env": with_push_guard(setup["env"], hooks),
+            "reads": [*setup["reads"], *([] if root in setup["reads"] else [root])]}
+
+
+def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir, write_dirs=(),
+               read_dirs=()):
+    """The shell's PATH, its read and write grants and its extra environment, worked out once per driver."""
     path = path or login_path()
     # Inside Nexus the nova-* commands that have a nexus tool answer with its name (policy/nova_steer.py).
     stand_ins = nova_stand_ins()
@@ -278,13 +316,16 @@ def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_r
     if account:
         protected.append(Path(account))
     reads = toolchain_reads(path, protected)
+    # ais.json's writable_dirs and readable_dirs, for every harness whose AI works in this shell.
+    writes = extra_dirs(write_dirs, keep_out, account)
+    reads += [r for r in extra_dirs(read_dirs, keep_out, account) if r not in reads and r not in writes]
     env = {}
     github = github_route(routes)
     if github:
         reads += [r for r in github["reads"] if r not in reads]
         env.update(github["env"])
     # nova-reserve's machine directory, written by the shell (shell_command); None when this machine has none.
-    return {"path": path, "reads": reads, "env": env, "reserve": reserve()}
+    return {"path": path, "reads": reads, "env": env, "reserve": reserve(), "writes": writes}
 
 
 # What ssh, scp and sftp say in the wall (ssh_stand_ins): the wall holds no ssh key, by design (Glenn, 2026-11-29:
@@ -321,9 +362,10 @@ def shell_command(wall, root, scratch, command, setup=None):
         # ais.json's admin (--no-sandbox): no wall, the login's own HOME and environment.
         env = {**os.environ, "PATH": setup["path"], "TMPDIR": str(scratch), "TMPPREFIX": str(scratch) + "/zsh"}
         return ["/bin/sh", "-c", command], env
-    # zsh writes a here-document under TMPPREFIX, /tmp/zsh unless set: the scratch directory, which the wall writes.
-    env = {"PATH": setup["path"], "HOME": str(scratch), "TMPDIR": str(scratch), "TMPPREFIX": str(Path(scratch) / "zsh"),
-           "LANG": "en_US.UTF-8", **setup["env"]}
+    # TMPDIR, zsh's TMPPREFIX (a here-document, /tmp/zsh unless set) and the tools' caches (python3's bytecode, Go's,
+    # npm's, XDG_CACHE_HOME): the scratch directory, which the wall writes (account_runtime.cache_env).
+    caches = cache_env(scratch, setup["env"])
+    env = {"PATH": setup["path"], "HOME": str(scratch), **caches, "LANG": "en_US.UTF-8", **setup["env"]}
     argv = [str(wall)]
     for read in setup["reads"]:
         argv += ["--read", str(read)]
@@ -339,7 +381,7 @@ def shell_command(wall, root, scratch, command, setup=None):
     # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
     tmp = str(Path("/tmp").resolve())
     argv += ["--write", tmp, "--deny-sockets", tmp]
-    for name in ["TMPDIR", "TMPPREFIX", *setup["env"]]:
+    for name in dict.fromkeys([*caches, *setup["env"]]):
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
 
@@ -347,6 +389,11 @@ def shell_command(wall, root, scratch, command, setup=None):
 async def shell(wall, root, scratch, command, setup=None, banner=None):
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
         raise ValueError("Supply a nonempty project command")
+    # The root rule (roots.py): a command that acts on /, ~, /Users, /Volumes, /Library, /System or a directory above
+    # the AI's own is refused before it runs, with the rule's words, for the admin with no wall too.
+    why = roots.refusal(command, str(root), str(root), os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
+    if why is not None:
+        return {"content": [{"type": "text", "text": why}], "isError": True}
     argv, env = shell_command(wall, root, scratch, command, setup)
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=root, env=env, start_new_session=True,
@@ -472,12 +519,18 @@ class ShellOutput:
         return out.decode(errors="replace")
 
 
-def listed_tools(*, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
+HEALTH = "nexus_health"
+HEALTH_TOOL = {"name": HEALTH, "description": "Check before long work, in one short answer: are your nexus tools up, is "
+               "the bus delivering, and how many sub-agent slots are in use (used/limit, and who holds them).",
+               "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}
+
+
+def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
                  vault=None, cairn=None, roadmap=None, nova=None, sandbox=None, query_bus=None, native_send=None,
                  sender=None, ask_secret=None):
     """The tools this server lists for a session with these bindings. Codex runs with approval_policy never, so every
     one but project_shell must be in codex_account.APPROVED_TOOLS, or Codex refuses its call."""
-    tools = [TOOL] if shell else []
+    tools = ([TOOL] if shell else []) + ([HEALTH_TOOL] if health else [])
     if ask_secret:
         tools.append(secret_tool.TOOL)
     if broker:
@@ -600,7 +653,7 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=()):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
@@ -616,15 +669,18 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
     elif root and (not wall or not os.path.isabs(wall) or not os.access(wall, os.X_OK)):
         raise ValueError("Project work requires the sandbox packaged with this nexus server")
     setup = (({"path": await asyncio.to_thread(login_path), "reads": [], "env": {}} if admin else
-              await asyncio.to_thread(room_setup, keep_out, home, routes)) if root else None)
+              await asyncio.to_thread(room_setup, keep_out, home, routes, write_dirs=write_dirs, read_dirs=read_dirs))
+              if root else None)
     if setup and git_grant and not admin:
         # The AI's own GitHub repository through the driver (git_grant.py): its git pushes and fetches there with no
         # key in the wall. A work route's own GitHub settings, when there are any, come after and win. The login's
         # helper directory, which every URL names (git_grant.GitGrant._helper), is read and never written.
         reads = [*setup["reads"], *([git_grant.helper] if git_grant.helper else [])]
-        setup = {**setup, "reads": reads, "writes": [git_grant.directory], "env": {**git_grant.env, **setup["env"]}}
+        setup = {**setup, "reads": reads, "writes": [*setup.get("writes", []), git_grant.directory],
+                 "env": {**git_grant.env, **setup["env"]}}
     if setup and not admin:
         setup = with_memory(setup, memory)
+        setup = guarded(setup)
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)
@@ -652,7 +708,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                     result = {}
                 elif method == "tools/list":
                     result = {"tools": listed_tools(
-                        shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
+                        health=bool(health), shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
                         fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
                         nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
                         sender=sender, ask_secret=ask_secret)}
@@ -688,6 +744,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
                     result = await shell(wall, root, scratch, params["arguments"]["command"],
                                          conversation_setup(setup, home, None if admin else conversation), banner)
+                elif method == "tools/call" and health and params.get("name") == HEALTH:
+                    result = await health()
                 elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                     result = await query_bus(params.get("arguments"))
                 elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:

@@ -88,6 +88,9 @@ struct ServerInfo {
     std::string sprint{};
     std::string sprintServices{};
     std::string nova{};         // nexus-nova (tools/nova): nexus_fleet, nexus_go_cache_clean, and with sandbox nexus_sandbox
+    std::string source{};       // the running build's source folder (docs/house.md): nexus_source reads it
+    std::string build{};        // the running build's hash, with source
+    std::string version{};      // Nexus's version, with source
     bool operator==(const ServerInfo&) const = default;
 };
 
@@ -313,8 +316,17 @@ struct GoalReport {
     bool operator==(const GoalReport&) const = default;
 };
 
+// An AI's nexus_rough_edge or nexus_asked (docs/house.md; docs/driver-protocol.md "The house"): `action` is edge,
+// edges, asked or answer, with the strings the AI gave; answered by a bus-result with the same nonce. The turn is as a
+// bus-send's: the session's last turn.
+struct House {
+    std::uint64_t turn = 0;
+    std::string nonce, action, did, happened, expected, often, round, good, comfortable, love;
+    bool operator==(const House&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, Wake, Busy, GoalReport, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, Wake, Busy, GoalReport, Unknown>;
 
 // ---- Encoding and decoding ----
 

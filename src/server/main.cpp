@@ -91,6 +91,7 @@
 #include "server/supervision.h"
 #include "server/mock_signin.h"
 #include "driver/scripted.h"
+#include "server/house.h"
 #include "sync/formats.h"
 #include "wsl_version.h"
 
@@ -114,6 +115,8 @@ int usage() {
                          "       nexus-server store check [--dir DIR]\n"
                          "       nexus-server check-ais [--here | --static] [--dir DIR]   (each AI's readiness)\n"
                          "       nexus-server mock-driver|mock-signin ...   (the Mock provider: docs/setup.md)\n"
+                         "       nexus-server edges [--roadmap] [--dir DIR]   (the rough edges the AIs reported)\n"
+                         "       nexus-server asked [ROUND] [--dir DIR]   (the rounds of the three questions, and the answers)\n"
                          "  accounts and ais: DIR/nexus-config/accounts.json, ais.json (docs/accounts.md)\n"
                          "ID is 1 to 64 letters, digits, '-' or '_'; N is a number from 1\n"
                          "DIR ($HOME/.nexus/server unless given) holds the file drivers, read at each prompt, with lines\n"
@@ -223,7 +226,8 @@ int nexusServerMain(int argc, char** argv) {
                 return usage();
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
                    command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
-                   command == "vault-window" || command == "check-ais" || command == "stop-turn") {
+                   command == "vault-window" || command == "check-ais" || command == "stop-turn" ||
+                   command == "edges" || command == "asked") {
             configArgs.push_back(argv[i]);
         } else {
             return usage();
@@ -236,6 +240,17 @@ int nexusServerMain(int argc, char** argv) {
     if (!nexus::server::paths(dir, &paths, &why)) {
         std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
         return 1;
+    }
+    if (command == "edges" || command == "asked") {
+        // The house (docs/house.md): what the AIs reported and answered, read from DIR/house; changes nothing.
+        const bool roadmap = command == "edges" && configArgs.size() == 1 && configArgs[0] == "--roadmap";
+        if ((command == "edges" && !configArgs.empty() && !roadmap) || (command == "asked" && configArgs.size() > 1))
+            return usage();
+        std::string out;
+        const int code = command == "edges" ? nexus::server::house::edgesCommand(paths.dir + "/house", roadmap, &out)
+            : nexus::server::house::askedCommand(paths.dir + "/house", configArgs.empty() ? "" : configArgs[0], &out);
+        std::fputs(out.c_str(), code == 0 ? stdout : stderr);
+        return code;
     }
     if (command == "vault-window") return nexus::server::vaultWindow(paths, configArgs, selfPath());
     if (command == "history-page") return nexus::server::historyCommand(paths, configArgs);

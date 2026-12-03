@@ -9,7 +9,8 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .account_runtime import EnrollmentRefused, nova_reserve_dir, nova_stand_ins
+from .account_runtime import EnrollmentRefused, cache_env, nova_reserve_dir, nova_stand_ins
+from .git_grant import push_guard, with_push_guard
 
 PERSONAL_PAID_PLANS = frozenset({"go", "plus", "pro", "prolite", "promax"})
 PROFILE = "nexus-chat"
@@ -18,7 +19,7 @@ SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_f
 # approval"): every tool project_tools.listed_tools can list but project_shell (Codex has its own shell).
 APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
-                  "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret")
+                  "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health")
 # How long Codex waits for a nexus tool's answer: nexus_ask_secret's, past the server's 10-minute dialog deadline
 # (secret_tool.TIMEOUT_SECONDS), so the server's own timeout answers first. Codex's default is 60 s.
 TOOL_TIMEOUT_SECONDS = 660
@@ -76,9 +77,14 @@ def login_command(binary, home):
     return [binary, "login", *_AUTH]
 
 
+# Codex reads no AGENTS.md itself (it would cut it at 32 KiB): the launcher gives every AI its project's AGENTS.md
+# whole, in the startup context that is Codex's developer instructions (policy/nexus_policy.py project_agents).
+PROJECT_DOC = "project_doc_max_bytes=0"
+
+
 def admin_settings():
     """ais.json's admin (--no-sandbox): Codex's own full access, no permission profile, nothing asked."""
-    return ['sandbox_mode="danger-full-access"', 'approval_policy="never"', MULTI_AGENT]
+    return ['sandbox_mode="danger-full-access"', 'approval_policy="never"', MULTI_AGENT, PROJECT_DOC]
 
 
 # Sub-agents, for every Codex AI as for every other harness's (docs/driver-protocol.md). Codex 0.167.2 takes the
@@ -89,8 +95,8 @@ def admin_settings():
 MULTI_AGENT = "features.multi_agent=true"
 
 
-def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), tmp_dir=None, git_grant=None,
-                        memory_dir=None):
+def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=(), tmp_dir=None,
+                        git_grant=None, memory_dir=None, environ=None):
     """The working directory, resolved, the -c settings of the permission profile the AI's commands run under (its
     filesystem: what it reads, writes and never reaches; and its network), and the environment its shell is given.
     tmp_dir: the AI's own temporary directory, writable and its TMPDIR. git_grant: the driver's GitHub grant
@@ -165,6 +171,14 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         ):
             raise ValueError("Choose a writable directory separate from the protected directories.")
         access[str(path)] = "write"
+    # ais.json's readable_dirs: read, never written (a writable directory named again stays writable).
+    for item in read_dirs:
+        path = Path(item).resolve(strict=True)
+        if not Path(item).is_absolute() or not path.is_dir() or any(c in str(path) for c in "*?[]") or any(
+            path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
+        ):
+            raise ValueError("Choose a readable directory separate from the protected directories.")
+        access.setdefault(str(path), "read")
     if tmp_dir:
         tmp = Path(tmp_dir).resolve(strict=True)
         if not tmp.is_dir() or any(c in str(tmp) for c in "*?[]") or any(
@@ -207,6 +221,11 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     for name in ("known_hosts", "config", "config.d"):
         if (operator / ".ssh" / name).exists():
             access[str((operator / ".ssh" / name).resolve())] = "read"
+    # The push guard the launcher gave this driver (nexus_policy push_guard): Codex's git runs its hooks, so they and
+    # what they run are read (docs/security.md, "The push guard").
+    hooks = push_guard(os.environ if environ is None else environ)
+    if hooks:
+        access[str(Path(hooks).parent)] = "read"
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
@@ -214,15 +233,17 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
                              for path in (git_grant.sockets if git_grant else ()))
     shell_env = {}
     if tmp_dir:
-        shell_env["TMPDIR"] = str(Path(tmp_dir).resolve())
-        # zsh writes a here-document under TMPPREFIX, /tmp/zsh unless set.
-        shell_env["TMPPREFIX"] = str(Path(tmp_dir).resolve() / "zsh")
+        # TMPDIR, zsh's TMPPREFIX (a here-document, /tmp/zsh unless set) and the tools' caches (python3's bytecode,
+        # Go's, npm's, XDG_CACHE_HOME): all in the AI's own temporary directory, which the sandbox writes.
+        shell_env.update(cache_env(Path(tmp_dir).resolve()))
     if limited:
         # A limited AI cannot read the person's ~/.gitconfig, and git refuses to run when it cannot: none, so git
         # runs on the checkout's own config.
         shell_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     if git_grant:
         shell_env.update(git_grant.env)
+    if hooks:
+        shell_env = with_push_guard(shell_env, hooks)
     return workspace, [
         f'default_permissions="{PROFILE}"',
         f"permissions.{PROFILE}.filesystem={{{filesystem}}}",
@@ -238,8 +259,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     ], shell_env
 
 
-def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None,
-                 tmp_dir=None, git_grant=None, admin=False, memory_dir=None):
+def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=(), bus_sender=None,
+                 project_socket=None, tmp_dir=None, git_grant=None, admin=False, memory_dir=None):
     """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
     its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
@@ -252,8 +273,8 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     if not SUPPORTS_LIMIT:
         raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
     workspace, profile, shell_env = permission_settings(home, cwd, keep_out=keep_out, limited=limited,
-                                                        write_dirs=write_dirs, tmp_dir=tmp_dir, git_grant=git_grant,
-                                                        memory_dir=memory_dir)
+                                                        write_dirs=write_dirs, read_dirs=read_dirs, tmp_dir=tmp_dir,
+                                                        git_grant=git_grant, memory_dir=memory_dir)
     operator = Path.home()
     # A fresh private CODEX_HOME has no trusted projects. Pin that decision for
     # each ancestor too, so a checkout cannot introduce an MCP server or hook.
@@ -271,6 +292,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         "features.apps=false",
         MULTI_AGENT,
         "features.skill_mcp_dependency_install=false",
+        PROJECT_DOC,
     ]
     if shell_env:
         settings.append("shell_environment_policy.set={" + ", ".join(
@@ -305,12 +327,13 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
 COMMIT_PROBE = "touch .git/nexus-check.lock && rm .git/nexus-check.lock"
 
 
-def commit_probe_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()):
+def commit_probe_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=()):
     """`codex sandbox` under the same permission profile as the AI's conversations, making and removing a lock file in
     the checkout's .git; None when the working directory is no git checkout."""
     if not (Path(cwd) / ".git").is_dir():
         return None
-    _, profile, _ = permission_settings(home, cwd, keep_out=keep_out, limited=limited, write_dirs=write_dirs)
+    _, profile, _ = permission_settings(home, cwd, keep_out=keep_out, limited=limited, write_dirs=write_dirs,
+                                        read_dirs=read_dirs)
     return [binary, "sandbox", *(item for setting in profile for item in ("-c", setting)), "--", "/bin/sh", "-c",
             COMMIT_PROBE]
 

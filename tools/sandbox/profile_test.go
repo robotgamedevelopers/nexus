@@ -103,10 +103,12 @@ func TestDarwinDeveloperDirWithParenthesesIsGranted(t *testing.T) {
 
 func TestDarwinRootsMatchTheTemplate(t *testing.T) {
 	t.Parallel()
+	text, _, err := darwinProfile(&wall{})
+	require.NoError(t, err)
 	for _, r := range darwinRoots {
-		assert.Contains(t, darwinTemplate, `(allow file-read* (subpath "`+r+`"))`, "a command under a root needs no --read only if the template grants it")
+		assert.Contains(t, lines(text), `(allow file-read* (subpath "`+r+`"))`, "a command under a root needs no --read only if the profile grants it")
 	}
-	for _, m := range []string{"@@OPTROOTS@@", "@@ANCESTORS@@", "@@READS@@", "@@WRITES@@", "@@NET@@"} {
+	for _, m := range []string{"@@SYSTEMROOTS@@", "@@OPTROOTS@@", "@@ANCESTORS@@", "@@READS@@", "@@WRITES@@", "@@NET@@"} {
 		assert.Contains(t, strings.Split(darwinTemplate, "\n"), m)
 	}
 	assert.Contains(t, darwinTemplate, "(deny default (with no-report))")
@@ -178,4 +180,34 @@ func TestDenySocketsKeepsTheWriteAndClosesItsSockets(t *testing.T) {
 	assert.Equal(t, `(deny network-outbound (subpath (param "NOSOCK0")))`, got[len(got)-1], "last, so it wins over the --write's")
 	assert.Contains(t, got, `(allow file-read* file-write* (subpath (param "WRITE0")))`)
 	assert.Contains(t, params, "NOSOCK0="+job)
+}
+
+// modelSystemRoots reads MCSystemRoots, the allow-list's system roots, from models/MCProcessWall.tla.
+func modelSystemRoots(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "models", "MCProcessWall.tla"))
+	require.NoError(t, err)
+	text := string(b)
+	at := strings.Index(text, "MCSystemRoots == {")
+	require.GreaterOrEqual(t, at, 0, "MCProcessWall.tla defines MCSystemRoots")
+	end := strings.Index(text[at:], "}")
+	var out []string
+	for _, f := range strings.Split(text[at+len("MCSystemRoots == {"):at+end], ",") {
+		if s := strings.Trim(strings.TrimSpace(f), `"`); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// The wall's system roots are the model's, entry for entry (models/ProcessWall.tla): the model checks the list the
+// code grants, never another, and the list holds neither /System nor /Library whole (the 2026-11-30 wall, witness
+// WProcessWallWholeSystem) nor anything under /Users or /Volumes.
+func TestDarwinRootsAreTheModels(t *testing.T) {
+	t.Parallel()
+	assert.ElementsMatch(t, modelSystemRoots(t), darwinRoots)
+	for _, r := range darwinRoots {
+		assert.NotContains(t, []string{"/", "/System", "/Library", "/Users", "/Volumes", "/private", "/System/Volumes/Data", "/Applications"}, r)
+		assert.False(t, underAny(r, []string{"/Users", "/Volumes", "/System/Volumes/Data"}), "%s is a person's data", r)
+	}
 }

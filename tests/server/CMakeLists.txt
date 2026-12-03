@@ -148,7 +148,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart system_prompts signin steering out_of_credits credits_held fable_only_limit
+              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -439,6 +439,9 @@ tlc_test(tlc_supervisor_witness_summary_lost WSupSummaryLost WSupSummaryLost.cfg
 tlc_test(tlc_supervisor_witness_limit_not_retired WSupLimitNotRetired WSupLimitNotRetired.cfg invariant
          PROPERTY NeverWeaker)
 tlc_test(tlc_supervisor_witness_limit_no_stop WSupLimitNoStop WSupLimitNoStop.cfg invariant PROPERTY NeverWeaker)
+# The server's stop under a tightened limit that writes nothing to tell the AI to go on (the code before 2026-11-30).
+tlc_test(tlc_supervisor_witness_limit_stop_untold WSupLimitStopUntold WSupLimitStopUntold.cfg action
+         PROPERTY ServerStopTold)
 tlc_test(tlc_supervisor_witness_adopt_keeps_weaker WSupAdoptKeepsWeaker WSupAdoptKeepsWeaker.cfg invariant
          PROPERTY NeverWeaker)
 # The state cursor's activity (ActivityOf): idle while a prompt waits, a crash shown as idle, and down that turns idle
@@ -518,6 +521,17 @@ tlc_test(tlc_resume_interrupted_witness_keeps_mark WResumeKeepsMark WResumeKeeps
 tlc_test(tlc_resume_interrupted_witness_driver_exit WResumeOnDriverExit WResumeOnDriverExit.cfg invariant
          PROPERTY NeverIdleTold)
 tlc_test(tlc_resume_interrupted_witness_stop_clears WResumeStopClears WResumeStopClears.cfg invariant PROPERTY Debt)
+# The server's own stops (Glenn, 2026-11-30: "We aim not to interrupt AIs, and when we do, ask them to please
+# continue."): a reload stops a turn only to keep the limit, that turn is told to go on, with nobody's nudge (Resumed,
+# under LiveSpec), and the person's stop never is; and their reversed witnesses: the server's stop telling nothing (the
+# code before), the person's stop told to go on, a reload that stops a turn for any change of the limit.
+tlc_test(tlc_resume_interrupted_live ResumeInterrupted ResumeInterruptedLive.cfg pass)
+tlc_test(tlc_resume_interrupted_witness_server_stop_untold WResumeServerStopUntold WResumeServerStopUntold.cfg invariant
+         PROPERTY ServerStopResumed)
+tlc_test(tlc_resume_interrupted_witness_person_stop_told WResumePersonStopTold WResumePersonStopTold.cfg invariant
+         PROPERTY PersonStopNotResumed)
+tlc_test(tlc_resume_interrupted_witness_reload_stops_turn WReloadStopsTurn WReloadStopsTurn.cfg action
+         PROPERTY ReloadStopsOnlyWeaker)
 # Bound to the code: the server's walks (resume_walk: Drivers' restore, the supervisors' mark and recovery, the hub and
 # the store, with clean stops, crashes, a crash between two sessions' restores, background agents with no turn open,
 # a driver's own exit, a reload), each a behaviour of the spec; a stop that clears the mark, and a restore that keeps
@@ -526,7 +540,7 @@ foreach(seed 1 2 3)
     tlc_test(tlc_resume_interrupted_trace_seed_${seed} ResumeInterruptedTrace ResumeInterruptedTrace.cfg pass
              SIMPLEWALK resume_walk DATA ResumeInterruptedTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault stop-clears keep-mark)
+foreach(fault stop-clears keep-mark untold)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_resume_interrupted_trace_faulty_${name}_rejected ResumeInterruptedTrace ResumeInterruptedTrace.cfg
              deadlock SIMPLEWALK resume_walk DATA ResumeInterruptedTraceData SEED 1 STEPS 600 FAULTY ${fault})
@@ -636,6 +650,10 @@ tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQue
 # supervisor's walks (steer_place_walk) checked against the spec, and a walk that keeps the old order rejected.
 tlc_test(tlc_steer_place SteerPlace SteerPlace.cfg pass NIGHTLY)
 tlc_test(tlc_steer_place_witness_noflush SteerPlace witnesses/WSteerPlaceNoFlush.cfg invariant PROPERTY Placed)
+# The reversed witness of a cut that never marks the text after it as going on its block (the window drew a link cut in
+# two as `[name` and `](url)`): OneTextPerBlock.
+tlc_test(tlc_steer_place_witness_nocontinue SteerPlace witnesses/WSteerPlaceNoContinue.cfg invariant
+         PROPERTY OneTextPerBlock)
 foreach(seed 1 2 3)
     tlc_test(tlc_steer_place_trace_seed_${seed} SteerPlaceTrace SteerPlaceTrace.cfg pass SIMPLEWALK steer_place_walk
              DATA SteerPlaceTraceData SEED ${seed} STEPS 400)
@@ -1557,6 +1575,37 @@ if(NOT WIN32)
     endforeach()
 endif()
 
+# The house (src/server/house.h, docs/house.md): the rough edges the AIs report, told back once a build holding the
+# fix serves, and the rounds of the three questions. house_test runs it over a disk in memory with every time an
+# argument (`commands` writes under its own working directory); the rough edge's life is models/RoughEdge.tla, with its
+# reversed witnesses and the walk (house_walk) checked against it.
+if(NOT WIN32)
+    add_executable(house_test house_test.cpp)
+    target_compile_options(house_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(house_test PRIVATE nexus_house)
+    foreach(group records edges fixed asked plain source commands)
+        add_test(NAME house_unit_${group} COMMAND house_test ${group})
+        set_tests_properties(house_unit_${group} PROPERTIES LABELS unit)
+    endforeach()
+    add_executable(house_walk house_walk.cpp)
+    target_compile_options(house_walk PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(house_walk PRIVATE nexus_house)
+    add_dependencies(model_checks house_walk)
+    tlc_test(tlc_rough_edge_spec RoughEdge RoughEdge.cfg pass)
+    tlc_test(tlc_rough_edge_witness_early WRoughEdgeEarly witnesses/WRoughEdgeEarly.cfg invariant PROPERTY NeverLost)
+    tlc_test(tlc_rough_edge_witness_wrong_build WRoughEdgeWrongBuild witnesses/WRoughEdgeWrongBuild.cfg invariant PROPERTY ToldOnlyIfFixed)
+    tlc_test(tlc_rough_edge_witness_twice WRoughEdgeTwice witnesses/WRoughEdgeTwice.cfg invariant PROPERTY TellOnce)
+    tlc_test(tlc_rough_edge_witness_never_told WRoughEdgeNeverTold witnesses/WRoughEdgeNeverTold.cfg liveness)
+    foreach(seed 1 2 3 4)
+        tlc_test(tlc_rough_edge_trace_seed_${seed} RoughEdgeTrace RoughEdgeTrace.cfg pass
+                 SIMPLEWALK house_walk DATA RoughEdgeTraceData SEED ${seed} STEPS 60)
+    endforeach()
+    foreach(fault early wrongbuild twice)
+        tlc_test(tlc_rough_edge_trace_faulty_${fault}_rejected RoughEdgeTrace RoughEdgeTrace.cfg deadlock
+                 SIMPLEWALK house_walk DATA RoughEdgeTraceData SEED 1 STEPS 20 FAULTY ${fault})
+    endforeach()
+endif()
+
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads, ctest's summary (a failure or no test run is
 #               never a pass), the build tree's refusals, the command line, WSL1 refused before any step, macOS
@@ -1668,3 +1717,69 @@ foreach(fault group quiet whole)
     tlc_test(tlc_driver_end_trace_faulty_${fault}_rejected DriverEndTrace DriverEndTrace.cfg deadlock
              SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# The credential choice (policy/rules/server/credentials.star through src/server/credentials.h): which GitHub login
+# and ssh key each AI's call runs on, from nexus-config/credentials.json, a default and a per-AI override, the grants,
+# loud refusals, show and the log line (unit: the packaged rules in this process, no files); the owner-only read of
+# the file on the real filesystem (functional, in a directory of its own).
+add_executable(credentials_test credentials_test.cpp)
+target_link_libraries(credentials_test PRIVATE nexus_credentials)
+target_compile_options(credentials_test PRIVATE ${warnings})
+add_test(NAME server_unit_credentials COMMAND credentials_test)
+set_tests_properties(server_unit_credentials PROPERTIES LABELS unit TIMEOUT 30)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/credentials_work)
+add_test(NAME server_functional_credentials_file COMMAND credentials_test file
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/credentials_work)
+set_tests_properties(server_functional_credentials_file PROPERTIES LABELS functional TIMEOUT 30)
+add_executable(credentials_walk credentials_walk.cpp)
+target_link_libraries(credentials_walk PRIVATE nexus_credentials)
+target_compile_options(credentials_walk PRIVATE ${warnings})
+add_dependencies(model_checks credentials_test credentials_walk)
+
+# Its model (models/Credentials.tla): the decision per commit, for an AI and for the admin; a reversed witness each
+# for a server that falls back to the person's own login (the server before this model), takes the default before
+# the AI's own, takes another AI's login, runs a call with no grant, and takes an ssh identity whatever its hosts;
+# and the binding, credentials_walk over the packaged rules, each seed's trace a behaviour of the spec and each fault
+# planted in the walk rejected.
+tlc_test(tlc_credentials Credentials Credentials.cfg pass)
+tlc_test(tlc_credentials_admin Credentials CredentialsAdmin.cfg pass)
+tlc_test(tlc_credentials_witness_personal WCredPersonal WCredPersonal.cfg invariant PROPERTY NeverPersonal)
+tlc_test(tlc_credentials_witness_default_first WCredDefaultFirst WCredDefaultFirst.cfg invariant PROPERTY OwnThenDefault)
+tlc_test(tlc_credentials_witness_other_ai WCredOtherAI WCredOtherAI.cfg invariant PROPERTY OwnThenDefault)
+tlc_test(tlc_credentials_witness_no_grant WCredNoGrant WCredNoGrant.cfg invariant PROPERTY GrantKept)
+tlc_test(tlc_credentials_witness_any_ident WCredAnyIdent WCredAnyIdent.cfg invariant PROPERTY IdentForHost)
+foreach(seed 1 2 3)
+    tlc_test(tlc_credentials_trace_seed_${seed} CredentialsTrace CredentialsTrace.cfg pass
+             SIMPLEWALK credentials_walk DATA CredentialsTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault personal default-first no-grant)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_credentials_trace_faulty_${name}_rejected CredentialsTrace CredentialsTrace.cfg invariant
+             PROPERTY TraceMatches SIMPLEWALK credentials_walk DATA CredentialsTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
+# nexus_ssh and git-connect's primitives (server/ssh_call.h) and the fleet as the server reads it (server/fleet_read.h),
+# with the shipped server policy's ssh_target and fleet (policy/rules/server/fleet.star) on a made-up inventory and
+# tailnet. Unit groups run no process and open no socket; ssh_here_shell runs the ssh_here command under /bin/sh in its
+# own working directory, with no ssh and no network.
+if(NOT WIN32)
+    add_executable(ssh_call_test ssh_call_test.cpp)
+    target_compile_options(ssh_call_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(ssh_call_test PRIVATE nexus_ssh_call)
+    foreach(group request target plan never_login_ssh ssh_here_text git fleet_parse policy_ssh_target policy_fleet)
+        add_test(NAME ssh_call_unit_${group} COMMAND ssh_call_test ${group})
+        set_tests_properties(ssh_call_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ssh_here_shell)
+    add_test(NAME ssh_call_functional_ssh_here_shell COMMAND ssh_call_test ssh_here_shell
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ssh_here_shell)
+    set_tests_properties(ssh_call_functional_ssh_here_shell PROPERTIES LABELS functional TIMEOUT 30)
+endif()
+# nexus_github in the server (src/server/github_call.h over policy/rules/server/github.star): every allow and refuse
+# case of the rpc broker's tests, the repository and write flag each call reaches, the release tool, git operations,
+# the floor, and the command (the token from nova-secrets by name, an empty GH_CONFIG_DIR, no inherited GH_* or
+# GITHUB_*). Pure logic: no processes, files, sockets, network or clock.
+add_executable(github_call_test github_call_test.cpp)
+target_link_libraries(github_call_test PRIVATE nexus_github_call)
+target_compile_options(github_call_test PRIVATE ${warnings})
+add_test(NAME server_unit_github_call COMMAND github_call_test)
+set_tests_properties(server_unit_github_call PROPERTIES LABELS unit TIMEOUT 30)

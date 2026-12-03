@@ -16,7 +16,7 @@ sync::EntryRef toRef(const store::Entry& e) {
     const EntryKind kind = known ? static_cast<EntryKind>(e.kind) : EntryKind::Notice;
     return std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, e.text, e.closed, e.account_email_end,
         kind == EntryKind::Notice && e.detail_start <= e.text.size() ? e.detail_start : 0,
-        kind == EntryKind::Notice && e.answer});
+        kind == EntryKind::Notice && e.answer, kind == EntryKind::AI && e.continues});
 }
 
 sync::DriverState toState(const store::Driver& d) {
@@ -148,7 +148,8 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
             sc.entry = store::Entry{static_cast<std::uint8_t>(c.entry->kind), c.entry->text, c.entry->closed,
                                     c.entry->accountEmailEnd, c.entry->detailStart,
                                     c.entry->kind == EntryKind::Bus ? c.prompt : std::string{},
-                                    c.entry->kind == EntryKind::Notice && c.entry->answer};
+                                    c.entry->kind == EntryKind::Notice && c.entry->answer,
+                                    c.entry->kind == EntryKind::AI && c.entry->continues};
         } else {
             sc.kind = store::Change::Kind::Enqueue;
             sc.prompt = c.prompt;

@@ -269,6 +269,18 @@ In the client's `window` event, `limit_offer` is present for an interrupted turn
 {"limit_choice_keys": {"account": "Command+Shift+A", "model": "Command+Shift+O"}}
 ```
 
+## GitHub for an AI
+
+nexus_github moves from the rpc driver's broker, which ran bare `gh` on the server's login, into nexus-server.
+`policy/rules/server/github.star` decides each call (the `github_call`, `github_release` and `github_git` events
+above): the commands, subcommands, API endpoints and GraphQL mutations an AI may use, every argument check the broker
+made, the repository each call reaches and whether it writes. The server checks that against the credential's grant,
+then runs gh through `nova-secrets exec --only <name>` with GH_TOKEN taken from that name, an empty GH_CONFIG_DIR of the
+call's own (and XDG_DATA_HOME and XDG_STATE_HOME with it, so no extension of the login's runs), GH_PROMPT_DISABLED=1 and
+none of the login's GH_* or GITHUB_* variables (`src/server/github_call.h`). Whatever the policy says, gh's auth, config,
+extension and alias commands never run, and no `--jq` naming the environment does. A release goes through the
+repository's own release tool (`tools/release.py` today), never a bare tag.
+
 ## The process wall
 
 Glenn, 2026-11-30: "by default it accesses the one work directory where the AIs are under, and tmp dirs and that's
@@ -278,8 +290,9 @@ Nothing nexus starts may read or write the home directory beyond this list:
 
 | Grant | Directories |
 |---|---|
-| read and write | the AIs' work root (`process_wall.work_roots` in `config.json`, `~/NexusWorkspaces` by default), each AI's own directory on this machine (the drivers file's `ai` rows and `ais.json` instances), the temporary directories (TMPDIR as given and resolved, its parent `/private/var/folders/<a>/<b>`, `/tmp`, `/private/tmp`) |
-| read only | the system's roots (`/usr`, `/bin`, `/sbin`, `/System`, `/Library`, `/Applications`, `/opt/homebrew`, `/opt/local`, `/private/etc`), this build's own directory (`~/.nexus/server/builds/<hash>`), and `process_wall.reads` |
+| nexus-server's own wall | the AIs' work root (`process_wall.work_roots` in `config.json`, `~/NexusWorkspaces` by default), each AI's own directory on this machine (the drivers file's `ai` rows and `ais.json` instances), the temporary directories (TMPDIR as given and resolved, its parent `/private/var/folders/<a>/<b>`, `/tmp`, `/private/tmp`) |
+| what one AI writes | its own directory (`--cwd`), the temporary directories, and the extra directories `ais.json` names for that AI (`--write-dir`, each named and justified there); never another AI's directory or the work root, limited or not (`policy::limitedWall`, owner, 2026-11-30: "writes are the AI's own work dir plus tmp, for every AI"). An AI configured admin in `ais.json` (sandbox disabled; any AI may be set so) is unlimited by design, and a `--no-sandbox` a drivers line gives any other AI is taken off: it starts walled |
+| read only | an allow-list of the system's roots (`/usr`, `/bin`, `/sbin`, `/opt/homebrew`, `/opt/local`, `/System/Library`, `/System/Cryptexes`, `/System/Volumes/Preboot/Cryptexes`, `/System/iOSSupport`, `/System/DriverKit`, `/Library/Developer`, `/Library/Frameworks`, `/Library/Apple`, `/Library/Java`, `/Library/Preferences/com.apple.dt.Xcode.plist`, `/private/etc`, `/private/var/select`, `/private/var/db/timezone`, `/dev`), never `/System`, `/Library` or `/Applications` whole (`/System/Volumes/Data` is every home directory by firmlink; `/Library` holds the privacy database), this build's own directory (`~/.nexus/server/builds/<hash>`), and `process_wall.reads` |
 | the harness only | each harness's own state, where its sign-in lives (`~/.nexus/server/harness/<harness>/<account>`, the HOME every RPC harness and Claude run with); never given to a command an AI runs |
 
 Not Music, Pictures, Movies, Documents, Desktop, Downloads, `~/Library` (Mail, Messages), `~/.ssh`, the rest of
@@ -299,7 +312,7 @@ The server computes the wall each time it starts a driver and puts it in the dri
   nexus-nova passes each grant resolved and the wall itself to nova-sandbox, which checks every grant again on the
   resolution it builds the wall from (on Linux, on the descriptor each rule is added by): a directory a link replaced
   after the first check is refused, never granted.
-  For a limited AI (`--limit cwd`) the server narrows both variables to that session's own wall (`policy::limitedWall`): its
+  For every AI not configured admin, limited or not, the server narrows both variables to that session's own wall (`policy::limitedWall`): its
   own directory, its `--write-dir`s and the temporary directories to write, those, its `--read-dir`s and the read-only
   roots to read, so its nexus_sandbox grants never reach another AI's directory. Its `--keep-out`s go in `NEXUS_WALL_DENY`:
   a grant inside one is refused, and nova-sandbox gets each as `--deny`, so a grant of the AI's own directory never
@@ -334,10 +347,16 @@ slot in the host's one ledger, counted with every other build on the machine, an
   (`/System/Library/Perl`, read only), which `:minimal` leaves out and `/usr/bin/shasum` and the other `/usr/bin` perl
   scripts need to start.
 - Claude, for an AI that is not limited (`drivers/claude/src/wall.ts` `processWallDirs`): its sandbox and file tools
-  get a limited AI's reads and writes, widened to the wall's directories, never all of the home directory. A wall
-  directory that holds or is inside a path the driver protects (the session's own `.claude` settings, `~/.nexus`, a
-  keep-out) is left out, so the work root itself is never writable to a Claude AI working inside it: its own directory
-  and each other AI's are, as their own entries of the wall.
+  get a limited AI's reads and writes, widened to its own wall's directories, never all of the home directory; with
+  no wall named it is walled all the same, to its own directory and the temporary ones. On macOS its sandbox's reads
+  are an allow-list: `denyRead: ['/']` and `allowRead` the system roots above, every PATH directory, the Xcode the
+  developer tools name, its own directories and the temporary ones (on Linux, where bubblewrap cannot deny `/` and
+  grant inside it, the data roots are denied). A wall directory that holds or is inside a path the driver protects
+  (the session's own `.claude` settings, `~/.nexus`, a keep-out) is left out.
+- Every walled AI's temporary files and caches are in its own temporary directory: `TMPDIR`, `TMPPREFIX`,
+  `PYTHONPYCACHEPREFIX`, `XDG_CACHE_HOME`, and `GOCACHE` and `npm_config_cache` where none is set (`env.ts`
+  `cacheEnv`, `account_runtime.cache_env`), so no tool reaches for a cache outside the list (Apple's `python3` writes
+  its bytecode under HOME's `Library/Caches` otherwise).
 - Grok and Antigravity run whole inside their own sandbox-exec profiles (their account and room only); Muse has its
   shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
@@ -349,6 +368,30 @@ slot in the host's one ledger, counted with every other build on the machine, an
 
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
+
+`models/ProcessWall.tla` models a walk (`find /`, `find ~`, `find ../../..`) against the allow-list: no read of a
+private folder reaches the OS, every read that does is on the list as the file system resolves it (the firmlink
+folded), and the home directory and the directories above the AI's are never listed. Its reversed witnesses
+(`models/witnesses/WProcessWall*.cfg`) add `~`, `/System` and `/Library` whole, or the work root, and each is caught.
+The four code lists of system roots are checked equal to the model's by their own unit tests.
+
+## No command acts on a root
+
+Owner, 2026-11-30, after an AI's `find / -name tla2tools.jar` walked the disk and put up macOS's Apple Music, Photos
+and network volume prompts: "find / is explicitly forbidden" and "also anything that acts on the root dir is
+forbidden". No command an AI runs acts on `/`, the home directory, `/Users`, `/Volumes`, `/Library`, `/System`, or a
+directory above the AI's own, whether named as an argument, as a glob's fixed part (`/*`), or as where it runs (`cd /`,
+`cd ..` above its own); `mdfind` is refused anywhere. Paths are decided as they land: `~`, `$HOME`, `..`, links and the
+`/System/Volumes/Data` firmlink resolved first. The rule is refused before the command runs, with its words, in each
+place nexus sees an AI's command: the Claude driver's PreToolUse hook for Bash and the file tools (`roots.ts`, for the
+admin with no sandbox too), `project_shell` (`roots.py`) and `nexus_sandbox` (`tools/nova/roots.go`). The three answer
+one shared corpus, `tests/wall/root-commands.txt`. Every AI's standing instructions carry the rule
+(`drivers/rpc/nexus_rpc/file-access-rule.txt`): locate a program with `command -v` or a known path.
+
+Codex, Grok and Antigravity run their own shells, with no hook nexus can refuse a command in; for them the
+allow-list wall is what holds (a walk is denied at `/Users`, `/Volumes`, `/Library` and `/System`, before macOS is
+asked). `tests/wall/privacy_scan.cmake` (ctest `privacy_unit_scan`) fails when the macOS client declares a privacy
+usage description, a target links a privacy framework, or nexus's own sources name a privacy API or a guarded folder.
 
 ## Server timers and limits
 
@@ -396,6 +439,40 @@ The driver's `long_turn_seconds` (above) and the text of the interrupted prompt 
 binary is not a policy choice: the lock and handover waits of `nexus-server`'s own start, stop and swap (they bound
 each other: `models/` and `src/server/handover.h` keep their sums), the control socket's per-request timeouts, and the
 unit-test seams.
+## Credentials
+
+Glenn, 2026-11-30: one central configuration chooses every key and login an AI's work runs on, a default for all
+AIs and an optional entry per AI; no driver or harness chooses one, and nothing falls back to the person's own gh
+login or ssh keys. The file is `nexus-config/credentials.json` in the server directory, read at every call of
+nexus_github, nexus_ssh and git-connect; an entry names a nova-secrets key, never a value:
+
+```json
+{
+  "logins": {"rowan-claude": {"account": "rowan-claude", "secret": "ROWAN_GH_TOKEN"}},
+  "identities": {"fleet": {"secret": "NEXUS_FLEET_SSH_KEY", "user": "nova", "hosts": ["*.tailbd3740.ts.net", "hetzner2"]}},
+  "default": {"github": "rowan-claude", "ssh": ["fleet"], "repos": {"robotgamedevelopers/*": "read"}, "hosts": ["hetzner2"]},
+  "ais": {"stella": {"github": "stella-bot", "repos": {"robotgamedevelopers/nexus": "write"}}}
+}
+```
+
+Two levels and no third: an AI's own `github` (or `ssh`) before the default's, else the call is refused, naming what
+to add. An ssh identity is the first of the AI's own whose `hosts` match the host (exact names, or `*`, `?` and `[a-z]`
+patterns), else the first of the default's. An AI's own `repos` (owner/name, owner/* or *, each `read` or `write`) or
+`hosts` replace the default's; present and empty grants nothing. The admin AI (`ais.json` `admin`) may reach every
+repository and host, on the credential the file resolves. The grant is checked before the credential, so an AI with
+no grant learns nothing of the logins. Every refusal starts `CREDENTIALS REFUSED`, and says whether it is for want of
+a grant or of a credential.
+
+The file is read strictly: an unknown field, a login or identity an entry names that the file does not define, a
+malformed name or level, a null, or a key named twice in one object refuses every call, naming the place. The server
+reads it only as a regular file of its own login that no one else can write, never through a link
+(`src/server/credentials.cpp` `readCredentialsFile`); no file is nothing configured.
+
+The choice is the server policy's: `policy/rules/server/credentials.star`, the `credentials` event. The server
+(`src/server/credentials.h` `decideCredential`) passes the call and the file, and checks the answer before it acts:
+a call that runs names its credential by names only (the key a nova-secrets key's name); anything else is refused. It
+logs the policy's one line, names only. `models/Credentials.tla` is the model; `tests/server/credentials_walk.cpp`
+binds it to this module through the server's own call.
 
 ## Events available in the native hosts
 
@@ -403,6 +480,7 @@ unit-test seams.
 |---|---|---|
 | Client `text_zoom` | Integer `current` text scale step, signed key `delta`, inclusive `min` and `max` supported by the renderer | An integer in range. On an invalid answer the window keeps the current scale and reports the error. |
 | Server `account_after_limit` | `current` account name, `linked` names in configuration order, and `eligible` names of other signed-in linked subscriptions that have not exhausted this request | An eligible name, or `None` to stay. An invalid answer keeps the session on its current account and adds a notice. |
+| Server `credentials` | `op` (`github`, `ssh` or `show`), `file` (`credentials.json` parsed, or `None` when there is none); for a call `ai`, `admin`, `target` (owner/name, or a host) and `write`; for show `ais` (`{name: admin}`) | For a call `{outcome, line}` and, when it runs, `kind`, `name`, `account`, `secret` (a nova-secrets key's name), `from` (`ai` or `default`), else `why` starting `CREDENTIALS REFUSED`; for show `{text}`. The server refuses any other answer (see "Credentials" above). |
 | Server `long_turn_seconds` | none | A whole number of seconds from 0 to 86400: a turn that ran at least this long marks its session "needs you" when it ends (`src/sync/attention.h`); 0 turns it off. Stock policy reads `attention.long_turn_seconds`, 120 by default. Any other answer reads 120. |
 | Server `credits_reuse_seconds` | none | A whole number of seconds from 0 to 86400: how long what the server knows of an account's credits is used again without asking, so that switching back to an account shows its state at once (`src/sync/credit_checks.h`, "Credits at a switch" below); 0 uses nothing again. It never makes a usage lookup more often than once per account per five minutes: that is the rule, not a setting. Stock policy reads `credits.reuse_seconds`, 300 by default. Any other answer reads 300. |
 | Server `app.notice` kind `driver_error` | `id` (a message id, `src/server/driver_messages.h`), `ai`, `harness` (its display name), `harness_id`, `cause` (the error's cause as a sentence) | The plain sentence the transcript shows for a driver's or the server's error, ahead of its technical text (shown one click away). Stock policy words each id in `driver_messages` (`{AI}` the AI's name capitalised, `{ai}` as it is, `{harness}`, `{cause}`) and maps a harness id to a name through `harness_names` when given. A sentence over the transcript's limit, or a failing policy, leaves the technical text alone. |
@@ -411,6 +489,9 @@ unit-test seams.
 | Server `switch_model_after_limit` | the same | `True`: the server switches the session to `model_after_limit`'s model by itself, at the same effort, and the interrupted work goes on there, with a transcript notice and a notification (Glenn, 2026-12-02). `False`: the person is offered the choice, and the server resumes only when they select an available option or `/model` another model. Stock policy reads `fable_fallback_auto`, default `True`. Anything but a bool reads `False`. |
 | Server `take_queue` | `turn_open` (a turn of the session is open) and `queued` (how many prompts its queue holds), as the server holds them when it applies an empty Enter | `{"join": text}` (at most 64 bytes) to give the AI every queued prompt, in order, joined by that text, as one message: into the open turn when its driver takes one there, else as the next turn's one prompt (the turn stopped first only when no child agent runs), or `None` to leave the AI as it is. Stock policy answers `None` unless a turn is open and something is queued, and joins with `take_queue.join`, a blank line by default. A failing or invalid answer takes nothing and is logged. |
 | Server `server_limits` | none | An object of the keys of `config.json` `server_limits` (see "Server timers and limits" below), each a whole number in its range. A value outside its range, an unknown key or a value that is not a whole number refuses the whole answer: the limits in use stay, the refusal is logged once, and `nexus-server config reload` reports it as `refused:`. |
+| Server `github_call` | `args` (an AI's nexus_github arguments, without `gh`), `home` (the conversation has a home) | `{"refused": why}`, or `{args, operation, access, files}`: gh's arguments, the log's name for the call, each repository it reaches with whether it writes (`""` for an account-wide call), and a release's files for the server to copy out of the home. See "GitHub for an AI" above. |
+| Server `github_release` | `repository`, `version`, `commit` (its full hash), `files` (the release checkout's files) | `{"refused": why}`, or `{argv, operation, access}`: the repository's own release tool, run in that checkout; never a bare tag. |
+| Server `github_git` | `operation` (`clone`, `fetch` or `push`), `repository` | `{"refused": why}`, or `{operation, access}`: what git-connect checks the credential's grant against; a push writes. |
 
 The shipped client advances a tab by the key's delta. A server-side relative account command uses the linked accounts in order.
 The server reads a bundle at the decision and reuses the compiled module while its contents are the same. The window reads and compiles updates off its frame thread. The
@@ -517,6 +598,10 @@ The working strip and the prompt stay. With it off, every entry shows as it alwa
 - **One reply reads as one.** Where only hidden entries stand between two of the AI's texts, the second stands a
   paragraph's gap under the first (the gap between paragraphs of one message, `ui_style.line_pitch`), not an entry's,
   so the two read as one reply, with no empty box between them; the AI's text still growing follows on the same way.
+  Where the second goes on the first's text block (the server cut the block where a message was taken into the turn,
+  and marked the rest, `continues` in `docs/formats.md`), the two are one text, drawn as the AI wrote it: a link, a
+  code span, bold or a code block the cut fell inside draws whole, in its paragraph. With hide mode off the message
+  stands between them, where it was taken in.
 - **The view stays put.** A transcript scrolled up keeps the entry at the top of its view where it was, as far into
   it as it was; where that entry is hidden in the new mode, the first entry after it that shows takes its place at the
   top. A transcript at its end stays at its end. Every AI's tab changes at once, each keeping its own place. The first
@@ -673,6 +758,25 @@ named by `--startup-context-fd`. It consumes and closes the descriptor before la
 The shipped Claude adapter appends the text to the Claude Code system prompt on new and resumed queries.
 Codex, Antigravity, Grok and Muse consume the same descriptor through the [RPC adapters](../drivers/rpc/README.md).
 An identity profile alone does not install a driver or add an AI to the roster.
+
+<a id="the-projects-agents-md"></a>
+
+### The project's AGENTS.md
+
+Every AI is given its project's rules by construction, whatever its harness. The launcher (`nexus_policy ai-driver`)
+reads `AGENTS.md` in the AI's project directory (`--project-root` when the driver line gives one, else `--cwd`) and
+appends it to the startup context, between the lines `<<< nexus: the project's AGENTS.md >>>` and
+`<<< nexus: end of the project's AGENTS.md >>>`. The directory is the AI's own, so the file is opened where it is and
+never through a link: a link, a file with a second hard link or anything but a regular UTF-8 file is not read, and
+the block says so and why. A file over 128 KiB, or one that would take the startup context past its 256 KiB, is not
+cut: the block names it and asks the AI to read it there. With no `AGENTS.md` nothing is added.
+
+The AI is given the block once per conversation, never with every prompt. Claude (whose `settingSources` is empty, so
+it reads no project file itself), Codex (its developer instructions) and Antigravity (its system prompt) take the
+startup context once per session, and Grok and Muse take it with the first prompt of a conversation the driver began
+only, so the block rides along once. Codex is told to read no `AGENTS.md` itself (`project_doc_max_bytes=0`), which it
+would cut at 32 KiB, so it has the one whole copy the launcher gives. The primary conversation has no project and gets
+no block.
 
 <a id="nothing-depends-on-remembering"></a>
 

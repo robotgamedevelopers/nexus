@@ -365,10 +365,24 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_ai_health PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable)
 
+    # nexus_github in the server (src/server/github_call.h): the server policy's decision of a gh call
+    # (policy/rules/server/github.star) and the command that runs it with GH_TOKEN from nova-secrets. No OS, no time.
+    add_library(nexus_github_call STATIC src/server/github_call.cpp)
+    target_include_directories(nexus_github_call PUBLIC src)
+    target_compile_options(nexus_github_call PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_github_call PUBLIC nexus_policy PRIVATE prax::json)
+
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
     target_compile_options(nexus_services PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_services PUBLIC nexus_supervisor PRIVATE nexus_accounts prax::json)
+
+    # The credential choice's server side (src/server/credentials.h): the owner-only read of credentials.json, its
+    # strict JSON, and the check of the server policy's decision (policy/rules/server/credentials.star).
+    add_library(nexus_credentials STATIC src/server/credentials.cpp)
+    target_include_directories(nexus_credentials PUBLIC src)
+    target_compile_options(nexus_credentials PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_credentials PUBLIC nexus_policy PRIVATE prax::json)
 
     # In-app sign-in's processes (src/server/signin_runner.h): `claude setup-token` under a pty, the helper's socket,
     # the callback's replay on loopback; and the helper itself, nexus-signin-open, which stands in for a browser: a mode
@@ -420,6 +434,14 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(nexus_builds PUBLIC nexus_store)
     target_link_libraries(nexus_supervisor PRIVATE nexus_builds)
 
+    # The house (src/server/house.h, docs/house.md): the rough edges the AIs report and the rounds of the three
+    # questions, in plain files under the server's directory, and the source a placed build holds. No time but what is
+    # passed in; its writes go through a seam (house::Disk).
+    add_library(nexus_house STATIC src/server/house.cpp)
+    target_include_directories(nexus_house PUBLIC src)
+    target_compile_options(nexus_house PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_house PUBLIC nexus_builds)
+
     # Handover (src/server/handover.h, src/server/drain.h, docs/builds.md): durable, resumable handover state machine
     # under an OS lock, draining the old server and rolling back to previous when a target build fails to serve.
     add_library(nexus_handover STATIC src/server/drain.cpp src/server/supervise_state.cpp src/server/handover.cpp
@@ -449,6 +471,14 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_setup PUBLIC src)
     target_compile_options(nexus_setup PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_setup PUBLIC nexus_install nexus_supervision nexus_builds nexus_accounts)
+
+    # nexus_ssh and git-connect's primitives (src/server/ssh_call.h): the request's shape, the target's floor and each
+    # call's processes as data (a per-call ssh-agent holding one nova-secrets key); and the fleet as the server reads it
+    # for the server policy (src/server/fleet_read.h, policy/rules/server/fleet.star). Nothing runs a process here.
+    add_library(nexus_ssh_call STATIC src/server/ssh_call.cpp src/server/fleet_read.cpp)
+    target_include_directories(nexus_ssh_call PUBLIC src)
+    target_compile_options(nexus_ssh_call PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ssh_call PUBLIC nexus_policy PRIVATE prax::json prax::core)
 endif()
 
 # Which mode a start of the one program, nexus, is (src/launch_mode.h): the window, the server, or a helper, from its
@@ -629,7 +659,7 @@ if(NEXUS_LINK)
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off)
+        nexus_test_seams_off nexus_house)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
@@ -693,7 +723,7 @@ if(NEXUS_LINK)
     # The server mode of the one program (src/server/main.cpp nexusServerMain), linked into nexus below.
     add_library(nexus_server_main STATIC src/server/main.cpp)
     target_compile_options(nexus_server_main PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_mock_provider)
+    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_mock_provider nexus_house)
     # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h):
     # the one program under the name nexus-link-relay.
     add_library(nexus_link_relay_main STATIC src/link/relay_main.cpp)
@@ -708,10 +738,10 @@ if(NEXUS_LINK)
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off)
+        nexus_test_seams_off nexus_house)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider)
+    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider nexus_house)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL tests/link/server_leaky_main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_main_leaky)
@@ -1060,6 +1090,10 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(policy_wall_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_unit_wall COMMAND policy_wall_test)
     set_tests_properties(policy_unit_wall PROPERTIES LABELS unit TIMEOUT 30)
+    # No privacy permission asked and no guarded folder reached by nexus's own code (tests/wall/privacy_scan.cmake).
+    add_test(NAME privacy_unit_scan COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/tests/wall/privacy_scan.cmake")
+    set_tests_properties(privacy_unit_scan PROPERTIES LABELS unit TIMEOUT 30)
     add_executable(policy_quit_test tests/policy/quit_command.cpp)
     target_link_libraries(policy_quit_test PRIVATE nexus_policy)
     target_compile_options(policy_quit_test PRIVATE ${NEXUS_WARNINGS})

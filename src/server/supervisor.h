@@ -41,6 +41,9 @@
 // as an entry still open, kept in memory only. It goes into the session, durable, when the block ends (its text-end, a
 // tool, the turn's done or cut) or reaches the entry limit; a server that crashes loses at most that one block, and the
 // turn is cut with its notice when the server starts again.
+// A message taken into the turn closes the block still growing too, mid-block, and the text gathered after it, while
+// the driver has not ended the block, goes on that block (continuing(), Effect::continues): so does the text past the
+// entry limit. The window draws such pieces as one text where nothing it shows stands between them.
 
 #pragma once
 
@@ -186,6 +189,9 @@ struct Effect {
     // for the server's own report of a driver that failed, and its cause. Empty: not a failure.
     std::string problemCode{};
     std::string problemCause{};
+    // A Reply whose text goes on the AI's text block of the Reply before it: the server cut the block there, where a
+    // message was taken into the turn or at the entry limit, and the driver had not ended it (sync::SessionEntry).
+    bool continues = false;
     bool operator==(const Effect&) const = default;
 };
 
@@ -371,6 +377,7 @@ public:
     bool alive() const { return phase_ != Phase::None; }
     bool gathering() const { return !gathered_.empty(); }   // text of the open turn not yet in the session
     const std::string& gathered() const { return gathered_; }   // that text: the AI's block, still open
+    bool continuing() const { return continuing_; }   // that text goes on the block of the AI's entry before it
     const std::vector<std::string>& queue() const { return queue_; }    // the session's queue, oldest first
     bool finished() const { return finished_; }             // the driver alive finished a turn
     int failedStarts() const { return failed_; }
@@ -511,6 +518,7 @@ public:
         bool owed = false;
         bool owedWork = false;
         Millis recoverAt = 0;
+        bool continuing = false;
         bool operator==(const Snapshot&) const = default;
     };
     Snapshot snapshot() const;
@@ -567,7 +575,7 @@ private:
     void effect(Effect::What what, std::string text, std::uint64_t turn = 0);
     void command(Command::Kind kind, std::vector<std::string> argv = {}, std::string line = {});
     void receive(const driver::DriverMessage& message, Millis now);
-    void flush();
+    void flush(bool cut = false);   // cut: the block goes on after it (a message taken in mid-block)
     void cutOpen();
     Output into(const std::string& text, bool followUp, Millis now, bool person = true, bool goalCommand = false);
     // The queue's head, joined by `join` within the hub's text limit, written into the open turn as one steer, when the
@@ -618,6 +626,7 @@ private:
     std::optional<Millis> deadline_;
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
+    bool continuing_ = false;           // gathered_ goes on the block the last Reply cut (a steer, the entry limit)
     std::uint32_t childAgents_ = 0;
     std::vector<std::string> childLabels_;
     std::string endedJobs_;             // noteEndedJobs, until the next send carries it

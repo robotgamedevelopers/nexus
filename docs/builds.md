@@ -86,6 +86,7 @@ bin/nexus-link-relay -> nexus      Linux only
 bin/nexus-roadmap, nexus-cairn, ... the helpers and their .LICENSE files (from the checkout: tools/<dir>/LICENSE); bin/sandbox/ on Linux
 bin/nexus-claude-auth
 drivers/, formats                  as before
+drivers/source/                    the checkout's tracked files and NEXUS-SOURCE (setup stages them; docs/house.md)
 ```
 
 `nexus server setup` (First install, below) stages, places and makes current all of this for you; by hand is for a
@@ -125,6 +126,12 @@ builds/
     drivers/              the driver tree (drivers/claude/...)
     Nexus.app/            the one program on macOS, the window and the server (nexus.app/ in an older build)
     formats               the formats this build writes and reads (below)
+    drivers/source/       the tracked files of the checkout it was built from, as they were, and NEXUS-SOURCE (the
+                          commit, whether it held changes not committed, the version, how many files): what
+                          nexus_source reads, so an AI reads the code that runs it (docs/house.md). Under drivers/
+                          because a program from before it takes only bin/, drivers/, formats and Nexus.app/ at a
+                          build's top: a build with its source stays one an older nexus-server places and reads.
+                          Optional: a build staged from no git checkout has none, and runs the same
     manifest              every file, directory and link in the folder, with its hash
   pair-<c>-<p>/           a pair: current -> ../<c>, previous -> ../<p> (pair-<c>-none: no previous)
   active -> pair-<c>-<p>  the pointer: the one pair in force
@@ -509,6 +516,9 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
   written to it, the part of a line read but not yet whole, and its supervisor's whole state (the open turn, what was
   written into it, the queue it reported, its hello's features, its model and effort as started); and for each service,
   its name, its helper's pid and lifetime socket and its schedule.
+  A line written only when set reads in every build of version 1 that knows it, and is absent otherwise: `continuing`
+  (the AI's text gathered goes on a block a message taken into the turn cut, `Supervisor::continuing`). A build from
+  before it refuses a record that has it, and the swap goes back, as below; one without it reads everywhere.
 - **The new image.** Before anything else it reads the record and checks it (its version, every descriptor open and of
   the kind named). It takes the store lock from the inherited descriptor and never opens the store again, replays the
   store, listens, and adopts each driver and service as they were: no driver is started, no prompt is written again

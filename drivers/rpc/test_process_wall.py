@@ -80,8 +80,15 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("outside the process wall", res.stdout)
 
     def test_nexus_sandbox_inside_the_wall_reads_and_writes_work_and_tmp_only(self):
-        res = self.nova({"action": "run", "read": [str(self.work)], "write": [str(self.work), str(self.tmp)],
-                         "env": ["TMPDIR"], "argv": ["/bin/sh", "-c", self.probe()]})
+        grants = {"action": "run", "read": [str(self.work)], "write": [str(self.work), str(self.tmp)], "env": ["TMPDIR"]}
+        # The probe lists the directory above the work directory, which the root rule refuses before it runs
+        # (tools/nova/roots.go); without that listing the wall answers for the rest.
+        res = self.nova({**grants, "argv": ["/bin/sh", "-c", self.probe()]})
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("nexus forbids any command that acts on the root directory", res.stdout)
+        unlisted = self.probe().replace(f"ls {self.home} >/dev/null 2>&1 && echo HOME-LISTED; ", "")
+        self.assertNotEqual(unlisted, self.probe())
+        res = self.nova({**grants, "argv": ["/bin/sh", "-c", unlisted]})
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assert_walled(res.stdout)
 
@@ -114,8 +121,16 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
             self.assertIn("SHM-OK", res.stdout)
 
     async def test_project_shell_reads_and_writes_work_and_tmp_only(self):
+        from unittest import mock
+        from nexus_rpc import roots
         from nexus_rpc.project_tools import shell
-        result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
+        # The probe lists the directory above the work directory, which the root rule refuses before it runs (roots.py).
+        refused = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
+        self.assertTrue(refused["isError"])
+        self.assertTrue(refused["content"][0]["text"].startswith(roots.RULE))
+        # The wall alone, under the rule: what such a command would reach if the rule let it run.
+        with mock.patch.object(roots, "refusal", return_value=None):
+            result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
         text = result["content"][0]["text"]
         self.assertFalse(result["isError"], text)
         self.assert_walled(text)

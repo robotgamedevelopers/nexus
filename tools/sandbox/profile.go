@@ -12,11 +12,19 @@ import (
 //go:embed darwin.sb.tmpl
 var darwinTemplate string
 
-// darwinRoots are the roots the template grants read as subpaths: a command under one
-// needs no --read, and an optional root under one is not granted twice. /opt is granted
-// only at /opt/homebrew and /opt/local, not whole, because /opt/* is user-writable and
-// a blanket grant would read a directory the caller never named.
-var darwinRoots = []string{"/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local", "/System", "/Library", "/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev"}
+// darwinRoots are the system roots the template grants read as subpaths (@@SYSTEMROOTS@@):
+// a command under one needs no --read, and an optional root under one is not granted
+// twice. An allow-list: /opt only at /opt/homebrew and /opt/local (/opt/* is
+// user-writable), /System and /Library only at the parts programs run from, never whole
+// (/System/Volumes/Data is every home directory; /Library holds the TCC database). The
+// same list is SystemRoots in models/ProcessWall.cfg (TestDarwinRootsAreTheModels).
+var darwinRoots = []string{
+	"/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local",
+	"/System/Library", "/System/Cryptexes", "/System/Volumes/Preboot/Cryptexes", "/System/iOSSupport", "/System/DriverKit",
+	"/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java",
+	"/Library/Preferences/com.apple.dt.Xcode.plist", // xcrun reads the Xcode licence agreement here
+	"/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev",
+}
 
 // metalGrants is --gpu: the Metal IOKit clients and XPC services by name, never a
 // blanket iokit-open or mach-lookup.
@@ -29,7 +37,10 @@ const metalGrants = `
 // parameters it names. Caller paths enter as parameters, except the ancestor and
 // link literals, written as is, which is why badPath refuses profile metacharacters.
 func darwinProfile(w *wall) (text string, params []string, err error) {
-	var optRoots, anc, reads, writes, netLines, denies []string
+	var sysRoots, optRoots, anc, reads, writes, netLines, denies []string
+	for _, r := range darwinRoots {
+		sysRoots = append(sysRoots, fmt.Sprintf("(allow file-read* (subpath \"%s\"))", r))
+	}
 	for _, r := range w.optRoots {
 		optRoots = append(optRoots, fmt.Sprintf("(allow file-read* (subpath \"%s\"))", r))
 	}
@@ -75,7 +86,7 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 		params = append(params, fmt.Sprintf("NOSOCK%d=%s", i, p))
 	}
 	fill := map[string]string{
-		"@@OPTROOTS@@": strings.Join(optRoots, "\n"), "@@ANCESTORS@@": strings.Join(anc, "\n"),
+		"@@SYSTEMROOTS@@": strings.Join(sysRoots, "\n"), "@@OPTROOTS@@": strings.Join(optRoots, "\n"), "@@ANCESTORS@@": strings.Join(anc, "\n"),
 		"@@READS@@": strings.Join(reads, "\n"), "@@WRITES@@": strings.Join(writes, "\n"),
 		"@@NET@@": strings.Join(netLines, "\n"), "@@DENIES@@": strings.Join(denies, "\n"),
 	}

@@ -8,7 +8,7 @@ from unittest import mock
 
 TMP = str(Path("/tmp").resolve())
 
-from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, login_path, permission, room_setup,
+from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, guarded, login_path, permission, room_setup,
                                      shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
 
 
@@ -76,7 +76,7 @@ class RoomEnvironment(unittest.TestCase):
             self.assertEqual(setup["path"], f"{sdk}/bin:/usr/bin")
             self.assertEqual(setup["reads"], [sdk / "bin", sdk / "dotnet1", sdk / "go1", gh])
             self.assertEqual(setup["env"]["GH_CONFIG_DIR"], str(gh))
-            self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}, "reserve": None})
+            self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}, "reserve": None, "writes": []})
 
     def test_nova_stand_ins_go_first_on_the_room_and_harness_path(self):
         from nexus_rpc.account_runtime import process_env
@@ -124,16 +124,20 @@ class RoomEnvironment(unittest.TestCase):
         setup = {"path": "/sdk/bin:/usr/bin", "reads": [Path("/sdk/bin"), Path("/sdk/go1")],
                  "env": {"GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"}}
         argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
+        caches = ["PYTHONPYCACHEPREFIX", "XDG_CACHE_HOME", "GOCACHE", "npm_config_cache"]
         self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
-                                "--write", "/scratch", "--write", TMP, "--deny-sockets", TMP, "--env", "TMPDIR", "--env", "TMPPREFIX", "--env", "GH_CONFIG_DIR",
+                                "--write", "/scratch", "--write", TMP, "--deny-sockets", TMP, "--env", "TMPDIR", "--env", "TMPPREFIX",
+                                *[a for name in caches for a in ("--env", name)], "--env", "GH_CONFIG_DIR",
                                 "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
-                               "TMPPREFIX": "/scratch/zsh", "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh",
+                               "TMPPREFIX": "/scratch/zsh", "PYTHONPYCACHEPREFIX": "/scratch/pycache",
+                               "XDG_CACHE_HOME": "/scratch/cache", "GOCACHE": "/scratch/go-build",
+                               "npm_config_cache": "/scratch/npm", "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": "/gh",
                                "GIT_CONFIG_COUNT": "0"})
         # The driver's own environment (the server's) never reaches a walled command, whatever it holds.
         with mock.patch.dict(os.environ, {"GH_TOKEN": "x", "AWS_SECRET_ACCESS_KEY": "x", "SSH_AUTH_SOCK": "/agent"}):
             argv, env = shell_command("/wall", "/root", "/scratch", "pwd")
-        self.assertEqual(set(env), {"PATH", "HOME", "TMPDIR", "TMPPREFIX", "LANG"})
+        self.assertEqual(set(env), {"PATH", "HOME", "TMPDIR", "TMPPREFIX", "LANG", *caches})
         self.assertEqual(env["PATH"], SYSTEM_PATH)
         self.assertNotIn("--read", argv)
 
@@ -194,6 +198,53 @@ class RoomEnvironment(unittest.TestCase):
             self.assertIsNone(nova_reserve_dir(str(real / "var/nova-reserve")))
             self.assertIsNone(nova_reserve_dir(str(real / "var/absent")))
             self.assertIsNone(nova_reserve_dir(str(real / "absent/nova-reserve")))
+
+    def test_extra_directories_are_the_walls_writes_and_reads(self):
+        # ais.json's writable_dirs and readable_dirs, for every harness that works in this shell (the Nexus parity
+        # audit, 2026-11-30: Grok, Muse and Antigravity were refused them).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home, cache, docs = root / "home", root / "cache", root / "docs"
+            for d in (home / ".ssh", cache, docs):
+                d.mkdir(parents=True)
+            (root / "docs-link").symlink_to(docs)
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                setup = room_setup([], None, None, path="/usr/bin", reserve=lambda: None, write_dirs=[str(cache)],
+                                   read_dirs=[str(root / "docs-link")])
+                self.assertEqual(setup["writes"], [cache])
+                self.assertEqual(setup["reads"], [docs])
+                argv, _ = shell_command("/wall", "/root", "/scratch", "ls", setup)
+                self.assertEqual(argv[:3], ["/wall", "--read", str(docs)])
+                self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"][:3],
+                                 ["/root", "/scratch", str(cache)])
+                # The home itself, a protected directory, the account, a keep-out, a relative or missing path: refused.
+                for bad, keep in ((str(home), []), (str(root), []), (str(home / ".ssh"), []), (str(cache), [str(cache)]),
+                                  ("cache", []), (str(root / "missing"), [])):
+                    for key in ("write_dirs", "read_dirs"):
+                        with self.subTest(bad=bad, key=key), self.assertRaises(ValueError):
+                            room_setup(keep, None, None, path="/usr/bin", **{key: [bad]})
+
+    def test_shell_git_runs_the_push_guard_the_launcher_gave(self):
+        # nexus_policy push_guard gives the driver core.hooksPath among its git settings; the shell's git gets it after
+        # the GitHub grant's own settings, and the wall reads the guard (its hooks, its nova-fleet and its rules).
+        grant = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "user",
+                 "GIT_CONFIG_KEY_1": "url.x.insteadOf", "GIT_CONFIG_VALUE_1": "git@github.com:"}
+        setup = {"path": "/usr/bin", "reads": [Path("/sdk")], "env": dict(grant)}
+        launcher = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                    "GIT_CONFIG_VALUE_0": "/guard/git-hooks"}
+        setup = guarded(setup, launcher)
+        self.assertEqual(setup["env"], {**grant, "GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_2": "core.hooksPath",
+                                        "GIT_CONFIG_VALUE_2": "/guard/git-hooks"})
+        self.assertEqual(setup["reads"], [Path("/sdk"), Path("/guard")])
+        argv, env = shell_command("/wall", "/root", "/scratch", "git push", setup)
+        self.assertIn("--read", argv)
+        self.assertEqual(argv[argv.index("/guard") - 1], "--read")
+        for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2"):
+            self.assertEqual(argv[argv.index(name) - 1], "--env")
+        self.assertEqual(env["GIT_CONFIG_VALUE_2"], "/guard/git-hooks")
+        # No guard given: the setup is as it was.
+        bare = {"path": "/usr/bin", "reads": [], "env": dict(grant)}
+        self.assertEqual(guarded(bare, {}), bare)
 
     def test_admin_shell_runs_with_no_wall_in_the_login_home(self):
         # ais.json's admin (--no-sandbox): the command runs as itself, with the login's HOME, never the wall.

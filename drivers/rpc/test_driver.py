@@ -463,10 +463,22 @@ class Protocol(unittest.TestCase):
 
     def test_no_sandbox_refuses_every_restriction(self):
         for extra in (["--no-sandbox", "--limit", "cwd"], ["--no-sandbox", "--keep-out", "/data"],
-                      ["--no-sandbox", "--write-dir", "/tmp"]):
+                      ["--no-sandbox", "--write-dir", "/tmp"], ["--no-sandbox", "--read-dir", "/tmp"]):
             with self.subTest(extra=extra), self.driver("codex", *extra) as (p, account):
                 self.assertEqual(self.read(p)["code"], "other")
                 self.assertEqual(p.wait(timeout=3), 1)
+                self.assertFalse((account / "sent").exists())
+
+    def test_every_harness_takes_extra_write_and_read_directories(self):
+        # ais.json's writable_dirs and readable_dirs (the Nexus parity audit, 2026-11-30): a Grok, Muse or
+        # Antigravity AI with writable_dirs failed at start, and none took --read-dir.
+        for provider in HARNESSES:
+            with self.subTest(provider=provider), \
+                    self.driver(provider, "--write-dir", "/tmp", "--read-dir", "/usr") as (p, account):
+                self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+        for extra in (["--read-dir", "relative"], ["--write-dir", "/"]):
+            with self.subTest(extra=extra), self.driver("grok", *extra) as (p, account):
+                self.assertEqual(self.read(p)["code"], "other")
                 self.assertFalse((account / "sent").exists())
 
     def test_advertised_scope(self):
@@ -1397,7 +1409,8 @@ class Protocol(unittest.TestCase):
             while [e["steer"] for e in seen if e["kind"] == "queue"] != [[1], []]:
                 seen.append(self.read_or_fail(
                     p, f"the first message was not taken in while the sub-agent ran: {seen}"))
-            self.assertIn({"kind": "child-agents", "count": 1}, seen)
+            # The count, with the sub-agent's Role as its label (who).
+            self.assertIn({"kind": "child-agents", "count": 1, "labels": ["Hostname Runner"]}, seen)
             # The sub-agent runs, and agy runs the first message: the second goes to agy too, at once.
             self.send(p, "steer", turn=1, id=2, text="Nexus message from stella: and this")
             events = []
@@ -1604,7 +1617,7 @@ class DeliveryQuery(unittest.TestCase):
         turn = driver.Turn.__new__(driver.Turn)
         asked = []
 
-        async def mail_request(kind, args, result):
+        async def mail_request(kind, args, result, wait=30):
             asked.append((kind, args))
             return result("DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.")
         turn.mail_request = mail_request

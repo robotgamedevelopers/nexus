@@ -63,6 +63,18 @@ PrRect displayNotch(const PrSurface& surface);
 void protectOverlayFocus(const PrSurface& surface, bool enabled, bool restore);
 #endif
 
+// Desktop overlay on macOS only, once as start creates it, while it is hidden:
+//   - no animation (animationBehavior None): AppKit animated the panel's order in and order out by default, a zoom and
+//     fade of about 120 ms, measured on the window server 2026-11-30 (a hide shrank the panel at falling alpha after
+//     nexus had hidden it; a show grew it in before nexus's own frame; a panel set up like the overlay stayed on screen
+//     337 ms after orderOut by default and 2 ms with None). That was the flash (Glenn, 2026-11-30: "i saw the nexus
+//     window flash again just then"). Now a show puts the frame nexus drew on screen at once, and a hide takes it off
+//     at once.
+//   - never restored (restorable NO): AppKit never puts it back at launch; only a show (main.cpp carryOut) does.
+#if NEXUS_MACOS
+void prepareOverlayPanel(const PrSurface& surface);
+#endif
+
 // Desktop overlay on macOS only: the keyboard goes back to the app the person was in. The overlay is a non-activating
 // panel, and its hide (Prax's setVisible, orderOut) asks nothing of the app from before: the keyboard was left to the
 // window server, and after a dismiss Safari had no keyboard until clicked (owner, 2026-11-29).

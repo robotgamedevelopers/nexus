@@ -454,7 +454,9 @@ void test('fresh and resumed harnesses receive their standing instructions and o
     }
 });
 
-void test('fresh and resumed primary sessions use only the initial session context', async () => {
+void test('fresh and resumed primary sessions use only the initial session context and the file-access rule', async () => {
+    // The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden") is every session's, the primary too.
+    const rule = readFileSync(new URL('../../../../rpc/nexus_rpc/file-access-rule.txt', import.meta.url), 'utf8').trim();
     for (const resume of [undefined, 'existing']) {
         const args = parseArguments(['--account', 'main', '--cwd', '/work', '--primary-context-fd', '3']);
         assert.ok(!('error' in args));
@@ -464,7 +466,7 @@ void test('fresh and resumed primary sessions use only the initial session conte
         const driver = new Driver(host, { ...args, startupContext: context, ...(resume ? { resume } : {}) });
         driver.start();
         await settle();
-        assert.equal(host.harness.start.startupContext, context);
+        assert.equal(host.harness.start.startupContext, `${context}\n\n${rule}`);
     }
 });
 

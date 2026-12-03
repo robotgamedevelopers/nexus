@@ -48,6 +48,8 @@ std::string kindOf(const DriverMessage& message) {
             return "bus-query";
         } else if constexpr (std::is_same_v<M, BusSend>) {
             return "bus-send";
+        } else if constexpr (std::is_same_v<M, House>) {
+            return "house";
         } else if constexpr (std::is_same_v<M, AskSecret>) {
             return "ask-secret";
         } else if constexpr (std::is_same_v<M, Queue>) {
@@ -187,7 +189,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverCwd_, driverLimited_, driverKeepsOut_,
         driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_, driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
-        owed_, owedWork_, recoverAt_};
+        owed_, owedWork_, recoverAt_, continuing_};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -244,6 +246,7 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.owed_ = s.owed;
     sup.owedWork_ = s.owedWork;
     sup.recoverAt_ = s.recoverAt;
+    sup.continuing_ = s.continuing;
     return sup;
 }
 
@@ -362,20 +365,29 @@ bool Supervisor::weaker() const {
     });
 }
 
-// A turn open on a driver weaker than the session's limit is stopped now, as the person's stop does.
+// A turn open on a driver weaker than the session's limit is stopped now, as the person's stop does: the one change
+// that cannot wait for the turn's end, since the turn would run on with less kept out than its AI's limit. The stop is
+// the server's, not the person's, so the AI is told to go on (Glenn, 2026-11-30: "We aim not to interrupt AIs, and
+// when we do, ask them to please continue."): kInterruptedPrompt first among the waiting prompts, in this step, so
+// that whatever ends the turn (its done, the stop's deadline, the driver's exit, a restart) the next driver, started
+// under the session's limit, is sent it as its first turn (ResumeInterrupted.tla ServerStopResumed; Supervisor.tla
+// LimitSet). The person's stop before that turn is done takes it back (stop).
 void Supervisor::stopWeaker(Millis now) {
     if (phase_ == Phase::Working && weaker()) {
         effect(Effect::What::Notice, driverAdmin_ && !config_.admin
             ? config_.name + " is no longer admin in ais.json, so the turn that was running with no sandbox was "
-              "stopped; the next turn starts sandboxed."
+              "stopped; it goes on sandboxed."
             : driverLimited_
             ? config_.name + " is now kept out of more directories (limit_keeps_out), so the turn that was running "
-              "without them kept out was stopped; the next turn starts keeping them out."
+              "without them kept out was stopped; it goes on keeping them out."
             : config_.name + " is now limited to its directory, so the turn that was running without the limit was "
-              "stopped; the next turn starts limited.");
+              "stopped; it goes on limited.");
         command(Command::Kind::Write, {}, encode(Stop{state_.openTurn}).line);
         phase_ = Phase::Stopping;
         deadline_ = now + config_.timing.stop;
+        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
+            putFirst(kInterruptedPrompt);
+        }
     }
 }
 
@@ -435,6 +447,7 @@ Output Supervisor::resetContext(bool compact, Millis now) {
     state_.summary = compact;
     clearSteering();     // the conversation starts over: nothing written into its old turn goes on
     gathered_.clear();
+    continuing_ = false;
     openPrompt_.clear();
     if (phase_ != Phase::None && phase_ != Phase::Ending) {
         retiring_ = true;
@@ -616,10 +629,16 @@ Output Supervisor::signedIn(Millis now) {
 
 // A stop ends what runs when it arrives: the open turn, or, while the driver starts, the turn about to begin (its
 // prompt is never written; the driver keeps starting for the next). Finding the turn already stopping, or nothing
-// running, it changes nothing: no stop is kept for a later turn.
+// running, it changes nothing: no stop is kept for a later turn. Finding the turn stopping by the server's own stop
+// (stopWeaker), it takes back the prompt to go on that stop wrote: a turn the person stopped is never told to go on
+// (ResumeInterrupted.tla PersonStopNotResumed). While a turn is open only that stop puts the server's prompt first.
 Output Supervisor::stop(Millis now) {
     if (phase_ == Phase::Working) {
         stopOpen(now);
+    } else if (phase_ == Phase::Stopping && state_.openTurn != 0 && !state_.waiting.empty() &&
+               state_.waiting.front() == kInterruptedPrompt) {
+        state_.waiting.erase(state_.waiting.begin());
+        out_.durable = true;
     } else if (state_.openTurn == 0 && !state_.continuationPrompt.empty()) {
         clearContinuation();
         effect(Effect::What::Stopped, "Stopped.");
@@ -689,7 +708,7 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
     popQueued(parts);
     out_.taken += parts;
     ++nextWritten_;
-    flush();    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
+    flush(true);    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
     effect(Effect::What::Prompt, joined, state_.openTurn);
     written_.push_back(Written{id, false, joined, goal});
     writtenAt_[id] = now;
@@ -902,6 +921,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         while (gathered_.size() > config_.maxEntryBytes) {
             const std::size_t cut = cutAt(gathered_, config_.maxEntryBytes);
             effect(Effect::What::Reply, gathered_.substr(0, cut), open);
+            out_.effects.back().continues = continuing_;
+            continuing_ = true;     // the block goes on in the next entry
             gathered_.erase(0, cut);
         }
     } else if (std::holds_alternative<TextEnd>(message)) {
@@ -1110,7 +1131,8 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         ++nextWritten_;
         // Taken in now: the AI's block still growing closes here, so the person's entry stands below every word of the
         // reply shown so far, and the reply after it flows below (Glenn, 2026-11-30; models/SteerPlace.tla Placed).
-        flush();
+        // The text after it goes on that block (Effect::continues), so a window that hides the message draws one text.
+        flush(true);
         effect(Effect::What::Prompt, text, state_.openTurn);
         written_.push_back(Written{id, followUp, text, goalCommand});
         writtenAt_[id] = now;
@@ -1167,6 +1189,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     finished_ = false;
     noCredential_ = false;
     gathered_.clear();
+    continuing_ = false;
     driverAccount_.clear();
     driverCwd_.clear();
     driverLimited_ = false;
@@ -1264,9 +1287,16 @@ std::string Supervisor::brokeProtocol(const std::string& what) const {
 }
 
 // The open turn's gathered text goes into the session as one entry: receive() keeps it within the entry limit.
-void Supervisor::flush() {
+// The block still growing goes into the session. It goes on the block the last Reply cut, if one did (continuing_). A
+// `cut` leaves the block open: the text gathered after it goes on it, until the driver ends the block (a text-end, a
+// tool, the done) and a flush with no cut says so.
+void Supervisor::flush(bool cut) {
     if (!gathered_.empty()) {
         effect(Effect::What::Reply, std::move(gathered_), state_.openTurn);
+        out_.effects.back().continues = continuing_;
+        continuing_ = cut;
+    } else if (!cut) {
+        continuing_ = false;
     }
     gathered_.clear();
 }
@@ -1371,6 +1401,17 @@ void Supervisor::startDriver(Millis now) {
             if (argv[i] == "--account") {
                 argv[++i] = config_.account;
             }
+        }
+        // No driver runs without the wall but one whose AI is configured admin in ais.json (owner, 2026-11-30: "The
+        // rest should be sandboxed"): a --no-sandbox the drivers file's line gives is taken off, and the admin's is
+        // added below from the flag alone, never from a name or a line.
+        const auto unwalled = std::remove(argv.begin() + 1, argv.end(), std::string("--no-sandbox"));
+        if (unwalled != argv.end()) {
+            effect(Effect::What::Notice, config_.name + "'s drivers line gives --no-sandbox, and only an AI configured "
+                "admin in ais.json runs without the wall, so " + config_.name + " starts inside it. Set \"admin\" for it "
+                "in ais.json, or take --no-sandbox off the line.");
+            problem("driver-line-no-sandbox", "a drivers line gave --no-sandbox to an AI not configured admin");
+            argv.erase(unwalled, argv.end());
         }
         argv.insert(argv.end(), {"--cwd", config_.cwd});
         if (!state_.session.empty()) {
@@ -1609,12 +1650,10 @@ void Supervisor::take() {
 // the session's instance is on another machine, or one started under another limit than the session's now (limited or
 // not, or limited keeping out other directories). So is one told a model or effort the session has since put back to
 // the harness's default, which a settings line cannot say: the next one starts on the defaults. So is any while the
-// AI is not in ais.json. A turn open runs to its end first.
+// AI is not in ais.json. A turn open runs to its end first: so does one whose account's login changed (its email, on a
+// reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs").
 void Supervisor::retire(Millis now) {
     const bool changedIdentity = driverEmail_ != expectedEmail(config_.command);
-    if (changedIdentity && driverAccount_ == config_.account && phase_ == Phase::Working) {
-        stopOpen(now);
-    }
     const bool cleared = (!driverModel_.empty() && config_.model.empty()) ||
         (!driverEffort_.empty() && config_.effort.empty());
     if (phase_ == Phase::Idle && (driverAdmin_ != (config_.admin && !config_.limited) || changedIdentity || driverAccount_ != config_.account || driverCwd_ != config_.cwd || !config_.here ||

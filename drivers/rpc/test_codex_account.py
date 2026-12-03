@@ -65,6 +65,38 @@ class Accounts(unittest.TestCase):
                 self.assertIn(json.dumps(str(Path(tmp).resolve() / store)) + '="none"', profile)
             self.assertIn('"/srv/s"="none"', profile)
 
+    def test_readable_dirs_are_read_and_writable_dirs_written(self):
+        # ais.json's readable_dirs reach Codex's profile as reads (the Nexus parity audit, 2026-11-30).
+        with mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True):
+            cache, docs = self.root / "cache", self.root / "docs"
+            cache.mkdir()
+            docs.mkdir()
+            command = chat_command("/codex", self.home, str(self.cwd), limited=True, write_dirs=[str(cache)],
+                                   read_dirs=[str(docs), str(cache)])
+            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+            self.assertIn(json.dumps(str(docs)) + '="read"', profile)
+            self.assertIn(json.dumps(str(cache)) + '="write"', profile)
+            (self.operator / ".ssh").mkdir()
+            with self.assertRaises(ValueError):
+                chat_command("/codex", self.home, str(self.cwd), limited=True, read_dirs=[str(self.operator / ".ssh")])
+
+    def test_codex_git_runs_the_push_guard_the_launcher_gave(self):
+        # nexus_policy push_guard gives the driver core.hooksPath; Codex's shell gets it after its own git settings,
+        # and its profile reads the guard.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
+                mock.patch.dict(os.environ, {"HOME": tmp, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                                             "GIT_CONFIG_VALUE_0": "/guard/git-hooks"}):
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            command = chat_command("/codex", Path(tmp) / "acct", str(cwd), limited=True)
+            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+            self.assertIn('"/guard"="read"', profile)
+            env = next(c for c in command if c.startswith("shell_environment_policy.set="))
+            self.assertIn('GIT_CONFIG_GLOBAL="/dev/null"', env)
+            self.assertIn('GIT_CONFIG_COUNT="1"', env)
+            self.assertIn('GIT_CONFIG_KEY_0="core.hooksPath"', env)
+            self.assertIn('GIT_CONFIG_VALUE_0="/guard/git-hooks"', env)
+
     def test_an_ai_not_limited_reads_the_process_wall_not_the_disk(self):
         # 2026-11-30: a command walking the home directory put up macOS's Music and Photos prompts, charged to
         # nexus-server. Codex's profile named ":root" read for every AI not limited; now the wall's reads only.
@@ -136,7 +168,7 @@ class Accounts(unittest.TestCase):
         # refused with "MCP tool call requires approval" on Studio, 2026-11-29.
         from nexus_rpc.project_tools import TOOL as SHELL, listed_tools
         listed = {tool["name"] for tool in listed_tools(
-            shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
+            health=True, shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
             vault=("/v",), cairn=("/c",), roadmap="/m", nova="/n", sandbox="/w", query_bus=object(),
             native_send=object(), ask_secret=object())} | {tool["name"] for tool in listed_tools(sender="a")}
         listed.discard(SHELL["name"])

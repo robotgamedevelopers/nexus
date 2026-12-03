@@ -107,6 +107,7 @@ table EntryChange
     tail   *string
     account_email_end uint32
     detail_start uint32
+    continues bool
 }
 
 // One session of a sessions diff. Unchanged (`changed` false): the state diffed from holds it as it is, and nothing

@@ -50,10 +50,12 @@ words are one list, `cmake/stand_in_markers.cmake`, shared by both checks).
 
 An AI commits in its own home itself. Its `git pull`, `git fetch` and `git push` to any GitHub repository go
 through its driver (`drivers/rpc/nexus_rpc/git_grant.py`): Git's ext transport takes the AI's GitHub URLs to two
-sockets the driver serves, and the driver runs ssh to github.com for each connection, outside the sandbox. The Codex,
-Antigravity, Grok and Muse drivers also serve `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet
-machine in the registry, never this one, or a copy between one and the AI's work directory or tmp, its TMPDIR and `/tmp`, landing at the path given; a
-copy_to makes a missing remote folder) as tools (`broker_tools.py`). All three run on the person's own
+sockets the driver serves, and the driver runs ssh to github.com for each connection, outside the sandbox. Every
+driver also serves a walled AI `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet machine in the
+registry, never this one, or a copy between one and the AI's work directory or tmp, its TMPDIR and `/tmp`, landing at the path given; a copy_to makes a missing remote folder) as tools, from one implementation
+(`broker_tools.py`, its tools listed in `broker_tools.json`): the Codex, Antigravity, Grok and Muse drivers in
+process, and the Claude driver by running `broker_tools.py mcp-call` once per call from the build's RPC runtime beside
+it (`drivers/rpc/bin/python`, `drivers/claude/src/broker.ts`). All three run on the person's own
 GitHub login and ssh keys; the AI never reads a key or a token: its sandbox reads `~/.ssh/known_hosts` and
 `~/.ssh/config` but no key in `~/.ssh`, the walled project shell reads nothing of `~/.ssh` (its `ssh`, `scp` and
 `sftp` only name `nexus_ssh`), and `gh` runs only an
@@ -72,3 +74,17 @@ machine; one whose exit was never returned stays.
 
 An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
+
+### The push guard
+
+The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`
+refuses a push that sends a commit an AI made under a guarded person's address, and each other hook runs the
+repository's own hook of that name. Nexus gives it to every AI by construction, whatever the harness: it is installed
+in one place, `~/.nexus/server/push-guard` (a directory of the server's user that no one else can change, or a link to
+one, holding `git-hooks/`), and the launcher every AI's driver line runs through (`nexus_policy ai-driver`) adds
+`core.hooksPath` naming its `git-hooks` to the driver's environment, after the git settings already there
+(`GIT_CONFIG_COUNT` and its pairs). The Claude driver passes it to Claude's commands; the Codex, Antigravity, Grok and
+Muse drivers give it to the AI's walled shell and to Codex's shell after the GitHub grant's own settings, with the
+guard's directory (its hooks and the programs and rules they run) readable in the wall. With nothing installed there,
+the AI starts as before and the server log says, at each start, that no push guard is installed and where it goes; a
+guard another user owns or could change refuses the start.

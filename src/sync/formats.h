@@ -62,14 +62,15 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // decide). schema's tables carry no order between build versions and no mark of what a peer must act on, so the
 // refusal itself is decided on the formats; two ends of the same format whose build versions differ are compatible
 // (schema's read rule: a name a reader does not know is skipped and counted), and each end logs the two.
-// AI.readiness, ready_reason and ready_fix (the health check) read through: an older window skips them.
+// AI.readiness, ready_reason and ready_fix (the health check) read through: an older window skips them, as it does
+// EntryChange.continues (an AI text that goes on its block: it draws the pieces apart, as before).
 // SessionChange.credits_account (the "Out of credits" bubble names the account) reads through: an older window skips it
 // and its bubble says "Out of credits" alone.
 // EntryChange.answer (an answer to the person's own command, shown in hide mode) reads through: an older window skips
 // it and shows the answer as the notice it was.
 // SessionChange.primary_name (the primary conversation's AI's own name, on its tab) reads through: an older window
 // skips it and labels the tab with its harness's product, or "Chat" before that.
-constexpr std::uint64_t kSchemaBuild = 0xed2398ebde9013a3ull;
+constexpr std::uint64_t kSchemaBuild = 0x8056dea551d1b020ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

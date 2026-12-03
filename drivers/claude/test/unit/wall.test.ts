@@ -4,6 +4,7 @@
 // against the real Claude, is the functional test (test/functional/wall.test.ts).
 
 import assert from 'node:assert/strict';
+import { withoutCredentials } from '../../src/env.js';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -13,7 +14,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kDataRoots, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, hasWildcard, limitOf, nexusOutsideState, novaReserveDir, kNovaReserveDir, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, widenToWall,
+    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, kSystemReads, hasWildcard, limitOf, nexusOutsideState, novaReserveDir, kNovaReserveDir, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, widenToWall,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { kSocketRoot } from '../../src/git-grant.js';
@@ -563,7 +564,9 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
     // A temporary directory that holds HOME is not written (a test's HOME in /tmp).
     const inTmp = limitOf('/tmp/run/h', '/tmp/run/h/w', '/tmp/run/h/.nexus/c', [], 'darwin', { TMPDIR: '/tmp/run/t' }, '/n/node', (p) => p, () => true);
     assert.deepEqual(inTmp.allowWrite, ['/tmp/run/h/w', '/tmp/run/t', '/private/tmp']);
-    assert.deepEqual(inTmp.denyRead, [...kDataRoots['darwin'] ?? [], '/tmp/run/h']);
+    // On macOS the reads are an allow-list: everything under / is denied but what allowRead names (kSystemReads).
+    assert.deepEqual(inTmp.denyRead, ['/']);
+    assert.ok(!inTmp.allowRead.includes('/tmp/run/h') && !inTmp.allowRead.includes('/Users') && !inTmp.allowRead.includes('/System'));
 });
 
 void test('a PATH folder under a denied root is allowed as that folder only; its parent only for a named Linux prefix', () => {
@@ -735,9 +738,13 @@ void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async 
                 `limited ${String(limited)}: ${name}`);
         }
     }
-    // Run by hand, with no wall named and not limited, the session's own Claude state stays writable as before.
+    // Run by hand, with no wall named and not limited, it is walled all the same (the allow-list, fail closed).
     const free = wallOptions(account, home, home, () => undefined, 1, { PATH: '/usr/bin:/bin' });
-    assert.ok(!free.sandbox.filesystem?.denyWrite?.includes(realpathSync(join(home, '.nexus'))));
+    assert.ok(free.sandbox.filesystem?.denyWrite?.includes(realpathSync(join(home, '.nexus'))));
+    // macOS reads by allow-list (everything under / denied but what allowRead names); a platform with no allow-list
+    // (Linux: bubblewrap cannot deny / and grant inside it) denies the data roots and HOME, HOME last.
+    assert.deepEqual(free.sandbox.filesystem?.denyRead?.slice(-1),
+        kSystemReads[process.platform] === undefined ? [realpathSync(home)] : ['/']);
 });
 
 // Git outside the sandbox (Claude's own git status at a session's start, the person's) reads the config of the
@@ -764,6 +771,13 @@ void test('no tool writes a .git file at the top of the AI\'s directory; git tak
         GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_2: 'dirty' });
     assert.equal(hardenedGitEnv({})['GIT_CONFIG_COUNT'], String(kGitHardening.length));
     assert.throws(() => hardenedGitEnv({ GIT_CONFIG_COUNT: '-1' }), /Invalid Git config count/);
+    // The push guard the launcher gives every AI's driver (nexus_policy push_guard) stays first, and reaches the AI's git
+    // through the credential scrub.
+    const guarded = withoutCredentials(hardenedGitEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath',
+        GIT_CONFIG_VALUE_0: '/guard/git-hooks' })).env;
+    assert.equal(guarded['GIT_CONFIG_KEY_0'], 'core.hooksPath');
+    assert.equal(guarded['GIT_CONFIG_VALUE_0'], '/guard/git-hooks');
+    assert.equal(guarded['GIT_CONFIG_COUNT'], String(1 + kGitHardening.length));
 });
 
 // nova-bus takes a mark under ~/.config/nova-bus (`nexus-server`) as word that its caller is the Nexus server: an AI
@@ -843,7 +857,8 @@ void test('the production layout: an AI under the work root writes its directory
     assert.ok(limit.allowWrite.includes(emma) && limit.allowWrite.includes(`${root}/johnny`), 'its directory and the other AI\'s');
     assert.ok(limit.roots.includes(`${root}/johnny`));
     assert.ok(!limit.allowWrite.includes(root) && !limit.roots.includes(root), 'never the work root, which holds its settings files');
-    assert.ok(limit.denyRead.includes(home), 'HOME is not read');
+    assert.deepEqual(limit.denyRead, ['/'], 'nothing is read but the allow-list');
+    assert.ok(!limit.allowRead.includes(home), 'HOME is not read');
     assert.ok(!limit.allowRead.some((p) => p === home || p.startsWith(`${home}/.ssh`)), 'nothing in ~/.ssh is read again');
     assert.ok(wallDenyRules(w, limit).includes(`Read(/${home}/.ssh/**)`), 'nor by the file tools');
 });

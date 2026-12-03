@@ -63,6 +63,8 @@ IDLE_GRACE = 30
 # server restart. ..." in front of the AI's prompt, however the last process ended. Reaped at every turn's end, every
 # turn was a restart to agy (Emma, 2026-12-01: 30 and more a day). models/RpcChildAgents.tla, Parks.
 PARKS = {"antigravity"}
+# Seconds nexus_health waits for the server's answer on the bus before it says the bus is not answering.
+HEALTH_WAIT = 5
 # How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
 CHECK_DEADLINE = 10
 NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
@@ -537,7 +539,7 @@ class Turn:
             return result("Supply a recipient, a subject and a message body.", True)
         return await self.mail_request("bus-send", args, result)
 
-    async def query_bus(self, args):
+    async def query_bus(self, args, wait=30):
         from .bus_tool import status_action
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
@@ -545,9 +547,36 @@ class Turn:
         if action is None:
             from .bus_tool import STATUS_REFUSAL
             return result(STATUS_REFUSAL, True)
-        return await self.mail_request("bus-query", {"action": action}, result)
+        return await self.mail_request("bus-query", {"action": action}, result, wait)
 
-    async def mail_request(self, kind, args, result):
+    async def health(self):
+        """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer, and
+        how many of its sub-agent slots are in use (project_tools.HEALTH)."""
+        lines = ["Tools: up (this call came over them)."]
+        drops = getattr(getattr(self, "tool_link", None), "drops", None) or []
+        if drops:
+            lines[0] += (f" They dropped and came back {len(drops)} time{'s' if len(drops) != 1 else ''} on this"
+                         f" host; the last cause: {drops[-1][0]}.")
+        if getattr(self, "bus_status", False):
+            answer = await self.query_bus({"action": "pending"}, wait=HEALTH_WAIT)
+            said = answer["content"][0]["text"].split("\n", 1)[0]
+            waiting = said.removeprefix("Waiting ")
+            lines.append(f"Bus: not answering ({said})." if answer["isError"] else
+                         f"Bus: delivering; {waiting} message{'' if waiting == '1' else 's'} waiting for this turn.")
+        elif getattr(self, "native_bus", False):
+            lines.append("Bus: nexus_bus_send is yours; delivery is not checked here (no nexus_bus_status grant).")
+        elif getattr(self, "bus_sender", None):
+            lines.append("Bus: you send over the message bus (nexus_bus_send); delivery is not checked here.")
+        else:
+            lines.append("Bus: none for this AI.")
+        slots = getattr(self, "slots", None)
+        if slots is not None:
+            lines.append(slots.readout())
+        else:
+            lines.append(f"Sub-agents: {self.agent_count} running; {self.harness} reports no slot limit to nexus.")
+        return {"isError": False, "content": [{"type": "text", "text": "\n".join(lines)}]}
+
+    async def mail_request(self, kind, args, result, wait=30):
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
         if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
@@ -555,7 +584,7 @@ class Turn:
         reply = self.mail[nonce] = asyncio.get_running_loop().create_future()
         try:
             emit(kind, **msg)
-            answer = await asyncio.wait_for(reply, 30)
+            answer = await asyncio.wait_for(reply, wait)
             return result(answer["error"] or answer["receipt"], bool(answer["error"]))
         except TimeoutError:
             return result("nexus did not confirm delivery before the timeout.", True)
@@ -711,6 +740,8 @@ class Turn:
                     options["bus_sender"] = self.bus_sender
                 if getattr(self, "write_dir", []):
                     options["write_dirs"] = self.write_dir
+                if getattr(self, "read_dir", []):
+                    options["read_dirs"] = self.read_dir
                 if not options.get("admin"):
                     # The AI's own TMPDIR (a shell here-document and mktemp need one), and its GitHub repository
                     # through the driver (git_grant): its key never enters the sandbox.
@@ -737,6 +768,9 @@ class Turn:
                     GitGrant(getattr(self, "git_alias", None) or "github.com", ai=ai))
                 if self.harness == "codex":
                     options["git_grant"] = grant
+            if (project or self.harness == "codex") and (getattr(self, "write_dir", []) or getattr(self, "read_dir", [])):
+                # Where the AI's commands run (Codex's own sandbox, every other harness's project shell).
+                self.instructions += extra_dirs_line(self.write_dir, self.read_dir)
             native = getattr(self, "native_bus", False)
             roadmap = getattr(self, "roadmap", None)
             fleet_config = getattr(self, "fleet_config", None)
@@ -756,7 +790,7 @@ class Turn:
                 self.tool_link = ToolLink(self.harness)
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
@@ -766,7 +800,8 @@ class Turn:
                     memory=getattr(self, "memory_dir", None) if project else None,
                     # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
                     instructions=self.instructions if self.harness == "antigravity" else None,
-                    ask_secret=asker.ask if asker else None))
+                    ask_secret=asker.ask if asker else None,
+                    write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", [])))
                 self.room = room
                 self.project_socket = socket
                 self.project_enabled = bool(project)
@@ -963,6 +998,16 @@ async def asked_to_end(proc):
         return True
     except (OSError, TimeoutError):
         return False
+
+
+def extra_dirs_line(write_dirs, read_dirs):
+    """One line telling the AI the directories beyond its own that it may write and read (ais.json)."""
+    parts = []
+    if write_dirs:
+        parts.append("write " + ", ".join(write_dirs))
+    if read_dirs:
+        parts.append("read " + ", ".join(read_dirs))
+    return "\nBeyond your assigned project you may " + " and ".join(parts) + "."
 
 
 def broker_binding(harness, project, ai, cwd, vault):
@@ -1268,7 +1313,7 @@ def check_commit(args, provider):
     if probe is None or args.no_sandbox:   # the admin runs with no sandbox: nothing keeps it out of its .git
         return
     command = probe(args.binary, args.account_home, args.cwd, keep_out=args.keep_out, limited=bool(args.limit),
-                    write_dirs=args.write_dir)
+                    write_dirs=args.write_dir, read_dirs=args.read_dir)
     if command is None:
         return
     name = NAMES[args.harness]
@@ -1367,6 +1412,7 @@ def main():
     parser.add_argument("--project-root", help="The project root of a limited workspace (default: the workspace itself); the project tools need it to be the workspace")
     parser.add_argument("--limit", choices=["cwd"])
     parser.add_argument("--write-dir", action="append", default=[])
+    parser.add_argument("--read-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
     parser.add_argument("--no-sandbox", action="store_true")
@@ -1393,14 +1439,17 @@ def main():
         args = parser.parse_args()
         args.provider = provider
         args.work_routes = work_routes if args.harness == "antigravity" else None
-        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir):
+        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir or args.read_dir):
             raise Failure("--no-sandbox conflicts with workspace restrictions.", "other")
         step = "limit"
         if args.limit and not supports_limit:
             raise Failure("This harness cannot enforce the requested workspace limit.", "other")
         step = "arguments"
-        if args.write_dir and args.harness != "codex":
-            raise Failure("This conversation-only harness has no workspace file tools for additional directories.", "other")
+        # ais.json's writable_dirs and readable_dirs, for every harness: Codex's own sandbox profile takes them, and
+        # every other harness's AI works through the project shell, whose wall grants them (project_tools.extra_dirs).
+        for extra in [*args.write_dir, *args.read_dir]:
+            if not Path(extra).is_absolute() or Path(extra).resolve() == Path("/"):
+                raise ValueError("Invalid extra directory.")
         if args.git_alias:
             from .git_grant import parse_alias
             parse_alias(args.git_alias)
@@ -1444,6 +1493,9 @@ def main():
         if args.primary_context_fd is None:
             setup_guide = Path(__file__).with_name("ai-setup.txt").read_text(encoding="utf-8").strip()
             args.instructions += "\n\n" + setup_guide
+        # The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden"), for every session, the primary
+        # one too; project_shell refuses such a command as well (roots.py).
+        args.instructions += "\n\n" + Path(__file__).with_name("file-access-rule.txt").read_text(encoding="utf-8").strip()
         step = "account"
         try:
             args.account_home = home_for(args.harness, args.account)

@@ -72,3 +72,18 @@ export function withoutCredentials(env: Readonly<Record<string, string>>): { env
     }
     return { env: kept, removed: removed.sort() };
 }
+
+/**
+ * `env` with the temporary and cache variables pointed into `tmp`, the AI's own temporary directory, which the wall
+ * writes (owner, 2026-11-30: file access by allow-list): a tool then never reaches for a cache outside the list, as
+ * Apple's python3 did writing its bytecode under HOME's Library/Caches. TMPDIR, TMPPREFIX (zsh's here-documents),
+ * PYTHONPYCACHEPREFIX and XDG_CACHE_HOME always; Go's and npm's caches only where none is set.
+ */
+export function cacheEnv(env: Readonly<Record<string, string>>, tmp: string): Record<string, string> {
+    const out: Record<string, string> = {
+        ...env, TMPDIR: tmp, TMPPREFIX: `${tmp}/zsh`, PYTHONPYCACHEPREFIX: `${tmp}/pycache`, XDG_CACHE_HOME: `${tmp}/cache`,
+    };
+    out['GOCACHE'] ??= `${tmp}/go-build`;
+    if (out['npm_config_cache'] === undefined && out['NPM_CONFIG_CACHE'] === undefined) out['npm_config_cache'] = `${tmp}/npm`;
+    return out;
+}

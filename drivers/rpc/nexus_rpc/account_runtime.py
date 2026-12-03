@@ -136,6 +136,10 @@ def process_env(provider, home):
         # Grok binds each session's local toolset (search_tool and use_tool among it) to a private session folder
         # it makes under the temporary directory. Its sandbox lets it write only its own data directory.
         env["TMPDIR"] = str(home / ".grok/tmp")
+    if "TMPDIR" in env:
+        # The tools the harness runs keep their caches in its temporary directory, which its sandbox writes; the
+        # harness's own XDG_CACHE_HOME stays where its state is.
+        env.update({k: v for k, v in cache_env(env["TMPDIR"], env).items() if k != "XDG_CACHE_HOME"})
     return env
 
 
@@ -232,3 +236,20 @@ def remove_receipt_if_current(home, provider, observed):
             os.fsync(fd)
             return True
         return False
+
+
+def cache_env(tmp, env=None):
+    """The temporary and cache variables pointed into `tmp`, the AI's own temporary directory, which its wall writes
+    (owner, 2026-11-30: file access by allow-list): a tool never reaches for a cache outside the list, as Apple's
+    python3 did writing its bytecode under HOME's Library/Caches. TMPDIR, TMPPREFIX (zsh's here-documents),
+    PYTHONPYCACHEPREFIX and XDG_CACHE_HOME always; Go's and npm's caches only where `env` names none. The same as the
+    Claude driver's env.ts cacheEnv."""
+    tmp = str(tmp)
+    out = {"TMPDIR": tmp, "TMPPREFIX": f"{tmp}/zsh", "PYTHONPYCACHEPREFIX": f"{tmp}/pycache",
+           "XDG_CACHE_HOME": f"{tmp}/cache"}
+    env = env or {}
+    if "GOCACHE" not in env:
+        out["GOCACHE"] = f"{tmp}/go-build"
+    if "npm_config_cache" not in env and "NPM_CONFIG_CACHE" not in env:
+        out["npm_config_cache"] = f"{tmp}/npm"
+    return out

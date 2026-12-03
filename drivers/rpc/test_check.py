@@ -73,11 +73,17 @@ class Check(unittest.TestCase):
                 pass
             # The commit probe makes and removes a lock file in .git, which moves the directory's own time only; Muse's
             # session probe (--check-provider only) starts a session as a turn would, and Muse keeps it in the account's
-            # own state.
+            # own state. The fake harness is Python, and its bytecode goes where a walled AI's caches go, the harness's
+            # own temporary directory (account_runtime.cache_env, PYTHONPYCACHEPREFIX): the fake's own, not the
+            # check's. So a new bytecode directory, what holds it, and the directories it was made in are left out.
             provider = harness == "muse" and "--check-provider" in args
+            caches = [p for p in tree(root) if p.endswith("/tmp/pycache") and p not in before]
+
+            def cache(p):
+                return any(c == p or c.startswith(p + os.sep) or p.startswith(c + os.sep) for c in caches)
 
             def kept(found):
-                return {p: v for p, v in found.items() if p != str(workspace / ".git")
+                return {p: v for p, v in found.items() if p != str(workspace / ".git") and not cache(p)
                         and not (provider and (p == str(account) or p.startswith(str(account) + os.sep)))}
             self.assertEqual(kept(tree(root)), kept(before), "a check writes no file")
             lines = [json.loads(line) for line in run.stdout.splitlines()]
