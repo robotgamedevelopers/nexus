@@ -283,7 +283,14 @@ void noMemory() {
     CHECK((told("Claude") == std::vector<std::string>{"--memory-dir", "/Users/me/.nexus/server/ais/Claude/memory"}));
     r.ais[0].memoryOn = false;
     CHECK((told("Claude") == std::vector<std::string>{"--no-memory"}));
-    CHECK(told("Claude", "codex").empty());
+    // Every harness's driver takes it (drivers/rpc driver.py --no-memory), and --read-dir for its old homes; a harness
+    // no driver of which takes a memory directory is told neither.
+    for (const char* harness : {"claude", "codex", "grok", "antigravity", "muse"}) {
+        CHECK((told("Claude", harness) == std::vector<std::string>{"--no-memory"}));
+        CHECK(takesNoMemory(harness) && takesReadDirs(harness));
+    }
+    CHECK(told("Claude", "other").empty());
+    CHECK(!takesNoMemory("other") && !takesReadDirs("other") && !takesNoMemory("") && !takesReadDirs("Codex"));
     r.ais[0].memoryOn.reset();
     r.memoryDefault = false;
     CHECK((told("Claude") == std::vector<std::string>{"--no-memory"}));

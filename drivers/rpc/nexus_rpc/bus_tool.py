@@ -24,6 +24,12 @@ NATIVE_SCHEMA = {**SCHEMA, "properties": {**SCHEMA["properties"],
     "reply_to": {"type": "string", "pattern": "^(?:nx-[1-9][0-9]*-[0-9a-f]{32}|" + BUS_ID + ")$"}}}
 
 
+def one_line(text):
+    """Whether a subject is one line: no control character (C0, DEL, C1) and no line or paragraph separator, so that it
+    never starts a line of the prompt it reaches an AI in (src/sync/bus_envelope.h; the server refuses any other)."""
+    return not any(ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f or c in "  " for c in text)
+
+
 def native_message(args):
     """Whether args are a native send the driver hands the server: a recipient as NATIVE_SCHEMA names one (an AI of this
     Nexus, also as nexus/<name>, or an AI outside Nexus, names through 128 bytes), a subject of one line through 4096
@@ -34,7 +40,7 @@ def native_message(args):
     to, subject, body, reply = args.get("to"), args.get("subject"), args.get("body"), args.get("reply_to", "")
     return (isinstance(to, str) and re.fullmatch(NATIVE_TO, to) is not None and isinstance(body, str) and
             isinstance(subject, str) and bool(subject.strip()) and len(subject.encode()) <= 4096 and
-            not any(ord(c) < 32 for c in subject) and isinstance(reply, str) and
+            one_line(subject) and isinstance(reply, str) and
             ("reply_to" not in args or re.fullmatch(r"nx-[1-9][0-9]*-[a-f0-9]{32}", reply) is not None))
 
 
@@ -128,7 +134,7 @@ def send(grant, args):
     if not isinstance(args, dict) or set(args) - SCHEMA["properties"].keys():
         raise ValueError("Invalid arguments")
     to, subject, body = (args.get(k) for k in ("to", "subject", "body"))
-    if not isinstance(to, str) or not re.fullmatch(NAME, to) or not isinstance(subject, str) or not 0 < len(subject) <= 4096 or not isinstance(body, str) or len(body.encode()) > 1048576:
+    if not isinstance(to, str) or not re.fullmatch(NAME, to) or not isinstance(subject, str) or not 0 < len(subject) <= 4096 or not one_line(subject) or not isinstance(body, str) or len(body.encode()) > 1048576:
         raise ValueError("Invalid message")
     reply = args.get("reply_to")
     if reply is not None and (not isinstance(reply, str) or not re.fullmatch("[0-9]+-[0-9]+", reply)):

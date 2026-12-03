@@ -1082,8 +1082,8 @@ void FrameHost::noteSetting(sync::SessionId session, const std::string& text, st
     if (!current) return;
     const auto* previous = settingSelections_.contains(session) ? &settingSelections_[session] : nullptr;
     // The model the effort is checked against is the one shown: a /model sent just before counts.
-    const std::string model = previous && !previous->model.empty() ? previous->model : current->info.model;
-    const auto shown = settingShown(current->info.catalog, model, text);
+    const std::string shownModel = previous && !previous->model.empty() ? previous->model : current->info.model;
+    const auto shown = settingShown(current->info.catalog, shownModel, text);
     if (!shown) return;
     auto& pending = settingSelections_[session];
     pending.action = action;

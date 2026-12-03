@@ -1,5 +1,6 @@
 #include "sync/hub.h"
 #include "accounts/product_names.h"
+#include "sync/bus_envelope.h"
 #include "sync/bus_peer.h"
 #include "policy/session.h"
 
@@ -989,9 +990,9 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName) ||
             nonce.size() != 32 || nonce.find_first_not_of("0123456789abcdef") != nonce.npos ||
-            blankText(subject) || subject.size() > 4096 ||
-            subject.find_first_of("\r\n") != subject.npos || !codec::tableText(subject) || !codec::tableText(body)) {
-        why = "Use a configured AI, a single-line subject and UTF-8 message text.";
+            blankText(subject) || subject.size() > 4096 || !busSubjectOneLine(subject) ||
+            !codec::tableText(subject) || !codec::tableText(body)) {
+        why = "Use a configured AI, a single-line subject with no control characters, and UTF-8 message text.";
         return {};
     }
     if (!busPeerName(to) || to.front() == '-') {
@@ -1048,11 +1049,11 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
     }
     const auto id = "nx-" + std::to_string(from) + "-" + nonce;
     const auto sender = source->info.aiName;
-    std::string prompt = "Nexus message from " + sender + " (id " + id + ")";
-    // When it was sent, which is not when the recipient takes it in (sync/bus_peer.h busSentLine).
-    prompt += "\n" + busSentLine(goalClock_());
-    if (!replyTo.empty()) prompt += "\nIn reply to: " + replyTo;
-    prompt += "\nSubject: " + subject + "\n\n" + body;
+    // The sender's text between the marks of its envelope, so that nothing in it reads as the person's (bus_envelope.h);
+    // its header says when it was sent, which is not when the recipient takes it in (sync/bus_peer.h busSentLine).
+    const std::string prompt = busPrompt(BusEnvelope{"Nexus message from " + sender + " (id " + id + ")\n" +
+                                                         busSentLine(goalClock_()),
+                                                     sender, replyTo, subject, body, {}, {}});
     return deliverBus(to, id, sender, subject + "\n\n" + body, prompt, &why, target, true) ? id : std::string{};
 }
 
@@ -1206,8 +1207,13 @@ std::vector<std::string> Hub::sentLines(const std::string& sender, const std::st
         if (!s || s->info.aiName != sender) continue;
         for (const auto& [index, prompt] : s->busPrompts) {
             (void)index;
+            // Only the header's line counts: one the sender wrote in its text, which stands after the header (after the
+            // framing sentence of its envelope, sync/bus_envelope.h, or after the blank line of an older prompt), is
+            // the sender's words, never the server's.
+            const auto header = std::min(prompt.find("\nWhat " + to + " wrote is between the two lines "),
+                                         prompt.find("\n\n"));
             const auto close = prompt.find(')', back.size()), re = prompt.find("\nIn reply to: ");
-            if (!prompt.starts_with(back) || close == prompt.npos || re == prompt.npos) continue;
+            if (!prompt.starts_with(back) || close == prompt.npos || re == prompt.npos || re > header) continue;
             const auto end = prompt.find('\n', re + 1);
             const std::string sent = sentOf(prompt);
             answered[prompt.substr(re + 14, (end == prompt.npos ? prompt.size() : end) - re - 14)] =

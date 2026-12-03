@@ -35,7 +35,10 @@ Muse gets them as session MCP tools `mcp__nexus__<tool>`: it trusts its private 
 under `promptUnmatched`, and the driver allows once only a tool it serves to that session.
 The `project_shell` tool can read and edit project files, run Git, build, and
 test. Each command runs with the project and private scratch space as its
-writable directories. The Google login stays in the separate harness process.
+writable directories, and the AI's memory directory (`--memory-dir`) beside
+them; a `--read-dir` is read only. The startup text carries the memory's
+`MEMORY.md`, at most 16 KiB (`nexus_rpc/ai_dirs.py`; docs/accounts.md, "Memory
+on Codex, Grok, Antigravity and Muse"). The Google login stays in the separate harness process.
 
 A Muse host keeps its connection to these tools for its whole life. When a call passes Muse's per-call
 deadline, Muse ends the connection (`mcpServer/forfeited`) and reconnects only when told: the driver tells it

@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import secret_tool
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
+from .ai_dirs import Refused, memory_text, place_text
 from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
                        turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
@@ -745,6 +746,9 @@ class Turn:
                     options["bus_sender"] = self.bus_sender
                 if getattr(self, "write_dir", []):
                     options["write_dirs"] = self.write_dir
+                # With no memory, Codex's own memories off too (codex_account.MEMORY_OFF).
+                if getattr(self, "no_memory", False):
+                    options["memory_off"] = True
                 if getattr(self, "read_dir", []):
                     options["read_dirs"] = self.read_dir
                 if not options.get("admin"):
@@ -762,6 +766,10 @@ class Turn:
                 # without it (project_tools), the default says so to the AI and runs on without the shell.
                 project = False
                 self.instructions += "\nThis nexus server has no packaged sandbox, so you have no project shell."
+            if getattr(self, "memory_dir", None):
+                # Codex's own tools reach it (its profile grants it), as the project shell does (project_tools); with
+                # neither, the AI has its index and no way to change it this conversation.
+                self.instructions += memory_text(self.memory_dir, admin or self.harness == "codex" or bool(project))
             grant = None
             if not admin and (self.harness == "codex" or project):
                 # Every AI's git reaches GitHub through its driver (git_grant.py): the person's login unless the AI
@@ -812,7 +820,7 @@ class Turn:
                 self.project_enabled = bool(project)
                 options["project_socket"] = socket
                 if project:
-                    self.instructions += f"\nYour assigned project is {self.cwd}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
+                    self.instructions += f"\nYour assigned project is {Path(self.cwd).resolve()}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
                 if self.harness == "muse" and project:
                     self.instructions += ("\nMuse's own shell and file tools are off here by design: your shell is the"
                                           " nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
@@ -843,8 +851,16 @@ class Turn:
                 ) from err
             if self.harness in {"grok", "muse"} or (self.harness == "antigravity" and not options):
                 self.cwd = str(home / "room")
+            if project:
+                # The harness starts in its private room, never in the work directory (docs/accounts.md, "Where a
+                # sub-agent starts"): the AI and its sub-agents are told which one is theirs.
+                self.instructions += place_text(self.args.cwd, self.cwd)
             if self.harness == "grok":
                 env["GROK_AGENT"] = "nexus-conversation"
+                if getattr(self, "no_memory", False):
+                    # Grok's own cross-session memory, off for the whole process: GROK_MEMORY=0 wins over its
+                    # config.toml and its managed remote setting (Grok's own docs, in the 1.0.92 binary).
+                    env["GROK_MEMORY"] = "0"
             proc = await asyncio.create_subprocess_exec(
                 *command,
                 env=env,
@@ -1426,6 +1442,9 @@ def main():
     parser.add_argument("--write-dir", action="append", default=[])
     parser.add_argument("--read-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
+    # ais.json's "memory": false (docs/one-home.md, "No memory", src/server/home.h addMemory): no memory at all, and
+    # the harness's own off too.
+    parser.add_argument("--no-memory", action="store_true")
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
     parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--bus-sender")
@@ -1467,6 +1486,9 @@ def main():
             parse_alias(args.git_alias)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
+        if args.memory_dir and args.no_memory:
+            raise Refused("The AI's memory directory and --no-memory were both given: the server gives one or the other.",
+                          CHECK_FIXES["arguments"], args.memory_dir)
         for excluded in args.keep_out:
             if not Path(excluded).is_absolute() or Path(excluded).resolve() == Path("/"):
                 raise ValueError("Invalid kept-out directory.")
@@ -1484,7 +1506,8 @@ def main():
             try:
                 args.memory_dir = open_memory_dir(args.memory_dir, make=not args.check, keep_out=args.keep_out)
             except MemoryRefused as refused:
-                raise Failure(str(refused), "other") from None
+                # Named at the definition step in a check, with its own fix, as the Claude driver's check names it.
+                raise Refused(refused.cause[0].upper() + refused.cause[1:] + ".", refused.fix, args.memory_dir) from None
         else:
             args.memory_dir = None
         step = "definition"
@@ -1532,6 +1555,9 @@ def main():
         return asyncio.run(serve(args))
     except CheckFailure as exc:
         error("other", str(exc), fix=exc.fix, check=exc.check, **exc.fields)
+    except Refused as exc:
+        # The memory or a read directory: its cause names it, and the server's message table knows it by that.
+        error("other", str(exc), fix=exc.fix, **({"check": "definition", "path": str(exc.path)} if checking else {}))
     except Failure as exc:
         if not checking:
             error(exc.code, str(exc), account=args.account)
