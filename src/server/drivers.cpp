@@ -25,6 +25,8 @@
 #include <sstream>
 
 #include "server/driver_messages.h"
+#include "sync/bus_peer.h"
+#include "sync/notes.h"
 #include "server/home.h"
 #include "server/one_home.h"
 #include "sync/bus_envelope.h"
@@ -706,6 +708,10 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
 }
 
 bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {
+    return fileScope(id, scope, why);
+}
+
+bool Drivers::fileScope(sync::SessionId id, ImageScope* scope, std::string* why) const {
     *scope = {};
     const sync::StoredSession* stored = store_.find(id);
     if (stored == nullptr) {
@@ -1433,6 +1439,10 @@ bool Drivers::swappable(std::string* why) const {
         *why = "a message to an AI outside nexus is being sent on the message bus";
         return false;
     }
+    if (!fileJobs_.empty()) {
+        *why = "a board file copy is running";
+        return false;
+    }
     for (const auto& [id, t] : slots_) {
         if (t.sup.phase() == Phase::Starting) {
             *why = "session " + std::to_string(id) + "'s driver is starting";
@@ -1630,7 +1640,10 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool open = hub_->setOpen(id, t.sup.gathered(), t.sup.continuing(), t.sup.peerTurn());
     // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
     // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
-    const sync::Activity shown = t.sup.shownActivity();
+    sync::Activity shown = t.sup.shownActivity();
+    // Waiting on a wake it set for itself: not stopped (docs/notes.md; Glenn, 2026-12-02).
+    if (shown == sync::Activity::Idle && notes_ && sync::waitingUntil(notes_->notes(), aiOf(id)) != 0)
+        shown = sync::Activity::Working;
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
     hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels());
@@ -1886,9 +1899,50 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (const auto* query = std::get_if<driver::BusQuery>(&*item.message)) {
             const bool active = p.nativeBus && hub_ && before == Phase::Working && t.sup.state().openTurn == query->turn &&
                 query->nonce.size() == 32 && query->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
-            // With what the driver holds of the open turn, so pending counts mail held behind running sub-agents too.
-            auto result = active ? hub_->busStatus(id, query->action, t.sup.held(now)) : std::string{};
-            tell(p, driver::encode(driver::BusResult{query->nonce, result, result.empty() ? "Bus status unavailable." : ""}).line, now);
+            std::string result, error;
+            bool later = false;
+            if (active) {
+                if (auto notes = notesQuery(id, *query, &error, &later)) {
+                    if (later) continue;   // its files are being copied; answered when they are (serveFileJobs)
+                    result = *notes;
+                } else {
+                    // With what the driver holds of the open turn, so pending counts mail held behind running
+                    // sub-agents too.
+                    result = hub_->busStatus(id, query->action, t.sup.held(now));
+                    // `who`: an AI idle with a wake of its own pending is waiting, until its time (docs/notes.md).
+                    if (query->action == "who" && notes_) {
+                        std::string shown;
+                        std::size_t at = 0;
+                        while (at <= result.size()) {
+                            const auto end = std::min(result.find('\n', at), result.size());
+                            std::string line = result.substr(at, end - at);
+                            const auto tab = line.find('\t');
+                            const auto tab2 = tab == std::string::npos ? tab : line.find('\t', tab + 1);
+                            const std::string state = tab == std::string::npos ? std::string() :
+                                line.substr(tab + 1, (tab2 == std::string::npos ? line.size() : tab2) - tab - 1);
+                            // An AI's own line (its state the second field; not a detail line, "ada\tgoal\t…"), shown
+                            // working only for its wake (its cursor glows for it): waiting, then until when, in the
+                            // time form the rest of `who` uses; any fields after stay as they are.
+                            if (state == "idle" || state == "working" || state == "configured" || state == "down") {
+                                const std::string name = line.substr(0, tab);
+                                bool stopped = true;
+                                for (const auto& [sid, slot] : slots_)
+                                    if (aiOf(sid) == name && slot.sup.shownActivity() != sync::Activity::Idle)
+                                        stopped = false;
+                                const auto until = sync::waitingUntil(notes_->notes(), name);
+                                if (until != 0 && stopped)
+                                    line = name + "\twaiting\tuntil " + sync::utcMinute(until) +
+                                           (tab2 == std::string::npos ? std::string() : line.substr(tab2));
+                            }
+                            shown += (shown.empty() ? "" : "\n") + line;
+                            at = end + 1;
+                        }
+                        result = shown;
+                    }
+                }
+            }
+            if (result.empty() && error.empty()) error = "Bus status unavailable.";
+            tell(p, driver::encode(driver::BusResult{query->nonce, result, error}).line, now);
             continue;
         }
         if (const auto* send = std::get_if<driver::BusSend>(&*item.message)) {
@@ -2059,7 +2113,11 @@ int Drivers::waitMs(Millis now) const {
     }
     // A send on the message bus has no descriptor to poll: its end is looked for soon.
     if (!relay_.idle()) wait = std::min<Millis>(wait, relay_.running() ? 20 : 0);
+    // A board file copy ends on its own thread: looked for soon.
+    if (!fileJobs_.empty()) wait = std::min<Millis>(wait, 20);
     for (const Sweep& s : sweeps_) wait = std::min(wait, s.deadline > now ? s.deadline - now : 0);
+    // A wake comes due by the wall clock, which no deadline here follows: looked for each second while one is pending.
+    if (notes_ && !notes_->notes().wakes.empty()) wait = std::min<Millis>(wait, 1000);
     return static_cast<int>(wait);
 }
 
@@ -2201,6 +2259,18 @@ bool Drivers::serve(Millis now, bool* changed) {
         if (!hub_ || it == slots_.end() || !it->second.proc || it->second.proc->pid != send.pid) continue;
         const auto& m = send.message;
         std::string why;
+        if (!m.at.empty() || !m.in.empty()) {
+            // A timed message: held as a wake, delivered at its time (docs/notes.md).
+            const std::string receipt = postWake(send.session, m, &why);
+            if (changed) *changed = true;
+            tell(*it->second.proc, driver::encode(driver::BusResult{m.nonce, receipt, why}).line, now);
+            continue;
+        }
+        if (!m.key.empty()) {
+            tell(*it->second.proc, driver::encode(driver::BusResult{m.nonce, {},
+                "A key names a timed message; give at or in with it."}).line, now);
+            continue;
+        }
         sync::BusRelayAsk relay;
         auto receipt = hub_->sendBus(send.session, m.nonce, m.to, m.subject, m.body, m.replyTo, why, &relay);
         if (hub_->failed()) return false;
@@ -2225,6 +2295,8 @@ bool Drivers::serve(Millis now, bool* changed) {
             tell(*sender->second.proc, driver::encode(driver::BusResult{m.nonce, receipt, why}).line, now);
     }
     mail_.clear();
+    if (!serveWakes(changed)) return false;
+    serveFileJobs(now);
     // The sends on the message bus that ended: each answer to its driver, if the driver that asked still lives.
     for (const BusRelay::Answer& a : relay_.answers()) {
         auto sender = slots_.find(a.session);
@@ -2346,6 +2418,304 @@ bool stopTurnTarget(const sync::SessionStore& store, const std::string& target, 
         *why = target + " has more than one session (" + ids.substr(1) + "): name one by number";
     }
     return false;
+}
+
+
+// ---- Notes: the wakes and the board (sync/notes.h, server/note_store.h; docs/notes.md; models/Notes.tla) ----
+
+NoteStore* Drivers::noteBook() {
+    if (!notesTried_) {
+        notesTried_ = true;
+        if (!options_.notesDir.empty()) {
+            auto book = std::make_unique<NoteStore>(options_.notesDir);
+            std::string why;
+            const bool opened = book->open(&why);
+            if (!why.empty()) log(0, "notes: " + why);
+            if (opened) notes_ = std::move(book);
+        }
+    }
+    return notes_.get();
+}
+
+namespace {
+
+std::string withoutNexusPrefix(const std::string& name) {
+    return name.starts_with(sync::kNativeBusPrefix) ? name.substr(sync::kNativeBusPrefix.size()) : name;
+}
+
+} // namespace
+
+std::string Drivers::postWake(sync::SessionId id, const driver::BusSend& m, std::string* why) {
+    NoteStore* book = noteBook();
+    const std::uint64_t now = wallNow();
+    const auto refuse = [&](const std::string& w) {
+        *why = w;
+        return std::string();
+    };
+    if (book == nullptr || now == 0 || hub_ == nullptr)
+        return refuse("This nexus server keeps no timed messages (it has no notes directory or wall clock).");
+    const std::string ai = aiOf(id);
+    const accounts::Registry* reg = hub_->accounts();
+    if (reg == nullptr || reg->aiNamed(ai) == nullptr) return refuse("Send from a configured AI.");
+    const std::string to = withoutNexusPrefix(m.to);
+    if (!m.replyTo.empty()) return refuse("A timed message is not a reply; send it without reply_to.");
+    if (to != ai && reg->aiNamed(to) == nullptr)
+        return refuse("A timed message goes to yourself or to one AI of this nexus; " + to + " is not one "
+                      "(nexus_bus_status who lists them).");
+    if (m.subject.empty() || !sync::busSubjectOneLine(m.subject))     // as a message now (sync/bus_envelope.h)
+        return refuse("Give a single-line subject.");
+    const std::optional<std::uint64_t> due = sync::wakeTime(m.at, m.in, now, why);
+    if (!due) return {};
+    sync::Notes& notes = book->notes();
+    const sync::Notes before = notes;
+    std::string replaced;
+    const std::string wake = sync::postWake(notes, ai, to, m.subject, m.body, *due, now, true, why, m.key, &replaced);
+    if (wake.empty()) return {};
+    std::string failed;
+    if (!book->save(&failed)) {
+        notes = before;
+        return refuse("The timed message was not kept: " + failed + ".");
+    }
+    log(id, "wake " + wake + " set by " + ai + " for " + to + " at " + sync::utcTime(*due) +
+            (replaced.empty() ? std::string() : ", replacing " + replaced));
+    showWaiting(ai, nullptr);
+    return "Scheduled " + wake + " for " + sync::utcTime(*due) + (to == ai ? ", to yourself" : ", to " + to) +
+           (replaced.empty() ? std::string() : ", replacing " + replaced + " (key " + m.key + ")") +
+           ". It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id " +
+           wake + " takes it back.";
+}
+
+void Drivers::startFileJob(sync::SessionId id, const std::string& nonce, std::function<void()> work,
+                           std::shared_ptr<std::atomic<bool>> done, std::function<std::string(std::string*)> finish) {
+    const auto it = slots_.find(id);
+    const pid_t pid = it != slots_.end() && it->second.proc ? it->second.proc->pid : 0;
+    fileJobs_.push_back(FileJob{id, pid, nonce, std::move(done), std::move(finish)});
+    if (options_.runFiles) options_.runFiles(std::move(work));
+    else fileWorkers_.push_back(std::async(std::launch::async, std::move(work)));
+}
+
+void Drivers::serveFileJobs(Millis now) {
+    for (auto job = fileJobs_.begin(); job != fileJobs_.end();) {
+        if (!job->done->load()) {
+            ++job;
+            continue;
+        }
+        std::string why;
+        const std::string answer = job->finish(&why);
+        // To the driver that asked, if it still runs; what the copy did is kept or undone either way.
+        if (const auto it = slots_.find(job->id); it != slots_.end() && it->second.proc && it->second.proc->pid == job->pid)
+            tell(*it->second.proc, driver::encode(driver::BusResult{job->nonce, answer, answer.empty() && why.empty() ?
+                "The board's files could not be handled." : why}).line, now);
+        job = fileJobs_.erase(job);
+    }
+    std::erase_if(fileWorkers_, [](std::future<void>& f) {
+        return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+}
+
+bool Drivers::serveWakes(bool* changed) {
+    if (hub_ == nullptr || options_.notesDir.empty()) return true;
+    if (!notesTried_) {
+        if (noteBook() == nullptr) return true;
+        std::set<std::string> waiting;
+        for (const sync::Wake& w : notes_->notes().wakes)
+            if (w.author == w.to) waiting.insert(w.author);
+        for (const std::string& ai : waiting) showWaiting(ai, changed);
+    }
+    const std::uint64_t now = wallNow();
+    if (notes_ == nullptr || now == 0 || notes_->notes().wakes.empty()) return true;
+    for (const sync::Wake& w : sync::dueWakes(notes_->notes(), now)) {
+        // Never into a turn (models/Notes.tla NoMidTurn): its recipient's driver, if one runs, has no turn open and is
+        // not starting; the hub checks the stored turn and what else holds a message back.
+        const sync::SessionId session = hub_->noteSession(w.to);
+        const auto it = slots_.find(session);
+        const bool running = session != 0 && it != slots_.end() && it->second.proc;
+        if (running && (it->second.sup.phase() == Phase::Starting || it->second.sup.state().openTurn != 0)) continue;
+        // From another AI, to one that takes no wakes from others: only while a driver of its own runs (it is up for
+        // something else), never by starting one.
+        if (w.author != w.to && options_.wakesFromOthers && !options_.wakesFromOthers(w.to) && !running) continue;
+        std::string why;
+        const std::string display = "Note, set for " + sync::utcTime(w.due) + "\n\n" + w.subject + "\n\n" + w.body;
+        const auto r = hub_->deliverNote(w.to, w.id, w.author, display, sync::wakePrompt(w), &why);
+        if (hub_->failed()) return false;
+        if (r == sync::Hub::NoteDelivery::NotNow) continue;
+        log(session, r == sync::Hub::NoteDelivery::Delivered ?
+            "wake " + w.id + " from " + w.author + " delivered to " + w.to :
+            "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered (" + why + "); dropped");
+        sync::removeWake(notes_->notes(), w.id);
+        std::string failed;
+        // Not kept: it is in the store's receipts, so the next server's pass finds it delivered and drops it then.
+        if (!notes_->save(&failed)) log(session, "notes: " + failed);
+        showWaiting(w.author, changed);
+        if (changed) *changed = true;
+    }
+    return true;
+}
+
+void Drivers::showWaiting(const std::string& ai, bool* changed) {
+    if (hub_ == nullptr) return;
+    for (auto& [id, t] : slots_) {
+        if (aiOf(id) != ai) continue;
+        if (showOpen(id, t) && changed) *changed = true;
+    }
+}
+
+std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver::BusQuery& q, std::string* why,
+                                               bool* later) {
+    *later = false;
+    const std::string& a = q.action;
+    if (a != "scheduled" && a != "cancel" && !a.starts_with("board")) return std::nullopt;
+    NoteStore* book = noteBook();
+    const std::uint64_t now = wallNow();
+    const auto refuse = [&](const std::string& w) {
+        *why = w;
+        return std::string();
+    };
+    if (book == nullptr || now == 0) return refuse("This nexus server keeps no notes (no notes directory or wall clock).");
+    const std::string ai = aiOf(id);
+    const accounts::Registry* reg = hub_ != nullptr ? hub_->accounts() : nullptr;
+    if (reg == nullptr || reg->aiNamed(ai) == nullptr) return refuse("Use a configured AI.");
+    sync::Notes& notes = book->notes();
+    const sync::Notes before = notes;
+    const auto kept = [&](std::string answer) {
+        std::string failed;
+        if (!book->save(&failed)) {
+            notes = before;
+            return refuse("Nothing changed: the notes could not be saved (" + failed + ").");
+        }
+        return answer;
+    };
+    if (a == "scheduled") return sync::scheduledText(notes, ai);
+    if (a == "cancel") {
+        if (!sync::cancelWake(notes, ai, q.id, why)) return std::string();
+        std::string answer = kept("Cancelled " + q.id + ".");
+        for (const sync::Wake& w : before.wakes)
+            if (w.id == q.id) showWaiting(w.author, nullptr);
+        return answer;
+    }
+    if (a == "board" || a == "board all") return sync::boardText(notes, ai, a == "board all");
+    if (a == "board read") {
+        const sync::BoardNote* n = sync::noteFor(notes, ai, q.id, why);
+        return n == nullptr ? std::string() : sync::readText(*n);
+    }
+    if (a == "board post") {
+        const std::string to = withoutNexusPrefix(q.to);
+        const bool toIsAI = !to.empty() && reg->aiNamed(to) != nullptr;
+        const auto posted = [to, ai](const std::string& note, std::size_t files) {
+            return "Posted " + note + (to.empty() ? " on the shared board" : to == ai ? " on your private board" :
+                " on " + to + "'s part of the board") +
+                (files == 0 ? std::string() : ", with " + std::to_string(files) + " file(s)") + ".";
+        };
+        if (q.attach.empty()) {
+            const std::string note = sync::postNote(notes, ai, to, q.text, {}, now, toIsAI, why);
+            return note.empty() ? std::string() : kept(posted(note, 0));
+        }
+        if (q.attach.size() > sync::kMaxFilesPerNote)
+            return refuse("A note carries at most " + std::to_string(sync::kMaxFilesPerNote) + " files.");
+        // Where files may come from: the scope the wall's image code uses, with the temporary directory added.
+        ImageScope scope;
+        std::string scopeWhy;
+        if (!fileScope(id, &scope, &scopeWhy)) return refuse("Your work directory is not known, so no file is attached.");
+        scope.roots.push_back("/tmp");
+        if (const char* tmp = std::getenv("TMPDIR"); tmp != nullptr && tmp[0] == '/') scope.roots.push_back(tmp);
+        auto staged = std::make_shared<NoteStore::Staged>();
+        if (!book->check(q.attach, scope, staged.get(), why)) return std::string();
+        // Refused now, before any copying, if the note could not be posted (the caps, the limits); posted for good
+        // when its files are in.
+        sync::Notes trial = notes;
+        if (sync::postNote(trial, ai, to, q.text, staged->files, now, toIsAI, why).empty()) return std::string();
+        const std::string incoming = ".incoming-" + q.nonce;
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        auto failed = std::make_shared<std::string>();
+        startFileJob(id, q.nonce, [book, staged, incoming, failed, done] {
+            std::string w;
+            if (!book->copyIn(incoming, *staged, &w)) *failed = w.empty() ? "the files could not be copied" : w;
+            done->store(true);
+        }, done, [this, book, staged, incoming, failed, ai, to, text = q.text, toIsAI, posted](std::string* w) {
+            const auto no = [&](const std::string& reason) {
+                book->removeFiles(incoming);
+                *w = reason;
+                return std::string();
+            };
+            if (!failed->empty()) return no(*failed);
+            sync::Notes& now_notes = book->notes();
+            const sync::Notes was = now_notes;
+            const std::string note = sync::postNote(now_notes, ai, to, text, staged->files, wallNow(), toIsAI, w);
+            if (note.empty()) return no(*w);
+            if (!book->adopt(incoming, note, w)) {
+                now_notes = was;
+                return no(*w);
+            }
+            std::string unsaved;
+            if (!book->save(&unsaved)) {
+                now_notes = was;
+                book->removeFiles(note);
+                *w = "Nothing changed: the notes could not be saved (" + unsaved + ").";
+                return std::string();
+            }
+            return posted(note, staged->files.size());
+        });
+        *later = true;
+        return std::string();
+    }
+    if (a == "board save" || a == "board take") {
+        const sync::BoardNote* n = sync::noteFor(notes, ai, q.id, why);
+        if (n == nullptr) return std::string();
+        const sync::BoardNote note = *n;
+        const std::string name = a == "board save" ? q.name : std::string();
+        const bool save = a == "board save";
+        // The taking: one step on the loop, after the copy, so that of two takers exactly one wins (models/Notes.tla
+        // OneTaker) and the other's copies are taken back.
+        const auto take = [this, id, ai, noteId = q.id](const std::string& files, const std::vector<std::string>& copied,
+                                                        const std::string& work, std::string* w) {
+            NoteStore* store = noteBook();
+            sync::Notes& ns = store->notes();
+            const sync::Notes was = ns;
+            const auto undo = [&] {
+                std::error_code ec;
+                for (const std::string& f : copied) std::filesystem::remove(std::filesystem::path(work) / f, ec);
+                return std::string();
+            };
+            const std::uint64_t at = wallNow();
+            if (!sync::takeNote(ns, ai, noteId, at, w)) return undo();
+            sync::dropOldTaken(ns, at);
+            std::string unsaved;
+            if (!store->save(&unsaved)) {
+                ns = was;
+                *w = "Nothing changed: the notes could not be saved (" + unsaved + ").";
+                return undo();
+            }
+            store->removeFiles(noteId);
+            log(id, "note " + noteId + " taken by " + ai);
+            return "Took " + noteId + " off the board" + files + ".";
+        };
+        if (note.files.empty() && !save) return take("", {}, "", why);
+        ImageScope scope;
+        std::string scopeWhy;
+        if (!fileScope(id, &scope, &scopeWhy))
+            return refuse("Your work directory is not known, so no file can be copied into it.");
+        const std::string work = scope.roots[0];
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        auto copied = std::make_shared<std::vector<std::string>>();
+        auto failed = std::make_shared<std::string>();
+        startFileJob(id, q.nonce, [book, note, name, scope, copied, failed, done] {
+            std::string w;
+            if (!book->copyOut(note, name, scope, copied.get(), &w)) *failed = w.empty() ? "nothing was copied" : w;
+            done->store(true);
+        }, done, [save, take, copied, failed, work](std::string* w) {
+            if (!failed->empty()) {
+                *w = *failed;
+                return std::string();
+            }
+            const std::string files = copied->empty() ? std::string() :
+                " (" + std::to_string(copied->size()) + " file(s) copied into " + work + ")";
+            if (save) return "Saved" + files + ".";
+            return take(files, *copied, work, w);
+        });
+        *later = true;
+        return std::string();
+    }
+    return refuse("Board verbs: board, board post, board read, board save, board take; and scheduled, cancel.");
 }
 
 } // namespace nexus::server

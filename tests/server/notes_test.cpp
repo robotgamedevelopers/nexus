@@ -1,0 +1,1015 @@
+// Notes (docs/notes.md; sync/notes.h, server/note_store.h, Drivers' notes verbs): wakes, timed messages delivered
+// once as a turn at their time and never into one, kept across a server's restart; and the board, put on and taken
+// off, with files, where of two takers exactly one wins. Time is an argument (the wall clock is the rig's); the
+// drivers are a fake host's; files only under this test's working directory. No socket, no network.
+
+#include <errno.h>
+#include <signal.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "accounts/registry.h"
+#include "driver/protocol.h"
+#include "server/drivers.h"
+#include "server/durable.h"
+#include "server/note_store.h"
+#include "store/fs.h"
+#include "sync/actions.h"
+#include "sync/hub.h"
+#include "sync/notes.h"
+
+namespace {
+
+using namespace nexus;
+using namespace nexus::server;
+namespace fs = std::filesystem;
+
+int failures = 0;
+std::vector<std::string> lastLog;
+
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// The id after `word ` in text ("Scheduled nw-…-1 for …"): a store's ids carry its epoch (sync::Notes::epoch).
+std::string idAfter(const std::string& text, const std::string& word) {
+    const auto at = text.find(word + " ");
+    if (at == std::string::npos) return {};
+    const auto from = at + word.size() + 1;
+    const auto end = text.find_first_not_of("abcdefnw0123456789-", from);
+    return text.substr(from, (end == std::string::npos ? text.size() : end) - from);
+}
+// An id of a store begun here: the prefix, 16 hex digits, the number.
+bool storeId(const std::string& id, const std::string& prefix, const std::string& number) {
+    return id.size() == prefix.size() + 17 + number.size() && id.starts_with(prefix) && id.ends_with("-" + number) &&
+           id.substr(prefix.size(), 16).find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+constexpr std::uint64_t kT0 = 1'796'200'000'000;   // 2026-12-02, about 08:26 UTC
+constexpr std::uint64_t kMin = 60'000;
+
+void times() {
+    CHECK(sync::utcTime(0).empty());
+    const auto t = sync::parseUtc("2026-12-02T16:45Z");
+    CHECK(t && sync::utcTime(*t) == "2026-12-02T16:45:00Z");
+    CHECK(sync::parseUtc("2026-12-02T16:45:30Z") == *t + 30'000);
+    CHECK(sync::parseUtc("2028-02-29T00:00Z").has_value());
+    for (const char* bad : {"2026-12-02T16:45", "2026-12-02T16:45+01:00", "2026-02-29T00:00Z", "2026-12-02T24:00Z",
+                            "2026-13-01T00:00Z", "tomorrow", ""})
+        CHECK(!sync::parseUtc(bad));
+    CHECK(sync::parseDuration("40m") == 40 * kMin);
+    CHECK(sync::parseDuration("1h30m") == 90 * kMin);
+    CHECK(sync::parseDuration("2d") == 2 * 24 * 60 * kMin);
+    for (const char* bad : {"", "40", "m", "2w", "0m", "1 h", "-5m"}) CHECK(!sync::parseDuration(bad));
+    std::string why;
+    CHECK(sync::wakeTime("", "40m", kT0, &why) == kT0 + 40 * kMin);
+    CHECK(!sync::wakeTime("2026-12-02T16:45Z", "40m", kT0, &why) && has(why, "not both"));
+    CHECK(!sync::wakeTime("2020-01-01T00:00Z", "", kT0, &why) && has(why, "has passed"));
+    CHECK(sync::wakeTime("", "30d", kT0, &why).has_value());
+    CHECK(!sync::wakeTime("", "31d", kT0, &why) && has(why, "30 days"));
+    CHECK(!sync::wakeTime("", "soon", kT0, &why) && has(why, "duration"));
+}
+
+void wakes() {
+    sync::Notes n;
+    std::string why;
+    // To oneself, or to one AI of this nexus; never to a name that is not one.
+    CHECK(sync::postWake(n, "ada", "ada", "Profile", "ends 16:40", kT0 + 40 * kMin, kT0, false, &why) == "nw-1");
+    CHECK(sync::postWake(n, "ada", "bo", "Your review", "due", kT0 + 20 * kMin, kT0, true, &why) == "nw-2");
+    CHECK(sync::postWake(n, "ada", "zed", "x", "y", kT0 + kMin, kT0, false, &why).empty() && has(why, "zed"));
+    // Characters, not bytes: 4000 two-byte characters are within the limit, one more is not.
+    std::string wide;
+    for (int i = 0; i < 3999; ++i) wide += "\xC3\xA9";
+    CHECK(!sync::postWake(n, "cy", "cy", "s", wide, kT0 + kMin, kT0, false, &why).empty());
+    CHECK(sync::postWake(n, "cy", "cy", "s", wide + "\xC3\xA9", kT0 + kMin, kT0, false, &why).empty());
+    // The earliest first; nothing before its time.
+    CHECK(sync::dueWakes(n, kT0 + 10 * kMin).size() == 1);
+    const auto due = sync::dueWakes(n, kT0 + 40 * kMin);
+    CHECK(due.size() == 3 && due[1].id == "nw-2" && due[2].id == "nw-1");
+    // Waiting: only on a wake one set for oneself.
+    CHECK(sync::waitingUntil(n, "ada") == kT0 + 40 * kMin);
+    CHECK(sync::waitingUntil(n, "bo") == 0);
+    const std::string prompt = sync::wakePrompt(n.wakes[0]);
+    CHECK(prompt.starts_with("Note from ada, set for " + sync::utcTime(kT0 + 40 * kMin) + " (posted " +
+                             sync::utcTime(kT0) + "; id nw-1)\nWhat ada wrote is between the two lines"));
+    CHECK(has(prompt, "\nSubject: Profile\n\nends 16:40\n--- "));
+    const std::string listed = sync::scheduledText(n, "bo");
+    CHECK(has(listed, "Pending 1") && has(listed, "nw-2") && has(listed, "from ada"));
+    CHECK(has(sync::scheduledText(n, "ada"), "to yourself") && has(sync::scheduledText(n, "ada"), "to bo"));
+    // Cancelled by its author or its recipient, by no one else.
+    CHECK(!sync::cancelWake(n, "cy", "nw-2", &why) && has(why, "No pending"));
+    CHECK(sync::cancelWake(n, "bo", "nw-2", &why));
+    CHECK(!sync::cancelWake(n, "ada", "nw-2", &why));
+    CHECK(sync::removeWake(n, "nw-1") && !sync::removeWake(n, "nw-1"));
+    CHECK(sync::waitingUntil(n, "ada") == 0);
+    // 50 pending per author.
+    sync::Notes full;
+    for (int i = 0; i < 50; ++i)
+        CHECK(!sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why).empty());
+    CHECK(sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why).empty() && has(why, "50"));
+    CHECK(!sync::postWake(full, "bo", "bo", "s", "b", kT0 + kMin, kT0, false, &why).empty());
+}
+
+// A key (Emma, 2026-12-02): a wake posted again with the key of one its author has pending replaces it, never stacks;
+// another author's same key, or another key, is a wake of its own. Replacing is allowed at the 50 pending limit.
+void wakeKeys() {
+    sync::Notes n;
+    std::string why, replaced;
+    const std::string first = sync::postWake(n, "ada", "ada", "CI", "check run 1", kT0 + 10 * kMin, kT0, false, &why,
+                                             "ci-watch", &replaced);
+    CHECK(first == "nw-1" && replaced.empty());
+    CHECK(has(sync::scheduledText(n, "ada"), "key ci-watch"));
+    const std::string again = sync::postWake(n, "ada", "ada", "CI", "check run 2", kT0 + 20 * kMin, kT0, false, &why,
+                                             "ci-watch", &replaced);
+    CHECK(again == "nw-2" && replaced == "nw-1" && n.wakes.size() == 1 && n.wakes[0].body == "check run 2");
+    replaced.clear();
+    CHECK(sync::postWake(n, "bo", "bo", "CI", "bo's", kT0 + kMin, kT0, false, &why, "ci-watch", &replaced) == "nw-3" &&
+          replaced.empty());
+    CHECK(sync::postWake(n, "ada", "ada", "x", "y", kT0 + kMin, kT0, false, &why, "other", &replaced) == "nw-4" &&
+          replaced.empty() && n.wakes.size() == 3);
+    CHECK(sync::postWake(n, "ada", "ada", "x", "y", kT0 + kMin, kT0, false, &why, "Bad Key").empty() &&
+          has(why, "slug"));
+    CHECK(sync::postWake(n, "ada", "ada", "x", "y", kT0 + kMin, kT0, false, &why, "-x").empty());
+    CHECK(sync::postWake(n, "ada", "ada", "x", "y", kT0 + kMin, kT0, false, &why, std::string(65, 'a')).empty());
+    CHECK(sync::decodeNotes(sync::encodeNotes(n)) == n);
+    sync::Notes full;
+    for (int i = 0; i < 49; ++i) sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why);
+    CHECK(!sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k").empty());
+    CHECK(!sync::postWake(full, "ada", "ada", "s", "b2", kT0 + kMin, kT0, false, &why, "k").empty() &&
+          full.wakes.size() == 50);
+    CHECK(sync::postWake(full, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why, "k2").empty() && has(why, "50"));
+}
+
+void board() {
+    sync::Notes n;
+    std::string why;
+    const std::string shared = sync::postNote(n, "ada", "", "Who takes the build?\nIt is red.", {}, kT0, false, &why);
+    const std::string forBo = sync::postNote(n, "ada", "bo", "For you", {{"log.txt", 10}}, kT0 + 1, true, &why);
+    const std::string mine = sync::postNote(n, "ada", "ada", "Remember the profile", {}, kT0 + 2, false, &why);
+    CHECK(shared == "nb-1" && forBo == "nb-2" && mine == "nb-3");
+    CHECK(sync::postNote(n, "ada", "zed", "x", {}, kT0, false, &why).empty() && has(why, "zed"));
+    CHECK(sync::postNote(n, "ada", "", " \n", {}, kT0, false, &why).empty());
+    CHECK(sync::postNote(n, "ada", "", "x", {{"big", sync::kMaxFileBytes + 1}}, kT0, false, &why).empty());
+    CHECK(sync::postNote(n, "ada", "", "x", {{"a", 9 << 20}, {"b", 9 << 20}, {"c", 9 << 20}, {"d", 9 << 20},
+                                            {"e", 9 << 20}, {"f", 9 << 20}}, kT0, false, &why).empty() &&
+          has(why, "50 MB"));
+    // Who sees what: shared to all; a note to bo to bo and ada; a private one to ada alone.
+    const std::string ab = sync::boardText(n, "ada"), bb = sync::boardText(n, "bo"), cb = sync::boardText(n, "cy");
+    CHECK(ab.find("Shared") < ab.find("For you") && ab.find("For you") < ab.find("Private"));
+    CHECK(has(ab, "nb-1") && has(ab, "nb-2") && has(ab, "nb-3") && has(ab, "Posted by you for others"));
+    CHECK(has(bb, "nb-1") && has(bb, "nb-2") && !has(bb, "nb-3") && has(bb, "[1 file]"));
+    CHECK(has(cb, "nb-1") && !has(cb, "nb-2") && !has(cb, "nb-3"));
+    CHECK(has(cb, "Who takes the build?") && !has(cb, "It is red."));
+    CHECK(sync::noteFor(n, "cy", "nb-2", &why) == nullptr && has(why, "No note"));
+    CHECK(has(sync::readText(*sync::noteFor(n, "bo", "nb-2", &why)), "log.txt"));
+    // Take: one taker wins; the next is told who took it and when.
+    CHECK(sync::takeNote(n, "bo", "nb-1", kT0 + 5, &why));
+    CHECK(!sync::takeNote(n, "cy", "nb-1", kT0 + 6, &why) && has(why, "already taken by bo at " + sync::utcTime(kT0 + 5)));
+    CHECK(!sync::takeNote(n, "cy", "nb-2", kT0 + 6, &why) && has(why, "No note"));
+    CHECK(sync::takeNote(n, "ada", "nb-2", kT0 + 7, &why));
+    CHECK(!has(sync::boardText(n, "cy"), "nb-1"));
+    // Taken records go after 30 days.
+    sync::dropOldTaken(n, kT0 + sync::kTakenKeptMs + 10);
+    CHECK(n.board.size() == 1 && n.board[0].id == "nb-3");
+    // 50 open notes per author; a taken one is not open.
+    sync::Notes full;
+    for (int i = 0; i < 50; ++i) CHECK(!sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty());
+    CHECK(sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty() && has(why, "50"));
+    CHECK(sync::takeNote(full, "bo", "nb-1", kT0, &why));
+    CHECK(!sync::postNote(full, "ada", "", "x", {}, kT0, false, &why).empty());
+}
+
+// board lists the newest 20 open notes, one line each, and how many more are open; board all lists every note, the
+// taken ones with who took them and when (Emma, 2026-12-02).
+void boardListing() {
+    sync::Notes n;
+    std::string why;
+    for (int i = 1; i <= 25; ++i)
+        sync::postNote(n, "ada", "", "note " + std::to_string(i) + "\nsecond line", {}, kT0 + i, false, &why);
+    CHECK(sync::takeNote(n, "bo", "nb-25", kT0 + 30, &why));
+    const std::string listed = sync::boardText(n, "cy");
+    CHECK(!has(listed, "nb-25 ") && has(listed, "nb-24 ") && has(listed, "nb-5 ") && !has(listed, "nb-4 "));
+    CHECK(listed.find("nb-24 ") < listed.find("nb-5 ") && !has(listed, "second line"));
+    CHECK(has(listed, "4 more open notes not shown; board all"));
+    const std::string all = sync::boardText(n, "cy", true);
+    CHECK(has(all, "nb-25 ") && has(all, "taken by bo at " + sync::utcTime(kT0 + 30)) && has(all, "nb-1 ") &&
+          !has(all, "more open"));
+}
+
+void stored() {
+    sync::Notes n;
+    std::string why;
+    sync::postWake(n, "ada", "ada", "Line one", "two\nlines: and 12:34", kT0 + kMin, kT0, false, &why);
+    sync::postNote(n, "ada", "", "shared", {{"a b.txt", 3}, {"c", 0}}, kT0, false, &why);
+    sync::postNote(n, "ada", "bo", "for bo", {}, kT0, true, &why);
+    sync::takeNote(n, "bo", "nb-3", kT0 + 9, &why);
+    const std::string text = sync::encodeNotes(n);
+    CHECK(sync::decodeNotes(text) == n);
+    CHECK(!sync::decodeNotes("junk"));
+    CHECK(!sync::decodeNotes(text.substr(0, text.size() - 3)));
+    CHECK(!sync::decodeNotes(text + "5:other"));
+    CHECK(sync::decodeNotes(sync::encodeNotes({})) == sync::Notes{});
+    // An epoch is in every id after the prefix, and kept.
+    sync::Notes e;
+    e.epoch = "0123456789abcdef";
+    CHECK(sync::postWake(e, "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &why) == "nw-0123456789abcdef-1");
+    CHECK(sync::postNote(e, "ada", "", "t", {}, kT0, false, &why) == "nb-0123456789abcdef-2");
+    CHECK(sync::decodeNotes(sync::encodeNotes(e)) == e);
+}
+
+// Refused at posting, never at delivery (cold review 2026-12-02): text that is not UTF-8; and a stored note with more
+// files than a note may carry is not read.
+void refusals() {
+    sync::Notes n;
+    std::string why;
+    const std::string bad = std::string("ok") + char(0xff) + "?";
+    CHECK(sync::postWake(n, "ada", "ada", bad, "b", kT0 + kMin, kT0, false, &why).empty() && has(why, "UTF-8"));
+    CHECK(sync::postWake(n, "ada", "ada", "s", bad, kT0 + kMin, kT0, false, &why).empty() && has(why, "UTF-8"));
+    CHECK(sync::postNote(n, "ada", "", bad, {}, kT0, false, &why).empty() && has(why, "UTF-8"));
+    CHECK(n.wakes.empty() && n.board.empty());
+    sync::Notes many;
+    many.board.push_back(sync::BoardNote{"nb-1", "ada", "", kT0, "t", {}, {}, 0});
+    for (std::size_t i = 0; i <= sync::kMaxFilesPerNote; ++i)
+        many.board[0].files.push_back(sync::NoteFile{"f" + std::to_string(i), 1});
+    CHECK(!sync::decodeNotes(sync::encodeNotes(many)));
+    many.board[0].files.pop_back();
+    CHECK(sync::decodeNotes(sync::encodeNotes(many)) == many);
+}
+
+// ---- The store's files: under this test's working directory only.
+
+void writeFile(const fs::path& p, const std::string& text) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << text;
+}
+
+std::string readFile(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+void storeFiles() {
+    const fs::path here = fs::current_path() / "store-files";
+    fs::remove_all(here);
+    const fs::path work = here / "work", outside = here / "outside";
+    writeFile(work / "log.txt", "log");
+    writeFile(work / "sub" / "plan.md", "plan");
+    writeFile(outside / "secret.txt", "no");
+    fs::create_directory_symlink(outside, work / "escape");
+    NoteStore book((here / "notes").string());
+    std::string why;
+    CHECK(book.open(&why) && why.empty());
+    NoteStore::Staged staged;
+    const std::vector<sync::NoteFile>& files = staged.files;
+    // Inside the work directory, a relative path under it: taken.
+    CHECK(book.check({"log.txt", (work / "sub" / "plan.md").string()}, ImageScope{{work.string()}, {}}, &staged,
+                     &why));
+    CHECK(files.size() == 2 && files[0].name == "log.txt" && files[0].size == 3);
+    const auto refused = [&](const std::vector<std::string>& paths) {
+        NoteStore::Staged none;
+        return !book.check(paths, ImageScope{{work.string()}, {}}, &none, &why);
+    };
+    // Outside it, also through a symbolic link inside it: refused.
+    CHECK(refused({(outside / "secret.txt").string()}) && has(why, "outside"));
+    CHECK(refused({"escape/secret.txt"}) && has(why, "symbolic link"));
+    CHECK(refused({"../outside/secret.txt"}) && has(why, "outside"));
+    CHECK(refused({"missing"}) && has(why, "no such file"));
+    CHECK(refused({"log.txt", "log.txt"}) && has(why, "Two files"));
+    // Over 10 MB: refused (a sparse file; nothing is written).
+    std::ofstream(work / "big.bin").close();
+    fs::resize_file(work / "big.bin", sync::kMaxFileBytes + 1);
+    CHECK(refused({"big.bin"}) && has(why, "10 MB"));
+    // In, then out into a reader's directory, never over a file there.
+    CHECK(book.copyIn("nb-1", staged, &why));
+    sync::BoardNote note{"nb-1", "ada", "", kT0, "t", files, {}, 0};
+    const fs::path reader = here / "reader";
+    fs::create_directories(reader);
+    writeFile(reader / "plan.md", "mine");
+    std::vector<std::string> copied;
+    CHECK(!book.copyOut(note, "", ImageScope{{reader.string()}, {}}, &copied, &why) && has(why, "plan.md is already"));
+    CHECK(copied.empty() && !fs::exists(reader / "log.txt") && readFile(reader / "plan.md") == "mine");
+    CHECK(book.copyOut(note, "log.txt", ImageScope{{reader.string()}, {}}, &copied, &why) && readFile(reader / "log.txt") == "log");
+    book.removeFiles("nb-1");
+    CHECK(!fs::exists(here / "notes" / "files" / "nb-1"));
+    // Saved and read again; a file it cannot read is put aside, said, and the notes start empty.
+    std::string w;
+    sync::postWake(book.notes(), "ada", "ada", "s", "b", kT0 + kMin, kT0, false, &w);
+    CHECK(book.save(&why));
+    NoteStore again((here / "notes").string());
+    CHECK(again.open(&why) && again.notes() == book.notes());
+    writeFile(here / "notes" / "notes", "not notes");
+    NoteStore broken((here / "notes").string());
+    why.clear();
+    CHECK(broken.open(&why) && has(why, "moved aside") && broken.notes().wakes.empty() &&
+          broken.notes().board.empty() && broken.notes().epoch.size() == 16 && broken.notes().epoch != book.notes().epoch);
+    CHECK(fs::exists(here / "notes" / "notes.unreadable"));
+    fs::remove_all(here);
+}
+
+// Outside the roots, a path is refused by its text before anything is opened: the same words whether it exists, is
+// missing, or sits in a folder no one may read (no privacy prompt, no hang on a dead mount, nothing said about what is
+// there); a link to a folder outside is never followed; over 20 paths is refused before any is opened (second review
+// 2026-12-02: every path was opened as the server's user first).
+void storeOutsideUnopened() {
+    const fs::path here = fs::current_path() / "store-outside";
+    fs::remove_all(here);
+    const fs::path work = here / "work", outside = here / "outside";
+    writeFile(work / "a.txt", "a");
+    writeFile(outside / "there.txt", "x");
+    writeFile(outside / "shut" / "in.txt", "x");
+    fs::permissions(outside / "shut", fs::perms::none);
+    fs::create_directory_symlink(outside, work / "link");
+    NoteStore book((here / "notes").string());
+    std::string why;
+    CHECK(book.open(&why));
+    const ImageScope scope{{work.string()}, {}};
+    const auto said = [&](const std::string& path) {
+        NoteStore::Staged none;
+        why.clear();
+        CHECK(!book.check({path}, scope, &none, &why));
+        return why.compare(0, path.size(), path) == 0 ? why.substr(path.size()) : why;
+    };
+    const std::string outsideWords = " is outside your work directory and the temporary directory; attach only "
+                                     "files from those (nexus's file rule).";
+    CHECK(said((outside / "there.txt").string()) == outsideWords);
+    CHECK(said((outside / "missing.txt").string()) == outsideWords);
+    CHECK(said((outside / "nowhere" / "missing.txt").string()) == outsideWords);
+    CHECK(said((outside / "shut" / "in.txt").string()) == outsideWords);
+    CHECK(said((work / ".." / "outside" / "there.txt").string()) == outsideWords);
+    CHECK(said("link/there.txt") == " goes through a symbolic link; attach the file by its own path.");
+    std::vector<std::string> many(sync::kMaxFilesPerNote + 1, "a.txt");
+    many[0] = (outside / "missing.txt").string();
+    NoteStore::Staged none;
+    CHECK(!book.check(many, scope, &none, &why) && has(why, "at most 20") && none.fds.empty());
+    fs::permissions(outside / "shut", fs::perms::owner_all);
+    fs::remove_all(here);
+}
+
+// A file swapped after its check, a hard link, a file grown: what is copied in is what was checked (cold review
+// 2026-12-02: check-then-copy by path let a symbolic link put in place after the check carry a file from outside in).
+void storeRaces() {
+    const fs::path here = fs::current_path() / "store-races";
+    fs::remove_all(here);
+    const fs::path work = here / "work", outside = here / "outside";
+    writeFile(work / "a.txt", "mine");
+    writeFile(work / "grows.txt", "1234");
+    writeFile(outside / "secret.txt", "secret");
+    NoteStore book((here / "notes").string());
+    std::string why;
+    CHECK(book.open(&why));
+    {
+        // Swapped for a symbolic link to a file outside between the check and the copy: the checked file goes in.
+        NoteStore::Staged staged;
+        CHECK(book.check({"a.txt"}, ImageScope{{work.string()}, {}}, &staged, &why));
+        fs::remove(work / "a.txt");
+        fs::create_symlink(outside / "secret.txt", work / "a.txt");
+        CHECK(book.copyIn("nb-race", staged, &why));
+        CHECK(readFile(here / "notes" / "files" / "nb-race" / "a.txt") == "mine");
+        // A symbolic link at the last step is refused outright.
+        NoteStore::Staged link;
+        CHECK(!book.check({"a.txt"}, ImageScope{{work.string()}, {}}, &link, &why) && has(why, "symbolic link"));
+    }
+    {
+        // A hard link to a file outside: inside by path, outside by content; refused.
+        std::error_code ec;
+        fs::create_hard_link(outside / "secret.txt", work / "hard.txt", ec);
+        CHECK(!ec);
+        NoteStore::Staged staged;
+        CHECK(!book.check({"hard.txt"}, ImageScope{{work.string()}, {}}, &staged, &why) && has(why, "hard links"));
+    }
+    {
+        // Grown after its check: no more than the checked size goes in (and the note's size stays true).
+        NoteStore::Staged staged;
+        CHECK(book.check({"grows.txt"}, ImageScope{{work.string()}, {}}, &staged, &why) && staged.files[0].size == 4);
+        std::ofstream(work / "grows.txt", std::ios::app) << "5678";
+        CHECK(book.copyIn("nb-grow", staged, &why));
+        CHECK(readFile(here / "notes" / "files" / "nb-grow" / "grows.txt") == "1234");
+    }
+    {
+        // Out: a link put where the copy goes is never written through.
+        const fs::path reader = here / "reader";
+        fs::create_directories(reader);
+        fs::create_symlink(outside / "planted.txt", reader / "a.txt");
+        sync::BoardNote note{"nb-race", "ada", "", kT0, "t", {sync::NoteFile{"a.txt", 4}}, {}, 0};
+        std::vector<std::string> copied;
+        CHECK(!book.copyOut(note, "", ImageScope{{reader.string()}, {}}, &copied, &why) && copied.empty());
+        CHECK(!fs::exists(outside / "planted.txt"));
+        // The work directory itself swapped for a link to a folder outside: refused, nothing written there (second
+        // review 2026-12-02: only the last name was pinned).
+        const fs::path linked = here / "linked";
+        fs::create_directory_symlink(outside, linked);
+        copied.clear();
+        CHECK(!book.copyOut(note, "", ImageScope{{linked.string()}, {}}, &copied, &why) && has(why, "symbolic link"));
+        CHECK(copied.empty() && !fs::exists(outside / "a.txt"));
+    }
+    fs::remove_all(here);
+}
+
+// ---- Through the server's drivers: a fake host running a driver per session, in order.
+
+constexpr Millis kNow = 5000;
+constexpr Millis kFar = 1000000000;
+
+class Host : public Drivers::Host {
+public:
+    struct Proc {
+        int in = 0, out = 0;
+        bool alive = true, inOpen = true;
+        std::string toDriver, fromDriver;
+    };
+    std::map<pid_t, Proc> procs;
+    pid_t next = 100;
+    pid_t spawn(const std::vector<std::string>&, int* in, int* out, std::string*) override {
+        const pid_t pid = next++;
+        *in = 2 * pid;
+        *out = 2 * pid + 1;
+        procs[pid] = Proc{*in, *out, true, true, {}, {}};
+        return pid;
+    }
+    Proc* byFd(int fd) {
+        for (auto& [pid, p] : procs)
+            if (p.in == fd || p.out == fd) return &p;
+        return nullptr;
+    }
+    ssize_t write(int fd, const char* data, std::size_t size, int* err) override {
+        Proc* p = byFd(fd);
+        if (p == nullptr || !p->alive || !p->inOpen) {
+            *err = EPIPE;
+            return -1;
+        }
+        p->toDriver.append(data, size);
+        *err = 0;
+        return static_cast<ssize_t>(size);
+    }
+    ssize_t read(int fd, char* data, std::size_t size, int* err) override {
+        Proc* p = byFd(fd);
+        if (p == nullptr) {
+            *err = EBADF;
+            return -1;
+        }
+        if (!p->fromDriver.empty()) {
+            const std::size_t n = std::min(size, p->fromDriver.size());
+            std::memcpy(data, p->fromDriver.data(), n);
+            p->fromDriver.erase(0, n);
+            *err = 0;
+            return static_cast<ssize_t>(n);
+        }
+        if (p->alive) {
+            *err = EAGAIN;
+            return -1;
+        }
+        *err = 0;
+        return 0;
+    }
+    void close(int fd) override {
+        if (Proc* p = byFd(fd); p != nullptr && p->in == fd) {
+            p->inOpen = false;
+            p->alive = false;
+        }
+    }
+    void killGroup(pid_t pid, int) override {
+        if (auto it = procs.find(pid); it != procs.end()) it->second.alive = false;
+    }
+    bool exited(pid_t pid) override { return !procs.contains(pid) || !procs[pid].alive; }
+    std::string reap(pid_t) override { return "exited 0"; }
+};
+
+struct Rig {
+    store::MemFs& fs;
+    Host host;
+    DurableStore store;
+    std::vector<std::string> logged;
+    std::unique_ptr<Drivers> drivers;
+    std::unique_ptr<sync::Hub> hub;
+    std::map<std::string, sync::SessionId> ids;
+    std::uint64_t wall = kT0;
+    std::uint64_t& num;
+    std::set<std::string> noWakes;   // AIs that take no wakes from others
+    fs::path root;
+    // The board's file copies, held until runHeld() when holdFiles is set (else run after each query).
+    std::vector<std::function<void()>> heldFiles;
+    bool holdFiles = false;
+    std::string lastNonce;
+
+    Rig(store::MemFs& shared, const fs::path& r, std::uint64_t& counter,
+        const std::function<void(accounts::Registry&)>& setup = {})
+        : fs(shared), num(counter), root(r) {
+        std::string why;
+        CHECK(store.open(fs, "/store", &why));
+        Drivers::Options o;
+        o.table = "/drivers";
+        o.home = (root / "home").string();
+        o.timing = Timing{kFar, kFar, kFar, 1000};
+        o.clock = [] { return kNow; };
+        o.wall = [this] { return wall; };
+        o.machine = "box";
+        o.host = &host;
+        o.notesDir = (root / "notes").string();
+        o.wakesFromOthers = [this](const std::string& ai) { return !noWakes.contains(ai); };
+        o.runFiles = [this](std::function<void()> work) { heldFiles.push_back(std::move(work)); };
+        const std::string table = "driver claude /fake/driver\nai ada claude " + (root / "work-ada").string() +
+                                  "\nai bo claude " + (root / "work-bo").string() + "\nai cy claude " +
+                                  (root / "work-cy").string() + "\n";
+        o.readTable = [table](std::string* text, std::string*) {
+            *text = table;
+            return true;
+        };
+        o.quiet = true;
+        o.logged = [this](const std::string& line) {
+            logged.push_back(line);
+            lastLog = logged;
+        };
+        drivers = std::make_unique<Drivers>(store, std::move(o));
+        hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
+        drivers->attach(*hub);
+        accounts::Registry reg;
+        for (const char* name : {"ada", "bo", "cy"}) reg.ais.push_back(accounts::AI{name, {}, std::string()});
+        if (setup) setup(reg);
+        hub->useAccounts(reg, nullptr);
+        CHECK(drivers->start(kNow));
+        for (const char* name : {"ada", "bo", "cy"}) {
+            sync::Action ensure;
+            ensure.num = num++;
+            ensure.kind = sync::ActionKind::Ensure;
+            ensure.aiName = name;
+            CHECK(hub->apply(ensure, &why, "window"));
+            serve();
+            ids[name] = hub->noteSession(name);
+            CHECK(ids[name] != 0);
+        }
+    }
+    void serve() {
+        bool changed = false;
+        CHECK(drivers->serve(kNow, &changed));
+    }
+    void runHeld() {
+        std::vector<std::function<void()>> work;
+        work.swap(heldFiles);
+        for (auto& w : work) w();
+        serve();
+    }
+    Host::Proc* proc(const std::string& ai) {
+        const pid_t pid = drivers->pid(ids[ai]);
+        return pid > 0 && host.procs.contains(pid) ? &host.procs[pid] : nullptr;
+    }
+    void says(const std::string& ai, const driver::DriverMessage& m) {
+        if (Host::Proc* p = proc(ai)) p->fromDriver += driver::encode(m).line;
+        serve();
+    }
+    std::uint64_t turnOf(const std::string& ai) {
+        const Supervisor* sup = drivers->supervisor(ids[ai]);
+        return sup == nullptr ? 0 : sup->state().openTurn;
+    }
+    // A prompt from the person, to its open turn: a started driver says hello and its credential.
+    void prompt(const std::string& ai, const std::string& text) {
+        std::string why;
+        sync::Action a;
+        a.num = num++;
+        a.kind = sync::ActionKind::Send;
+        a.session = ids[ai];
+        a.text = text;
+        CHECK(hub->apply(a, &why, "window"));
+        serve();
+        opened(ai);
+    }
+    // A turn nexus began (a delivered wake): the driver, started for it if need be, takes it.
+    void opened(const std::string& ai) {
+        const Supervisor* sup = drivers->supervisor(ids[ai]);
+        if (sup != nullptr && sup->phase() == Phase::Starting) {
+            // As the Claude driver says it (driver.ts kFeatures): with steer, a message could go into an open turn.
+            says(ai, driver::Hello{1, "claude", {"limit", "native-bus", "steer", "settled"}});
+            says(ai, driver::Credential{driver::Billing::Subscription, "max"});
+        }
+    }
+    void done(const std::string& ai) {
+        const std::uint64_t turn = turnOf(ai);
+        says(ai, driver::Settled{turn, false});
+        says(ai, driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
+    }
+    // The driver's last answer to a bus query or send, by nonce.
+    std::string answer(const std::string& ai, const std::string& nonce) {
+        Host::Proc* p = proc(ai);
+        if (p == nullptr) return "(no driver)";
+        std::string last;
+        std::istringstream lines(p->toDriver);
+        for (std::string line; std::getline(lines, line);)
+            if (has(line, "\"bus-result\"") && has(line, nonce)) last = line;
+        return last;
+    }
+    std::string query(const std::string& ai, driver::BusQuery q) {
+        static int n = 0;
+        q.turn = turnOf(ai);
+        char nonce[33];
+        std::snprintf(nonce, sizeof nonce, "%032x", ++n);
+        q.nonce = nonce;
+        lastNonce = nonce;
+        says(ai, q);
+        if (!holdFiles) runHeld();
+        return answer(ai, nonce);
+    }
+    std::string sendTimed(const std::string& ai, const std::string& to, const std::string& at, const std::string& in,
+                          const std::string& subject, const std::string& body, const std::string& key = {}) {
+        static int n = 1000;
+        driver::BusSend m;
+        m.turn = turnOf(ai);
+        char nonce[33];
+        std::snprintf(nonce, sizeof nonce, "%032x", ++n);
+        m.nonce = nonce;
+        m.to = to;
+        m.subject = subject;
+        m.body = body;
+        m.at = at;
+        m.in = in;
+        m.key = key;
+        says(ai, m);
+        return answer(ai, nonce);
+    }
+    sync::Activity shown(const std::string& ai) { return hub->state().find(ids[ai])->activity; }
+    std::string toDriver(const std::string& ai) {
+        Host::Proc* p = proc(ai);
+        return p == nullptr ? std::string() : p->toDriver;
+    }
+};
+
+std::size_t count(const std::string& text, const std::string& part) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+    return n;
+}
+
+void wakeForOneself() {
+    const fs::path root = fs::current_path() / "wake-self";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::string notesBefore;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "watch the profile");
+        CHECK(g.turnOf("ada") != 0);
+        const std::string receipt = g.sendTimed("ada", "ada", "", "40m", "Profile", "It ends at 16:40; read it.");
+        const std::string w1 = idAfter(receipt, "Scheduled");
+        CHECK(storeId(w1, "nw-", "1") &&
+              has(receipt, "Scheduled " + w1 + " for " + sync::utcTime(kT0 + 40 * kMin) + ", to yourself"));
+        // Both at once, past, over 30 days, and to no AI: refused, nothing kept.
+        CHECK(has(g.sendTimed("ada", "ada", "2026-12-02T16:45Z", "40m", "s", "b"), "not both"));
+        CHECK(has(g.sendTimed("ada", "ada", "", "31d", "s", "b"), "30 days"));
+        CHECK(has(g.sendTimed("ada", "zed", "", "5m", "s", "b"), "zed is not one"));
+        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "scheduled"}), "Pending 1"));
+        g.done("ada");
+        // Idle, with a wake of its own pending: waiting, not stopped (the pip glows).
+        CHECK(g.turnOf("ada") == 0);
+        CHECK(g.shown("ada") == sync::Activity::Working);
+        // Another AI's `who` says until when.
+        g.prompt("bo", "who is about");
+        CHECK(has(g.query("bo", driver::BusQuery{0, {}, "who"}), "ada\\twaiting\\tuntil " +
+                                                                    sync::utcMinute(kT0 + 40 * kMin)));
+        g.done("bo");
+        // Its time comes while ada is in a turn: never delivered into it.
+        g.prompt("ada", "something else");
+        g.wall = kT0 + 41 * kMin;
+        g.serve();
+        g.serve();
+        CHECK(!has(g.toDriver("ada"), "Note from ada"));
+        notesBefore = readFile(root / "notes" / "notes");
+        // At the turn's end, it is: one turn, its prompt the note.
+        g.done("ada");
+        g.serve();
+        g.opened("ada");
+        const std::string in = g.toDriver("ada");
+        CHECK(count(in, "Note from ada, set for " + sync::utcTime(kT0 + 40 * kMin)) == 1);
+        CHECK(has(in, "It ends at 16:40; read it."));
+        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "scheduled"}), "No timed messages pending"));
+        g.done("ada");
+        g.serve();
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+    }
+    // A crash between the delivery and the notes' write: the next server finds the old notes, with the wake, and
+    // the delivery's receipt in the store; it is never delivered twice (models/Notes.tla FiresOnce).
+    writeFile(root / "notes" / "notes", notesBefore);
+    {
+        Rig g(shared, root, num);
+        g.wall = kT0 + 42 * kMin;
+        g.serve();
+        g.serve();
+        g.opened("ada");
+        CHECK(!has(g.toDriver("ada"), "Note from ada"));
+        CHECK(sync::decodeNotes(readFile(root / "notes" / "notes"))->wakes.empty());
+    }
+    fs::remove_all(root);
+}
+
+void wakeSurvivesRestartAndGoesToAFriend() {
+    const fs::path root = fs::current_path() / "wake-friend";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "plan");
+        CHECK(storeId(idAfter(g.sendTimed("ada", "nexus/bo", "", "1h", "Review", "Please look at the build."),
+                              "Scheduled"), "nw-", "1"));
+        const std::string w2 = idAfter(g.sendTimed("ada", "ada", "", "2h", "Mine", "later"), "Scheduled");
+        CHECK(storeId(w2, "nw-", "2"));
+        // Cancelled by its author; then not listed.
+        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "cancel", {}, {}, w2}), "Cancelled " + w2));
+        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "cancel", {}, {}, w2}), "No pending"));
+        g.done("ada");
+        // A wake for another is not ada's waiting.
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+    }
+    {
+        // A new server (a restart, a swap, an install) over the same store and notes: still pending; delivered once.
+        Rig g(shared, root, num);
+        g.serve();
+        CHECK(!has(g.toDriver("bo"), "Note from ada"));
+        g.wall = kT0 + 61 * kMin;
+        g.serve();
+        g.opened("bo");
+        CHECK(count(g.toDriver("bo"), "Note from ada, set for") == 1);
+        CHECK(has(g.toDriver("bo"), "Please look at the build."));
+        g.done("bo");
+    }
+    {
+        Rig g(shared, root, num);
+        g.wall = kT0 + 120 * kMin;
+        g.serve();
+        g.serve();
+        CHECK(!has(g.toDriver("bo"), "Note from ada"));
+    }
+    fs::remove_all(root);
+}
+
+// The notes' file lost (removed, or moved aside unreadable) while the store's receipts stay: the next store's ids are
+// new, so a wake posted then is delivered, never taken for one delivered before (cold review 2026-12-02: ids from
+// nw-1 again matched the old delivery's receipt and the wake was dropped unsent).
+void idsNeverReused() {
+    const fs::path root = fs::current_path() / "ids-never-reused";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::string first;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "first");
+        first = idAfter(g.sendTimed("ada", "ada", "", "1m", "First", "the first wake"), "Scheduled");
+        g.done("ada");
+        g.wall = kT0 + 2 * kMin;
+        g.serve();
+        g.opened("ada");
+        CHECK(count(g.toDriver("ada"), "the first wake") == 1);
+        g.done("ada");
+        g.serve();
+    }
+    fs::remove(root / "notes" / "notes");
+    {
+        Rig g(shared, root, num);
+        g.wall = kT0 + 3 * kMin;
+        g.prompt("ada", "second");
+        const std::string second = idAfter(g.sendTimed("ada", "ada", "", "1m", "Second", "the second wake"),
+                                           "Scheduled");
+        CHECK(!second.empty() && second != first);
+        g.done("ada");
+        g.wall = kT0 + 5 * kMin;
+        g.serve();
+        g.opened("ada");
+        CHECK(count(g.toDriver("ada"), "the second wake") == 1);
+        g.done("ada");
+    }
+    fs::remove_all(root);
+}
+
+// An AI that takes no wakes from others (the notify filter's wake-from-others kind): one due for it waits, starting
+// nothing, until a driver of its own runs; then it arrives at that turn's end. Its own wakes still wake it.
+void wakeFromOthersFiltered() {
+    const fs::path root = fs::current_path() / "wake-from-others";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    {
+        Rig g(shared, root, num);
+        g.noWakes = {"bo"};
+        g.prompt("ada", "ask bo");
+        CHECK(has(g.sendTimed("ada", "bo", "", "1m", "Later", "from ada, when you are up"), "Scheduled"));
+        g.done("ada");
+        g.wall = kT0 + 2 * kMin;
+        g.serve();
+        g.serve();
+        CHECK(g.proc("bo") == nullptr);
+        g.prompt("bo", "something of its own");
+        g.serve();
+        CHECK(!has(g.toDriver("bo"), "from ada, when you are up"));
+        g.done("bo");
+        g.serve();
+        g.opened("bo");
+        CHECK(count(g.toDriver("bo"), "from ada, when you are up") == 1);
+        g.done("bo");
+    }
+    fs::remove_all(root);
+}
+
+// A key through the server: set again, the timer is replaced and said so; a key with no time is refused.
+void keyThroughTheServer() {
+    const fs::path root = fs::current_path() / "wake-key";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "watch CI");
+        const std::string first = idAfter(g.sendTimed("ada", "ada", "", "10m", "CI", "run 1", "ci-watch"), "Scheduled");
+        const std::string again = g.sendTimed("ada", "ada", "", "20m", "CI", "run 2", "ci-watch");
+        CHECK(!first.empty() && has(again, "replacing " + first + " (key ci-watch)"));
+        const std::string listed = g.query("ada", driver::BusQuery{0, {}, "scheduled"});
+        CHECK(has(listed, "Pending 1") && has(listed, "key ci-watch") && !has(listed, first));
+        CHECK(has(g.sendTimed("ada", "ada", "", "", "CI", "now", "ci-watch"), "give at or in"));
+        g.done("ada");
+    }
+    fs::remove_all(root);
+}
+
+void theBoard() {
+    const fs::path root = fs::current_path() / "the-board";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::string b1, b2;
+    writeFile(root / "work-ada" / "build.log", "red at step 4");
+    writeFile(root / "outside" / "x.txt", "no");
+    fs::create_directories(root / "work-bo");
+    fs::create_directories(root / "work-cy");
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "post it");
+        driver::BusQuery post{0, {}, "board post"};
+        post.text = "Who takes the red build?\nLog attached.";
+        post.attach = {"build.log"};
+        const std::string posted = g.query("ada", post);
+        b1 = idAfter(posted, "Posted");
+        CHECK(storeId(b1, "nb-", "1") && has(posted, "Posted " + b1 + " on the shared board, with 1 file(s)"));
+        driver::BusQuery away = post;
+        away.attach = {(root / "outside" / "x.txt").string()};
+        CHECK(has(g.query("ada", away), "outside your work directory"));
+        driver::BusQuery priv{0, {}, "board post"};
+        priv.to = "ada";
+        priv.text = "Note to self: check " + b1 + " tomorrow";
+        const std::string privately = g.query("ada", priv);
+        b2 = idAfter(privately, "Posted");
+        CHECK(storeId(b2, "nb-", "2") && has(privately, "on your private board"));
+        g.done("ada");
+        // Posting woke no one and put nothing in a turn.
+        CHECK(g.proc("bo") == nullptr && g.proc("cy") == nullptr);
+        // bo and cy both take it: bo first wins, with its file; cy is told who and when.
+        g.prompt("bo", "look at the board");
+        g.prompt("cy", "look at the board");
+        const std::string seen = g.query("bo", driver::BusQuery{0, {}, "board"});
+        CHECK(has(seen, b1) && !has(seen, b2));
+        CHECK(has(g.query("bo", driver::BusQuery{0, {}, "board read", {}, {}, b1}), "build.log"));
+        CHECK(has(g.query("bo", driver::BusQuery{0, {}, "board take", {}, {}, b1}), "Took " + b1 + " off the board (1 file(s)"));
+        CHECK(readFile(root / "work-bo" / "build.log") == "red at step 4");
+        CHECK(has(g.query("cy", driver::BusQuery{0, {}, "board take", {}, {}, b1}),
+                  "already taken by bo at " + sync::utcTime(kT0)));
+        CHECK(!fs::exists(root / "work-cy" / "build.log"));
+        CHECK(!fs::exists(root / "notes" / "files" / b1));
+        CHECK(has(g.query("cy", driver::BusQuery{0, {}, "board read", {}, {}, b2}), "No note " + b2));
+        g.done("bo");
+        g.done("cy");
+    }
+    {
+        // Taken stays taken across a restart; the private note stays.
+        Rig g(shared, root, num);
+        g.prompt("cy", "again");
+        CHECK(has(g.query("cy", driver::BusQuery{0, {}, "board take", {}, {}, b1}), "already taken by bo"));
+        g.done("cy");
+        g.prompt("ada", "mine");
+        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "board"}), "Note to self: check " + b1 + " tomorrow"));
+        g.done("ada");
+    }
+    fs::remove_all(root);
+}
+
+// Attach roots and their deny list are the wall's (Drivers::fileScope, as images use): another AI's instance directory
+// inside this AI's, and a folder ais.json keeps out, are refused (second review 2026-12-02: attach took {work, /tmp,
+// TMPDIR} without the deny list).
+void boardAttachScope() {
+    const fs::path root = fs::current_path() / "attach-scope";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    const fs::path work = root / "work-ada";
+    writeFile(work / "mine.txt", "ok");
+    writeFile(work / "dee-here" / "dee.txt", "dee's");
+    writeFile(work / "kept" / "k.txt", "kept");
+    fs::create_directories(root / "work-bo");
+    fs::create_directories(root / "work-cy");
+    {
+        Rig g(shared, root, num, [&](accounts::Registry& reg) {
+            accounts::AI dee{"dee", {}, std::string()};
+            dee.instances.push_back(accounts::Instance{"inner", "box", (work / "dee-here").string()});
+            reg.ais.push_back(dee);
+            reg.keepsOut.push_back((work / "kept").string());
+        });
+        g.prompt("ada", "post");
+        const auto post = [&](const std::string& path) {
+            driver::BusQuery q{0, {}, "board post"};
+            q.text = "t";
+            q.attach = {path};
+            return g.query("ada", q);
+        };
+        CHECK(has(post("dee-here/dee.txt"), "outside your work directory"));
+        CHECK(has(post((work / "dee-here" / "dee.txt").string()), "outside your work directory"));
+        CHECK(has(post("kept/k.txt"), "outside your work directory"));
+        CHECK(has(post("mine.txt"), "Posted"));
+        g.done("ada");
+    }
+    fs::remove_all(root);
+}
+
+// The copying runs off the server's loop: a post or a take with files is answered when its copy is done, and the loop
+// answers others meanwhile (second review 2026-12-02: up to 20 files of 10 MB, with fsyncs, were copied on the loop).
+void boardCopiesOffTheLoop() {
+    const fs::path root = fs::current_path() / "board-off-loop";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    writeFile(root / "work-ada" / "run.log", "the log");
+    fs::create_directories(root / "work-bo");
+    fs::create_directories(root / "work-cy");
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "post");
+        g.prompt("bo", "look");
+        g.holdFiles = true;
+        driver::BusQuery post{0, {}, "board post"};
+        post.text = "a log";
+        post.attach = {"run.log"};
+        CHECK(g.query("ada", post).empty());
+        const std::string posting = g.lastNonce;
+        CHECK(g.heldFiles.size() == 1);
+        // Meanwhile the loop answers bo, and the note is not on the board yet.
+        const std::string seen = g.query("bo", driver::BusQuery{0, {}, "board"});
+        CHECK(!seen.empty() && !has(seen, "a log"));
+        g.runHeld();
+        const std::string note = idAfter(g.answer("ada", posting), "Posted");
+        CHECK(storeId(note, "nb-", "1"));
+        // A take with files: answered after its copy, which is held too.
+        CHECK(g.query("bo", driver::BusQuery{0, {}, "board take", {}, {}, note}).empty());
+        const std::string taking = g.lastNonce;
+        CHECK(g.heldFiles.size() == 1 && !fs::exists(root / "work-bo" / "run.log"));
+        g.runHeld();
+        CHECK(has(g.answer("bo", taking), "Took " + note));
+        CHECK(readFile(root / "work-bo" / "run.log") == "the log");
+        g.done("ada");
+        g.done("bo");
+    }
+    fs::remove_all(root);
+}
+
+}  // namespace
+
+int main() {
+    times();
+    wakes();
+    wakeKeys();
+    board();
+    boardListing();
+    stored();
+    refusals();
+    storeFiles();
+    storeRaces();
+    storeOutsideUnopened();
+    wakeForOneself();
+    wakeSurvivesRestartAndGoesToAFriend();
+    idsNeverReused();
+    wakeFromOthersFiltered();
+    keyThroughTheServer();
+    theBoard();
+    boardAttachScope();
+    boardCopiesOffTheLoop();
+    if (failures != 0) {
+        for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
+        std::fprintf(stderr, "notes_test: %d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("notes_test: wakes arrive once, at a turn boundary, after restarts; the board's take has one winner\n");
+    return 0;
+}

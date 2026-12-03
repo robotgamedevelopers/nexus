@@ -16,6 +16,7 @@
 //                     (docs/secrets.md, "The token wall")
 //   harness/claude/<name>/  the Claude driver's own state for that account (its CLAUDE_CONFIG_DIR), kept apart from
 //                     the login so that the logins can be walled whole
+//   notes/            the wakes and the board, and the board's files (server/note_store.h, docs/notes.md)
 //   ais/<name>/memory/  the AI's own memory, the same on every account (aiMemoryDir), when ais.json names none; the
 //                     Claude driver makes it at its start and lets that AI, and no other, read and write it
 //

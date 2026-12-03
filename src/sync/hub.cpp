@@ -1,6 +1,7 @@
 #include "sync/hub.h"
 #include "accounts/product_names.h"
 #include "sync/bus_envelope.h"
+#include "sync/notes.h"
 #include "sync/bus_peer.h"
 #include "policy/session.h"
 
@@ -1002,7 +1003,7 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
         return {};
     }
     if (source->info.aiName == to) {
-        why = "Choose another AI as the recipient.";
+        why = "Choose another AI as the recipient, or give at or in to set a timed message for yourself (a wake).";
         return {};
     }
     if (!accounts_->aiNamed(to)) {
@@ -1145,6 +1146,37 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     if (!accepted) return refuse(problem);
     refresh(sessionId);
     return true;
+}
+
+SessionId Hub::noteSession(const std::string& ai) const {
+    const auto* fr = accounts_ ? accounts_->aiNamed(ai) : nullptr;
+    if (!fr) return 0;
+    for (const auto& s : state_.sessions())
+        if (s->info.aiName == ai && onDefaultInstance(s->info.instance, fr)) return s->id;
+    return 0;
+}
+
+Hub::NoteDelivery Hub::deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
+                                   const std::string& display, const std::string& prompt, std::string* why) {
+    if (!accounts_ || !accounts_->aiNamed(recipient)) {
+        if (why) *why = recipient + " is no longer an AI of this nexus.";
+        return NoteDelivery::Refused;
+    }
+    const SessionId session = noteSession(recipient);
+    bool busy = false, delivered = false;
+    if (session != 0) {
+        delivered = store_.applied(mailKey(session, id)) != 0;
+        const auto* stored = store_.find(session);
+        readHeld();
+        busy = !stored || stored->driver.openTurn != 0 || !holdReason(session).empty();
+    }
+    switch (sync::wakeStep(busy, delivered)) {
+    case WakeStep::Done: return NoteDelivery::Delivered;
+    case WakeStep::Wait: return NoteDelivery::NotNow;
+    case WakeStep::Deliver: break;
+    }
+    return deliverBus(recipient, id, author, display, prompt, why, session, true) ? NoteDelivery::Delivered
+                                                                                 : NoteDelivery::Refused;
 }
 
 std::string Hub::heldKey(SessionId session, const std::string& id) {

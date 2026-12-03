@@ -313,10 +313,18 @@ struct DriverEncoder {
     }
     void operator()(const BusQuery& m) {
         w.str("kind", "bus-query").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+        if (!m.to.empty()) w.str("to", m.to);
+        if (!m.text.empty()) w.str("text", m.text);
+        if (!m.id.empty()) w.str("id", m.id);
+        if (!m.name.empty()) w.str("name", m.name);
+        if (!m.attach.empty()) w.strings("attach", m.attach);
     }
     void operator()(const BusSend& m) {
         w.str("kind", "bus-send").turn(m.turn).str("nonce", m.nonce).str("to", m.to).str("subject", m.subject)
             .str("body", m.body).str("reply_to", m.replyTo);
+        if (!m.at.empty()) w.str("at", m.at);
+        if (!m.in.empty()) w.str("in", m.in);
+        if (!m.key.empty()) w.str("key", m.key);
     }
     void operator()(const House& m) {
         w.str("kind", "house").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
@@ -818,7 +826,13 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "bus-query") {
-        return result<DriverMessage>(BusQuery{f.turn(), f.str("nonce", true, true), f.str("action", true, true)}, f);
+        BusQuery m{f.turn(), f.str("nonce", true, true), f.str("action", true, true)};
+        m.to = f.str("to", false);
+        m.text = f.str("text", false);
+        m.id = f.str("id", false);
+        m.name = f.str("name", false);
+        m.attach = f.strings("attach", false);
+        return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "house") {
         House m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("did", false), f.str("happened", false),
@@ -829,6 +843,9 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "bus-send") {
         BusSend m{f.turn(), f.str("nonce", true, true), f.str("to", true, true), f.str("subject", true, true),
                   f.str("body", true), f.str("reply_to", false)};
+        m.at = f.str("at", false);
+        m.in = f.str("in", false);
+        m.key = f.str("key", false);
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "ask-secret") {

@@ -1710,6 +1710,15 @@ set(driver_jobs_unit_dir "${CMAKE_CURRENT_BINARY_DIR}/unit_driver_jobs")
 file(MAKE_DIRECTORY "${driver_jobs_unit_dir}")
 add_test(NAME drivers_unit_jobs COMMAND driver_jobs_test WORKING_DIRECTORY "${driver_jobs_unit_dir}")
 set_tests_properties(drivers_unit_jobs PROPERTIES LABELS unit TIMEOUT 30)
+# Notes (docs/notes.md): wakes delivered once, at a turn boundary, after restarts; the board's posts, files and
+# atomic take. Time is an argument; drivers a fake host's; files only under its working directory.
+add_executable(notes_test notes_test.cpp)
+target_link_libraries(notes_test PRIVATE nexus_drivers nexus_durable)
+target_compile_options(notes_test PRIVATE ${warnings})
+set(notes_unit_dir "${CMAKE_CURRENT_BINARY_DIR}/unit_notes")
+file(MAKE_DIRECTORY "${notes_unit_dir}")
+add_test(NAME server_unit_notes COMMAND notes_test WORKING_DIRECTORY "${notes_unit_dir}")
+set_tests_properties(server_unit_notes PROPERTIES LABELS unit TIMEOUT 30)
 # The same with real processes, on Linux (setsid): a driver's two background jobs in sessions of their own, one
 # ignoring SIGTERM, orphaned when the driver quits, ended by the server's stop.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1821,3 +1830,28 @@ add_test(NAME server_unit_one_home COMMAND one_home_test unit)
 set_tests_properties(server_unit_one_home PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME server_functional_one_home COMMAND one_home_test functional)
 set_tests_properties(server_functional_one_home PROPERTIES LABELS functional TIMEOUT 120)
+
+# Wakes and the board's take (models/Notes.tla): the model, four reversed witnesses, and notes_walk's traces of the
+# server's own code (sync/notes.h) checked against NotesTrace.tla, with each faulty walk (a wake into an open turn,
+# one delivered again after a crash, one kept in memory only, a take that checks and marks in two steps) rejected.
+add_executable(notes_walk notes_walk.cpp)
+target_link_libraries(notes_walk PRIVATE nexus_sync)
+target_compile_options(notes_walk PRIVATE ${warnings})
+add_dependencies(model_checks notes_walk)
+tlc_test(tlc_notes Notes Notes.cfg pass)
+tlc_test(tlc_notes_witness_mid_turn Notes witnesses/WNotesMidTurn.cfg invariant PROPERTY NoMidTurn)
+tlc_test(tlc_notes_witness_fires_twice Notes witnesses/WNotesFiresTwice.cfg invariant PROPERTY FiresOnce)
+tlc_test(tlc_notes_witness_lost Notes witnesses/WNotesLost.cfg invariant PROPERTY Survives)
+tlc_test(tlc_notes_witness_double_take Notes witnesses/WNotesDoubleTake.cfg invariant PROPERTY OneTaker)
+foreach(seed 1 2 3 4 5 6)
+    tlc_test(tlc_notes_trace_seed_${seed} NotesTrace NotesTrace.cfg pass
+             SIMPLEWALK notes_walk DATA NotesTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Each fault at the first seed whose walk shows it (fires_twice needs a crash between a delivery and the notes' write).
+foreach(fault_seed mid_turn:1 fires_twice:2 lost:1 double_take:1)
+    string(REPLACE ":" ";" fs ${fault_seed})
+    list(GET fs 0 fault)
+    list(GET fs 1 seed)
+    tlc_test(tlc_notes_trace_faulty_${fault}_rejected NotesTrace NotesTrace.cfg deadlock
+             SIMPLEWALK notes_walk DATA NotesTraceData SEED ${seed} STEPS 300 FAULTY ${fault})
+endforeach()

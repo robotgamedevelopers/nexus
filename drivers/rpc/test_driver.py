@@ -1661,6 +1661,42 @@ class ChildLabels(unittest.TestCase):
         self.assertEqual(len(out[-1]["labels"]), 64)
 
 
+class NotesTools(unittest.TestCase):
+    """The notes on the rpc driver's tools (docs/notes.md): nexus_bus_send's at and in, and nexus_bus_status's
+    scheduled, cancel and board verbs, checked here and handed to the server with their arguments."""
+
+    def test_a_send_takes_at_or_in_not_both(self):
+        from nexus_rpc.bus_tool import native_message
+        base = {"to": "ada", "subject": "Check the profile", "body": "It ends at 16:40."}
+        for timed in ({"at": "2026-12-02T16:45Z"}, {"at": "2026-12-02T16:45:30Z"}, {"in": "40m"}, {"in": "1h30m"}, {}):
+            self.assertTrue(native_message({**base, **timed}), timed)
+        for bad in ({"at": "2026-12-02T16:45Z", "in": "40m"}, {"at": "2026-12-02T16:45"}, {"at": "tomorrow"},
+                    {"in": "40"}, {"in": "2w"}, {"in": 40}, {"key": "ci-watch"}, {"in": "40m", "key": "CI"},
+                    {"in": "40m", "key": "-x"}, {"in": "40m", "key": 3}):
+            self.assertFalse(native_message({**base, **bad}), bad)
+        self.assertTrue(native_message({**base, "in": "40m", "key": "ci-watch"}))
+
+    def test_the_notes_verbs_carry_their_arguments(self):
+        from nexus_rpc.bus_tool import status_query
+        post = {"action": "board post", "text": "Who takes the build?", "to": "nexus/emma", "attach": ["out/log.txt"]}
+        for good in ({"action": "scheduled"}, {"action": "cancel", "id": "nw-4"}, {"action": "board"},
+                     {"action": "board all"}, post,
+                     {"action": "board post", "text": "shared"}, {"action": "board read", "id": "nb-7"},
+                     {"action": "board take", "id": "nb-7"}, {"action": "board save", "id": "nb-7", "name": "log.txt"}):
+            self.assertEqual(status_query(good), good)
+        self.assertEqual(status_query({"action": "cancel", "id": "nw-0123456789abcdef-3"}),
+                         {"action": "cancel", "id": "nw-0123456789abcdef-3"})
+        self.assertIsNone(status_query({"action": "cancel", "id": "nw-0123456789abcdeg-3"}))
+        for bad in ({"action": "cancel"}, {"action": "cancel", "id": "nb-x"}, {"action": "board post"},
+                    {"action": "board post", "text": "  "}, {"action": "board", "text": "x"},
+                    {"action": "board read", "id": "nb-1", "to": "emma"}, {"action": "board take", "id": "nb-1", "name": "a"},
+                    {"action": "board save", "id": "nb-1", "name": "a/b"}, {"action": "scheduled", "id": "nw-1"},
+                    {"action": "cancel", "id": "nx-3-" + "a" * 32}, {"action": "board post", "text": "x", "attach": "f"}):
+            self.assertIsNone(status_query(bad), bad)
+        sent = "nx-3-" + "a" * 32
+        self.assertEqual(status_query({"action": "delivery", "id": sent}), {"action": "delivery " + sent})
+
+
 class DeliveryQuery(unittest.TestCase):
     """nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave."""
 

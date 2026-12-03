@@ -1629,25 +1629,25 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
         assert.ok(!schema['to']?.safeParse(to).success, to);
     assert.match(nativeBusTool(send).description, /an AI outside nexus in your message bus roster/u);
 
-    const over = await nativeBusTool(send, legacy, () => true).handler(reply, {});
+    const over = await nativeBusTool(send, legacy, () => true).handler(reply as never, {});
     assert.deepEqual(legacyCalls, [reply]);
     assert.deepEqual(sent, []);
     assert.deepEqual(over.content, [{type: 'text', text: 'rowan 1796003958800-0'}]);
 
-    await nativeBusTool(send).handler(reply, {});
+    await nativeBusTool(send).handler(reply as never, {});
     assert.deepEqual(sent, [{to: 'rowan', subject: 'Re: check', body: 'In reply to message bus id 1796003958742-0\n\nAll pass.'}]);
 
     sent.length = 0;
     const native = {...kPeer, reply_to: 'nx-2-' + 'b'.repeat(32)};
-    await nativeBusTool(send, legacy, () => true).handler(native, {});
+    await nativeBusTool(send, legacy, () => true).handler(native as never, {});
     assert.deepEqual(sent, [native]);
     assert.equal(legacyCalls.length, 1);
 });
 
 void test('nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave', async () => {
     const asked: string[] = [];
-    const status = nativeBusStatus(action => {
-        asked.push(action);
+    const status = nativeBusStatus(q => {
+        asked.push(q.action);
         return Promise.resolve({receipt: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.', error: ''});
     });
     const schema = status.inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}} | undefined>;
@@ -1657,22 +1657,22 @@ void test('nexus_bus_status delivery asks where a sent message is, by the id its
     for (const id of ['1796003958742-0', 'nx-3-' + 'a'.repeat(32) + ' who', 'nx-0-' + 'a'.repeat(32)])
         assert.equal(idSchema.safeParse(id).success, false, id);
     const sent = 'nx-3-' + 'a'.repeat(32);
-    const answer = await status.handler({name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, action: 'delivery', id: sent}, {});
+    const answer = await status.handler({action: 'delivery', id: sent} as never, {});
     assert.deepEqual(asked, ['delivery ' + sent]);
     assert.deepEqual(answer.content, [{type: 'text', text: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.'}]);
     assert.ok(!answer.isError);
-    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, action: 'delivery', id: undefined}, {})).isError);
-    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, action: 'who', id: sent}, {})).isError);
+    assert.ok((await status.handler({action: 'delivery', id: undefined} as never, {})).isError);
+    assert.ok((await status.handler({action: 'who', id: sent} as never, {})).isError);
     assert.deepEqual(asked, ['delivery ' + sent]);
 });
 
 void test('nexus_bus_status who takes a friend\'s name, and status sets what friends read', async () => {
     const asked: string[] = [];
-    const status = nativeBusStatus(action => {
-        asked.push(action);
+    const status = nativeBusStatus(q => {
+        asked.push(q.action);
         return Promise.resolve({receipt: 'ok', error: ''});
     });
-    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined};
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, to: undefined, attach: undefined};
     assert.ok(!(await status.handler({...none, action: 'who', name: 'ada'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', text: 'Fixing the CI'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', taking: 'busy'}, {})).isError);
@@ -1686,11 +1686,11 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
 
 void test('nexus_bus_status notify shows the kinds friends push, and turns them on or off', async () => {
     const asked: string[] = [];
-    const status = nativeBusStatus(action => {
-        asked.push(action);
+    const status = nativeBusStatus(q => {
+        asked.push(q.action);
         return Promise.resolve({receipt: 'ok', error: ''});
     });
-    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined};
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, to: undefined, attach: undefined};
     assert.ok(!(await status.handler({...none, action: 'notify'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'notify', off: 'human,model'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'notify', on: 'ai-added'}, {})).isError);

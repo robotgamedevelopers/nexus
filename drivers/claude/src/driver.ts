@@ -64,6 +64,7 @@ import {
     oneLine,
     whole,
     type Billing,
+    type BusQueryArgs,
     type DriverMessage,
     type ErrorCode,
     type SecretAnswer,
@@ -705,17 +706,17 @@ export class Driver {
      * a server that did not echo native-bus. A bus status query (`action`) still needs the open Nexus turn, which the
      * server checks too.
      */
-    private async sendMail(generation: number, args: PeerMessage | {action: string}) {
+    private async sendMail(generation: number, args: PeerMessage | BusQueryArgs) {
         if (this.ended || generation !== this.generation)
             return {receipt: '', error: 'Send from a live nexus session; this one has ended.'};
         const nonce = randomUUID().replaceAll('-', '');
-        let msg: {kind: 'bus-query'; turn: number; nonce: string; action: string} | ({kind: 'bus-send'; turn: number; nonce: string} & PeerMessage);
+        let msg: ({kind: 'bus-query'; turn: number; nonce: string} & BusQueryArgs) | ({kind: 'bus-send'; turn: number; nonce: string} & PeerMessage);
         if ('action' in args) {
             const t = this.current();
             if (!this.nativeBus || !t || t.stopping)
                 return {receipt: '', error: 'Send from an active turn on a nexus server with native messaging.'};
             if (!this.busStatus) return {receipt: '', error: 'Bus status unavailable on this server.'};
-            msg = {kind: 'bus-query' as const, turn: t.turn, nonce, action: args.action};
+            msg = {kind: 'bus-query' as const, turn: t.turn, nonce, ...args};
         } else {
             if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true) {
                 this.record('bus-refused');
@@ -846,7 +847,7 @@ export class Driver {
         const start: HarnessStart = { prompts: this.prompts, cwd: this.args.cwd, settingSources: this.args.settingSources,
             limited: this.args.limit === 'cwd', ...(this.args.writeDirs ? {writeDirs: this.args.writeDirs} : {}), keepsOut: [...(this.args.keepsOut ?? [])],
             askSecret: (account, what, why) => this.askSecret(generation, account, what, why) };
-        start.queryBus = action => this.sendMail(generation, {action});
+        start.queryBus = query => this.sendMail(generation, query);
         start.sendMail = args => this.sendMail(generation, args);
         start.reserve = () => this.reserve;
         start.cairn = () => this.cairn;

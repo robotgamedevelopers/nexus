@@ -289,6 +289,10 @@ struct Settled {
 struct BusQuery {
     std::uint64_t turn = 0;
     std::string nonce, action;
+    // The board verbs' arguments (sync/notes.h; docs/notes.md): `board post` takes to (empty: the shared board),
+    // text and attach; `board read`, `board save`, `board take` and `cancel` take id; `board save` may take name.
+    std::string to{}, text{}, id{}, name{};
+    std::vector<std::string> attach{};
     bool operator==(const BusQuery&) const = default;
 };
 
@@ -311,6 +315,10 @@ struct Busy {
 struct BusSend {
     std::uint64_t turn = 0;
     std::string nonce, to, subject, body, replyTo;
+    // A timed message (sync/notes.h): `at`, a UTC time, or `in`, a duration; both empty: now.
+    std::string at{}, in{};
+    // With at or in: its key (a slug); a pending wake of this AI with the same key is replaced.
+    std::string key{};
     bool operator==(const BusSend&) const = default;
 };
 
