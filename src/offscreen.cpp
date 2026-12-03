@@ -87,10 +87,10 @@ OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, floa
     // asks for, as the live window's first frame takes it (view.h beginWindowFrame).
     // The prompt and the column take the share of the width the view asks for, and the replies and the person's
     // messages the column's whole width where it asks for that, as beginWindowFrame gives them (an iPad's regular
-    // width, View::columnScale; iOS and iPadOS, View::fullWidthMessages).
+    // a tablet's, promptWidthFor; iOS and iPadOS, View::fullWidthMessages).
     if (view_.look != nullptr) {
         view_.look->textSteps = view_.askedTextSteps;
-        view_.look->prompt.width *= view_.columnScale;
+        view_.look->prompt.width = promptWidthFor(view_, extent_.x);
         if (view_.fullWidthMessages) view_.look->transcriptStyle.replyWidth = 100;
         if (view_.fullWidthMessages) view_.look->ui.person_bubble_max_percent = 100;
     }

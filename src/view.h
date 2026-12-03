@@ -430,6 +430,16 @@ struct VoicePanel {
     std::function<void()> openTo;  // opens `to`'s tab
 };
 
+struct View;
+// The prompt box's and the transcript column's width, as a percent of a window `windowWidth` points wide, on this
+// form factor: the policy's prompt_style.width on a desktop and a phone; on a tablet (View::idiom "pad", any OS) the
+// window's width less ui_style.tablet_edge (20 pt, iPadOS's layout margin) a side, so that the header's first tab, the
+// transcript and the composer share one left and one right edge (owner, 2026-12-03: "it seems excessive on the ipad.
+// wasting a lot of space on a smaller screen").
+float promptWidthFor(const View& view, float windowWidth);
+// The tablet's edge in points (ui_style.tablet_edge), or 0 off a tablet.
+float tabletEdge(const View& view);
+
 struct View {
     WindowCalendar calendar;
     // What this device is and what its system shows (device_facts.h): set by the build, and by a test to each value.
@@ -646,8 +656,8 @@ struct View {
     std::string extensionProblem;
     int askedTextSteps = 0;                     // the text scale the keys asked for, applied at the next frame's start
     // The share of the policy's prompt width the prompt box and the transcript's column take, applied at the next
-    // frame's start: 1 on a desktop, style::kRegularWidthColumn on an iPad (main_ios.cpp).
-    float columnScale = 1;
+    // frame's start: the policy's on a desktop and a phone; on a tablet (idiom "pad") the window's width less
+    // ui_style.tablet_edge a side (promptWidthFor).
     // The AI's replies and the person's messages take the column's whole width rather than the policy's reply_width and
     // person_bubble_max_percent (two thirds and a half), applied at the next frame's start: false on a desktop, true on
     // an iPad and an iPhone (main_ios.cpp, ui_flags.mobile_full_width_replies), where those shares wrap text short.
