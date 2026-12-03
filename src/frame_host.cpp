@@ -2284,6 +2284,23 @@ bool editKeyTaken(const View& view, PrUi* ui, const PrAppEvent& e) {
     return true;
 }
 
+bool FrameHost::isDismissKey(const PrAppEvent& e) const {
+    const auto& chord = view->windowApp.surface.keys.dismiss;
+    PrAppKey key{};
+    PrAppModifierFlags modifiers{};
+    return uiChord(chord.empty() ? std::string_view("Escape") : std::string_view(chord), key, modifiers) &&
+        key == e.keyboard.key && modifiers == PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
+}
+
+bool FrameHost::composingInField() const {
+    if (ui == nullptr) return false;
+    const PrLayoutNode focus = prUiFocus(ui);
+    if (focus == kPrLayoutNodeNone || !prLayoutNodeIsValid(prUiTree(ui), focus)) return false;
+    const bool field = focus == view->prompt ||
+        std::find(view->textFields.begin(), view->textFields.end(), focus) != view->textFields.end();
+    return field && prUiTextEditIsComposing(ui, focus);
+}
+
 bool FrameHost::route(const PrAppEvent& e) {
     if (e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_PointerDown)
         view->keyboardTabSelection = false;
@@ -2300,6 +2317,17 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While locked (View::lockScreen) no input reaches anything but the lock screen: no key reaches a terminal's shell,
     // the Dashboard's page or the prompt, and nothing is pasted or dropped. What is not input (a resize, a timer) passes.
     if (view->lockScreen && isInputEvent(e)) return !lockScreenTakes(e);
+    // Escape out of any modal (view.h kModalKinds) goes one way, dismissModal: its sound on this key event, then the
+    // modal closes (Glenn, 2026-12-03: "Feels like we should have a consistent sound when you esc backout of a modal
+    // popup"). The key's lift goes with it. An input method composing in a dialog's field keeps its own Escape.
+    if ((e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp) && isDismissKey(e)) {
+        if (e.kind == PrAppEventKind_KeyUp) {
+            if (std::exchange(dismissLift_, false)) return true;
+        } else if (!composingInField() && dismissModal(*view, ui)) {
+            dismissLift_ = true;
+            return true;
+        }
+    }
     // While the help sheet is open (view.h HelpOverlay) it is modal over the whole window: Escape and the help keys
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.

@@ -712,6 +712,9 @@ struct StackLevel {
     void make(const Look&, PrLayoutEffectStyle& effect) const { effect.zIndex = level; }
 };
 
+// The stack level of a modal card's outline (Builder::modalOutline) inside its card: above all the card holds.
+constexpr int32_t kModalOutlineLevel = 1000;
+
 PrLayoutStyleIndex style(PrUi* ui, const Look& look, Part p, bool flushTop = false) {
     int16_t s = static_cast<int16_t>(look.textSteps);
     if (p == Part::SelectorLayer)
@@ -1088,8 +1091,11 @@ struct Builder {
     void selectorAction(const std::string& action) {
         if (!model.tab_count()) return;
         const auto active = model.active();
-        if (view.dialogVisible && (action == "picker:close" || action == "dismiss"))
-            view.chirp(view.windowApp.surface.cancelChirp);
+        // A key the policy binds to a selector's cancel backs out as Escape does, through the one path (dismissModal).
+        if ((action == "picker:close" || action == "dismiss") && openModal(view) != nullptr) {
+            dismissModal(view, ui);
+            return;
+        }
         if (action == "picker:model" || action == "picker:effort") {
             // Opened by `/model` or `/effort` typed alone, the command was the draft and goes; opened by its key
             // (model_effort_keys), the person's draft stays as it is, and comes back after the choice is applied.
@@ -1154,16 +1160,44 @@ struct Builder {
         const auto level = uint8_t(std::lround((animate ? pulse.opposite(view.time) : 1.0) * 255));
         const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
         const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
-        auto& group = record.groups[PrLayoutGroup_Decoration];
-        auto decoration = prLayoutDecorationStyleRecord(tree, group);
+        // Prax paints an outline with its box, so anything inside the card painted after the card (a dialog's title
+        // bar, a selector's face) would cover an outline on the card itself. The outline is a box of its own over the
+        // whole card: absolute at the card's edges, with the card's corners, stacked above everything in it, and
+        // never the pointer's target. The card is its containing block (positioned in place if it was not).
+        auto cardRecord = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+        auto cardBox = prLayoutBoxStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Box]);
+        if (cardBox.position == PrLayoutPosition_Static) {
+            cardBox.position = PrLayoutPosition_Relative;
+            cardRecord.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cardBox);
+            prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &cardRecord));
+        }
+        const auto cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        auto box = prLayoutBoxStyleDefault();
+        box.display = PrLayoutDisplay_Block;
+        box.position = PrLayoutPosition_Absolute;
+        // At the card's outer edge: an absolute box is placed in its containing block's padding box, so past the
+        // card's border (the dialogs' hairline) by its width.
+        for (int side = 0; side < PrRectSide_Count; ++side)
+            box.inset[side] = px(cardDecoration.borderStyle[side] == PrDrawBorderStyle_None ? 0.0f :
+                -prLayoutUnitToPx(cardBox.border[side]));
+        box.zIndexed = 1;
+        auto decoration = prLayoutDecorationStyleDefault();
+        std::copy(std::begin(cardDecoration.radii), std::end(cardDecoration.radii), std::begin(decoration.radii));
         decoration.outlineStyle = PrDrawBorderStyle_Solid;
         decoration.outlineColor = prColor16FromColor(lamp.body);
         decoration.outlineWidth = prLayoutUnitFromPx(look.transcriptStyle.modalOutlineWidth * k());
         decoration.outlineOffset = -decoration.outlineWidth;
-        group = prLayoutDecorationStyleIntern(tree, &decoration);
-        prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
-        view.modalOutlineDrawn = {look.transcriptStyle.modalOutlineWidth * k(), lamp.body, level};
+        auto hit = prLayoutColorStyleDefault();
+        hit.pointerEvents = PrLayoutPointerEvents_None;
+        auto effect = prLayoutEffectStyleDefault();
+        effect.zIndex = kModalOutlineLevel;
+        auto record = prLayoutStyleDefault();
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+        record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(tree, &effect);
+        const auto outline = prUiElement(ui, card, prHashString(sv("modal-outline"), 0), prLayoutStyleIntern(tree, &record), 0);
+        view.modalOutlineDrawn = {outline, look.transcriptStyle.modalOutlineWidth * k(), lamp.body, level};
     }
 
     // Prax places an embedded dialog immediately after its input-blocking cover in the overlay.
@@ -1187,8 +1221,8 @@ struct Builder {
         if (!modal) popupShown("account_selector", card);
         if (!modal) {
             // The strip stays clear (docs/policy.md: "The tab strip stays available while a selector is open"): the card
-            // and the background that extends past it by vertical_extension at each end fit inside popupLayer's band,
-            // so a tall menu never reaches up over the tabs.
+            // and the background that extends past it by vertical_extension at each end are no taller than the window
+            // less the strip twice, so a tall menu centred in the whole window never reaches up over the tabs.
             const float header = std::min(view.headerHeight, view.extent.y / 2);
             const float band = std::max(0.0f, view.extent.y - 2 * header);
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
@@ -1209,9 +1243,12 @@ struct Builder {
             group = prLayoutBoxStyleIntern(tree, &box);
             prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
         }
-        modalOutline(card);     // modal: the account picker's modal card, or the signed-out selector (modal within its tab)
         view.accountMenu = card;
-        element(card, Part::SelectorBackground);
+        // The card's face is its background (SelectorBackground: the fill and the corner, past the card's own box by
+        // message_card's extensions), painted over the card's own box; so the modal outline goes on the face, or the
+        // face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the golden outline
+        // treatment"). Every selector: /select's modal, the signed-out selector, and the model, effort and AI choices.
+        modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
         bool afterHeading = false;
         for (const auto& item : items) {
@@ -1280,6 +1317,7 @@ struct Builder {
         const auto appearance = prUiFocus(ui) == button || prUiIsHovered(ui, button) ?
             Part::FocusedCard : Part::MessageCard;
         prLayoutTreeFrameSetStyle(tree, button, style(ui, look, appearance));
+        modalOutline(button);   // the login card takes the tab's input: the modal outline (Glenn, 2026-12-03)
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         label(button, uiFormat(look.words.sign_in_action, {{"account", selected.label.empty() ? selected.name : selected.label}}), large);
@@ -3046,7 +3084,8 @@ struct Builder {
     // Inline code's look, in a bubble and in the prompt alike: the monospace family a little larger than the Mono role
     // (transcript_style.code_size_offset) at its own line height (ui_style code_line_height), padded at its sides, on
     // the code fill with round corners when transcript_style.code_background is on. Call on a span of the Mono role.
-    void inlineCodeLook(PrLayoutNode span) {
+    // `chip` off: the face alone, no padding and no fill (a /info value, sessionInfo).
+    void inlineCodeLook(PrLayoutNode span, bool chip = true) {
         const auto& style = look.transcriptStyle;
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
         auto& fontGroup = record.groups[PrLayoutGroup_Font];
@@ -3063,6 +3102,10 @@ struct Builder {
         font.font = view.inlineFont.get();
         font.lineHeight = prLayoutLineHeightPx(face.size * look.ui.code_line_height);
         fontGroup = prLayoutFontStyleIntern(tree, &font);
+        if (!chip) {
+            prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+            return;
+        }
         auto& boxGroup = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, boxGroup);
         padding(box, 0, style.codePadding * k(), 0, style.codePadding * k());
@@ -3917,6 +3960,102 @@ struct Builder {
         seatFirstLine(block, band);
     }
 
+    // The /info answer as a card (Glenn, 2026-12-03: "The /info page feels poorly laid out"): each section's title in
+    // the strong face with a small gap under it, then its rows as a borderless two-column table, every label in one
+    // column in the muted ink and every value at the same left edge in the notice's ink, rows evenly and tightly spaced;
+    // a section of values alone (the working directories) is a column of them. Code (the model, a path) is drawn in
+    // the monospace face with no chip; plain words in the body face. The card is as wide as its content.
+    void sessionInfo(PrLayoutNode parent, const std::vector<ChatInfoSection>& sections, PrKitTone tone) {
+        const auto& style = look.transcriptStyle;
+        const float pitch = look.ui.line_pitch * k();
+        const float em = kit->theme.types[PrKitTextRole_Body].size;
+        const auto selection = prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity));
+        const auto muted = prColor16FromColor(faded(rgb(style.noticeInk), look.ui.prompt_markup_opacity));
+        const float rowGap = style.listItemGapLines * pitch;
+        view.sessionInfoLabels.clear();
+        view.sessionInfoValues.clear();
+        const auto card = prKitBox(kit, parent, {}, {.align = PrKitAlign_Start});
+        const auto margin = [&](PrLayoutNode node, float top) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            box.margin[PrRectSide_Top] = px(top);
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+        };
+        // A value: its Markdown inline text, code in the monospace face, a link in the link ink.
+        const auto value = [&](PrLayoutNode cell, const std::string& source) {
+            auto body = textStyle(PrKitTextRole_Body, tone);
+            body.wrap = PrKitWrap_Wrap;
+            const auto text = prKitText(kit, cell, {}, body);
+            for (const auto& paragraph : parseChatMarkdown(source, true)) {
+                for (const auto& run : paragraph.runs) {
+                    if (run.text.empty()) continue;
+                    auto runStyle = textStyle(run.inlineCode ? PrKitTextRole_Mono : PrKitTextRole_Body, tone);
+                    runStyle.wrap = PrKitWrap_Wrap;
+                    const auto span = prKitText(kit, text, {}, runStyle);
+                    ink(span, run.href.empty() ? style.noticeInk : style.linkInk.value_or(look.tabs.selectedFill), true);
+                    if (run.inlineCode) inlineCodeLook(span, false);
+                    const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(run.text));
+                    if (!run.href.empty()) view.selection.link(leaf, run.href);
+                }
+            }
+            view.selection.paragraph(text, selection);
+            view.sessionInfoValues.push_back(text);
+            return text;
+        };
+        for (size_t s = 0; s < sections.size(); ++s) {
+            const auto& section = sections[s];
+            const auto title = label(card, section.title, textStyle(PrKitTextRole_Strong, tone));
+            ink(title, style.noticeInk);
+            view.selection.paragraph(title, selection);
+            // A section stands a line below the one above it, its rows close under its title.
+            if (s) margin(title, pitch);
+            const bool labelled = std::any_of(section.rows.begin(), section.rows.end(),
+                [](const auto& row) { return !row.label.empty(); });
+            if (!labelled) {
+                for (size_t r = 0; r < section.rows.size(); ++r)
+                    margin(value(card, section.rows[r].value), r ? rowGap : style.headingGapLines * pitch);
+                continue;
+            }
+            auto tableStyle = prLayoutStyleDefault();
+            auto box = prLayoutBoxStyleDefault();
+            box.display = PrLayoutDisplay_Table;
+            box.margin[PrRectSide_Top] = px(style.headingGapLines * pitch);
+            tableStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            auto flex = prLayoutFlexStyleDefault();
+            flex.alignSelf = PrLayoutAlignment_Start;
+            tableStyle.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
+            auto tracks = prLayoutTableStyleDefault();
+            tracks.tableLayout = PrLayoutTableLayout_Auto;
+            tableStyle.groups[PrLayoutGroup_Table] = prLayoutTableStyleIntern(tree, &tracks);
+            const auto table = prLayoutTreeFrameElement(tree, card, 0, prLayoutStyleIntern(tree, &tableStyle));
+            auto rowStyle = prLayoutStyleDefault();
+            box = prLayoutBoxStyleDefault();
+            box.display = PrLayoutDisplay_TableRow;
+            rowStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            const auto rowIndex = prLayoutStyleIntern(tree, &rowStyle);
+            for (size_t r = 0; r < section.rows.size(); ++r) {
+                const auto row = prLayoutTreeFrameElement(tree, table, 0, rowIndex);
+                const auto cell = [&](bool name) {
+                    auto cellStyle = prLayoutStyleDefault();
+                    auto cellBox = prLayoutBoxStyleDefault();
+                    cellBox.display = PrLayoutDisplay_TableCell;
+                    padding(cellBox, r ? rowGap : 0, name ? em : 0, 0, 0);
+                    cellStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cellBox);
+                    return prLayoutTreeFrameElement(tree, row, 0, prLayoutStyleIntern(tree, &cellStyle));
+                };
+                const auto name = label(cell(true), section.rows[r].label, textStyle(PrKitTextRole_Body, tone));
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, name));
+                auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+                colors.color = muted;
+                record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+                prLayoutTreeFrameSetStyle(tree, name, prLayoutStyleIntern(tree, &record));
+                view.sessionInfoLabels.push_back(name);
+                value(cell(false), section.rows[r].value);
+            }
+        }
+    }
+
     // With `piece`, only that piece of a long entry (EntryPiece, piecesOf): its paragraphs, and of a paragraph cut
     // between pieces only its own lines or rows, each as the whole entry sets it.
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
@@ -4040,6 +4179,13 @@ struct Builder {
                 return;
             }
         }
+        if (speaker == EntryKind::Notice && source.starts_with("**Session info**")) {
+            const auto sections = chatSessionInfo(source);
+            if (!sections.empty()) {
+                sessionInfo(parent, sections, tone);
+                return;
+            }
+        }
         const auto report = cost ? costReportBlocks(source) : ChatMarkdown{};
         const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&
@@ -4104,6 +4250,22 @@ struct Builder {
                 else if (speaker == EntryKind::AI && tab != nullptr) ++images;
             }
         }
+        // A block's distance from the block above it in the prose column (chatGapAbove): the column puts a paragraph's
+        // blank line (Part::Paragraphs, line_pitch) between every two; after a heading, and from a paragraph into the list
+        // it leads into, the block takes back the part of that line past its own gap.
+        // `block` is what the paragraph put in the column: none for a list's next item, in the list already there.
+        const auto spaceAbove = [&](size_t i, PrLayoutNode block) {
+            if (usage || i == firstParagraph || block == kPrLayoutNodeNone || isQuote(i) || isQuote(i - 1)) return;
+            const auto gap = chatGapAbove(paragraphs, i);
+            const float lines = gap == ChatGap::AfterHeading ? look.transcriptStyle.headingGapLines :
+                gap == ChatGap::LeadIn ? look.transcriptStyle.leadGapLines : 1.f;
+            if (lines >= 1) return;
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, block));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            box.margin[PrRectSide_Top] = px(-(1 - lines) * look.ui.line_pitch * k());
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, block, prLayoutStyleIntern(tree, &record));
+        };
         for (size_t i = firstParagraph; i < endParagraph; ++i) {
             const auto& paragraph = paragraphs[i];
             // The part of the paragraph the piece holds: bytes of its drawn runs, or rows of a table.
@@ -4129,6 +4291,7 @@ struct Builder {
             }
             const bool proseStarts = !prose;
             if (!prose) prose = element(element(column, Part::AssistantMessage), Part::Paragraphs);
+            PrLayoutNode block = kPrLayoutNodeNone;
             const bool quoted = isQuote(i);
             if (quoted != (quote != kPrLayoutNodeNone)) {
                 list = kPrLayoutNodeNone;
@@ -4152,7 +4315,10 @@ struct Builder {
             const auto container = quoted ? quote : prose;
             if (!paragraph.tableRows.empty()) {
                 list = kPrLayoutNodeNone;
-                if (auto table = markdownTable(container, paragraph, tab, sliceFrom, sliceTo)) select(table);
+                if (auto table = markdownTable(container, paragraph, tab, sliceFrom, sliceTo)) {
+                    select(table);
+                    spaceAbove(i, table);
+                }
                 continue;
             }
             const auto em = kit->theme.types[PrKitTextRole_Body].size;
@@ -4162,7 +4328,7 @@ struct Builder {
                 layout.padding.left = em * (look.ui.list_column_em * paragraph.ancestorColumns +
                     (paragraph.depth - 1) * look.transcriptStyle.listGap);
                 if (list == kPrLayoutNodeNone)
-                    list = prKitBox(kit, container, {}, {.gap = look.ui.line_pitch * k() * look.transcriptStyle.listItemGapLines});
+                    block = list = prKitBox(kit, container, {}, {.gap = look.ui.line_pitch * k() * look.transcriptStyle.listItemGapLines});
                 row = prKitBox(kit, list, {}, layout);
                 const auto marker = plainLabel(label(row, paragraph.marker, body));
                 PrKitPlace gutter{};
@@ -4173,6 +4339,7 @@ struct Builder {
                 list = kPrLayoutNodeNone;
             }
             const auto text = prKitText(kit, row, {}, body);
+            if (row == container) block = text;
             if (quoted) quoteLinePitch(text);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
             // A code block cut between pieces ends this one at the line feed before the cut, which the next piece's
@@ -4295,6 +4462,7 @@ struct Builder {
             // A list item's selectable text is its own: the marker (•, 1., 10., a task box) and the space after it are
             // the gutter's, outside the selection, so a double-click, a drag and a copy all leave them out.
             select(text);
+            spaceAbove(i, block);
         }
         if (speaker == EntryKind::AI && !usage && (!entryPiece || entryPiece->index == 0))
             seatReply(column, paragraphs);
@@ -6386,6 +6554,7 @@ struct Builder {
 
     bool pickerInput = false;
     PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
+    std::vector<PrLayoutNode> modalLayers_{};         // the layers centreOverWholeWindow placed this round
     bool transcriptFlush_ = false;   // this round's panel meets the line under the tabs (transcript, flushTop)
 
     // The lock screen (View::lockScreen): one centred card with the lock's title and message, and nothing else of the
@@ -6419,6 +6588,7 @@ struct Builder {
         PrLayoutNode window = element(parent, Part::Window);
         popupParent_ = window;
         view.popups.clear();
+        modalLayers_.clear();
         const auto card = prKitButton(kit, popupLayer(false), {.key = prHashString(sv("lock-screen"), 0)}, {});
         popupShown("lock", card);
         prLayoutTreeFrameSetStyle(tree, card, style(ui, look, Part::MessageCard));
@@ -7200,30 +7370,80 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, layer, prLayoutStyleIntern(tree, &record));
     }
 
-    // Where every popup nexus draws stands (owner, 2026-11-29: "Please make sure \"Disconnected\" is vertically aligned
-    // in the whole screen y middle", "all popups should be that way"): its card centred across and down the whole
-    // window, whatever the window's size and wherever a transcript is scrolled. The layer returned is fixed to the
-    // window's viewport, the band from the strip's bottom to as far above the window's bottom, so its middle is the
-    // window's and it never covers the strip (a terminal tab can still be chosen); put the card in it. With `dim`, the
-    // tab beneath the strip is dimmed behind it (message_card.backdrop_opacity). Prax's dialogs (secretDialog,
-    // accountDialog, serverDialog) take the same middle from typedDialogStyle. Each popup names itself with
-    // popupShown, which is how the window's tests find every one.
+    // THE placement of every modal popup nexus draws (Glenn, 2026-12-03: "I want ALL modal popups to have code that
+    // makes them centered horizontally and vertically across the ENTIRE SCREEN"; before him, 2026-11-29: "Please make
+    // sure \"Disconnected\" is vertically aligned in the whole screen y middle", "all popups should be that way"):
+    // `layer` becomes a box fixed to the window's viewport over the ENTIRE window, (0, 0) to the window's extent, the
+    // strip included, never a band of it (below the strip, the content area, a panel), with its children centred across
+    // and down; whatever the window's size and wherever a transcript is scrolled, a card put in it has its centre at
+    // the window's centre. `passThrough`: the layer itself takes no pointer (its card still does), so the strip beneath
+    // it can still be clicked (a terminal tab can be chosen under the "Disconnected" card); the help sheet's layer,
+    // which takes every input, is not. No modal places itself any other way: each card is put in a layer from here
+    // (popupLayer, the help sheet) and names itself with popupShown, which records the layer it stands in; the popup
+    // test (tests/window/test_popups.cpp) fails a popup whose layer is not one of these, or not the whole window.
+    // Prax's typed dialogs (secretDialog, accountDialog, serverDialog) are placed by Prax's modal, centred over the
+    // whole window by typedDialogStyle; popupShown records Prax's overlay for them and the same test holds them to it.
+    void centreOverWholeWindow(PrLayoutNode layer, bool passThrough) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));
+        auto& group = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, group);
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.display = PrLayoutDisplay_Flex;
+        box.position = PrLayoutPosition_Fixed;
+        box.inset[PrRectSide_Left] = px(0);
+        box.inset[PrRectSide_Top] = px(0);
+        box.inset[PrRectSide_Right] = box.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
+        box.width = px(view.extent.x);
+        box.height = px(view.extent.y);
+        for (auto& side : box.margin) side = px(0);
+        for (auto& side : box.padding) side = px(0);
+        group = prLayoutBoxStyleIntern(tree, &box);
+        auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+        auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+        flex.direction = PrLayoutFlexDirection_Column;
+        flex.alignItems = PrLayoutAlignment_Center;
+        flex.justifyContent = PrLayoutAlignment_Center;
+        flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+        if (passThrough) {
+            auto& colorGroup = record.groups[PrLayoutGroup_Color];
+            auto colors = prLayoutColorStyleRecord(tree, colorGroup);
+            colors.pointerEvents = PrLayoutPointerEvents_None;
+            colorGroup = prLayoutColorStyleIntern(tree, &colors);
+        }
+        prLayoutTreeFrameSetStyle(tree, layer, prLayoutStyleIntern(tree, &record));
+        modalLayers_.push_back(layer);
+    }
+
+    // A modal's layer (centreOverWholeWindow), under the page's window; put the card in it. With `dim`, the tab beneath
+    // the strip is dimmed behind it (message_card.backdrop_opacity); the strip itself is not dimmed (only the dim is
+    // below the strip: the card's place is the whole window's middle).
     PrLayoutNode popupLayer(bool dim) {
         const PrLayoutNode parent = popupParent_ != kPrLayoutNodeNone ? popupParent_ : prLayoutTreeRoot(tree);
-        const float header = std::min(view.headerHeight, view.extent.y / 2);
         if (dim) {
+            const float header = std::min(view.headerHeight, view.extent.y / 2);
             const auto backdrop = element(parent, Part::SelectorLayer);
             fixedLayer(backdrop, header, view.extent.y - header);
             dimBackdrop(backdrop);
         }
         const auto layer = element(parent, Part::SelectorLayer);
-        fixedLayer(layer, header, view.extent.y - 2 * header);
+        centreOverWholeWindow(layer, true);
         return layer;
     }
 
-    // A popup's card, drawn this round, by its kind (View::popups).
+    // A popup's card, drawn this round, by its kind (View::popups), and the layer it stands in: the nearest of its
+    // ancestors that centreOverWholeWindow placed, else Prax's overlay (its typed dialogs), else none (a card placed
+    // some other way, which the popup test fails).
     void popupShown(const char* kind, PrLayoutNode card) {
-        if (card != kPrLayoutNodeNone) view.popups.push_back({kind, card});
+        if (card == kPrLayoutNodeNone) return;
+        const PrLayoutNode overlay = prUiOverlay(ui);
+        PrLayoutNode layer = kPrLayoutNodeNone;
+        for (PrLayoutNode at = card; at != kPrLayoutNodeNone; at = prLayoutNodeParent(tree, at)) {
+            if (std::find(modalLayers_.begin(), modalLayers_.end(), at) != modalLayers_.end() || at == overlay) {
+                layer = at;
+                break;
+            }
+        }
+        view.popups.push_back({kind, card, layer});
     }
 
     // A lone line the window says in its own middle (the dashboard's wait or failure, the connecting word, a terminal
@@ -7656,19 +7876,12 @@ struct Builder {
         // The whole window, the strip included, darkened by help.dim behind the card (Glenn, 2026-12-02: "it does 50%
         // darken the rest of the app", "so greys out everything, even tabs"). It takes no input of its own: while the
         // popup is open every input is helpInput's.
-        const auto layer = helpBox(window, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
-            b.position = PrLayoutPosition_Fixed;
-            b.inset[PrRectSide_Left] = px(0);
-            b.inset[PrRectSide_Top] = px(0);
-            b.inset[PrRectSide_Right] = b.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
-            b.width = px(view.extent.x);
-            b.height = px(view.extent.y);
+        // Placed by centreOverWholeWindow, as every modal is.
+        const auto layer = helpBox(window, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle&, PrLayoutDecorationStyle& d) {
             b.overflowX = b.overflowY = PrLayoutOverflow_Hidden;
-            flex.direction = PrLayoutFlexDirection_Column;
-            flex.alignItems = PrLayoutAlignment_Center;
-            flex.justifyContent = PrLayoutAlignment_Center;
             d.background = prColor16FromColor(faded(rgb(0), help.dimDrawn = sheet.dim));
         }, 100);
+        centreOverWholeWindow(layer, false);
         help.layer = layer;
         // The popup: a card in the window's middle, as wide and tall as what it holds, the margin inside it and the
         // same again around it; taller than the window allows, it scrolls inside (Glenn, 2026-12-02: "Maybe just fit
@@ -7779,6 +7992,7 @@ struct Builder {
         popupParent_ = window;
         view.disconnectedCard = kPrLayoutNodeNone;
         view.popups.clear();
+        modalLayers_.clear();
         view.conversation = kPrLayoutNodeNone;
         view.goalBox = kPrLayoutNodeNone;
         view.controls.clear();
@@ -8066,6 +8280,8 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
             look.transcriptStyle.showTools != askedTranscript.showTools ||
             look.transcriptStyle.codeSizeOffset != askedTranscript.codeSizeOffset ||
             look.transcriptStyle.listItemGapLines != askedTranscript.listItemGapLines ||
+            look.transcriptStyle.headingGapLines != askedTranscript.headingGapLines ||
+            look.transcriptStyle.leadGapLines != askedTranscript.leadGapLines ||
             look.transcriptStyle.listGap != askedTranscript.listGap ||
             look.transcriptStyle.replyWidth != askedTranscript.replyWidth ||
             look.prompt.width != askedPrompt.width)
@@ -8470,6 +8686,42 @@ void closeHelp(View& view) {
     view.help.scrollTo.reset();
 }
 
+const char* openModal(const View& view) {
+    using Dialog = AccountMenuView::Dialog;
+    if (view.help.open) return "help";
+    if (view.secrets && view.secrets->showing()) return "secret";
+    if (view.serverChoice && view.serverChoice->asking()) return "server";
+    if (view.accounts.dialog != Dialog::None) return view.accounts.slotPicker() ? "account_modal" : "account_dialog";
+    if (view.selectorVisible() || view.accountPicker) return "account_selector";   // the model and effort pickers too
+    return nullptr;
+}
+
+bool dismissModal(View& view, PrUi* ui) {
+    const char* kind = openModal(view);
+    if (kind == nullptr) return false;
+    // The sound first, on the key itself: input feedback never waits on the work it starts.
+    view.chirp(view.windowApp.surface.cancelChirp);
+    const std::string_view k = kind;
+    if (k == "help") {
+        closeHelp(view);
+    } else if (k == "secret") {
+        view.secrets->cancel();                     // the request is cancelled, as Prax's close did
+    } else if (k == "server") {
+        view.serverChoice->cancel();                // the server there was stays
+    } else if (k == "account_dialog" || k == "account_modal") {
+        view.accounts.dialog = AccountMenuView::Dialog::None;   // closing one changes nothing
+    } else if (!view.choiceKind.empty() && view.selectorVisible()) {
+        view.choiceKind.clear();                    // the model or effort picker, picker:close: nothing chosen, the draft as it was
+        view.choiceValue.clear();
+    } else if (view.accountAction) {
+        view.accountAction("dismiss");              // the selector's cancel (client/accounts.star): the picker goes
+    } else {
+        view.accountPicker.reset();
+    }
+    if (ui != nullptr) prUiRequestFrame(ui);
+    return true;
+}
+
 namespace {
 
 // The help sheet's scroll, moved by `dy` px (or to an end), within its range.
@@ -8512,8 +8764,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
         // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, any other key
         // and any click do nothing but scroll it.
         if (dismiss) {
-            closeHelp(view);
-            if (ui != nullptr) prUiRequestFrame(ui);
+            dismissModal(view, ui);
             return true;
         }
         const bool plain = modifiers == 0, command = modifiers == style::kCommand;
