@@ -6,6 +6,10 @@ package main
 // network.
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -126,4 +130,36 @@ func TestRegistryRefusesTheStreamingWatchForEveryAI(t *testing.T) {
 			assert.Empty(t, s.runs, "%s %v ran", ai, args)
 		}
 	}
+}
+
+// The registry's cases of the shared refusals (tests/policy/refusal_cases.json): a write an AI lacks the admin mark and
+// the capability for names who grants it and how to ask, in one line; <server> in a case's line is the server
+// directory. Every site the corpus names is one an answerer knows.
+func TestRegistryRefusalCases(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "tests", "policy", "refusal_cases.json"))
+	require.NoError(t, err)
+	var corpus struct {
+		Sites []string `json:"sites"`
+		Cases []struct {
+			Name, Site, Principal, Line string
+			Args                        []string
+		} `json:"cases"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &corpus))
+	require.Equal(t, []string{"way-out", "tool-grants", "registry", "credentials", "secret-ask"}, corpus.Sites)
+	s := registryServer(t)
+	answered := 0
+	for _, c := range corpus.Cases {
+		require.Contains(t, corpus.Sites, c.Site, c.Name)
+		if c.Site != "registry" {
+			continue
+		}
+		answered++
+		s.runs = nil
+		_, err := registryCall(t, s, c.Principal, "work", c.Args)
+		require.Error(t, err, c.Name)
+		assert.Equal(t, strings.ReplaceAll(c.Line, "<server>", s.root), err.Error(), c.Name)
+		assert.Empty(t, s.runs, "%s ran", c.Name)
+	}
+	assert.NotZero(t, answered, "no registry case")
 }

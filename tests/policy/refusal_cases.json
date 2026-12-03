@@ -1,0 +1,70 @@
+{
+ "about": "Every capability refusal names in one line who grants it and how to ask (roadmap fa-refusal-path; Aurora, 2026-12-01: refusals were dead ends). The cases are defined once, here, and each is answered by the code of its site: way-out by tools/capabilities (WayOut, grants_test.go) and src/accounts/way_out.h (accounts_test way_out); tool-grants by tools/capabilities (Refusal); registry by tools/secrets (nexus_registry's permit, registry_permit_test.go); credentials by policy/rules/server/credentials.star through the server's own call (credentials_test refusals, on this file's credentials text); secret-ask by the hub (secrets_test refusal_cases, on its own fixture: session 1 is the AI f, linked to a1 and not a4). Every answerer refuses a case of a site it does not know, so a site no code answers fails every one of them. Each line is one line, and every one ends with the way out's words.",
+ "credentials": "{\"logins\": {\"rowan-claude\": {\"account\": \"rowan-claude\", \"secret\": \"ROWAN_GH_TOKEN\"}}, \"identities\": {\"fleet\": {\"secret\": \"NEXUS_FLEET_SSH_KEY\", \"user\": \"nova\", \"hosts\": [\"hetzner2\", \"intel\"]}}, \"default\": {\"github\": \"rowan-claude\", \"ssh\": [\"fleet\"], \"repos\": {\"robotgamedevelopers/*\": \"read\"}, \"hosts\": [\"hetzner2\"]}, \"ais\": {\"stella\": {\"repos\": {\"robotgamedevelopers/nexus\": \"write\"}, \"hosts\": [\"hetzner2\"]}}}",
+ "sites": ["way-out", "tool-grants", "registry", "credentials", "secret-ask"],
+ "cases": [
+  {
+   "name": "the way out's words",
+   "site": "way-out",
+   "how": "adding the line \"stella reserve.set\" to /srv/nexus/tool-grants",
+   "what": "reserve.set",
+   "line": "the person, or the AI marked admin in ais.json, grants it by adding the line \"stella reserve.set\" to /srv/nexus/tool-grants; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming reserve.set and what you need it for"
+  },
+  {
+   "name": "a tool-grants capability",
+   "site": "tool-grants",
+   "dir": "/srv/nexus",
+   "principal": "stella",
+   "capability": "reserve.set",
+   "line": "requires the reserve.set capability, which stella does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"stella reserve.set\" to /srv/nexus/tool-grants; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming reserve.set and what you need it for"
+  },
+  {
+   "name": "a tool-grants capability with no principal",
+   "site": "tool-grants",
+   "dir": "/srv/nexus",
+   "principal": "",
+   "capability": "fleet.run",
+   "line": "requires the fleet.run capability, which this AI does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"<your AI name> fleet.run\" to /srv/nexus/tool-grants; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming fleet.run and what you need it for"
+  },
+  {
+   "name": "a registry write without the admin mark or its capability",
+   "site": "registry",
+   "principal": "stella",
+   "args": ["machine", "set", "studio", "--address", "10.0.0.9"],
+   "line": "nova-config: machine set requires the registry.machine.set capability, which stella does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"stella registry.machine.set\" to <server>/tool-grants; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming registry.machine.set and what you need it for"
+  },
+  {
+   "name": "a repository write no grant gives",
+   "site": "credentials",
+   "op": "github",
+   "ai": "emma",
+   "target": "robotgamedevelopers/nexus",
+   "write": true,
+   "line": "CREDENTIALS REFUSED: emma may not write robotgamedevelopers/nexus; the person, or the AI marked admin in ais.json, grants it by adding \"robotgamedevelopers/nexus\": \"write\" to default.repos in nexus-config/credentials.json; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming write access to robotgamedevelopers/nexus and what you need it for"
+  },
+  {
+   "name": "a repository read outside an AI's own list",
+   "site": "credentials",
+   "op": "github",
+   "ai": "stella",
+   "target": "mas-bandwidth/rowan-new",
+   "write": false,
+   "line": "CREDENTIALS REFUSED: stella may not read mas-bandwidth/rowan-new; the person, or the AI marked admin in ais.json, grants it by adding \"mas-bandwidth/rowan-new\": \"read\" to ais.stella.repos in nexus-config/credentials.json; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming read access to mas-bandwidth/rowan-new and what you need it for"
+  },
+  {
+   "name": "a host no grant gives",
+   "site": "credentials",
+   "op": "ssh",
+   "ai": "stella",
+   "target": "intel",
+   "write": false,
+   "line": "CREDENTIALS REFUSED: stella may not reach intel; the person, or the AI marked admin in ais.json, grants it by adding \"intel\" to ais.stella.hosts in nexus-config/credentials.json; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming ssh to intel and what you need it for"
+  },
+  {
+   "name": "a secret of an account the AI is not linked to",
+   "site": "secret-ask",
+   "account": "a4",
+   "line": "the account a4 is not linked to the AI of session 1 in ais.json, so its AI may not ask for its secrets; the person, or the AI marked admin in ais.json, grants it by adding \"a4\" to the \"accounts\" of f in ais.json and running nexus-server config reload; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming the account a4 and what you need it for"
+  }
+ ]
+}

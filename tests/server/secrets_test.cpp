@@ -38,6 +38,7 @@
 #include "server/durable.h"
 #include "server/login_life.h"
 #include "leak_scan.h"
+#include "refusal_cases.h"
 #include "server/secret_files.h"
 #include "server/secret_lines.h"
 #include "store/fs.h"
@@ -479,6 +480,29 @@ void codecs() {
 
 // ---- the hub over the server's store ----
 
+// The hub's cases of the shared refusals (tests/policy/refusal_cases.json, site secret-ask): an AI asking for an
+// account it is not linked to is told, in one line, who links it and how to ask. The fixture's session 1 is the AI f,
+// linked to a1 and not a4.
+void refusal_cases() {
+    const test::RefusalCorpus corpus = test::readRefusalCases(NEXUS_REFUSAL_CASES);
+    CHECK(corpus.error.empty());
+    store::MemFs fs;
+    Keeper k;
+    Server s(fs, k);
+    int answered = 0;
+    for (const auto& c : corpus.cases) {
+        CHECK(std::find(corpus.sites.begin(), corpus.sites.end(), c.at("site")) != corpus.sites.end());
+        if (c.at("site") != "secret-ask") continue;
+        ++answered;
+        std::string why;
+        CHECK(!s.hub->askSecret(asker(1, 1), c.at("account"), kToken, "", &why));
+        if (why != c.at("line"))
+            std::fprintf(stderr, "%s:\n got %s\nwant %s\n", c.at("name").c_str(), why.c_str(), c.at("line").c_str());
+        CHECK(why == c.at("line"));
+    }
+    CHECK(answered > 0);
+}
+
 void hub() {
     store::MemFs fs;
     Keeper k;
@@ -515,7 +539,8 @@ void hub() {
         CHECK(sync::isSecretWhy(std::string(sync::kSecretWhyBytes, 'w')) && sync::isSecretWhy(""));
         // An AI asks only for an account it is linked to; nexus itself for any.
         why.clear();
-        CHECK(!s.hub->askSecret(asker(1, 1), "a4", kToken, "", &why) && holds(why, "is not linked"));
+        CHECK(!s.hub->askSecret(asker(1, 1), "a4", kToken, "", &why) && holds(why, "is not linked") &&
+              holds(why, "nexus_bus_send"));
         CHECK(s.store.applied(sync::kSecretIdsClient) == 0 && s.events.replies.empty());
         // An ask: id 1, durable; in the state every window receives; a line in the asker's session.
         CHECK(s.hub->askSecret(asker(1, 1), "a1", kToken, "the login expired", &why));
@@ -1298,6 +1323,7 @@ const Group kGroups[] = {
     {"prompt", prompt, true},
     {"codecs", codecs, true},
     {"hub", hub, true},
+    {"refusal_cases", refusal_cases, true},
     {"files", files, true},
     {"files_crash", files_crash, true},
     {"leak", leak, true},
