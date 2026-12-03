@@ -61,7 +61,10 @@ std::string busPrompt(const BusEnvelope& envelope, const std::function<std::uint
     };
     std::string mark;
     do {
-        mark = hex(draw()) + hex(draw());
+        // Two statements: the operands of + are unsequenced, and MSVC draws the right one first.
+        const std::uint64_t high = draw();
+        const std::uint64_t low = draw();
+        mark = hex(high) + hex(low);
     } while (held(mark));
     const std::string line = "--- " + mark + " ---";
     const std::string& who = envelope.sender;
