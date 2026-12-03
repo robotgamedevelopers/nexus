@@ -311,8 +311,21 @@ function(tlc_test name module cfg expect)
     endif()
     set(models_dir "${PROJECT_SOURCE_DIR}/models")
     set(tlc_script "${PROJECT_SOURCE_DIR}/tests/model/tlc.cmake")
+    # WORKERS unless given: 1 for a reversed witness or a trace check (a few hundred states, its time the JVM's start
+    # and the parse: a second worker adds nothing, and ctest then runs two such checks at once on two cores, 40 s
+    # where one at a time took 65, a bin of 22 on hetzner2, 2026-12-03), 2 for a spec instance.
     if(NOT T_WORKERS)
         set(T_WORKERS 2)
+        set(walk OFF)
+        foreach(option IN LISTS options)
+            if(option MATCHES "WALK|TRACE|TESTS" AND T_${option})
+                set(walk ON)
+            endif()
+        endforeach()
+        if(NOT expect STREQUAL "pass" OR walk OR DEFINED T_SEED OR DEFINED T_FAULTY OR DEFINED T_SIMPLEWALK
+           OR DEFINED T_DATA)
+            set(T_WORKERS 1)
+        endif()
     endif()
     set(label model)
     set(cap 60)
