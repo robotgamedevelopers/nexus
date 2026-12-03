@@ -2,6 +2,7 @@
 // withdrawal and click asks of the shell and which session a click is. A stand-in shell applies the Changes as
 // platform_win.cpp does. Logic only: no window, no time, no OS. Each test names the plant that turns it red.
 
+#include "notice_look.h"
 #include "notice_tray.h"
 
 #include <cstdint>
@@ -143,7 +144,35 @@ void balloonSound() {
     CHECK(kBalloonUser == 0x4 && kBalloonNoSound == 0x10 && kBalloonLargeIcon == 0x20);   // shellapi.h's NIIF_*
 }
 
+// ui_flags.notification_when_active (notice_look.h), the one decision of every platform: off while nexus is active, no
+// banner and no sound; otherwise the banner, with the sound as notification_sound says.
+void noticeLookDecides() {
+    using nexus::noticeLook;
+    CHECK(!noticeLook(true, false, true).banner && !noticeLook(true, false, true).sound);
+    CHECK(noticeLook(true, false, false).banner && noticeLook(true, false, false).sound);
+    CHECK(noticeLook(true, true, true).banner && noticeLook(true, true, true).sound);
+    CHECK(noticeLook(false, true, false).banner && !noticeLook(false, true, false).sound);
+}
+
+// Windows with no banner: the post's icon stands, its balloon is not shown, and one another session left up comes down;
+// the tray, told the balloon is gone, gives a click on the icon to the newest session.
+void noBalloonWhenActive() {
+    nexus::NoticeTray tray;
+    tray.post(1);       // a balloon up for session 1
+    auto change = nexus::withoutBalloon(tray.post(2), false);
+    CHECK(!change.showBalloon && change.clearBalloon && !change.removeIcon);
+    tray.balloonGone();
+    CHECK(tray.iconShown() && tray.balloon() == 0 && tray.iconClicked() == 2);
+    nexus::NoticeTray fresh;
+    change = nexus::withoutBalloon(fresh.post(3), false);
+    CHECK(change.addIcon && !change.showBalloon);
+    change = nexus::withoutBalloon(fresh.post(4), true);
+    CHECK(change.showBalloon && !change.clearBalloon);
+}
+
 int main() {
+    noticeLookDecides();
+    noBalloonWhenActive();
     balloonSound();
     postShowsLatest();
     repostMoves();

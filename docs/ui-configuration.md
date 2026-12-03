@@ -365,7 +365,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `performance_recording` | `true` |
 | `notifications` | `true` |
 | `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
-| `notification_when_active` | `true` (macOS: a banner and sound while nexus is the active app too; off, only the list) |
+| `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
 | `protect_overlay_focus` | `true` |

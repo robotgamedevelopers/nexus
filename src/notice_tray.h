@@ -70,4 +70,16 @@ private:
     bool icon_ = false;     // what the shell holds, as the Changes told it
 };
 
+// A post's change with no balloon when the notice shows no banner (notice_look.h: nexus active and
+// ui_flags.notification_when_active off): the icon still stands and its click still shows the session, and a balloon
+// another session left up is taken down rather than left saying something else. The caller then tells the tray the
+// balloon is gone (balloonGone), as the shell's timeout would.
+inline NoticeTray::Change withoutBalloon(NoticeTray::Change change, bool banner) {
+    if (!banner && change.showBalloon) {
+        change.showBalloon = false;
+        change.clearBalloon = true;
+    }
+    return change;
+}
+
 } // namespace nexus
