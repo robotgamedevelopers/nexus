@@ -248,6 +248,28 @@ Mechanisms taken from pi (earendil-works/pi, MIT), bottom up, each secured befor
 
 <!-- nova-work:client-lock:end -->
 
+## iPhone and iPad: what the macOS window has that they lack
+
+<!-- nova-work:ios-parity:start -->
+
+| feature | done |
+|---|:---:|
+| iPhone header: the tab strip shrinks and scrolls beside the clock, the selection revealed, so the clock never draws over a tab and the frame is never wider than the window (audit 2026-12-03: the clock over Linus and Margaret; a sideways scroll bar) | ❌ |
+| Every modal that Escape closes can be closed by touch on iPhone and iPad (a tap outside the card), so /help is never a trap without a hardware keyboard | ❌ |
+| The window's sound cues on iOS: hold, send, nudge and cancel fire on the press, as the locked prompts-and-sending rules say; ui_audio linked into the app with an audio session that respects the silent switch | ❌ |
+| Held bubbles and drafts survive a quit, a crash and the system ending the app on iOS: composers.txt and kept-drafts.txt wired in main_ios.cpp as in main.cpp | ❌ |
+| Touch forms of the full send, force full send, newline, clear (Command-Delete), stop, hide mode and the model and effort pickers, once the owner rules on them; the hardware keyboard keeps the Mac's chords | ❌ |
+| Code blocks at phone widths keep their indent: no wrap to column 0 and no blank lines from wrapped indentation (a block scrolls sideways or wraps with a hanging indent) | ❌ |
+| Pasted images and files from iPhone and iPad: an upload over the in-app ssh (nexus-receive behind nexus-ios-gate), each image its own rounded bubble as on macOS | ❌ |
+| The "needs you" notification on iPhone and iPad, through the system's notification centre | ❌ |
+| The iOS link's failure line is one short plain line, and names the post-quantum exchange only when that step failed | ❌ |
+| A long email stays inside the account dialog's box on iPad and iPhone | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:ios-parity:end -->
+
 ## Meta-harness
 
 Every harness the same under nexus, proven by one conformance suite; then nova-sprint and the nova-tools pieces move inside nexus a step at a time, each step usable on its own, until there is one application, `nexus`, in client or server mode. Once parity is proven inside nexus, nova-sprint and nova-tools are frozen and archived. Each row's note in [roadmap.sexp](roadmap.sexp) gives the why and the measure.
