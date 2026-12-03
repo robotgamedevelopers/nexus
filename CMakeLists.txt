@@ -311,7 +311,7 @@ add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/ac
     src/sync/hub.cpp src/sync/friend_notes.cpp src/sync/mirror.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp src/sync/notes.cpp
     src/sync/signin.cpp src/sync/redial.cpp src/sync/disconnected.cpp src/sync/dashboards.cpp src/sync/attention.cpp
     src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp src/sync/bus_envelope.cpp
-    src/sync/ledger.cpp)
+    src/sync/ledger.cpp src/sync/terminal_state.cpp)
 target_include_directories(nexus_sync PUBLIC src)
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_sync PUBLIC nexus_model nexus_accounts nexus_wire nexus_policy)
@@ -395,6 +395,22 @@ if(NEXUS_SERVER_PARTS)
     add_library(nexus_harness_update STATIC src/server/harness_update.cpp)
     target_include_directories(nexus_harness_update PUBLIC src)
     target_compile_options(nexus_harness_update PRIVATE ${NEXUS_WARNINGS})
+
+    # The server's terminals (docs/terminals.md): what each terminal action does (src/server/terminal_book.h, pure, the
+    # code models/ServerTerminals.tla's trace check drives), the screens' rows and input modes over Prax's lib/vterm
+    # (src/server/terminal_screen.h), and the shells on pseudoterminals in the server's poll loop
+    # (src/server/terminal_host.h).
+    add_library(nexus_terminal_book STATIC src/server/terminal_book.cpp)
+    target_include_directories(nexus_terminal_book PUBLIC src)
+    target_compile_options(nexus_terminal_book PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_book PUBLIC nexus_sync)
+    add_library(nexus_terminal_host STATIC src/server/terminal_screen.cpp src/server/terminal_host.cpp)
+    target_include_directories(nexus_terminal_host PUBLIC src)
+    target_compile_options(nexus_terminal_host PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_host PUBLIC nexus_terminal_book prax::vterm)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(nexus_terminal_host PRIVATE util)     # forkpty
+    endif()
 
     add_library(nexus_services STATIC src/server/service_process.cpp src/server/service_manifest.cpp)
     target_include_directories(nexus_services PUBLIC src)
@@ -688,7 +704,7 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
         nexus_test_seams_off nexus_house nexus_housekeeping
-        nexus_harness_update_posix)
+        nexus_harness_update_posix nexus_terminal_host)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-roadmap
@@ -768,7 +784,7 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
         nexus_test_seams_off nexus_house nexus_housekeeping
-        nexus_harness_update_posix)
+        nexus_harness_update_posix nexus_terminal_host)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider nexus_house)

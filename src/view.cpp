@@ -1849,7 +1849,10 @@ struct Builder {
             const auto band = element(window, Part::StripRow);
             prKitPlace(kit, band, {.height = prKitPx(notch.bottom), .flex = PrKitFlex_Fixed});
         }
-        const PrLayoutNode row = many || clock || obstructed ? element(window, Part::StripRow) : window;
+        // The + after the last tab, where a window has no Command-T to hand (the iPad's, newTerminalButton): a new
+        // terminal, while one can be opened. It shares a row with the strips.
+        const bool plus = view.newTerminalButton && view.terminals != nullptr && view.terminals->available();
+        const PrLayoutNode row = many || clock || obstructed || plus ? element(window, Part::StripRow) : window;
         if (lanes)
             prKitPlace(kit, row, {.height = prKitPx(std::max(height, notch.bottom)), .flex = PrKitFlex_Fixed});
         PrLayoutNode tabsParent = row;
@@ -1880,8 +1883,14 @@ struct Builder {
             if (!tabs) tabs.reset(prKitTabsCreate());
             if (many && extensions) caption(tabsParent, group, textStyle(PrKitTextRole_BodySmall, kStatusTone));
             strip(tabsParent, tabs.get(), first, end, group, exchanges,
-                  static_cast<PrKitFlex>(!obstructed && (many || clock) && end == model.tab_count() ? PrKitFlex_Fill : PrKitFlex_Fixed));
+                  static_cast<PrKitFlex>(!obstructed && !plus && (many || clock) && end == model.tab_count() ? PrKitFlex_Fill : PrKitFlex_Fixed));
             first = end;
+        }
+        if (plus) {
+            const PrLayoutNode button = prKitButton(kit, tabsParent, {.key = prHashString(sv("new-terminal"), 0),
+                .text = sv("+")}, {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Lg});
+            prKitPlace(kit, button, {.flex = PrKitFlex_Fixed, .align = PrKitAlign_Center});
+            if (prKitActivated(kit, button)) openTerminal();
         }
         if (drop.id) {
             for (std::size_t i = 0; i < model.tab_count(); ++i) {
@@ -2086,6 +2095,9 @@ struct Builder {
             return;
         }
         view.terminals->show(tab.id, window);
+        if (view.terminals->takeCloseAsked(tab.id))
+            shortcut(Shortcut{.key = PrAppKey(0), .modifiers = 0, .command = WindowCommand::CloseTerminal,
+                              .argument = 0});
     }
 
     // The sprint tab: its page fills the window's width and the height below the strip, with no prompt; or, while there
@@ -7129,6 +7141,9 @@ struct Builder {
             prJsonWriterEndObject(w);
         }
         prJsonWriterEndArray(w);
+        // A new terminal can be opened now (Terminals::available): the phone's list offers its New terminal row.
+        prJsonWriterKey(w, sv("terminals"));
+        prJsonWriterBool(w, view.terminals != nullptr && view.terminals->available());
         prJsonWriterKey(w, sv("dismissed"));
         prJsonWriterBool(w, view.dismissedSignIn.has_value());
         prJsonWriterKey(w, sv("goal_active"));
@@ -7250,6 +7265,16 @@ struct Builder {
         const auto selected = view.selection.aiText([&](size_t entry) { return selectedReplyParts(view, entry); });
         view.selection.clear();
         quoteIntoPrompt(view, ui, selected, true);
+    }
+
+    // A new terminal tab, at the end of the terminals, with its shell (Command-T, the strip's + on iOS, the phone's New
+    // terminal row); a shell that cannot start takes its tab away again, having said why.
+    void openTerminal() {
+        if (!view.terminals) return;
+        const auto id = model.add_terminal();
+        HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
+        if (!view.terminals->open(id))
+            model.close_tab(model.active());
     }
 
     void shortcut(const Shortcut& key) {
@@ -7417,12 +7442,7 @@ struct Builder {
                     int(std::floor((look.ui.zoom_max - 1) / look.ui.zoom_step)));
                 break;
             case WindowCommand::OpenTerminal:
-                if (view.terminals) {
-                    const auto id = model.add_terminal();
-                    HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
-                    if (!view.terminals->open(id))
-                        model.close_tab(model.active());
-                }
+                openTerminal();
                 break;
             case WindowCommand::OpenTab: {
                 auto found = view.windowApp.types.find(key.type);
