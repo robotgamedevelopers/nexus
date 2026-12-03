@@ -364,6 +364,8 @@ Every AI set up the same by construction: fleet benches, one nexus executable, s
 | Everything nexus runs folds into the one executable (Go helpers, the Python drivers and their interpreter, the Node driver, stand-ins), and every function is an MCP tool served by it; nexus-ui folds in first | ❌ |
 | A CI check that refuses a new executable | ❌ |
 | ssh and GitHub only through nexus MCP for every AI, admin included; keys and logins chosen centrally (a default for all AIs and a per-AI override, never per repo) | ❌ |
+| Child agents run inside the wall: their Bash and file tools get the AI allow-list wall, with ssh keys, keychain, secrets config, credential helpers and other AIs homes unreadable, agent and credential-helper environment stripped, writes only to the child work dirs and tmp, and secrets only through nexus_secrets exec by scoped name | ❌ |
+| Remote exec built into nexus, no raw ssh for children: nexus_ssh extended with exec, put, get and start, status, stop jobs on a named fleet host, the server holding the credential, with a policy per AI and per child, an audit of every call and secrets injected by name; ships with fn-child-wall, which then denies ssh entirely | ❌ |
 | Every AI set up the same by construction, so nothing is guessed or made up per AI | ❌ |
 | Bus receive, wake and send consistent for every AI, with a shared conformance suite | ❌ |
 | Parity: Muse images | ❌ |
