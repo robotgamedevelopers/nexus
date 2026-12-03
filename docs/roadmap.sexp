@@ -30,9 +30,9 @@
      ("fa-health" "A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora)")
      ("fa-refusal-path" "Every capability refusal names in one line who grants it and how to ask (Aurora)")
      ("fa-sprint-summary" "nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma)")
-     ("fa-jobs-visible" "Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella)")
-     ("fa-return-screen" "After an interruption, one quiet summary: what you left running, who needs a reply, which instruction changed (Stella)")
-     ("fa-on-duty" "Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella)")
+     ("fa-jobs-visible" "Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella; PR 597 gives the ledger of declared work, nexus_own). Left: nexus does not see work started in a code cell or a nexus_ssh job unless the AI declares it, and gives no warning before work is put in a turn-bound cell; put nexus_ssh jobs on the ledger by themselves, or warn")
+     ("fa-return-screen" "After an interruption, one quiet summary: what you left running, who needs a reply, and which earlier message of the same sender a later one follows; nexus lists them in order and never judges which instruction replaced which (Stella; PR 597)")
+     ("fa-on-duty" "Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella; PR 597)")
      ("fa-quiet-peer" "Routine peer-to-peer bus turns do not fill the person's chat (Emma)")
      ("fa-spill" "A tool output too large for the turn is readable inside the AI's own wall (Emma)")
      ("fa-one-home" "One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan)")
@@ -96,21 +96,34 @@
      ("fa-harness-review" "done" "t-fa-harness-review")
      ("fa-asked-again" "done" "t-fa-asked-again")
      ))
-  (:id "t-fa-no-acting" :type :task :title "nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :doing)
+  (:id "t-fa-no-acting" :type :task :title "nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :done
+   :evidence ("tools/sprint/main_test.go: go test -run TestHookInFirstIsTheAIsToMake (nexus_sprint runs only the verb asked, never a hook)" "models/SprintHook.tla WSprintHookAuto witness; tools/sprint/walk_test.go TestTraceWalk"))
   (:id "t-fa-hook-kept" :type :task :title "An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook" :state :doing
    :evidence ("tools/sprint/rehook.go: nexus-sprint rehook, run by the server at each HOOK OK (src/server/bus_listener.h setClaimed, bus_sprint.h SprintDesk::rehook)" "models/SprintHook.tla HookSurvivesRestart: ctest -L model tlc_sprint_hook_spec tlc_sprint_hook_witness_norehook tlc_sprint_hook_trace_seed_* tlc_sprint_hook_trace_faulty_norehook_rejected" "tools/sprint: go test (rehook_test.go, walk_test.go)" "tests/server: bus_sprint_unit_rehook, bus_listener_functional"))
-  (:id "t-fa-nag" :type :task :title "No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553)" :state :doing)
-  (:id "t-fa-long-ssh" :type :task :title "A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds," :state :doing)
-  (:id "t-fa-no-hol" :type :task :title "One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550)" :state :doing)
-  (:id "t-fa-git" :type :task :title "git pull and push work from the project shell, without widening the wall (Johnny; PR 562)" :state :doing)
-  (:id "t-fa-tmp" :type :task :title "The project shell writes /tmp and reaches no socket there (Johnny; PR 563)" :state :doing)
-  (:id "t-fa-ssh-shim" :type :task :title "ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561)" :state :doing)
-  (:id "t-fa-prefix-once" :type :task :title "The startup text arrives once per conversation, not before every bus message (Johnny; PR 551)" :state :doing)
-  (:id "t-fa-restart-notice" :type :task :title "The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554," :state :doing)
-  (:id "t-fa-sent-time" :type :task :title "Every delivered message carries its send time (Emma; PR 556)" :state :doing)
-  (:id "t-fa-backlog" :type :task :title "A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR" :state :doing)
-  (:id "t-fa-durable" :type :task :title "A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its" :state :doing)
-  (:id "t-fa-memory" :type :task :title "An AI's memory is one directory that belongs to the AI and loads at every start, whatever account" :state :doing)
+  (:id "t-fa-nag" :type :task :title "No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553)" :state :done
+   :evidence ("tools/sprint/unseen_test.go: go test -run TestUnseenNamesTheNexusFix TestUnseenThroughCall"))
+  (:id "t-fa-long-ssh" :type :task :title "A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds," :state :done
+   :evidence ("drivers/rpc/test_git_grant.py SshJobs: test_a_run_that_outlives_its_call_is_a_job_and_is_never_stopped, test_the_exit_code_comes_home_from_the_run_or_a_later_wait, test_timeout_seconds_and_the_job_are_checked_before_ssh_runs" "models/SshJob.tla, drivers/rpc/ssh_job_walk.py"))
+  (:id "t-fa-no-hol" :type :task :title "One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550)" :state :done
+   :evidence ("drivers/rpc/test_project_tools.py: test_a_long_call_does_not_hold_the_next_call_on_the_same_connection, test_every_answer_goes_out_whole_and_a_failure_is_still_answered"))
+  (:id "t-fa-git" :type :task :title "git pull and push work from the project shell, without widening the wall (Johnny; PR 562)" :state :done
+   :evidence ("drivers/rpc/test_git_grant.py: Grant.test_every_github_url_goes_to_the_grant, GrantFunctional.test_push_and_fetch_through_the_grant"))
+  (:id "t-fa-tmp" :type :task :title "The project shell writes /tmp and reaches no socket there (Johnny; PR 563)" :state :done
+   :evidence ("drivers/rpc/test_project_tools.py: test_shell_command_writes_the_machine_tmp_and_reaches_none_of_its_sockets, RealWall.test_tmp_is_written_and_none_of_its_sockets_is_reached (needs NEXUS_TEST_SANDBOX)"))
+  (:id "t-fa-ssh-shim" :type :task :title "ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561)" :state :done
+   :evidence ("drivers/rpc/test_project_tools.py: test_ssh_scp_and_sftp_name_nexus_ssh_and_never_run_ssh, RealWall.test_ssh_scp_and_sftp_in_the_wall_name_nexus_ssh_and_git_keeps_its_own_ssh"))
+  (:id "t-fa-prefix-once" :type :task :title "The startup text arrives once per conversation, not before every bus message (Johnny; PR 551)" :state :done
+   :evidence ("drivers/rpc/test_driver.py: test_startup_instructions_once_per_conversation"))
+  (:id "t-fa-restart-notice" :type :task :title "The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554," :state :doing
+   :evidence ("drivers/rpc/test_driver.py: test_well_ended_harness_is_asked_to_end_before_it_is_killed, test_one_that_does_not_end_is_killed, test_a_stopped_turn_is_killed_at_once (against a fake harness; unverified against a signed-in agy, so the row stays open)"))
+  (:id "t-fa-sent-time" :type :task :title "Every delivered message carries its send time (Emma; PR 556)" :state :done
+   :evidence ("tests/store/durable_test.cpp: ctest -R durable_unit_bus_sent_time"))
+  (:id "t-fa-backlog" :type :task :title "A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR" :state :done
+   :evidence ("tests/server/supervisor_test.cpp testBusBacklog: ctest -R supervisor_unit_bus_backlog" "tests/server/bus_mail_walk.cpp, models/BusMail.tla: tlc_bus_mail*"))
+  (:id "t-fa-durable" :type :task :title "A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its" :state :done
+   :evidence ("tests/store/durable_test.cpp: ctest -R durable_unit_native_bus_held" "drivers/claude/test/unit/driver.test.ts: nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave" "drivers/rpc/test_driver.py: test_delivery_takes_the_sent_id" "models/BusMail.tla: tlc_bus_mail*"))
+  (:id "t-fa-memory" :type :task :title "An AI's memory is one directory that belongs to the AI and loads at every start, whatever account" :state :done
+   :evidence ("drivers/claude/test/unit/memory.test.ts: memory written on one account is there after switching to another; a fresh AI gets an empty memory directory that exists, made only by a start" "tests/accounts/accounts_test.cpp: ctest -R accounts_unit_memory accounts_unit_one_home accounts_unit_no_memory"))
   (:id "t-fa-memory-others" :type :task :title "The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses)" :state :todo)
   (:id "t-fa-reconnect" :type :task :title "A closed tool connection reconnects on its own and says so: no hours with every tool dead (Aurora)" :state :doing)
   (:id "t-fa-capacity" :type :task :title "Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees" :state :done
@@ -122,9 +135,12 @@
   (:id "t-fa-sprint-summary" :type :task :title "nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma)" :state :doing)
   (:id "t-fa-quiet-peer" :type :task :title "Routine peer-to-peer bus turns do not fill the person's chat (Emma)" :state :done
    :evidence ("models/PeerTalk.tla PersonTurnNeverPeer, JoinedIsPerson, Surfaces, PeerFolded, FoldKeepsShown, witnesses keeps, busmarks, foldall: tlc_peer_talk, tlc_peer_talk_witness_*" "tests/server/peer_talk_walk.cpp, models/PeerTalkTrace.tla: tlc_peer_talk_trace_seed_*, tlc_peer_talk_trace_faulty_keeps_rejected" "tests/server/supervisor_test.cpp testPeerTalk: supervisor_unit_peer_talk" "tests/store/durable_test.cpp test_peer_reconnect: durable_unit_peer_reconnect" "tests/window/test_input.cpp peerTalkHiddenShowsNothing, peerShownDecides: window_functional_peer_talk" "docs/peer-talk.md"))
-  (:id "t-fa-jobs-visible" :type :task :title "Work an AI owns that nexus cannot see is declared with nexus_own and shown on its ledger with how to stop it (PR 597)" :state :doing)
-  (:id "t-fa-return-screen" :type :task :title "After an interruption, one quiet return summary heads the next turn; none in a fresh conversation (PR 597)" :state :doing)
-  (:id "t-fa-on-duty" :type :task :title "nexus_duty: on duty, available, off duty, set only by the AI; off duty holds mail durably (PR 597)" :state :doing)
+  (:id "t-fa-jobs-visible" :type :task :title "Work an AI owns that nexus cannot see is declared with nexus_own and shown on its ledger with how to stop it (PR 597)" :state :doing
+   :evidence ("models/Ledger.tla LedgerTrue NeverDroppedSilently: tlc_ledger*" "tests/server/ledger_walk.cpp" "docs/coming-back.md, Jobs on other machines: nexus_ssh jobs are not put on the ledger by nexus; the AI declares them"))
+  (:id "t-fa-return-screen" :type :task :title "After an interruption, one quiet return summary heads the next turn; none in a fresh conversation (PR 597)" :state :done
+   :evidence ("tests/server/supervisor_test.cpp: ctest -R supervisor_unit_coming_back" "tests/server/ledger_walk.cpp, models/Ledger.tla SummaryExact SummaryAfterInterruption NoneWhenFresh: tlc_ledger*" "tests/server/pass_walk.cpp, models/LoopPass.tla (WLoopSummaryEveryTurn, WLoopSummaryNever)" "tests/store/durable_test.cpp: ctest -R durable_unit_ledger durable_unit_ledger_text" "drivers/claude/test/unit/driver.test.ts: nexus_own and nexus_duty ask the server, as the last turn, once it keeps a ledger"))
+  (:id "t-fa-on-duty" :type :task :title "nexus_duty: on duty, available, off duty, set only by the AI; off duty holds mail durably (PR 597)" :state :done
+   :evidence ("models/Ledger.tla NoneWhileOff PersonAlwaysGoes AvailableNoSteer OnlyTheAISetsPresence: tlc_ledger*" "tests/server/ledger_walk.cpp" "tests/store/durable_test.cpp: ctest -R durable_unit_ledger" "drivers/claude/test/unit/driver.test.ts: nexus_own and nexus_duty ask the server, as the last turn, once it keeps a ledger"))
   (:id "t-fa-spill" :type :task :title "A tool output too large for the turn is readable inside the AI's own wall (Emma)" :state :todo)
   (:id "t-fa-one-home" :type :task :title "One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's" :state :todo)
   (:id "t-fa-subagent-cwd" :type :task :title "A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny)" :state :todo)
