@@ -9,6 +9,9 @@
 #     panel) or a guarded folder of the home directory (~/Music, ~/Pictures, ~/Library/Mail, ...), but the files that
 #     name them to refuse them or to test that refusal.
 # cmake -DROOT=<source dir> -P tests/wall/privacy_scan.cmake
+# Script mode starts with every policy unset (the old behaviours: no IN_LIST, empty list elements dropped), whatever cmake
+# runs it; the repo's minimum (CMakeLists.txt) makes it read the same on every version.
+cmake_minimum_required(VERSION 3.28)
 if(NOT ROOT)
     message(FATAL_ERROR "privacy_scan: give -DROOT=<the source directory>")
 endif()
