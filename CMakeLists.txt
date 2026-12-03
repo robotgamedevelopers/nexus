@@ -115,9 +115,12 @@ FetchContent_Declare(prax
     # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And a fifth (the fork's slang-stamp,
     # d428e1a3): pr_slang's command outputs a stamp it touches on every run, with the shader header its byproduct, so a
     # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
-    # newer than an unchanged header. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/d428e1a315c7d45863fe04625fd912c1813d5323
-    URL_HASH SHA256=dd30564c7aaff10db86210b4b34359ebec66e1c88961e46051fbc35a4223cccf
+    # newer than an unchanged header. And two for iOS on top (the fork's nexus-uikit-touch-2, fd8a9cdc): a finger's drag
+    # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
+    # bar over the keyboard while nothing is edited. Tested on the iOS 27.2 simulator beside Safari. Prax is not patched
+    # here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd8a9cdcf4297af35a2ee8422a0725a685847341
+    URL_HASH SHA256=048f74f4caf26258eecad3fa8d03776bdc556d050607e57edb3f34f45e33d73b
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)

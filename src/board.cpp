@@ -1163,6 +1163,16 @@ int arrowOf(const PrAppEvent& e, bool plain) {
     return e.keyboard.key == PrAppKey_Up ? -1 : e.keyboard.key == PrAppKey_Down ? 1 : 0;
 }
 
+// A pan's phase from its scroll's: UIKit's recognizer begins, changes, ends, and then coasts as Momentum.
+PanPhase panPhase(PrAppScrollPhase phase) {
+    switch (phase) {
+        case PrAppScrollPhase_Begin: return PanPhase::Begin;
+        case PrAppScrollPhase_End: return PanPhase::End;
+        case PrAppScrollPhase_Momentum: return PanPhase::Coast;
+        default: return PanPhase::Drag;
+    }
+}
+
 // The key as Prax's view reads it. Command-Up and Command-Down go to the top and the bottom; Prax reads Command as
 // Super or Control, and ignores a key held with Alt, so where Command is Alt (Windows and Linux, style::kCommand) they
 // reach it as Home and End.
@@ -1181,7 +1191,9 @@ PrAppEvent forPrax(const PrAppEvent& e) {
 
 // Keys and the wheel go through the scroller (scroll_glide.h), which gives each to Prax's view and moves the page where
 // it went over the next frames; a trackpad's scroll and a press stop that motion where the page shows and go to the
-// view as they are. Returns false for an event the page must not see (a held arrow's repeat).
+// view as they are. With touch pans, a finger's pan (a scroll with a phase) goes to the scroller alone, which moves the
+// page's own scroll as Safari's does on an iPad. Returns false for an event the page must not see (a held arrow's
+// repeat).
 bool PraxBoard::scrollEvent(const PrAppEvent& event) {
     const PrAppEvent e = forPrax(event);
     PrDomElement* s = scroller();
@@ -1207,6 +1219,10 @@ bool PraxBoard::scrollEvent(const PrAppEvent& event) {
                 pixels.scroll.delta = prAppEventScrollPixels(&e, kPrAppScrollLineHeight);
                 scroller_.wheel(page, frameTime_, e.scroll.delta.y > 0 ? 1 : e.scroll.delta.y < 0 ? -1 : 0,
                     [&] { prHtmlViewEvent(view_, &pixels); });
+                return true;
+            }
+            if (touchPans_.load() && e.scroll.phase != PrAppScrollPhase_None && e.scroll.unit == PrAppScrollUnit_Pixel) {
+                scroller_.pan(page, frameTime_, panPhase(e.scroll.phase), e.scroll.delta.y);
                 return true;
             }
             scroller_.interrupt(page, frameTime_);

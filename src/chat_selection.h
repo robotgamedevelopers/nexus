@@ -72,6 +72,10 @@ private:
     std::vector<Range> ranges_;
     PrLayoutTextPosition anchor_{};
     bool dragging_ = false;
+    // A finger's press on a touch screen (PrAppPointerType_Touch): its drag scrolls and selects nothing; it may still
+    // open a link it lifts on, and a double tap quotes (owner, 2026-12-03: "the touch and drag in the output window is
+    // scroll", "not select.", "double tap can select paragraph etc. that's fine -- and then quote.").
+    bool touching_ = false;
     std::string text_;
     std::optional<Quote> quote_;
     void select(PrLayoutTextPosition end);
