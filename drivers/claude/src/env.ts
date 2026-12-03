@@ -1,6 +1,7 @@
 // The environment the harness runs in: the server's, without anything that would make Claude bill an API key or
 // another provider, or use a login other than the account's (account.ts), which is then added. Pure.
 
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import type { Account } from './account.js';
 
 /**
@@ -78,12 +79,53 @@ export function withoutCredentials(env: Readonly<Record<string, string>>): { env
  * writes (owner, 2026-11-30: file access by allow-list): a tool then never reaches for a cache outside the list, as
  * Apple's python3 did writing its bytecode under HOME's Library/Caches. TMPDIR, TMPPREFIX (zsh's here-documents),
  * PYTHONPYCACHEPREFIX and XDG_CACHE_HOME always; Go's and npm's caches only where none is set.
+ *
+ * CLAUDE_CODE_TMPDIR is `claudeTmp` (claudeTmpDir below), Claude's own: it makes its per-session directory there (each
+ * command's output file, the shell's working-directory file), and gives the shell that as TMPDIR, the one a command
+ * sees. Claude uses it only while `<it>/claude-<uid>` fits its socket-path limit (44 bytes), and otherwise falls back
+ * to /tmp/claude-<uid>, which every session of the login shares and the wall neither reads nor writes: there a walled
+ * AI's cat could not fstat its stdout and cc could not make a temporary file (mini-m5, nightly 47096329650).
  */
-export function cacheEnv(env: Readonly<Record<string, string>>, tmp: string): Record<string, string> {
+export function cacheEnv(env: Readonly<Record<string, string>>, tmp: string, claudeTmp: string = tmp): Record<string, string> {
     const out: Record<string, string> = {
         ...env, TMPDIR: tmp, TMPPREFIX: `${tmp}/zsh`, PYTHONPYCACHEPREFIX: `${tmp}/pycache`, XDG_CACHE_HOME: `${tmp}/cache`,
+        CLAUDE_CODE_TMPDIR: claudeTmp,
     };
     out['GOCACHE'] ??= `${tmp}/go-build`;
     if (out['npm_config_cache'] === undefined && out['NPM_CONFIG_CACHE'] === undefined) out['npm_config_cache'] = `${tmp}/npm`;
     return out;
+}
+
+/** The longest `<CLAUDE_CODE_TMPDIR>/claude-<uid>` the pinned Claude uses (its socket-path limit), in bytes. */
+export const kClaudeTmpLimit = 44;
+/** Where the driver makes Claude's own temporary directory (main.ts claudeTmpDir): /tmp, short, with mkdtemp's 0700. */
+export const kClaudeTmpPrefix = '/tmp/nx-';
+
+/** Whether Claude uses `dir` as CLAUDE_CODE_TMPDIR for user `uid`, rather than falling back to /tmp/claude-<uid>. */
+export function claudeTmpFits(dir: string, uid: number): boolean {
+    return Buffer.byteLength(`${dir}/claude-${String(uid)}`) <= kClaudeTmpLimit;
+}
+
+/**
+ * Make Claude's own temporary directory (kClaudeTmpPrefix, mkdtemp's 0700) and name it as the file system resolves it.
+ * On macOS /tmp is a link to /private/tmp, and a walled shell reads nothing but what allowRead names: going through the
+ * link takes a read of /tmp itself, which the wall denies (mini-m5, 2026-12-03: "deny(1) file-read-metadata /tmp"),
+ * so a command could not reach its own directory by the /tmp spelling. Resolved, it never touches the link. Throws,
+ * leaving nothing behind, when the resolved name is too long for Claude to use (claudeTmpFits).
+ */
+export function makeClaudeTmp(uid: number, mkdtemp: (prefix: string) => string = mkdtempSync,
+    realpath: (p: string) => string = realpathSync, remove: (p: string) => void = (p) => { rmSync(p, { recursive: true, force: true }); }): string {
+    const made = mkdtemp(kClaudeTmpPrefix);
+    let real = made;
+    try {
+        real = realpath(made);
+    } catch (e) {
+        remove(made);
+        throw e;
+    }
+    if (!claudeTmpFits(real, uid)) {
+        remove(real);
+        throw new Error(`${real} is too long for Claude's temporary directory (${String(kClaudeTmpLimit)} bytes with claude-<uid>)`);
+    }
+    return real;
 }

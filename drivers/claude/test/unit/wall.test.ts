@@ -567,6 +567,13 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
     // A temporary directory that holds HOME is not written (a test's HOME in /tmp).
     const inTmp = limitOf('/tmp/run/h', '/tmp/run/h/w', '/tmp/run/h/.nexus/c', [], 'darwin', { TMPDIR: '/tmp/run/t' }, '/n/node', (p) => p, () => true);
     assert.deepEqual(inTmp.allowWrite, ['/tmp/run/h/w', '/tmp/run/t']);
+    // Claude's own temporary directory (CLAUDE_CODE_TMPDIR, main.ts claudeTmpDir) is the AI's too, read and written:
+    // each command's stdout is a file there, which cat fstats, and the shell's TMPDIR, where cc makes its files.
+    const claude = limitOf('/Users/me', '/Users/me/w', '/Users/me/.nexus/c', [], 'darwin',
+        { TMPDIR: '/var/t', CLAUDE_CODE_TMPDIR: '/tmp/nx-a1b2c3' }, '/n/node', (p) => p, () => true);
+    assert.deepEqual(claude.allowWrite, ['/Users/me/w', '/var/t', '/tmp/nx-a1b2c3']);
+    assert.ok(claude.allowRead.includes('/tmp/nx-a1b2c3'));
+    assert.ok(!claude.allowRead.includes('/tmp') && !claude.allowWrite.includes('/tmp'), 'never the whole of /tmp');
     // On macOS the reads are an allow-list: everything under / is denied but what allowRead names (kSystemReads).
     assert.deepEqual(inTmp.denyRead, ['/']);
     assert.ok(!inTmp.allowRead.includes('/tmp/run/h') && !inTmp.allowRead.includes('/Users') && !inTmp.allowRead.includes('/System'));

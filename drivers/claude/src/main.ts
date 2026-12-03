@@ -28,7 +28,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { Account } from './account.js';
 import { kModelName, modelAfterStart, startModel } from './catalog.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
-import { cacheEnv, harnessEnv, scrub, withoutCredentials } from './env.js';
+import { cacheEnv, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
 import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } from './wall.js';
@@ -102,10 +102,27 @@ function aiTmp(): string {
     }
     return ownTmp;
 }
+let ownClaudeTmp: string | undefined;
+/**
+ * Claude's own temporary directory for this driver's AI (env.ts cacheEnv, CLAUDE_CODE_TMPDIR): under /tmp as the file
+ * system resolves it (env.ts makeClaudeTmp; on macOS /private/tmp, which the wall can reach), so short
+ * enough that Claude uses it (claudeTmpFits) instead of the login's shared /tmp/claude-<uid>; private (mkdtemp's 0700);
+ * walled to every AI but this one (wall.ts limitOf); made once and removed when the driver exits.
+ */
+function claudeTmpDir(): string {
+    if (ownClaudeTmp === undefined) {
+        const made = makeClaudeTmp(process.getuid?.() ?? 0);
+        ownClaudeTmp = made;
+        process.on('exit', () => { rmSync(made, { recursive: true, force: true }); });
+    }
+    return ownClaudeTmp;
+}
 function startHarness(start: HarnessStart, account: Account): Harness {
     if (start.gitRemote) grant ??= gitGrant(start.gitRemote, env);
+    // The wall grants Claude's own temporary directory as the AI's (wall.ts limitOf reads CLAUDE_CODE_TMPDIR).
     const wall = start.noSandbox ? undefined : wallOptions(account, process.env['HOME'] ?? '', start.cwd, (data) => process.stderr.write(data),
-        egressPort, env, {hook: true}, start.limited, start.keepsOut, start.writeDirs, start.readDirs, start.memoryDir, start.claudePath);
+        egressPort, {...env, CLAUDE_CODE_TMPDIR: claudeTmpDir()}, {hook: true}, start.limited, start.keepsOut, start.writeDirs,
+        start.readDirs, start.memoryDir, start.claudePath);
     if (grant && wall?.sandbox.network) {
         Object.assign(wall.sandbox.network, {allowUnixSockets: grant.sockets});
         wall.sandbox.filesystem?.allowRead?.push(join(kDriverDir, 'bin/git-remote-nexusgit'));
@@ -131,7 +148,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     if (wall) childEnv = hardenedGitEnv(childEnv);
     // A walled AI's temporary files and caches go to its own temporary directory, which the wall writes: no tool
     // reaches for a cache outside the allow-list (env.ts cacheEnv).
-    if (wall) childEnv = cacheEnv(childEnv, aiTmp());
+    if (wall) childEnv = cacheEnv(childEnv, aiTmp(), claudeTmpDir());
     // A walled AI's commands get none of the credentials in nexus-server's environment (env.ts isCredentialVariable).
     if (wall) {
         const kept = withoutCredentials(childEnv);

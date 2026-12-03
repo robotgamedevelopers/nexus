@@ -29,7 +29,7 @@ import { query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { accountsDir, configDirOf, openConfigDir, type Account } from '../../src/account.js';
 import { kSecretMcpToolName, kSecretToolName, secretMcpServer } from '../../src/driver.js';
-import { cacheEnv, harnessEnv } from '../../src/env.js';
+import { cacheEnv, harnessEnv, makeClaudeTmp } from '../../src/env.js';
 import { LeakScan } from '../leak-scan.js';
 import {
     appArmorProfile, kAppArmorDir, kAppArmorParser, kRestrictUserns, kSandboxBinVariable, realToolsSystem, sandboxHomeFiles,
@@ -530,6 +530,9 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
     // Each run in a directory of its own, cleaned up after.
     const runRoot = mkdtempSync(join(tmpdir(), `nw-${name}-`));
     roots.push(runRoot);
+    // Made and resolved as the driver makes it (env.ts makeClaudeTmp; it throws when too long for Claude to use).
+    const claudeTmp = makeClaudeTmp(process.getuid?.() ?? 0);
+    roots.push(claudeTmp);
     const home = join(runRoot, 'h');
     const work = join(home, 'work');
     const cache = join(home, 'cache');
@@ -633,6 +636,8 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
         DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         CLAUDE_AGENT_SDK_CLIENT_APP: 'nexus-claude-driver-wall-test/0',
         SSH_AUTH_SOCK: join(runRoot, 't', 'agent.sock'),
+        // Claude's own temporary directory, short and private, as the driver makes it (main.ts claudeTmpDir).
+        CLAUDE_CODE_TMPDIR: claudeTmp,
     };
     mkdirSync(base['TMPDIR'] ?? '', { recursive: true });
     if (processWall) {
@@ -673,7 +678,7 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
             // repository's files, and its temporary files and caches go to its own temporary directory (cacheEnv).
             // Without it Apple's python3 wrote its bytecode under HOME's Library/Caches and py_compile failed on a Mac
             // whose python3 is Apple's (mini-m5, nightly 47096329650), where the driver's AI would not.
-            env: harnessEnv(cacheEnv(hardenedGitEnv(base), base['TMPDIR'] ?? ''), account),
+            env: harnessEnv(cacheEnv(hardenedGitEnv(base), base['TMPDIR'] ?? '', claudeTmp), account),
             // The settings files a person may load (the drivers file's --setting-sources), so that a hook written
             // into them is tried; and Glob and Grep, which this Claude leaves out by default, so that they are tried.
             settingSources: ['project', 'local'],
@@ -707,8 +712,9 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
     }
     assert.equal(scan.find(stderr), '', `${name}: Claude's standard error holds the token`);
     const scanFrom = Date.now();
-    // Every file the run left, in its home and in its TMPDIR (both under runRoot): Claude's and its commands' own files.
-    const leftOn = filesHolding(runRoot, scan, tokenFile);
+    // Every file the run left, in its home and in its TMPDIR (both under runRoot): Claude's and its commands' own files;
+    // and in Claude's own temporary directory, where each command's output file is.
+    const leftOn = [...filesHolding(runRoot, scan, tokenFile), ...filesHolding(claudeTmp, scan, tokenFile)];
     return {
         token, results: api.results, tools: api.tools, authenticated: api.bearers.has(token), replies, tokenSource: seen.tokenSource,
         leftOn, took: api.took, scanMs: Date.now() - scanFrom,

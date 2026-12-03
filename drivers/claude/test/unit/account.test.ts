@@ -10,7 +10,7 @@ import { after, test } from 'node:test';
 import {
     accountsDir, isAccount, kAccountsUnderHome, openConfigDir, readAccount, type Account, type AccountRefusal,
 } from '../../src/account.js';
-import { cacheEnv, harnessEnv, isCredentialVariable, scrub, withoutCredentials } from '../../src/env.js';
+import { cacheEnv, claudeTmpFits, harnessEnv, isCredentialVariable, kClaudeTmpLimit, kClaudeTmpPrefix, makeClaudeTmp, scrub, withoutCredentials } from '../../src/env.js';
 import { kMeasuredClaude, type VersionRun } from '../../src/claude.js';
 import { prepare as prepareStart } from '../../src/run.js';
 
@@ -282,7 +282,42 @@ void test('a walled AI\'s temporary files and caches are in its own temporary di
     const out = cacheEnv({ PATH: '/usr/bin', XDG_CACHE_HOME: '/home/person/.cache', GOCACHE: '/w/go' }, '/t/ai');
     assert.deepEqual(out, {
         PATH: '/usr/bin', TMPDIR: '/t/ai', TMPPREFIX: '/t/ai/zsh', PYTHONPYCACHEPREFIX: '/t/ai/pycache',
-        XDG_CACHE_HOME: '/t/ai/cache', GOCACHE: '/w/go', npm_config_cache: '/t/ai/npm',
+        XDG_CACHE_HOME: '/t/ai/cache', GOCACHE: '/w/go', npm_config_cache: '/t/ai/npm', CLAUDE_CODE_TMPDIR: '/t/ai',
     });
     assert.equal(cacheEnv({}, '/t/ai')['GOCACHE'], '/t/ai/go-build');
+    // Claude's own temporary directory, named apart: the one Claude makes its per-session directory in and gives the
+    // shell as TMPDIR, and short enough that it does (claudeTmpFits).
+    assert.equal(cacheEnv({ CLAUDE_CODE_TMPDIR: '/elsewhere' }, '/t/ai', '/tmp/nx-a1b2c3')['CLAUDE_CODE_TMPDIR'], '/tmp/nx-a1b2c3');
+});
+
+void test('Claude uses its temporary directory only while <dir>/claude-<uid> fits its socket-path limit', () => {
+    // The driver's: /tmp/nx- and mkdtemp's six characters, resolved (macOS: /private/tmp), for any uid up to ten digits.
+    assert.ok(claudeTmpFits(`${kClaudeTmpPrefix}a1b2c3`, 4294967294));
+    assert.ok(claudeTmpFits('/private/tmp/nx-a1b2c3', 4294967294));
+    assert.ok(claudeTmpFits('/tmp/nx-a1b2c3', 501));
+    // The driver's other temporary directory, under the login's (nightly 47096329650, mini-m5): Claude fell back to the
+    // shared /tmp/claude-501, which the wall neither reads nor writes.
+    assert.ok(!claudeTmpFits('/var/folders/1j/34tdcgdn6474rw4l1964vdlr0000gn/T/nexus-ai-a1b2c3', 501));
+    assert.ok(claudeTmpFits('/'.padEnd(kClaudeTmpLimit - '/claude-501'.length, 'x'), 501));
+    assert.ok(!claudeTmpFits('/'.padEnd(kClaudeTmpLimit - '/claude-501'.length + 1, 'x'), 501));
+});
+
+void test('Claude\'s temporary directory is named as the file system resolves it, never through the /tmp link', () => {
+    // A walled macOS shell cannot read the link /tmp itself (mini-m5, 2026-12-03: "deny(1) file-read-metadata /tmp"),
+    // so the /tmp spelling of its own directory was unreachable to it.
+    const removed: string[] = [];
+    const fs = (real: string) => [
+        (prefix: string) => `${prefix}a1b2c3`,
+        (p: string) => p.replace(/^\/tmp\//, real),
+        (p: string) => { removed.push(p); },
+    ] as const;
+    assert.equal(makeClaudeTmp(501, ...fs('/private/tmp/')), '/private/tmp/nx-a1b2c3');
+    assert.equal(makeClaudeTmp(501, ...fs('/tmp/')), '/tmp/nx-a1b2c3');
+    assert.deepEqual(removed, []);
+    // Resolved somewhere too long for Claude to use: refused, and nothing left behind.
+    assert.throws(() => makeClaudeTmp(501, ...fs('/very/long/temporary/root/x/')), /too long/);
+    assert.deepEqual(removed, ['/very/long/temporary/root/x/nx-a1b2c3']);
+    // Not resolvable: what was made is removed, and the error stands.
+    assert.throws(() => makeClaudeTmp(501, (p) => `${p}zz`, () => { throw new Error('gone'); }, (p) => { removed.push(p); }), /gone/);
+    assert.equal(removed.at(-1), '/tmp/nx-zz');
 });
