@@ -643,7 +643,7 @@ def github_release(context):
             fill = {"VERSION": version, "COMMIT": commit, "REPOSITORY": repository}
             return {"argv": [fill.get(a, a) for a in argv], "operation": "release " + marker,
                     "access": [{"repository": repository, "writes": True}]}
-    return _refused(repository + " has no release tool Nexus runs (" + ", ".join([m for m, _ in RELEASE_TOOLS]) +
+    return _refused(repository + " has no release tool nexus runs (" + ", ".join([m for m, _ in RELEASE_TOOLS]) +
                     "): a release goes through the repository's own tooling, never a bare tag.")
 
 def github_git(context):
