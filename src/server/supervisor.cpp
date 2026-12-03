@@ -396,7 +396,7 @@ void Supervisor::stopWeaker(Millis now) {
             });
         effect(Effect::What::Notice, readDropped
             ? config_.name + " no longer reads one of its old homes (old_homes), so the turn that was running with it "
-              "readable was stopped; the next turn starts without it."
+              "readable was stopped; it goes on without it."
             : driverAdmin_ && !config_.admin
             ? config_.name + " is no longer admin in ais.json, so the turn that was running with no sandbox was "
               "stopped; it goes on sandboxed."

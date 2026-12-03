@@ -1305,13 +1305,14 @@ void testLimit() {
         rs.message(Hello{1, "h", {"limit"}}, kStart + 1);
         ro = rs.setReads({"/old/b"}, kStart + 2);
         CHECK(rs.phase() == Phase::Stopping && ro.commands.size() == 1 &&
-              contains(ro.commands[0].line, "\"kind\":\"stop\"") && contains(ro.effects[0].text, "old homes"));
+              contains(ro.commands[0].line, "\"kind\":\"stop\"") && !ro.effects.empty() &&
+              contains(ro.effects[0].text, "old homes"));
         ro = rs.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
         CHECK(ended(rs, ro));
-        rs.exited("exited with status 0", kStart + 4);
-        ro = rs.prompt("two", kStart + 5);
-        CHECK(hasArgs(ro, {"--read-dir", "/old/b"}));
-        CHECK(std::find(ro.commands[0].argv.begin(), ro.commands[0].argv.end(), "/old/a") == ro.commands[0].argv.end());
+        ro = rs.exited("exited with status 0", kStart + 4);     // started again for the prompt to go on
+        CHECK(hasArgs(ro, {"--read-dir", "/old/b"}) && !ro.commands.empty());
+        CHECK(!ro.commands.empty() &&
+              std::find(ro.commands[0].argv.begin(), ro.commands[0].argv.end(), "/old/a") == ro.commands[0].argv.end());
         rs.message(Hello{1, "h", {"limit"}}, kStart + 6);
         ro = rs.setReads({"/old/b", "/old/c"}, kStart + 7);
         CHECK(ro.commands.empty() && rs.phase() == Phase::Working);
