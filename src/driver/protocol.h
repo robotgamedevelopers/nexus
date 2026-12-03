@@ -50,6 +50,7 @@ struct Send {
     std::string prompt;
     // The turn opens for the driver's own `wake` (docs/driver-protocol.md, "Waking the AI"): its prompt is the wake's.
     bool wake = false;
+    bool goalCommand = false;  // the hub explicitly requested a native Codex goal
     bool operator==(const Send&) const = default;
 };
 
@@ -106,6 +107,7 @@ struct Steer {
     std::uint64_t turn = 0;
     std::uint64_t id = 0;
     std::string text;
+    bool goalCommand = false;
     bool operator==(const Steer&) const = default;
 };
 

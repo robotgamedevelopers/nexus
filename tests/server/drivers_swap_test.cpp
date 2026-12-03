@@ -198,6 +198,7 @@ struct Image {
     BusRelay::Runner busRun;     // nova-bus, for a send to an AI outside Nexus: none unless a test gives one
     BusRelay::Spawn busSpawn;
     std::string build;           // the build this image runs (Options::build)
+    std::string harness = "claude";
     std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
     std::string from;            // the build the swap adopts from (Drivers::adopt)
     std::vector<std::string> logged;   // the drivers' log lines (Options::logged)
@@ -221,8 +222,8 @@ struct Image {
         o.clock = [] { return kNow; };
         o.machine = "box";
         o.host = &host;
-        o.readTable = [](std::string* text, std::string*) {
-            *text = "driver claude /fake/driver\nai ada claude /work\n";
+        o.readTable = [this](std::string* text, std::string*) {
+            *text = "driver " + harness + " /fake/driver\nai ada " + harness + " /work\n";
             return true;
         };
         o.quiet = true;
@@ -309,7 +310,7 @@ struct Run {
         CHECK(contains(starting, "is starting"));
         std::vector<std::string> features{"limit"};
         if (nativeBus) features.push_back("native-bus");
-        proc().out += driver::encode(driver::Hello{1, "claude", features}).line;
+        proc().out += driver::encode(driver::Hello{1, image.harness, features}).line;
         proc().out += driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
         CHECK(image.serve());
         CHECK(image.drivers->supervisor(id)->phase() == Phase::Working);
@@ -687,6 +688,41 @@ void testStaleIdle() {
 // A driver adopted mid-turn from the build before runs its turn to the done, every word, nothing written to it; then,
 // idle, it is retired, and a prompt queued while it ends starts the new build's driver.
 void testStaleWorking() {
+    // A working Codex driver from the earlier build may ignore the new field. The person's
+    // command is refused with a visible notice until the replacement can receive it intact.
+    {
+        Run codex;
+        codex.image.harness = "codex";
+        codex.image.build = "a";
+        codex.begin();
+        auto sessions = swapToB(codex);
+        std::string why;
+        CHECK(codex.image.open(codex.fs, codex.host, &sessions, &why));
+        auto before = codex.host.events;
+        codex.send("/goal clear");
+        CHECK(codex.host.events == before);
+        auto* tab = codex.image.store->find(codex.id);
+        CHECK(tab && tab->transcript.size() >= 2);
+        if (tab && tab->transcript.size() >= 2)
+            CHECK(contains(tab->transcript[tab->transcript.size() - 2]->text, "older build"));
+        codex.proc().out += driver::encode(driver::Done{codex.turn, driver::Outcome::Ok, {}, {}}).line;
+        CHECK(codex.image.serve());
+        CHECK(codex.image.serve());  // collect the retiring process
+        CHECK(codex.image.drivers->pid(codex.id) == -1);
+        const auto oldPid = codex.pid;
+        codex.send("/goal clear");
+        codex.pid = codex.image.drivers->pid(codex.id);
+        CHECK(codex.pid > 0 && codex.pid != oldPid);
+        if (codex.pid > 0) {
+            codex.proc().out += driver::encode(driver::Hello{1, "codex", {"limit"}}).line;
+            CHECK(codex.image.serve());
+            auto& lines = codex.proc().got;
+            CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& m) {
+                const auto* send = std::get_if<driver::Send>(&m);
+                return send && send->goalCommand && send->prompt == "/goal clear";
+            }));
+        }
+    }
     Run r;
     r.image.retireAtIdle = std::set<std::string>{"claude"};
     r.image.build = "a";

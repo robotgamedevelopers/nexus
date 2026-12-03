@@ -147,7 +147,7 @@ public:
 
     bool takesSwap(const std::string& hash) override {
         builds::Manifest m;
-        return builds::checkBuild(serverDir_ + "/builds", hash, &m).is_ok() && nexus::server::takesSwap(m.formats);
+        return builds::checkBuild(serverDir_ + "/builds", hash, &m).is_ok() && nexus::server::takesSwap(m.formats, kSwapRecordOldest);
     }
 
 private:

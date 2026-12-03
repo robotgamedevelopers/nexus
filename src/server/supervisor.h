@@ -240,7 +240,7 @@ public:
     // if it cannot be written as a protocol line. A prompt lifts the hold that failed starts put on starting drivers.
     // `person` false: the prompt is the server's, not typed by the person (a goal reminder, a bus message): while the
     // credits are held (creditsHeld) it is not taken: nothing changes, and the caller tries it again later.
-    Output prompt(const std::string& text, Millis now, bool person = true);
+    Output prompt(const std::string& text, Millis now, bool person = true, bool goalCommand = false);
     // The person queued `text` for later, which the hub has put at the end of the session's queue (any number, of any size):
     // it is taken at once if no turn is open and nothing waits. Like a prompt, it lifts the hold on starting drivers.
     Output queued(const std::string& text, Millis now);
@@ -256,7 +256,7 @@ public:
     // model call) or a follow-up (taken in only when the turn would otherwise settle). Written to the driver when it
     // takes that kind and the turn is open, not stopping and not settled; otherwise it is a prompt (prompt()), waiting
     // for the next turn, with a notice when a steer could not be taken because the driver does not take steers.
-    Output steer(const std::string& text, Millis now);
+    Output steer(const std::string& text, Millis now, bool goalCommand = false);
     // Another AI's message (sync/bus_peer.h busPrompt), which the server is not the person: into the running turn when
     // its driver takes a message there and nothing waits ahead of it, else after what waits, never ahead of an older
     // message (Emma, 2026-12-01: a reply jumped ahead of older broadcasts; models/BusMail.tla InOrder). Held, as
@@ -418,6 +418,7 @@ public:
         std::uint64_t id = 0;
         bool followUp = false;
         std::string text;
+        bool goalCommand = false;
         bool operator==(const Written&) const = default;
     };
     const std::vector<Written>& written() const { return written_; }
@@ -554,7 +555,7 @@ private:
     void receive(const driver::DriverMessage& message, Millis now);
     void flush();
     void cutOpen();
-    Output into(const std::string& text, bool followUp, Millis now, bool person = true);
+    Output into(const std::string& text, bool followUp, Millis now, bool person = true, bool goalCommand = false);
     // The queue's head, joined by `join` within the hub's text limit, written into the open turn as one steer, when the
     // driver takes it there now and nothing waits ahead of it (a prompt given back waits first, and the queue after it:
     // models/TakeQueue.tla QueuedOnceInOrder). Whether it was.
@@ -571,6 +572,7 @@ private:
     // A system prompt (the server's kInterruptedPrompt, or a driver's wake) first among the waiting prompts: durable,
     // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
     void putFirst(std::string prompt);
+    void popWaiting();
     // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.
     void abandon(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});
     void end(const std::string& why, Millis now, const std::string& code = {}, const std::string& cause = {});

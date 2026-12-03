@@ -1,5 +1,6 @@
 """Vendor session protocols. Each invocation owns one provider process and one Nexus turn."""
 
+import asyncio
 import base64
 import os
 import re
@@ -11,6 +12,7 @@ import logging
 from datetime import datetime
 
 from .catalog import acp_catalog, acp_option, acp_values, discover
+from .codex_goal import CodexGoal, goal_request
 from .codex_account import PERSONAL_PAID_PLANS
 from pathlib import Path
 
@@ -627,6 +629,11 @@ async def codex(rpc, turn):
     turn.sid = sid
     turn.session_model = turn.model
     turn.agents = CodexAgents(sid)
+    from .driver import emit
+    rpc.goal = turn.goal = CodexGoal(sid, emit)
+    snapshot = await rpc.call("thread/goal/get", {"threadId": sid}, optional=True)
+    if isinstance(snapshot, dict) and "goal" in snapshot:
+        turn.goal.answer("thread/goal/get", snapshot, 0)
     await codex_prompt(rpc, turn)
 
 
@@ -637,7 +644,26 @@ async def codex_prompt(rpc, turn):
     that ends during the turn has its result gathered too (codex_gather), and held for a wake after the turn unless the
     AI waits for it: a wait_agent call that completes takes what was gathered before it, the agents' final answers in
     its mailbox (fixtures/codex-0.167.2-subagent-interrupt-wait.json); models/RpcWake.tla, Finish and Taken."""
-    sid, agents = turn.sid, turn.agents
+    sid = turn.sid
+    request = goal_request(turn.prompt, sid) if turn.goal_prompt else None
+    if request is not None:
+        method, params = request
+        try:
+            revision = turn.goal.revision
+            turn.goal.answer(method, await rpc.call(method, params), revision)
+        except Failure as exc:
+            turn.goal.report("goal", state="refused", cause=str(exc))
+            turn.goal_prompt = False
+            return
+        turn.goal_prompt = False
+        tid = await codex_goal_turn_id(rpc, turn, wait=method == "thread/goal/set")
+        if tid:
+            await codex_turn(rpc, turn, tid)
+        return
+    tid = await codex_goal_turn_id(rpc, turn, wait=True)
+    if tid and turn.wake and not turn.results:
+        await codex_turn(rpc, turn, tid)
+        return
     prompt, images = with_images(turn, True)
     results, turn.results = turn.results, {}
     if results:
@@ -646,6 +672,22 @@ async def codex_prompt(rpc, turn):
                   + ("" if turn.wake else "\n\n---\n\n" + prompt))
     opts = {"threadId": sid, "input": [text(prompt)] + [
         {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"} for _, kind, data in images]}
+    # A resumed or kept thread with an active goal starts its own turn. A real prompt crossing it belongs
+    # in that turn: never turn/start a second one or send the synthetic wake as user input.
+    # Codex selects the settings for its autonomous turns. turn/steer has no model or effort fields;
+    # preserve the selection until Nexus can send it on the next turn/start below.
+    while tid:
+        try:
+            await rpc.call("turn/steer", {"threadId": sid, "expectedTurnId": tid, "input": opts["input"]})
+        except Failure as exc:
+            if exc.code != "turn-ended":
+                raise
+            # The command was not taken. Consume that turn's output, then deliver the same input once.
+            await codex_turn(rpc, turn, tid)
+            tid = await codex_goal_turn_id(rpc, turn, wait=True)
+        else:
+            await codex_turn(rpc, turn, tid)
+            return
     if turn.model and turn.model != turn.session_model:
         # A model chosen since the host started: Codex runs this turn and those after it on it.
         opts["model"] = turn.model
@@ -654,6 +696,33 @@ async def codex_prompt(rpc, turn):
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turn"]["id"]
     turn.session_model = turn.model
+    await codex_turn(rpc, turn, tid)
+
+
+async def codex_goal_turn_id(rpc, turn, *, wait):
+    """The native turn already adopted, buffered during an RPC, or about to start for the active goal."""
+    if turn.adopt is not None:
+        tid, turn.adopt = turn.adopt, None
+        return tid
+    buffered = any(codex_started(turn, method, params) for method, params in rpc.events)
+    if not buffered and not (wait and turn.goal.active):
+        return None
+    turn.goal.awaiting_start = True
+    try:
+        async with asyncio.timeout(45):
+            while buffered or turn.goal.active:
+                method, params = await rpc.event()
+                tid = codex_started(turn, method, params)
+                if tid:
+                    return tid
+                codex_background(turn, method, params)
+        return None
+    finally:
+        turn.goal.awaiting_start = False
+
+
+async def codex_turn(rpc, turn, tid):
+    sid = turn.sid
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
     # Messages the server writes into the turn go to Codex as they come (fixtures/codex-0.167.2-steer-wait.json).
     await turn.steering(rpc, "turn/steer",
@@ -661,12 +730,7 @@ async def codex_prompt(rpc, turn):
     failure_notice = None
     while True:
         method, params = await rpc.event()
-        if method == "account/rateLimits/updated":
-            codex_quota(turn, params.get("rateLimits"))
-            continue
-        codex_programs(turn, agents, method, params)
-        turn.child_agents(agents.update(method, params))
-        codex_gather(turn, agents, method, params)
+        codex_background(turn, method, params)
         if params.get("threadId") != sid:
             continue
         if method == "item/completed" and params.get("turnId") == tid:
@@ -701,20 +765,33 @@ def codex_gather(turn, agents, method, params):
         turn.results[turn.paths.get(thread, thread)] = "\n".join(said) or f"no result text (status {completed.get('status')})"
 
 
+def codex_background(turn, method, params):
+    if method == "account/rateLimits/updated":
+        codex_quota(turn, params.get("rateLimits"))
+    else:
+        codex_programs(turn, turn.agents, method, params)
+        turn.child_agents(turn.agents.update(method, params))
+        codex_gather(turn, turn.agents, method, params)
+
+
+def codex_started(turn, method, params):
+    if method == "turn/started" and params.get("threadId") == turn.sid:
+        return params["turn"]["id"]
+    return None
+
+
 async def codex_idle(rpc, turn):
     """The app server between turns while sub-agents or programs outlive the last turn, or their results wait for the
     AI (driver.Turn.idle): reads it, counting each one's end and gathering its result (codex_gather). Once none runs
     and there are results, returns the wake's prompt; the results themselves go to the AI with the next turn
     (codex_prompt). models/RpcWake.tla, Wake."""
-    agents = turn.agents
     while not (turn.children == 0 and turn.results):
         method, params = await rpc.event()
-        if method == "account/rateLimits/updated":
-            codex_quota(turn, params.get("rateLimits"))
-            continue
-        codex_programs(turn, agents, method, params)
-        turn.child_agents(agents.update(method, params))
-        codex_gather(turn, agents, method, params)
+        tid = codex_started(turn, method, params)
+        if tid:
+            turn.adopt = tid
+            return "Codex started a turn to continue its goal."
+        codex_background(turn, method, params)
     return woke([f"{path}: {result}" for path, result in turn.results.items()])
 
 

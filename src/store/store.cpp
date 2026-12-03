@@ -198,6 +198,32 @@ void get_working(Reader& r, Driver& d) {
     }
 }
 
+// Native goal provenance is independent of prompt text, including identical neighboring prompts.
+constexpr std::uint8_t kGoalCommands = 0xA7;
+void put_goal_commands(Writer& w, const Driver& d) {
+    if (d.waiting_goals.empty() && !d.goal_turn) return;
+    w.u8(kGoalCommands);
+    w.u8(d.goal_turn);
+    w.u32(std::uint32_t(d.waiting_goals.size()));
+    for (auto pos : d.waiting_goals) w.u32(std::uint32_t(pos));
+}
+
+bool get_goal_commands(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kGoalCommands) return true;
+    const auto turn = extension.u8();
+    const auto count = extension.u32();
+    if (turn > 1 || count > d.waiting.size()) return false;
+    d.goal_turn = turn != 0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto pos = extension.u32();
+        if (pos >= d.waiting.size() || (i && pos <= d.waiting_goals.back())) return false;
+        d.waiting_goals.push_back(pos);
+    }
+    r = extension;
+    return r.ok();
+}
+
 // Optional trailing tag. Older records and snapshots retain their named account as a pin.
 constexpr std::uint8_t kAutoAccount = 0xA2;
 
@@ -256,6 +282,7 @@ void put_change(Writer& w, const Change& c) {
         put_session_account(w, c.driver);
         put_continuation(w, c.driver);
         put_working(w, c.driver);
+        put_goal_commands(w, c.driver);
     } else if (c.kind == Change::Kind::SetInfo) {
         put_info(w, c.info);
         put_info_tail(w, c.info);
@@ -731,6 +758,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_session_account(in, c.driver);
                 get_continuation(in, c.driver);
                 get_working(in, c.driver);
+                if (!get_goal_commands(in, c.driver)) return unreadable(dir_, what, "invalid native goal positions");
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
@@ -820,7 +848,8 @@ Bytes Store::encode_snapshot() const {
         put_auto_account(frame, t.info);
         put_goal(frame, t.info);
         put_closed(frame, t.info);
-        put_working(frame, t.driver);   // last: an older reader skips it without losing the tags before it
+        put_working(frame, t.driver);
+        put_goal_commands(frame, t.driver);
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -908,6 +937,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             get_goal(in, t.info);
             get_closed(in, t.info);
             get_working(in, t.driver);
+            if (!get_goal_commands(in, t.driver)) return unreadable(dir_, what, "invalid native goal positions");
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

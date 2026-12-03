@@ -394,6 +394,7 @@ bool Supervisor::awaitingRotation() const {
 
 void Supervisor::clearContinuation() {
     state_.continuationPrompt.clear();
+    state_.goalTurn = false;
     state_.exhaustedAccounts.clear();
     state_.modelLimitPending = false;
 }
@@ -566,16 +567,19 @@ std::optional<Millis> Supervisor::forgetDue() const {
     return forgetAt_;
 }
 
-Output Supervisor::prompt(const std::string& text, Millis now, bool person) {
+Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool goalCommand) {
     if (!person && creditsHeld()) {
         return finish();    // not taken: the caller tries it again after the reset time (OutOfCredits.tla Held)
     }
-    const Encoded line = encode(sendOf(state_.nextTurn, text));
+    auto send = sendOf(state_.nextTurn, text);
+    send.goalCommand = goalCommand;
+    const Encoded line = encode(send);
     const std::string notSent = "A prompt to " + config_.name + " was not sent: ";
     if (!line.error.empty()) {
         effect(Effect::What::Notice, notSent + sentence(line.error));
     } else {
         effect(Effect::What::Prompt, text);
+        if (goalCommand) state_.waitingGoals.push_back(state_.waiting.size());
         state_.waiting.push_back(text);
         out_.durable = true;
         if (held_) {
@@ -618,7 +622,7 @@ Output Supervisor::stop(Millis now) {
         out_.durable = true;
         advance(now);
     } else if (phase_ == Phase::Starting && !state_.waiting.empty()) {
-        state_.waiting.erase(state_.waiting.begin());
+        popWaiting();
         wakeNext_ = false;
         effect(Effect::What::Stopped, "Stopped.");
         out_.durable = true;
@@ -1027,12 +1031,16 @@ std::vector<std::pair<std::string, std::optional<Millis>>> Supervisor::held(Mill
 // (models/Steering.tla Close, NeverLost).
 void Supervisor::giveBack() {
     std::vector<std::string> back;
+    std::vector<std::uint64_t> goals;
     for (const Written& w : written_) {
         if (!taken(w.id)) {
+            if (w.goalCommand) goals.push_back(back.size());
             back.push_back(w.text);
         }
     }
     if (!back.empty()) {
+        for (auto& pos : state_.waitingGoals) pos += back.size();
+        state_.waitingGoals.insert(state_.waitingGoals.begin(), goals.begin(), goals.end());
         state_.waiting.insert(state_.waiting.begin(), std::make_move_iterator(back.begin()),
             std::make_move_iterator(back.end()));
         out_.durable = true;
@@ -1062,8 +1070,8 @@ void Supervisor::clearSteering() {
     settled_ = false;
 }
 
-Output Supervisor::steer(const std::string& text, Millis now) {
-    return into(text, false, now);
+Output Supervisor::steer(const std::string& text, Millis now, bool goalCommand) {
+    return into(text, false, now, true, goalCommand);
 }
 
 Output Supervisor::followUp(const std::string& text, Millis now) {
@@ -1081,12 +1089,12 @@ Output Supervisor::bus(const std::string& text, Millis now) {
 // fewer than kMaxQueued the harness has not taken in (models/Steering.tla Steer, CanSteer, InTurn); otherwise a prompt
 // for the next turn, which waits however many wait already. A message the person writes is never refused for count or
 // size.
-Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool person) {
+Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool person, bool goalCommand) {
     const bool takes = followUp ? driverFollowsUp_ : driverSteers_;
     if (phase_ == Phase::Working && takes && !settled_ && untaken() < kMaxQueued) {
         const std::uint64_t id = nextWritten_;
         const Encoded line = followUp ? encode(FollowUp{state_.openTurn, id, text})
-                                      : encode(driver::Steer{state_.openTurn, id, text});
+                                      : encode(driver::Steer{state_.openTurn, id, text, goalCommand});
         if (!line.error.empty()) {
             effect(Effect::What::Notice, "A message to " + config_.name + " was not sent: " + sentence(line.error));
             return finish();
@@ -1096,7 +1104,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         // reply shown so far, and the reply after it flows below (Glenn, 2026-11-30; models/SteerPlace.tla Placed).
         flush();
         effect(Effect::What::Prompt, text, state_.openTurn);
-        written_.push_back(Written{id, followUp, text});
+        written_.push_back(Written{id, followUp, text, goalCommand});
         writtenAt_[id] = now;
         command(Command::Kind::Write, {}, line.line);
         if (!person) {
@@ -1108,7 +1116,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         effect(Effect::What::Notice, config_.name + "'s driver does not take a message into a turn that runs (its "
             "hello names no \"steer\"), so this one waits for the next turn.");
     }
-    return prompt(text, now, person);
+    return prompt(text, now, person, goalCommand);
 }
 
 Output Supervisor::refused(const std::string& cause, Millis now) {
@@ -1437,33 +1445,35 @@ void Supervisor::writeNext() {
     // After dropping a harness session, the first send carries the summary before the prompt.
     std::string prefix;
     if (!state_.continuationPrompt.empty()) {
-        if (config_.continuationContext) {
-            prefix = config_.continuationContext();
+        if (!state_.goalTurn) {
+            if (config_.continuationContext) prefix = config_.continuationContext();
+            prefix += "[nexus: Continue the unfinished request below from the point where the provider stopped. "
+                "Use the recorded replies and tool activity as progress. Check the current workspace or external state "
+                "before repeating any operation whose outcome is uncertain. Do not repeat completed work.]\n\n";
         }
-        prefix += "[nexus: Continue the unfinished request below from the point where the provider stopped. "
-            "Use the recorded replies and tool activity as progress. Check the current workspace or external state "
-            "before repeating any operation whose outcome is uncertain. Do not repeat completed work.]\n\n";
         openPrompt_ = state_.continuationPrompt;
     } else {
-        if (state_.summary && config_.summarize) {
+        state_.goalTurn = !state_.waitingGoals.empty() && state_.waitingGoals.front() == 0;
+        if (!state_.goalTurn && state_.summary && config_.summarize) {
             prefix = config_.summarize(state_.waiting.front());
         }
         openPrompt_ = std::move(state_.waiting.front());
-        state_.waiting.erase(state_.waiting.begin());
+        popWaiting();
         wake = std::exchange(wakeNext_, false);
         if (batchBus() || sync::busPrompt(openPrompt_)) {
             out_.busWritten.push_back(openPrompt_);
         }
     }
-    state_.summary = false;
+    if (!state_.goalTurn) state_.summary = false;  // A native operation has no model prompt for the summary.
     // What ended with the driver before this one (noteEndedJobs): told once, plainly, ahead of everything else.
-    if (!endedJobs_.empty()) {
+    if (!state_.goalTurn && !endedJobs_.empty()) {
         prefix = "[nexus: your previous driver ended, and nexus ended the processes it had started with it (" +
             std::exchange(endedJobs_, std::string()) + "). Start again any background work you still need.]\n\n" +
             prefix;
     }
     driver::Send send = sendOf(turn, prefix + openPrompt_);
-    send.wake = wake && prefix.empty();
+    send.wake = wake && prefix.empty() && !state_.goalTurn;
+    send.goalCommand = state_.goalTurn;
     command(Command::Kind::Write, {}, encode(send).line);
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
@@ -1490,7 +1500,7 @@ bool Supervisor::batchBus() {
            size + state_.waiting.front().size() <= 4 * config_.maxEntryBytes) {
         size += state_.waiting.front().size();
         parts.push_back(std::move(state_.waiting.front()));
-        state_.waiting.erase(state_.waiting.begin());
+        popWaiting();
     }
     std::string joined;
     if (parts.size() > 1) {
@@ -1504,7 +1514,7 @@ bool Supervisor::batchBus() {
     if (parts.size() == 1 || !encode(sendOf(state_.nextTurn, joined)).error.empty()) {
         // One alone, or a batch no line could carry: the oldest goes alone, the rest wait in order.
         for (std::size_t i = parts.size(); i-- > 1;) {
-            state_.waiting.insert(state_.waiting.begin(), std::move(parts[i]));
+            putFirst(std::move(parts[i]));
         }
         openPrompt_ = std::move(parts.front());
         return false;
@@ -1679,10 +1689,17 @@ void Supervisor::recover(Millis now) {
     advance(now);
 }
 
+void Supervisor::popWaiting() {
+    state_.waiting.erase(state_.waiting.begin());
+    std::erase(state_.waitingGoals, std::uint64_t(0));
+    for (auto& pos : state_.waitingGoals) --pos;
+}
+
 // A system prompt first among the waiting prompts, as the wake's is: the AI is sent it as the next turn and its turn
 // shows, and no effect is made, so nothing in the transcript is the person's or a notice (Glenn, 2026-11-30:
 // "standardize this so it follows the other pass \"Please continue\""; Supervisor.tla NoSystemPromptAsPerson).
 void Supervisor::putFirst(std::string prompt) {
+    for (auto& pos : state_.waitingGoals) ++pos;
     state_.waiting.insert(state_.waiting.begin(), std::move(prompt));
     out_.durable = true;
 }
