@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
     };
 
     std::vector<std::string> trace{record()};
-    int ends = 0, drains = 0, sweeps = 0, orphans = 0, spawned = 0;
+    int ends = 0, drains = 0, sweeps = 0, orphans = 0, spawned = 0, leads = 0, seenFirst = 0;
     int lives = 1;
     for (long k = 0; k < steps; ++k) {
         if (drv == "gone") {
@@ -252,8 +252,8 @@ int main(int argc, char** argv) {
         }
         if (r < 3) {
             // A process starts: the harness, or a job under the harness (or under the driver, before the harness
-            // runs), some ignoring SIGTERM; each in the driver's group. A job started that is still attached and in it
-            // leaves it instead (setsid), leading a group of its own.
+            // runs), some ignoring SIGTERM; each in the driver's group. Once p has started, a job still attached and in
+            // the driver's group leaves it instead (setsid), leading a group of its own: p if it is one, else the first.
             const int p = 1 + static_cast<int>(rng.below(3));
             if (!started.contains(p)) {
                 started.insert(p);
@@ -261,9 +261,16 @@ int main(int argc, char** argv) {
                 const pid_t parent = isJob(p) && table.contains(pidOf(3)) ? pidOf(3) : kDriver;
                 table[pid] = ProcRow{pid, parent, kDriver, ++clock, isJob(p) ? "zsh" : "claude"};
                 if (isJob(p) && rng.below(2) == 0) ignores.insert(p);
-            } else if (isJob(p) && !led.contains(p) && attached().contains(p)) {
-                table[pidOf(p)].pgid = pidOf(p);
-                led.insert(p);
+            } else {
+                const std::set<int> a = attached(), s = seen();
+                int j = isJob(p) && !led.contains(p) && a.contains(p) ? p : 0;
+                for (int q : {1, 2}) if (j == 0 && !led.contains(q) && a.contains(q)) j = q;
+                if (j != 0) {
+                    table[pidOf(j)].pgid = pidOf(j);
+                    led.insert(j);
+                    ++leads;
+                    seenFirst += s.contains(j) ? 1 : 0;
+                }
             }
         } else if (r < 5) {
             // Under an attached job: the AI runs nexus's own program from its shell (in the job's group), or starts a
@@ -332,7 +339,7 @@ int main(int argc, char** argv) {
         << "Trace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "    " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n=============================================================================\n";
-    std::printf("driver_end_walk: %zu steps, %d drivers, %d ends, %d sweeps, %d drains, %d orphans, %d spared starts\n",
-                trace.size(), lives, ends, sweeps, drains, orphans, spawned);
+    std::printf("driver_end_walk: %zu steps, %d drivers, %d ends, %d sweeps, %d drains, %d orphans, %d spared starts, "
+                "%d setsids (%d seen before)\n", trace.size(), lives, ends, sweeps, drains, orphans, spawned, leads, seenFirst);
     return out ? 0 : 1;
 }
