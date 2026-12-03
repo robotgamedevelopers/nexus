@@ -178,11 +178,9 @@ std::size_t UrlOpener::opened() const {
     return shared_->opened;
 }
 
-UrlOpener::Browser systemBrowser(PrApp* app, std::function<void()> unopened) {
 #if defined(_WIN32)
-    (void)app;
-    (void)unopened;
-    return [](const std::string& url, OpenerCall&) {
+UrlOpener::Browser windowsBrowser(std::function<bool(const std::wstring& url)> shellOpen, std::function<void()> unopened) {
+    return [shellOpen = std::move(shellOpen), unopened](const std::string& url, OpenerCall& call) {
         // COM for ShellExecuteW, started once on this thread (the opener's, never the frame thread) and ended as the
         // thread ends: each CoInitializeEx that succeeded (S_OK or S_FALSE) is balanced by one CoUninitialize.
         struct Com {
@@ -198,8 +196,14 @@ UrlOpener::Browser systemBrowser(PrApp* app, std::function<void()> unopened) {
         };
         thread_local const Com com;
         (void)com;
+        // A link the system did not open brings the window back (main.cpp: openExternal hid it to give the browser
+        // the screen), as on macOS and Linux: never a hidden window waiting for a browser that is not coming.
+        const auto notOpened = [&] {
+            if (unopened) call.borrow(unopened);
+        };
         if (url.size() > static_cast<std::size_t>(INT_MAX)) {
             std::fprintf(stderr, "nexus: a link of %zu bytes is too long and was not opened\n", url.size());
+            notOpened();
             return;
         }
         // Bytes that are not UTF-8 fail the conversion (MB_ERR_INVALID_CHARS), rather than become U+FFFD in a link the
@@ -208,6 +212,7 @@ UrlOpener::Browser systemBrowser(PrApp* app, std::function<void()> unopened) {
                                           nullptr, 0);
         if (n <= 0) {
             std::fprintf(stderr, "nexus: a link of %zu bytes is not UTF-8 and was not opened\n", url.size());
+            notOpened();
             return;
         }
         std::wstring wide(static_cast<std::size_t>(n), L'\0');
@@ -215,15 +220,31 @@ UrlOpener::Browser systemBrowser(PrApp* app, std::function<void()> unopened) {
                                 n) != n) {
             SecureZeroMemory(wide.data(), wide.size() * sizeof(wchar_t));
             std::fprintf(stderr, "nexus: a link of %zu bytes is not UTF-8 and was not opened\n", url.size());
+            notOpened();
             return;
         }
-        const HINSTANCE rc = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        const bool opened = shellOpen(wide);
         SecureZeroMemory(wide.data(), wide.size() * sizeof(wchar_t));
-        if (reinterpret_cast<INT_PTR>(rc) <= 32) {
-            std::fprintf(stderr, "nexus: the system could not open a link of %zu bytes (error %lld)\n", url.size(),
-                         static_cast<long long>(reinterpret_cast<INT_PTR>(rc)));
+        if (!opened) {
+            std::fprintf(stderr, "nexus: the system could not open a link of %zu bytes\n", url.size());
+            notOpened();
         }
     };
+}
+#endif
+
+UrlOpener::Browser systemBrowser(PrApp* app, std::function<void()> unopened) {
+#if defined(_WIN32)
+    (void)app;
+    return windowsBrowser([](const std::wstring& url) {
+        const HINSTANCE rc = ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+            std::fprintf(stderr, "nexus: ShellExecuteW refused a link (error %lld)\n",
+                         static_cast<long long>(reinterpret_cast<INT_PTR>(rc)));
+            return false;
+        }
+        return true;
+    }, std::move(unopened));
 #elif defined(__APPLE__) && TARGET_OS_OSX
     (void)app;
     return [unopened](const std::string& url, OpenerCall& call) {
