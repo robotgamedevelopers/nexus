@@ -580,6 +580,15 @@ if(NEXUS_WINDOW)
     add_test(NAME popups_unit COMMAND nexus_popups_tests)
     set_tests_properties(popups_unit PROPERTIES LABELS unit TIMEOUT 30)
 
+    # Escape out of every modal (view.h kModalKinds, dismissModal): it closes, and plays sounds.cancel once, on the key
+    # event. Over the real frame code as the desktop app builds it, a kit with no window and a fake link; made-up time.
+    add_executable(nexus_modal_escape_tests test_modal_escape.cpp)
+    target_compile_options(nexus_modal_escape_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_modal_escape_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_modal_escape_tests PRIVATE nexus_frame)
+    add_test(NAME modal_escape_unit COMMAND nexus_modal_escape_tests)
+    set_tests_properties(modal_escape_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     if(NEXUS_SERVER_PARTS)
         add_executable(account_picker_trace account_picker_trace.cpp)
         target_compile_options(account_picker_trace PRIVATE ${NEXUS_WARNINGS})

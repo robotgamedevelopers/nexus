@@ -362,6 +362,9 @@ struct FrameHost {
     // strip's presses and the gestures begun there, and the keys bound to choosing a tab, Command-T, Command-W and
     // Command-Escape, and Escape. Everything else is taken and goes nowhere.
     bool disconnectedPasses(const PrAppEvent& e);
+    bool isDismissKey(const PrAppEvent& e) const;   // the policy's ui_keys.dismiss (Escape), no other modifier
+    bool composingInField() const;                  // an input method composes in the focused text field
+    bool dismissLift_ = false;              // the Escape that backed out of a modal is down: its lift is taken too
     bool stripPress_ = false;               // the press under way began in the tab strip, while the card held the tab
     PrUi* ui = nullptr;                     // the window's tree's context, while the window is open; null cuts nothing
     // One round of the window under `root`.

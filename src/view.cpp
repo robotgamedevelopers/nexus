@@ -1088,8 +1088,11 @@ struct Builder {
     void selectorAction(const std::string& action) {
         if (!model.tab_count()) return;
         const auto active = model.active();
-        if (view.dialogVisible && (action == "picker:close" || action == "dismiss"))
-            view.chirp(view.windowApp.surface.cancelChirp);
+        // A key the policy binds to a selector's cancel backs out as Escape does, through the one path (dismissModal).
+        if ((action == "picker:close" || action == "dismiss") && openModal(view) != nullptr) {
+            dismissModal(view, ui);
+            return;
+        }
         if (action == "picker:model" || action == "picker:effort") {
             // Opened by `/model` or `/effort` typed alone, the command was the draft and goes; opened by its key
             // (model_effort_keys), the person's draft stays as it is, and comes back after the choice is applied.
@@ -8430,6 +8433,43 @@ void closeHelp(View& view) {
     view.help.scrollTo.reset();
 }
 
+const char* openModal(const View& view) {
+    using Dialog = AccountMenuView::Dialog;
+    if (view.help.open) return "help";
+    if (view.secrets && view.secrets->showing()) return "secret";
+    if (view.serverChoice && view.serverChoice->asking()) return "server";
+    if (view.accounts.dialog != Dialog::None) return view.accounts.slotPicker() ? "account_modal" : "account_dialog";
+    if (!view.choiceKind.empty() && view.selectorVisible()) return "choice_picker";
+    if (view.selectorVisible() || view.accountPicker) return "account_selector";
+    return nullptr;
+}
+
+bool dismissModal(View& view, PrUi* ui) {
+    const char* kind = openModal(view);
+    if (kind == nullptr) return false;
+    // The sound first, on the key itself: input feedback never waits on the work it starts.
+    view.chirp(view.windowApp.surface.cancelChirp);
+    const std::string_view k = kind;
+    if (k == "help") {
+        closeHelp(view);
+    } else if (k == "secret") {
+        view.secrets->cancel();                     // the request is cancelled, as Prax's close did
+    } else if (k == "server") {
+        view.serverChoice->cancel();                // the server there was stays
+    } else if (k == "account_dialog" || k == "account_modal") {
+        view.accounts.dialog = AccountMenuView::Dialog::None;   // closing one changes nothing
+    } else if (k == "choice_picker") {
+        view.choiceKind.clear();                    // picker:close: nothing chosen, the draft as it was
+        view.choiceValue.clear();
+    } else if (view.accountAction) {
+        view.accountAction("dismiss");              // the selector's cancel (client/accounts.star): the picker goes
+    } else {
+        view.accountPicker.reset();
+    }
+    if (ui != nullptr) prUiRequestFrame(ui);
+    return true;
+}
+
 namespace {
 
 // The help sheet's scroll, moved by `dy` px (or to an end), within its range.
@@ -8472,8 +8512,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
         // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, any other key
         // and any click do nothing but scroll it.
         if (dismiss) {
-            closeHelp(view);
-            if (ui != nullptr) prUiRequestFrame(ui);
+            dismissModal(view, ui);
             return true;
         }
         const bool plain = modifiers == 0, command = modifiers == style::kCommand;
