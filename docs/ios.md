@@ -37,6 +37,14 @@ To see the app in the simulator: `xcrun simctl install booted build-ios-sim/nexu
 `xcrun simctl launch booted com.robotgamedevelopers.nexus`. With `--state FILE` after the identifier it shows a server's
 state file, as `nexus --screenshot --state FILE` draws it on the desktop.
 
+## On an iPhone: Talk to your AIs
+
+On an iPhone the app opens on a menu of your tabs with a microphone at the bottom: say an AI's name and what to
+ask, and the reply comes back on the menu, spoken. Speech is recognized on the phone and sent as an ordinary prompt.
+An AI's own page has the way back, the transcript and the prompt, whose microphone is plain dictation. The form comes
+from the client policy by device idiom; an iPad keeps the desktop's strip. See [voice.md](voice.md) for the form, the
+voice turn, its tests (`ctest -L speech` on a simulator) and how a watch reuses it.
+
 ## Reaching the server
 
 The app reaches nexus-server as the desktop window does: over ssh it runs `nexus-server new` on the server's machine, then
@@ -142,3 +150,16 @@ On the simulator, Features > Face ID > Enrolled, then Matching Face or Non-match
 shell, `xcrun simctl spawn DEVICE notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` and `notifyutil -p
 com.apple.BiometricKit.enrollmentChanged` enroll, and `notifyutil -p com.apple.BiometricKit_Sim.pearl.match` (or
 `.nomatch`) answers.
+
+## For Prax
+
+What nexus works around on iOS, for Prax to take up (Prax stays pinned; nexus does not patch it):
+
+- Studio's window panel pads its content to the safe area but stays the screen's height, so a window of full height
+  runs past the home indicator; and it does not leave room for the on-screen keyboard (`PrAppFrame.keyboard`). nexus
+  builds its window in a box of its own from `PrAppFrame.safeArea` and `keyboard` (src/keyboard_room.h contentBox,
+  FrameHost::buildAbove).
+- A button has no accessibility label: the back chevron on an AI's page should read "Back" to VoiceOver.
+- Text has no ellipsis: nexus shortens a long title from the last layout's measure (src/view.cpp fitPhoneTitle).
+- The UIKit backend sends touches as pointer events with no scrolling, so the menu's scroll is nexus's own
+  (src/finger_scroll.h).
