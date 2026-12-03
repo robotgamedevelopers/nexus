@@ -175,6 +175,14 @@ struct SecretAsk {
     std::vector<std::string> names{};
 };
 
+// The ask card's one line (view.cpp askCard): what is asked, in plain words. The sign-in code's ask carries its line
+// (ui_text.sign_in_code_hint, "Paste the code here"); an AI's ask is the AI's name and its reason, or what it asks for.
+std::string askLine(const SecretAsk& ask);
+// What a paste or a typed value gives once the spaces, line breaks and quote marks around it are cut: a paste that
+// leaves nothing gives nothing (askCard). The sign-in code is cut the same way before it is checked and sent
+// (LinkSignIn::submitCode): a code copied with its quotes still signs in.
+std::string_view askValue(std::string_view text);
+
 // The secret dialog's side of the window, with a server (frame_host.h LinkSecrets over sync/secrets.h SecretPrompt).
 // Our own seam, so that the dialog runs in the headless window tests without a link. The value lives behind it, never in
 // the view.
@@ -886,6 +894,8 @@ struct View {
     std::uint64_t secretShown = 0;              // the request the dialog showed last round (0: none)
     std::size_t vaultSelection = 0;
     PrLayoutNode secretField = kPrLayoutNodeNone;   // its field, as the last round built it
+    bool stillModalOutline = false;             // the modal outline held lit (--ask-code's screenshot), never pulsing
+    bool secretPasted = false;                  // a paste went to its field this round: it gives itself (askCard)
     // Every text field the last round built (the prompt, the find bar's, a dialog's, a native tab's text area), so that a
     // key for the focused one is read as mac mode has it (FrameHost::editKeyTaken). A field that edits a value has no
     // PrTextEditView, so prUiTextEditView cannot tell it from any other focused node.

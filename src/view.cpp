@@ -1379,7 +1379,7 @@ struct Builder {
         if (card == kPrLayoutNodeNone || look.transcriptStyle.modalOutlineWidth <= 0) return;
         // Its own, slower breath (Glenn, 2026-12-02: "make the nexus help thick outline pulse MUCH slower" / "maybe
         // 5X"): the caret's pulse, transcript_style.modal_pulse_slowdown times longer.
-        const bool animate = idleAnimation(view.lastInput);
+        const bool animate = idleAnimation(view.lastInput) && !view.stillModalOutline;
         view.energyAnimating |= animate;
         PipPulse pulse = pipPulse();
         pulse.seconds *= std::max(1.0f, look.transcriptStyle.modalPulseSlowdown);
@@ -1439,6 +1439,28 @@ struct Builder {
         }
     }
 
+    // A selector card as a modal's content (Prax's modal puts it in the window's middle): the /select card's look
+    // (Part::SelectorCard: its fill, corners and type), `widthEm` body-font units wide and never wider than the window
+    // leaves, with the pulsing orange modal outline (modalOutline). With `face`, the card's face is its background
+    // (SelectorBackground: past the card's own box by message_card's extensions), as /select draws it, and the outline
+    // goes on the face, or the face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the
+    // golden outline treatment"); without, the card is its own face, the same padding all round (the ask card).
+    void selectorModalCard(PrLayoutNode card, float widthEm, bool face) {
+        auto record = prLayoutStyleRecord(tree, style(ui, look, Part::SelectorCard));
+        auto& group = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, group);
+        // A modal owns a separate viewport: resolve the card's percentage against the window, not itself.
+        const float side = face ? look.messageCard.sideExtension : 0.0f;
+        const float width = std::min(widthEm * look.ui.body_size * k(),
+            face ? view.extent.x / (1 + 2 * side / 100) : view.extent.x - 2 * look.ui.dialog_margin * k());
+        box.width = box.maxWidth = px(std::max(0.0f, width));
+        if (!face) padding(box, look.ui.bubble_padding_y * k(), look.ui.bubble_padding_x * k(),
+                           look.ui.bubble_padding_y * k(), look.ui.bubble_padding_x * k());
+        group = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
+        modalOutline(face ? element(card, Part::SelectorBackground) : card);
+    }
+
     void accountSelector(PrLayoutNode parent, const std::vector<AccountItem>& items, bool modal = false) {
         if (items.empty()) return;
         // In the window's middle (popupLayer), or, as a modal's content, where Prax's modal puts it.
@@ -1458,23 +1480,13 @@ struct Builder {
             group = prLayoutBoxStyleIntern(tree, &box);
             prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
         }
-        if (modal) {
-            auto record = prLayoutStyleRecord(tree, style(ui, look, Part::SelectorCard));
-            auto& group = record.groups[PrLayoutGroup_Box];
-            auto box = prLayoutBoxStyleRecord(tree, group);
-            // A modal owns a separate viewport: resolve the card's percentage against the window, not itself.
-            const float width = std::min(look.messageCard.selectorWidthEm * look.ui.body_size * k(),
-                view.extent.x / (1 + 2 * look.messageCard.sideExtension / 100));
-            box.width = box.maxWidth = px(width);
-            group = prLayoutBoxStyleIntern(tree, &box);
-            prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
-        }
         view.accountMenu = card;
         // The card's face is its background (SelectorBackground: the fill and the corner, past the card's own box by
         // message_card's extensions), painted over the card's own box; so the modal outline goes on the face, or the
         // face would cover it (Glenn, 2026-12-03: "Please give the select and login pages the golden outline
         // treatment"). Every selector: /select's modal, the signed-out selector, and the model, effort and AI choices.
-        modalOutline(element(card, Part::SelectorBackground));
+        if (modal) selectorModalCard(card, look.messageCard.selectorWidthEm, true);
+        else modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
         bool afterHeading = false;
         for (const auto& item : items) {
@@ -1529,7 +1541,10 @@ struct Builder {
     // is the highlighted one (AccountPicker), and the card goes when the login is there.
 
     void accountPanel(PrLayoutNode parent) {
-        if (view.accounts.slotPicker()) return;
+        // While a value is asked (the sign-in code, a secret) the ask card stands alone: the selector and the sign-in
+        // card go in the round it comes (Glenn, 2026-12-03: "you actually HIDE the select/sign in dialog, then
+        // immediately show this as a full model").
+        if (view.accounts.slotPicker() || asking != nullptr) return;
         const auto& selected = view.windowApp.signInAccount;
         if (view.windowApp.surface.items && !asking) {
             accountSelector(parent, *view.windowApp.surface.items);
@@ -6860,12 +6875,12 @@ struct Builder {
         }
     }
 
-    // The secret dialog (docs/secrets.md), over whatever tab shows: Prax's dialog (a modal card with a title and a
-    // close button), naming the account and what is asked, who asks, and the asker's reason as quoted text; then one
-    // masked field with a press-and-hold preview. Enter sends the value; Escape, the close button or a press
-    // outside the card cancels the request. The value is never in the view: the field shows what Secrets::typed() gives
-    // each round, masked by Prax, and each edit goes back through Secrets::type(). Nothing here waits on the network or
-    // the disk: an answer is one action handed to the link thread (frame_host.h LinkSecrets).
+    // The secret dialog (docs/secrets.md), over whatever tab shows. A value asked for (a secret an AI asks for, the
+    // sign-in code, a vault entry to write) is the ask card (askCard); the vault's other pages (a list of names, a
+    // stored entry, a wait or a message) are Prax's dialog. Escape, or a press outside the card, cancels the request
+    // (dismissModal). The value is never in the view: the field shows what Secrets::typed() gives each round, masked by
+    // Prax, and each edit goes back through Secrets::type(). Nothing here waits on the network or the disk: an answer is
+    // one action handed to the link thread (frame_host.h LinkSecrets), and the card goes the round it is given.
     void secretDialog(PrLayoutNode window) {
         if (asking == nullptr) {
             if (view.secretShown != 0) {
@@ -6873,6 +6888,7 @@ struct Builder {
                 view.secretShown = 0;
             }
             view.secretField = kPrLayoutNodeNone;
+            view.secretPasted = false;
             return;
         }
         const bool fresh = view.secretShown != asking->id;
@@ -6881,6 +6897,11 @@ struct Builder {
             view.secretShown = asking->id;
             view.vaultSelection = 0;
         }
+        if (asking->page == VaultPage::None || asking->page == VaultPage::Write) {
+            askCard(window, fresh);
+            return;
+        }
+        view.secretPasted = false;
         PrKitDialog dialog{};
         dialog.key = prHashString(sv("secret"), 0);
         const std::string title = asking->account + ": " + asking->what;
@@ -6899,66 +6920,110 @@ struct Builder {
             }
             return;
         }
-        if (asking->page != VaultPage::None && asking->page != VaultPage::Write) {
-            view.secretField = kPrLayoutNodeNone;
-            if (!asking->why.empty()) label(body, asking->why, textStyle(PrKitTextRole_Body, PrKitTone_Muted));
-            if (asking->page == VaultPage::Names && !asking->names.empty()) {
-                auto& selected = view.vaultSelection;
-                const auto count = asking->names.size();
-                const auto& keys = view.windowApp.surface.keys;
-                if (uiKey(body, keys.previous)) selected = (selected + count - 1) % count;
-                if (uiKey(body, keys.next)) selected = (selected + 1) % count;
-                for (std::size_t i = 0; i < count; ++i) {
-                    const auto& name = asking->names[i];
-                    const auto button = prKitButton(kit, body, {.key=prHashString(sv(name), asking->id), .text=sv(name)}, {});
-                    if (i == selected) prUiSetFocus(ui, button);
-                    if (prKitActivated(kit, button) || (selected == i && uiKey(body, keys.confirm))) {
-                        const auto picked = name;
-                        view.secrets->openVault("show", picked);
-                        break;
-                    }
+        view.secretField = kPrLayoutNodeNone;
+        if (!asking->why.empty()) label(body, asking->why, textStyle(PrKitTextRole_Body, PrKitTone_Muted));
+        if (asking->page == VaultPage::Names && !asking->names.empty()) {
+            auto& selected = view.vaultSelection;
+            const auto count = asking->names.size();
+            const auto& keys = view.windowApp.surface.keys;
+            if (uiKey(body, keys.previous)) selected = (selected + count - 1) % count;
+            if (uiKey(body, keys.next)) selected = (selected + 1) % count;
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& name = asking->names[i];
+                const auto button = prKitButton(kit, body, {.key=prHashString(sv(name), asking->id), .text=sv(name)}, {});
+                if (i == selected) prUiSetFocus(ui, button);
+                if (prKitActivated(kit, button) || (selected == i && uiKey(body, keys.confirm))) {
+                    const auto picked = name;
+                    view.secrets->openVault("show", picked);
+                    break;
                 }
-            } else if (asking->page == VaultPage::Read) {
-                const auto reveal = prKitButton(kit, body, {.key=prHashString(sv("stored-reveal"), asking->id),
-                    .text=sv(look.words.secret_reveal)}, {});
-                const bool held = !fresh && prUiIsPressed(ui, reveal, 0);
-                label(body, held ? view.secrets->typed() : std::string_view("••••••••"),
-                      textStyle(PrKitTextRole_Body, PrKitTone_Primary));
             }
+        } else if (asking->page == VaultPage::Read) {
+            const auto reveal = prKitButton(kit, body, {.key=prHashString(sv("stored-reveal"), asking->id),
+                .text=sv(look.words.secret_reveal)}, {});
+            const bool held = !fresh && prUiIsPressed(ui, reveal, 0);
+            label(body, held ? view.secrets->typed() : std::string_view("••••••••"),
+                  textStyle(PrKitTextRole_Body, PrKitTone_Primary));
+        }
+    }
+
+    // The ask card (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big entry
+    // dialog.", "so just give me a place to paste that, and then go ENTER", "it's a simple full modal", "as soon as you
+    // paste the code in, the modal disappears"): a full modal, the /select card's modal and face (selectorModalCard), in
+    // the window's middle with the pulsing orange outline; one centred line saying what to paste (askLine) and one long
+    // pill of a field, masked, focused. Nothing else: no title bar, no close button, no "asked by", no reveal. Enter
+    // gives what is typed; a paste gives itself at once; either closes the card in that round, never waiting on the
+    // server (the code goes on in the background; a code the server turns down asks again, LinkSignIn::received).
+    // Escape or a press outside cancels.
+    void askCard(PrLayoutNode window, bool fresh) {
+        const PrLayoutNode body = prKitModal(kit, window, {.key = prHashString(sv("secret"), 0)}, typedDialogStyle().modal);
+        dimDialogBackdrop(body);
+        if (body == kPrLayoutNodeNone) {
+            view.secretField = kPrLayoutNodeNone;
+            view.secretPasted = false;
+            if (!fresh) view.secrets->cancel();
             return;
         }
-        if (asking->page != VaultPage::Write)
-            label(body, asking->asker.empty() ? std::string(look.words.secret_requested_by_app) : uiFormat(look.words.secret_requested_by, {{"asker", asking->asker}}),
-              textStyle(PrKitTextRole_BodySmall, PrKitTone_Muted));
-        if (!asking->why.empty()) {
-            label(body, "“" + asking->why + "”", textStyle(PrKitTextRole_Body, PrKitTone_Primary));
-        }
+        popupShown("secret", body);
+        selectorModalCard(body, look.messageCard.askWidthEm, false);
+        auto line = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
+        line.wrap = PrKitWrap_Wrap;
+        label(body, askLine(*asking), line);
         const bool enter = uiKey(body, view.windowApp.surface.keys.confirm);
         PrKitTextField field{};
         field.key = prHashString(sv("secret-field"), 0);
         const std::string_view typed = view.secrets->typed();
         field.text = sv(typed);
         field.inputKind = PrAppTextInputKind_Password;
-        const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{});
+        const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{.size = PrKitControlSize_Lg});
+        askPill(edit);
         view.secretField = edit;
         view.textFields.push_back(edit);
-        if (prUiFocus(ui) != edit) {
-            prUiSetFocus(ui, edit);
-        }
+        if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
         PrStringView changed{};
+        bool pasted = false;
         if (prKitTextChanged(kit, edit, &changed)) {
             view.secrets->type(std::string_view(changed.data, changed.size));
+            pasted = view.secretPasted;
         }
-        const auto reveal = prKitButton(kit, body, {
-            .key = prHashString(sv("secret-reveal"), asking->id),
-            .text = sv(look.words.secret_reveal)
-        }, {});
-        if (!fresh && prUiIsPressed(ui, reveal, 0)) {
-            label(body, view.secrets->typed(), textStyle(PrKitTextRole_Body, PrKitTone_Primary));
-        }
-        if (enter) {
+        view.secretPasted = false;
+        // A paste that leaves nothing to give (empty, or spaces and quotes alone) gives nothing.
+        if ((enter || pasted) && !askValue(view.secrets->typed()).empty()) {
             view.secrets->submit();
+            prKitSetOpen(kit, window, false);   // gone this round: the answer is on its way, nothing waits for it
+            view.secretShown = 0;
+            view.secretField = kPrLayoutNodeNone;
+            promptAnotherRound(body);           // and another round now, without it: this frame draws no card
         }
+    }
+
+    // The ask card's field: one long pill across the card (its ends round, its height's half), in the prompt's fill and
+    // border (prompt_style), with a line of room for the value.
+    void askPill(PrLayoutNode edit) {
+        const float height = kit->theme.types[PrKitTextRole_Body].lineHeight + 2 * look.ui.bubble_padding_y * k() / 2;
+        PrKitPlace place{};
+        place.width = prKitPercent(100);
+        place.height = prKitPx(height);
+        place.margin.top = look.messageCard.headingGap * kit->theme.types[PrKitTextRole_Body].lineHeight;
+        place.align = PrKitAlign_Stretch;
+        prKitPlace(kit, edit, place);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, edit));
+        auto& group = record.groups[PrLayoutGroup_Decoration];
+        auto decoration = prLayoutDecorationStyleRecord(tree, group);
+        decoration.background = prColor16FromColor(rgb(look.prompt.fill));
+        for (int side = 0; side < PrRectSide_Count; ++side) {
+            decoration.borderColor[side] = prColor16FromColor(rgb(look.prompt.border));
+            decoration.borderStyle[side] = PrDrawBorderStyle_Solid;
+        }
+        decoration.outlineWidth = prLayoutUnitFromPx(0);
+        radius(decoration, height / 2);
+        group = prLayoutDecorationStyleIntern(tree, &decoration);
+        auto& boxGroup = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, boxGroup);
+        for (auto& b : box.border) b = prLayoutUnitFromPx(look.ui.prompt_border_width);
+        box.padding[PrRectSide_Left] = box.padding[PrRectSide_Right] = px(height / 2);
+        boxGroup = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, edit, prLayoutStyleIntern(tree, &record));
     }
 
     // Both the window root and the detached account menu surface use these same policy bindings.
@@ -9163,6 +9228,33 @@ bool openHelp(View& view) {
 void closeHelp(View& view) {
     view.help.open = false;
     view.help.scrollTo.reset();
+}
+
+std::string askLine(const SecretAsk& ask) {
+    std::string line = !ask.why.empty() ? ask.why : ask.account.empty() ? ask.what : ask.account + ": " + ask.what;
+    return ask.asker.empty() ? line : ask.asker + ": " + line;
+}
+
+std::string_view askValue(std::string_view text) {
+    const auto cut = [](std::string_view t) {
+        while (!t.empty() && (t.front() == ' ' || t.front() == '\t' || t.front() == '\r' || t.front() == '\n')) t.remove_prefix(1);
+        while (!t.empty() && (t.back() == ' ' || t.back() == '\t' || t.back() == '\r' || t.back() == '\n')) t.remove_suffix(1);
+        return t;
+    };
+    text = cut(text);
+    // A pair of quote marks around it: straight, curly or a backtick, as a copy from a page or a chat brings them.
+    static constexpr std::pair<std::string_view, std::string_view> kQuotes[] = {
+        {"\"", "\""}, {"'", "'"}, {"`", "`"}, {"\xe2\x80\x9c", "\xe2\x80\x9d"}, {"\xe2\x80\x98", "\xe2\x80\x99"}};
+    for (bool again = true; again;) {
+        again = false;
+        for (const auto& [open, close] : kQuotes) {
+            if (text.size() >= open.size() + close.size() && text.starts_with(open) && text.ends_with(close)) {
+                text = cut(text.substr(open.size(), text.size() - open.size() - close.size()));
+                again = true;
+            }
+        }
+    }
+    return text;
 }
 
 const char* openModal(const View& view) {
