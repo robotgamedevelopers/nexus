@@ -400,6 +400,10 @@ if(NEXUS_WINDOW)
         -P "${PROJECT_SOURCE_DIR}/tests/policy/group_close.cmake")
     set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_input COMMAND nexus_input_tests)
+    # A heading sits close over what it heads in a reply and in the /info card, which is an aligned grid
+    # (view.cpp spaceAbove, sessionInfo); it prints each gap, before and after 2026-12-03.
+    add_test(NAME window_functional_markdown_spacing COMMAND nexus_input_tests --markdown-spacing)
+    set_tests_properties(window_functional_markdown_spacing PROPERTIES LABELS functional TIMEOUT 60)
     add_test(NAME window_functional_reply_measure COMMAND nexus_input_tests --reply-measure)
     set_tests_properties(window_functional_reply_measure PROPERTIES LABELS functional TIMEOUT 60)
     # Sent bubbles of 2-4 lines use the narrowest width that keeps that line count.
@@ -579,6 +583,15 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_popups_tests PRIVATE nexus_frame)
     add_test(NAME popups_unit COMMAND nexus_popups_tests)
     set_tests_properties(popups_unit PROPERTIES LABELS unit TIMEOUT 30)
+
+    # Escape out of every modal (view.h kModalKinds, dismissModal): it closes, and plays sounds.cancel once, on the key
+    # event. Over the real frame code as the desktop app builds it, a kit with no window and a fake link; made-up time.
+    add_executable(nexus_modal_escape_tests test_modal_escape.cpp)
+    target_compile_options(nexus_modal_escape_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_modal_escape_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_modal_escape_tests PRIVATE nexus_frame)
+    add_test(NAME modal_escape_unit COMMAND nexus_modal_escape_tests)
+    set_tests_properties(modal_escape_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     if(NEXUS_SERVER_PARTS)
         add_executable(account_picker_trace account_picker_trace.cpp)

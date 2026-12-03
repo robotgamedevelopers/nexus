@@ -288,7 +288,8 @@ struct AccountMenuView {
 };
 
 // Every kind of popup the window draws (View::popups, view.cpp popupShown), each in the window's middle; the popup test
-// (tests/window/test_popups.cpp) walks each one. A new popup names its kind here.
+// (tests/window/test_popups.cpp) walks each one. A new popup names its kind here; one that Escape backs out of names it
+// in kModalKinds too (below), and every other is a popup with no cancel.
 inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
     "terminal_problem", "no_tabs", "help"};
@@ -586,6 +587,8 @@ struct View {
     PrLayoutNode accountAnchor = kPrLayoutNodeNone;
     PrLayoutNode accountMenu = kPrLayoutNodeNone;
     std::vector<PrLayoutNode> accountRows;
+    // The last /info card drawn (sessionInfo in view.cpp): its labels and its values, for the tests that measure it.
+    std::vector<PrLayoutNode> sessionInfoLabels, sessionInfoValues;
     std::string lastHighlightedAccount;
     uint64_t tabGroupGeneration = 0;
     uint64_t draggingTab = 0;
@@ -763,9 +766,10 @@ struct View {
     // "Disconnected" card (disconnectedCard, its node in the last round; none, kPrLayoutNodeNone).
     bool disconnected = false;
     PrLayoutNode disconnectedCard = kPrLayoutNodeNone;
-    // The last modal outline drawn (Builder::modalOutline): its width in pixels, its colour, and the caret's light level
-    // it was drawn at. Read by the tests.
+    // The last modal outline drawn (Builder::modalOutline): its own box over the card, its width in pixels, its colour, and the
+    // caret's light level it was drawn at. Read by the tests.
     struct ModalOutline {
+        PrLayoutNode node = kPrLayoutNodeNone;
         float width = 0;
         PrColor ink{};
         uint8_t level = 0;
@@ -775,6 +779,8 @@ struct View {
     struct Popup {
         std::string kind;
         PrLayoutNode card = kPrLayoutNodeNone;
+        PrLayoutNode layer = kPrLayoutNodeNone;     // what places it: a whole-window layer (centreOverWholeWindow), or
+                                                    // Prax's overlay for a typed dialog; none, placed some other way
     };
     std::vector<Popup> popups;
     // The server refused this window, or this window the server, for their wire formats (sync/formats.h, LinkState
@@ -871,6 +877,24 @@ void closeHelp(View& view);
 // Up and Down, Home and End, the space bar and a wheel or trackpad scroll it; everything else goes nowhere. True: the
 // sheet took it (always, for input).
 bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
+
+// Every modal popup that Escape (the policy's `ui_keys.dismiss`) backs out of, by kind, topmost first: the help sheet,
+// the secret and server dialogs, the /account and /logout dialog, the /select card, and the account selector (the model
+// and effort pickers, the signed-out sign-in card, or the account picker however it shows). One list with kPopupKinds:
+// each kind here is a kPopupKinds kind, the same name the placement and outline tests use, so a modal is centred
+// (centreOverWholeWindow), outlined (modalOutline) and dismissed (dismissModal) under one name. The popups that have no
+// cancel (the Disconnected card, the lock screen, the lone centred lines) are not here: Escape hides the overlay over
+// them, as ever. The Escape test (tests/window/test_modal_escape.cpp) walks every kind and holds both lists together; a
+// new modal names its kind in both.
+inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "account_dialog", "account_modal",
+    "account_selector"};
+// The topmost modal that shows (a kModalKinds entry), or null when none does.
+const char* openModal(const View& view);
+// Escape out of a modal: the one path every modal's Escape goes through (Glenn, 2026-12-03: "Feels like we should have
+// a consistent sound when you esc backout of a modal popup"). On the key event itself, before anything else is done,
+// it plays `sounds.cancel` once (through View::chirp, so /quiet and the lock mute it as every cue), then closes the
+// topmost modal as that modal's own Escape did: nothing is chosen, sent or changed. False, and silent, with no modal.
+bool dismissModal(View& view, PrUi* ui);
 
 // The most a prompt holds, in bytes: the server's text limit (sync/hub.h Limits::text), past which the server refuses a
 // prompt anyway. A text area relays out the whole of its text at each edit, so a prompt of a megabyte took 100 ms a
