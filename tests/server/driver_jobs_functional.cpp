@@ -104,7 +104,9 @@ int main() {
     Drivers::Options o;
     o.table = "/drivers";
     o.home = "/home";
-    o.timing = Timing{10'000, 10'000, 500, 500};
+    // The look made by moving the time served on passes no other deadline: the driver's hello lists no "limit", and a
+    // limited AI's driver would be ended past limitRefusalGrace.
+    o.timing = Timing{10'000, 10'000, 500, 500, 60'000};
     o.clock = [] { return nowMs(); };
     o.machine = "box";
     char here[4096] = {};
