@@ -8,7 +8,7 @@ For a first install, point your current AI harness at the repository and ask it 
 
 The client and server can run on the same Apple silicon Mac with macOS 26 or newer. An always-on server can keep working while the laptop sleeps. Start with the harness you already use. You can add AIs or other harnesses later. [Accounts and AIs](accounts.md)
 
-On a [Linux desktop](setup.md#linux), build the Wayland window. On [Windows](windows.md), the window is native and the server and terminal tabs run in WSL2. The [iPhone and iPad guide](ios.md) covers the device and simulator builds. The [Apple Watch prototype](watch.md) runs against a Mac relay in the simulator. See its [remaining device work](watch.md#not-yet) and the [platform roadmap](ROADMAP.md).
+On a [Linux desktop](setup.md#linux), build the Wayland window. On [Windows](windows.md), the window is native and the server and terminal tabs run in WSL2. The [iPhone and iPad guide](ios.md) covers the device and simulator builds. The [Android guide](android.md) covers the Android build, a tablet first. The [Apple Watch prototype](watch.md) runs against a Mac relay in the simulator. See its [remaining device work](watch.md#not-yet) and the [platform roadmap](ROADMAP.md).
 
 ## Find a guide
 

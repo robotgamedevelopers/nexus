@@ -466,6 +466,45 @@ jobs:
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
 
+  # Android (cmake/android.cmake, docs/android.md): the client's libraries built for arm64-v8a with the NDK, and every
+  # unit test of that build run here through qemu's user mode, as static programs. The NDK and Rust's Android target
+  # come from the machine's nexus-ci cache, which cache-warm.yml fills: a job here never downloads them, and fails by
+  # name when they are not there.
+  android:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: android
+      - name: The NDK, Rust's Android target and qemu
+        run: |
+          set -euo pipefail
+          echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES" --have-only)" >> "$GITHUB_ENV"
+          if ! rustup target list --installed --toolchain "$RUSTUP_TOOLCHAIN" | grep -qx aarch64-linux-android; then
+            echo "::error::$(hostname -s) has no Rust aarch64-linux-android target in the nexus-ci cache yet: cache-warm.yml adds it"
+            exit 1
+          fi
+          if ! command -v qemu-aarch64 >/dev/null 2>&1; then
+            echo "::error::$(hostname -s) lacks qemu-aarch64 (qemu-user): a fleet runner package (nova-fleet runner-packages)"
+            exit 1
+          fi
+      - name: Configure and build
+        uses: ./.github/actions/nexus-build
+        with:
+          config: android
+          dir: ${{ env.NEXUS_BUILD }}
+          # As the pull requests build it: no whole-program optimisation (CMakeLists.txt NEXUS_LTO).
+          lto: "OFF"
+          targets: tier_pr_build
+      - name: The tier_pr tests, through qemu
+        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure
+
   # The code generated from schema/Nexus.schema (and the tests' later version) is checked in; this regenerates it with
   # schema's compiler at the pinned commit (cmake/schema.cmake) and fails on any difference, so the checked-in code is
   # always what the pin makes of the schema files, and schema/tables.baseline has refused any edit that changes what

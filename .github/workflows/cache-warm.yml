@@ -64,6 +64,39 @@ jobs:
           # As ci.yml builds this directory (NEXUS_LTO off), so it stays warm for the pull requests.
           lto: "OFF"
 
+  # Android (cmake/android.cmake): the NDK and Rust's aarch64-linux-android standard library into the machine's nexus-ci
+  # cache (.github/android-ndk.sh fetches and checks the NDK; ci.yml's android job only looks for both), then the
+  # runner's android build directory, warm.
+  android:
+    name: android (${{ matrix.slot }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: android
+      - name: The NDK and Rust's Android target
+        run: |
+          set -euo pipefail
+          echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES")" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android --toolchain "$RUSTUP_TOOLCHAIN"
+      - name: Configure and build
+        uses: ./.github/actions/nexus-build
+        with:
+          config: android
+          dir: ${{ env.NEXUS_BUILD }}
+          # As the pull requests build it: no whole-program optimisation (CMakeLists.txt NEXUS_LTO).
+          lto: "OFF"
+
   macos:
     name: mac-debug (${{ matrix.slot }})
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]

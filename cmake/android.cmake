@@ -1,0 +1,101 @@
+# Android: the client alone, a tablet first and then a phone (docs/android.md). Included from CMakeLists.txt when
+# CMAKE_SYSTEM_NAME is Android, before the options, so that it sets their defaults here, as cmake/ios.cmake does for
+# iOS; its own targets are made once CMakeLists.txt has made the libraries they use (cmake_language DEFER, at the end of
+# the top directory).
+#
+#   cmake -S . -B build-android -G Ninja \
+#         -DCMAKE_TOOLCHAIN_FILE=<ndk>/build/cmake/android.toolchain.cmake \
+#         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DCMAKE_BUILD_TYPE=Release
+#
+# What an Android app cannot have is left out as on iOS, never built to fail at run time: the app has no ssh, shell or
+# nexus-server to start, so there is no nexus-server here, no terminal tab and nothing over Prax's lib/process
+# (src/build_parts.h NEXUS_PROCESSES is 0 under __ANDROID__). The window's logic that needs none of these is built on
+# its own (nexus_android_logic), from the same sources as iOS's nexus_ios_logic.
+#
+# The tests are built as static programs and run on the build machine through qemu's user mode (qemu-aarch64), ctest's
+# emulator: no device and no emulator of a whole system (docs/android.md, "Tests").
+
+set(NEXUS_ANDROID ON)
+if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
+    message(FATAL_ERROR "nexus: Android builds are arm64-v8a only; configure with -DANDROID_ABI=arm64-v8a")
+endif()
+# API 33 (Android 13) is the oldest: bionic has backtrace() from 33, which Prax's failure report uses
+# (lib/core/backends/posix/src/core_posix_fail.cpp), and every tablet nexus is meant for runs 14 or newer.
+if(NOT ANDROID_PLATFORM_LEVEL OR ANDROID_PLATFORM_LEVEL LESS 33)
+    message(FATAL_ERROR "nexus: Android builds need API 33 or newer (bionic's backtrace); configure with "
+        "-DANDROID_PLATFORM=android-33")
+endif()
+
+# The desktop window, its logic over lib/process, and the desktop link and nexus-server are not Android's. The
+# defaults are set here, before CMakeLists.txt's options read them; turning one on fails.
+set(NEXUS_WINDOW OFF CACHE BOOL "Build the window (the app, its view, terminals and sprint tab, and their tests)")
+set(NEXUS_WINDOW_LOGIC OFF CACHE BOOL "Build the window's logic over Prax's lib/process, and what uses it")
+set(NEXUS_LINK OFF CACHE BOOL "Build nexus-server and the window's --server over mosh's transport")
+foreach(desktop NEXUS_WINDOW NEXUS_WINDOW_LOGIC NEXUS_LINK NEXUS_TAILSCALE)
+    if(${desktop})
+        message(FATAL_ERROR "nexus: ${desktop} is not built for Android (cmake/android.cmake says why); configure "
+            "without it")
+    endif()
+endforeach()
+
+# Starlark (cmake/policy.cmake) is Rust, built for aarch64-linux-android: its standard library must be installed for
+# the toolchain that builds it (rustup target add aarch64-linux-android). rustup's cargo is chosen where rustup is, as
+# for iOS (cmake/ios.cmake). The crates' C code (blake3's) is compiled by the NDK's clang for the same API.
+set(NEXUS_RUST_TARGET aarch64-linux-android)
+if(NOT NEXUS_CARGO)
+    find_program(nexus_rustup rustup HINTS "$ENV{HOME}/.cargo/bin")
+    if(nexus_rustup)
+        execute_process(COMMAND "${nexus_rustup}" which cargo OUTPUT_VARIABLE nexus_rustup_cargo
+            OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE nexus_rustup_result ERROR_QUIET)
+        if(nexus_rustup_result EQUAL 0 AND EXISTS "${nexus_rustup_cargo}")
+            set(NEXUS_CARGO "${nexus_rustup_cargo}" CACHE FILEPATH "Cargo, whose toolchain has the Android target")
+        endif()
+    endif()
+endif()
+if(NOT NEXUS_CARGO)
+    message(FATAL_ERROR "nexus: no Cargo for the Android build. Install rustup (https://rustup.rs), then "
+        "`rustup target add aarch64-linux-android`; or pass -DNEXUS_CARGO=<cargo> of a toolchain that has "
+        "${NEXUS_RUST_TARGET}")
+endif()
+cmake_path(GET NEXUS_CARGO PARENT_PATH nexus_cargo_bin)
+find_program(NEXUS_RUSTC rustc HINTS "${nexus_cargo_bin}" NO_DEFAULT_PATH)
+execute_process(COMMAND "${NEXUS_RUSTC}" --print target-libdir --target ${NEXUS_RUST_TARGET}
+    OUTPUT_VARIABLE nexus_rust_libdir OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE nexus_rust_result ERROR_QUIET)
+file(GLOB nexus_rust_std "${nexus_rust_libdir}/libstd-*.rlib")
+if(NOT nexus_rust_result EQUAL 0 OR NOT nexus_rust_std)
+    message(FATAL_ERROR "nexus: ${NEXUS_RUSTC} has no standard library for ${NEXUS_RUST_TARGET}, which the Android "
+        "build of Starlark (policy/native) needs. With rustup: `rustup target add ${NEXUS_RUST_TARGET}`")
+endif()
+set(NEXUS_RUST_TARGET_ENV
+    "CC_aarch64_linux_android=${CMAKE_C_COMPILER}"
+    "CFLAGS_aarch64_linux_android=--target=aarch64-linux-android${ANDROID_PLATFORM_LEVEL}"
+    "AR_aarch64_linux_android=${CMAKE_AR}")
+
+# The tests run on the build machine through qemu's user mode, as static programs (bionic's libc.a): a dynamic Android
+# program needs Android's own loader, which the build machine has not. No qemu-aarch64, no running the tests: the
+# configure says so, and ctest has nothing it cannot run (a test that cannot run is a failure, never a skip).
+# NDK r30's static libc.a carries bionic's own Rust standard library, so the policy runtime's (cmake/policy.cmake) and
+# bionic's both define rust_eh_personality, the one symbol they share, and a static test program would not link. The
+# two are the same function of the same std; the linker keeps the first. Only these test programs are static: the
+# app is a shared library over Android's own libc.so, where the question does not arise.
+string(APPEND CMAKE_EXE_LINKER_FLAGS " -static -Wl,--allow-multiple-definition")
+find_program(NEXUS_QEMU_AARCH64 qemu-aarch64)
+if(NEXUS_QEMU_AARCH64)
+    set(CMAKE_CROSSCOMPILING_EMULATOR "${NEXUS_QEMU_AARCH64}")
+else()
+    message(WARNING "nexus: no qemu-aarch64 on this machine, so the Android build's tests are built and not run "
+        "(apt install qemu-user)")
+endif()
+
+function(nexus_android_targets)
+    # The window's logic that starts no process: its home and config (client_home.h) and the preferences it keeps
+    # (tab_order.h). The same sources as iOS's nexus_ios_logic (cmake/ios.cmake).
+    add_library(nexus_android_logic STATIC src/tab_order.cpp src/client_home.cpp src/server_choice.cpp
+        src/frame_trace.cpp src/transcript_find.cpp src/bus_line.cpp src/peer_talk.cpp)
+    target_include_directories(nexus_android_logic PUBLIC src)
+    target_compile_options(nexus_android_logic PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_android_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_hitch
+        nexus_reply_images nexus_scroll nexus_policy prax::json prax::core_cpp)
+    include(${PROJECT_SOURCE_DIR}/tests/android/tests.cmake)
+endfunction()
+cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL nexus_android_targets)
