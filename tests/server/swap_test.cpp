@@ -118,6 +118,10 @@ void testDecisions() {
     p = at;
     p.pushRunning = true;
     CHECK(contains(swapPointRefusal(p), "push"));
+    // A harness's update step: its pin on the drivers is in memory, and the step's thread would end with the image.
+    p = at;
+    p.harnessStepRunning = true;
+    CHECK(contains(swapPointRefusal(p), "harness update"));
     p = at;
     p.stopping = true;
     CHECK(contains(swapPointRefusal(p), "stopping"));

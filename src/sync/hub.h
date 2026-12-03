@@ -571,6 +571,10 @@ public:
     std::string housekeeping(const std::string& context, std::string& why) const {
         return application_.decide(bundlePath_(), "housekeeping", context, why);
     }
+    // How each harness is kept up to date (policy/host.h harnessUpdates): the server policy's answer.
+    policy::HarnessUpdates harnessUpdates(std::string& why) const {
+        return policy::harnessUpdates(application_, bundlePath_(), why);
+    }
 
     // Called by the server with its validated installer route. The workspace key in instance is the
     // 32-character lowercase hexadecimal fingerprint of that route's workspace. The conversation has no roster row.

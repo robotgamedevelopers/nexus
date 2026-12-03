@@ -44,6 +44,12 @@ def decide(event, context, config):
         # The server's timers and limits (docs/policy.md, "Server timers and limits"): the keys config.json
         # "server_limits" names, and only those; the server checks each name and range, and refuses a bad one whole.
         return config.get("server_limits", {})
+    if event == "harness_updates":
+        # How often the server checks each harness an AI uses for a newer version (0: never on a timer; a start refused
+        # for a version too old still checks once), and the harnesses pinned to the version they have, never updated
+        # (docs/harness-updates.md).
+        updates = config.get("harness_updates", {})
+        return {"every_seconds": updates.get("every_seconds", 86400), "pins": updates.get("pins", {})}
     if event == "take_queue":
         # Enter on an empty prompt while the AI works with prompts queued (Glenn, 2026-11-30: "stop what you are doing
         # and read any queued up prompts that you aren't reading yet", and "just to wake up his primary session"): with

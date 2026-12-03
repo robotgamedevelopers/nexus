@@ -133,6 +133,8 @@ the tab reaches you there.
 
 It prints `SERVING` and the build. Then ask the person to type to you in nexus: your reply arriving in that tab is
 the proof that the whole path works. If the window shows "Disconnected", read `~/.nexus/server/server.log`.
+`nexus-server harnesses` lists each harness an AI uses, its version and its updates: the server keeps each up to date
+by itself ([harness-updates.md](harness-updates.md)), so there is nothing to update by hand.
 
 ## Linux
 

@@ -1907,3 +1907,62 @@ foreach(group rules never recheck dry schedule args floor posix policy)
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/housekeeping-test")
     set_tests_properties(server_unit_housekeeping_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+
+# Keeping each harness up to date (src/server/harness_update.h, docs/harness-updates.md, models/HarnessUpdate.tla):
+#   unit   harness_update_test (harness_update_unit_*): versions read and compared, the book (a check at most once an
+#          interval, a too-old start checked once a version, the policy's pins, a harness held after a refusal, a
+#          ceiling, a failed check), the steps over a fake machine (a fake updater per harness flipping links or
+#          replacing a file in memory, a fake canary: kept, rolled back, a plain file put back, a refused version or one
+#          past the ceiling sent back, nothing kept so nothing installed, going back that fails, a stop in the middle
+#          recovered), the book's text, and the program a harness's drivers run. No real time, processes, files,
+#          sockets or network; no vendor is asked and no updater runs.
+#   functional  harness_update_functional: the real ports (links, copies kept and put back) on files under the test's
+#          working directory, with fake updaters that are small scripts written there.
+#   model  TLC: HarnessUpdate.tla on four configurations, a reversed witness for each of an update during a turn, a
+#          version that breaks an AI kept, a refused version retried (with a check and without), checks more often
+#          than the interval, a start on the version under trial, and a version past the ceiling; and
+#          harness_update_walk's traces of the real engine and steps checked against HarnessUpdateTrace.tla, with the
+#          faulty engines' walks rejected.
+if(TARGET nexus_harness_update)
+    add_executable(harness_update_test harness_update_test.cpp)
+    target_link_libraries(harness_update_test PRIVATE nexus_harness_update)
+    target_compile_options(harness_update_test PRIVATE ${warnings})
+    foreach(group versions engine steps text program)
+        add_test(NAME harness_update_unit_${group} COMMAND harness_update_test ${group})
+        set_tests_properties(harness_update_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
+    if(TARGET nexus_harness_update_posix)
+        add_executable(harness_update_functional harness_update_functional.cpp)
+        target_link_libraries(harness_update_functional PRIVATE nexus_harness_update_posix)
+        target_compile_options(harness_update_functional PRIVATE ${warnings})
+        add_test(NAME harness_update_functional COMMAND harness_update_functional)
+        set_tests_properties(harness_update_functional PROPERTIES LABELS functional TIMEOUT 60)
+    endif()
+    add_executable(harness_update_walk harness_update_walk.cpp)
+    target_link_libraries(harness_update_walk PRIVATE nexus_harness_update)
+    target_compile_options(harness_update_walk PRIVATE ${warnings})
+    add_dependencies(model_checks harness_update_walk)
+    foreach(cfg HarnessUpdate HarnessUpdateLatest HarnessUpdateCeiling HarnessUpdatePinned)
+        string(TOLOWER "${cfg}" lower)
+        tlc_test(tlc_harness_update_spec_${lower} HarnessUpdate ${cfg}.cfg pass)
+    endforeach()
+    foreach(witness Busy:NeverCut Keep:NoBreakerKept Retry:BrokenOnce RetryLatest:BrokenOnce Rate:NotEarly
+            NoPin:TurnsOnGood Ceiling:UnderCeiling)
+        string(REPLACE ":" ";" parts "${witness}")
+        list(GET parts 0 fault)
+        list(GET parts 1 property)
+        string(TOLOWER "${fault}" lower)
+        tlc_test(tlc_harness_update_witness_${lower} HarnessUpdate witnesses/WHarnessUpdate${fault}.cfg invariant
+                 PROPERTY ${property})
+    endforeach()
+    # Seeds 1 to 16: even seeds a harness that checks (a ceiling on every sixth), odd ones a harness that cannot; 5 and
+    # 16 pinned by the person; 3, 7, 11 and 15 go back from a version that stops an AI.
+    foreach(seed RANGE 1 16)
+        tlc_test(tlc_harness_update_trace_seed_${seed} HarnessUpdateTrace HarnessUpdateTrace.cfg pass
+                 SIMPLEWALK harness_update_walk DATA HarnessUpdateTraceData SEED ${seed} STEPS 200)
+    endforeach()
+    foreach(fault busy keep nopin rate)
+        tlc_test(tlc_harness_update_trace_faulty_${fault}_rejected HarnessUpdateTrace HarnessUpdateTrace.cfg deadlock
+                 SIMPLEWALK harness_update_walk DATA HarnessUpdateTraceData SEED 1 STEPS 200 FAULTY ${fault})
+    endforeach()
+endif()

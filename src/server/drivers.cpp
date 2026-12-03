@@ -528,11 +528,45 @@ bool Drivers::listed(sync::SessionId id) const {
     return (hub_ && hub_->isPrimary(id)) || (registry && registry->aiNamed(aiOf(id)));
 }
 
+// The session's driver with each pinned program replaced by the real file it named when its harness's update began
+// (pinPrograms; models/HarnessUpdate.tla Program).
+ResolvedDriver Drivers::resolve(sync::SessionId id) const {
+    ResolvedDriver r = resolveUnpinned(id);
+    if (!pins_.empty()) {
+        for (std::string& word : r.command) {
+            if (const auto pin = pins_.find(word); pin != pins_.end()) word = pin->second;
+        }
+    }
+    return r;
+}
+
+void Drivers::pinPrograms(std::map<std::string, std::string> pins) {
+    if (pins == pins_) return;
+    pins_ = std::move(pins);
+    // Every session's next start is told the command it runs now; a driver alive keeps its own (Supervisor::configure).
+    std::vector<sync::SessionId> ids;
+    for (const auto& [id, slot] : slots_) ids.push_back(id);
+    for (const sync::SessionId id : ids) showResolved(id, resolve(id));
+}
+
+bool Drivers::harnessQuiet(const std::string& harness, std::string* why) const {
+    if (pendingSup_) {
+        *why = "a send is between its step and its commit";
+        return false;
+    }
+    for (const auto& [id, t] : slots_) {
+        if (!t.sup.holdsWork() || sessionHarness(id) != harness) continue;
+        *why = "session " + std::to_string(id) + " (" + aiOf(id) + ") works";
+        return false;
+    }
+    return true;
+}
+
 // The session's driver: its AI's line of the drivers file. The supervisor binds any `--account` argument at
 // process start. A command that takes an account starts for a session with one only: a session on no account (one
 // whose AI had no signed-in account left when its own was unlinked) gets the reason and how to link one. A session
 // using a provider other than its AI's configured harness needs an account on that harness.
-ResolvedDriver Drivers::resolve(sync::SessionId id) const {
+ResolvedDriver Drivers::resolveUnpinned(sync::SessionId id) const {
     const std::string aiName = aiOf(id);
     DriverTable table;
     const sync::StoredSession* stored = store_.find(id);
