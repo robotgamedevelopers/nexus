@@ -1234,9 +1234,9 @@ def executor_failure(said):
     tool = REFUSED_TOOL.search(said)
     if tool:
         name = tool.group(1).removeprefix(SERVED_PREFIX)
-        return Failure(f"Antigravity refused the nexus tool {name}: its parameter schema is invalid to agy"
+        return Failure(f"Antigravity failed the turn: it refused the nexus tool {name}, whose parameter schema is invalid to agy"
                        + (f" ({why})" if why else "") + ". No turn can run until that tool's schema is fixed.")
-    return Failure("Antigravity could not start its agent: " + " ".join(said.split())[:300])
+    return Failure("Antigravity failed the turn: its agent could not start: " + " ".join(said.split())[:300])
 
 
 def acp_update(turn):

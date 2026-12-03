@@ -1136,7 +1136,7 @@ class Protocol(unittest.TestCase):
                 reply = self.reply(p, 1)
                 self.assertEqual(reply[-1]["outcome"], "error", reply)
                 self.assertEqual(reply[-2]["code"], "harness", reply)
-                self.assertIn("Antigravity refused the nexus tool nexus_sprint", reply[-2]["cause"])
+                self.assertIn("Antigravity failed the turn: it refused the nexus tool nexus_sprint", reply[-2]["cause"])
                 self.assertIn("unsupported Perl syntax", reply[-2]["cause"])
                 self.assertFalse([e for e in reply if e["kind"] == "text"], reply)
         # Words that only begin like the error are the AI's own and are shown whole.
