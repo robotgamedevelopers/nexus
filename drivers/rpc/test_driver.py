@@ -1552,7 +1552,7 @@ class DeliveryQuery(unittest.TestCase):
         turn = driver.Turn.__new__(driver.Turn)
         asked = []
 
-        async def mail_request(kind, args, result):
+        async def mail_request(kind, args, result, wait=30):
             asked.append((kind, args))
             return result("DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.")
         turn.mail_request = mail_request
