@@ -237,7 +237,8 @@ for line in sys.stdin:
             assert Path.cwd() == (home / "room").resolve()
             if m == "session/start":
                 assert Path(p["workspaceRoot"]) == home / "room"
-        if mode == "antigravity":
+        if mode == "antigravity" and not (home / "catalog-only").exists():
+            # A catalog refresh (refresh_catalog.account_catalog) opens a session for its models alone, with no AI.
             check_context(p["_meta"]["antigravity"]["systemPrompt"]["append"])
             # Where each conversation runs, and whether its room holds the sub-agent type, for the test to compare.
             with open(home / "rooms.jsonl", "a") as f:

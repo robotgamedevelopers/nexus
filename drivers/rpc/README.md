@@ -59,6 +59,14 @@ selects each offered model in turn, records the levels it reports in the model
 catalog, then selects the turn's model and sets its effort. A model with no
 levels runs at its own, and an effort it lacks is refused before sending.
 
+An rpc turn's start rewrites its harness's model catalog
+(`~/.nexus/server/catalogs/<harness>.json`, read by the model and effort
+pickers). To refresh one by hand, `python -m nexus_rpc.refresh_catalog
+<harness> <binary>` for `claude`, `codex` and `muse`, which list their models
+with no login; Grok and Antigravity list theirs only to a signed-in session, so
+they take the account too: `python -m nexus_rpc.refresh_catalog grok <binary>
+--account <name>`. It opens a session for the list alone and sends no prompt.
+
 Each adapter resumes the specific conversation from the server. A missing conversation
 starts a fresh one with the same identity. A stop ends the provider process for the
 current turn. nexus controls the next prompt and can restart the driver.
