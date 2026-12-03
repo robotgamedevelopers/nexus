@@ -98,6 +98,7 @@ bool NoteStore::open(std::string* why) {
         if (notes_.epoch.empty()) notes_.epoch = drawEpoch();
         return true;
     }
+    std::error_code ec;
     fs::rename(dir_ + "/notes", dir_ + "/notes.unreadable", ec);
     if (why) *why = dir_ + "/notes is not one this build reads; moved aside to notes.unreadable, and the notes start empty";
     notes_ = {};
