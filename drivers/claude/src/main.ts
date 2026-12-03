@@ -198,6 +198,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
                 ...(start.reserve ? {nexus_reserve: 'mcp__nexus__nexus_reserve'} : {}),
                 ...(start.broker ? {nexus_github: 'mcp__nexus__nexus_github', nexus_ssh: 'mcp__nexus__nexus_ssh'} : {}),
                 ...(start.queryBus ? {nexus_bus_status: 'mcp__nexus__nexus_bus_status'} : {}),
+                ...(start.health ? {nexus_health: 'mcp__nexus__nexus_health'} : {}),
                 ...(start.fleetConfig ? {nexus_config: 'mcp__nexus__nexus_config'} : {}),
                 ...(start.sprint ? {nexus_sprint: 'mcp__nexus__nexus_sprint'} : {}),
                 ...(start.vault ? {nexus_secrets: 'mcp__nexus__nexus_secrets'} : {}),

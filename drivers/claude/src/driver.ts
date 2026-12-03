@@ -51,6 +51,8 @@ import { roadmapTool } from './roadmap.js';
 import { capped } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
 import { houseTools, offerHouse, type HouseBinding, type HouseFields, type HouseServer } from './house.js';
+import { healthText, healthTool, type HealthBus } from './health.js';
+import { runningReadout } from './slots.js';
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
 import { isAccountName, kTokenFile } from './account.js';
@@ -113,6 +115,7 @@ export interface HarnessStart {
     house?: HouseBinding;               // nexus_source, nexus_rough_edge and nexus_asked (house.ts)
     askSecret: (account: string, what: string, why: string) => Promise<string>;
     broker?: () => BrokerContext | undefined;   // nexus_github and nexus_ssh, for a walled AI (broker.ts)
+    health?: () => Promise<string>;     // nexus_health's answer (health.ts, Driver.health)
 }
 
 /** Model and effort changes; an absent field is no change (in `inUse`, the value the driver was started with). */
@@ -441,6 +444,10 @@ function isHighSurrogate(c: number): boolean {
     return c >= 0xd800 && c <= 0xdbff;
 }
 
+/** How long nexus_health waits for the server's answer to its pending query before it says the bus is not answering
+ * (the rpc driver's HEALTH_WAIT). */
+const kHealthWaitMs = 5000;
+
 const kFixAgain = 'send the prompt again; if it keeps failing, the driver\'s log (nexus-server\'s standard error) has more';
 
 /** Whether an SDK failure says that the --resume id is not a session it knows. */
@@ -478,7 +485,7 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>): McpSdkServerConfigWithInstance {
     const mcp = createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
@@ -499,6 +506,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
             ...(roadmap ? [roadmapTool(roadmap, () => reserve?.()?.project)] : []),
             ...(house ? houseTools(house) : []),
+            ...(health ? [healthTool(health)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(...served(kSecretToolName), async raw => {
                 const { account, what, why } = raw as { account: string; what: string; why: string };
@@ -514,7 +522,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
  * so what the smoke test lists (test/unit/smoke.test.ts) is what Claude is shown. */
 export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
     return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
-        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger, start.house);
+        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger, start.house, start.health);
 }
 
 /** The AI's name in a bus grant (ai@address), or undefined with none. */
@@ -711,7 +719,7 @@ export class Driver {
      * a server that did not echo native-bus. A bus status query (`action`) still needs the open Nexus turn, which the
      * server checks too.
      */
-    private async sendMail(generation: number, args: PeerMessage | BusQueryArgs | {ledger: LedgerArgs}) {
+    private async sendMail(generation: number, args: PeerMessage | BusQueryArgs | {ledger: LedgerArgs}, waitMs = 30000) {
         if (this.ended || generation !== this.generation)
             return {receipt: '', error: 'Send from a live nexus session; this one has ended.'};
         const nonce = randomUUID().replaceAll('-', '');
@@ -730,6 +738,7 @@ export class Driver {
                 return {receipt: '', error: 'Send from an active turn on a nexus server with native messaging.'};
             if (!this.busStatus) return {receipt: '', error: 'Bus status unavailable on this server.'};
             msg = {kind: 'bus-query' as const, turn: t.turn, nonce, ...args};
+            return this.request(msg, undefined, waitMs);
         } else {
             if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true) {
                 this.record('bus-refused');
@@ -740,15 +749,32 @@ export class Driver {
         return this.request(msg, () => { this.record('bus-send', {turn: msg.turn}); });
     }
 
-    /** Writes `msg` and waits for the server's bus-result with its nonce, at most 30 seconds. */
-    private request(msg: Extract<DriverMessage, {nonce: string}>, written?: () => void) {
+    /**
+     * nexus_health's answer (health.ts; docs/driver-protocol.md): the tools are up (the call came over them, and they
+     * run in this process, so they never drop), the bus asked once for pending, at most kHealthWaitMs, when the server
+     * answers bus queries, else named by the kind of bus this AI has, and the sub-agents running, by the label Claude
+     * gave each, with the background programs counted (slots.ts runningReadout).
+     */
+    private async health(generation: number): Promise<string> {
+        let bus: HealthBus;
+        if (this.nativeBus && this.busStatus) {
+            const {receipt, error} = await this.sendMail(generation, {action: 'pending'}, kHealthWaitMs);
+            bus = {kind: 'query', error: Boolean(error), text: error || receipt};
+        } else bus = this.nativeBus ? {kind: 'native'} : this.args.busSender ? {kind: 'sender'} : {kind: 'none'};
+        const ids = [...this.children.keys()];
+        const agents = ids.filter((id) => !this.described.get(id)?.startsWith('c')).map((id) => this.labels.get(id) ?? '');
+        return healthText([], bus, runningReadout('claude', agents, ids.length - agents.length));
+    }
+
+    /** Writes `msg` and waits for the server's bus-result with its nonce, at most waitMs (30 seconds unless given). */
+    private request(msg: Extract<DriverMessage, {nonce: string}>, written?: () => void, waitMs = 30000) {
         if (Buffer.byteLength(encode(msg)) > 1024 * 1024)
             return Promise.resolve({receipt: '', error: 'This message exceeds the nexus driver line limit.'});
         const nonce = msg.nonce;
         return new Promise<{receipt: string; error: string}>(resolve => {
             const timer = setTimeout(() => {
                 finish({receipt: '', error: 'nexus did not confirm delivery in time.'});
-            }, 30000);
+            }, waitMs);
             const finish = (result: {receipt: string; error: string}) => {
                 clearTimeout(timer);
                 this.mail.delete(nonce);
@@ -918,6 +944,7 @@ export class Driver {
             limited: this.args.limit === 'cwd', ...(this.args.writeDirs ? {writeDirs: this.args.writeDirs} : {}), keepsOut: [...(this.args.keepsOut ?? [])],
             askSecret: (account, what, why) => this.askSecret(generation, account, what, why) };
         start.queryBus = query => this.sendMail(generation, query);
+        start.health = () => this.health(generation);
         start.ledger = ledger => this.sendMail(generation, {ledger});
         start.sendMail = args => this.sendMail(generation, args);
         start.reserve = () => this.reserve;

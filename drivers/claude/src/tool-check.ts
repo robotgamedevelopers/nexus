@@ -27,11 +27,11 @@ const kGrant = 'ada@127.0.0.1:6379';
 export async function listedTools(): Promise<Listed> {
     const answer = () => Promise.resolve({ receipt: '', error: 'the tools check calls nothing' });
     const ask = () => Promise.resolve('refused: malformed');
-    // The ledger tools and the house tools, offered as a server naming "ledger", a source folder and "house" offers
+    // The ledger tools, nexus_health and the house tools, offered as a server naming "ledger", a source folder and "house" offers
     // them (bus-sender.ts ledgerTools, house.ts offerHouse).
     const house: HouseBinding = { server: () => ({ source: '/x', house: true }), watch: () => undefined, call: answer };
     const native = secretMcpServer(ask, kGrant, answer, () => true, () => undefined, never, never, () => undefined,
-        never, never, answer, never, never, never, answer, house);
+        never, never, answer, never, never, never, answer, house, () => Promise.resolve('the tools check calls nothing'));
     const legacy = secretMcpServer(ask, kGrant);
     return [...(await listed(native)).map((t) => ({ listing: 'every-binding', ...t })),
         ...(await listed(legacy)).map((t) => ({ listing: 'legacy-bus', ...t }))];
