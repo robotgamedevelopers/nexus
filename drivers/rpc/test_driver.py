@@ -1370,6 +1370,8 @@ class Protocol(unittest.TestCase):
             {"kind": "server", "features": [], "cairn": "/c", "cairnStore": "/s", "cairnSession": "../x"},
             {"kind": "server", "features": [], "cairn": "/c", "cairnStore": "/s", "cairnSession": "nexus-1",
              "cairnPrevious": "relative"},
+            {"kind": "server", "features": ["house"], "source": "relative/source"},
+            {"kind": "server", "features": [], "source": "/b/source", "build": 7},
         ):
             with self.subTest(message=message), self.driver("codex") as (p, account):
                 p.stdin.write(json.dumps(message) + "\n")

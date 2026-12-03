@@ -50,6 +50,7 @@ import { brokerTools, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
+import { houseTools, offerHouse, type HouseBinding, type HouseFields, type HouseServer } from './house.js';
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
 import { isAccountName, kTokenFile } from './account.js';
@@ -109,6 +110,7 @@ export interface HarnessStart {
     queryBus?: BusStatus;
     ledger?: LedgerAsk;
     supportsNativeMail?: () => boolean;
+    house?: HouseBinding;               // nexus_source, nexus_rough_edge and nexus_asked (house.ts)
     askSecret: (account: string, what: string, why: string) => Promise<string>;
     broker?: () => BrokerContext | undefined;   // nexus_github and nexus_ssh, for a walled AI (broker.ts)
 }
@@ -476,8 +478,8 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk): McpSdkServerConfigWithInstance {
-    return createSdkMcpServer({
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding): McpSdkServerConfigWithInstance {
+    const mcp = createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
         alwaysLoad: true,
@@ -496,6 +498,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(sprint ? [sprintTool(sprint)] : []),
             ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
             ...(roadmap ? [roadmapTool(roadmap, () => reserve?.()?.project)] : []),
+            ...(house ? houseTools(house) : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(...served(kSecretToolName), async raw => {
                 const { account, what, why } = raw as { account: string; what: string; why: string };
@@ -503,13 +506,15 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             }),
         ].map((t) => capped(t)),
     });
+    if (house) offerHouse(mcp, house);
+    return mcp;
 }
 
 /** The MCP server the harness is given (main.ts), with every tool the driver's start binds: the one place it is made,
  * so what the smoke test lists (test/unit/smoke.test.ts) is what Claude is shown. */
 export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
     return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
-        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger);
+        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger, start.house);
 }
 
 /** The AI's name in a bus grant (ai@address), or undefined with none. */
@@ -585,6 +590,9 @@ export class Driver {
     private roadmap: string | undefined;
     private mail = new Map<string, (result: {receipt: string; error: string}) => void>();
     private sawServer = false;                   // a server line arrived
+    // What the server line named for the house (docs/house.md), and the MCP server to tell when it arrives.
+    private house: HouseServer = {house: false};
+    private houseChanged: (() => void) | undefined;
     private secrets = false;                     // the server line named "secrets"
     private asks = 0;                            // the last ask-secret number minted
     private asking: { ask: number; resolve: (answer: string) => void } | undefined;
@@ -725,8 +733,14 @@ export class Driver {
             }
             msg = {kind: 'bus-send' as const, turn: this.lastTurn, nonce, ...args};
         }
+        return this.request(msg, () => { this.record('bus-send', {turn: msg.turn}); });
+    }
+
+    /** Writes `msg` and waits for the server's bus-result with its nonce, at most 30 seconds. */
+    private request(msg: Extract<DriverMessage, {nonce: string}>, written?: () => void) {
         if (Buffer.byteLength(encode(msg)) > 1024 * 1024)
-            return {receipt: '', error: 'This message exceeds the nexus driver line limit.'};
+            return Promise.resolve({receipt: '', error: 'This message exceeds the nexus driver line limit.'});
+        const nonce = msg.nonce;
         return new Promise<{receipt: string; error: string}>(resolve => {
             const timer = setTimeout(() => {
                 finish({receipt: '', error: 'nexus did not confirm delivery in time.'});
@@ -738,8 +752,24 @@ export class Driver {
             };
             this.mail.set(nonce, finish);
             this.write(msg);
-            this.record('bus-send', {turn: msg.turn});
+            written?.();
         });
+    }
+
+    /**
+     * nexus_rough_edge and nexus_asked (docs/house.md): one `house` line naming the last turn the server sent, as a
+     * bus-send does (a turn the harness began itself sends as the session after it), answered by its bus-result. It
+     * changes nothing of the turn's state machine (models/ClaudeDriver.tla), so, like a bus-query, it records no step.
+     * Refused here from a replaced harness, after the end, on a server that did not name "house", before the
+     * credential check or any turn, and while the open turn is being stopped.
+     */
+    private async houseSend(generation: number, fields: HouseFields) {
+        if (this.ended || generation !== this.generation)
+            return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
+        if (!this.house.house) return {receipt: '', error: 'This nexus server does not keep rough edges or rounds.'};
+        if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
+            return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
+        return this.request({kind: 'house', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields});
     }
 
     /** Sends still waiting for their bus-result are answered `why`: the driver ended, or the harness was replaced. A
@@ -860,6 +890,8 @@ export class Driver {
         start.nova = () => this.nova;
         start.roadmap = () => this.roadmap;
         start.supportsNativeMail = () => this.nativeBus;
+        start.house = {server: () => this.house, watch: (changed) => { this.houseChanged = changed; },
+            call: (fields) => this.houseSend(generation, fields)};
         if (this.args.noSandbox) start.noSandbox = true;
         // GitHub and ssh on the person's logins for every walled AI, as the RPC drivers give theirs (broker.ts); the
         // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.
@@ -1162,6 +1194,9 @@ export class Driver {
                     this.busStatus = m.features.includes('bus-status');
                     this.ledger = m.features.includes('ledger');
                     this.secrets = m.features.includes('secrets');
+                    this.house = {house: m.features.includes('house'), ...(m.source !== undefined ? {source: m.source} : {}),
+                        ...(m.build !== undefined ? {build: m.build} : {}), ...(m.version !== undefined ? {version: m.version} : {})};
+                    this.houseChanged?.();
                     if (this.secrets || this.nativeBus) {
                         this.record('server');
                     }

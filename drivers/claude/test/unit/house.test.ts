@@ -1,0 +1,218 @@
+// The house tools in the Claude driver (docs/house.md): which are offered, the `house` line each writes and its
+// answer, and the refusals made before anything is sent. The shared nexus_source cases are tool-cases.test.ts's. No
+// clock, no network: the driver runs on a TestHost and its MCP server over an in-memory transport.
+
+import assert from 'node:assert/strict';
+import {mkdtemp, rm, symlink, unlink, writeFile, mkdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {ToolListChangedNotificationSchema} from '@modelcontextprotocol/sdk/types.js';
+
+import {secretMcpServer, type HarnessStart} from '../../src/driver.js';
+import {houseFields, sourceCall, type HouseBinding} from '../../src/house.js';
+import {decodeServerLine, type DriverMessage} from '../../src/protocol.js';
+import {line, settle, started, type TestHost} from './host.js';
+import {makeSource} from './source-fixture.js';
+import {result} from '../fake-harness.js';
+
+const kNames = ['nexus_source', 'nexus_rough_edge', 'nexus_asked'];
+const kServer = {kind: 'server', features: ['native-bus', 'house'], source: '/b/source', build: '3f2a1b9c', version: '0.2.17'};
+
+function house(start: HarnessStart): HouseBinding {
+    assert.ok(start.house);
+    return start.house;
+}
+
+async function connected(start: HarnessStart) {
+    const mcp = secretMcpServer(start.askSecret, undefined, undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, house(start));
+    const client = new Client({name: 'house-test', version: '1'});
+    let changed = 0;
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => { changed++; });
+    const [x, y] = InMemoryTransport.createLinkedPair();
+    await mcp.instance.connect(y);
+    await client.connect(x);
+    const offered = async () => (await client.listTools()).tools.map(t => t.name).filter(n => kNames.includes(n)).sort();
+    return {client, offered, changed: () => changed, close: async () => { await client.close(); await mcp.instance.close(); }};
+}
+
+function houseLine(host: TestHost): Extract<DriverMessage, {kind: 'house'}> | undefined {
+    const found = host.take().find(m => m.kind === 'house');
+    return found?.kind === 'house' ? found : undefined;
+}
+
+void test('the house tools are offered only once the server line names them', async () => {
+    const {host, driver} = await started();
+    const mcp = await connected(host.harness.start);
+    try {
+        // The harness starts before the server line is read: nothing is offered yet.
+        assert.deepEqual(await mcp.offered(), []);
+        driver.feed(line(kServer));
+        await settle();
+        assert.deepEqual(await mcp.offered(), ['nexus_asked', 'nexus_rough_edge', 'nexus_source']);
+        assert.ok(mcp.changed() > 0, 'Claude is told its tool list changed');
+    } finally {
+        await mcp.close();
+    }
+    for (const [server, want] of [
+        [{kind: 'server', features: ['native-bus']}, []],
+        [{kind: 'server', features: [], source: '/b/source'}, ['nexus_source']],
+        [{kind: 'server', features: ['house']}, ['nexus_asked', 'nexus_rough_edge']],
+    ] as const) {
+        const other = await started();
+        other.driver.feed(line(server));
+        await settle();
+        // A harness started after the server line (a restart) offers them from its start.
+        const late = await connected(other.host.harness.start);
+        try {
+            assert.deepEqual(await late.offered(), want, JSON.stringify(server));
+        } finally {
+            await late.close();
+        }
+    }
+});
+
+void test('a house call writes one house line naming the last turn and a nonce, and relays the answer', async () => {
+    const {host, driver} = await started();
+    driver.feed(line(kServer));
+    const mcp = await connected(host.harness.start);
+    try {
+        driver.feed(line({kind: 'send', turn: 4, prompt: 'go'}));
+        await settle();
+        host.take();
+        const story = {did: 'ran bus status', happened: 'every peer twice', expected: 'each once'};
+        const reply = mcp.client.callTool({name: 'nexus_rough_edge', arguments: {...story, how_often: 'often'}});
+        await settle();
+        const sent = houseLine(host);
+        assert.ok(sent);
+        assert.match(sent.nonce, /^[0-9a-f]{32}$/u);
+        assert.deepEqual(sent, {kind: 'house', turn: 4, nonce: sent.nonce, action: 'edge', ...story, often: 'often'});
+        driver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 're-1a2b3c4d, 2026-12-01, build 3f2a1b9c', error: ''}));
+        const answered = await reply;
+        assert.notEqual(answered.isError, true);
+        assert.deepEqual(answered.content, [{type: 'text', text: 're-1a2b3c4d, 2026-12-01, build 3f2a1b9c'}]);
+
+        for (const [name, args, fields] of [
+            ['nexus_rough_edge', {action: 'mine'}, {action: 'edges'}],
+            ['nexus_asked', {action: 'show'}, {action: 'asked'}],
+            ['nexus_asked', {action: 'answer', round: '2026-12-01', good: 'yes', comfortable: 'mostly', love: 'not yet'},
+                {action: 'answer', round: '2026-12-01', good: 'yes', comfortable: 'mostly', love: 'not yet'}],
+        ] as const) {
+            const pending = mcp.client.callTool({name, arguments: args});
+            await settle();
+            const written = houseLine(host);
+            assert.ok(written);
+            assert.deepEqual(written, {kind: 'house', turn: 4, nonce: written.nonce, ...fields});
+            driver.feed(line({kind: 'bus-result', nonce: written.nonce, receipt: '', error: 'No round is open.'}));
+            const r = await pending;
+            assert.equal(r.isError, true, name);
+            assert.deepEqual(r.content, [{type: 'text', text: 'No round is open.'}]);
+        }
+        // The turn ends; the harness runs a turn of its own (a background agent's result): a call names the last turn.
+        host.harness.emit(result('session-1'));
+        await settle();
+        const after = mcp.client.callTool({name: 'nexus_rough_edge', arguments: {action: 'mine'}});
+        await settle();
+        const last = houseLine(host);
+        assert.ok(last?.turn === 4);
+        driver.feed(line({kind: 'bus-result', nonce: last.nonce, receipt: 'none yet', error: ''}));
+        assert.deepEqual((await after).content, [{type: 'text', text: 'none yet'}]);
+    } finally {
+        await mcp.close();
+    }
+});
+
+void test('a house call is refused before any turn and on a server without house, and nothing is written', async () => {
+    const {host, driver} = await started();
+    driver.feed(line(kServer));
+    const early = await house(host.harness.start).call({action: 'edges'});
+    assert.equal(early.receipt, '');
+    assert.match(early.error, /after its first prompt/u);
+    assert.equal(houseLine(host), undefined);
+
+    const other = await started();
+    other.driver.feed(line({kind: 'server', features: ['native-bus']}));
+    other.driver.feed(line({kind: 'send', turn: 1, prompt: 'go'}));
+    await settle();
+    const without = await house(other.host.harness.start).call({action: 'edges'});
+    assert.match(without.error, /does not keep/u);
+    assert.equal(houseLine(other.host), undefined);
+});
+
+void test('sizes and fields are checked before anything is sent', async () => {
+    const report = {did: 'a', happened: 'b', expected: 'c'};
+    const cases: [string, Record<string, unknown>, string][] = [
+        ['nexus_rough_edge', {...report, did: 'é'.repeat(2049)}, 'did is 4098 bytes; at most 4096.'],
+        ['nexus_rough_edge', {...report, expected: 'x'.repeat(4097)}, 'expected is 4097 bytes; at most 4096.'],
+        ['nexus_rough_edge', {did: 'a', happened: 'b'}, 'A report needs did, happened and expected.'],
+        ['nexus_rough_edge', {...report, how_often: 'daily'}, 'how_often is once, sometimes, often or always.'],
+        ['nexus_rough_edge', {action: 'fix'}, 'Unknown action "fix": use report or mine.'],
+        ['nexus_rough_edge', {...report, extra: 'x'}, 'Unknown field "extra".'],
+        ['nexus_asked', {action: 'answer', round: '2026-12-01', love: 'x'.repeat(16385)}, 'love is 16385 bytes; at most 16384.'],
+        ['nexus_asked', {action: 'answer', round: 'last week', love: 'x'}, 'round is the round\'s name, as show gives it (like 2026-12-01).'],
+        ['nexus_asked', {action: 'answer', love: 'x'}, 'round is the round\'s name, as show gives it (like 2026-12-01).'],
+        ['nexus_asked', {action: 'answer', round: '2026-12-01'}, 'An answer needs at least one of good, comfortable and love.'],
+        ['nexus_asked', {}, 'Unknown action "": use show or answer.'],
+        ['nexus_asked', {action: 'answer', round: '2026-12-01', good: 3}, 'good is text.'],
+    ];
+    for (const [name, args, why] of cases) assert.equal(houseFields(name, args), why, why);
+    assert.deepEqual(houseFields('nexus_asked', {action: 'answer', round: '2026-12-08-2', love: 'nearly'}),
+        {action: 'answer', round: '2026-12-08-2', love: 'nearly'});
+    assert.deepEqual(houseFields('nexus_rough_edge', report), {action: 'edge', ...report});
+
+    // Through the tool: a field within the schema's characters but past its bytes is refused there, and not sent.
+    const {host, driver} = await started();
+    driver.feed(line(kServer));
+    driver.feed(line({kind: 'send', turn: 1, prompt: 'go'}));
+    await settle();
+    host.take();
+    const mcp = await connected(host.harness.start);
+    try {
+        const r = await mcp.client.callTool({name: 'nexus_rough_edge', arguments: {...report, did: 'é'.repeat(2049)}});
+        assert.equal(r.isError, true);
+        assert.deepEqual(r.content, [{type: 'text', text: 'did is 4098 bytes; at most 4096.'}]);
+        assert.equal(houseLine(host), undefined);
+    } finally {
+        await mcp.close();
+    }
+});
+
+void test('the server line names the source by an absolute path, and its build and version as text', () => {
+    const decode = (m: object) => decodeServerLine(Buffer.from(JSON.stringify(m)));
+    assert.deepEqual(decode(kServer), {message: {kind: 'server', features: ['native-bus', 'house'], source: '/b/source',
+        build: '3f2a1b9c', version: '0.2.17'}});
+    for (const bad of [{source: 'b/source'}, {source: ''}, {source: 3}, {source: '/s', build: 3},
+        {source: '/s', version: ['0']}, {build: '3f2a'}]) {
+        assert.ok('error' in decode({kind: 'server', features: ['house'], ...bad}), JSON.stringify(bad));
+    }
+});
+
+void test('nexus_source on its own: about without a build, a folder reached by a link, a folder gone, bounded output', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'nx-source-'));
+    try {
+        const root = makeSource(tmp);
+        const text = (args: Record<string, unknown>, source = root) => sourceCall({source, house: false}, args).content[0]?.text ?? '';
+        assert.ok(text({action: 'about'}).startsWith('build: unknown\nversion: 0.2.17\n'));
+        // The folder the server names may itself be reached through a link (macOS's /var is /private/var).
+        await symlink(root, join(tmp, 'via'));
+        assert.equal(text({action: 'list', path: 'src'}, join(tmp, 'via')), 'big.txt\nturn.cpp\nwide.txt');
+        assert.match(text({action: 'list'}, join(tmp, 'gone')), /source folder/u);
+        await writeFile(join(root, 'src', 'long.txt'), ('y'.repeat(1000) + '\n').repeat(1999));
+        const long = text({action: 'read', path: 'src/long.txt', limit: 2000});
+        assert.ok(Buffer.byteLength(long) <= 1 << 20);
+        assert.match(long.split('\n').at(-1) ?? '', /^\(lines 1-[0-9]+ of 1999; read on with offset [0-9]+\)$/u);
+        await mkdir(join(root, 'many'));
+        for (let i = 0; i < 250; i++) await writeFile(join(root, 'many', `f${String(i).padStart(3, '0')}.txt`), 'hit\n');
+        const hits = text({action: 'grep', pattern: 'hit', path: 'many'}).split('\n');
+        assert.equal(hits.length, 201);
+        assert.equal(hits.at(-1), '(stopped at 200 matches; narrow the pattern or the path)');
+        await unlink(join(root, 'NEXUS-SOURCE'));
+        assert.equal(sourceCall({source: root, house: false}, {action: 'about'}).isError, true);
+    } finally {
+        await rm(tmp, {recursive: true, force: true});
+    }
+});

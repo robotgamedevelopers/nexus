@@ -1069,7 +1069,8 @@ def served_methods(turn):
         fleet_config=get("fleet_config"), sprint=get("sprint"), vault=get("vault"), cairn=get("cairn"),
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
         native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn),
-        ledger=get("ledger_ask"))}
+        ledger=get("ledger_ask"),
+        source=get("source"), house=get("house"))}
 
 
 def serve_project_methods(rpc, turn, sid):

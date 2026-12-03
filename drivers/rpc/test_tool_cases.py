@@ -93,5 +93,51 @@ class SharedToolCases(unittest.TestCase):
                 self.assertEqual(context[:len(want)], want)
 
 
+def make_source(tmp, corpus=None):
+    """The source folder the shared nexus_source cases read (tool_cases.json "source"): the fixture copied to
+    <tmp>/source, its files outside it, its links and its large files. Returns the folder."""
+    import os
+    import shutil
+    corpus = corpus or CASES["source"]
+    tmp = Path(tmp)
+    root = tmp / "source"
+    shutil.copytree(Path(__file__).resolve().parents[2] / corpus["fixture"], root)
+    for name, text in corpus["outside"].items():
+        (tmp / name).write_text(text)
+    for link, target in corpus["links"].items():
+        os.symlink(target, root / link)
+    for name, size in corpus["large"].items():
+        (root / name).write_text("turn\n" * (size // 5 + 1))
+    return root
+
+
+class SharedSourceCases(unittest.TestCase):
+    """nexus_source answers every shared case word for word, as the Claude driver does (tool-cases.test.ts)."""
+
+    def test_every_source_case(self):
+        import tempfile
+        from nexus_rpc import house_tool
+        corpus = CASES["source"]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = {"source": str(make_source(tmp)), **corpus["server"]}
+            tool = {t["name"]: t for t in project_tools.listed_tools(source=source)}["nexus_source"]
+            for case in corpus["cases"]:
+                with self.subTest(case["name"]):
+                    if "want" in case:
+                        self.assertTrue(accepts(tool["inputSchema"], case["arguments"]), "the schema refuses it")
+                    result = house_tool.source_call(source, case["arguments"])
+                    text = result["content"][0]["text"]
+                    if "want" in case:
+                        self.assertFalse(result["isError"], text)
+                        self.assertEqual(text, case["want"])
+                    else:
+                        self.assertTrue(result["isError"], text)
+                        if "error" in case:
+                            self.assertEqual(text, case["error"])
+                        else:
+                            self.assertTrue(text.startswith(case["error_starts"]), text)
+                        self.assertNotIn("\n", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,7 @@ SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_f
 APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
                   "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health",
-                  "nexus_own", "nexus_duty")
+                  "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked")
 # How long Codex waits for a nexus tool's answer: nexus_ask_secret's, past the server's 10-minute dialog deadline
 # (tools.json's timeoutSeconds for it), so the server's own timeout answers first. Codex's default is 60 s.
 TOOL_TIMEOUT_SECONDS = served.timeout("nexus_ask_secret")

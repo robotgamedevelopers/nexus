@@ -202,6 +202,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
                 ...(start.sprint ? {nexus_sprint: 'mcp__nexus__nexus_sprint'} : {}),
                 ...(start.vault ? {nexus_secrets: 'mcp__nexus__nexus_secrets'} : {}),
                 ...(start.cairn ? {nexus_cairn: 'mcp__nexus__nexus_cairn'} : {}),
+                ...(start.house ? {nexus_source: 'mcp__nexus__nexus_source', nexus_rough_edge: 'mcp__nexus__nexus_rough_edge', nexus_asked: 'mcp__nexus__nexus_asked'} : {}),
                 ...(start.sendMail || start.busSender ? {[sendName]: `mcp__nexus__${sendName}`} : {}),
             },
             // A limited AI (--limit cwd) reads and writes only its directory (wall.ts limitOf).

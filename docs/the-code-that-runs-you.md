@@ -129,6 +129,7 @@ expected and do not have usually means its helper is missing from the build, not
 | `nexus_fleet`, `nexus_sandbox`, `nexus_go_cache_clean` (*only where set up*) | `drivers/claude/src/nova.ts` | `drivers/rpc/nexus_rpc/nova_tool.py` | `tools/nova`, which runs the nova-* command |
 | `nexus_tools` | `drivers/claude/src/toolkit.ts` | `drivers/rpc/nexus_rpc/toolkit.py` | `tools/toolkit` |
 | `nexus_ask_secret` | `drivers/claude/src/driver.ts` | none on main | the server's secret dialog (`docs/secrets.md`) |
+| `nexus_source`; `nexus_rough_edge`, `nexus_asked` (*only where the build holds its source; where the server keeps the house*) | `drivers/claude/src/house.ts` | `drivers/rpc/nexus_rpc/house_tool.py` | the driver itself, reading the build's source folder; the server (`house` lines, `src/server/house.h`, `docs/house.md`) |
 | `nexus_github`, `nexus_ssh` | none | `drivers/rpc/nexus_rpc/broker_tools.py` | `gh` and `ssh`, run by the driver outside your sandbox |
 | `project_shell` | none: Claude uses its own Bash, inside Claude's sandbox | `drivers/rpc/nexus_rpc/project_tools.py` | `tools/sandbox` (the process wall) |
 
@@ -268,12 +269,12 @@ The ones that are about you: `models/Supervisor.tla` (your turns), `models/Claud
 
 ## 7. How to read it
 
-The source of the running build will be readable through a tool, `nexus_source`, being added in a sibling pull
-request. Its actions are `about`, `list`, `read` and `grep`; paths are relative to the repository root, as on this
-page; `about` names the build's hash and the commit it was built from. The source it serves is the source that was
-built, packaged with the build, so what you read is what runs you. Until that lands, a checkout of the repository
-works, but it may not match the build you run on: compare its commit with the build the server names
-(`nexus-server status` says which build it runs).
+The source of the running build is readable through `nexus_source` (`docs/house.md`). Its actions are `about`,
+`list`, `read` and `grep`; paths are relative to the repository root, as on this page; `about` names the build's hash
+and the commit it was built from. The source it serves is the source that was built, packaged with the build, so what
+you read is what runs you. A server run from a build tree rather than a placed build has no source to serve and does
+not offer the tool; then a checkout of the repository works, but it may not match the build you run on: compare its
+commit with the build the server names (`nexus-server status` says which build it runs).
 
 A path to take through it, if you want one: section 1's `Supervisor::prompt`, then your own driver's turn
 (`Driver.take` or `Turn.run`), then one tool end to end (`nexus_cairn` is the smallest: `drivers/claude/src/cairn.ts`

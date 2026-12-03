@@ -1,6 +1,8 @@
 // The driver protocol (docs/driver-protocol.md), the driver's side: the lines it reads from nexus-server, refused by
 // the same rules as the reference reader (src/driver/protocol.cpp), and the lines it writes. Pure: no OS, no time.
 
+import type { HouseFields } from './house.js';
+
 /** The version this driver states in its hello. */
 export const kProtocolVersion = 1;
 
@@ -61,6 +63,9 @@ export interface ServerInfo {
     sandbox?: string;
     nova?: string;
     toolPrincipal?: string;
+    source?: string;                    // the running build's source folder (docs/house.md)
+    build?: string;
+    version?: string;
 }
 
 export interface SecretAnswer {
@@ -139,7 +144,9 @@ export type DriverMessage =
     | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined }
     | { kind: 'ledger'; turn: number; nonce: string; action: string; id?: string; what?: string; until?: string;
         how_to_stop?: string; state?: string; note?: string }
-    | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string };
+    | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string }
+    // nexus_rough_edge and nexus_asked (docs/house.md), answered by a bus-result with the same nonce.
+    | ({ kind: 'house'; turn: number; nonce: string } & HouseFields);
 
 // ---- Reading ----
 
@@ -348,7 +355,16 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 if (typeof sprint !== 'string' || !sprint.startsWith('/') || typeof sprintServices !== 'string' || !sprintServices.startsWith('/'))
                     return field('has an invalid sprint configuration');
             }
+            // The house (docs/house.md): the running build's source folder, by an absolute path, its build and version.
+            const source = member(value, 'source'), build = member(value, 'build'), version = member(value, 'version');
+            if (source !== undefined && (typeof source !== 'string' || !source.startsWith('/')))
+                return field('has an invalid source folder');
+            if ([build, version].some(v => v !== undefined && typeof v !== 'string')) return field('has an invalid build or version');
+            if (source === undefined && (build !== undefined || version !== undefined))
+                return field('has a build or version without a source');
             return { message: { kind: 'server', features,
+                ...(typeof source === 'string' ? {source} : {}), ...(typeof build === 'string' ? {build} : {}),
+                ...(typeof version === 'string' ? {version} : {}),
                 ...(typeof sprint === 'string' && typeof sprintServices === 'string' ? {sprint, sprintServices} : {}),
                 ...(typeof toolkit === 'string' ? {toolkit} : {}), ...(typeof sandbox === 'string' ? {sandbox} : {}),
                 ...(typeof nova === 'string' ? {nova} : {}),
