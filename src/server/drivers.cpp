@@ -121,6 +121,23 @@ std::vector<std::string> wallTemp(const char* tmpdir) {
     return out;
 }
 
+// The temporary directory of its own for the AI working in `cwd` (policy::aiTemp), inside this server's TMPDIR as the
+// file system resolves it (or /tmp): made private to this login if it is not there, and refused (empty) unless it is
+// a directory of ours, not a link, that no one else can enter.
+std::string ownTemp(const std::string& cwd) {
+    const char* given = std::getenv("TMPDIR");
+    std::error_code ec;
+    const auto root = std::filesystem::canonical(given != nullptr && given[0] == '/' ? given : "/tmp", ec);
+    if (ec) return {};
+    const std::string dir = policy::aiTemp(root.string(), cwd);
+    if (dir.empty()) return {};
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return {};
+    struct stat st {};
+    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & 077) != 0)
+        return {};
+    return dir;
+}
+
 // Starts `argv` with its standard input and output on pipes (ours non-blocking), its standard error this process's,
 // in a process group of its own, with default signal handling and no other descriptor of ours. Returns the pid, or -1
 // with why. `env` (NAME=VALUE) goes over this process's environment.
@@ -645,11 +662,31 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     if (hub_ != nullptr) wall = hub_->processWall(context, why);
     else why = "no hub is attached";
     if (!why.empty()) std::fprintf(stderr, "nexus-server: the process wall is empty (nothing is granted): %s\n", why.c_str());
-    wall = policy::limitedWall(wall, argv, context.temp);
-    wall = policy::adminKeptOut(wall, argv, adminDirs, context.temp, context.home);
-    return {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
+    // An AI not configured admin gets a temporary directory of its own (policy::aiTemp), its TMPDIR, and no other:
+    // never /tmp, /private/tmp or the login's whole temporary directory, where other AIs' and the person's files are.
+    std::vector<std::string> temp = context.temp;
+    std::vector<std::string> extra;
+    if (std::find(argv.begin(), argv.end(), "--no-sandbox") == argv.end()) {
+        std::string cwd;
+        for (std::size_t i = 1; i + 1 < argv.size(); ++i)
+            if (argv[i] == "--cwd") cwd = argv[i + 1];
+        temp.clear();
+        const std::string own = ownTemp(cwd);
+        if (!own.empty()) {
+            temp.push_back(own);
+            extra = {"TMPDIR=" + own, "TMPPREFIX=" + own + "/zsh"};
+        } else {
+            std::fprintf(stderr, "nexus-server: no temporary directory of its own for the AI in %s: it writes none\n",
+                cwd.c_str());
+        }
+    }
+    wall = policy::limitedWall(wall, argv, temp);
+    wall = policy::adminKeptOut(wall, argv, adminDirs, temp, context.home);
+    std::vector<std::string> env = {std::string(policy::kWallReadVariable) + "=" + policy::joinWall(wall.read),
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
+    env.insert(env.end(), extra.begin(), extra.end());
+    return env;
 }
 
 bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {

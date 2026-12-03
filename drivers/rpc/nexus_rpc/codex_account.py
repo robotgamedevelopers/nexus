@@ -186,18 +186,19 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         ):
             raise ValueError("Choose a temporary directory separate from the protected directories.")
         access[str(tmp)] = "write"
-    # The person's temporary directory, as Codex's own workspace-write grants it: macOS mktemp writes there whatever
-    # TMPDIR says (measured 2026-11-29), and scripts call it. Codex's sandbox writes /tmp itself, whatever this profile
-    # names (measured 2026-11-30); the process wall grants every AI the temporary directories to write.
+    # Its own temporary directory only (tmp_dir, inside the server's per-AI TMPDIR): never /tmp, /private/tmp or the
+    # login's whole temporary directory, where other AIs' and the person's files are (owner's sweep, 2026-11-30: a
+    # stale scratchpad there held the person's keys). Codex's own seatbelt grants /tmp whatever a profile names, so
+    # those are named "none" below, the more specific rule; the AI's tmp_dir, more specific still, stays writable.
+    shared_tmp = [Path(p).resolve() for p in ("/tmp", "/private/tmp")]
     user_tmp = user_temp_dir()
-    # A protected directory inside it stays unreachable: the more specific "none" below wins.
-    if user_tmp and not any(user_tmp.is_relative_to(p) for p in resolved):
-        access[str(user_tmp)] = "write"
     # nova-reserve's machine directory, and nothing else of /var/tmp: a reservation a command takes opens its gate and
     # slot locks there to write (account_runtime.nova_reserve_dir).
     reserve = nova_reserve_dir()
     if reserve and not any(reserve.is_relative_to(p) or p.is_relative_to(reserve) for p in resolved):
         access[str(reserve)] = "write"
+    if user_tmp:
+        shared_tmp += [user_tmp, user_tmp.parent] if user_tmp.name == "T" else [user_tmp]
     # The AI commits in its own checkout: Codex keeps a workspace root's .git read-only unless the profile names it, so
     # it is named writable; its hooks and config, which git runs or reads for the person outside any sandbox, stay
     # read-only, so nothing the AI writes there runs as the person.
@@ -217,15 +218,17 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         access[str(git_grant.directory)] = "read"
         if git_grant.helper:
             access[str(git_grant.helper)] = "read"
-    # ssh's host keys and host aliases, never a key: the more specific read wins over ~/.ssh's none.
-    for name in ("known_hosts", "config", "config.d"):
-        if (operator / ".ssh" / name).exists():
-            access[str((operator / ".ssh" / name).resolve())] = "read"
     # The push guard the launcher gave this driver (nexus_policy push_guard): Codex's git runs its hooks, so they and
     # what they run are read (docs/security.md, "The push guard").
     hooks = push_guard(os.environ if environ is None else environ)
     if hooks:
         access[str(Path(hooks).parent)] = "read"
+    # The shared temporary directories, none: the AI's own tmp_dir inside one is more specific and stays writable.
+    # No ~/.ssh file either (its host aliases and host keys): an AI not configured admin reads its own directory and
+    # its tmp, and the GitHub grant reaches GitHub without them (owner, 2026-11-30: "The rest should be sandboxed").
+    for path in shared_tmp:
+        if str(path) not in access:
+            access[str(path)] = "none"
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
