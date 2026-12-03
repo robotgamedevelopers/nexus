@@ -196,8 +196,7 @@ public:
     std::vector<sync::SessionChange> remind(sync::SessionId id, const std::string& prompt) override;
     // The send or reminder just prepared was taken by a supervisor (pendingSup_), not refused with a notice.
     bool admitted() const override { return pendingSup_.has_value(); }
-    // The harnesses with a native goal Nexus drives (docs/goals.md, "Per harness"): Claude Code's /goal, whose answer
-    // the Claude driver reports as a goal line (driver::GoalReport). Every other harness gets the goal as text.
+    // Claude Code, Codex and Grok report their native goal through driver::GoalReport.
     std::string nativeGoal(sync::SessionId id, const sync::SessionInfo&) const override;
     std::vector<sync::SessionChange> prepareBus(sync::SessionId id, const std::string& prompt, std::string& why) override;
     bool busHeld(sync::SessionId id) const override;

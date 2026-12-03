@@ -61,7 +61,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.turn.sid = "parent"
         self.turn.agents = backends.CodexAgents("parent")
         self.turn.session_model = "codex"
-        self.turn.goal = self.rpc.goal = CodexGoal("parent", self.emit)
+        self.turn.codex_goal = self.rpc.goal = CodexGoal("parent", self.emit)
 
     def emit(self, kind, **fields):
         self.events.append(dict(kind=kind, **fields))
@@ -90,7 +90,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.pipe.sent[-1]["params"]["expectedTurnId"], "native-turn")
         self.assertFalse(self.turn.steers)
         self.assertTrue(any(e.get("delta") == "Done." and e["turn"] == 1 for e in self.events))
-        self.assertTrue(self.turn.goal.active)
+        self.assertTrue(self.turn.codex_goal.active)
 
         # An additional autonomous goal turn after the first send uses Nexus's regular wake/turn handoff.
         self.pipe.event("turn/started", dict(threadId="parent", turn=dict(id="native-next")))
@@ -100,7 +100,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
             "threadId": "parent", "objective": "Local wire fixture", "status": "complete"}))
         self.pipe.complete_turn("native-next")
         await backends.codex_prompt(self.rpc, self.turn)
-        self.assertFalse(self.turn.goal.active)
+        self.assertFalse(self.turn.codex_goal.active)
         self.assertNotIn("turn/start", [m["method"] for m in self.pipe.sent])
 
     async def test_active_mutations_serialized_refusal_consumes_steer_once(self):
@@ -119,7 +119,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["method"] for m in self.pipe.sent], ["thread/goal/set", "thread/goal/clear"])
         self.assertEqual([e["state"] for e in self.goal_lines()], ["set", "refused"])
         self.assertIn("Denied by host", self.goal_lines()[-1]["cause"])
-        self.assertTrue(self.turn.goal.active)
+        self.assertTrue(self.turn.codex_goal.active)
 
     async def test_settles_answer_to_inflight_goal_after_turn_end(self):
         self.turn.goal_steers.add(1)
@@ -192,7 +192,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(pipe.sent[-1]["params"], {**params, "input": [backends.text(turn.prompt)]})
 
     async def test_model_and_effort_selection_waits_for_next_nexus_started_turn(self):
-        self.turn.goal.updated(ACTIVE_SNAPSHOT["goal"])
+        self.turn.codex_goal.updated(ACTIVE_SNAPSHOT["goal"])
         self.turn.args.model = "selected-model"
         self.turn.args.effort = "high"
         self.turn.renew("Continue.", 2, False)
@@ -218,7 +218,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.turn.session_model, "selected-model")
 
     async def test_active_goal_without_observed_start_delivers_ordinary_prompt_once(self):
-        self.turn.goal.updated(ACTIVE_SNAPSHOT["goal"])
+        self.turn.codex_goal.updated(ACTIVE_SNAPSHOT["goal"])
         self.turn.renew("Please continue.", 2, False)
         self.pipe.result(1, {"turn": {"id": "ordinary"}})
         self.pipe.complete_turn("ordinary")
@@ -231,8 +231,8 @@ class Goals(unittest.IsolatedAsyncioTestCase):
             with self.subTest(error=error):
                 pipe = Pipe()
                 rpc = driver.Rpc(pipe)
-                rpc.goal = self.turn.goal
-                self.turn.goal.updated(ACTIVE_SNAPSHOT["goal"])
+                rpc.goal = self.turn.codex_goal
+                self.turn.codex_goal.updated(ACTIVE_SNAPSHOT["goal"])
                 self.turn.renew("Add the missing case.", 2, False)
                 self.turn.adopt = "old"
                 pipe.event("turn/completed", {"threadId": "parent", "turn": {"id": "old", "status": "failed"}})
@@ -257,12 +257,12 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.pipe.result(2, {"data": [], "nextCursor": None})
         await backends.codex_prompt(self.rpc, self.turn)
         self.assertEqual([m["method"] for m in self.pipe.sent], ["thread/goal/set", "thread/turns/list"])
-        self.assertTrue(self.turn.goal.active)
+        self.assertTrue(self.turn.codex_goal.active)
 
     async def test_late_snapshot_or_set_ack_cannot_revive_a_completed_goal(self):
         for method in ("thread/goal/get", "thread/goal/set"):
             with self.subTest(method=method):
-                goal = self.turn.goal
+                goal = self.turn.codex_goal
                 at_revision = goal.revision
                 self.pipe.event("thread/goal/updated", dict(threadId="parent", goal={
                     "threadId": "parent", "status": "complete", "objective": "Local wire fixture"}))
@@ -283,7 +283,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.goal_lines(), [])
 
     async def test_status_reconciliation_and_other_thread_ignored(self):
-        goal = self.turn.goal
+        goal = self.turn.codex_goal
         goal.answer("thread/goal/get", EMPTY_SNAPSHOT, goal.revision)
         goal.answer("thread/goal/get", ACTIVE_SNAPSHOT, goal.revision)
         for status in ("paused", "blocked", "usageLimited", "budgetLimited", "complete"):

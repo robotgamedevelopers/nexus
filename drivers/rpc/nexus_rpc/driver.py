@@ -325,7 +325,7 @@ class Turn:
         self.tool_link = None   # the kept host's connection to the Nexus tools (tool_link.ToolLink)
         self.goal_prompt = False
         self.goal_steers = set()
-        self.goal = None        # CodexGoal while a Codex host is attached
+        self.codex_goal = None        # CodexGoal while a Codex host is attached
         self.wake = False       # this turn opened for the driver's own wake
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
@@ -364,7 +364,7 @@ class Turn:
                 await asyncio.wait([reader], timeout=IDLE_GRACE)
                 if reader.done():
                     return reader.result()
-                if self.children == 0 and not (self.goal and self.goal.active):
+                if self.children == 0 and not (self.codex_goal and self.codex_goal.active):
                     break
         except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
@@ -440,7 +440,7 @@ class Turn:
         if self.target is None or self.settled:
             return
         rpc, method, params = self.target
-        if self.goal is not None and self.goal.steer is not None:
+        if self.codex_goal is not None and self.codex_goal.steer is not None:
             return
         for ident, text in self.steers:
             if ident not in self.flight and ident not in self.refused:
@@ -449,7 +449,7 @@ class Turn:
                 request = goal_request(text, self.sid) if ident in self.goal_steers else None
                 if request is not None:
                     goal_method, body = request
-                    self.goal.steer = (ident, goal_method, self.goal.revision, self.push_steers)
+                    self.codex_goal.steer = (ident, goal_method, self.codex_goal.revision, self.push_steers)
                     await rpc.write({"id": f"{STEER}{ident}", "method": goal_method, "params": body})
                     return  # ordered mutations: wait for its acknowledgement before sending another
                 await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
@@ -586,6 +586,13 @@ class Turn:
         """The harness process is ended, and every agent and program it ran with it: the count is zero."""
         self.programs.clear()
         self.child_agents(0)
+
+    def goal(self, state, text=""):
+        """What the harness said of its own goal (docs/goals.md): set with the text it holds, or cleared."""
+        if state == "set" and isinstance(text, str) and text:
+            emit("goal", state="set", text=text)
+        elif state == "cleared":
+            emit("goal", state="cleared")
 
     def delta(self, value):
         if not isinstance(value, str):
@@ -779,7 +786,7 @@ class Turn:
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
             # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
             keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
-                    and (self.children > 0 or bool(self.results) or (self.goal is not None and self.goal.active))
+                    and (self.children > 0 or bool(self.results) or (self.codex_goal is not None and self.codex_goal.active))
                     and proc is not None and proc.returncode is None)
             # One that ends well with nothing kept, on a harness that parks, parks: the host stays, nothing on it, so
             # the next turn runs in this process (PARKS; models/RpcChildAgents.tla EndWith). agy keeps its prompt open

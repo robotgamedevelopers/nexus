@@ -69,7 +69,7 @@ struct HarnessResponder : sync::Responder {
         return queue(id, text);
     }
     std::string nativeGoal(sync::SessionId, const sync::SessionInfo& info) const override {
-        return info.harness == "claude" || info.harness == "codex" ? "/goal" : "";
+        return info.harness == "claude" || info.harness == "codex" || info.harness == "grok" ? "/goal" : "";
     }
 };
 struct Fixture {
@@ -203,9 +203,9 @@ void checks() {
     }
 
     // Per harness (Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the native goal support, and only do it
-    // via text, if the harness doesn't have goal"). Native first: Claude's own /goal goes to it, the goal shows only
+    // via text, if the harness doesn't have goal"). Native first: the harness receives its own /goal, the goal shows only
     // once the harness says it holds it, and Nexus never repeats it.
-    for (const auto* harness : {"claude", "codex"}) {
+    for (const auto* harness : {"claude", "codex", "grok"}) {
         HarnessResponder r;
         Fixture n(harness); n.drive(r);
         CHECK(n.command("/goal tests pass") && n.lastPerson() == "/goal tests pass" && n.sends() == 1);
@@ -247,7 +247,7 @@ void checks() {
     // Then the text: a harness with no native goal Nexus drives gets the literal text, every five minutes.
     {
         HarnessResponder r;
-        Fixture t("grok"); t.drive(r);
+        Fixture t("text-only"); t.drive(r);
         CHECK(t.command("/goal tests pass") && t.lastPerson() == "tests pass" && t.sends() == 1);
         CHECK(t.info().goal == "tests pass" && t.info().goalNextMs == t.now + sync::Hub::kGoalIntervalMs);
         t.now = t.info().goalNextMs; CHECK(t.hub->serveGoals() && t.sends() == 2 && t.lastPerson() == "tests pass");
@@ -255,7 +255,7 @@ void checks() {
     }
     // The goal set on 2026-12-02 shown in gold while nothing held it: a goal whose delivery the driver refused is not
     // shown, and a notice says so. Red with Hub::applyMessage's admitted() check removed.
-    for (const auto* harness : {"codex", "claude"}) {
+    for (const auto* harness : {"codex", "claude", "grok"}) {
         HarnessResponder r; r.admit = false;
         Fixture d(harness); d.drive(r);
         d.command("/goal dropped");
@@ -308,7 +308,7 @@ void checks() {
 }
 void trace(const std::string& path, const std::string& fault) {
     HarnessResponder r;
-    Fixture f("grok");
+    Fixture f("text-only");
     f.drive(r);
     std::ofstream out(path);
     out << "---- MODULE SessionGoalTraceData ----\nTrace == <<\n";
@@ -320,7 +320,7 @@ void trace(const std::string& path, const std::string& fault) {
         if (event == "off" && fault != "ignore_stop") f.command("/goal off");
         if (event == "restart") f.restart();
         if (event == "switch") {
-            auto info = f.info(); info.harness = info.harness == "grok" ? nativeHarness : "grok";
+            auto info = f.info(); info.harness = info.harness == "text-only" ? nativeHarness : "text-only";
             f.store.commit(1, {sync::infoChange(info)}, {}, 0, nullptr);
         }
         if (event == "ask") f.command("/goal fixture");

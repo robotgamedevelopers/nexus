@@ -55,11 +55,11 @@ class Walk:
         self.turn.sid = "parent"
         self.turn.session_model = "codex"
         self.turn.agents = backends.CodexAgents("parent")
-        self.turn.goal = self.rpc.goal = CodexGoal("parent", lambda *args, **fields: None)
+        self.turn.codex_goal = self.rpc.goal = CodexGoal("parent", lambda *args, **fields: None)
         if self.fault == "stale":
             # Model an acknowledgement applied with the current revision instead of its request's revision.
-            answer = self.turn.goal.answer
-            self.turn.goal.answer = lambda method, result, old: answer(method, result, self.turn.goal.revision)
+            answer = self.turn.codex_goal.answer
+            self.turn.codex_goal.answer = lambda method, result, old: answer(method, result, self.turn.codex_goal.revision)
         self.next_id = 1
         self.record("reset")
 
@@ -71,7 +71,7 @@ class Walk:
             "native": ("idle" if self.turn.adopt is None else "finished" if self.pipe.finished else "active"),
             "pending": ["cleared" if text == "/goal clear" else "active" for _, text in self.turn.steers],
             "inFlight": len(self.turn.flight),
-            "shown": self.turn.goal.last[0] if self.turn.goal.last else "unknown",
+            "shown": self.turn.codex_goal.last[0] if self.turn.codex_goal.last else "unknown",
             "sent": [methods[m["method"]] for m in self.pipe.sent if m["method"] in methods],
         })
         self.pipe.sent.clear()
@@ -82,7 +82,7 @@ class Walk:
         self.turn.goal_steers.add(ident)
         self.turn.take_steer(ident, "/goal clear" if value == "cleared" else "/goal Local wire fixture")
         if self.fault == "flight":
-            self.turn.goal.steer = None
+            self.turn.codex_goal.steer = None
         await self.turn.steering(self.rpc, "turn/steer", lambda text: {"input": [backends.text(text)]})
         self.record("offer", value)
 
@@ -127,7 +127,7 @@ class Walk:
         if native and self.fault == "native":
             # Lose the native start already read by the idle reader.
             self.turn.adopt = None
-        if not native and self.turn.goal.active and self.fault == "fallback":
+        if not native and self.turn.codex_goal.active and self.fault == "fallback":
             # The old reader waited for an unpromised native turn until its timeout.
             fault = patch.object(backends, "codex_goal_turn_id", AsyncMock(side_effect=TimeoutError))
         with fault:

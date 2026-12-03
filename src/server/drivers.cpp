@@ -871,10 +871,10 @@ std::vector<sync::SessionChange> Drivers::remind(sync::SessionId id, const std::
 
 // Read from each harness itself (docs/goals.md, "Per harness", with the build and the evidence): Claude Code 2.1.322
 // (claude-agent-sdk 0.3.322) runs /goal <condition> and /goal clear in a non-interactive session and says "Goal set: ...";
-// Codex performs thread-scoped goal RPCs and reports the resulting state. Other drivers take the text fallback.
+// Codex performs thread-scoped goal RPCs and reports the resulting state. Grok 1.0.92 reports its native goal through ACP goal_updated.
 std::string Drivers::nativeGoal(sync::SessionId id, const sync::SessionInfo&) const {
     const auto harness = sessionHarness(id);
-    return harness == "claude" || harness == "codex" ? "/goal" : std::string();
+    return harness == "claude" || harness == "codex" || harness == "grok" ? "/goal" : std::string();
 }
 
 bool Drivers::busHeld(sync::SessionId id) const {
