@@ -799,6 +799,10 @@ if(NEXUS_PROGRAM_CLIENT)
         endif()
         add_executable(nexus MACOSX_BUNDLE src/nexus_main.cpp src/main.cpp src/platform_mac.mm src/lock_mac.mm
             src/key_forward_mac.mm)
+        # The app icon (docs/icon/nexus.icns, Stella's), copied into Nexus.app/Contents/Resources; cmake/Info.plist.in
+        # names it by CFBundleIconFile.
+        target_sources(nexus PRIVATE docs/icon/nexus.icns)
+        set_source_files_properties(docs/icon/nexus.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
         # The identity is NEXUS_MAC_SIGN_IDENTITY's (cmake/macos_signing.cmake): client_module.cmake signs the bundle with
         # the resolved NEXUS_MAC_SIGN once the renderer module is packaged in it.
         include(cmake/client_module.cmake)
@@ -827,8 +831,17 @@ if(NEXUS_PROGRAM_CLIENT)
             src/overlay_toggle.cpp src/hotkey_portal.cpp src/dbus_linux.cpp src/desktop_notify.cpp)
         # dbus_linux.cpp loads libsystemd's sd-bus at run time (no build dependency): dlopen is in libdl on older glibc.
         target_link_libraries(nexus PRIVATE ${CMAKE_DL_LIBS})
+        # The desktop entry names the icon `nexus`, installed into the hicolor theme (docs/icon/linux, Stella's).
+        install(TARGETS nexus RUNTIME DESTINATION bin)
+        install(FILES linux/nexus.desktop DESTINATION share/applications)
+        install(DIRECTORY docs/icon/linux/hicolor DESTINATION share/icons)
     else()
         add_executable(nexus WIN32 src/nexus_main.cpp src/main.cpp src/platform_win.cpp src/lock_win.cpp)
+        # The program's icon (docs/icon/nexus.ico, Stella's) is resource 1 of cmake/nexus.rc.in.
+        enable_language(RC)
+        set(NEXUS_ICON_ICO "${PROJECT_SOURCE_DIR}/docs/icon/nexus.ico")
+        configure_file(cmake/nexus.rc.in "${CMAKE_CURRENT_BINARY_DIR}/nexus.rc" @ONLY)
+        target_sources(nexus PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nexus.rc")
         # The window's link on Windows: nexus-link-relay inside WSL2, over wsl.exe (src/relay/relay_port.h).
         target_compile_definitions(nexus PRIVATE NEXUS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_relay_port)
