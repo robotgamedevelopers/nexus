@@ -40,16 +40,81 @@
 - (void)otherAppActivated:(NSNotification*)notification;
 - (void)suspendFocus:(NSNotification*)notification;
 - (void)update:(NSNotification*)notification;
+// A launcher opening over the overlay (platform.h watchLaunchers): what to call, and the check at a loss.
+@property(nonatomic, copy) void (^launcherOpened)(void);
+- (void)setLauncherList:(std::function<std::vector<std::string>()>)list;
+- (void)launcherKeyed;
+- (BOOL)launcherCheck;
 @end
 
-@implementation NexusForegroundActivity
+namespace {
+std::function<std::vector<nexus::ScreenWindow>()>& screenWindowSource() {
+    static std::function<std::vector<nexus::ScreenWindow>()> source;
+    return source;
+}
+
+// The windows on screen, front to back: the owner's bundle id and the layer only. CGWindowListCopyWindowInfo gives these
+// with no permission; only kCGWindowName needs Screen Recording, and it is never read.
+std::vector<nexus::ScreenWindow> screenWindows() {
+    if (screenWindowSource()) return screenWindowSource()();
+    std::vector<nexus::ScreenWindow> out;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID);
+    if (!list) return out;
+    NSArray* windows = CFBridgingRelease(list);
+    const pid_t me = NSRunningApplication.currentApplication.processIdentifier;
+    for (NSDictionary* w in windows) {
+        const pid_t pid = [w[(id)kCGWindowOwnerPID] intValue];
+        if (pid == me) continue;
+        NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        nexus::ScreenWindow each;
+        each.id = [w[(id)kCGWindowNumber] unsignedIntValue];
+        each.layer = [w[(id)kCGWindowLayer] intValue];
+        if (app.bundleIdentifier) each.bundle = app.bundleIdentifier.UTF8String;
+        out.push_back(std::move(each));
+    }
+    return out;
+}
+} // namespace
+
+@implementation NexusForegroundActivity {
+    nexus::LauncherWatch _launchers;
+    std::function<std::vector<std::string>()> _launcherList;
+}
+- (void)setLauncherList:(std::function<std::vector<std::string>()>)list {
+    _launcherList = std::move(list);
+}
+- (void)launcherKeyed {
+    if (!self.launcherOpened || !_launcherList) return;
+    _launchers.keyed(screenWindows(), _launcherList());
+}
+// At a loss of the keyboard: a listed launcher's new window means it opened over the overlay. The loss is a yield (no
+// focus recovery takes the keyboard back from it), the launcher is where a hand-back would go, and main.cpp hides.
+- (BOOL)launcherCheck {
+    NSWindow* window = self.overlay;
+    if (!self.launcherOpened || !_launcherList || !window) return NO;
+    if (window.isKeyWindow || !window.isVisible || window.alphaValue <= 0) return NO;
+    if (!_launchers.keyLost(screenWindows(), _launcherList())) return NO;
+    self.yieldFocus = YES;
+    self.launcherOpened();
+    return YES;
+}
 - (void)update:(NSNotification*)notification {
     NSWindow* window = notification.object;
     if ([notification.name isEqualToString:NSWindowDidBecomeKeyNotification]) {
         self.yieldFocus = NO;
         [self startSwitcherRead];
+        [self launcherKeyed];
     }
     if ([notification.name isEqualToString:NSWindowDidResignKeyNotification]) {
+        // A launcher's panel (Quicksilver's Control-Space) is ordered in as it takes the keyboard: looked for now, and
+        // once more a moment after, before a frame's focus protection could take the keyboard back.
+        if (![self launcherCheck] && self.launcherOpened) {
+            __weak NexusForegroundActivity* weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [weakSelf launcherCheck];
+            });
+        }
         // Snapshot explicit switching before the next frame: Cmd-Tab can be released by then.
         const bool switching = (NSEvent.modifierFlags & NSEventModifierFlagCommand) &&
             CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab);
@@ -278,6 +343,21 @@ void watchAppSwitcher(const PrSurface& surface, std::function<void()> switched) 
             else [o startSwitcherRead];
             return event;
         }];
+}
+
+void watchLaunchers(const PrSurface& surface, std::function<std::vector<std::string>()> listed,
+                    std::function<void()> opened) {
+    NexusForegroundActivity* observer = overlayObserver(surface);
+    if (!observer || observer.launcherOpened) return;
+    observer.overlay = ((__bridge NSView*)surface.handle).window;
+    [observer setLauncherList:std::move(listed)];
+    auto call = std::move(opened);
+    observer.launcherOpened = ^{ if (call) call(); };
+    if (observer.overlay.isKeyWindow) [observer launcherKeyed];
+}
+
+void setScreenWindowSource(std::function<std::vector<ScreenWindow>()> source) {
+    screenWindowSource() = std::move(source);
 }
 
 void rememberOverlayFocusOwner(const PrSurface& surface) {

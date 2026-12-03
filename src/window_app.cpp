@@ -565,6 +565,17 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             surface.quietAIs.emplace_back(stringAt(doc, item));
         }
     }
+    const auto launchers = prJsonMember(doc, 0, {"hide_when_apps_open", 19});
+    if (launchers != kPrJsonMissing) {
+        if (prJsonKind(doc, launchers) != PrJsonKind_Array || prJsonCount(doc, launchers) > 64) return false;
+        surface.hideWhenAppsOpen.clear();
+        for (std::uint32_t n = 0; n < prJsonCount(doc, launchers); ++n) {
+            const auto item = prJsonElement(doc, launchers, n);
+            if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).empty() ||
+                    stringAt(doc, item).size() > 255) return false;
+            surface.hideWhenAppsOpen.emplace_back(stringAt(doc, item));
+        }
+    }
     auto& tabs = surface.tabs;
     const auto style = prJsonMember(doc, 0, {"tab_style", 9});
     if (style != kPrJsonMissing && (prJsonKind(doc, style) != PrJsonKind_Object ||

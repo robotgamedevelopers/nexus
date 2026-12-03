@@ -1,5 +1,7 @@
 #include "overlay.h"
 
+#include <algorithm>
+
 namespace nexus {
 
 // Each show and each hide starts the overlay's keyboard history again.
@@ -87,6 +89,41 @@ std::uintptr_t OverlayFocusOwner::hidden(bool giveBack, std::uintptr_t front,
         if (each != 0 && alive(each)) return each;
     }
     return 0;
+}
+
+bool launcherListed(const std::vector<std::string>& listed, std::string_view bundle) {
+    // Bundle ids compare without case (Apple's rule for CFBundleIdentifier).
+    auto same = [bundle](const std::string& each) {
+        if (each.size() != bundle.size()) return false;
+        for (std::size_t n = 0; n < each.size(); ++n) {
+            const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; };
+            if (lower(each[n]) != lower(bundle[n])) return false;
+        }
+        return true;
+    };
+    return !bundle.empty() && std::any_of(listed.begin(), listed.end(), same);
+}
+
+namespace {
+// The menu bar's levels (kCGMainMenuWindowLevel, kCGStatusWindowLevel): a launcher's status item stands there always.
+bool inMenuBar(int layer) { return layer == 24 || layer == 25; }
+} // namespace
+
+void LauncherWatch::keyed(const std::vector<ScreenWindow>& onScreen, const std::vector<std::string>& listed) {
+    seen_.clear();
+    for (const auto& w : onScreen)
+        if (launcherListed(listed, w.bundle)) seen_.push_back(w.id);
+}
+
+bool LauncherWatch::keyLost(const std::vector<ScreenWindow>& onScreen, const std::vector<std::string>& listed) {
+    bool opened = false;
+    for (const auto& w : onScreen) {
+        if (!launcherListed(listed, w.bundle) || inMenuBar(w.layer)) continue;
+        if (std::find(seen_.begin(), seen_.end(), w.id) != seen_.end()) continue;
+        seen_.push_back(w.id);
+        opened = true;
+    }
+    return opened;
 }
 
 bool overlayCloseFailed(bool opened, bool stopping) {

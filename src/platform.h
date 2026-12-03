@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "build_parts.h"
+#include "overlay.h"
 #include "pr/surface.h"
 #include "pr/geom.h"
 
@@ -109,6 +110,21 @@ void watchOtherPrograms(const PrSurface& surface, std::function<void()> activate
 // Wayland client has no key state to read, so this is nothing there.
 #if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
 void watchAppSwitcher(const PrSurface& surface, std::function<void()> switched);
+#endif
+
+// Desktop overlay, macOS: `opened` is called, on the window's thread, when a launcher the client policy lists
+// (`hide_when_apps_open`, which `listed` gives as it is now) opens over the overlay behind `surface` and takes its
+// keyboard; main.cpp asks the rules (OverlayRules::switchedAway), which hide it. The decision is overlay.h
+// LauncherWatch: at the overlay taking the keyboard the listed apps' on-screen windows are noted, and at its losing it
+// a new one is the launcher (checked at the loss and again a moment after, for a panel ordered in just after it took
+// the keyboard). The windows come from CGWindowListCopyWindowInfo, owner and layer only, which asks no permission; no
+// key is registered or intercepted. The loss is marked a yield first, so the focus protection never takes the keyboard
+// back from the launcher. trackForegroundPriority must be set up first. Elsewhere nothing yet.
+#if NEXUS_MACOS
+void watchLaunchers(const PrSurface& surface, std::function<std::vector<std::string>()> listed,
+                    std::function<void()> opened);
+// Tests only: where the on-screen windows are read from (CGWindowListCopyWindowInfo when unset).
+void setScreenWindowSource(std::function<std::vector<ScreenWindow>()> source);
 #endif
 
 bool coverScreen(const PrSurface& surface);

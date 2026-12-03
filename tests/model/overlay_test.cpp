@@ -4,6 +4,8 @@
 #include "overlay.h"
 
 #include <cstdio>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -343,7 +345,77 @@ void linuxSwitchIsTheLossWithAltOrSuper() {
     CHECK(!hidden.frame(false, false, SwitcherOs::Linux));
 }
 
+// A launcher the client policy lists (hide_when_apps_open; stock Quicksilver, com.blacktree.Quicksilver) opening over
+// the overlay hides it, by the app switcher's hide; another app's window does not, nor the launcher's status item, nor
+// a window of it already up when the overlay took the keyboard. The next hotkey shows the overlay as it was: the hide
+// is the hotkey's (main.cpp carryOut Hide), which leaves what the window holds (the tab, the draft) as it is (Glenn,
+// 2026-12-03: "whenever I launch quicksilver via control-space, can you please hide the nexus window.").
+void aListedLauncherHides() {
+    using nexus::LauncherWatch;
+    using nexus::ScreenWindow;
+    const std::vector<std::string> listed{"com.blacktree.Quicksilver"};
+    const ScreenWindow safari{11, "com.apple.Safari", 0};
+    const ScreenWindow statusItem{12, "com.blacktree.Quicksilver", 25};
+    const ScreenWindow panel{13, "com.blacktree.Quicksilver", 8};
+    const ScreenWindow other{14, "com.example.OtherLauncher", 8};
+    // What the window holds, which no hide or show touches.
+    const std::string draft = "a draft typed before the launcher";
+    const int tab = 3;
+    std::string shownDraft = draft;
+    int shownTab = tab;
+
+    Overlay o;
+    LauncherWatch watch;
+    CHECK(o.hotkey() == OverlayAct::Show);
+    o.frame();
+    watch.keyed({safari, statusItem}, listed);
+    // Another id's window taking the keyboard is no launcher of the list: no switcher's hide (the loss rule is the
+    // window's, as before).
+    CHECK(!watch.keyLost({other, safari, statusItem}, listed));
+    // The listed launcher's panel: hidden, as the hotkey hides, the keyboard left with the launcher.
+    CHECK(watch.keyLost({panel, safari, statusItem}, listed));
+    CHECK(o.switched() == OverlayAct::Hide);
+    CHECK(!o.visible && !o.active && !o.rules.keyed());
+    CHECK(!nexus::overlayMayRestoreFocus(true, o.visible, o.rules.keyed(), true));
+    CHECK(!nexus::overlayReturnsFocus(false, true));
+    // Told once: the same panel at a second look is not a second opening.
+    CHECK(!watch.keyLost({panel, safari, statusItem}, listed));
+    // The hotkey brings it back exactly as it was.
+    CHECK(o.hotkey() == OverlayAct::Show);
+    CHECK(o.visible && o.active);
+    CHECK(shownDraft == draft && shownTab == tab);
+    // At the next show the panel is gone; opening it again hides again.
+    o.frame();
+    watch.keyed({safari, statusItem}, listed);
+    CHECK(watch.keyLost({panel, safari, statusItem}, listed));
+    // A launcher window up when the overlay took the keyboard (a shelf) is not an opening.
+    watch.keyed({panel, safari}, listed);
+    CHECK(!watch.keyLost({panel, safari}, listed));
+    // Only the status item, or nothing listed: nothing.
+    watch.keyed({safari}, listed);
+    CHECK(!watch.keyLost({safari, statusItem}, listed));
+    CHECK(!watch.keyLost({panel}, {}));
+    // The list is policy: another launcher added there hides too, with no change of code.
+    watch.keyed({}, {"com.blacktree.Quicksilver", "com.example.OtherLauncher"});
+    CHECK(watch.keyLost({other}, {"com.blacktree.Quicksilver", "com.example.OtherLauncher"}));
+    (void)shownDraft;
+    (void)shownTab;
+}
+
+// Bundle ids compare without case; an empty id never matches.
+void launcherIdsCompareWithoutCase() {
+    const std::vector<std::string> listed{"com.blacktree.Quicksilver"};
+    CHECK(nexus::launcherListed(listed, "com.blacktree.Quicksilver"));
+    CHECK(nexus::launcherListed(listed, "COM.BLACKTREE.QUICKSILVER"));
+    CHECK(!nexus::launcherListed(listed, "com.blacktree.Quicksilve"));
+    CHECK(!nexus::launcherListed(listed, "com.apple.Safari"));
+    CHECK(!nexus::launcherListed(listed, ""));
+    CHECK(!nexus::launcherListed({}, "com.blacktree.Quicksilver"));
+}
+
 int main() {
+    aListedLauncherHides();
+    launcherIdsCompareWithoutCase();
     theAppSwitcherHides();
     theAppSwitcherGivesNoKeyboardBack();
     theAppSwitcherKeysPerPlatform();

@@ -102,6 +102,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | The nexus banner drawn live from sines: the curves converge on one point in real time (later) | ❌ |
 | Let an AI see a display or window the human chooses with Screen Recording permission (later) | ❌ |
 | Let an AI click and type in other apps with separate Accessibility permission and a human stop control (later) | ❌ |
+| A launcher inside nexus that replaces Quicksilver; until then a listed launcher opening hides the overlay (client policy hide_when_apps_open) (Glenn, 2026-12-03: "(we will eventually replace quicksilver with something in nexus)") (later) | ❌ |
 | Audit session isolation across the client and server. Exercise two simultaneous sessions, including sessions on one account, and verify that messages, drafts, errors, prompts, actions and delayed replies stay with their originating session through tab switches and reconnects. | ✅ |
 | Finish and publish v0.2.5 | ✅ |
 | Compact work groups: keep only the latest three unwrapped lines, cut at the last whole character with no ellipsis; no popup (Glenn, 2026-11-30: "I did not ask for or want a popup."); a double-click quotes the whole group | ✅ |
@@ -126,7 +127,7 @@ One robust way to put a new server and client in place, built on the takeover la
 | v1.0: a goal is the harness's own where it has one, the text every five minutes only where it has none, and the goal shown is one the AI has (Glenn, 2026-12-02: "This is also v1.0") | ❌ |
 | A long entry laid out by its pieces (paragraphs, a table's rows, a code block's lines) as the transcript is by its entries, so that a 32 KB entry coming into sight lays out only what shows, and the find bar's units made over frames (docs/frame-budget.md, "Long entries"); was 11 to 25 ms on amd-1 when one came into sight, now within the frame budget (window_frame_budget long_reply, big_table, find_in_a_long_transcript) | ✅ |
 | A Prax request: the frame after the window is shown from hidden spends 17 to 52 ms in Prax's render (the drawable acquired and the frame prepared, encoded and presented), growing with how long it was hidden; the owner's performance.jsonl of 2026-12-02 shows it on every show after an idle of more than 1.5 s, and the first show at 98 ms. The request: keep the swap chain and the GPU's state warm while hidden, or a way to prepare the first frame before the show (docs/frame-budget.md, the audit of 2026-12-02) (later) | ❌ |
-| complete | 58% |
+| complete | 56% |
 
 [Source data](roadmap.sexp)
 

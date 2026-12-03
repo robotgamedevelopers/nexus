@@ -756,6 +756,19 @@ hide"); an older config's `ui_flags.hide_on_blur` is ignored. The OS's app switc
 Command-Tab on macOS (on the press, while the switcher is up), Alt-Tab and Win-Tab on Windows, Alt-Tab and Super-Tab on
 Linux; the keyboard goes where the switcher sends it (`OverlayRules::switchedAway`, `models/Overlay.tla` `Switch`).
 
+On macOS a launcher opening over the overlay hides it the same way (Glenn, 2026-12-03: "whenever I launch quicksilver
+via control-space, can you please hide the nexus window."). The launchers are the top-level `hide_when_apps_open`, a
+list of bundle ids compared without case (stock `["com.blacktree.Quicksilver"]`; an empty list turns it off), so another
+launcher is added in the profile with no change of code. Quicksilver's Control-Space interface is a non-activating
+panel: it takes the keyboard without activating Quicksilver, so macOS reports no app activation. nexus sees its overlay
+lose the keyboard and, at that moment, a window of a listed app on screen that was not there when the overlay took
+the keyboard (its menu bar status item aside): that is the launcher opening. The windows' owners come from the window
+list (`CGWindowListCopyWindowInfo`, owner and layer only), which asks no permission: no Accessibility, Input
+Monitoring or Screen Recording prompt, and nexus registers or intercepts no key of the launcher's. The hide is the
+hotkey's, and the keyboard stays with the launcher, so the next Command-backtick shows the overlay as it was, its tab
+and drafts kept (`OverlayRules::switchedAway`, `LauncherWatch` in `src/overlay.h`, `watchLaunchers` in
+`src/platform.h`). A launcher inside nexus is to replace Quicksilver (`docs/roadmap.sexp` `launcher-in-nexus`).
+
 `ui_flags.protect_overlay_focus` protects an open desktop overlay against unsolicited focus changes. macOS attempts
 keyboard recovery before the overlay would hide for the loss; the app switcher, clicks outside the overlay,
 sleep/session switching and requested browser/sign-in handoffs yield normally. Recovery uses public AppKit APIs and the
