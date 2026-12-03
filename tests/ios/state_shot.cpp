@@ -229,9 +229,9 @@ int main(int argc, char** argv) {
     if (status != nullptr) view.status = status;
     view.askedTextSteps = textSteps;
     view.dialogsAtTop = true;   // as the app places a typed dialog (main_ios.cpp, View::dialogsAtTop)
-    // A frame as wide as an iPad's (a regular horizontal size class starts well below 1032 points) takes the narrower
-    // prompt and column the app gives a regular width (main_ios.cpp, style.h kRegularWidthColumn).
-    if (width >= kRegularFromPoints) view.columnScale = nexus::style::kRegularWidthColumn;
+    // A frame as wide as an iPad's is a tablet's: its prompt and column stand ui_style.tablet_edge from the sides, and
+    // its first tab starts there too (View::idiom "pad", promptWidthFor).
+    if (width >= kRegularFromPoints) view.idiom = "pad";
     // On an iPad and an iPhone alike the replies and the person's messages take the column's whole width
     // (View::fullWidthMessages), as the app gives them with the shipped ui_flags.mobile_full_width_replies.
     view.fullWidthMessages = true;

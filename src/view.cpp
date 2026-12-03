@@ -2006,7 +2006,9 @@ struct Builder {
             const auto current = !view.windowApp.centeredAccounts && currentAI && offersAccounts && view.accountCaption ? view.accountCaption() : std::string();
             tabPlace.height = prKitPx((current.empty() ? std::min(look.tabs.tabHeight, look.tabs.height) : look.tabs.height) * k());
             tabPlace.align = PrKitAlign_Center;
-            tabPlace.margin.left = (i == 0 ? look.tabs.leading : look.tabs.gap) * k();
+            // A tablet's first tab starts on the content's edge (tabletEdge), as the transcript and the composer do.
+            tabPlace.margin.left = i == 0 && tabletEdge(view) > 0 ? tabletEdge(view) :
+                (i == 0 ? look.tabs.leading : look.tabs.gap) * k();
             const auto titleText = i < view.windowApp.surface.tabTitles.size() ?
                 view.windowApp.surface.tabTitles[i] : label(model.tab(i));
             if (current.empty() && look.tabs.reserveWidth) {
@@ -8646,12 +8648,12 @@ PrKitTheme windowTheme(PrFontSet* fonts, bool overlay, int steps, float opacity,
 namespace {
 
 // The styles as the policy gives them, at what this screen asks for. The prompt and the column take the share of the
-// prompt width this screen takes (View::columnScale). On iOS and iPadOS the AI's replies and the person's messages take
+// prompt width this form factor takes (promptWidthFor). On iOS and iPadOS the AI's replies and the person's messages take
 // the column's whole width (View::fullWidthMessages); a desktop keeps the policy's shares (reply_width, two thirds;
 // person_bubble_max_percent, a half).
 PromptStyle askedPromptOf(const View& view) {
     PromptStyle prompt = view.windowApp.surface.prompt;
-    prompt.width *= view.columnScale;
+    prompt.width = promptWidthFor(view, view.extent.x);
     return prompt;
 }
 TranscriptStyle askedTranscriptOf(const View& view) {
@@ -9231,6 +9233,16 @@ void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
 } // namespace nexus
 
 namespace nexus {
+
+float tabletEdge(const View& view) {
+    return view.idiom == "pad" ? std::max(0.f, view.windowApp.surface.ui.tablet_edge) : 0.f;
+}
+
+float promptWidthFor(const View& view, float windowWidth) {
+    const float edge = tabletEdge(view);
+    if (edge <= 0 || windowWidth <= 2 * edge) return view.windowApp.surface.prompt.width;
+    return 100 * (windowWidth - 2 * edge) / windowWidth;
+}
 
 void View::dropImage(const ImageRef& ref) {
     pictures.erase(ref);
