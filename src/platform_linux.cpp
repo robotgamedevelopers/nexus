@@ -55,6 +55,10 @@ void showLaunchError(const std::string& text) {
 // The keyboard is the compositor's to give and to take: a Wayland client can do neither.
 void protectOverlayFocus(const PrSurface&, bool, bool) {}
 
+// A Wayland client has no key state to read: the switch is seen at the loss of the keyboard, with the modifiers Prax
+// last delivered (main.cpp, overlay.h SwitchOnLoss).
+void watchAppSwitcher(const PrSurface&, std::function<void()>) {}
+
 // True for a Wayland surface: the compositor gives an overlay-layer surface or a fullscreen one its whole output, panels
 // included. False for any other surface, which nexus on Linux never has.
 bool coverScreen(const PrSurface& surface) {

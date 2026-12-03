@@ -222,7 +222,7 @@ add_dependencies(model_checks reply_images_test)
 # (the link, WINDOWS windows), and FAULTY names one of its faults (applier, mirror, tail). Called from tests/sync too.
 # With SEED and LABEL, the walk is label_walk (a terminal tab's label, AIS remotes).
 # With SEED and OVERLAY, the walk is overlay_walk (the overlay's rules, STEPS steps), and FAULTY names one of its faults
-# (hide-unkeyed, hotkey-hides, strand). With GLIDEWALK, it is glide_walk (the board's scroller), and FAULTY keyup its one fault.
+# (hide-unkeyed, hotkey-hides, strand, switch-kept). With GLIDEWALK, it is glide_walk (the board's scroller), and FAULTY keyup its one fault.
 # With STRIPWALK, it is strip_walk (the AI strip, AIS ais), and FAULTY one of its faults (forget, wait).
 # With SUPWALK, it is tests/server's supervisor_walk (an AI tab's driver supervisor), and FAULTY one of its faults
 # (turn, resume, queue, ...); REPORTS has it send the driver's reports of child agents, busy and limits; SWAPS has
@@ -750,6 +750,10 @@ tlc_test(tlc_overlay_witness_hide_steals       WOverlayHideSteals       WOverlay
          PROPERTY HideKeepsOthers)
 tlc_test(tlc_overlay_witness_recover_hidden    WOverlayRecoverHidden    WOverlayRecoverHidden.cfg    invariant
          PROPERTY NoKeyWhileHidden)
+tlc_test(tlc_overlay_witness_switch_kept       WOverlaySwitchKept       WOverlaySwitchKept.cfg       invariant
+         PROPERTY SwitchedIsHidden)
+tlc_test(tlc_overlay_witness_switch_gives_back WOverlaySwitchGivesBack  WOverlaySwitchGivesBack.cfg  action
+         PROPERTY SwitchKeepsKeyboard)
 foreach(seed 1 2 3)
     tlc_test(tlc_overlay_trace_seed_${seed} OverlayTrace OverlayTrace.cfg pass OVERLAY SEED ${seed} STEPS 1000)
 endforeach()
@@ -759,6 +763,9 @@ tlc_test(tlc_overlay_trace_faulty_hotkey_hides_rejected OverlayTrace OverlayTrac
          OVERLAY SEED 1 STEPS 1000 FAULTY hotkey-hides)
 tlc_test(tlc_overlay_trace_faulty_strand_rejected OverlayTrace OverlayTrace.cfg invariant PROPERTY TraceMatches
          OVERLAY SEED 1 STEPS 1000 FAULTY strand)
+# The switch that hides nothing is a step the spec cannot take (Switch hides a shown overlay): a deadlock.
+tlc_test(tlc_overlay_trace_faulty_switch_kept_rejected OverlayTrace OverlayTrace.cfg deadlock
+         OVERLAY SEED 1 STEPS 1000 FAULTY switch-kept)
 
 # The client lock (ClientLock.tla): the whole state space, a witness per property, code traces, and faulty traces
 # rejected.

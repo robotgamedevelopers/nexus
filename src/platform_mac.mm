@@ -21,6 +21,14 @@
 @property(nonatomic) pthread_override_t qosOverride;
 @property(nonatomic) task_role_t previousRole;
 @property(nonatomic, strong) id quitMonitor;
+// The app switcher (platform.h watchAppSwitcher): the flagsChanged monitor, the read of Tab while Command is held, and
+// what to call on the switch.
+@property(nonatomic, strong) id switcherMonitor;
+@property(nonatomic, strong) NSTimer* switcherRead;
+@property(nonatomic, copy) void (^appSwitched)(void);
+- (void)readSwitcher;
+- (void)startSwitcherRead;
+- (void)stopSwitcherRead;
 @property(nonatomic) BOOL yieldFocus;
 @property(nonatomic, weak) NSWindow* overlay;
 @property(nonatomic, copy) void (^hideOverlay)(void);
@@ -37,7 +45,10 @@
 @implementation NexusForegroundActivity
 - (void)update:(NSNotification*)notification {
     NSWindow* window = notification.object;
-    if ([notification.name isEqualToString:NSWindowDidBecomeKeyNotification]) self.yieldFocus = NO;
+    if ([notification.name isEqualToString:NSWindowDidBecomeKeyNotification]) {
+        self.yieldFocus = NO;
+        [self startSwitcherRead];
+    }
     if ([notification.name isEqualToString:NSWindowDidResignKeyNotification]) {
         // Snapshot explicit switching before the next frame: Cmd-Tab can be released by then.
         const bool switching = (NSEvent.modifierFlags & NSEventModifierFlagCommand) &&
@@ -106,7 +117,44 @@
     NSRunningApplication* app = notification.userInfo[NSWorkspaceApplicationKey];
     if (app && ![app isEqual:NSRunningApplication.currentApplication]) self.lastOtherApp = app;
 }
+- (void)stopSwitcherRead {
+    [self.switcherRead invalidate];
+    self.switcherRead = nil;
+}
+// While the overlay has the keyboard and Command is held: from Command's press (the flagsChanged monitor), or from the
+// overlay taking the keyboard with Command already held (the hotkey is Command-backtick).
+- (void)startSwitcherRead {
+    if (self.switcherRead || !self.appSwitched || !self.overlay.isKeyWindow ||
+        !(NSEvent.modifierFlags & NSEventModifierFlagCommand)) return;
+    __weak NexusForegroundActivity* weakSelf = self;
+    NSTimer* read = [NSTimer timerWithTimeInterval:0.008 repeats:YES block:^(NSTimer*) {
+        [weakSelf readSwitcher];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:read forMode:NSRunLoopCommonModes];
+    self.switcherRead = read;
+}
+// Command-Tab is the system's: nexus gets no event for its Tab, and the switch completes on Command's release, after Tab
+// is up. So while the overlay has the keyboard with Command held, Tab's key state is read, and the press itself is the
+// switch: the overlay hides while the switcher is up (overlay.h appSwitcherHeld, SwitcherOs::Mac).
+- (void)readSwitcher {
+    NSWindow* window = self.overlay;
+    const bool command = (NSEvent.modifierFlags & NSEventModifierFlagCommand) != 0;
+    if (!window || !window.isKeyWindow || !window.isVisible || !command) {
+        [self stopSwitcherRead];
+        return;
+    }
+    nexus::HeldKeys held;
+    held.command = command;
+    held.tab = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, kVK_Tab);
+    if (!nexus::appSwitcherHeld(nexus::SwitcherOs::Mac, held)) return;
+    [self stopSwitcherRead];
+    // A deliberate yield: no focus recovery follows (protectOverlayFocus).
+    self.yieldFocus = YES;
+    if (self.appSwitched) self.appSwitched();
+}
 - (void)dealloc {
+    if (_switcherRead) [_switcherRead invalidate];
+    if (_switcherMonitor) [NSEvent removeMonitor:_switcherMonitor];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if (_quitMonitor) [NSEvent removeMonitor:_quitMonitor];
@@ -212,6 +260,25 @@ NexusForegroundActivity* overlayObserver(const PrSurface& surface) {
     return window ? objc_getAssociatedObject(window, &priorityObserverKey) : nil;
 }
 } // namespace
+
+void watchAppSwitcher(const PrSurface& surface, std::function<void()> switched) {
+    NexusForegroundActivity* observer = overlayObserver(surface);
+    if (!observer || observer.switcherMonitor) return;
+    NSWindow* window = ((__bridge NSView*)surface.handle).window;
+    observer.overlay = window;
+    auto call = std::move(switched);
+    observer.appSwitched = ^{ if (call) call(); };
+    __weak NexusForegroundActivity* weakObserver = observer;
+    observer.switcherMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+        handler:^NSEvent*(NSEvent* event) {
+            NexusForegroundActivity* o = weakObserver;
+            if (!o) return event;
+            const bool command = (event.modifierFlags & NSEventModifierFlagCommand) != 0;
+            if (!command || !o.overlay.isKeyWindow) [o stopSwitcherRead];
+            else [o startSwitcherRead];
+            return event;
+        }];
+}
 
 void rememberOverlayFocusOwner(const PrSurface& surface) {
     NexusForegroundActivity* observer = overlayObserver(surface);

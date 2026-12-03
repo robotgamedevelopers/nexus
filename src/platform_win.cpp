@@ -34,6 +34,7 @@ std::string gErrorLog;  // the log's path in UTF-8, once startErrorLog has opene
 // goes back to (watchOtherPrograms, returnOverlayFocus). One overlay per process, on the window's thread.
 HWND gOverlay = nullptr;
 std::function<void()> gOtherProgram;
+std::function<void()> gAppSwitched;   // watchAppSwitcher
 HWINEVENTHOOK gForegroundHook = nullptr;
 OverlayFocusOwner gFocusOwner;
 
@@ -55,7 +56,18 @@ void CALLBACK foregroundChanged(HWINEVENTHOOK, DWORD event, HWND window, LONG ob
     if (event != EVENT_SYSTEM_FOREGROUND || window == nullptr || object != OBJID_WINDOW || ownWindow(window)) return;
     const bool shown = gOverlay != nullptr && IsWindowVisible(gOverlay) != FALSE;
     gFocusOwner.otherActivated(reinterpret_cast<std::uintptr_t>(window), shown);
-    if (shown && gOtherProgram) gOtherProgram();
+    if (!shown) return;
+    // Alt-Tab and Win-Tab: the switcher's own window takes the front at the press, with Alt or Win still held
+    // (overlay.h appSwitcherHeld, SwitcherOs::Windows). Then it is the switch that hides the overlay.
+    HeldKeys held;
+    held.alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    held.super = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 || (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+    held.tab = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+    if (gAppSwitched && appSwitcherHeld(SwitcherOs::Windows, held)) {
+        gAppSwitched();
+        return;
+    }
+    if (gOtherProgram) gOtherProgram();
 }
 
 std::wstring wide(const std::string& text) {
@@ -145,6 +157,11 @@ void watchOtherPrograms(const PrSurface& surface, std::function<void()> activate
                 "error %lu), so it hides only when it loses the keyboard\n", GetLastError());
     }
     gFocusOwner.otherActivated(otherFront(), false);
+}
+
+void watchAppSwitcher(const PrSurface& surface, std::function<void()> switched) {
+    if (surface.kind != PrSurfaceKind_Hwnd || surface.handle == nullptr) return;
+    gAppSwitched = std::move(switched);
 }
 
 void rememberOverlayFocusOwner(const PrSurface& surface) {
