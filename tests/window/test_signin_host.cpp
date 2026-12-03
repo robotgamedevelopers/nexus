@@ -450,7 +450,7 @@ void oldServerSaysSo() {
     // The whole line: the attempt this window claimed holds the flow until its deadline, so it says when to retry.
     CHECK(remote.signIn.problem ==
           "nexus-server is too old to sign in to antigravity-main from another machine. Update nexus-server, or once "
-          "this attempt ends (within 10 minutes), press Sign in in a Nexus window on the server's machine.");
+          "this attempt ends (within 10 minutes), press Sign in in a nexus window on the server's machine.");
     Fixture near("127.0.0.1", "studio");
     near.signIn.loopback = true;
     near.signIn.activeTab = [&] { return tab; };

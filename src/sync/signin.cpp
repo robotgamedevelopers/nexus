@@ -633,7 +633,7 @@ SignInEffects SignInDesk::code(std::uint64_t id, const std::string& opener, cons
     if (f == nullptr || !signInRunning(f->state) || !signsInByPastedCode(f->provider)) {
         why = "No sign-in is waiting for a code. Start the sign-in again from the account's tab.";
     } else if ((opener.empty() || f->opener != opener) && !codeFault_) {
-        why = "This sign-in was started in another Nexus window. Paste the code there, or start again here.";
+        why = "This sign-in was started in another nexus window. Paste the code there, or start again here.";
     } else if (f->sent) {
         why = "A code was already sent for this sign-in. Wait for it to finish, or start again when it ends.";
     } else if (!f->asked) {
@@ -1039,7 +1039,7 @@ CallbackGate::Verdict CallbackGate::take(std::string_view bytes, SecretValue* qu
     }
     taken_ = true;
     *query = SecretValue(rawQuery);
-    *response = answer(code ? "Sign-in response received. Return to Nexus.\n" :
+    *response = answer(code ? "Sign-in response received. Return to nexus.\n" :
                               "sign-in was not finished, you can close this tab\n");
     return Verdict::Take;
 }

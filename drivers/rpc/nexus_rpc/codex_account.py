@@ -1,4 +1,4 @@
-"""Codex's ChatGPT browser login and named permission profile for Nexus turns."""
+"""Codex's ChatGPT browser login and named permission profile for nexus turns."""
 
 import base64
 import errno

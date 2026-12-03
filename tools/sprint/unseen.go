@@ -17,7 +17,7 @@ import (
 const kUnseenUpstreamFix = "your pushes are not waking you: run your bus hook under your harness's wake tool (nova-sprint help playbook coordinator)"
 
 // kUnseenNexusFix is that fix for an AI in Nexus.
-const kUnseenNexusFix = "Nexus keeps your bus hook and shows you each NEEDS YOU as a turn, so nothing is missing from your wake: " +
+const kUnseenNexusFix = "nexus keeps your bus hook and shows you each NEEDS YOU as a turn, so nothing is missing from your wake: " +
 	"these judgements wait for your answer. nexus_sprint next lists them; nexus_sprint judge <id> <choice> --reason <why> answers one"
 
 // unseenLine is the UNSEEN line with nova-sprint's fix, at the start of a line.

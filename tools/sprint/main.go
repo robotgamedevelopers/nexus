@@ -110,7 +110,7 @@ func (r request) check() error {
 	}
 	for _, a := range r.Args {
 		if actingName.MatchString(a) {
-			return errors.New("--as is the calling AI, set by Nexus; leave it out")
+			return errors.New("--as is the calling AI, set by nexus; leave it out")
 		}
 		if a == "--" {
 			return errors.New("-- is refused: nova-sprint's flags go anywhere in the arguments")
@@ -385,9 +385,9 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 // hookFix is what a "hook in first" refusal of verb gets beside it: that Nexus ran no hook, why the verb needs one, and
 // the call the AI makes itself if it means to act in the sprint, with the role nova-sprint has for its row.
 func hookFix(verb, role string) string {
-	return fmt.Sprintf("nexus: Nexus did not hook you in: it never hooks you in, takes a seat or picks a role for you; it "+
+	return fmt.Sprintf("nexus: nexus did not hook you in: it never hooks you in, takes a seat or picks a role for you; it "+
 		"only keeps a hook you made when your bus hook starts again. nova-sprint %s needs your sprint hook, and yours is "+
-		"not current (you unhooked, or your Nexus bus hook started again and has not yet claimed your name, or keeping "+
+		"not current (you unhooked, or your nexus bus hook started again and has not yet claimed your name, or keeping "+
 		"your hook was refused). If you mean to act in the sprint, hook in yourself, in the role you mean to "+
 		"hold (nova-sprint has %s for your row): nexus_sprint {\"action\":\"hook\",\"args\":[\"--role\",\"%s\"]}, then "+
 		"%s again. show, queue, check and next need no hook.\n", verb, role, role, verb)

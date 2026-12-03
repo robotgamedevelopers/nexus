@@ -211,7 +211,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
         } finally {
             await rm(temp, { force: true });
         }
-    }).catch(() => process.stderr.write('Claude model discovery did not update the Nexus catalog.\n'));
+    }).catch(() => process.stderr.write('Claude model discovery did not update the nexus catalog.\n'));
     return Object.assign(stream, {catalogReady});
 }
 

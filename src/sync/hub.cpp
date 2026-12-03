@@ -565,8 +565,8 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) return {};
     if (action == "show agents" || action == "show codex-agents")
-        return "Nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another "
-               "Nexus AI or to an AI outside Nexus in your message bus roster. Set reply_to to the received message ID "
+        return "nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another "
+               "nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID "
                "when replying.";
     if (action == "who") {
         std::string result;
@@ -582,7 +582,7 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
         // The AIs outside Nexus a send reaches: the sending AI's bus roster, less this Nexus's own AIs.
         if (const auto roster = busSenders_.find(source->info.aiName); roster != busSenders_.end())
             for (const auto& name : roster->second)
-                if (!accounts_->aiNamed(name)) result += (result.empty() ? "" : "\n") + name + "\toutside Nexus";
+                if (!accounts_->aiNamed(name)) result += (result.empty() ? "" : "\n") + name + "\toutside nexus";
         return result;
     }
     if (action.starts_with("delivery ")) {
@@ -644,7 +644,7 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
     if (!busPeerName(to) || to.front() == '-') {
         // A real name never holds '/' (owner, 2026-11-30): only nexus/<name>, an AI of this Nexus.
         why = "Name the recipient as an AI is named: letters, digits, '.', '_' and '-'. A name never holds '/', but for "
-              "nexus/<name>, an AI of this Nexus.";
+              "nexus/<name>, an AI of this nexus.";
         return {};
     }
     if (source->info.aiName == to) {
@@ -655,24 +655,24 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
         // Not an AI of this Nexus: an AI outside it, if the sending AI's bus roster names it, which the server sends
         // on the message bus as the sending AI (server/bus_relay.h).
         if (prefixed) {
-            why = "No Nexus AI here is named " + to + ". Check the name with nexus_bus_status who.";
+            why = "No nexus AI here is named " + to + ". Check the name with nexus_bus_status who.";
             return {};
         }
         const auto roster = busSenders_.find(source->info.aiName);
         if (roster == busSenders_.end() || !roster->second.contains(to)) {
-            why = to + " is not an AI of this Nexus and not in your message bus roster, so nothing would read it. "
-                  "Check the name with nexus_bus_status who; an AI outside Nexus is reachable once it is enabled in "
+            why = to + " is not an AI of this nexus and not in your message bus roster, so nothing would read it. "
+                  "Check the name with nexus_bus_status who; an AI outside nexus is reachable once it is enabled in "
                   "the fleet's nova-config.";
             return {};
         }
         const bool busId = !replyTo.empty() && replyTo.find_first_not_of("0123456789-") == replyTo.npos &&
                            replyTo.find('-') == replyTo.rfind('-') && replyTo.front() != '-' && replyTo.back() != '-';
         if (!replyTo.empty() && !busId) {
-            why = "Reply to an AI outside Nexus with the message bus id of its message, or send without reply_to.";
+            why = "Reply to an AI outside nexus with the message bus id of its message, or send without reply_to.";
             return {};
         }
         if (!relay) {
-            why = "This Nexus server cannot send on the message bus.";
+            why = "This nexus server cannot send on the message bus.";
             return {};
         }
         *relay = BusRelayAsk{source->info.aiName, to, subject, body, replyTo};
@@ -717,12 +717,12 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     if (!busPeerName(sender)) return refuse("The message bus sender is invalid.");
     if (displayBody.size() > limits_.text || sender.size() + 1 + displayBody.size() > limits_.text ||
             promptBody.size() > limits_.text)
-        return refuse("The message exceeds this Nexus server's prompt limit.");
+        return refuse("The message exceeds this nexus server's prompt limit.");
     if (blankText(displayBody) || blankText(promptBody) || !codec::tableText(displayBody) || !codec::tableText(promptBody))
         return refuse("The message needs nonempty UTF-8 text.");
 
     const auto* fr = accounts_ ? accounts_->aiNamed(recipient) : nullptr;
-    if (!fr || !responder_) return refuse("The recipient has no configured Nexus AI and driver.");
+    if (!fr || !responder_) return refuse("The recipient has no configured nexus AI and driver.");
     SessionId sessionId = target;
     for (const auto& s : state_.sessions()) {
         if (sessionId) break;
@@ -849,12 +849,12 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
     if (const auto* account = accounts_->account(session->info.account);
             account && (!signedIn_.contains(account->name) ||
                         (account->requiresVerifiedEmail() && !(probe_ && probe_(*account)))))
-        return name + "'s account " + account->name + " is signed out; Nexus gives it to " + name +
+        return name + "'s account " + account->name + " is signed out; nexus gives it to " + name +
                " when it is signed in.";
     if (!session->queue.empty())
-        return name + " has prompts the person queued ahead of it; Nexus gives it to " + name + " after them.";
+        return name + " has prompts the person queued ahead of it; nexus gives it to " + name + " after them.";
     if (responder_ && responder_->busHeld(id))
-        return name + "'s account is out of credits until its reset time; Nexus gives it to " + name + " then.";
+        return name + "'s account is out of credits until its reset time; nexus gives it to " + name + " then.";
     for (const auto& h : held_)
         if (olderHeld && h.session == id) return "older messages to " + name + " wait ahead of it; it goes after them.";
     return {};
@@ -958,13 +958,13 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
                     if (h.id != id) reason = "older messages to " + name + " wait ahead of it; it goes after them.";
                     break;
                 }
-            return "QUEUED since " + (sent.empty() ? std::string("it was sent") : sent) + ": Nexus holds it. " +
+            return "QUEUED since " + (sent.empty() ? std::string("it was sent") : sent) + ": nexus holds it. " +
                    (reason.empty() ? "It goes to " + name + " now." : reason);
         }
         std::string line = "QUEUED " + timeOf(at.given) + ": given to " + name + "'s driver, for its next turn.";
         if (store_.applied(wakeFailedKey(session, id)))
             line += " WAKE FAILED " + timeOf(at.wakeFailed) + ": " + name + "'s driver could not be started for it; "
-                    "Nexus starts it again for what waits.";
+                    "nexus starts it again for what waits.";
         return line;
     }
     return {};
@@ -1157,9 +1157,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     if (refused.empty() && (kind == ActionKind::Send || kind == ActionKind::Queue) && accounts_) {
         const auto* a = accounts_->account(session.info.account);
         if (a && needsVerifiedLogin(*a)) {
-            refused = "Sign in to " + a->email + " (" + a->name + ") in Nexus before sending a prompt.";
+            refused = "Sign in to " + a->email + " (" + a->name + ") in nexus before sending a prompt.";
         } else if (a && isPrimary(action.session) && signsIn(a->name) && !signedIn_.contains(a->name)) {
-            refused = "Sign in to " + a->name + " in Nexus before sending a prompt.";
+            refused = "Sign in to " + a->name + " in nexus before sending a prompt.";
         }
     }
     if (!refused.empty()) {
@@ -2250,7 +2250,7 @@ bool Hub::requestSignIn(const std::string& account, std::string* said) {
         return true;
     }
     if (a->requiresVerifiedEmail() && pasteInstead()) {
-        *said = "Open an updated Nexus window to verify " + a->email + " in the browser.";
+        *said = "Open an updated nexus window to verify " + a->email + " in the browser.";
         return false;
     }
     const bool before = desk_.busy(account);
@@ -2537,7 +2537,7 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
         signedIn_.erase(name);
         stateAIs();
     }
-    const auto message = error.empty() ? "Signed out of " + name + " in Nexus." : error;
+    const auto message = error.empty() ? "Signed out of " + name + " in nexus." : error;
     std::string failed;
     if (!store_.commit(action.session, {SessionChange{entry(EntryKind::Notice, message), {}}}, {}, 0, &failed)) {
         if (why) *why = failed;
@@ -2607,8 +2607,8 @@ bool Hub::signInAction(const Action& action, std::string* why, const std::string
             // A flow that ends in a pasted code goes only to a window that takes one (Action::pastesCode): a window
             // from before is told so plainly, rather than holding the flow to its deadline with nowhere to paste.
             if (const auto [account, provider] = signInFlowAccount(id); !action.pastesCode && signsInByPastedCode(provider)) {
-                const std::string refusal = account + " signs in with a code pasted into Nexus, which this window "
-                    "cannot take. Update this Nexus window, or press Sign in in an updated one.";
+                const std::string refusal = account + " signs in with a code pasted into nexus, which this window "
+                    "cannot take. Update this nexus window, or press Sign in in an updated one.";
                 if (secretEvents_ != nullptr) {
                     secretEvents_->signInLogged("sign-in " + std::to_string(id) + ": " + account +
                                                 ": a claim from a window that cannot take a pasted code, refused");
@@ -2873,7 +2873,7 @@ bool Hub::askSecret(const SecretAsker& asker, const std::string& account, const 
                       std::to_string(asker.session) + " in ais.json, so its AI may not ask for its secrets");
     }
     if (a->requiresVerifiedEmail() && what == loginFile(a->provider)) {
-        return refuse("Sign in to " + a->email + " in the browser so Nexus can verify the email.");
+        return refuse("Sign in to " + a->email + " in the browser so nexus can verify the email.");
     }
     const std::vector<std::string> files = secretFiles(a->provider);
     if (std::find(files.begin(), files.end(), what) == files.end()) {

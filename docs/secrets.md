@@ -260,7 +260,7 @@ See [the driver configuration](../drivers/rpc/README.md) for the launch contract
 ## Sign-in: a claude account, in the browser
 
 The sign-in card names the selected account and shows its configured email. Enter or a click opens the browser.
-Nexus keeps the account's login in its private server directory. The browser URL, callback code and credential
+nexus keeps the account's login in its private server directory. The browser URL, callback code and credential
 stay outside the conversation, logs and fork configuration.
 
 When a remote client explicitly starts signing in to a different account, it declines the previous account's
@@ -418,7 +418,7 @@ The state machine is `models/SignIn.tla`, bound to the code by `tests/sync/signi
    name is the window's own), Claude Code's own listener takes the browser's redirect, and the window binds nothing.
    On another machine, the window first binds a gate on 127.0.0.1 (and ::1 where it can) at the redirect's port, on a
    thread of its own. The gate takes exactly one GET on the redirect's path whose `state` matches the URL's and that
-   carries a `code` or an `error`; it answers that one with a plain page ("Sign-in response received. Return to Nexus."), sends
+   carries a `code` or an `error`; it answers that one with a plain page ("Sign-in response received. Return to nexus."), sends
    its query up in one action, keeps nothing, and closes. Receiving a callback wakes the app; it forwards the
    response and applies the server’s result even when the overlay is hidden behind the browser. The page confirms
    receipt only: the server still has to verify and save the login. Any other request is answered "not found" and changes
@@ -1017,6 +1017,6 @@ Each AI and account slot has its own encrypted store under the server’s `vault
 
 The `nexus_secrets` MCP tool can list secret names and registered seats. Its names are the session's vault: the AI's on the account the session runs on (`vault/AI/SLOT/`), bound by the server the same way for every harness; an empty vault answers `None.` and names the AI and account it read, so a value stored for the AI on another account is not taken for a lost binding. Initializing a vault, changing seats or granting named values requires the corresponding operator capability in `tool-grants` (for example `rowan secrets.seat.add`). A grant writes an encrypted recipient file using the supplied age public key. Upstream's grant-ledger protection applies when removing seats. The MCP tool returns a human-entry command for `set`.
 
-To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. Nexus runs the installed program with the named values and returns its success or failure. Child output stays private.
+To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. nexus runs the installed program with the named values and returns its success or failure. Child output stays private.
 
 `nexus_secrets exec` with `only` and `command` is nova-secrets exec of the server login's own store: it runs a command of the AI's choosing on the server, as the server's login, with the named values in its environment. That is the login's whole reach, so it needs the capability `secrets.exec`. The AI marked admin in ais.json (docs/accounts.md, "admin") holds it with no grant; any other AI only by a line in `tool-grants` such as `stella secrets.exec`, and losing the line takes it away at the next call. An AI without it is refused before anything runs or is looked up, with the same line whatever names it gave. The output comes back with each value printed as-is replaced by its name. It is kept to its first 1 MiB, never ending in the start of a value, and whatever the command leaves running in its process group is stopped when it exits. That is hygiene, not a wall: a command can encode a value, write it to a file or send it over the network, and a short value can be guessed from where its name lands. Grant `secrets.exec` only to an AI you would trust with the values themselves; for anything narrower, install a named job.

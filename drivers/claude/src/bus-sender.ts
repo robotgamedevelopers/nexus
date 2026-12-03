@@ -32,7 +32,7 @@ const busId = /^\d+-\d+$/u;
 const nativeTo = /^(?:nexus\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
-    return tool(sendName, 'Send to another AI: an AI of this Nexus by its name (or nexus/<name>), or an AI outside Nexus ' +
+    return tool(sendName, 'Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus ' +
         'in your message bus roster; nexus_bus_status who lists them. Use the received message ID to reply into its ' +
         'original chat.',
         {to: z.string().regex(nativeTo), subject: z.string().min(1).max(4096), body: z.string().max(1024 * 1024),

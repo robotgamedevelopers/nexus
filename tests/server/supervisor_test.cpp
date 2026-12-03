@@ -1217,7 +1217,7 @@ void testLimit() {
         Supervisor fs(lc, {}, kStart, &fo);
         fs.prompt("one", kStart);
         fs.message(Hello{1, "grok"}, kStart + 1);
-        fo = fs.message(Error{"Nexus driver policy: cy's home folder /Volumes/external/cy cannot be read",
+        fo = fs.message(Error{"nexus driver policy: cy's home folder /Volumes/external/cy cannot be read",
             "Grant nexus-server Full Disk Access.", std::nullopt, ErrorCode::Other}, kStart + 1);
         CHECK(ended(fs, fo));
         bool real = false, limit = false;
@@ -1484,7 +1484,7 @@ void testBusSend() {
     CHECK(s.takesBusSend(1) && !s.takesBusSend(0) && !s.takesBusSend(2));
     s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
     CHECK(s.phase() == Phase::Idle && s.state().openTurn == 0);
-    CHECK(s.takesBusSend(1));                       // the harness's own turn, after the Nexus turn's done
+    CHECK(s.takesBusSend(1));                       // the harness's own turn, after the nexus turn's done
     CHECK(!s.takesBusSend(0) && !s.takesBusSend(2));
     s.prompt("two", kStart + 3);
     CHECK(s.phase() == Phase::Working && s.takesBusSend(2) && !s.takesBusSend(1));
@@ -2925,7 +2925,7 @@ void testBusBacklog() {
             const std::string& p = std::get<Send>(w[0]).prompt;
             CHECK(std::get<Send>(w[0]).turn == 2);
             CHECK(contains(p, "3 messages from other AIs waited for you") && contains(p, "oldest first"));
-            CHECK(contains(p, "Nexus does not decide whether a later one replaces an earlier one"));
+            CHECK(contains(p, "nexus does not decide whether a later one replaces an earlier one"));
             const auto ia = p.find("[1 of 3]\n" + a), ib = p.find("[2 of 3]\n" + b), ic = p.find("[3 of 3]\n" + c);
             CHECK(ia != p.npos && ib != p.npos && ic != p.npos && ia < ib && ib < ic);
         }

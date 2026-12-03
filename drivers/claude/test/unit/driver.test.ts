@@ -1138,7 +1138,7 @@ function mail(start: HarnessStart): NativeSend {
     return send;
 }
 
-void test('nexus_bus_send from a turn the harness began itself, with no Nexus turn open, sends as the last turn', async () => {
+void test('nexus_bus_send from a turn the harness began itself, with no nexus turn open, sends as the last turn', async () => {
     const {host, driver} = await started();
     driver.feed(line({kind: 'server', features: ['native-bus']}));
     driver.feed(line({kind: 'send', turn: 1, prompt: 'start a background agent'}));
@@ -1184,7 +1184,7 @@ void test('nexus_bus_send is refused before any turn, without native-bus, while 
         assert.match(r.error, why);
         assert.ok(!host.take().some(m => m.kind === 'bus-send'));
     };
-    const live = /live Nexus session/;
+    const live = /live nexus session/;
 
     // Before the server has sent a turn: nothing to send as.
     const first = await started();
@@ -1502,7 +1502,7 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
         assert.ok(schema['to']?.safeParse(to).success, to);
     for (const to of ['a/b', 'nexus/', 'nexus/a/b', '/rowan', 'rowan/', 'a'.repeat(129), '-rowan', ''])
         assert.ok(!schema['to']?.safeParse(to).success, to);
-    assert.match(nativeBusTool(send).description, /an AI outside Nexus in your message bus roster/u);
+    assert.match(nativeBusTool(send).description, /an AI outside nexus in your message bus roster/u);
 
     const over = await nativeBusTool(send, legacy, () => true).handler(reply, {});
     assert.deepEqual(legacyCalls, [reply]);

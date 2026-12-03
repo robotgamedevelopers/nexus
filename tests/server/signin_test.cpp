@@ -475,7 +475,7 @@ void gate() {
     }
     // The one: taken, answered plainly, its query handed over.
     CHECK(g.take(get("/callback?" + kCallback), &q, &response) == sync::CallbackGate::Verdict::Take);
-    CHECK(q.bytes() == kCallback && holds(response, "200 OK") && holds(response, "Sign-in response received. Return to Nexus."));
+    CHECK(q.bytes() == kCallback && holds(response, "200 OK") && holds(response, "Sign-in response received. Return to nexus."));
     CHECK(!leaks(response) && g.taken());
     // After the one, every request is refused, the same one too.
     sync::SecretValue again;
@@ -1797,10 +1797,10 @@ void paste_desk() {
     // Another window's code: refused, said so; a code for no flow: refused.
     why.clear();
     e = d.code(1, "w2", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another Nexus window"));
+    CHECK(e.codes.empty() && holds(why, "another nexus window"));
     why.clear();
     e = d.code(1, "", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another Nexus window"));
+    CHECK(e.codes.empty() && holds(why, "another nexus window"));
     why.clear();
     e = d.code(9, "w1", secret(kPasted), &why);
     CHECK(e.codes.empty() && holds(why, "No sign-in is waiting"));
@@ -1842,7 +1842,7 @@ void paste_desk() {
     t.codeWanted("g1", 2);
     t.windowGone("w1");
     why.clear();
-    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "another Nexus window"));
+    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "another nexus window"));
     t.claim(2, "w2", 0);
     CHECK(t.offersFor("w2")[0].codeWanted);
     why.clear();
@@ -2068,7 +2068,7 @@ void paste_hub() {
     old.session = 2;
     old.account = g.name;
     CHECK(!s.hub->apply(old, &why, "c1") && holds(why, "cannot take") && s.runner.started.empty());
-    CHECK(holds(s.transcript(2), "Update this Nexus window") && s.store.applied("c1") == s.num);
+    CHECK(holds(s.transcript(2), "Update this nexus window") && s.store.applied("c1") == s.num);
     CHECK(s.hub->signIns().flowOf(g.name) && s.hub->signIns().flowOf(g.name)->second == sync::SignInState::Needed);
     sync::Action claim;
     claim.num = ++s.num;
@@ -2110,14 +2110,14 @@ void paste_hub() {
         return s.hub->apply(a, &why, "c1");
     };
     // From another window: refused, a plain line in the tab, nothing handed over; counted all the same.
-    CHECK(!paste("w2", id, kPasted) && holds(why, "another Nexus window") && s.runner.codes.empty());
-    CHECK(holds(s.transcript(2), "another Nexus window") && s.store.applied("c1") == s.num);
+    CHECK(!paste("w2", id, kPasted) && holds(why, "another nexus window") && s.runner.codes.empty());
+    CHECK(holds(s.transcript(2), "another nexus window") && s.store.applied("c1") == s.num);
     // A refusal naming a session not on the code's account (session 1), or none the server holds: no notice there,
     // a log line instead.
     CHECK(s.store.find(1) != nullptr && s.store.find(1)->info.account != g.name);
     const std::string one = s.transcript(1);
     const std::size_t logged = s.events.lines.size();
-    CHECK(!paste("w2", id, kPasted, 1) && holds(why, "another Nexus window") && s.transcript(1) == one);
+    CHECK(!paste("w2", id, kPasted, 1) && holds(why, "another nexus window") && s.transcript(1) == one);
     CHECK(!paste("w2", id, kPasted, 99) && s.runner.codes.empty());
     CHECK(std::count_if(s.events.lines.begin() + static_cast<std::ptrdiff_t>(logged), s.events.lines.end(),
                         [](const std::string& l) { return holds(l, "no notice written"); }) == 2);

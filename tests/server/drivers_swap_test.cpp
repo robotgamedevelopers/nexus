@@ -550,7 +550,7 @@ void testRelay() {
     busSend(second, "stranger");
     told = results();
     CHECK(told.size() == 2 && told.back().nonce == second && told.back().receipt.empty() &&
-          contains(told.back().error, "stranger is not an AI of this Nexus and not in your message bus roster"));
+          contains(told.back().error, "stranger is not an AI of this nexus and not in your message bus roster"));
     CHECK(held.empty() && runs.size() == 1);
 
     // nova-bus refuses it: the AI is told why, and the message sent again (a new nonce) goes.

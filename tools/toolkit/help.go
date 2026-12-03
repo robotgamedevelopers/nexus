@@ -82,7 +82,7 @@ func family(all []port, tool string) string {
 	return out.String()
 }
 
-const intro = `Nexus tools: every nova-tools and nova-sprint verb, by family, and the nexus_* MCP tool that runs it.
+const intro = `nexus tools: every nova-tools and nova-sprint verb, by family, and the nexus_* MCP tool that runs it.
 Call the tool named with "action" set to the verb and the rest of the command line in "args" where the tool takes them
 (nexus_fleet {"action":"rented"}, nexus_sprint {"action":"take","args":["c1@2"]}, nexus_registry {"args":["machine","list"]}).
 A family's manual: nexus_tools {"action":"help","tool":"<family>"}; one verb's: add "name":"<verb>".
@@ -131,7 +131,7 @@ func help(tool, name string) (string, error) {
 		if manual != "" && !strings.HasSuffix(manual, "\n") {
 			manual += "\n"
 		}
-		return manual + "\nIn Nexus:\n" + family(all, tool), nil
+		return manual + "\nIn nexus:\n" + family(all, tool), nil
 	}
 	if manual, ok := books[tool][name]; ok {
 		return manual, nil

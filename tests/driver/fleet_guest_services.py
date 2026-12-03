@@ -16,7 +16,7 @@ def verify(stage):
     if not (os.geteuid() == 0 and socket.gethostname() == "nexus-fixture"
             and marker.is_file() and marker.read_text() == "offline fixture\n"
             and sorted(p.name for p in Path("/sys/class/net").iterdir()) == ["lo"]):
-        raise SystemExit("requires the dedicated disposable offline Nexus VM")
+        raise SystemExit("requires the dedicated disposable offline nexus VM")
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         store = root / "fleet-config"

@@ -1,4 +1,4 @@
-"""Codex 0.167.2's thread-scoped goal operations, projected onto the Nexus goal line."""
+"""Codex 0.167.2's thread-scoped goal operations, projected onto the nexus goal line."""
 
 
 def goal_request(prompt, sid):

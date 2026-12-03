@@ -1,4 +1,4 @@
-"""GitHub and ssh for an AI as Nexus tools: run by the driver, outside the AI's sandbox, on the person's own logins.
+"""GitHub and ssh for an AI as nexus tools: run by the driver, outside the AI's sandbox, on the person's own logins.
 
 nexus_github runs `gh` with the person's GitHub login (pull requests, issues, checks, the API); nexus_ssh runs a command
 on a fleet machine, or copies a file between the AI's home and one, with the person's ssh setup. The AI never reads the
@@ -354,7 +354,7 @@ def home_root(home):
 def places(home, tmp=()):
     """Where an AI's copy may read or write, each as the kernel names it: its work directory (the home, first) and its
     temporary directories (`tmp`: its TMPDIR and /tmp, the process wall's tmp), each that exists. Glenn, 2026-11-30:
-    Nexus AIs are confined to their work directory and tmp."""
+    nexus AIs are confined to their work directory and tmp."""
     roots = [home_root(home)]
     for folder in tmp:
         try:

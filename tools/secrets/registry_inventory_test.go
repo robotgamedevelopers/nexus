@@ -47,7 +47,7 @@ func TestBareInventoryIsASummaryNotTheFullDump(t *testing.T) {
 		out, err, runs := inventoryRun(t, ai, []string{"inventory"})
 		require.NoError(t, err)
 		require.Len(t, runs, 1)
-		assert.Equal(t, []string{"inventory", "--list"}, runs[0].argv[5:], "Nexus asks nova-config for the whole and shapes it")
+		assert.Equal(t, []string{"inventory", "--list"}, runs[0].argv[5:], "nexus asks nova-config for the whole and shapes it")
 		assert.Less(t, len(out), 2000, "%s: the default answer is small", ai)
 		assert.Contains(t, out, "30 hosts in 4 groups")
 		assert.Contains(t, out, "bench (3): host00, host01, host02")

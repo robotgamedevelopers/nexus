@@ -321,7 +321,7 @@ void forwarded(const std::string& family) {
     const std::string answer = browserGet(t.port, callback(t.state, std::string("code=") + fake_claude::kCode));
     CHECK(answer.rfind("HTTP/1.1 200", 0) == 0);
     CHECK(wakes == 1); // the hidden app can service the callback without a render tick
-    CHECK(answer.find("Sign-in response received. Return to Nexus.") != std::string::npos);
+    CHECK(answer.find("Sign-in response received. Return to nexus.") != std::string::npos);
     CHECK(answer.find(fake_claude::kCode) == std::string::npos);
     const std::uint64_t until = nowMs() + 5000;
     bool took = false;

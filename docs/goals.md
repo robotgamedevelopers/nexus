@@ -2,8 +2,8 @@
 
 `/goal <text>` sets this session's goal, per harness (Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the
 native goal support, and only do it via text, if the harness doesn't have goal."). Where the harness has a goal of its
-own that Nexus drives (the table below), the goal is the harness's: Nexus sends the harness's own command, and the
-harness keeps the AI at it; Nexus sends no reminders. Where it has none, Nexus sends the literal text immediately and
+own that nexus drives (the table below), the goal is the harness's: nexus sends the harness's own command, and the
+harness keeps the AI at it; nexus sends no reminders. Where it has none, nexus sends the literal text immediately and
 repeats it every five minutes ("we literally stick it in like I type it, every 5 minutes"). Setting another goal
 replaces the old one (and, for the text, restarts the interval). `/goal` shows its status; `/goal clear` stops it.
 Command–Delete also stops the goal while clearing the composer and held message. A turn already submitted is not
@@ -11,9 +11,9 @@ recalled; Command–Escape stops current work.
 
 ## Per harness
 
-Each answer was read from the harness Nexus runs, never guessed (2026-12-02, the Studio's installed builds):
+Each answer was read from the harness nexus runs, never guessed (2026-12-02, the Studio's installed builds):
 
-| harness | build | native goal | how it was read | what Nexus does |
+| harness | build | native goal | how it was read | what nexus does |
 |---|---|---|---|---|
 | Claude Code | 2.1.322 (claude-agent-sdk 0.3.322) | yes: `/goal <condition>`, `/goal clear`; runs in a non-interactive session (`supportsNonInteractive`); a separate check after each turn keeps Claude working until the condition is met | the bundled `claude` binary: the command's definition, its answers ("Goal set: ...", "Goal cleared: ...", "No goal set", its refusals), and the SDK's `active_goal` message (`sdk.d.ts`) | native: sends `/goal <text>` or `/goal clear` as the prompt (or into the running turn); the Claude driver reports Claude's answer as a `goal` line (docs/driver-protocol.md) |
 | Codex | 0.167.2 | yes | installed app-server over stdio, [recorded exchange](../drivers/rpc/fixtures/codex-0.167.2-goal.json) | the RPC driver reads the thread’s goal when attaching, sets or clears it through `thread/goal/set` and `thread/goal/clear`, and follows Codex’s own goal turns. A confirmed active objective appears in the bar. A cleared, paused, blocked, limited or completed goal removes it. |
@@ -29,12 +29,12 @@ one refused on the way (no driver for the AI, the AI not in ais.json) is not set
 set: it did not reach <AI>" under the refusal. The goal shown is always one the AI has (Glenn, 2026-12-02: "Advertising
 a goal feature and drawing it in big gold bar ... then it does nothding... is pretty lame").
 
-When upgrading a Codex session with an older text reminder, Nexus retires the reminder and shows its objective in a
+When upgrading a Codex session with an older text reminder, nexus retires the reminder and shows its objective in a
 notice. The person can issue `/goal <objective>` to set it in Codex. When a thread already has an active native goal,
 the app-server supplies its objective on attachment. Codex chooses the settings for its autonomous turns. A new
-model or effort selection applies on the next turn Nexus starts. Codex 0.167.2 started a second goal turn after the
+model or effort selection applies on the next turn nexus starts. Codex 0.167.2 started a second goal turn after the
 first completed in a local Responses fixture. A person's message can enter that turn once, or start an ordinary
-turn when Codex is idle. Nexus sends it immediately in either case. A queued Codex goal waits its turn in FIFO
+turn when Codex is idle. nexus sends it immediately in either case. A queued Codex goal waits its turn in FIFO
 order. Each command travels separately so adjacent text cannot change its objective.
 
 The window shows the person's own `/goal <text>` on the press, ahead of the server (Glenn, 2026-12-02: "everything
@@ -64,7 +64,7 @@ cancellation; losing the connection cannot falsely claim that a goal was stopped
 The help command documents goal commands, cancellation, and the current command and keyboard bindings.
 
 The goal text, deadline and resulting turn changes commit together before driver effects. Timed delivery bypasses
-slash-command parsing: a goal containing `/clear` is text for the harness, never a Nexus command. Existing message
+slash-command parsing: a goal containing `/clear` is text for the harness, never a nexus command. Existing message
 size, admission and authentication checks still apply. A refused timed delivery reports its reason and waits another
 interval before retrying. A store failure does not advance the deadline or dispatch the turn.
 

@@ -146,7 +146,7 @@ func printRows(w io.Writer, k *kind, verb string, rows []Row, services []string,
 	case list:
 		fmt.Fprintf(w, "CONFIG LIST kind=%s rows=%d\n", k.name, len(rows))
 		if len(rows) == 0 {
-			fmt.Fprintf(w, "none in Nexus's own records; the fleet's registry is read with %s\n", registryVerb(k))
+			fmt.Fprintf(w, "none in nexus's own records; the fleet's registry is read with %s\n", registryVerb(k))
 		}
 	}
 }

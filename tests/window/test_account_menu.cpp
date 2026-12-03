@@ -839,7 +839,7 @@ void selectWithAnAccountStartsItsSignIn() {
         CHECK(w.model.tab(w.model.active()).draft.empty());
         CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::None);
         CHECK(w.host.signIn.activeAccount == "a3");
-        CHECK(w.view.problem.find("Nexus command") == std::string::npos);
+        CHECK(w.view.problem.find("nexus command") == std::string::npos);
     }
     Window unknown;
     unknown.command("/select glenn@x.dev");
@@ -902,7 +902,7 @@ void windowCommandsTakeAWordAfterThem() {
             sends |= w.link.sent[i].kind == sync::ActionKind::Send || w.link.sent[i].kind == sync::ActionKind::Queue;
         const std::string t = text;
         const auto draft = w.model.tab(w.model.active()).draft;
-        bool ok = !sends && w.view.problem.find("Nexus command") == std::string::npos &&
+        bool ok = !sends && w.view.problem.find("nexus command") == std::string::npos &&
                   w.view.problem.find("not sent to the AI") == std::string::npos && quits == 0 && restarts == 0;
         if (t == "/help me") ok = ok && w.view.help.open && draft.empty();
         else if (t == "/account x") ok = ok && w.view.accounts.dialog == D::Account && draft.empty();

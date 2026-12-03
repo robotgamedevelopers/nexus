@@ -4,7 +4,7 @@ from .tool_helper import call as call_helper
 NAME = "nexus_cairn"
 TOOL = {
     "name": NAME,
-    "description": "Keep and search private notes for this Nexus session. Append with a stable entry ID, read its exact text with receipt, list recent IDs with index, or search by keywords.",
+    "description": "Keep and search private notes for this nexus session. Append with a stable entry ID, read its exact text with receipt, list recent IDs with index, or search by keywords.",
     "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False, "properties": {
         "action": {"type": "string", "enum": ["append", "receipt", "index", "search", "open", "stats", "check", "verify", "document-search", "self-talk", "version"]},
         "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Relative Markdown filenames mapped to document text for inspection"},

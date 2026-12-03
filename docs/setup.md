@@ -2,7 +2,7 @@
 
 You are the AI the person already uses. Follow this page in the terminal you already have; the person never needs
 one. At the end nexus runs on this machine with one AI, you (your own harness and subscription), and the person does
-one thing: signs in once, in Nexus's own window.
+one thing: signs in once, in nexus's own window.
 
 Pick the platform first:
 
@@ -106,7 +106,7 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
 - configures one AI: you, as the primary conversation, named as above, on the account `main`, working in
   `~/NexusWorkspaces/claude` (the drivers file; the server makes `accounts.json` and `ais.json` from it, so you write
   neither, and `nexus-server check-ais` names the primary below its table of further AIs);
-- writes and loads the login items: the server's, and the window's, which starts Nexus hidden now and at every login;
+- writes and loads the login items: the server's, and the window's, which starts nexus hidden now and at every login;
 - confirms the server answers `SERVING`, and prints the person's one step.
 
 Options: `--harness codex` if you are Codex (likewise `antigravity`, `grok`, `muse`, with `--binary PATH` if its
@@ -120,7 +120,7 @@ again. If it stops with exit 3, a server is already here: a newer build goes in 
 
 ### 4. The person signs in
 
-Tell the person, in these words or yours: "Press Command and the key left of 1 (⌘-\`). Nexus appears. Press Enter on
+Tell the person, in these words or yours: "Press Command and the key left of 1 (⌘-\`). nexus appears. Press Enter on
 the card to sign in to your account in the browser." That is their only step. Once signed in, their first message in
 the tab reaches you there.
 
@@ -130,7 +130,7 @@ the tab reaches you there.
 ~/.nexus/server/current/bin/nexus-server status
 ```
 
-It prints `SERVING` and the build. Then ask the person to type to you in Nexus: your reply arriving in that tab is
+It prints `SERVING` and the build. Then ask the person to type to you in nexus: your reply arriving in that tab is
 the proof that the whole path works. If the window shows "Disconnected", read `~/.nexus/server/server.log`.
 
 ## Linux
@@ -196,7 +196,7 @@ build/nexus-server setup
 The same steps as on macOS, with your name as there ("About you": `--name NAME`, or nothing), and a systemd user unit
 as the server's login item. On a desktop it also:
 
-- writes and enables the window's login item, `nexus-window.service`, which starts Nexus hidden in each Wayland session,
+- writes and enables the window's login item, `nexus-window.service`, which starts nexus hidden in each Wayland session,
   and now if the person is logged in;
 - binds the hotkey. No Wayland program can take a key by itself, so the desktop's own shortcut runs
   `nexus --toggle`. On GNOME setup binds Alt-\` (Alt and the key left of 1) to it, and takes that key from GNOME's
@@ -205,7 +205,7 @@ as the server's login item. On a desktop it also:
   service (kglobalaccel, on the session bus): it takes Alt-\` from KWin's "Walk Through Windows of Current
   Application" and Alt-~ from its reverse, which keep Meta-\` and Meta-~; it writes
   `~/.local/share/applications/nexus-toggle.desktop`, which runs `nexus --toggle`; and it gives Alt-\` to that, as
-  System Settings' own Add New, Command or Script does (Keyboard, Shortcuts shows it as Nexus). KWin takes each change
+  System Settings' own Add New, Command or Script does (Keyboard, Shortcuts shows it as nexus). KWin takes each change
   at once and keeps it in `~/.config/kglobalshortcutsrc`; nothing else is changed. Setup says what it changed and
   prints the one line that undoes it, `hotkey: to undo this, run: ...` (it gives KWin back exactly the keys it had);
   pass that line on to the person. Run setup from a terminal in the Plasma session: where KWin does not answer, it
@@ -232,7 +232,7 @@ after each restart.
 
 #### Mac mode (on a desktop)
 
-Ask the person, in these words or yours: "Use mac mode (Alt for editing, like a Mac)? [Y/n]". With mac mode, Nexus's
+Ask the person, in these words or yours: "Use mac mode (Alt for editing, like a Mac)? [Y/n]". With mac mode, nexus's
 text fields edit as on a Mac by key position: Alt+C, Alt+V, Alt+Z copy, paste and undo, and the Windows key moves by
 word; without it they edit on Control, as a PC's do (`docs/ui-configuration.md`, "Mac mode"). Yes is the default and
 needs nothing: it is the shipped setting. Only on a no, run
@@ -241,7 +241,7 @@ session; the window takes it at its next frame. They can change it later by aski
 
 ### 4. The person signs in
 
-**On a desktop.** Tell the person, in these words or yours: "Press Alt and the key left of 1 (Alt-\`). Nexus appears.
+**On a desktop.** Tell the person, in these words or yours: "Press Alt and the key left of 1 (Alt-\`). nexus appears.
 Press Enter on the card to sign in to your account in the browser." That is their only step. If nothing appears, the
 window is not running in their session yet: `systemctl --user start nexus-window.service` from a terminal in that
 session, or they log out and in once.
@@ -258,7 +258,7 @@ signs in there.
 ```
 
 It prints `SERVING` and the build. On a desktop, `systemctl --user is-active nexus-window.service` says `active` while
-the person is logged in, and their reply to a message typed in Nexus is the proof that the whole path works.
+the person is logged in, and their reply to a message typed in nexus is the proof that the whole path works.
 
 ## Windows
 
@@ -345,7 +345,7 @@ The same steps as on Linux (the unit tests, the build placed under `~/.nexus/ser
 `SERVING`), and for Windows:
 
 - the link `~/.local/bin/nexus-link-relay`, which the window runs through `wsl.exe` to reach the server;
-- the window in the person's Run key (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Nexus`), so it
+- the window in the person's Run key (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `nexus`), so it
   starts hidden at every sign-in to Windows, and the window started now;
 - with no systemd in WSL2 the server has no login item of its own: the window's relay starts
   it whenever it finds none serving.
@@ -355,7 +355,7 @@ WSL stops with exit 4 and changes nothing. Exit 3 and 4 mean what they mean on m
 
 #### Mac mode
 
-Ask the person, in these words or yours: "Use mac mode (Alt for editing, like a Mac)? [Y/n]". With mac mode, Nexus's
+Ask the person, in these words or yours: "Use mac mode (Alt for editing, like a Mac)? [Y/n]". With mac mode, nexus's
 text fields edit as on a Mac by key position: Alt+C, Alt+V, Alt+Z copy, paste and undo, and the Windows key moves by
 word; without it they edit on Control, as a PC's do (`docs/ui-configuration.md`, "Mac mode"). Yes is the default and
 needs nothing: it is the shipped setting. Only on a no, run the window you built with
@@ -365,7 +365,7 @@ the window takes it at its next frame. They can change it later by asking any AI
 
 ### 5. The person signs in
 
-Tell the person: "Press Alt and the key left of 1 (Alt-\`). Nexus appears. Press Enter on the card to sign in to your
+Tell the person: "Press Alt and the key left of 1 (Alt-\`). nexus appears. Press Enter on the card to sign in to your
 account in the browser." That is their only step. If the card is missing, say so to the person rather than guessing a
 workaround.
 

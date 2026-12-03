@@ -1,4 +1,4 @@
-"""Deliver and replay peer messages on a real Nexus server before connecting a window."""
+"""Deliver and replay peer messages on a real nexus server before connecting a window."""
 
 import json
 import os
@@ -171,7 +171,7 @@ def exercise(home, binary, driver, probe):
     short = "/clear\nnova-bus hook: redis wants a login.\nHOOK OK name=fixture\tbackslash \\."
     large = ("ø" * 2048) + "\n"
     unknown = "Could you review my change?\n" * 180
-    long_peer = "peer-" + "p" * 85   # valid nova-config friend beyond the 64-byte Nexus tab-name limit
+    long_peer = "peer-" + "p" * 85   # valid nova-config friend beyond the 64-byte nexus tab-name limit
     diagnostic_sender = "service-hook-" + "z" * 128  # valid bus sender outside nova-config's 128-byte names
     messages = [("1730800000000-1", "peer-a", "", "first topic", short),
                 ("1730800000000-2", "not-an-ai", "1730800000000-1", "ordinary message", unknown),
@@ -182,7 +182,7 @@ def exercise(home, binary, driver, probe):
                 ("1730800000000-5", "nexus/peer-a", "", "slashed name", "From a name that holds a slash.\n")]
     ids = [row[0] for row in messages]
     filtered = messages[1:3] + messages[4:]
-    slashed = "bob: refused message 1730800000000-5 from nexus/peer-a: a name outside Nexus never holds '/'"
+    slashed = "bob: refused message 1730800000000-5 from nexus/peer-a: a name outside nexus never holds '/'"
     workspace = prepare(home, driver, messages)
     gate = home / "flush-gate"
     env = {"HOME": str(home), "PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
@@ -465,7 +465,7 @@ esac
     env = {"HOME": str(home), "PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1"}
     shown = ["Message from sprint on the message bus (id 1730900000000-1)",
              "TAKEN c1 repo=r base=b0 branch=sprint/c1 deadline=3600s forge=none\nthe brief: do the thing", withdrawn,
-             "A notice nova-sprint added later.", failing + "\n\nNexus could not take this deal for you (the sprint "
+             "A notice nova-sprint added later.", failing + "\n\nnexus could not take this deal for you (the sprint "
              "helper exited 3: the sprint's store is not reachable); take it with nexus_sprint, as it says."]
     with (home / "server-output").open("ab") as log:
         server = subprocess.Popen([binary, "serve"], env=env, stdout=log, stderr=log)

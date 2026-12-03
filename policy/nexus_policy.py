@@ -1,4 +1,4 @@
-"""Nexus's server-side driver_start policy hook. Run with python -I -m nexus_policy."""
+"""nexus's server-side driver_start policy hook. Run with python -I -m nexus_policy."""
 import argparse
 import errno
 import json
@@ -18,12 +18,12 @@ import starlark
 
 MAX_SOURCE = 64 * 1024
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-PRIMARY_CONTEXT = "You are chatting with the user in Nexus. Help with the requests they make in this conversation."
+PRIMARY_CONTEXT = "You are chatting with the user in nexus. Help with the requests they make in this conversation."
 
 
 def exec_with_context(program, arguments, flag, instructions):
     if any(arg.partition("=")[0] in ("--primary-context-fd", "--startup-context-fd") for arg in arguments):
-        raise ValueError("the Nexus launcher supplies the startup descriptor")
+        raise ValueError("the nexus launcher supplies the startup descriptor")
     # Inside Nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on the PATH.
     nova_steer.steer_environment(os.environ)
     instructions = instructions.rstrip("\n") + "\n\n" + nova_steer.instructions()
@@ -162,7 +162,7 @@ def cli():
     # "friend-driver": this command's name before the friend names became AI, which an older drivers file still
     # names (src/server/driver_table.h kOldAIDriver). The word stays here only.
     launch = commands.add_parser("ai-driver", aliases=["friend-driver"],
-                                 help="start a Nexus driver with its AI's standing instructions")
+                                 help="start a nexus driver with its AI's standing instructions")
     launch.add_argument("profile", type=Path)
     launch.add_argument("ai")
     launch.add_argument("harness")
@@ -283,7 +283,7 @@ def cli():
                     for item in ("--" + key, value)]
         os.execv(args.node, [args.node, args.entry, *defaults, *args.arguments])
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-        cause = "Nexus driver policy: " + " ".join(str(error).splitlines())[:500]
+        cause = "nexus driver policy: " + " ".join(str(error).splitlines())[:500]
         if args.command in ("driver", "ai-driver", "primary-driver"):
             harness = getattr(args, "harness", "claude")
             # A stand-in hello, so that the error after it is read: this launcher runs nothing, so it keeps to any

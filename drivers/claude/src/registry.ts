@@ -11,7 +11,7 @@ export const kRegistryDescription = "nova-config: the fleet's registry of machin
     'answers with just those hosts\' variables, ["inventory", "--host", <name>] is one host\'s, and ["inventory", "--list"] is ' +
     "the whole inventory (over 100 KB). A write (add, set, " +
     'remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and ' +
-    "--output are set by Nexus. The output and exit status are nova-config's own.";
+    "--output are set by nexus. The output and exit status are nova-config's own.";
 
 /** nova-config inside Nexus, through the account's secrets helper (tools/secrets/registry.go). */
 export function registryTool(getContext: () => VaultContext | undefined) {

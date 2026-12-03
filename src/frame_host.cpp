@@ -460,10 +460,10 @@ void LinkSignIn::pollForward() {
             page.connection.reset();
             page.pendingUrl.clear();
             problemAccount = offer.account;
-            problem = !missing.empty() ? "Nexus could not open the sign-in connection: " + missing + "."
+            problem = !missing.empty() ? "nexus could not open the sign-in connection: " + missing + "."
                 : offer.provider == "codex"
-                ? "Nexus could not open the sign-in connection. Check SSH to the server and close any other Codex login using port 1455, then click your account again."
-                : "Nexus could not connect to the private sign-in page over SSH. Click the account to retry.";
+                ? "nexus could not open the sign-in connection. Check SSH to the server and close any other Codex login using port 1455, then click your account again."
+                : "nexus could not connect to the private sign-in page over SSH. Click the account to retry.";
         } else if (state == SignInForward::State::Ready && !page.pendingUrl.empty() &&
                    ownsActiveSession(offer.account) && (!activeAccount || *activeAccount == offer.account)) {
             if (openUrl) openUrl(browserUrl(offer.provider, offer.account, page.pendingUrl.bytes()));
@@ -504,7 +504,7 @@ void LinkSignIn::step() {
         // start one only once it ends.
         problem = "nexus-server is too old to sign in to " + next.account + " from another machine. Update "
                   "nexus-server, or once this attempt ends (within " +
-                  std::to_string(sync::kSignInDeadlineMs / 60000) + " minutes), press Sign in in a Nexus window on "
+                  std::to_string(sync::kSignInDeadlineMs / 60000) + " minutes), press Sign in in a nexus window on "
                   "the server's machine.";
     } else if (next.kind == sync::SignInOpener::Step::Kind::Open) {
         if (!loopback && next.privatePage) {
@@ -1014,7 +1014,7 @@ bool FrameHost::activateSignIn() {
     const auto* current = accountState_.find(session);
     if (!current) return false;
     if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_.outcome(selectedSession(), "Open Nexus on the server machine to sign in to " + choice->name + ". Your draft is kept.");
+        signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + choice->name + ". Your draft is kept.");
         return true;
     }
     if (offer && !offer->opener.empty()) {
@@ -1209,7 +1209,7 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         pendingLogins_.erase(pending);
     }
     if (sync::usesLocalSignInPage(current->info.harness) && !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_.outcome(selectedSession(), "Open Nexus on the server machine to sign in to " + accountShownAs(*it) + ".");
+        signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + accountShownAs(*it) + ".");
         return;
     }
     const auto* offer = offerFor(account);

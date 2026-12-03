@@ -1,4 +1,4 @@
-"""The process wall end to end on macOS (docs/policy.md "The process wall"): a command launched the way Nexus launches
+"""The process wall end to end on macOS (docs/policy.md "The process wall"): a command launched the way nexus launches
 an AI's commands (nexus_sandbox through nexus-nova, and project_shell through nexus-sandbox) reads and writes the
 work directory and its TMPDIR, and is refused the home directory, Music and Documents. A functional test: it builds
 nexus-sandbox and nexus-nova with Go and runs them under Seatbelt. Its home is a stand-in made inside the working

@@ -1970,7 +1970,7 @@ int nexusClientMain(int argc, char** argv) {
             if (saved->released) {
                 std::string claimWhy;
                 if (!claimClientHome(home, &claimWhy)) {
-                    *why = claimWhy.empty() ? "another Nexus window now holds the client home, so this one saves "
+                    *why = claimWhy.empty() ? "another nexus window now holds the client home, so this one saves "
                         "nothing more" : claimWhy;
                     writer.discard();
                     ok = false;

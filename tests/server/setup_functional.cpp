@@ -410,7 +410,7 @@ int wslRun(const std::string& program, const std::string& root) {
     const std::string exe = root + "/win/nexus.exe";
     write(exe, "MZ");
     struct Windows {
-        std::string runKey;   // the Run key's Nexus value
+        std::string runKey;   // the Run key's nexus value
         bool running = false;
         int adds = 0, starts = 0;
     } win;
@@ -431,7 +431,7 @@ int wslRun(const std::string& program, const std::string& root) {
             CHECK(cwd == "/" || cwd == "/mnt/c");
             if (argv[1] == "query") {
                 if (win.runKey.empty()) return Run{1, "ERROR: The system was unable to find the specified registry key or value.\r\n"};
-                return Run{0, "\r\nHKEY_CURRENT_USER\\...\\Run\r\n    Nexus    REG_SZ    " + win.runKey + "\r\n"};
+                return Run{0, "\r\nHKEY_CURRENT_USER\\...\\Run\r\n    nexus    REG_SZ    " + win.runKey + "\r\n"};
             }
             if (argv[1] == "add") {
                 ++win.adds;

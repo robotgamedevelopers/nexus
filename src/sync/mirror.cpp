@@ -182,7 +182,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                 break;
             }
             if (e.kind == EntryKind::Notice && !view->info.account.empty() &&
-                    e.text == "Signed out of " + view->info.account + " in Nexus.") {
+                    e.text == "Signed out of " + view->info.account + " in nexus.") {
                 model.clear_output(i);
                 seen.bus.clear();
                 seen.visibleBus = 0;

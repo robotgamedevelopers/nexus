@@ -81,7 +81,7 @@ bool contains(std::string_view text, std::string_view lowerWord) {
     return false;
 }
 
-constexpr std::string_view kLauncherPrefix = "Nexus driver policy: ";
+constexpr std::string_view kLauncherPrefix = "nexus driver policy: ";
 
 } // namespace
 

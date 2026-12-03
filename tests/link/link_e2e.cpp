@@ -1834,7 +1834,7 @@ int helperSignIn(const std::string& binary, const std::string& dir, const std::s
             logout.session = w.session->state().sessions().front()->id;
             logout.account = account;
             w.session->add(logout);
-            CHECK(until([&] { return needsSignIn() == true && notice("Signed out of " + account + " in Nexus."); }));
+            CHECK(until([&] { return needsSignIn() == true && notice("Signed out of " + account + " in nexus."); }));
             CHECK(!std::filesystem::exists(grant) && !std::filesystem::exists(receipt));
             CHECK(filesHolding(dir, harness->value).empty());
         }

@@ -273,6 +273,6 @@ const configActions = "invalid config arguments: action is <kind> list|show|add|
 
 // noInventory answers an inventory of Nexus's own records when they hold no machine: an empty inventory read as "the
 // fleet has no hosts" while the registry held all fourteen (Emma, 2026-12-02).
-const noInventory = `Nexus's own records hold no machines, so nexus_config has no inventory to give; the fleet's ` +
+const noInventory = `nexus's own records hold no machines, so nexus_config has no inventory to give; the fleet's ` +
 	`inventory is the registry's: nexus_registry ["inventory"] (a summary), ["inventory", "--host", <name>] or ` +
 	`["inventory", "--list"]`

@@ -1512,7 +1512,7 @@ bool Supervisor::batchBus() {
     std::string joined;
     if (parts.size() > 1) {
         joined = std::to_string(parts.size()) + " messages from other AIs waited for you. They are given here together, "
-            "oldest first, each with the time it was sent. Nexus does not decide whether a later one replaces an "
+            "oldest first, each with the time it was sent. nexus does not decide whether a later one replaces an "
             "earlier one: each stands as written, unless its own words say otherwise.";
         for (std::size_t i = 0; i < parts.size(); ++i) {
             joined += "\n\n[" + std::to_string(i + 1) + " of " + std::to_string(parts.size()) + "]\n" + parts[i];

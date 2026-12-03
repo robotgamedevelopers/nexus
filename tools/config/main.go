@@ -425,7 +425,7 @@ func runHistory(ctx context.Context, args []string, d deps, stdout io.Writer) er
 	}
 	_, err = fmt.Fprintf(stdout, "CONFIG HISTORY rows=%d%s\n", len(entries), map[bool]string{true: " more=true"}[more])
 	if err == nil && pointer != "" {
-		_, err = fmt.Fprintf(stdout, "none in Nexus's own records; the fleet's registry history is read with %s\n", pointer)
+		_, err = fmt.Fprintf(stdout, "none in nexus's own records; the fleet's registry history is read with %s\n", pointer)
 	}
 	return err
 }

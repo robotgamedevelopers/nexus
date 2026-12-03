@@ -444,7 +444,7 @@ mod tests {
                     for a in allowed {
                         rest = rest.replace(a, "");
                     }
-                    assert!(!rest.contains("Nexus"), "{name}:{}: \"{literal}\" says Nexus; write nexus", n + 1);
+                    assert!(!rest.contains("Nexus"), "{name}:{}: \"{literal}\" says nexus; write nexus", n + 1);
                 }
             }
         }

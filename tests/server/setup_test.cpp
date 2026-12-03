@@ -451,7 +451,7 @@ void kde() {
     CHECK(has(joined(k.did), "bound Alt-` in KDE to `" + toggle + "`"));
     // The undo: one line, which frees Alt-` from Nexus, gives KWin back exactly what it had, and removes the file.
     CHECK(has(k.undo, "busctl --user call org.kde.kglobalaccel /kglobalaccel org.kde.KGlobalAccel unRegister as 4 "
-                      "nexus-toggle.desktop _launch Nexus 'Show or hide Nexus' && "));
+                      "nexus-toggle.desktop _launch Nexus 'Show or hide nexus' && "));
     CHECK(has(k.undo, "setForeignShortcutKeys 'asa(ai)' 4 kwin 'Walk Through Windows of Current Application' KWin "
                       "'Walk Through Windows of Current Application' 2 4 268435552 0 0 0 4 134217824 0 0 0"));
     CHECK(has(k.undo, "&& rm -f " + file));
@@ -502,7 +502,7 @@ void kde() {
     bus = before;
     bus.keys["other/thing"] = Keys{{altGrave, 0, 0, 0}};
     KdeHotkey held = kdeHotkey("/usr/bin/busctl", home, toggle, run);
-    CHECK(has(held.fail, "did not give Alt-` to Nexus"));
+    CHECK(has(held.fail, "did not give Alt-` to nexus"));
     CHECK(bus.keys["other/thing"] == (Keys{{altGrave, 0, 0, 0}}));
 
     // The desktop entry's Exec, quoted where the path needs it ("Desktop Entry Specification", Exec key).

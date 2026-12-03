@@ -1,6 +1,6 @@
 # Running Nova under nexus-server
 
-This procedure covers deployments that still run external services under Nexus supervision. The product target is one resident Nexus process per host, with storage, messaging and Sprint coordination embedded. The [installation acceptance test](plugins.md#built-in-tools-for-every-ai-planned) defines completion of that migration.
+This procedure covers deployments that still run external services under nexus supervision. The product target is one resident nexus process per host, with storage, messaging and Sprint coordination embedded. The [installation acceptance test](plugins.md#built-in-tools-for-every-ai-planned) defines completion of that migration.
 
 The host starts one nexus-server at boot. The server supervises the long-running programs selected for that machine in nova-config. AIs and tools invoke one-shot commands on demand. macOS and Linux host the server directly. On Windows the host is WSL2. The iPad connects to that server.
 
@@ -55,15 +55,15 @@ Sprint is enabled by default after setup. Give each Sprint scheduler, worker, an
 
 `nexus-server services check` validates the file on disk. `nexus-server services reload` asks the running server to replace its configuration. An invalid replacement leaves the active set in place. `nexus-server services status` reports the server's current service state. Each command accepts `--dir DIR` to use another server directory.
 
-Run each service in the foreground. Nexus supervises the executable and its process group. A status of `running` means the executable started. Verify application readiness through that service's own health check. If a keepalive process exits, Nexus retries after one second and increases the delay up to 30 seconds for repeated failures. A removed or replaced service receives SIGTERM. Nexus gives the group time to exit and uses SIGKILL if it still needs to end.
+Run each service in the foreground. nexus supervises the executable and its process group. A status of `running` means the executable started. Verify application readiness through that service's own health check. If a keepalive process exits, nexus retries after one second and increases the delay up to 30 seconds for repeated failures. A removed or replaced service receives SIGTERM. nexus gives the group time to exit and uses SIGKILL if it still needs to end.
 
-For a scheduled service, the initial run is due one interval after selection. Nexus records each claim on disk before starting the command. A restart preserves the claim and a long run finishes before another interval starts. A host failure between the durable claim and execution can skip that occurrence. Nexus never replays missed intervals in a burst. Each service has its own lease under `service-leases/` in the server directory. If a helper is killed and leaves a group behind, Nexus reports the group ID and waits for it to exit. Verify the group belongs to the named service before retiring it through its own administration procedure.
+For a scheduled service, the initial run is due one interval after selection. nexus records each claim on disk before starting the command. A restart preserves the claim and a long run finishes before another interval starts. A host failure between the durable claim and execution can skip that occurrence. nexus never replays missed intervals in a burst. Each service has its own lease under `service-leases/` in the server directory. If a helper is killed and leaves a group behind, nexus reports the group ID and waits for it to exit. Verify the group belongs to the named service before retiring it through its own administration procedure.
 
 ### Transferring a fleet service
 
-`nova-config inventory --list` includes each host's service commands, environment, schedules, secret seat and granted key names in `_meta.hostvars[HOST].nova_services`. The fleet play currently treats an enabled row as its own. During a planned transfer, first drain the service, keep a copy of its settings, and disable that row through its existing fleet owner. Apply the services play and verify the old job has stopped. For each independently installed bus hook, also retire its previous supervisor and check its recipient identity. Keep the host row disabled for as long as Nexus owns it.
+`nova-config inventory --list` includes each host's service commands, environment, schedules, secret seat and granted key names in `_meta.hostvars[HOST].nova_services`. The fleet play currently treats an enabled row as its own. During a planned transfer, first drain the service, keep a copy of its settings, and disable that row through its existing fleet owner. Apply the services play and verify the old job has stopped. For each independently installed bus hook, also retire its previous supervisor and check its recipient identity. Keep the host row disabled for as long as nexus owns it.
 
-The offline helper projects an explicitly selected set from a saved inventory. Supply the service login's home on the target host. The helper rejects enabled host rows and writes only the new JSON to stdout. For example, after retiring `sprint-run` and `sprint-worker-studio` through their actual owner, export the host's current inventory and prepare the complete Nexus-owned set.
+The offline helper projects an explicitly selected set from a saved inventory. Supply the service login's home on the target host. The helper rejects enabled host rows and writes only the new JSON to stdout. For example, after retiring `sprint-run` and `sprint-worker-studio` through their actual owner, export the host's current inventory and prepare the complete nexus-owned set.
 
 ```sh
 nova-config inventory --list > inventory.json
@@ -81,9 +81,9 @@ install -m 600 services.next.json "$stage/services.json"
 nexus-server services check --dir "$stage"
 ```
 
-After checking the whole replacement, atomically install it as the server's `services.json`, issue `services reload`, and check `services status` and the service's own health. For rollback, remove the service from the Nexus manifest, reload, confirm the owned process has stopped, then restore the old owner's row and unit. Sprint's `run` process starts its own Sprint bus hook. Give that identity a single owner. Redis provisioned by the dedicated fleet role needs its existing executable, config, data directory and a separately verified handoff. Each nonresident Nova CLI remains available to server-side programs on their configured PATH.
+After checking the whole replacement, atomically install it as the server's `services.json`, issue `services reload`, and check `services status` and the service's own health. For rollback, remove the service from the nexus manifest, reload, confirm the owned process has stopped, then restore the old owner's row and unit. Sprint's `run` process starts its own Sprint bus hook. Give that identity a single owner. Redis provisioned by the dedicated fleet role needs its existing executable, config, data directory and a separately verified handoff. Each nonresident Nova CLI remains available to server-side programs on their configured PATH.
 
-For a Nexus AI's incoming chat messages, transfer its inbox using the
+For a nexus AI's incoming chat messages, transfer its inbox using the
 [message bus ownership settings](accounts.md#message-bus-ownership).
 The native receiver starts the hook for that inbox and turns its deliveries into chat bubbles.
 Remove the old standalone hook for that identity at handoff so only one listener owns it.

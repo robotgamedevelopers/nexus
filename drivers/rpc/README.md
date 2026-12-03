@@ -1,4 +1,4 @@
-# Nexus harness drivers
+# nexus harness drivers
 
 `nexus server setup` (docs/setup.md) installs this Python 3.11+ package, with the policy launcher, into the server's
 own environment, `~/.nexus/server/venv`; by hand, `~/.nexus/server/venv/bin/python -m pip install ./policy
@@ -19,7 +19,7 @@ The server supplies the session's actual account, working directory and resume I
 Configure a linked subscription account and instance in the server's accounts and
 AIs files. The program's home is a private server-owned directory at
 `~/.nexus/server/harness/<harness>/<account>`. The driver starts the program with
-a fresh environment. A missing home or a rejected credential produces a Nexus error.
+a fresh environment. A missing home or a rejected credential produces a nexus error.
 Each installed adapter declares which limits it enforces. Codex checks the effective
 native permission profile on both start and resume. Antigravity, Grok and Muse
 use dialogue sessions in a private working directory. The deployment must use a
@@ -27,7 +27,7 @@ vendor version and operating system supported by that adapter.
 
 An Antigravity, Grok or Muse session with `--limit cwd` gets project work in its
 working directory by default; `--project-root /absolute/project` names that root
-explicitly and must equal the working directory. Nexus bundles the sandbox executable and supplies its path
+explicitly and must equal the working directory. nexus bundles the sandbox executable and supplies its path
 to the driver at startup; without it a default project has no shell, and the AI is told so.
 Grok reaches the tools through its `search_tool` and `use_tool` meta-tools (catalog keys
 `nexus_project__<tool>`), in a private temporary directory under its account's `.grok`.
@@ -61,7 +61,7 @@ levels runs at its own, and an effort it lacks is refused before sending.
 
 Each adapter resumes the specific conversation from the server. A missing conversation
 starts a fresh one with the same identity. A stop ends the provider process for the
-current turn. Nexus controls the next prompt and can restart the driver.
+current turn. nexus controls the next prompt and can restart the driver.
 
 ### Enroll a named account
 
@@ -71,14 +71,14 @@ the order the fork should offer them. A signed-out account marked
 `"sign_in_on_use": true` defers its sign-in offer until use. In the selected AI's tab,
 press **Enter** or click **Sign in to** to open that account’s browser flow. Its draft stays in the prompt.
 
-For Codex, Grok and Muse, the local Nexus window opens a private page for that
+For Codex, Grok and Muse, the local nexus window opens a private page for that
 account. Complete the vendor's browser authorization there. Initial enrollment
 for Grok and Muse needs a window connected to the server over loopback. On macOS
 and Linux, Codex can also enroll from a desktop connected to a remote server over
 SSH: the window forwards the account’s private page to the same loopback port on
 the desktop. A remote window can keep chatting on an enrolled account.
 
-Antigravity signs in from any Nexus window, on the server's machine or another
+Antigravity signs in from any nexus window, on the server's machine or another
 one (an iPad, an iPhone, a Mac over ssh). The window that started the sign-in
 opens Google's page in its own browser. When Google shows a code to paste into
 your application, the same tab asks for it in a masked field: paste it and press
@@ -107,5 +107,5 @@ the account used its included credits. Codex distinguishes this from its session
 budget and temporary rate limit. Grok identifies exhausted usage separately from
 concurrency and global limits. Muse reports a tier limit on the failed turn.
 Antigravity can report exhausted credits explicitly. Its generic quota code also
-covers individual models, so Nexus needs the account-credit diagnostic before
+covers individual models, so nexus needs the account-credit diagnostic before
 requesting rotation. The driver keeps the enrollment receipt in all these cases.

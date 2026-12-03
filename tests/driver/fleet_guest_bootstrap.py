@@ -88,7 +88,7 @@ def verify(stage, target_release):
         assert "2.21.6" in check.stdout
         for forbidden in ("postgresql","redis-server","nova-tools"):
             assert shutil.which(forbidden) is None, forbidden
-    print("Nexus-only enrollment and repeat enrollment served the approved Linux release under systemd.")
+    print("nexus-only enrollment and repeat enrollment served the approved Linux release under systemd.")
 
 
 if __name__ == "__main__":
