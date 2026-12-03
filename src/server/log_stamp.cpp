@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 extern char** environ;
@@ -40,17 +41,30 @@ bool writeAll(int fd, const char* bytes, std::size_t size) {
     return true;
 }
 
-// One of this process's own stdio streams, stamped, written to the file at once (the stream is unbuffered).
+// One of this process's own stdio streams, stamped, written to the file a whole line at a time (the stream is
+// unbuffered; WholeLines holds a line's start until its end).
 struct Stream {
     int fd = -1;
     LineStamper stamper;
+    WholeLines whole;
     WallClock clock;
 };
 
 std::size_t writeStream(Stream* s, const char* bytes, std::size_t size) {
-    const std::string out = s->stamper.feed(std::string_view(bytes, size), s->clock());
+    const std::string out = s->whole.take(s->stamper.feed(std::string_view(bytes, size), s->clock()));
     (void)writeAll(s->fd, out.data(), out.size());
     return size;
+}
+
+// The stamped streams, so that a line left without its end when the process exits is still written.
+Stream* gStreams[2] = {nullptr, nullptr};
+
+void writeHeld() {
+    for (Stream* s : gStreams) {
+        if (s == nullptr) continue;
+        const std::string out = s->whole.rest();
+        (void)writeAll(s->fd, out.data(), out.size());
+    }
 }
 
 #if defined(__APPLE__)
@@ -66,7 +80,7 @@ ssize_t gnuWrite(void* cookie, const char* bytes, std::size_t size) {
 // A stdio stream that stamps what it is given and writes it to `fd`; null when stdio cannot make one. Kept for the
 // process's life, as stderr is.
 std::FILE* stampedStream(int fd, const WallClock& clock) {
-    auto* s = new Stream{fd, LineStamper{}, clock};
+    auto* s = new Stream{fd, LineStamper{}, WholeLines{}, clock};
 #if defined(__APPLE__)
     std::FILE* f = ::funopen(s, nullptr, appleWrite, nullptr, nullptr);
 #else
@@ -79,6 +93,14 @@ std::FILE* stampedStream(int fd, const WallClock& clock) {
         return nullptr;
     }
     std::setvbuf(f, nullptr, _IONBF, 0);
+    static const bool registered = std::atexit(writeHeld) == 0;
+    (void)registered;
+    for (Stream*& slot : gStreams) {
+        if (slot == nullptr) {
+            slot = s;
+            break;
+        }
+    }
     return f;
 }
 
@@ -180,6 +202,24 @@ std::string LineStamper::feed(std::string_view bytes, std::int64_t unixMs) {
     return out;
 }
 
+std::string WholeLines::take(std::string_view bytes) {
+    held_.append(bytes.data(), bytes.size());
+    const std::size_t end = held_.rfind('\n');
+    if (end == std::string::npos) {
+        if (held_.size() < kMaxHeld) return {};
+        return rest();
+    }
+    std::string out = held_.substr(0, end + 1);
+    held_.erase(0, end + 1);
+    return out;
+}
+
+std::string WholeLines::rest() {
+    std::string out;
+    out.swap(held_);
+    return out;
+}
+
 Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClock clock) {
     Installed done;
     struct stat err {};
@@ -233,16 +273,24 @@ Installed stampThisProcess(const std::vector<std::string>& relayCommand, WallClo
 
 int relay(int in, int out, const WallClock& clock) {
     LineStamper stamper;
+    WholeLines whole;
     char buf[65536];
     for (;;) {
         const ssize_t n = ::read(in, buf, sizeof buf);
         if (n < 0) {
             if (errno == EINTR) continue;
+            const std::string held = whole.rest();
+            (void)writeAll(out, held.data(), held.size());
             return 1;
         }
-        if (n == 0) return 0;
-        const std::string stamped = stamper.feed(std::string_view(buf, static_cast<std::size_t>(n)), clock());
-        (void)writeAll(out, stamped.data(), stamped.size());
+        if (n == 0) {
+            const std::string held = whole.rest();
+            (void)writeAll(out, held.data(), held.size());
+            return 0;
+        }
+        const std::string ready =
+            whole.take(stamper.feed(std::string_view(buf, static_cast<std::size_t>(n)), clock()));
+        (void)writeAll(out, ready.data(), ready.size());
     }
 }
 

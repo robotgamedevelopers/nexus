@@ -1,6 +1,6 @@
 // Unit tests of the time at the start of every line of server.log (src/server/log_stamp.h): the stamp's one format for
-// given times, and the stamper's one stamp per line however the bytes arrive. Time is an argument; no files, no
-// processes. The process wiring (stderr, the relay) is server_log_functional's.
+// given times, the stamper's one stamp per line however the bytes arrive, and whole lines per write. Time is an
+// argument; no files, no processes. The process wiring (stderr, the relay) is server_log_functional's.
 
 #include "server/log_stamp.h"
 
@@ -72,12 +72,44 @@ void lines() {
     }
 }
 
+// Each write is whole lines: a line's start is held until its end comes, so the other writer of server.log (the
+// relay, or the server) never puts its line in the middle of one.
+void whole() {
+    {
+        WholeLines w;
+        CHECK(w.take("2026 nexus-server: process 4462").empty());
+        CHECK(w.take("8; done\n") == "2026 nexus-server: process 44628; done\n");
+        CHECK(w.rest().empty());
+    }
+    {
+        WholeLines w;
+        CHECK(w.take("one\ntwo\nthr") == "one\ntwo\n");
+        CHECK(w.take("ee\n") == "three\n");
+        CHECK(w.take("").empty());
+    }
+    {
+        // What is held when the writing ends is given whole by rest.
+        WholeLines w;
+        CHECK(w.take("no end").empty());
+        CHECK(w.rest() == "no end");
+        CHECK(w.rest().empty());
+    }
+    {
+        // A line past kMaxHeld goes out as it is, not held without bound.
+        WholeLines w;
+        const std::string big(WholeLines::kMaxHeld, 'x');
+        CHECK(w.take(big) == big);
+        CHECK(w.rest().empty());
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "";
     if (group.empty() || group == "format") format();
     if (group.empty() || group == "lines") lines();
+    if (group.empty() || group == "whole") whole();
     std::printf("log_stamp_test %s: %s\n", group.c_str(), failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }

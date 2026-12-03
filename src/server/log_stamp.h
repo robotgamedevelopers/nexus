@@ -50,6 +50,21 @@ private:
     bool atStart_ = true;
 };
 
+// Holds the start of a line until its end arrives, so that every write to server.log is whole lines. The file has
+// two writers, this process and its relay, each appending; a line written in pieces could have the other's line put
+// in the middle of it (CI, 2026-12-03: one fprintf of the server's reached the file as two writes, and a driver's line
+// relayed between them was cut off from its stamp). A line longer than kMaxHeld goes out as it is, rather than be held
+// without bound; `rest` gives what is held when the writing ends.
+class WholeLines {
+public:
+    static constexpr std::size_t kMaxHeld = 64 * 1024;
+    std::string take(std::string_view bytes);
+    std::string rest();
+
+private:
+    std::string held_;
+};
+
 // What stampThisProcess did, for the process to log (a line, never a failed start).
 struct Installed {
     bool stamped = false;   // this process's own lines are stamped
