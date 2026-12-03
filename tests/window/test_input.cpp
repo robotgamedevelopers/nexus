@@ -1756,7 +1756,9 @@ void aFingerDragSelectsNothing() {
     h.model.append(0, Entry{EntryKind::Person, "Hello there"});
     h.model.append(0, Entry{EntryKind::AI, "The quick brown fox jumps over the lazy dog."});
     h.frame(); h.frame();
-    const auto quick = h.findText(h.window(), "The quick brown fox jumps over the lazy dog.");
+    // The reply's first text leaf: on macOS the whole sentence, on Linux's faces its first run of it; either is the
+    // paragraph's text, and a drag across it is a drag over the transcript.
+    const auto quick = h.findTextStarting(h.window(), "The");
     CHECK(quick);
     if (!quick) return;
     const auto r = h.bounds(quick);
