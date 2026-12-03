@@ -427,8 +427,15 @@ void popupOverADimmedWindow() {
         CHECK(drawn.size() == w.sheetTexts());
         // Three columns of nearly one height at the default size (the balance): Essentials, AI and Sound; Prompt and
         // Tabs; Conversation and Model and account; no column more than two rows taller than another. Plant: the old
-        // order (Prompt before AI), which leaves the last column four rows taller.
-        if (size.x > 1000) {
+        // order (Prompt before AI), which leaves the last column four rows taller. Where three columns fit depends on the
+        // system's face (help_sheet.cpp: the room is the window less four margins): SF's fit 1728, DejaVu Sans's (Linux's
+        // default) do not, and there the sheet takes the columns that fit, as the plan's own count says.
+        const auto& fit = w.view.help.plan;
+        const bool threeFit = size.x - 4 * fit.margin + fit.columnGap >= 3 * (fit.column + fit.columnGap);
+        if (size.x > 1000 && !threeFit)
+            CHECK(fit.columns == std::clamp(int(std::floor((size.x - 4 * fit.margin + fit.columnGap) /
+                (fit.column + fit.columnGap))), 1, 3));
+        if (size.x > 1000 && threeFit) {
             const auto& plan = w.view.help.plan;
             CHECK(plan.columns == 3 && plan.groupColumn.size() == 1);
             CHECK(plan.groupColumn.at(0) == (std::vector<int>{0, 0, 0, 1, 1, 2, 2}));
@@ -585,7 +592,7 @@ void resize() {
     // more, so the window starts as wide as three of its measured columns, its gaps and its margins.
     {
         const auto& p = w.view.help.plan;
-        const float three = std::ceil(2 * p.margin + 3 * p.column + 2 * p.columnGap + 1);
+        const float three = std::ceil(4 * p.margin + 3 * p.column + 2 * p.columnGap + 1);   // the plan's room: four margins
         if (three > w.extent.x) {
             w.extent = PrVec2{three, w.extent.y};
             w.frame();
