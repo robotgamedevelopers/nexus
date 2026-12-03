@@ -432,29 +432,29 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 
 | feature | done |
 |---|:---:|
-| nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ❌ |
+| nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ✅ |
 | An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook; one that unhooked stays unhooked (Emma, Stella) | ❌ |
-| No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553) | ❌ |
-| A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559) | ❌ |
-| One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550) | ❌ |
-| git pull and push work from the project shell, without widening the wall (Johnny; PR 562) | ❌ |
-| The project shell writes /tmp and reaches no socket there (Johnny; PR 563) | ❌ |
-| ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561) | ❌ |
-| The startup text arrives once per conversation, not before every bus message (Johnny; PR 551) | ❌ |
+| No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553) | ✅ |
+| A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559) | ✅ |
+| One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550) | ✅ |
+| git pull and push work from the project shell, without widening the wall (Johnny; PR 562) | ✅ |
+| The project shell writes /tmp and reaches no socket there (Johnny; PR 563) | ✅ |
+| ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561) | ✅ |
+| The startup text arrives once per conversation, not before every bus message (Johnny; PR 551) | ✅ |
 | The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554, unverified against a signed-in agy) | ❌ |
-| Every delivered message carries its send time (Emma; PR 556) | ❌ |
-| A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR 566) | ❌ |
-| A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its delivery state can be asked by id: queued, delivered, wake failed (Emma, Stella, Aurora; PR 567) | ❌ |
-| An AI's memory is one directory that belongs to the AI and loads at every start, whatever account it is on; Claude harness (Rowan; PR 558) | ❌ |
+| Every delivered message carries its send time (Emma; PR 556) | ✅ |
+| A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR 566) | ✅ |
+| A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its delivery state can be asked by id: queued, delivered, wake failed (Emma, Stella, Aurora; PR 567) | ✅ |
+| An AI's memory is one directory that belongs to the AI and loads at every start, whatever account it is on; Claude harness (Rowan; PR 558) | ✅ |
 | The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses) | ❌ |
 | A closed tool connection reconnects on its own and says so: no hours with every tool dead (Aurora) | ❌ |
 | Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees (Aurora, Stella) | ✅ |
 | A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora) | ✅ |
 | Every capability refusal names in one line who grants it and how to ask (Aurora) | ✅ |
 | nexus_sprint show and queue answer with a summary of the current epoch by default (Aurora, Emma) | ❌ |
-| Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella) | ❌ |
-| After an interruption, one quiet summary: what you left running, who needs a reply, which instruction changed (Stella) | ❌ |
-| Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella) | ❌ |
+| Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella; PR 597 gives the ledger of declared work, nexus_own). Left: nexus does not see work started in a code cell or a nexus_ssh job unless the AI declares it, and gives no warning before work is put in a turn-bound cell; put nexus_ssh jobs on the ledger by themselves, or warn | ❌ |
+| After an interruption, one quiet summary: what you left running, who needs a reply, and which earlier message of the same sender a later one follows; nexus lists them in order and never judges which instruction replaced which (Stella; PR 597) | ✅ |
+| Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella; PR 597) | ✅ |
 | Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ✅ |
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ❌ |
 | One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
@@ -473,7 +473,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 21% |
+| complete | 56% |
 
 [Source data](roadmap.sexp)
 
