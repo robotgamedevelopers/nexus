@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "style.h"
+#include "setting_shown.h"
 #include "test_link_port.h"
 
 namespace {
@@ -1349,7 +1350,138 @@ void queuedBubbleSentAtTheTurnsEndSoundsOneSend() {
     CHECK((s.played == std::vector<std::string>{"send"}));
 }
 
+// The account caption follows the press, not the server (Glenn, 2026-12-02: every visual change driven by input happens
+// on the input event): a switch, by the account menu or by /select <account>, shows the new account at once, in the
+// caption and as the /select card's current row; the server's refusal puts the old one back the moment it answers, and
+// its acceptance keeps the new one. Plant: read session->info.account in accountCaption (not shownAccount); the caption
+// waits for the server and the first check after the switch fails.
+void accountSwitchShowsOnThePress() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 41;
+    chat->info = {"chat", "claude", "first", "", ""};
+    auto publish = [&](const std::string& account) {
+        auto current = std::make_shared<sync::SessionView>(*chat);
+        current->info.account = account;
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({current});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", false}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    const auto currentRow = [&] {
+        for (const auto& row : w.view.accountLoginRows()) if (row.current) return row.account;
+        return std::string();
+    };
+    publish("first");
+    CHECK(w.view.accountCaption() == "Account · First");
+    w.view.switchAccount("second");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount && w.link.sent.back().text == "second");
+    CHECK(w.view.accountCaption() == "Account · Second");       // on the press, before any state
+    CHECK(currentRow() == "second");
+    publish("first");                                           // the server answered and refused: back
+    CHECK(w.view.accountCaption() == "Account · First" && currentRow() == "first");
+    w.view.selectAccount("second");                             // /select second: signed in, so a switch at once
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount);
+    CHECK(w.view.accountCaption() == "Account · Second");
+    publish("second");                                          // applied: it stays
+    CHECK(w.view.accountCaption() == "Account · Second" && currentRow() == "second");
+    // A relative command names no account ahead of the server: the caption keeps the server's until it answers.
+    w.view.accountCommand("next");
+    CHECK(w.view.accountCaption() == "Account · Second");
+}
+
+// The model and effort the window shows follow the press of /model and /effort (sessionCapabilities: the ui's "model"
+// and "effort" the picker and the policy read), when the session's catalog lists the choice; the server's refusal puts
+// its own back the moment it answers. A name the catalog does not list (a family the server resolves, a typo) waits
+// for the server. Plant: drop the settingSelections_ override in sessionCapabilities; the model waits for the server.
+void modelShowsOnThePress() {
+    Window w("chat");
+    w.view.windowApp.surface.promptCommand = true;  // the policy marks /model and /effort as the window's commands
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 43;
+    chat->info = {"chat", "claude", "first", "opus", "high"};
+    chat->info.catalog = R"({"models":{"opus":["low","high"],"sonnet":["medium","high"]},"order":["opus","sonnet"]})";
+    auto publish = [&](const std::string& model, const std::string& effort) {
+        auto current = std::make_shared<sync::SessionView>(*chat);
+        current->info.model = model;
+        current->info.effort = effort;
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({current});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    const auto shown = [&] {
+        std::string model, effort, catalog;
+        w.view.sessionCapabilities(model, effort, catalog);
+        return model + " " + effort;
+    };
+    const auto send = [&](const std::string& text) {
+        w.model.set_draft(w.model.active(), text);
+        w.view.submit(w.model.active(), false);
+    };
+    publish("opus", "high");
+    CHECK(shown() == "opus high");
+    send("/model sonnet");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "/model sonnet");
+    CHECK(shown() == "sonnet high");                            // on the press
+    publish("opus", "high");                                    // refused: back
+    CHECK(shown() == "opus high");
+    send("/model sonnet medium");
+    CHECK(shown() == "sonnet medium");
+    publish("sonnet", "medium");                                // applied: it stays
+    CHECK(shown() == "sonnet medium");
+    send("/effort high");
+    CHECK(shown() == "sonnet high");
+    publish("sonnet", "high");
+    send("/effort max");                                        // not listed for sonnet: the server answers it
+    CHECK(shown() == "sonnet high");
+    send("/model son");                                         // a family the server may resolve: waits for it
+    CHECK(shown() == "sonnet high");
+    // The pure rule (setting_shown.h): only what the catalog lists, effort checked against the model shown.
+    CHECK(!settingShown(chat->info.catalog, "opus", "/model"));
+    CHECK(!settingShown(chat->info.catalog, "opus", "/model opus high extra"));
+    CHECK(!settingShown("", "opus", "/model opus"));
+    CHECK(!settingShown(chat->info.catalog, "opus", "/model opus medium"));
+    CHECK(settingShown(chat->info.catalog, "opus", "/effort low")->effort == "low");
+    CHECK(!settingShown(chat->info.catalog, "sonnet", "/effort low"));
+}
+
+// The sign-in card's Enter shows that sign-in started on the press (a progress notice in the words /select's sign-in
+// uses), not when the server opens the flow; and like every notice it ends on the person's next action. Plant: end the
+// notice in activateSignIn instead of writing it; the first check after the press fails.
+void signInShowsOnThePress() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 45;
+    chat->info = {"chat", "codex", "personal", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.loopback = true;    // the window is on the server's machine: it can open the sign-in page
+    w.link.state.sessions = sync::Sessions({chat});
+    w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+    w.link.state.sessions.setNextAction(1);
+    w.link.changed = true;
+    w.host.pollLink();
+    const auto owner = w.model.tab(w.model.active()).id;
+    CHECK(w.view.signInFeedback(owner).empty());
+    w.link.sent.clear();
+    CHECK(w.view.activateSignIn());
+    CHECK(w.link.sent.size() == 1 && w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    CHECK(w.view.signInFeedback(owner) == "Signing in to Personal…");
+    PrAppEvent e{};
+    e.kind = PrAppEventKind_KeyDown;
+    e.keyboard.key = PrAppKey('H');
+    w.host.event(e);
+    CHECK(w.view.signInFeedback(owner).empty());                // never sticks
+}
+
 int main() {
+    accountSwitchShowsOnThePress();
+    modelShowsOnThePress();
+    signInShowsOnThePress();
     queuedBubbleSentByTheEmptyEnterSoundsOneSend();
     queuedBubbleSentAtTheTurnsEndSoundsOneSend();
     attentionReportsViewsAndNotifies();

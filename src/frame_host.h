@@ -475,7 +475,25 @@ private:
     sync::AttentionNotifier notifier_;
     bool attentionChanged_ = true;          // a new state since the notifications were last worked out
     sync::SessionId attended_ = 0;
-    std::map<sync::SessionId, std::uint64_t> accountSelections_; // wait for the exact server result
+    // A switch (or a sign-out) sent and waiting for the exact server result: its action, and for a switch to a named
+    // account that account, which the window shows as the session's from the press until the server answers (Glenn,
+    // 2026-12-02: every visual change driven by input happens on the input event). A refusal leaves the server's
+    // account, which shows again the moment the action is answered.
+    struct AccountSelection {
+        std::uint64_t action = 0;
+        std::string target;     // empty: nothing to show ahead of the server (a relative command, a sign-out)
+    };
+    std::map<sync::SessionId, AccountSelection> accountSelections_;
+    // The account the window shows for `session`: the one a switch in flight goes to, else the server's.
+    const std::string& shownAccount(const sync::SessionView& session) const;
+    // /model and /effort sent and not yet answered: what the window shows for the session's model and effort from the
+    // press (sessionCapabilities) until the server's state takes the action, applied or refused (pollLink).
+    struct SettingSelection {
+        std::uint64_t action = 0;
+        std::string model, effort;  // empty: the server's
+    };
+    std::map<sync::SessionId, SettingSelection> settingSelections_;
+    void noteSetting(sync::SessionId session, const std::string& text, std::uint64_t action);
     // Sessions an empty Enter's take-queue was sent for: the next person's prompt that shows in each is the take's,
     // which sounded the nudge, and makes no send blip (pollLink). A prompt the person sends drops the mark.
     std::set<sync::SessionId> takes_;

@@ -9628,21 +9628,23 @@ void choosingTheSprintTabGoesHome() {
     h.pointer(PrAppEventKind_PointerUp, at);
     h.frame();
     CHECK(h.board.homes == 4 && h.active().kind == TabKind::Dashboard);
+    // The selection shows on the key, whether or not the page has prepared its frame (Glenn, 2026-12-02: every visual
+    // change driven by input happens on the input event); the preparation goes on behind it and ends once ready, and a
+    // key to another tab meanwhile selects that one at once and ends it. Plant: return from view.cpp select while the
+    // board is not prepared (the old wait); the dashboard is not selected and the first check below fails.
     h.commandDigit(2);
     h.board.ready = false;
     h.commandDigit(1);
+    CHECK(h.active().kind == TabKind::Dashboard && h.view.pendingBoardId);
     h.frame();
-    CHECK(h.active().name == "f1" && h.view.transcript != kPrLayoutNodeNone);
+    CHECK(h.active().kind == TabKind::Dashboard && h.view.pendingBoardId);
     h.commandDigit(3);
-    h.board.ready = true;
-    h.frame();
-    CHECK(h.active().name == "f2");
-    h.board.ready = false;
+    CHECK(h.active().name == "f2" && !h.view.pendingBoardId);
     h.commandDigit(1);
-    CHECK(h.active().name == "f2");
+    CHECK(h.active().kind == TabKind::Dashboard && h.view.pendingBoardId);
     h.board.ready = true;
     h.frame();
-    CHECK(h.active().kind == TabKind::Dashboard);
+    CHECK(h.active().kind == TabKind::Dashboard && !h.view.pendingBoardId);
 }
 
 // Command-digit selects by strip position from the sprint tab and from an AI's, at launch and after coming back to
