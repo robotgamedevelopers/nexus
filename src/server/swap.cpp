@@ -119,6 +119,7 @@ std::string swapPointRefusal(const SwapPoint& p) {
     if (p.stopsQueued) return "a stop-turn is not yet applied";
     if (!p.lockHeld) return "the store's lock is held on no descriptor that can be handed on";
     if (p.pushRunning) return "a config push is running";
+    if (p.harnessStepRunning) return "a harness update step is running";
     return std::string();
 }
 

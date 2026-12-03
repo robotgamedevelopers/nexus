@@ -70,6 +70,16 @@ int creditsReuseSeconds(Host& host, const std::string& path);
 // parseServerLimits says whether the keys and values are good.
 std::string serverLimitsJson(Host& host, const std::string& path, std::string& why);
 
+// How the server keeps each harness up to date (server/harness_update.h): the server policy's
+// decide("harness_updates"), config.json harness_updates. `everySeconds`, a whole number from 0 (no check on a timer)
+// to a year, between checks of each harness; `pins`, harness to the version it stays on, never updated. A policy that
+// fails reads the defaults (a day, no pins) and says why; a value out of range or of the wrong kind reads its default.
+struct HarnessUpdates {
+    std::uint64_t everySeconds = 86400;
+    std::map<std::string, std::string> pins;
+};
+HarnessUpdates harnessUpdates(Host& host, const std::string& path, std::string& why);
+
 // An empty Enter while the AI works with prompts queued (sync::ActionKind::TakeQueue): the server policy's
 // decide("take_queue") says whether the open turn stops and the queue goes as the next turn's one prompt, and the text
 // that joins the queued prompts (config.json take_queue_join, a blank line by default). True with `join` set: take the

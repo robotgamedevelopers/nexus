@@ -23,6 +23,9 @@
 //        nexus-server stop [--dir DIR]    stops the running server
 //        nexus-server drain [--dir DIR]   asks the running server to finish open turns and exit for a handover
 //        nexus-server status [--dir DIR]  asks the running server: SERVING, and the build it runs from
+//        nexus-server harnesses [--dir DIR]
+//                                         each harness an AI uses: its program, version, last check and update, and
+//                                         how to update it by hand (docs/harness-updates.md)
 //        nexus-server stale [--dir DIR]   the drivers an install adopted from an older build that still run, and why
 //                                         each is kept (docs/builds.md, "The swap")
 //        nexus-server builds <verb> ... [--dir DIR]
@@ -110,7 +113,7 @@ namespace {
 int usage() {
     std::fprintf(stderr, "usage: nexus server <verb> ... (nexus-server <verb> ... is the same):\n"
                          "       nexus-server new [--dir DIR] [--client ID --next N]\n"
-                         "       nexus-server serve|stop|drain|status|stale [--dir DIR]\n"
+                         "       nexus-server serve|stop|drain|status|stale|harnesses [--dir DIR]\n"
                          "       nexus-server stop-turn <session|ai> [--dir DIR]   (stop that AI's current turn)\n"
                          "       nexus-server builds <verb> ... [--dir DIR]   (`nexus-server builds help`)\n"
                          "       nexus-server handover [<hash>|resume|status|help] [--dir DIR]\n"
@@ -350,6 +353,9 @@ int nexusServerMain(int argc, char** argv) {
     }
     if (command == "stop-turn") {
         return nexus::server::stopTurn(paths, configArgs);
+    }
+    if (command == "harnesses") {
+        return nexus::server::harnesses(paths);
     }
     if (command == "stale") {
         return nexus::server::stale(paths);

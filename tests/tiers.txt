@@ -46,6 +46,7 @@ link_e2e_install_rollback_supervised        pr       NEXUS_LINK+APPLE    # a rol
 ais_functional_health                       pr       NEXUS_SERVER_PARTS  # each harness's start check, and a default AI ready
 drivers_functional_jobs_end                 pr       NEXUS_SERVER_PARTS+LINUX  # every process an ended driver started ends with it: background jobs in groups of their own, one ignoring SIGTERM
 server_log_functional                       pr       NEXUS_LINK          # every line of server.log stamped with its time, the server's and a driver's
+harness_update_functional                   pr       NEXUS_LINK          # a harness update on real files: kept, gone back by its links and by the copy kept, a stop recovered
 
 # Fast unit tests named here so they cannot drop out of the pull request tier.
 policy_unit_stale_bundle                    pr       NEXUS_POLICY_TOOL_TESTS            # the stale applied-bundle warning's comparison

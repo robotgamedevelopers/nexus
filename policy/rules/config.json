@@ -71,6 +71,7 @@
     "term_grace_ms": 2000,
     "limit_refusal_grace_ms": 1000
   },
+  "harness_updates": {"every_seconds": 86400, "pins": {}},
   "take_queue": {"join": "\n\n"},
   "notification_quiet_ais": [],
   "hide_when_apps_open": ["com.blacktree.Quicksilver"],

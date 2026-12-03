@@ -13,7 +13,10 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <charconv>
+#include <ctime>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -42,6 +45,8 @@
 #include "server/driver_table.h"
 #include "server/drivers.h"
 #include "server/durable.h"
+#include "server/flush_gate.h"
+#include "server/harness_update.h"
 #include "server/home.h"
 #include "server/house.h"
 #include "server/housekeeping_posix.h"
@@ -113,6 +118,27 @@ long long wallMs() {
 constexpr Millis kRenewCheckMs = 60ULL * 1000;
 // Renewals deferred in a row (the endpoint unreachable, or refusing for now) before the account's sessions are told.
 constexpr int kRenewDeferredTell = 5;
+
+// A harness update's canary (server/harness_update.h Ports::canary): every AI on `harness` checked by its driver's
+// --check as the drivers file runs it now, never as far as the provider; defined with the checks below.
+bool harnessCanary(const Paths& p, const std::string& name, std::vector<harness::Ready>* ais, std::string* why);
+std::string fileText(const std::string& path);
+
+// The first `program` on `path` that can be run, or "".
+std::string onPath(const std::string& program, const std::string& path) {
+    std::size_t at = 0;
+    while (at <= path.size()) {
+        std::size_t end = path.find(':', at);
+        if (end == std::string::npos) end = path.size();
+        const std::string dir = path.substr(at, end - at);
+        if (!dir.empty() && dir.front() == '/') {
+            const std::string candidate = dir + "/" + program;
+            if (::access(candidate.c_str(), X_OK) == 0) return candidate;
+        }
+        at = end + 1;
+    }
+    return {};
+}
 
 std::string errnoText(const std::string& what) {
     return what + ": " + std::strerror(errno);
@@ -456,6 +482,23 @@ private:
     };
     std::map<std::string, UsageLookup> usageLookups_;
     bool usageChanged_ = false;     // a lookup's end changed what a window gets: the pass says so (apply)
+    // Keeping each harness up to date (server/harness_update.h, docs/harness-updates.md): the book, kept in
+    // harness-updates in the server's directory, and the one step that runs at a time, on a thread of its own.
+    harness::Engine updates_;
+    struct UpdateRun {
+        std::string harness;
+        harness::StepKind kind = harness::StepKind::Look;
+        std::future<harness::CheckResult> check;
+        std::future<harness::Result> update;
+    };
+    std::optional<UpdateRun> updateRun_;
+    Millis nextUpdateLook_ = 0;
+    std::string updatePolicyWhy_;   // the last policy failure said, so it is said once
+    std::set<std::string> unpinnable_;   // updates waiting for a drivers line naming the program (said once)
+    void serveUpdates(Millis now);
+    void loadUpdates();
+    void saveUpdates();
+    std::optional<harness::Policy> updatePolicy();   // none: the policy failed (nothing is checked or installed)
     std::string verifiedHelper_;
     std::string authClaude_;
     // The server's renewer of verified Claude logins (docs/secrets.md "Renewing a Claude login", models/Renewal.tla):
@@ -720,6 +763,7 @@ bool Server::restoreAll(std::string* why) {
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
     makeBus();
+    loadUpdates();   // the harnesses' book: when each was last checked, the versions refused (docs/harness-updates.md)
     // The secret dialog (docs/secrets.md): a value goes to its account's file, durable before the asker hears
     // "stored" (server/secret_files.h); a request is offered to every linked window.
     secretFs_ = store::make_posix_fs();
@@ -932,6 +976,7 @@ SwapPoint Server::swapPoint() const {
     p.stopsQueued = !controlStops_.empty();
     p.lockHeld = store_.lockDescriptor() >= 0;
     p.pushRunning = config_ && config_->pushRunning();
+    p.harnessStepRunning = updateRun_.has_value();
     p.stopping = stopping_ || gStop;
     return p;
 }
@@ -1387,6 +1432,17 @@ void Server::control(int fd) {
                          (bus_ ? bus_->listeners.namesStatus() + "\n" : std::string()));
         return;
     }
+    // `nexus-server harnesses`: each harness an AI uses, one line each, tab-separated (harness::Engine::rows), between
+    // `HARNESSES` and `END`.
+    if (request == "harnesses") {
+        std::string reply = "HARNESSES\n";
+        if (hub_) {
+            for (const std::string& row : updates_.rows(updatePolicy().value_or(harness::Policy{})))
+                reply += row + "\n";
+        }
+        writeAll(fd, reply + "END\n");
+        return;
+    }
     // `nexus-server stale`: each driver adopted from an older build that still runs, and why it is kept (Drivers::
     // staleReport), on one line, tab-separated: `OK` and none, or `OK` and one entry per driver.
     // `nexus-server housekeep [--dry-run]`: a housekeeping run now (docs/housekeeping.md).
@@ -1693,6 +1749,11 @@ bool Server::healthFinish(const Ticket& ticket, const Verdict& verdict, Millis n
         std::fprintf(stderr, "nexus-server: health: %s %s%s%s%s%s\n", ticket.ai.c_str(),
             health::stateWord(e->shown).c_str(), e->verdict.reason.empty() ? "" : ": ", e->verdict.reason.c_str(),
             e->verdict.fix.empty() ? "" : " Fix: ", e->verdict.fix.c_str());
+    }
+    // A start refused for a version too old asks for its harness's update check, once per version (HarnessUpdate.tla
+    // RefusedOld): a person never has to know that their harness is behind.
+    if (verdict.state != sync::Readiness::Ready && harness::saysTooOld(verdict.reason)) {
+        if (const auto h = healthHarness_.find(ticket.ai); h != healthHarness_.end()) updates_.refusedStart(h->second);
     }
     return true;
 }
@@ -2029,6 +2090,184 @@ void Server::checkLogins() {
     }
 }
 
+// Keeping each harness an AI uses up to date (Glenn, 2026-12-01: "OK I think i would like nexus to do the claude update
+// (and equivalent updates for command line harnesses automatically)"; server/harness_update.h, docs/harness-updates.md,
+// models/HarnessUpdate.tla). An update check is a request to the harness's vendor: his ask is the permission for it,
+// at most once per the policy's interval (a day) per harness an AI uses, and once more for a start refused as too old
+// (AGENTS.md, no load on a provider nobody asked for). One step runs at a time, on a thread of its own; an update only
+// when no AI on the harness works, with every start meanwhile pinned to the version before it.
+std::optional<harness::Policy> Server::updatePolicy() {
+    harness::Policy p;
+    std::string why;
+    const policy::HarnessUpdates got = hub_->harnessUpdates(why);
+    if (!why.empty() && why != updatePolicyWhy_) {
+        std::fprintf(stderr, "nexus-server: harness updates: the policy's harness_updates: %s; nothing is checked or "
+            "installed until it answers\n", why.c_str());
+    }
+    updatePolicyWhy_ = why;
+    // A pin the person set must hold even when the policy fails: nothing moves until it answers.
+    if (!why.empty()) return std::nullopt;
+    p.everyMs = got.everySeconds * 1000;
+    p.pins = got.pins;
+    return p;
+}
+
+void Server::loadUpdates() {
+    std::ifstream in(dirNow("harness-updates"));
+    if (!in) return;   // none yet: every harness is checked at its first look
+    std::ostringstream text;
+    text << in.rdbuf();
+    std::string why;
+    if (!updates_.read(text.str(), &why)) {
+        std::fprintf(stderr, "nexus-server: harness updates: %s does not read (%s); starting a new one\n",
+            dirNow("harness-updates").c_str(), why.c_str());
+    }
+}
+
+void Server::saveUpdates() {
+    const std::string path = dirNow("harness-updates");
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        out << updates_.text();
+        if (!out.flush()) {
+            std::fprintf(stderr, "nexus-server: harness updates: cannot write %s: %s\n", tmp.c_str(),
+                         std::strerror(errno));
+            return;
+        }
+    }
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+        std::fprintf(stderr, "nexus-server: harness updates: cannot write %s: %s\n", path.c_str(),
+                     std::strerror(errno));
+    }
+}
+
+void Server::serveUpdates(Millis now) {
+    // A step that ended: its one log line, the pin lifted, and the AIs on the harness checked again.
+    if (updateRun_) {
+        const bool done = updateRun_->kind == harness::StepKind::Check || updateRun_->kind == harness::StepKind::Look
+            ? updateRun_->check.wait_for(std::chrono::seconds(0)) == std::future_status::ready
+            : updateRun_->update.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        if (!done) return;
+        UpdateRun run = std::move(*updateRun_);
+        updateRun_.reset();
+        const auto wall = static_cast<std::uint64_t>(wallMs());
+        std::string line;
+        if (run.kind == harness::StepKind::Check || run.kind == harness::StepKind::Look) {
+            line = updates_.checked(run.harness, wall, run.check.get());
+        } else {
+            line = updates_.updated(run.harness, wall, run.update.get());
+            drivers_->pinPrograms({});
+            for (const auto& [ai, h] : healthHarness_) {
+                if (h == run.harness) book_.changed(ai);
+            }
+            nextHealthScan_ = 0;
+        }
+        std::fprintf(stderr, "nexus-server: %s\n", line.c_str());
+        saveUpdates();
+    }
+    if (now < nextUpdateLook_) return;
+    nextUpdateLook_ = now + kResolveMs;
+    if (drain_.draining() || stopping_ || !swapTarget_.empty() || !hub_ || !drivers_ || hub_->accounts() == nullptr) {
+        return;
+    }
+    const std::optional<harness::Policy> asked = updatePolicy();
+    if (!asked) return;
+    const harness::Policy policy = *asked;
+    const DriverTable table = parseDriverTable(fileText(dirNow("drivers")), paths_.home);
+    const char* pathVar = std::getenv("PATH");
+    const std::string path = pathVar ? pathVar : "/usr/bin:/bin";
+    std::set<std::string> used;
+    for (const auto& [ai, h] : healthHarness_) {
+        if (!h.empty()) used.insert(h);
+    }
+    for (const std::string& h : used) {
+        const std::string program = harness::programOf(h, table.drivers, table.primaryDrivers, authClaude_,
+            [&](const std::string& name) { return onPath(name, path); });
+        if (!program.empty()) updates_.use(h, program);
+    }
+    for (const std::string& h : used) {
+        harness::Book* b = updates_.book(h);
+        const harness::Updater* u = updates_.updater(h);
+        if (b == nullptr || u == nullptr) continue;
+        const harness::Phase was = b->phase;
+        bool quiet = false;
+        if (b->phase == harness::Phase::Waiting || b->interrupted) {
+            std::string why;
+            quiet = drivers_->harnessQuiet(h, &why);
+            // An update only where a start during it can be held to the version before (TurnsOnGood); going back after
+            // a stop needs no hold. Said once a harness, while it lasts.
+            if (quiet && !b->interrupted && !harness::pinHolds(h, b->program, table.drivers, table.primaryDrivers)) {
+                quiet = false;
+                if (unpinnable_.insert(h).second) {
+                    std::fprintf(stderr, "nexus-server: harness %s: %s waits: a driver line of %s does not name %s, so "
+                        "a start during the update could not be held to the version before\n", h.c_str(),
+                        b->target.empty() ? "its update" : ("the update to " + b->target).c_str(), h.c_str(),
+                        b->program.c_str());
+                }
+            } else {
+                unpinnable_.erase(h);
+            }
+        }
+        const std::optional<harness::Step> step = updates_.next(h, static_cast<std::uint64_t>(wallMs()), policy, quiet);
+        if (!step) {
+            if (b->phase != was) saveUpdates();
+            continue;
+        }
+        UpdateRun run;
+        run.harness = h;
+        run.kind = step->kind;
+        const std::string program = b->program;
+        const harness::Updater updater = *u;
+        if (step->kind == harness::StepKind::Check) {
+            run.check = std::async(std::launch::async, [updater, program] {
+                harness::Ports ports = harness::posixPorts();
+                return harness::check(updater, program, ports);
+            });
+        } else if (step->kind == harness::StepKind::Look) {
+            run.check = std::async(std::launch::async, [program] {
+                harness::Ports ports = harness::posixPorts();
+                return harness::look(program, ports);
+            });
+        } else {
+            // Every start of this harness's drivers runs the version installed now until the step ends (TurnsOnGood).
+            char real[PATH_MAX];
+            if (::realpath(program.c_str(), real) == nullptr) {
+                harness::Result failed;
+                failed.end = harness::Result::End::Failed;
+                failed.from = b->installed;
+                failed.why = program + " does not resolve to a file: " + std::strerror(errno);
+                std::fprintf(stderr, "nexus-server: %s\n", updates_.updated(h, static_cast<std::uint64_t>(wallMs()),
+                    failed).c_str());
+                saveUpdates();
+                continue;
+            }
+            drivers_->pinPrograms({{program, std::string(real)}});
+            std::fprintf(stderr, "nexus-server: harness %s: %s at a moment no AI on it works; its drivers start %s "
+                "meanwhile\n", h.c_str(), step->kind == harness::StepKind::Recover ? "going back after a stop in the "
+                "middle of an update" : ("updating from " + b->installed + (step->target.empty() ? std::string() :
+                " to " + step->target)).c_str(), real);
+            const std::string keepDir = paths_.dir + "/harness-keep/" + h;
+            const std::set<std::string> refused = b->refused;
+            const Paths paths = paths_;
+            const harness::StepKind kind = step->kind;
+            const std::string target = step->target;
+            run.update = std::async(std::launch::async, [updater, program, target, keepDir, refused, paths, kind] {
+                harness::Ports ports = harness::posixPorts();
+                ports.canary = [paths](const std::string& name, std::vector<harness::Ready>* ais, std::string* why) {
+                    return harnessCanary(paths, name, ais, why);
+                };
+                return kind == harness::StepKind::Recover ? harness::recover(updater, program, target, keepDir, ports)
+                                                          : harness::update(updater, program, target, keepDir, refused,
+                                                                            ports);
+            });
+        }
+        updateRun_ = std::move(run);
+        saveUpdates();
+        return;   // one step at a time
+    }
+}
+
 // A subscription lookup runs outside the serving loop, only for an account a person asked about: with /usage in a
 // session using it, or by switching a session to it (the owner, 2026-11-30: "I'd like to use use the account
 // ethically, without attempting to circumvent any limits or try to put any additional load onto anthropic's
@@ -2277,6 +2516,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     // A refresh running is always finished, so it never stands between the server and its swap point
     // (SwapPoint::usageRunning); a new one starts only while the server is neither stopping, draining nor swapping.
     refreshSubscriptionUsage(!drain_.draining() && !stopping_ && swapTarget_.empty());
+    serveUpdates(now);
     renewLogins(now, !drain_.draining() && !stopping_ && swapTarget_.empty());
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
@@ -2289,6 +2529,7 @@ PassOrder::Outcome Server::wait(std::string* why) {
     int waitMs = std::min(kMaxWaitMs, drivers_->waitMs(nowMs()));
     // A usage lookup in flight is looked at again soon, so its answer reaches the window when it lands.
     if (!usageLookups_.empty() || pendingRenew_.valid()) waitMs = std::min(waitMs, kUsagePollMs);
+    if (updateRun_) waitMs = std::min(waitMs, kUsagePollMs);   // a harness step ending is seen soon
     waitMs = std::min(waitMs, services_->waitMs(nowMs()));
     if (const std::optional<std::uint64_t> due = drain_.untilDeadline(static_cast<std::uint64_t>(nowMs()))) {
         waitMs = std::min(waitMs, static_cast<int>(std::min<std::uint64_t>(*due, static_cast<std::uint64_t>(kMaxWaitMs))));
@@ -3682,6 +3923,73 @@ bool canaryReadiness(const Paths& p, const std::string& build, std::vector<insta
         ais->push_back(install::AIReady{r.name, r.state == "ready", r.reason});
     }
     return true;
+}
+
+namespace {
+
+// The install canary's check (PR #588) for one harness's AIs, as the drivers file runs them now: before the install
+// the version before, after it the version tried. Never as far as the provider.
+bool harnessCanary(const Paths& p, const std::string& name, std::vector<harness::Ready>* ais, std::string* why) {
+    ais->clear();
+    why->clear();
+    const std::vector<health::Row> rows = checkWith(p, fileText(p.drivers), p.self, false, false, why);
+    if (!why->empty()) return false;
+    for (const health::Row& r : rows) {
+        if (r.harness == name) ais->push_back(harness::Ready{r.name, r.state == "ready", r.reason});
+    }
+    return true;
+}
+
+// A wall-clock time in milliseconds as local time, `2026-12-01 17:20`; "never" for none.
+std::string localTime(const std::string& ms) {
+    long long v = 0;
+    const auto parsed = std::from_chars(ms.data(), ms.data() + ms.size(), v);
+    if (ms.empty() || parsed.ec != std::errc()) return "never";
+    const std::time_t t = static_cast<std::time_t>(v / 1000);
+    std::tm tm{};
+    char out[32];
+    if (::localtime_r(&t, &tm) == nullptr || std::strftime(out, sizeof out, "%Y-%m-%d %H:%M", &tm) == 0) return ms;
+    return out;
+}
+
+} // namespace
+
+int harnesses(const Paths& p) {
+    signal(SIGPIPE, SIG_IGN);
+    std::string reply;
+    std::string why;
+    if (!askLines(p, "harnesses", &reply, &why)) {
+        std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
+        return 1;
+    }
+    if (!reply.starts_with("HARNESSES\n")) {
+        std::fprintf(stderr, "nexus-server: the server answered `harnesses` with: %s(a server built before the verb "
+                             "keeps no harness up to date)\n", reply.c_str());
+        return 1;
+    }
+    std::istringstream in(reply.substr(10));
+    std::string line;
+    bool any = false;
+    while (std::getline(in, line) && line != "END") {
+        std::vector<std::string> f;
+        std::size_t at = 0;
+        while (true) {
+            const std::size_t tab = line.find('\t', at);
+            f.push_back(line.substr(at, tab == std::string::npos ? std::string::npos : tab - at));
+            if (tab == std::string::npos) break;
+            at = tab + 1;
+        }
+        f.resize(9);
+        any = true;
+        std::printf("%s: %s, version %s\n", f[0].c_str(), f[1].empty() ? "(not found)" : f[1].c_str(),
+                    f[2].empty() ? "(not read yet)" : f[2].c_str());
+        std::printf("  state: %s\n", f[3].c_str());
+        std::printf("  last checked: %s%s%s\n", localTime(f[4]).c_str(), f[5].empty() ? "" : ": ", f[5].c_str());
+        if (!f[6].empty()) std::printf("  last update: %s: %s\n", localTime(f[7]).c_str(), f[6].c_str());
+        if (!f[8].empty()) std::printf("  by hand: %s\n", f[8].c_str());
+    }
+    if (!any) std::printf("no AI uses a harness yet, or the server has not looked at them yet\n");
+    return 0;
 }
 
 // After a reload or a restore applied: the server checked what changed at once (healthScan from configApply); its
