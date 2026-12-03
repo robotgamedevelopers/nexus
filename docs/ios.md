@@ -25,7 +25,9 @@ cmake --build build-ios -j "$(sysctl -n hw.ncpu)"
 
 The build also fetches and compiles what the desktop takes from the machine, each a pinned release checked by its
 SHA-256 (`cmake/ios_link.cmake`): OpenSSL 3.5's libcrypto (Apache-2.0) and libssh2 (BSD-3-Clause), the latter pinned
-to an upstream commit until a libssh2 release has post-quantum key exchange.
+to an upstream commit until a libssh2 release has post-quantum key exchange. A host include path in the environment (`CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+`OBJC_INCLUDE_PATH`, as a Homebrew shell setup may set) would shadow them, so configure refuses while one is set: build
+with `env -u CPATH cmake ...`.
 
 The app is `build-ios*/nexus.app`, signed ad hoc as the simulator requires. The simulator build's tests run on a
 simulator device through Prax's runner (ctest's emulator), which boots an available iOS device unless

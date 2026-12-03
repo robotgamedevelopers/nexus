@@ -16,6 +16,18 @@
 # desktop takes from the machine built here (cmake/ios_link.cmake).
 
 set(NEXUS_IOS ON)
+
+# A host include path in the environment (CPATH and its kin, which a Homebrew shell setup may set) is searched before
+# -isystem, so the Mac's own libssh2.h and OpenSSL headers would stand in for the pinned ones this build compiles
+# (cmake/ios_link.cmake): libssh2 then fails to compile, or worse, the link's code compiles against another version's
+# headers. Refused here, with what to do, rather than built against the wrong headers.
+foreach(nexus_include_var CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH)
+    if(NOT "$ENV{${nexus_include_var}}" STREQUAL "")
+        message(FATAL_ERROR "nexus: ${nexus_include_var} is set ($ENV{${nexus_include_var}}); its headers are searched "
+            "before the iOS build's pinned libssh2 and OpenSSL and would stand in for them. Configure and build with it "
+            "unset: env -u ${nexus_include_var} cmake ...")
+    endif()
+endforeach()
 if(NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
     message(FATAL_ERROR "nexus: iOS builds are arm64 only (devices and Apple Silicon's simulator); configure with "
         "-DCMAKE_OSX_ARCHITECTURES=arm64")
