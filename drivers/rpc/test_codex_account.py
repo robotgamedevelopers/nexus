@@ -151,7 +151,7 @@ class Accounts(unittest.TestCase):
         # refused with "MCP tool call requires approval" on Studio, 2026-11-29.
         from nexus_rpc.project_tools import TOOL as SHELL, listed_tools
         listed = {tool["name"] for tool in listed_tools(
-            shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
+            health=True, shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
             vault=("/v",), cairn=("/c",), roadmap="/m", nova="/n", sandbox="/w", query_bus=object(),
             native_send=object(), ask_secret=object())} | {tool["name"] for tool in listed_tools(sender="a")}
         listed.discard(SHELL["name"])

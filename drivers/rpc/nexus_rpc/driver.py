@@ -63,6 +63,8 @@ IDLE_GRACE = 30
 # server restart. ..." in front of the AI's prompt, however the last process ended. Reaped at every turn's end, every
 # turn was a restart to agy (Emma, 2026-12-01: 30 and more a day). models/RpcChildAgents.tla, Parks.
 PARKS = {"antigravity"}
+# Seconds nexus_health waits for the server's answer on the bus before it says the bus is not answering.
+HEALTH_WAIT = 5
 # How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
 CHECK_DEADLINE = 10
 NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
@@ -527,7 +529,7 @@ class Turn:
             return result("Supply a recipient, a subject and a message body.", True)
         return await self.mail_request("bus-send", args, result)
 
-    async def query_bus(self, args):
+    async def query_bus(self, args, wait=30):
         from .bus_tool import status_action
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
@@ -535,9 +537,36 @@ class Turn:
         if action is None:
             from .bus_tool import STATUS_REFUSAL
             return result(STATUS_REFUSAL, True)
-        return await self.mail_request("bus-query", {"action": action}, result)
+        return await self.mail_request("bus-query", {"action": action}, result, wait)
 
-    async def mail_request(self, kind, args, result):
+    async def health(self):
+        """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer, and
+        how many of its sub-agent slots are in use (project_tools.HEALTH)."""
+        lines = ["Tools: up (this call came over them)."]
+        drops = getattr(getattr(self, "tool_link", None), "drops", None) or []
+        if drops:
+            lines[0] += (f" They dropped and came back {len(drops)} time{'s' if len(drops) != 1 else ''} on this"
+                         f" host; the last cause: {drops[-1][0]}.")
+        if getattr(self, "bus_status", False):
+            answer = await self.query_bus({"action": "pending"}, wait=HEALTH_WAIT)
+            said = answer["content"][0]["text"].split("\n", 1)[0]
+            waiting = said.removeprefix("Waiting ")
+            lines.append(f"Bus: not answering ({said})." if answer["isError"] else
+                         f"Bus: delivering; {waiting} message{'' if waiting == '1' else 's'} waiting for this turn.")
+        elif getattr(self, "native_bus", False):
+            lines.append("Bus: nexus_bus_send is yours; delivery is not checked here (no nexus_bus_status grant).")
+        elif getattr(self, "bus_sender", None):
+            lines.append("Bus: you send over the message bus (nexus_bus_send); delivery is not checked here.")
+        else:
+            lines.append("Bus: none for this AI.")
+        slots = getattr(self, "slots", None)
+        if slots is not None:
+            lines.append(slots.readout())
+        else:
+            lines.append(f"Sub-agents: {self.agent_count} running; {self.harness} reports no slot limit to nexus.")
+        return {"isError": False, "content": [{"type": "text", "text": "\n".join(lines)}]}
+
+    async def mail_request(self, kind, args, result, wait=30):
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
         if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
@@ -545,7 +574,7 @@ class Turn:
         reply = self.mail[nonce] = asyncio.get_running_loop().create_future()
         try:
             emit(kind, **msg)
-            answer = await asyncio.wait_for(reply, 30)
+            answer = await asyncio.wait_for(reply, wait)
             return result(answer["error"] or answer["receipt"], bool(answer["error"]))
         except TimeoutError:
             return result("nexus did not confirm delivery before the timeout.", True)
@@ -742,7 +771,7 @@ class Turn:
                 self.tool_link = ToolLink(self.harness)
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
