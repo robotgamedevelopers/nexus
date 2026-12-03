@@ -365,20 +365,29 @@ bool Supervisor::weaker() const {
     });
 }
 
-// A turn open on a driver weaker than the session's limit is stopped now, as the person's stop does.
+// A turn open on a driver weaker than the session's limit is stopped now, as the person's stop does: the one change
+// that cannot wait for the turn's end, since the turn would run on with less kept out than its AI's limit. The stop is
+// the server's, not the person's, so the AI is told to go on (Glenn, 2026-11-30: "We aim not to interrupt AIs, and
+// when we do, ask them to please continue."): kInterruptedPrompt first among the waiting prompts, in this step, so
+// that whatever ends the turn (its done, the stop's deadline, the driver's exit, a restart) the next driver, started
+// under the session's limit, is sent it as its first turn (ResumeInterrupted.tla ServerStopResumed; Supervisor.tla
+// LimitSet). The person's stop before that turn is done takes it back (stop).
 void Supervisor::stopWeaker(Millis now) {
     if (phase_ == Phase::Working && weaker()) {
         effect(Effect::What::Notice, driverAdmin_ && !config_.admin
             ? config_.name + " is no longer admin in ais.json, so the turn that was running with no sandbox was "
-              "stopped; the next turn starts sandboxed."
+              "stopped; it goes on sandboxed."
             : driverLimited_
             ? config_.name + " is now kept out of more directories (limit_keeps_out), so the turn that was running "
-              "without them kept out was stopped; the next turn starts keeping them out."
+              "without them kept out was stopped; it goes on keeping them out."
             : config_.name + " is now limited to its directory, so the turn that was running without the limit was "
-              "stopped; the next turn starts limited.");
+              "stopped; it goes on limited.");
         command(Command::Kind::Write, {}, encode(Stop{state_.openTurn}).line);
         phase_ = Phase::Stopping;
         deadline_ = now + config_.timing.stop;
+        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
+            putFirst(kInterruptedPrompt);
+        }
     }
 }
 
@@ -620,10 +629,16 @@ Output Supervisor::signedIn(Millis now) {
 
 // A stop ends what runs when it arrives: the open turn, or, while the driver starts, the turn about to begin (its
 // prompt is never written; the driver keeps starting for the next). Finding the turn already stopping, or nothing
-// running, it changes nothing: no stop is kept for a later turn.
+// running, it changes nothing: no stop is kept for a later turn. Finding the turn stopping by the server's own stop
+// (stopWeaker), it takes back the prompt to go on that stop wrote: a turn the person stopped is never told to go on
+// (ResumeInterrupted.tla PersonStopNotResumed). While a turn is open only that stop puts the server's prompt first.
 Output Supervisor::stop(Millis now) {
     if (phase_ == Phase::Working) {
         stopOpen(now);
+    } else if (phase_ == Phase::Stopping && state_.openTurn != 0 && !state_.waiting.empty() &&
+               state_.waiting.front() == kInterruptedPrompt) {
+        state_.waiting.erase(state_.waiting.begin());
+        out_.durable = true;
     } else if (state_.openTurn == 0 && !state_.continuationPrompt.empty()) {
         clearContinuation();
         effect(Effect::What::Stopped, "Stopped.");
@@ -1632,12 +1647,10 @@ void Supervisor::take() {
 // the session's instance is on another machine, or one started under another limit than the session's now (limited or
 // not, or limited keeping out other directories). So is one told a model or effort the session has since put back to
 // the harness's default, which a settings line cannot say: the next one starts on the defaults. So is any while the
-// AI is not in ais.json. A turn open runs to its end first.
+// AI is not in ais.json. A turn open runs to its end first: so does one whose account's login changed (its email, on a
+// reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs").
 void Supervisor::retire(Millis now) {
     const bool changedIdentity = driverEmail_ != expectedEmail(config_.command);
-    if (changedIdentity && driverAccount_ == config_.account && phase_ == Phase::Working) {
-        stopOpen(now);
-    }
     const bool cleared = (!driverModel_.empty() && config_.model.empty()) ||
         (!driverEffort_.empty() && config_.effort.empty());
     if (phase_ == Phase::Idle && (driverAdmin_ != (config_.admin && !config_.limited) || changedIdentity || driverAccount_ != config_.account || driverCwd_ != config_.cwd || !config_.here ||

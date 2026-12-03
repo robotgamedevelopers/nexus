@@ -15,19 +15,22 @@
 (* walk's counter (a tick moves it past the recovery backoff); a crash is  *)
 (* MemFs::crash, and a crash between two sessions' restores is a store     *)
 (* write that fails (MemFs::fail_at) inside Drivers::start; a reload is    *)
-(* the hub given ais.json again (Hub::useAccounts).                        *)
+(* the hub given ais.json again (Hub::useAccounts), with one AI's limit    *)
+(* changed or none; the person's stop is the hub given a Stop action.      *)
 (*                                                                         *)
 (* Each record names the step and the code's state after it: whether the   *)
 (* server serves, the sessions restored, and per session the open turn,    *)
 (* the background agents, the committed mark (the store's                  *)
 (* DriverState::working), the server's prompt waiting (the store's         *)
-(* waiting prompts), and a recovery owed for work. owed and told are the   *)
-(* spec's own counts; Debt and NeverIdleTold are checked on them. A step   *)
+(* waiting prompts), a recovery owed for work, and each AI's limit in the  *)
+(* files the hub holds. owed and told are the spec's own counts, and dlim, *)
+(* stopping and resume its own ghosts; Debt, NeverIdleTold,                *)
+(* ServerStopResumed and PersonStopNotResumed are checked on them. A step  *)
 (* no action of the spec takes to the code's state is a deadlock.          *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, ResumeInterruptedTraceData
 
-VARIABLES up, restored, turn, agents, mark, pending, owed, told, stops, rec, i
+VARIABLES up, restored, turn, agents, mark, pending, owed, told, stops, rec, lim, dlim, stopping, resume, i
 
 Q == INSTANCE ResumeInterrupted WITH S <- TraceS, MaxStops <- TraceMaxStops
 
@@ -43,20 +46,22 @@ Step(r) ==
       [] r.op = "stop"       -> Q!Stop
       [] r.op = "start"      -> Q!Start
       [] r.op = "restore"    -> Q!Restore(r.s)
-      [] r.op = "reload"     -> Q!Reload
+      [] r.op = "reload"     -> Q!ReloadLimit(r.s, r.lim[r.s])
+      [] r.op = "tick"       -> Q!Tick
+      [] r.op = "personstop" -> Q!PersonStop(r.s)
       [] OTHER               -> FALSE
 
 \* The state after the step is the code's in record r.
 Is(r) ==
     /\ up' = r.up /\ restored' = r.restored /\ turn' = r.turn /\ agents' = r.agents /\ mark' = r.mark
-    /\ pending' = r.pending /\ rec' = r.rec
+    /\ pending' = r.pending /\ rec' = r.rec /\ lim' = r.lim
 
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
         up = r.up /\ restored = r.restored /\ turn = r.turn /\ agents = r.agents /\ mark = r.mark
-        /\ pending = r.pending /\ rec = r.rec
+        /\ pending = r.pending /\ rec = r.rec /\ lim = r.lim
 
-traceVars == <<up, restored, turn, agents, mark, pending, owed, told, stops, rec, i>>
+traceVars == <<up, restored, turn, agents, mark, pending, owed, told, stops, rec, lim, dlim, stopping, resume, i>>
 
 TraceInit == Q!Init /\ i = 1
 
@@ -72,4 +77,9 @@ Debt == Q!Debt
 NeverIdleTold == Q!NeverIdleTold
 RestoredPaid == Q!RestoredPaid
 MarkIsWork == Q!MarkIsWork
+ServerStopResumed == Q!ServerStopResumed
+PersonStopNotResumed == Q!PersonStopNotResumed
+ResumeLeaves == Q!ResumeLeaves
+ReloadStopsOnlyWeaker == Q!ReloadStopsOnlyWeaker
+ReloadKeepsTurn == Q!ReloadKeepsTurn
 =============================================================================
