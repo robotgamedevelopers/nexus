@@ -282,8 +282,8 @@ Routing route(std::string_view transcript, const std::vector<SpokenAI>& ais) {
         if (found.ais.size() > 1) return ambiguous(found.ais);
         if (found.ais.size() == 1) {
             const auto before = trim(transcript.substr(0, said[at].begin), std::string_view(" \t\r\n,"));
-            const auto after = trim(transcript.substr(said.back().end), kSpace);
-            return named(found.ais.front(), std::string(before) + std::string(after));
+            const auto rest = trim(transcript.substr(said.back().end), kSpace);
+            return named(found.ais.front(), std::string(before) + std::string(rest));
         }
     }
     // A name of several words that sounds right though spelled otherwise, at the start or at the end after a comma:
@@ -300,8 +300,8 @@ Routing route(std::string_view transcript, const std::vector<SpokenAI>& ais) {
         if (found.ais.size() > 1) return ambiguous(found.ais);
         if (found.ais.size() == 1) {
             const auto before = trim(transcript.substr(0, said[at].begin), std::string_view(" \t\r\n,"));
-            const auto after = trim(transcript.substr(said.back().end), kSpace);
-            return named(found.ais.front(), std::string(before) + std::string(after));
+            const auto rest = trim(transcript.substr(said.back().end), kSpace);
+            return named(found.ais.front(), std::string(before) + std::string(rest));
         }
     }
     // One letter off a one-word name, called with a comma, at the start: the recognizer's spelling of a name it

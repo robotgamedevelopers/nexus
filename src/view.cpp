@@ -3745,10 +3745,10 @@ struct Builder {
                     const auto text = prKitText(kit, cell, {}, body);
                     // No height, its overflow hidden and unseen: it sizes the column alone.
                     auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, text));
-                    auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-                    box.height = px(0);
-                    box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;
-                    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                    auto clipBox = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                    clipBox.height = px(0);
+                    clipBox.overflowX = clipBox.overflowY = PrLayoutOverflow_Hidden;
+                    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &clipBox);
                     prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &record));
                     unseen(text);
                     if (wholeWords[c]) breakOnlyLongWords(text);
@@ -4321,7 +4321,9 @@ struct Builder {
             for (const auto& paragraph : parseChatMarkdown(source, true)) {
                 for (const auto& run : paragraph.runs) {
                     if (run.text.empty()) continue;
-                    auto runStyle = textStyle(run.inlineCode ? PrKitTextRole_Mono : PrKitTextRole_Body, tone);
+                    // Cast: the roles are an unnamed enum, which MSVC warns of narrowing to PrKitTextRole (C4244).
+                    const auto runRole = static_cast<PrKitTextRole>(run.inlineCode ? PrKitTextRole_Mono : PrKitTextRole_Body);
+                    auto runStyle = textStyle(runRole, tone);
                     runStyle.wrap = PrKitWrap_Wrap;
                     const auto span = prKitText(kit, text, {}, runStyle);
                     ink(span, run.href.empty() ? style.noticeInk : style.linkInk.value_or(look.tabs.selectedFill), true);
@@ -4928,8 +4930,8 @@ struct Builder {
                     if (e.kind == EntryKind::AI && reply.tab == tab.id && reply.generation == tab.transcriptGeneration &&
                             !reply.ranges.empty()) {
                         if (!joined && items.first[i] == reply.entry) trail = &reply;
-                        for (const auto& [entry, at] : starts) {
-                            if (entry != reply.entry) continue;
+                        for (const auto& [startEntry, at] : starts) {
+                            if (startEntry != reply.entry) continue;
                             shifted = reply;
                             for (auto& range : shifted.ranges) { range.start += at; range.end += at; }
                             trail = &shifted;
