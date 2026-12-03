@@ -2700,112 +2700,157 @@ struct Builder {
 
     // The border-box max-width of a sent bubble, balanced over all its lines at once: the one width that balances all
     // its paragraphs best (Glenn, 2026-12-02: "what width balances all paras best", "the most aesthetically pleasing
-    // wrap", "considering all lines", "Just balance the text out nicely. the end!"). It applies when some
-    // paragraph (the text between line feeds) wraps and none wraps to more than four lines. Zero keeps today's cap: no
-    // paragraph wraps, one wraps to five or more, a quote (its bar indents the text), or a word already wider than the
-    // cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
-    // per text, face and room (View::balancedWidths): a round that draws the bubble again makes no text layout.
+    // wrap", "considering all lines", "Just balance the text out nicely. the end!"), a quote's lines with the rest
+    // (Glenn, 2026-12-03, of a quote that wrapped to a full line and "stopped." alone: "I have no problem if you
+    // reformat a quote so it fits, balances whatever."). Each paragraph is measured as the bubble draws it: its text
+    // without the Markdown that marks it, in its face, in the room its indent leaves (a quote's bar and gap, a list's
+    // gutter), so a quote's lines are broken at the bubble's width less the bar. It applies when some paragraph wraps
+    // and none wraps to more than four lines. Zero keeps the cap: no paragraph wraps, one wraps to five or more, a code
+    // block, table or image, or a word already wider than its room (that wrap still splits inside the word). Measured
+    // once per text, face and room (View::balancedWidths): a round that draws the bubble again makes no text layout.
     float balancedSentMaxWidth(const Tab& tab, std::string_view text) {
-        if (text.empty() || text.starts_with('>') || text.find("\n>") != std::string_view::npos) return 0;
+        if (text.empty()) return 0;
         const float pad = look.ui.bubble_padding_x * k();
         const float innerCap = personRoom(tab);
         if (innerCap <= 1) return 0;
         const auto role = look.transcriptStyle.personBold ? PrKitTextRole_Strong : PrKitTextRole_Body;
         PrTextFont* font = kit->fonts[role];
-        if (!font) return 0;
+        PrTextFont* quoteFont = kit->fonts[quoteRole()];
+        if (!font || !quoteFont) return 0;
+        const bool hasQuote = text.starts_with('>') || text.find("\n>") != std::string_view::npos;
+        const float quoteIndent = hasQuote ? quoteLook().indent : 0;
         std::string key;
-        key.reserve(text.size() + 32);
+        key.reserve(text.size() + 48);
         const auto face = prTextFontStyle(font);
         key.append(reinterpret_cast<const char*>(&font), sizeof font);
+        key.append(reinterpret_cast<const char*>(&quoteFont), sizeof quoteFont);
         key.append(reinterpret_cast<const char*>(&face.size), sizeof face.size);
         key.append(reinterpret_cast<const char*>(&face.weight), sizeof face.weight);
         key.append(reinterpret_cast<const char*>(&innerCap), sizeof innerCap);
         key.append(reinterpret_cast<const char*>(&pad), sizeof pad);
+        key.append(reinterpret_cast<const char*>(&quoteIndent), sizeof quoteIndent);
         key.append(text);
         if (const auto found = view.balancedWidths.find(key); found != view.balancedWidths.end()) return found->second;
-        const float width = measureBalancedWidth(text, font, innerCap, pad);
+        const float width = measureBalancedWidth(text, font, quoteFont, quoteIndent, innerCap, pad);
         if (view.balancedWidths.size() >= 512) view.balancedWidths.clear();
         view.balancedWidths.emplace(std::move(key), width);
         return width;
     }
 
-    float measureBalancedWidth(std::string_view text, PrTextFont* font, float innerCap, float pad) {
+    float measureBalancedWidth(std::string_view source, PrTextFont* font, PrTextFont* quoteFont, float quoteIndent,
+                               float innerCap, float pad) {
         if (!view.windowShaper && !fallbackTabShaper)
             fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
         auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
         if (!shaper) return 0;
         if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
-        // The text is shaped once and broken at each width from that shaping, as a text layout breaks it
+        // The paragraphs as the bubble draws them (message): the person's text keeps its line feeds; a quote's text is
+        // in the quote's face and stands after its bar and gap; a list item's after its gutter.
+        struct Paragraph { std::string text; PrTextFont* font; float indent; };
+        std::vector<Paragraph> paragraphs;
+        const auto em = kit->theme.types[PrKitTextRole_Body].size;
+        for (const auto& p : view.markdown.get(source, true)) {
+            if (!p.image.empty() || !p.tableRows.empty() || p.codeBlock) return 0;
+            Paragraph out{{}, font, 0};
+            bool quoted = false;
+            for (const auto& run : p.runs) {
+                if (&run == &p.runs.front() && run.decoration && run.text.starts_with("│ ")) {
+                    quoted = true;
+                    out.text.append(std::string_view(run.text).substr(std::string_view("│ ").size()));
+                } else {
+                    out.text.append(run.text);
+                }
+            }
+            if (quoted) { out.font = quoteFont; out.indent += quoteIndent; }
+            if (p.depth)
+                out.indent += em * (look.ui.list_column_em * float(p.ancestorColumns + p.markerColumns) +
+                    float(p.depth) * look.transcriptStyle.listGap);
+            while (!out.text.empty() && (out.text.back() == '\n' || out.text.back() == ' ')) out.text.pop_back();
+            if (!out.text.empty()) paragraphs.push_back(std::move(out));
+        }
+        if (paragraphs.empty()) return 0;
+        // Each paragraph is shaped once and broken at each width from that shaping, as a text layout breaks it
         // (prTextLayoutSet: prTextShapingBreakLine from each line's start; a line's width its content's, without the line
-        // feed and the spaces that end it; an empty line after a final line feed): the same lines, without shaping the
-        // whole text again for each of up to 64 widths, which cost a window's first frame at the studio's size 7 ms of
-        // its 11 over a long history (docs/frame-budget.md, the audit of 2026-12-02).
-        struct Line { uint32_t start, end; float width; };
-        std::vector<Line> wrapped;
-        const auto bytes = static_cast<uint32_t>(text.size());
-        std::unique_ptr<PrTextShaping, decltype(&prTextShapingDestroy)> shaping{prTextShapingCreate(), prTextShapingDestroy};
+        // feed and the spaces that end it): the same lines, without shaping the whole text again for each of up to 64
+        // widths, which cost a window's first frame at the studio's size 7 ms of its 11 over a long history
+        // (docs/frame-budget.md, the audit of 2026-12-02).
+        using Shaping = std::unique_ptr<PrTextShaping, decltype(&prTextShapingDestroy)>;
+        std::vector<Shaping> shapings;
         {
             std::unique_ptr<PrTextShapingScratch, decltype(&prTextShapingScratchDestroy)> scratch{
                 prTextShapingScratchCreate(), prTextShapingScratchDestroy};
             const PrTextFeatureSetDesc plain{};
             PrTextFeatureSet* features = prTextFeatureSetCreate(&plain);
-            const PrTextPiece piece{.kind = PrTextPieceKind_Text, .end = bytes, .font = font, .features = features};
-            const PrTextShapingDesc desc{.text = sv(text), .pieces = &piece, .pieceCount = 1, .shaper = shaper};
-            prTextShapingSet(shaping.get(), &desc, scratch.get());
+            for (const auto& p : paragraphs) {
+                shapings.emplace_back(prTextShapingCreate(), prTextShapingDestroy);
+                const PrTextPiece piece{.kind = PrTextPieceKind_Text, .end = static_cast<uint32_t>(p.text.size()),
+                    .font = p.font, .features = features};
+                const PrTextShapingDesc desc{.text = sv(p.text), .pieces = &piece, .pieceCount = 1, .shaper = shaper};
+                prTextShapingSet(shapings.back().get(), &desc, scratch.get());
+                ++view.typesetLayouts;
+            }
             prTextFeatureSetRelease(features);
-            ++view.typesetLayouts;
         }
-        const auto widthOf = [&](uint32_t start, uint32_t end) {
-            while (end > start && (text[end - 1] == '\n' || text[end - 1] == ' ')) --end;
-            const PrTextShapingLine content{.start = start, .end = end};
-            return prTextShapingLineWidth(shaping.get(), &content);
-        };
+        // A line of the bubble: its width from the bubble's text edge (its indent and its content), and whether it ends
+        // a run of lines (a paragraph's last, or one a line feed ends).
+        struct Line { float width; bool last; };
+        std::vector<Line> wrapped;
         const auto linesAt = [&](float width) {
             wrapped.clear();
-            for (uint32_t first = 0;;) {
-                const PrTextShapingLine line{.start = first, .end = bytes};
-                const uint32_t end = prTextShapingBreakLine(shaping.get(), sv(text), &line,
-                    width > 0 ? width : std::numeric_limits<float>::infinity(), nullptr);
-                wrapped.push_back(Line{first, end, widthOf(first, end)});
-                if (end >= bytes) {
-                    if (end != 0 && text[end - 1] == '\n') wrapped.push_back(Line{end, end, widthOf(end, end)});
-                    break;
+            for (std::size_t n = 0; n < paragraphs.size(); ++n) {
+                const auto& p = paragraphs[n];
+                const std::string_view text = p.text;
+                const auto bytes = static_cast<uint32_t>(text.size());
+                const float room = width - p.indent;
+                for (uint32_t first = 0;;) {
+                    const PrTextShapingLine line{.start = first, .end = bytes};
+                    const uint32_t end = prTextShapingBreakLine(shapings[n].get(), sv(text), &line,
+                        room > 0 ? room : std::numeric_limits<float>::infinity(), nullptr);
+                    uint32_t content = end;
+                    while (content > first && (text[content - 1] == '\n' || text[content - 1] == ' ')) --content;
+                    const PrTextShapingLine drawn{.start = first, .end = content};
+                    const bool last = end >= bytes || end == first || text[end - 1] == '\n';
+                    wrapped.push_back(Line{p.indent + prTextShapingLineWidth(shapings[n].get(), &drawn), last});
+                    if (end >= bytes || end == first) break;
+                    first = end;
                 }
-                first = end;
             }
             return static_cast<uint32_t>(wrapped.size());
         };
-        // The line count first, and each paragraph's from the same breaking: a bubble with no paragraph that wraps, or
-        // one that wraps to five lines and more, is settled by one.
+        // The line count first, and each run's from the same breaking: a bubble with no run that wraps, or one that
+        // wraps to five lines and more, is settled by one.
         const uint32_t lines = linesAt(innerCap);
         uint32_t most = 0, run = 0;
         for (uint32_t i = 0; i < lines; ++i) {
-            const auto end = wrapped[i].end;
             most = std::max(most, ++run);
-            if (end == 0 || end >= text.size() || text[end - 1] == '\n') run = 0;
+            if (wrapped[i].last) run = 0;
         }
         if (most < 2 || most > 4) return 0;
+        // The widest word, from the bubble's text edge: no width narrower than it is tried.
         float longest = 0;
-        for (size_t i = 0; i < text.size();) {
-            size_t j = i;
-            while (j < text.size() && text[j] != ' ' && text[j] != '\n' && text[j] != '\t') ++j;
-            if (j > i) {
-                const PrTextLayoutDesc desc{.text = sv(text.substr(i, j - i)), .font = font, .shaper = shaper};
-                prTextLayoutSet(tabLayout.get(), &desc);
-                ++view.typesetLayouts;
-                longest = std::max(longest, prTextLayoutExtent(tabLayout.get()).x);
+        for (const auto& p : paragraphs) {
+            const std::string_view text = p.text;
+            for (size_t i = 0; i < text.size();) {
+                size_t j = i;
+                while (j < text.size() && text[j] != ' ' && text[j] != '\n' && text[j] != '\t') ++j;
+                if (j > i) {
+                    const PrTextLayoutDesc desc{.text = sv(text.substr(i, j - i)), .font = p.font, .shaper = shaper};
+                    prTextLayoutSet(tabLayout.get(), &desc);
+                    ++view.typesetLayouts;
+                    longest = std::max(longest, p.indent + prTextLayoutExtent(tabLayout.get()).x);
+                }
+                i = j < text.size() ? j + 1 : j;
             }
-            i = j < text.size() ? j + 1 : j;
         }
         if (longest > innerCap + 0.5f) return 0;
         // The wraps the text can take at one width, widest first: a wrap changes only when the width drops below its
         // widest line, so each step sets the text half a pixel under the last wrap's widest line, down to half the cap
         // or a word that would split. A narrower width may give a paragraph more lines: that is fine when the whole
         // reads better (Glenn, 2026-12-02: "Just balance the text out nicely. the end!"). Each wrap is costed at its
-        // own width (its widest line), over every line of every paragraph that wraps: the room each line leaves as a
-        // share of that width, squared, the last line's three times over, since a short tail is what looks worst. A
-        // line more is a term more, so a narrower wrap wins only when it is more even. One-line paragraphs cost nothing.
-        // The cheapest wins; a tie goes to the wider, the fewer lines.
+        // own width (its widest line), over every line of every run that wraps, a quote's as any other's: the room
+        // each line leaves as a share of that width, squared, the last line's three times over, since a short tail is
+        // what looks worst. A line more is a term more, so a narrower wrap wins only when it is more even. One-line
+        // runs cost nothing. The cheapest wins; a tie goes to the wider, the fewer lines.
         float best = innerCap, bestCost = std::numeric_limits<float>::max();
         float width = innerCap;
         const float narrowest = std::max(longest - 0.5f, innerCap / 2);
@@ -2816,9 +2861,7 @@ struct Builder {
             if (!(widest > 0)) break;
             float cost = 0;
             for (uint32_t i = 0, first = 0; i < count; ++i) {
-                const auto& line = wrapped[i];
-                const bool last = line.end == 0 || line.end >= text.size() || text[line.end - 1] == '\n';
-                if (!last) continue;
+                if (!wrapped[i].last) continue;
                 if (i > first)
                     for (uint32_t j = first; j <= i; ++j) {
                         const float room = (widest - wrapped[j].width) / widest;
@@ -3096,14 +3139,23 @@ struct Builder {
 
     // A quote's row in a message's paragraphs (Part::Paragraphs, one line_pitch apart) takes back the part of that gap
     // past quoteGap on the side where something stands next to it (`above`, `below`). Inside the quote its paragraphs
-    // keep their own gap.
-    void quoteMargins(PrLayoutNode row, bool above, bool below) {
+    // keep their own gap. In a bubble (`bubble`, the person's), a quote at the bubble's top or bottom edge stands as far
+    // from that edge as a line of the bubble's own text does: the bubble's padding and the half leading a body line has
+    // and the quote's closer lines (quote_line_pitch) lack, so the padding is the same on every side with a quote in it
+    // (Glenn, 2026-12-03: "This text bubble formatting is wrong.", of a quote standing tighter to the bubble's top than
+    // its reply to the bottom).
+    void quoteMargins(PrLayoutNode row, bool above, bool below, bool bubble = false) {
         const float back = std::min(0.f, quoteGap() - look.ui.line_pitch * k());
-        if (back == 0 || (!above && !below)) return;
+        const float edge = bubble ? std::max(0.f, (look.ui.line_pitch * k() -
+            kit->theme.types[PrKitTextRole_Body].size * look.ui.quote_line_pitch) / 2) : 0.f;
+        const bool atTop = !above && edge > 0, atBottom = !below && edge > 0;
+        if ((back == 0 || (!above && !below)) && !atTop && !atBottom) return;
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
         auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-        if (above) box.margin[PrRectSide_Top] = px(back);
-        if (below) box.margin[PrRectSide_Bottom] = px(back);
+        if (above && back != 0) box.margin[PrRectSide_Top] = px(back);
+        if (below && back != 0) box.margin[PrRectSide_Bottom] = px(back);
+        if (atTop) box.margin[PrRectSide_Top] = px(edge);
+        if (atBottom) box.margin[PrRectSide_Bottom] = px(edge);
         record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
         prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
     }
@@ -4116,7 +4168,8 @@ struct Builder {
                     std::size_t next = i + 1;
                     while (next < paragraphs.size() && isQuote(next)) ++next;
                     quoteMargins(bar, i > 0 && !proseStarts, next < paragraphs.size() &&
-                        !(wideTables && (!paragraphs[next].image.empty() || !paragraphs[next].tableRows.empty())));
+                        !(wideTables && (!paragraphs[next].image.empty() || !paragraphs[next].tableRows.empty())),
+                        speaker == EntryKind::Person && !usage);
                     if (quoteStyle().marks) {
                         const auto mark = punctuation(bar, "“");
                         prKitPlace(kit, mark, {.flex = PrKitFlex_Fixed, .align = PrKitAlign_Start});
@@ -7967,8 +8020,8 @@ namespace {
 
 // The styles as the policy gives them, at what this screen asks for. The prompt and the column take the share of the
 // prompt width this screen takes (View::columnScale). On iOS and iPadOS the AI's replies and the person's messages take
-// the column's whole width (View::fullWidthMessages); a desktop keeps the policy's two thirds (reply_width,
-// person_bubble_max_percent).
+// the column's whole width (View::fullWidthMessages); a desktop keeps the policy's shares (reply_width, two thirds;
+// person_bubble_max_percent, a half).
 PromptStyle askedPromptOf(const View& view) {
     PromptStyle prompt = view.windowApp.surface.prompt;
     prompt.width *= view.columnScale;
