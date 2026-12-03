@@ -1,5 +1,4 @@
 import os
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -254,13 +253,60 @@ class RoomEnvironment(unittest.TestCase):
         self.assertEqual((env["PATH"], env["TMPDIR"]), ("/usr/bin", "/scratch"))
 
 
+def helper_missing(var, binary, source):
+    """Why the helper binary environment variable `var` names cannot run, in one line naming the binary, which way it
+    is missing and the fix (build it from `source` as CI does, ci.yml); None when it can."""
+    path = os.environ.get(var)
+    fix = f"build it: cd {source} && go build -o <dir>/{binary} . ; then export {var}=<dir>/{binary}"
+    if not path:
+        return f"this test needs the {binary} binary and {var} is not set; {fix}"
+    if not os.path.exists(path):
+        return f"this test needs the {binary} binary and {var}={path} does not exist; {fix}"
+    if not os.path.isfile(path) or not os.access(path, os.X_OK):
+        return f"this test needs the {binary} binary and {var}={path} is not an executable file; {fix}"
+    return None
+
+
+def built(var, binary, source):
+    """The helper binary `var` names. Missing, the test fails (never skips: a skip fails CI's tier as well, and says
+    less) with one line naming the binary, which way it is missing and the fix (helper_missing)."""
+    why = helper_missing(var, binary, source)
+    if why:
+        raise AssertionError(why)
+    return os.environ[var]
+
+
 def _wall():
     """The packaged wall, built from tools/sandbox as nexus-server's is (CMakeLists.txt): NEXUS_TEST_SANDBOX names it."""
-    wall = os.environ.get("NEXUS_TEST_SANDBOX")
-    if not wall or not os.access(wall, os.X_OK):
-        raise AssertionError("NEXUS_TEST_SANDBOX names no runnable wall; build tools/sandbox "
-                             "(go build -o <dir>/nexus-sandbox .) and set it to that path")
-    return Path(wall)
+    return Path(built("NEXUS_TEST_SANDBOX", "nexus-sandbox", "tools/sandbox"))
+
+
+class HelperMissing(unittest.TestCase):
+    """The failure a test gives without its helper binary is one line naming the binary, the cause and the fix
+    (planted: unset, a path that is not there, a file that does not run, a directory); nothing is run."""
+
+    def test_each_way_a_helper_is_missing_is_named_in_one_line_with_the_fix(self):
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as d:
+            plain = os.path.join(d, "nexus-sandbox")
+            Path(plain).write_text("")
+            os.chmod(plain, 0o644)
+            for path, cause in ((None, "is not set"), ("", "is not set"), (os.path.join(d, "gone"), "does not exist"),
+                                (plain, "is not an executable file"), (d, "is not an executable file")):
+                with self.subTest(path=path), mock.patch.dict(os.environ, {} if path is None else {"NEXUS_TEST_X": path}):
+                    if path is None:
+                        os.environ.pop("NEXUS_TEST_X", None)
+                    why = helper_missing("NEXUS_TEST_X", "nexus-sandbox", "tools/sandbox")
+                    self.assertIn("needs the nexus-sandbox binary", why)
+                    self.assertIn("NEXUS_TEST_X", why)
+                    self.assertIn(cause, why)
+                    self.assertIn("cd tools/sandbox && go build -o <dir>/nexus-sandbox .", why)
+                    self.assertNotIn("\n", why)
+                    with self.assertRaisesRegex(AssertionError, "nexus-sandbox binary"):
+                        built("NEXUS_TEST_X", "nexus-sandbox", "tools/sandbox")
+            os.chmod(plain, 0o755)
+            with mock.patch.dict(os.environ, {"NEXUS_TEST_X": plain}):
+                self.assertIsNone(helper_missing("NEXUS_TEST_X", "nexus-sandbox", "tools/sandbox"))
+                self.assertEqual(built("NEXUS_TEST_X", "nexus-sandbox", "tools/sandbox"), plain)
 
 
 class RealWall(unittest.IsolatedAsyncioTestCase):
@@ -824,14 +870,13 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(re.fullmatch(pattern, bad), bad)
 
 class Roadmap(unittest.IsolatedAsyncioTestCase):
-    @unittest.skipUnless(os.getenv("NEXUS_TEST_ROADMAP"), "requires built roadmap helper")
     async def test_roadmap_without_project_or_bus_grant(self):
         import asyncio
         import json
         from nexus_rpc.project_tools import project_tools
 
         with tempfile.TemporaryDirectory() as home:
-            async with project_tools(Path(home), None, [], roadmap=os.environ["NEXUS_TEST_ROADMAP"]) as (_, socket):
+            async with project_tools(Path(home), None, [], roadmap=built("NEXUS_TEST_ROADMAP", "nexus-roadmap", "tools/roadmap")) as (_, socket):
                 reader, writer = await asyncio.open_unix_connection(str(socket))
                 try:
                     async def request(method, params):
@@ -920,14 +965,13 @@ class Registry(unittest.TestCase):
 
 
 class Cairn(unittest.IsolatedAsyncioTestCase):
-    @unittest.skipUnless(os.getenv("NEXUS_TEST_CAIRN"), "requires built Cairn helper")
     async def test_notes_without_project_or_bus_grant(self):
         import asyncio
         import json
         from nexus_rpc.project_tools import project_tools
 
         with tempfile.TemporaryDirectory() as home:
-            async with project_tools(Path(home), None, [], cairn=(os.environ["NEXUS_TEST_CAIRN"], str(Path(home) / "notes"))) as (_, socket):
+            async with project_tools(Path(home), None, [], cairn=(built("NEXUS_TEST_CAIRN", "nexus-cairn", "tools/cairn"), str(Path(home) / "notes"))) as (_, socket):
                 reader, writer = await asyncio.open_unix_connection(str(socket))
                 try:
                     async def request(method, params):
@@ -949,11 +993,10 @@ class Cairn(unittest.IsolatedAsyncioTestCase):
                     writer.close()
                     await writer.wait_closed()
 
-    @unittest.skipUnless(os.getenv("NEXUS_TEST_CAIRN"), "requires built Cairn helper")
     def test_notes_come_home_to_the_ais_own_store(self):
         # docs/one-home.md: the session's name in the AI's own store and nexus's previous store follow the store.
         from nexus_rpc import cairn_tool
-        helper = os.environ["NEXUS_TEST_CAIRN"]
+        helper = built("NEXUS_TEST_CAIRN", "nexus-cairn", "tools/cairn")
         with tempfile.TemporaryDirectory() as root:
             previous, own = str(Path(root) / "server" / "7"), str(Path(root) / "home" / "cairns")
             self.assertFalse(cairn_tool.call((helper, previous), {"action": "append", "entry": "old", "text": "before"})["isError"])
@@ -965,14 +1008,13 @@ class Cairn(unittest.IsolatedAsyncioTestCase):
 
 
 class Reserve(unittest.IsolatedAsyncioTestCase):
-    @unittest.skipUnless(os.getenv("NEXUS_TEST_RESERVE"), "requires built reservation helper")
     async def test_reserve_without_project_or_bus_grant(self):
         import asyncio
         import json
         from nexus_rpc.project_tools import project_tools
 
         with tempfile.TemporaryDirectory() as home:
-            async with project_tools(Path(home), None, [], reserve=(os.environ["NEXUS_TEST_RESERVE"], str(Path(home) / "1"))) as (_, socket):
+            async with project_tools(Path(home), None, [], reserve=(built("NEXUS_TEST_RESERVE", "nexus-reserve", "tools/reserve"), str(Path(home) / "1"))) as (_, socket):
                 reader, writer = await asyncio.open_unix_connection(str(socket))
                 try:
                     async def request(method, params):
