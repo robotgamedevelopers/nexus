@@ -1260,7 +1260,7 @@ void hub() {
 // a turn for it in this run: after a restart (or a swap, or a reload) the server has heard nothing yet, and that is
 // never a reason to show a sign-in card, offer a flow or refuse a prompt. a1 is stored with no login the probe sees;
 // the restart offers nothing, the card is not up, the AI's first turn goes; only the vendor's refusal of a turn asks,
-// and even then nothing starts until a window claims (models/SignIn.tla UnknownIsSignedIn, WSignInUnknownAsked).
+// and even then nothing starts until a window claims.
 void hub_restart_no_card() {
     store::MemFs fs;
     Keeper k;
