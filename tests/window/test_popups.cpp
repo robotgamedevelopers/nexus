@@ -1,10 +1,15 @@
-// Unit tests of where every popup stands (src/view.cpp popupLayer and Prax's centred dialogs; owner, 2026-11-29:
-// "Please make sure \"Disconnected\" is vertically aligned in the whole screen y middle", "all popups should be that
-// way"): each popup the window draws, walked one kind at a time, has its card's centre at the window's middle, across
-// and down, within a pixel, at two window sizes, with a long transcript scrolled away from its end. The window's real
-// frame code, built as the desktop app builds it (FrameHost::build), over a kit with no window and a fake link. Anchored
-// menus (the account menu under a tab, the model and effort pickers on the prompt) are not popups and are not walked.
-// Each test names the plant that turns it red.
+// Unit tests of where every popup stands (src/view.cpp centreOverWholeWindow, THE placement of every modal, and Prax's
+// centred dialogs; Glenn, 2026-12-03: "I want ALL modal popups to have code that makes them centered horizontally and
+// vertically across the ENTIRE SCREEN"; owner, 2026-11-29: "Please make sure \"Disconnected\" is vertically aligned in
+// the whole screen y middle", "all popups should be that way"): each popup the window draws, walked one kind at a time,
+// has its card's centre at the window's middle, across and down, within a pixel, at three window sizes, with a long
+// transcript scrolled away from its end; and stands in a layer that covers the entire window, (0, 0) to its extent,
+// that centreOverWholeWindow placed (or Prax's overlay, for its typed dialogs), never a band of it such as the part
+// below the strip. A popup that places itself any other way has no such layer and fails here; a kind added to
+// kPopupKinds without a walk here fails everyKindWalked. The window's real frame code, built as the desktop app builds
+// it (FrameHost::build), over a kit with no window and a fake link. Anchored menus (the account menu under a tab, the
+// model and effort pickers on the prompt) are not popups and are not walked. Each test names the plant that turns it
+// red.
 //
 // No clock (the frames' time is made up), no process, no socket, no network.
 
@@ -196,6 +201,24 @@ struct Window {
         if (!ok)
             std::fprintf(stderr, "%gx%g: %s card at (%g, %g)-(%g, %g), centre (%g, %g), window middle (%g, %g)\n",
                 extent.x, extent.y, kind.c_str(), b.left, b.top, b.right, b.bottom, x, y, extent.x / 2, extent.y / 2);
+        return ok && placedOverWholeWindow(kind);
+    }
+    // The popup of `kind` stands in a layer from centreOverWholeWindow (or Prax's overlay) that covers the entire
+    // window, edge to edge, the strip included.
+    bool placedOverWholeWindow(const std::string& kind) const {
+        PrLayoutNode layer = kPrLayoutNodeNone;
+        for (const auto& p : view.popups)
+            if (p.kind == kind) layer = p.layer;
+        if (layer == kPrLayoutNodeNone) {
+            std::fprintf(stderr, "%gx%g: %s is not placed by centreOverWholeWindow\n", extent.x, extent.y, kind.c_str());
+            return false;
+        }
+        const PrRect l = bounds(layer);
+        const bool ok = std::fabs(l.left) <= 1 && std::fabs(l.top) <= 1 && std::fabs(l.right - extent.x) <= 1 &&
+            std::fabs(l.bottom - extent.y) <= 1;
+        if (!ok)
+            std::fprintf(stderr, "%gx%g: %s's layer at (%g, %g)-(%g, %g), not the whole window\n", extent.x, extent.y,
+                kind.c_str(), l.left, l.top, l.right, l.bottom);
         return ok;
     }
 };
@@ -203,7 +226,8 @@ struct Window {
 const PrVec2 kSizes[] = {{1376, 1032}, {2560, 1440}, {900, 700}};
 
 // Disconnected, on the AI's tab and on the dashboard's. Plant: place it beneath the strip instead (the band from the
-// strip's bottom to the window's bottom), or absolute in the page rather than fixed to the viewport.
+// strip's bottom to the window's bottom: centred there, it stands half the strip's height low), or in a layer of its
+// own rather than popupLayer's, or absolute in the page rather than fixed to the viewport.
 void disconnected() {
     for (const auto size : kSizes) {
         Window w(size);

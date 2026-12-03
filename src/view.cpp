@@ -1185,8 +1185,8 @@ struct Builder {
         if (!modal) popupShown("account_selector", card);
         if (!modal) {
             // The strip stays clear (docs/policy.md: "The tab strip stays available while a selector is open"): the card
-            // and the background that extends past it by vertical_extension at each end fit inside popupLayer's band,
-            // so a tall menu never reaches up over the tabs.
+            // and the background that extends past it by vertical_extension at each end are no taller than the window
+            // less the strip twice, so a tall menu centred in the whole window never reaches up over the tabs.
             const float header = std::min(view.headerHeight, view.extent.y / 2);
             const float band = std::max(0.0f, view.extent.y - 2 * header);
             auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
@@ -5738,6 +5738,7 @@ struct Builder {
 
     bool pickerInput = false;
     PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
+    std::vector<PrLayoutNode> modalLayers_;           // the layers centreOverWholeWindow placed this round
     bool transcriptFlush_ = false;   // this round's panel meets the line under the tabs (transcript, flushTop)
 
     // The lock screen (View::lockScreen): one centred card with the lock's title and message, and nothing else of the
@@ -5771,6 +5772,7 @@ struct Builder {
         PrLayoutNode window = element(parent, Part::Window);
         popupParent_ = window;
         view.popups.clear();
+        modalLayers_.clear();
         const auto card = prKitButton(kit, popupLayer(false), {.key = prHashString(sv("lock-screen"), 0)}, {});
         popupShown("lock", card);
         prLayoutTreeFrameSetStyle(tree, card, style(ui, look, Part::MessageCard));
@@ -6543,30 +6545,80 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, layer, prLayoutStyleIntern(tree, &record));
     }
 
-    // Where every popup nexus draws stands (owner, 2026-11-29: "Please make sure \"Disconnected\" is vertically aligned
-    // in the whole screen y middle", "all popups should be that way"): its card centred across and down the whole
-    // window, whatever the window's size and wherever a transcript is scrolled. The layer returned is fixed to the
-    // window's viewport, the band from the strip's bottom to as far above the window's bottom, so its middle is the
-    // window's and it never covers the strip (a terminal tab can still be chosen); put the card in it. With `dim`, the
-    // tab beneath the strip is dimmed behind it (message_card.backdrop_opacity). Prax's dialogs (secretDialog,
-    // accountDialog, serverDialog) take the same middle from typedDialogStyle. Each popup names itself with
-    // popupShown, which is how the window's tests find every one.
+    // THE placement of every modal popup nexus draws (Glenn, 2026-12-03: "I want ALL modal popups to have code that
+    // makes them centered horizontally and vertically across the ENTIRE SCREEN"; before him, 2026-11-29: "Please make
+    // sure \"Disconnected\" is vertically aligned in the whole screen y middle", "all popups should be that way"):
+    // `layer` becomes a box fixed to the window's viewport over the ENTIRE window, (0, 0) to the window's extent, the
+    // strip included, never a band of it (below the strip, the content area, a panel), with its children centred across
+    // and down; whatever the window's size and wherever a transcript is scrolled, a card put in it has its centre at
+    // the window's centre. `passThrough`: the layer itself takes no pointer (its card still does), so the strip beneath
+    // it can still be clicked (a terminal tab can be chosen under the "Disconnected" card); the help sheet's layer,
+    // which takes every input, is not. No modal places itself any other way: each card is put in a layer from here
+    // (popupLayer, the help sheet) and names itself with popupShown, which records the layer it stands in; the popup
+    // test (tests/window/test_popups.cpp) fails a popup whose layer is not one of these, or not the whole window.
+    // Prax's typed dialogs (secretDialog, accountDialog, serverDialog) are placed by Prax's modal, centred over the
+    // whole window by typedDialogStyle; popupShown records Prax's overlay for them and the same test holds them to it.
+    void centreOverWholeWindow(PrLayoutNode layer, bool passThrough) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));
+        auto& group = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, group);
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.display = PrLayoutDisplay_Flex;
+        box.position = PrLayoutPosition_Fixed;
+        box.inset[PrRectSide_Left] = px(0);
+        box.inset[PrRectSide_Top] = px(0);
+        box.inset[PrRectSide_Right] = box.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
+        box.width = px(view.extent.x);
+        box.height = px(view.extent.y);
+        for (auto& side : box.margin) side = px(0);
+        for (auto& side : box.padding) side = px(0);
+        group = prLayoutBoxStyleIntern(tree, &box);
+        auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+        auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+        flex.direction = PrLayoutFlexDirection_Column;
+        flex.alignItems = PrLayoutAlignment_Center;
+        flex.justifyContent = PrLayoutAlignment_Center;
+        flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+        if (passThrough) {
+            auto& colorGroup = record.groups[PrLayoutGroup_Color];
+            auto colors = prLayoutColorStyleRecord(tree, colorGroup);
+            colors.pointerEvents = PrLayoutPointerEvents_None;
+            colorGroup = prLayoutColorStyleIntern(tree, &colors);
+        }
+        prLayoutTreeFrameSetStyle(tree, layer, prLayoutStyleIntern(tree, &record));
+        modalLayers_.push_back(layer);
+    }
+
+    // A modal's layer (centreOverWholeWindow), under the page's window; put the card in it. With `dim`, the tab beneath
+    // the strip is dimmed behind it (message_card.backdrop_opacity); the strip itself is not dimmed (only the dim is
+    // below the strip: the card's place is the whole window's middle).
     PrLayoutNode popupLayer(bool dim) {
         const PrLayoutNode parent = popupParent_ != kPrLayoutNodeNone ? popupParent_ : prLayoutTreeRoot(tree);
-        const float header = std::min(view.headerHeight, view.extent.y / 2);
         if (dim) {
+            const float header = std::min(view.headerHeight, view.extent.y / 2);
             const auto backdrop = element(parent, Part::SelectorLayer);
             fixedLayer(backdrop, header, view.extent.y - header);
             dimBackdrop(backdrop);
         }
         const auto layer = element(parent, Part::SelectorLayer);
-        fixedLayer(layer, header, view.extent.y - 2 * header);
+        centreOverWholeWindow(layer, true);
         return layer;
     }
 
-    // A popup's card, drawn this round, by its kind (View::popups).
+    // A popup's card, drawn this round, by its kind (View::popups), and the layer it stands in: the nearest of its
+    // ancestors that centreOverWholeWindow placed, else Prax's overlay (its typed dialogs), else none (a card placed
+    // some other way, which the popup test fails).
     void popupShown(const char* kind, PrLayoutNode card) {
-        if (card != kPrLayoutNodeNone) view.popups.push_back({kind, card});
+        if (card == kPrLayoutNodeNone) return;
+        const PrLayoutNode overlay = prUiOverlay(ui);
+        PrLayoutNode layer = kPrLayoutNodeNone;
+        for (PrLayoutNode at = card; at != kPrLayoutNodeNone; at = prLayoutNodeParent(tree, at)) {
+            if (std::find(modalLayers_.begin(), modalLayers_.end(), at) != modalLayers_.end() || at == overlay) {
+                layer = at;
+                break;
+            }
+        }
+        view.popups.push_back({kind, card, layer});
     }
 
     // A lone line the window says in its own middle (the dashboard's wait or failure, the connecting word, a terminal
@@ -6999,19 +7051,12 @@ struct Builder {
         // The whole window, the strip included, darkened by help.dim behind the card (Glenn, 2026-12-02: "it does 50%
         // darken the rest of the app", "so greys out everything, even tabs"). It takes no input of its own: while the
         // popup is open every input is helpInput's.
-        const auto layer = helpBox(window, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
-            b.position = PrLayoutPosition_Fixed;
-            b.inset[PrRectSide_Left] = px(0);
-            b.inset[PrRectSide_Top] = px(0);
-            b.inset[PrRectSide_Right] = b.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
-            b.width = px(view.extent.x);
-            b.height = px(view.extent.y);
+        // Placed by centreOverWholeWindow, as every modal is.
+        const auto layer = helpBox(window, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle&, PrLayoutDecorationStyle& d) {
             b.overflowX = b.overflowY = PrLayoutOverflow_Hidden;
-            flex.direction = PrLayoutFlexDirection_Column;
-            flex.alignItems = PrLayoutAlignment_Center;
-            flex.justifyContent = PrLayoutAlignment_Center;
             d.background = prColor16FromColor(faded(rgb(0), help.dimDrawn = sheet.dim));
         }, 100);
+        centreOverWholeWindow(layer, false);
         help.layer = layer;
         // The popup: a card in the window's middle, as wide and tall as what it holds, the margin inside it and the
         // same again around it; taller than the window allows, it scrolls inside (Glenn, 2026-12-02: "Maybe just fit
@@ -7122,6 +7167,7 @@ struct Builder {
         popupParent_ = window;
         view.disconnectedCard = kPrLayoutNodeNone;
         view.popups.clear();
+        modalLayers_.clear();
         view.conversation = kPrLayoutNodeNone;
         view.goalBox = kPrLayoutNodeNone;
         view.controls.clear();
