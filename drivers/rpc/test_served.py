@@ -56,11 +56,9 @@ class OneDefinition(unittest.TestCase):
         claude = "\n".join(path.read_text(encoding="utf-8") for path in sorted(CLAUDE.glob("*.ts")))
         for key in TOOLS:
             self.assertIn(json.dumps(served.tool(key), sort_keys=True), listed, key)
-        for key in set(TOOLS) - {"project_shell", "nexus_github", "nexus_ssh"}:
-            # project_shell is the rpc harnesses' own shell; Claude has its own tools.
+        for key in set(TOOLS) - {"project_shell", "nexus_health"}:
+            # project_shell is the rpc harnesses' own shell, and nexus_health theirs alone; Claude has its own tools.
             self.assertRegex(claude, r"""served\(\s*(?:["']""" + re.escape(key) + r"""["']|kSecretToolName)""", key)
-        # nexus_github and nexus_ssh: broker.ts lists them for a walled Claude AI from the same file (brokerSpecs).
-        self.assertRegex(claude, r"""new URL\('tools\.json'[^\n]*\n[^\n]*\n\s*return \['nexus_github', 'nexus_ssh'\]""")
 
     def test_no_driver_hard_codes_a_tool_timeout(self):
         # Roadmap t-mn-11: a tool's timeout is tools.json's timeoutSeconds, read by served.timeout / servedTimeout.

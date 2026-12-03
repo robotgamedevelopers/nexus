@@ -64,7 +64,7 @@ void test('the tools are tools.json\'s own, and each call goes to mcp-call with 
             stderr: 'nexus broker: ai=rowan tool=nexus_ssh target=h command=run result=exit 0\n'});
     };
     const context: BrokerContext = {ai: 'rowan', home: '/work', registry: ['/b/nexus-secrets', '/s/store', '/work']};
-    const mcp = createSdkMcpServer({name: 'nexus', version: '1', tools: brokerTools(() => context, run, specs)});
+    const mcp = createSdkMcpServer({name: 'nexus', version: '1', tools: brokerTools(() => context, run)});
     const [a, b] = InMemoryTransport.createLinkedPair();
     const client = new Client({name: 'broker-call', version: '1'});
     await mcp.instance.connect(b);

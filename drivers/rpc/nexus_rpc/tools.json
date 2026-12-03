@@ -14,6 +14,14 @@
       "additionalProperties": false
     }
   },
+  "nexus_health": {
+    "description": "Check before long work, in one short answer: are your nexus tools up, is the bus delivering, and how many sub-agent slots are in use (used/limit, and who holds them).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
   "nexus_github": {
     "description": "Run the GitHub CLI (gh) on the person's GitHub login: pull requests, issues, Actions runs and checks, repositories, releases, search and the API. Give gh's arguments without 'gh', the subcommand right after the command, and name the repository with --repo owner/name. A release's files are paths in your home; a body goes inline. Plain git pull and git push in your home already work.",
     "inputSchema": {

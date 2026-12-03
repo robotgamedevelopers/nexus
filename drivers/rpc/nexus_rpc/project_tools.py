@@ -519,9 +519,7 @@ class ShellOutput:
 
 
 HEALTH = "nexus_health"
-HEALTH_TOOL = {"name": HEALTH, "description": "Check before long work, in one short answer: are your nexus tools up, is "
-               "the bus delivering, and how many sub-agent slots are in use (used/limit, and who holds them).",
-               "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}
+HEALTH_TOOL = served.tool(HEALTH)
 
 
 def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
