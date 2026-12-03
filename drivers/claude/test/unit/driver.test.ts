@@ -1657,12 +1657,12 @@ void test('nexus_bus_status delivery asks where a sent message is, by the id its
     for (const id of ['1796003958742-0', 'nx-3-' + 'a'.repeat(32) + ' who', 'nx-0-' + 'a'.repeat(32)])
         assert.equal(idSchema.safeParse(id).success, false, id);
     const sent = 'nx-3-' + 'a'.repeat(32);
-    const answer = await status.handler({name: undefined, text: undefined, taking: undefined, action: 'delivery', id: sent}, {});
+    const answer = await status.handler({name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, action: 'delivery', id: sent}, {});
     assert.deepEqual(asked, ['delivery ' + sent]);
     assert.deepEqual(answer.content, [{type: 'text', text: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.'}]);
     assert.ok(!answer.isError);
-    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, action: 'delivery', id: undefined}, {})).isError);
-    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, action: 'who', id: sent}, {})).isError);
+    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, action: 'delivery', id: undefined}, {})).isError);
+    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, action: 'who', id: sent}, {})).isError);
     assert.deepEqual(asked, ['delivery ' + sent]);
 });
 
@@ -1672,7 +1672,7 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
         asked.push(action);
         return Promise.resolve({receipt: 'ok', error: ''});
     });
-    const none = {id: undefined, name: undefined, text: undefined, taking: undefined};
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined};
     assert.ok(!(await status.handler({...none, action: 'who', name: 'ada'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', text: 'Fixing the CI'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', taking: 'busy'}, {})).isError);
@@ -1682,4 +1682,22 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
     assert.equal(asked.length, 3);
     assert.ok(status.description.includes('pips'));
+});
+
+void test('nexus_bus_status notify shows the kinds friends push, and turns them on or off', async () => {
+    const asked: string[] = [];
+    const status = nativeBusStatus(action => {
+        asked.push(action);
+        return Promise.resolve({receipt: 'ok', error: ''});
+    });
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined};
+    assert.ok(!(await status.handler({...none, action: 'notify'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'notify', off: 'human,model'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'notify', on: 'ai-added'}, {})).isError);
+    assert.deepEqual(asked, ['notify', 'notify off human,model', 'notify on ai-added']);
+    for (const bad of [{...none, action: 'notify', on: 'a', off: 'b'}, {...none, action: 'who', off: 'human'},
+        {...none, action: 'notify', name: 'ada'}] as const)
+        assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
+    assert.equal(asked.length, 3);
+    assert.ok(status.description.includes('notify'));
 });

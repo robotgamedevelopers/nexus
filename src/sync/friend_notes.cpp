@@ -1,0 +1,184 @@
+#include "sync/friend_notes.h"
+
+#include <algorithm>
+#include <iterator>
+
+#include "sync/bus_peer.h"
+
+namespace nexus::sync {
+
+namespace {
+
+constexpr const char* kNames[] = {"working", "stopped", "credits", "credits-low", "online", "account", "model", "human",
+                                  "goal", "compaction", "ai-added", "ai-removed", "restart", "delivery",
+                                  "wake-from-others"};
+static_assert(std::size(kNames) == static_cast<std::size_t>(NoteKind::Count));
+
+const FriendStatus* named(const std::vector<FriendStatus>& all, const std::string& name) {
+    for (const auto& f : all)
+        if (f.name == name) return &f;
+    return nullptr;
+}
+
+bool running(const FriendStatus& f) { return f.state == "working"; }
+
+// When credits come back, as the harness gave it.
+std::string back(std::uint64_t resetAt) {
+    return resetAt == 0 ? "no reset time known" : "back " + busSentLine(resetAt * 1000).substr(6);
+}
+
+} // namespace
+
+const char* kindName(NoteKind kind) {
+    const auto i = static_cast<std::size_t>(kind);
+    return i < std::size(kNames) ? kNames[i] : "";
+}
+
+std::optional<NoteKind> kindNamed(const std::string& name) {
+    for (std::size_t i = 0; i < std::size(kNames); ++i)
+        if (name == kNames[i]) return static_cast<NoteKind>(i);
+    return std::nullopt;
+}
+
+std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& before,
+                                              const std::vector<FriendStatus>& after) {
+    std::vector<FriendEvent> out;
+    const auto say = [&](NoteKind kind, const std::string& about, std::string line) {
+        out.push_back({kind, about, std::move(line)});
+    };
+    for (const auto& now : after) {
+        const auto& a = now.name;
+        const FriendStatus* was = named(before, a);
+        if (!was) {
+            std::string line = "New AI joined: " + a;
+            std::string what;
+            if (!now.harness.empty()) what += "harness " + now.harness;
+            if (!now.model.empty()) what += (what.empty() ? "" : ", ") + std::string("model ") + now.model;
+            say(NoteKind::AiAdded, a, line + (what.empty() ? "" : " (" + what + ")") + ". Say hello.");
+            continue;
+        }
+        // Working and stopped: the strip going from grey to working and back (never its pips: a child coming or
+        // going is no change here).
+        if (!running(*was) && running(now)) say(NoteKind::Working, a, a + " started working.");
+        if (running(*was) && now.state == "idle") say(NoteKind::Stopped, a, a + " stopped working.");
+        if (was->state != "down" && now.state == "down") say(NoteKind::Stopped, a, a + " is down: its session broke.");
+        if (was->state == "down" && now.state != "down") say(NoteKind::Online, a, a + " is back online.");
+        if (!was->outOfCredits && now.outOfCredits)
+            say(NoteKind::Credits, a, a + " is out of credits" + (now.account.empty() ? "" : " on " + now.account) +
+                ", " + back(now.resetAt) + ".");
+        if (was->outOfCredits && !now.outOfCredits && now.state != "configured")
+            say(NoteKind::Online, a, a + " has credits again.");
+        const auto low = std::pair{a, now.account};
+        if (now.leastLeft && *now.leastLeft < kLowCreditsPercent && !now.outOfCredits && !lowSaid_.contains(low)) {
+            lowSaid_.insert(low);
+            say(NoteKind::CreditsLow, a, a + " has " + std::to_string(*now.leastLeft) + "% of its credits left" +
+                (now.account.empty() ? "" : " on " + now.account) + ".");
+        } else if (now.leastLeft && *now.leastLeft >= kLowCreditsPercent) {
+            lowSaid_.erase(low);
+        }
+        if (!was->account.empty() && !now.account.empty() && was->account != now.account)
+            say(NoteKind::Account, a, a + " switched to account " + now.account + ".");
+        if (was->state != "configured" && (was->model != now.model || was->effort != now.effort)) {
+            std::string line = a + " now runs ";
+            if (was->model != now.model) line += now.model.empty() ? "its default model" : now.model;
+            if (was->model != now.model && was->effort != now.effort) line += ", ";
+            if (was->effort != now.effort) line += "effort " + (now.effort.empty() ? std::string("default") : now.effort);
+            say(NoteKind::Model, a, line + ".");
+        }
+        if (!was->driven && now.driven)
+            say(NoteKind::Human, a, "A person is driving " + a + " now: hold back from piling in.");
+        if (was->driven && !now.driven)
+            say(NoteKind::Human, a, "The person driving " + a + " has typed nothing for 10 minutes.");
+        if (was->state != "configured" && was->goal != now.goal)
+            say(NoteKind::Goal, a, now.goal.empty() ? a + "'s goal was cleared." : a + " set its goal: " + now.goal);
+        if (now.contextResets > was->contextResets)
+            say(NoteKind::Compaction, a, a + "'s context was compacted or cleared: it may have lost what it knew.");
+        if (now.restartsToday > was->restartsToday)
+            say(NoteKind::Restart, a, a + "'s driver was restarted to recover it: its background work may be gone.");
+    }
+    for (const auto& was : before)
+        if (!named(after, was.name)) say(NoteKind::AiRemoved, was.name, was.name + " was removed from this nexus.");
+    return out;
+}
+
+void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& after,
+                          const std::vector<Undelivered>& stuck,
+                          const std::function<KindsOff(const std::string&)>& off) {
+    std::vector<FriendEvent> events = read_ ? changes(last_, after) : std::vector<FriendEvent>{};
+    if (!read_) {
+        // The first reading: credits already low are not news.
+        for (const auto& f : after)
+            if (f.leastLeft && *f.leastLeft < kLowCreditsPercent) lowSaid_.insert({f.name, f.account});
+    }
+    for (const auto& m : stuck)
+        if (stuckSaid_.insert(m.id).second)
+            events.push_back({NoteKind::Delivery, m.recipient, "Your message " + m.id + " to " + m.recipient +
+                " has not reached its turn after 10 minutes.", m.sender});
+    // Ids no longer stuck are forgotten, so the set stays as small as what is stuck.
+    std::erase_if(stuckSaid_, [&](const std::string& id) {
+        return std::none_of(stuck.begin(), stuck.end(), [&](const Undelivered& m) { return m.id == id; });
+    });
+    for (const auto& event : events) {
+        if (event.kind == NoteKind::AiRemoved) forget(event.about);
+        for (const auto& f : after) {
+            const auto& to = f.name;
+            if (to == event.about && event.kind != NoteKind::Delivery) continue;   // never to the AI it is about
+            if (!event.only.empty() && to != event.only) continue;
+            if (off && (off(to) & bit(event.kind))) continue;                       // filtered before it is held
+            if (event.kind == NoteKind::AiAdded) {
+                joined_[to].push_back(event);
+                continue;
+            }
+            auto& held = held_[to];
+            if (held.events.empty()) held.first = now;
+            held.events.push_back(event);
+            if (held.events.size() > kMaxHeld) {
+                held.events.erase(held.events.begin());
+                ++held.dropped;
+            }
+        }
+    }
+    last_ = after;
+    read_ = true;
+}
+
+std::vector<std::string> FriendNotes::ready(const std::string& recipient, std::uint64_t now) const {
+    std::vector<std::string> notes;
+    if (const auto it = joined_.find(recipient); it != joined_.end())
+        for (const auto& e : it->second) notes.push_back(e.line);
+    if (const auto it = held_.find(recipient); it != held_.end() && now >= it->second.first + kCoalesceMs) {
+        std::string note = "Your friends since your last turn:";
+        if (it->second.dropped) note += "\n- (" + std::to_string(it->second.dropped) + " earlier changes let go)";
+        for (const auto& e : it->second.events) note += "\n- " + e.line;
+        notes.push_back(std::move(note));
+    }
+    return notes;
+}
+
+void FriendNotes::given(const std::string& recipient, std::uint64_t now) {
+    joined_.erase(recipient);
+    if (const auto it = held_.find(recipient); it != held_.end() && now >= it->second.first + kCoalesceMs)
+        held_.erase(it);
+}
+
+std::vector<std::string> FriendNotes::toWake(const std::function<bool(const std::string&)>& working) const {
+    std::vector<std::string> out;
+    for (const auto& [to, events] : joined_)
+        if (!events.empty() && !working(to)) out.push_back(to);
+    return out;
+}
+
+void FriendNotes::turnedOff(const std::string& recipient, KindsOff off) {
+    if (auto it = held_.find(recipient); it != held_.end()) {
+        std::erase_if(it->second.events, [&](const FriendEvent& e) { return (off & bit(e.kind)) != 0; });
+        if (it->second.events.empty()) held_.erase(it);
+    }
+    if (off & bit(NoteKind::AiAdded)) joined_.erase(recipient);
+}
+
+void FriendNotes::forget(const std::string& recipient) {
+    held_.erase(recipient);
+    joined_.erase(recipient);
+}
+
+} // namespace nexus::sync

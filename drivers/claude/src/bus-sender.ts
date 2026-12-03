@@ -21,17 +21,24 @@ export const whoHelp = 'Action who lists every nexus AI, one line each: name, st
     'in full: also its goal, model and effort, account and credits left, the tool it runs, the messages waiting for ' +
     'it, its restarts today, what it says of itself, its seat and the messages you sent it with their stages. Lines ' +
     'are tab-separated. Action status sets what friends read of you: text (what you work on, one line) or taking ' +
-    '(open or busy for new work, or clear for both).';
+    '(open or busy for new work, or clear for both). nexus also tells you of your friends without asking, at the ' +
+    'start of your next turn: action notify shows which kinds you get, and notify with on or off (kinds, comma ' +
+    'separated) turns them on or off: working, stopped, credits, credits-low, online, account, model, human, goal, ' +
+    'compaction, ai-added, ai-removed, restart, delivery, wake-from-others.';
 export function nativeBusStatus(query: BusStatus) {
     return tool('nexus_bus_status', 'See what your friends in nexus are doing, inspect incoming delivery in this ' +
         'conversation, or ask where a message you sent is (action delivery, with the id its send receipt gave): ' +
         'queued, delivered in a turn, or wake failed, with the time of each. ' + whoHelp, {
-        action: z.enum(['who','pending','show agents','show codex-agents','show codex-wake','delivery','status']),
+        action: z.enum(['who','pending','show agents','show codex-agents','show codex-wake','delivery','status','notify']),
         id: z.string().regex(/^nx-[1-9]\d*-[a-f0-9]{32}$/u).optional(),
         name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u).optional(),
         text: z.string().min(1).max(200).regex(/^[^\r\n\t]+$/u).optional(),
         taking: z.enum(['open','busy','clear']).optional(),
-    }, async ({action, id, name, text, taking}) => {
+        on: z.string().regex(/^[a-z-]+(?:,[a-z-]+)*$/u).max(256).optional(),
+        off: z.string().regex(/^[a-z-]+(?:,[a-z-]+)*$/u).max(256).optional(),
+    }, async ({action, id, name, text, taking, on, off}) => {
+        if ((on !== undefined || off !== undefined) && (action !== 'notify' || (on !== undefined && off !== undefined)))
+            return {isError: true, content: [{type:'text' as const, text:'Give the notify action one of on or off, or neither to see your settings.'}]};
         if ((action === 'status') !== ((text === undefined) !== (taking === undefined)))
             return {isError: true, content: [{type:'text' as const, text:'Give the status action one of text or taking, and only it.'}]};
         if ((action === 'delivery') !== (id !== undefined))
@@ -39,7 +46,8 @@ export function nativeBusStatus(query: BusStatus) {
         if (name !== undefined && action !== 'who')
             return {isError: true, content: [{type:'text' as const, text:'Give a name with the who action, and only with it.'}]};
         const {receipt,error} = await query(id !== undefined ? `delivery ${id}` : name !== undefined ? `who ${name}`
-            : text !== undefined ? `status text ${text}` : taking !== undefined ? `status ${taking}` : action);
+            : text !== undefined ? `status text ${text}` : taking !== undefined ? `status ${taking}`
+            : on !== undefined ? `notify on ${on}` : off !== undefined ? `notify off ${off}` : action);
         return {isError: Boolean(error), content: [{type:'text' as const, text:error || receipt}]};
     });
 }
