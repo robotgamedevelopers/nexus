@@ -58,6 +58,7 @@ policy_unit_native                          pr       NEXUS_POLICY_TOOL_TESTS    
 client_lock_unit                            pr       ALWAYS              # the client lock's rules (no content without the owner's authentication)
 sync_unit_credit_checks                     pr       ALWAYS              # the credits check at a switch: ready, out with its account and reset, unknown, scrubbing, reuse, reset
 window_lock_unit                            pr       NEXUS_WINDOW        # the client lock's window gate, over the fake authenticator
+ios_lock_unit                               pr       NEXUS_IOS           # the client lock's iOS part (Face ID), over the real lock
 
 # Live profile, local clock and pinned goal presentation.
 window_functional_notch                    pr       NEXUS_WINDOW
