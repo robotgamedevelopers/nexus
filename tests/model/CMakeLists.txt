@@ -88,6 +88,12 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(lock_walk PRIVATE nexus_model)
     target_compile_options(lock_walk PRIVATE ${warnings})
 
+    # The client lock's iOS part (src/ios_lock.h) walked over the real lock, for ClientLockTrace.tla too: the glue is
+    # plain C++, built here on the host so that its traces are checked where TLC runs.
+    add_executable(ios_lock_walk ios_lock_walk.cpp ${PROJECT_SOURCE_DIR}/src/ios_lock.cpp)
+    target_link_libraries(ios_lock_walk PRIVATE nexus_model prax::surface)
+    target_compile_options(ios_lock_walk PRIVATE ${warnings})
+
     # The AI strip's walk (src/sync/ai_strip.h), for AIStripTrace.tla.
     add_executable(strip_walk strip_walk.cpp)
     target_link_libraries(strip_walk PRIVATE nexus_sync)
@@ -140,7 +146,8 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(readiness_walk PRIVATE nexus_ai_health)
     target_compile_options(readiness_walk PRIVATE ${warnings})
 
-    add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk strip_walk watch_walk account_menu_walk)
+    add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk ios_lock_walk strip_walk watch_walk
+        account_menu_walk)
     add_dependencies(model_checks reply_images_walk find_walk readiness_walk)
 
     # The prompt's pending attachments (src/attachments.h), for PromptAttachmentsTrace.tla.
@@ -263,7 +270,7 @@ function(tlc_test name module cfg expect)
     if(NOT NEXUS_SERVER_PARTS)
         return()
     endif()
-    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
+    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK MENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     cmake_parse_arguments(T "${options}"
@@ -413,6 +420,8 @@ function(tlc_test name module cfg expect)
         list(APPEND defs -DATTACHWALK=$<TARGET_FILE:attachments_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(DEFINED T_SEED AND T_LOCKWALK)
         list(APPEND defs -DLOCKWALK=$<TARGET_FILE:lock_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(DEFINED T_SEED AND T_IOSLOCKWALK)
+        list(APPEND defs -DLOCKWALK=$<TARGET_FILE:ios_lock_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(T_WATCHWALK)
         list(APPEND defs -DWATCHWALK=$<TARGET_FILE:watch_walk> -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
     elseif(DEFINED T_SEED AND T_LABEL)
@@ -815,6 +824,14 @@ endforeach()
 foreach(fault stale draw idle)
     tlc_test(tlc_client_lock_trace_faulty_${fault}_rejected ClientLockTrace ClientLockTrace.cfg invariant
              PROPERTY TraceMatches LOCKWALK SEED 1 STEPS 1000 FAULTY ${fault})
+endforeach()
+# The iOS glue over the lock (src/ios_lock.h, tests/model/ios_lock_walk.cpp): its traces, and its faulty ones rejected.
+foreach(seed 1 2 3)
+    tlc_test(tlc_ios_lock_trace_seed_${seed} ClientLockTrace ClientLockTrace.cfg pass IOSLOCKWALK SEED ${seed} STEPS 1000)
+endforeach()
+foreach(fault stale draw idle)
+    tlc_test(tlc_ios_lock_trace_faulty_${fault}_rejected ClientLockTrace ClientLockTrace.cfg invariant
+             PROPERTY TraceMatches IOSLOCKWALK SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
 
 # The prompt's pending attachments (PromptAttachments.tla, src/attachments.h): the whole state space, a reversed witness

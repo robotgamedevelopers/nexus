@@ -520,6 +520,9 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `lock_method_macos` | `"Touch ID or your password"` (`{method}` on macOS) |
 | `lock_method_windows` | `"Windows Hello"` |
 | `lock_method_linux` | `"your desktop's own screen lock"` |
+| `lock_method_ios_face_id` | `"Face ID or your passcode"` (`{method}` on an iPhone or iPad with Face ID) |
+| `lock_method_ios_touch_id` | `"Touch ID or your passcode"` (with Touch ID) |
+| `lock_method_ios_passcode` | `"your passcode"` (with neither) |
 | `sign_in_locked` | `"Unlock nexus to sign in."` |
 | `sign_in_other_tab` | `"Continue this sign-in in the tab that started it."` |
 | `sign_in_other_window` | `"This sign-in is open in another nexus window."` |
