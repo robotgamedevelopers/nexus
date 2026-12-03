@@ -440,6 +440,9 @@ jobs:
       # its planted cases (tests/ci/ctest-skips) say so.
       - name: The ctest wrapper refuses a skipped test and an empty selection
         run: bash .github/ctest-selftest.sh
+      # The tailscale jobs' cache prune, eight at once over planted stale directories, as two jobs on one machine run it.
+      - name: The tailscale cache prune holds under concurrent jobs
+        run: bash .github/tailscale-cache.sh --selftest
       # Each test gets exactly one tier, and a row of tests/tiers.txt that names no test fails the configure: the
       # planted cases (tests/ci/tiers) say so.
       - name: The tiers, as planted

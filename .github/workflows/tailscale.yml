@@ -117,12 +117,9 @@ jobs:
           SKIP_PRIMED: ${{ inputs.skip-primed }}
         run: |
           set -euo pipefail
-          root="$HOME/Library/Caches/nexus-ci-tailscale"
-          dir="$root/${KEY:0:16}"
-          mkdir -p "$dir/go/mod" "$dir/go/build"
-          # The key directory's own time is its last use; Go's module cache is read-only, hence the chmod.
-          touch "$dir"
-          find "$root" -mindepth 1 -maxdepth 1 -type d ! -path "$dir" -mtime +7 -print -exec chmod -R u+w {} + -exec rm -rf {} +
+          # The key directory, its last use marked, and the other keys unused for 7 days removed under a lock: the
+          # machine's runners share the root (.github/tailscale-cache.sh says why).
+          dir=$(bash .github/tailscale-cache.sh "$HOME/Library/Caches/nexus-ci-tailscale" "${KEY:0:16}")
           echo "NEXUS_GO_CACHES=$dir/go" >> "$GITHUB_ENV"
           echo "JOBS=$(sh .github/job-cores.sh)" >> "$GITHUB_ENV"
           echo "TEST_JOBS=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
@@ -236,12 +233,9 @@ jobs:
           SKIP_PRIMED: ${{ inputs.skip-primed }}
         run: |
           set -euo pipefail
-          root="$HOME/.cache/nexus-ci-tailscale"
-          dir="$root/${KEY:0:16}"
-          mkdir -p "$dir/go/mod" "$dir/go/build"
-          # The key directory's own time is its last use; Go's module cache is read-only, hence the chmod.
-          touch "$dir"
-          find "$root" -mindepth 1 -maxdepth 1 -type d ! -path "$dir" -mtime +7 -print -exec chmod -R u+w {} + -exec rm -rf {} +
+          # The key directory, its last use marked, and the other keys unused for 7 days removed under a lock: the
+          # machine's runners share the root (.github/tailscale-cache.sh says why).
+          dir=$(bash .github/tailscale-cache.sh "$HOME/.cache/nexus-ci-tailscale" "${KEY:0:16}")
           echo "NEXUS_GO_CACHES=$dir/go" >> "$GITHUB_ENV"
           echo "JOBS=$(sh .github/job-cores.sh)" >> "$GITHUB_ENV"
           echo "TEST_JOBS=$(nproc)" >> "$GITHUB_ENV"
