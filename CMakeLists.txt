@@ -169,6 +169,10 @@ set(CMAKE_OPTIMIZE_DEPENDENCIES ON)
 
 if(MSVC)
     set(NEXUS_WARNINGS /W4 /WX)
+    # Sources and strings are UTF-8, as with every other compiler. Without /utf-8 MSVC writes a \u escape in a narrow
+    # string in the ANSI code page: the phone title's ellipsis (\u2026) was the single byte 0x85, not UTF-8. Prax sets
+    # it for its own directory only. src/view.cpp asserts it.
+    add_compile_options(/utf-8)
     # getenv, strerror and the like are standard C, which MSVC's CRT deprecates in favour of its own; Prax does the same.
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 else()

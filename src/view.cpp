@@ -1148,6 +1148,8 @@ struct Builder {
     // The title as shown: the whole title while it fits the room the last layout gave it; else as many of its
     // characters as fit, then an ellipsis, measured from the last layout (the next one checks it again).
     void fitPhoneTitle(const std::string& title, PrLayoutNode shownNode) {
+        // Narrow strings are UTF-8 (MSVC needs /utf-8, CMakeLists.txt): the ellipsis is three bytes, not 0x85.
+        static_assert(std::string_view("\u2026") == std::string_view("\xe2\x80\xa6"), "narrow strings are UTF-8");
         view.phoneTitleFitting = false;
         if (title != view.phoneTitleFull) {
             view.phoneTitleFull = title;
