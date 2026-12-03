@@ -527,7 +527,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("find_bar_close", bar.get("close", []), "Close find")
     # Editing the prompt: the text area's own keys, and the bindings that act on the draft.
     row("newline", ["Shift+Enter"], "New line")
-    row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt and queue")
+    row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt, queue and attachments")
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
     row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")
     # The text area steps by word on Option (Alt) or Control (Prax prTextEditCommandFromKey). On a PC keyboard Alt is

@@ -9572,11 +9572,11 @@ void severalPastesInFlight() {
     CHECK(anyTextHas(allTexts(h), "Attachment failed: The clipboard image could not be read"));
     CHECK(!anyTextHas(allTexts(h), "pasted-image.png") && !anyTextHas(allTexts(h), "a.txt"));
     {
-        // They lie over one another, each a little to the right of and below the one beneath, the newest on top.
+        // One row in paste order, each to the right of the one before, one spacing apart, on one line.
         const auto stamps = stampsOf(h);
         const auto first = h.bounds(stamps[0]), second = h.bounds(stamps[1]), third = h.bounds(stamps[2]);
-        CHECK(second.left > first.left && third.left > second.left && second.left < first.right);
-        CHECK(second.top > first.top && third.top > second.top);
+        CHECK(second.left >= first.right && third.left >= second.right);
+        CHECK(near(second.top, first.top) && near(third.top, second.top));
     }
     // The remove key with the caret at the start removes the last one; with text before the caret it edits the text.
     h.type("x");
@@ -9584,21 +9584,21 @@ void severalPastesInFlight() {
     CHECK(h.active().draft.empty() && host.attachments().of(h.active().id).size() == 3);
     h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace);
     CHECK(host.attachments().of(h.active().id).size() == 2);
-    // A click on the top stamp, the failed one now, removes it.
+    // A click on a stamp removes nothing (Glenn, 2026-12-03: "eh... clicking on it removed it. please don't do
+    // that."). Plant: remove the stamp clicked.
     h.frame();
     const auto stamps = stampsOf(h);
     CHECK(stamps.size() == 2);
     if (stamps.size() == 2) {
         h.pointer(PrAppEventKind_PointerDown, h.centre(stamps[1]));
         h.pointer(PrAppEventKind_PointerUp, h.centre(stamps[1]));
-        const auto left = host.attachments().of(h.active().id);
-        CHECK(left.size() == 1 && left[0]->name == "a.txt");
+        CHECK(host.attachments().of(h.active().id).size() == 2);
     }
 }
 
 // An image is a thumbnail in its stamp, a text file a glyph; the tray is still from one frame to the next with none, one
-// and three attachments (no flicker), and a tray of none is no tray. Plants: draw no tray; offset no stamp; show the
-// name; redo the layout every frame.
+// and three attachments (no flicker), and a tray of none is no tray. Plants: draw no tray; show the name; redo the
+// layout every frame.
 void trayStampsAreStillAndShowNoNames() {
     Harness h;
     FrameHost host;
@@ -9641,7 +9641,7 @@ void trayStampsAreStillAndShowNoNames() {
     CHECK(list.size() == 3 && h.view.trayStamps.size() == 3);
     CHECK(h.view.trayStamps.at(list[0]->id).image && h.view.trayStamps.at(list[0]->id).picture && h.view.trayStamps.at(list[0]->id).picture->source != nullptr);
     CHECK(!h.view.trayStamps.at(list[1]->id).image && !h.view.trayStamps.at(list[1]->id).picture);
-    // Removing one gives its picture back, and the pile shrinks.
+    // Removing one gives its picture back, and the row shrinks.
     host.removeAttachment(list[0]->id);
     still(2);
     CHECK(h.view.trayStamps.size() == 2);
@@ -9912,19 +9912,60 @@ std::string greyPng(int width, int height) {
     return png;
 }
 
-// An image in a person's bubble stands in from the bubble's top as far as from its left, the text's inset
-// (bubble_padding_x), and from its bottom too when nothing follows it; text below it starts one paragraph gap
-// (line_pitch) under it, from the image to its paragraph's line box, as an AI's reply spaces its images. An image larger than the bubble's room fills the bubble's
-// text width, its ratio kept; a small one keeps its own size (Glenn, 2026-12-01: "Please get proper spacing in the top
-// left for the image, and please make it so there is a clear vertical spacing between the image and the text below it."
-// and "no point having an image smaller than the space available, if it is actualyl larger than that... use it").
-// Plant: the bubble's padding alone (top inset bubble_padding_y, the text touching the image), or the 640 cap.
+// What draws behind an image, from the image up to `top` (not included): each box on the way, with no fill and no
+// outline, so that nothing makes a bubble around it (Glenn, 2026-12-03: "I don't want the image surrounded by a bubble.
+// Just make the image the bubble (no grey). rounded edges are good."). False at the first box that paints.
+bool nothingBehind(const Harness& h, PrLayoutNode image, PrLayoutNode top) {
+    for (auto n = image; n != kPrLayoutNodeNone && n != top; n = prLayoutNodeParent(h.tree, n)) {
+        const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        const auto d = prLayoutDecorationStyleRecord(h.tree, style.groups[PrLayoutGroup_Decoration]);
+        if (prColorFromColor16(d.background).a != 0) return false;
+        if (d.outlineStyle != PrDrawBorderStyle_None && d.outlineWidth.raw != 0) return false;
+        const auto box = prLayoutBoxStyleRecord(h.tree, style.groups[PrLayoutGroup_Box]);
+        for (int side = 0; side < PrRectSide_Count; ++side)
+            if (d.borderStyle[side] != PrDrawBorderStyle_None && box.border[side].raw != 0) return false;
+    }
+    return true;
+}
+
+// An image's corner, as the window rounds it: the text bubbles' radius, at most a quarter of its shorter side.
+float imageCorner(const Harness& h, float width, float height) {
+    return std::min(h.look.transcriptStyle.radius * h.look.ui.scale(h.look.textSteps), std::min(width, height) / 4);
+}
+
+// Whether `node` is rounded to `corner` at every corner (its own decoration's radii).
+bool roundedTo(const Harness& h, PrLayoutNode node, float corner) {
+    const auto style = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
+    const auto d = prLayoutDecorationStyleRecord(h.tree, style.groups[PrLayoutGroup_Decoration]);
+    for (const auto& r : d.radii)
+        if (r.bits != prLayoutLengthPx(corner).bits) return false;
+    return true;
+}
+
+// The replaced nodes (images) under `node` at the last layout.
+std::vector<PrLayoutNode> imageNodesUnder(const Harness& h, PrLayoutNode node) {
+    std::vector<PrLayoutNode> out;
+    const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+        if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Replaced) out.push_back(n);
+        for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+            walk(c);
+    };
+    walk(node);
+    return out;
+}
+
+// An image in a person's message is its own bubble (Glenn, 2026-12-03: "I don't want the image surrounded by a bubble.
+// Just make the image the bubble (no grey). rounded edges are good."): in the message's entry, never inside the text's
+// bubble, with nothing painted behind it, its corners the bubbles' radius (a quarter of its shorter side at most), on
+// the edge the text's bubble stands on, and one attachmentSpacing (footer_padding) above the text's bubble. An image
+// alone makes no text bubble. An image larger than a person's bubble at its widest fills that width, its ratio kept;
+// a small one keeps its own size. Plants: the old grey bubble round the image (an image inside the text's bubble).
 void sentImageStandsInFromTheCorner() {
     Harness h;
     const std::size_t tab = h.active().id;
+    const float k = h.look.ui.scale(h.look.textSteps);
     const float ratio = std::max(1.f, h.display.pixelRatio);
-    const float inset = h.look.ui.bubble_padding_x;
-    const float gap = h.look.ui.line_pitch;
+    const float spacing = h.look.ui.footer_padding * k;
     h.view.keepSentPicture(tab, "incoming/u1/wide.png", std::make_shared<const std::string>(greyPng(2000, 1000)));
     h.view.keepSentPicture(tab, "incoming/u2/small.png", std::make_shared<const std::string>(greyPng(100, 50)));
     h.view.keepSentPicture(tab, "incoming/u3/alone.png", std::make_shared<const std::string>(greyPng(100, 50)));
@@ -9933,46 +9974,197 @@ void sentImageStandsInFromTheCorner() {
     h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u2/small.png\nSmall one."});
     h.model.append(h.model.active(), Entry{EntryKind::Person, "incoming/u3/alone.png"});
     for (int i = 0; i < 4; ++i) h.frame();
-    const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.0f; };
+    const auto close = [](float a, float b) { return std::fabs(a - b) <= 1.0f; };
     const auto entries = h.entries();
     CHECK(entries.size() >= 3);
     if (entries.size() < 3) return;
-    // Each entry's bubble, its pictures' box first in it, the picture first in that box.
-    const auto parts = [&](PrLayoutNode entry) {
-        const auto bubble = prLayoutNodeFirstChild(h.tree, entry);
-        const auto box = bubble ? prLayoutNodeFirstChild(h.tree, bubble) : kPrLayoutNodeNone;
-        const auto image = box ? prLayoutNodeFirstChild(h.tree, box) : kPrLayoutNodeNone;
-        return std::pair{h.bounds(bubble), image ? h.bounds(image) : PrRect{}};
+    // The entry's image and the bubble its text is in (none for an image alone).
+    const auto parts = [&](PrLayoutNode entry, const char* text) {
+        const auto images = imageNodesUnder(h, entry);
+        CHECK(images.size() == 1);
+        const auto image = images.empty() ? kPrLayoutNodeNone : images.front();
+        const auto leaf = text ? h.findTextStarting(entry, text) : kPrLayoutNodeNone;
+        PrLayoutNode bubble = kPrLayoutNodeNone;
+        for (auto n = leaf; n != kPrLayoutNodeNone && n != entry; n = prLayoutNodeParent(h.tree, n))
+            if (prLayoutNodeParent(h.tree, n) == entry) bubble = n;
+        // The frame that clips the image is the image's parent; nothing behind it up to the entry.
+        const auto frame = image ? prLayoutNodeParent(h.tree, image) : kPrLayoutNodeNone;
+        CHECK(image != kPrLayoutNodeNone && nothingBehind(h, image, entry));
+        if (frame != kPrLayoutNodeNone) {
+            const auto b = h.bounds(frame);
+            CHECK(roundedTo(h, frame, imageCorner(h, b.right - b.left, b.bottom - b.top)));
+        }
+        return std::pair{frame != kPrLayoutNodeNone ? h.bounds(frame) : PrRect{}, bubble};
     };
     {
         const auto entry = entries[entries.size() - 3];
-        const auto [bubble, image] = parts(entry);
-        const auto text = h.findTextStarting(entry, "Here are benchmarks");
-        CHECK(text != kPrLayoutNodeNone);
-        CHECK(near(image.top - bubble.top, inset));
-        CHECK(near(image.left - bubble.left, inset));
-        CHECK(near(image.top - bubble.top, image.left - bubble.left));
-        CHECK(near(h.bounds(prLayoutNodeParent(h.tree, text)).top - image.bottom, gap));
-        // 2000 px is more than the bubble has: the image fills its text width, ratio kept.
-        CHECK(near(image.right - image.left, bubble.right - bubble.left - 2 * inset));
-        CHECK(near((image.bottom - image.top) * 2, image.right - image.left));
+        const auto [image, bubble] = parts(entry, "Here are benchmarks");
+        CHECK(bubble != kPrLayoutNodeNone);
+        if (bubble != kPrLayoutNodeNone) {
+            const auto text = h.bounds(bubble);
+            // Its own bubble above the text's, one spacing apart, on the text bubble's edge, as wide as it.
+            CHECK(close(text.top - image.bottom, spacing));
+            CHECK(close(image.right, text.right));
+            CHECK(close(image.right - image.left, text.right - text.left));
+            CHECK(close((image.bottom - image.top) * 2, image.right - image.left));
+            CHECK(image.bottom <= text.top);
+        }
     }
     {
         const auto entry = entries[entries.size() - 2];
-        const auto [bubble, image] = parts(entry);
-        const auto text = h.findTextStarting(entry, "Small one.");
-        CHECK(text != kPrLayoutNodeNone);
-        CHECK(near(image.top - bubble.top, inset) && near(image.left - bubble.left, inset));
-        CHECK(near(h.bounds(prLayoutNodeParent(h.tree, text)).top - image.bottom, gap));
-        // 100 px stays its own size: never drawn larger than it is.
-        CHECK(near(image.right - image.left, 100 / ratio) && near(image.bottom - image.top, 50 / ratio));
+        const auto [image, bubble] = parts(entry, "Small one.");
+        CHECK(bubble != kPrLayoutNodeNone);
+        if (bubble != kPrLayoutNodeNone) {
+            CHECK(close(h.bounds(bubble).top - image.bottom, spacing));
+            CHECK(close(image.right, h.bounds(bubble).right));
+        }
+        // 100 px stays its own size: never drawn larger than it is; its corner a quarter of its height.
+        CHECK(close(image.right - image.left, 100 / ratio) && close(image.bottom - image.top, 50 / ratio));
     }
     {
-        // An image alone: the same inset on every side.
-        const auto [bubble, image] = parts(entries.back());
-        CHECK(near(image.top - bubble.top, inset) && near(image.left - bubble.left, inset));
-        CHECK(near(bubble.bottom - image.bottom, inset) && near(bubble.right - image.right, inset));
+        // An image alone: the entry holds the image and no text bubble.
+        const auto entry = entries.back();
+        const auto [image, bubble] = parts(entry, nullptr);
+        std::size_t children = 0;
+        for (auto c = prLayoutNodeFirstChild(h.tree, entry); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+            ++children;
+        CHECK(children == 1);
+        CHECK(close(image.right, h.bounds(entry).right));
     }
+}
+
+// The pending attachments above the prompt (View::attachmentStrip), as Glenn asked for them on 2026-12-03:
+// - each image its own rounded bubble, nothing painted behind it ("Just make the image the bubble (no grey). rounded
+//   edges are good."), its corner the bubbles' radius at most a quarter of the stamp;
+// - the row on the left edge the prompt and the output card share ("align with the left of the prompt and output
+//   windows.");
+// - one spacing above it to the output card, below it to the prompt, and between stamps ("add a nice spacing
+//   vertically between it and the prompt/output windows below/above", "same spacing if i paste a second image, it goes
+//   to the right."), at least double the 6 points the row once had above the prompt ("verticla gap shoudl be at least
+//   double this.");
+// - a click on a stamp removes nothing and keeps the prompt's focus ("eh... clicking on it removed it. please don't do
+//   that.", "no need for mouse only UI :)");
+// - Command-Delete takes every one of them with the draft, text or none ("obviously if i go cmd-delete the images /
+//   files queued up are removed."), the layout back to the empty prompt's, and the server's queue untouched.
+// Plants: the grey tray back (a fill behind the stamps); the row at the footer's start; the old 6-point gap; the click
+// that removes; Command-Delete that leaves the attachments.
+void pendingImagesAreTheirOwnBubbles() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    h.frame();
+    h.frame();
+    const float k = h.look.ui.scale(h.look.textSteps);
+    const float size = h.look.ui.attachment_stamp_size * k;
+    const float spacing = h.look.ui.footer_padding * k;
+    const float corner = imageCorner(h, size, size);
+    const float oldGap = 6 * k;     // the row's margin above the prompt before 2026-12-03
+    CHECK(spacing >= 2 * oldGap);
+    CHECK(corner < size / 2);       // never a circle
+    const auto empty = h.bounds(h.view.promptBox);
+    const auto emptyCard = h.bounds(h.view.transcript);
+    // The checks of the row with n images.
+    const auto row = [&](std::size_t n) {
+        for (int i = 0; i < 3; ++i) h.frame();
+        const auto stamps = stampsOf(h);
+        CHECK(stamps.size() == n);
+        CHECK(h.view.attachmentTray != kPrLayoutNodeNone);
+        if (stamps.size() != n || h.view.attachmentTray == kPrLayoutNodeNone) return;
+        const auto card = h.bounds(h.view.transcript);
+        const auto prompt = h.bounds(h.view.promptBox);
+        const auto first = h.bounds(stamps.front());
+        // One left edge: the prompt's and the output card's.
+        CHECK(near(first.left, prompt.left));
+        CHECK(near(first.left, card.left));
+        CHECK(near(prompt.left, empty.left));
+        // The same spacing above, below and between.
+        CHECK(near(first.top - card.bottom, spacing));
+        CHECK(near(prompt.top - first.bottom, spacing));
+        CHECK(near(first.top - card.bottom, prompt.top - first.bottom));
+        for (std::size_t i = 1; i < n; ++i) {
+            const auto a = h.bounds(stamps[i - 1]), b = h.bounds(stamps[i]);
+            CHECK(near(b.left - a.right, spacing));
+            CHECK(near(b.top, a.top));
+        }
+        for (const auto stamp : stamps) {
+            const auto images = imageNodesUnder(h, stamp);
+            CHECK(images.size() == 1);
+            CHECK(roundedTo(h, stamp, corner));
+            // Nothing painted behind the image, up to the footer that holds the prompt.
+            if (!images.empty()) CHECK(nothingBehind(h, images.front(), prLayoutNodeParent(h.tree, h.view.promptBox)));
+        }
+        // The prompt stays where it was; the card gives up the row and one spacing, no more.
+        CHECK(near(prompt.top, empty.top));
+        CHECK(near(emptyCard.bottom - card.bottom, size + spacing));
+    };
+    const auto paste = [&](int w, int hgt) {
+        const std::string png = greyPng(w, hgt);
+        const auto id = host.beginAttachment("pasted-image.png");
+        CHECK(id != 0);
+        host.loadAttachment(id, [png](std::string*) { return png; });
+        loader.run(host);
+    };
+    paste(300, 200);
+    row(1);
+    paste(200, 300);
+    row(2);
+    paste(64, 32);
+    row(3);
+    // Still frames: the row does not move or change while nothing happens (no flicker).
+    {
+        const auto before = trayShape(h);
+        int moved = 0;
+        for (int i = 0; i < 60; ++i) {
+            h.frame();
+            moved += trayShape(h) != before;
+        }
+        CHECK(moved == 0);
+    }
+    // A click on a stamp: nothing removed, the draft as it was, the prompt keeps the focus.
+    h.type("words");
+    CHECK(prUiFocus(h.ui) == h.view.prompt);
+    {
+        const auto stamps = stampsOf(h);
+        CHECK(stamps.size() == 3);
+        if (!stamps.empty()) {
+            h.pointer(PrAppEventKind_PointerDown, h.centre(stamps[1 % stamps.size()]));
+            h.pointer(PrAppEventKind_PointerUp, h.centre(stamps[1 % stamps.size()]));
+        }
+        h.frame();
+        CHECK(host.attachments().of(h.active().id).size() == 3);
+        CHECK(stampsOf(h).size() == 3);
+        CHECK(h.active().draft == "words");
+        CHECK(prUiFocus(h.ui) == h.view.prompt);
+    }
+    // And a file beside the images; a prompt already queued on the server stays as it is.
+    CHECK(host.stageFile("notes.txt", "words"));
+    loader.run(host);
+    h.model.set_draft(h.model.active(), "queued");
+    h.model.queue(h.model.active());
+    const auto queued = h.active().queue;
+    h.model.set_draft(h.model.active(), "words");
+    h.frame();
+    h.frame();
+    CHECK(host.attachments().of(h.active().id).size() == 4);
+    // Command-Delete: every attachment gone on the key, the draft too, the row's room given back at once.
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
+    CHECK(host.attachments().of(h.active().id).empty());
+    CHECK(h.active().draft.empty());
+    CHECK(h.active().queue == queued);
+    h.frame();
+    CHECK(stampsOf(h).empty() && h.view.attachmentTray == kPrLayoutNodeNone);
+    CHECK(h.view.trayStamps.empty());
+    CHECK(near(h.bounds(h.view.promptBox).top, empty.top) && near(h.bounds(h.view.transcript).bottom, emptyCard.bottom));
+    // With no text at all, only images waiting: Command-Delete takes them too.
+    paste(300, 200);
+    paste(200, 300);
+    row(2);
+    CHECK(h.active().draft.empty());
+    h.key(PrAppKey_Backspace, PrAppKeyCode_Backspace, style::kCommand);
+    CHECK(host.attachments().of(h.active().id).empty());
+    h.frame();
+    CHECK(stampsOf(h).empty() && near(h.bounds(h.view.promptBox).top, empty.top));
 }
 
 // The picture loads the test runs by hand (View::pictureLoads.runner): kept until the test says, so that "no frame
@@ -12125,6 +12317,12 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--image-bubbles") {
+        sentImageStandsInFromTheCorner();
+        pendingImagesAreTheirOwnBubbles();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--attachments-once") { attachmentsNeverWaitAndLoadOnce(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--quote-gap-shot") return quoteGapShot(argv[2]);
@@ -12849,6 +13047,7 @@ int main(int argc, char** argv) {
     trayStampsAreStillAndShowNoNames();
     sendCarriesTheLoadingOnesOver();
     sentImageStandsInFromTheCorner();
+    pendingImagesAreTheirOwnBubbles();
     attachmentsNeverWaitAndLoadOnce();
     problemStaysWithItsTab();
     escapeHidesAndCommandEscapeStops();

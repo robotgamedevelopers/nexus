@@ -54,9 +54,12 @@
 // hide mode off does; --hide-mode draws it with hide mode on, as a window starts by default.
 //
 // --demo-image FILE.png (a screenshot only) adds, in the active AI tab, a person's message holding that image
-// followed by a line of text, as a pasted image is sent (View::keepSentPicture): the image's place in its bubble.
+// followed by a line of text, as a pasted image is sent (View::keepSentPicture): the image's place above its text.
+// --demo-image-alone FILE.png adds a person's message holding only that image; --demo-pending FILE (repeatable) puts
+// FILE above the prompt, waiting to go with the next message; --demo-held TEXT holds TEXT (the queued bubble).
 //
-// Usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png]
+// Usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png]
+//              [--demo-pending FILE] [--demo-held TEXT]
 //              [--screenshot PATH.png [--backdrop] [--locked]
 //              [--state FILE [--lost] [--hide-mode]]] [--bench FRAMES] [--print-window-config] [--server HOST]
 //              [--server-command WORDS]
@@ -224,6 +227,7 @@ struct App {
 #endif
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
+    std::unique_ptr<PromptAttachments> demoPending;     // --demo-pending: the attachments shown above the prompt
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
     std::unique_ptr<PraxTerminals> terminals;   // over the window's kit, from open() to close()
     std::vector<Machine> machines;  // the fleet's machines, which name a terminal tab in ssh to one (remote.h)
@@ -1433,6 +1437,9 @@ int nexusClientMain(int argc, char** argv) {
     bool tabGiven = false;
     bool demo = false;
     const char* demoImage = nullptr;    // --demo-image FILE.png: a person's message holding it
+    std::vector<const char*> demoImageAlone;    // --demo-image-alone FILE.png: a person's message holding only it
+    std::vector<const char*> demoPending;       // --demo-pending FILE: an attachment waiting above the prompt
+    const char* demoHeld = nullptr;             // --demo-held TEXT: a held (queued) message
     bool demoTerminal = false;
     bool backdrop = false;
     bool windowed = false;
@@ -1494,6 +1501,12 @@ int nexusClientMain(int argc, char** argv) {
             bench = unsigned(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--demo-image") == 0 && i + 1 < argc) {
             demoImage = argv[++i];
+        } else if (std::strcmp(argv[i], "--demo-image-alone") == 0 && i + 1 < argc) {
+            demoImageAlone.push_back(argv[++i]);
+        } else if (std::strcmp(argv[i], "--demo-pending") == 0 && i + 1 < argc) {
+            demoPending.push_back(argv[++i]);
+        } else if (std::strcmp(argv[i], "--demo-held") == 0 && i + 1 < argc) {
+            demoHeld = argv[++i];
         } else if (std::strcmp(argv[i], "--demo") == 0) {
             demo = true;
         } else if (std::strcmp(argv[i], "--demo-terminal") == 0) {
@@ -1541,13 +1554,15 @@ int nexusClientMain(int argc, char** argv) {
         clientConfig();
     }
     if (usage) {
-        std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--screenshot PATH.png "
+        std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png] "
+            "[--demo-pending FILE] [--demo-held TEXT] [--screenshot PATH.png "
             "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
         return 2;
     }
-    if (demoImage != nullptr && shot == nullptr) {
-        std::fprintf(stderr, "nexus: --demo-image is only supported with --screenshot\n");
+    if ((demoImage != nullptr || !demoImageAlone.empty() || !demoPending.empty() || demoHeld != nullptr) && shot == nullptr) {
+        std::fprintf(stderr, "nexus: --demo-image, --demo-image-alone, --demo-pending and --demo-held are only supported "
+            "with --screenshot\n");
         return 2;
     }
     if (lockedShot && shot == nullptr) {
@@ -2160,6 +2175,48 @@ int nexusClientMain(int argc, char** argv) {
         }
         model.append(model.active(), Entry{EntryKind::Person,
             path + "\nHere are benchmarks Eris is running on her erisinky with results."});
+    }
+    // The rest of the demo's attachments, each read whole from its file: a message holding only an image
+    // (--demo-image-alone), an attachment waiting above the prompt to go with the next message (--demo-pending), and a
+    // held message (--demo-held, the queued bubble).
+    const auto readDemo = [](const char* file, std::string& out) {
+        std::ifstream in(file, std::ios::binary);
+        out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (in.good() || in.eof()) return true;
+        std::fprintf(stderr, "nexus: %s could not be read: %s\n", file, std::strerror(errno));
+        return false;
+    };
+    if ((!demoImageAlone.empty() || !demoPending.empty() || demoHeld != nullptr) &&
+            (model.tab_count() == 0 || model.tab(model.active()).kind != TabKind::AI)) {
+        std::fprintf(stderr, "nexus: --demo-image-alone, --demo-pending and --demo-held need an AI's tab (--state, --tab)\n");
+        return 2;
+    }
+    for (std::size_t n = 0; n < demoImageAlone.size(); ++n) {
+        auto bytes = std::make_shared<std::string>();
+        if (!readDemo(demoImageAlone[n], *bytes)) return 2;
+        const std::string path = "incoming/demo-alone-" + std::to_string(n) + "/image.png";
+        const std::size_t before = a.view.sentPictures.size();
+        a.view.keepSentPicture(model.tab(model.active()).id, path, std::move(bytes));
+        if (a.view.sentPictures.size() == before) {
+            std::fprintf(stderr, "nexus: --demo-image-alone %s is not an image nexus shows (a PNG or JPEG)\n", demoImageAlone[n]);
+            return 2;
+        }
+        model.append(model.active(), Entry{EntryKind::Person, path});
+    }
+    if (!demoPending.empty()) {
+        a.demoPending = std::make_unique<PromptAttachments>();
+        for (const char* file : demoPending) {
+            auto bytes = std::make_shared<std::string>();
+            if (!readDemo(file, *bytes)) return 2;
+            const std::string name = std::filesystem::path(file).filename().string();
+            const auto id = a.demoPending->begin(model.tab(model.active()).id, name);
+            a.demoPending->finish(id, std::move(bytes));
+        }
+        a.view.attachments = a.demoPending.get();
+    }
+    if (demoHeld != nullptr) {
+        model.set_draft(model.active(), demoHeld);
+        model.hold_draft(model.active());
     }
     a.bench = bench;
     a.machines = std::move(machines.machines);
