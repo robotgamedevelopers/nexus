@@ -134,6 +134,21 @@ function(nexus_android_targets)
     target_include_directories(nexus_android_launch PUBLIC src)
     target_compile_options(nexus_android_launch PRIVATE ${NEXUS_WARNINGS})
 
+    # The soft keyboard's edits as the window's events (src/android_ime.h), apart from the activity's input connection.
+    # Pure, for its unit test.
+    add_library(nexus_android_ime STATIC src/android_ime.cpp)
+    target_include_directories(nexus_android_ime PUBLIC src)
+    target_compile_options(nexus_android_ime PRIVATE ${NEXUS_WARNINGS})
+
+    # A finger's drag as the pan iOS makes of it (src/touch_pan.h), for a system that gives a finger only as pointer
+    # events: shared code, over finger_scroll.h's constants and Prax's event types alone (headers; nothing linked).
+    add_library(nexus_touch_pan STATIC src/touch_pan.cpp)
+    target_include_directories(nexus_touch_pan PUBLIC src)
+    target_include_directories(nexus_touch_pan SYSTEM PUBLIC $<TARGET_PROPERTY:pr_app,INTERFACE_INCLUDE_DIRECTORIES>
+        $<TARGET_PROPERTY:pr_core,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_options(nexus_touch_pan PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_touch_pan PUBLIC nexus_scroll)
+
     if(NEXUS_ANDROID_WINDOW)
         nexus_android_window()
     endif()
@@ -185,7 +200,7 @@ function(nexus_android_window)
     add_library(nexus_android SHARED src/main_android.cpp)
     target_compile_options(nexus_android PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android PRIVATE nexus_android_frame nexus_android_view nexus_android_link
-        nexus_android_launch prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select
+        nexus_android_launch nexus_android_ime nexus_touch_pan prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select
         prax::compress_select android log)
     set_target_properties(nexus_android PROPERTIES OUTPUT_NAME nexus)
     # The activity's entry is the library's only export (cmake/android_exports.map): everything else stays inside it,

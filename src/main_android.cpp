@@ -59,6 +59,7 @@
 #include "pr/time.h"
 #include "pr/ui.h"
 
+#include "android_ime.h"
 #include "android_launch.h"
 #include "board.h"
 #include "client_home.h"
@@ -76,6 +77,7 @@
 #include "state_window.h"
 #include "style.h"
 #include "tab_order.h"
+#include "touch_pan.h"
 #include "url_opener.h"
 #include "view.h"
 #include "window_app.h"
@@ -92,13 +94,21 @@ using namespace nexus;
 constexpr const char* kLogTag = "nexus";
 
 // What the activity's Java reports (NexusActivity.java), on its UI thread, before the window opens as well as while it
-// is open: the window's insets, in the window's pixels. Kept here, and handed to the window's application
-// (prAppAndroidSetInsets) as they come while it is open, and at once when it opens, so the first ones are never lost.
+// is open: the window's insets, in the window's pixels, and whether a hardware keyboard is attached. Kept here, and
+// handed to the window's application (prAppAndroidSetInsets, prAppAndroidSetHardwareKeyboard) as they come while it is
+// open, and at once when it opens, so the first ones are never lost. The input method's edits go to it the same way
+// (android_ime.h), and its text input comes back to the activity (textInput).
 struct SystemUi {
     std::mutex lock;
     PrApp* app = nullptr;           // the open window's application, while it is open
     bool haveInsets = false;
     int32_t insets[5]{};            // left, top, right and bottom of the system's bars and the cutout; the ime's bottom
+    bool haveKeyboard = false;
+    bool hardwareKeyboard = false;
+    android::ImeSession ime;        // the input method's editing session
+    JavaVM* vm = nullptr;           // for the window's thread to reach NexusActivity.textInput
+    jclass activityClass = nullptr; // a global reference to NexusActivity
+    jmethodID textInput = nullptr;  // NexusActivity.textInput(boolean)
 };
 
 SystemUi& systemUi() {
@@ -109,6 +119,97 @@ SystemUi& systemUi() {
 void handInsets(const SystemUi& ui) {
     if (ui.app != nullptr && ui.haveInsets)
         prAppAndroidSetInsets(ui.app, ui.insets[0], ui.insets[1], ui.insets[2], ui.insets[3], ui.insets[4]);
+}
+
+void handKeyboard(const SystemUi& ui) {
+    if (ui.app != nullptr && ui.haveKeyboard) prAppAndroidSetHardwareKeyboard(ui.app, ui.hardwareKeyboard);
+}
+
+// NexusActivity.nativeHardwareKeyboard: the configuration says whether a hardware keyboard is attached.
+void JNICALL nativeHardwareKeyboard(JNIEnv*, jclass, jboolean attached) {
+    SystemUi& ui = systemUi();
+    std::lock_guard<std::mutex> hold(ui.lock);
+    ui.hardwareKeyboard = attached == JNI_TRUE;
+    ui.haveKeyboard = true;
+    handKeyboard(ui);
+}
+
+// NexusActivity.nativeImeStart: a new input connection, a new editing session.
+void JNICALL nativeImeStart(JNIEnv*, jclass) {
+    SystemUi& ui = systemUi();
+    std::lock_guard<std::mutex> hold(ui.lock);
+    ui.ime = {};
+}
+
+std::string utf8Of(JNIEnv* env, jstring s) {
+    std::string out;
+    if (s == nullptr) return out;
+    const char* chars = env->GetStringUTFChars(s, nullptr);
+    if (chars == nullptr) return out;
+    out = chars;
+    env->ReleaseStringUTFChars(s, chars);
+    return out;
+}
+
+// The text and composition of `actions` to the window; the keys back, as Android's key codes, for the activity to send.
+jintArray deliverIme(JNIEnv* env, const SystemUi& ui, const std::vector<android::ImeAction>& actions) {
+    std::vector<jint> keys;
+    for (const android::ImeAction& a : actions) {
+        if (a.kind == android::ImeAction::Kind::Key) {
+            keys.push_back(a.keycode);
+            continue;
+        }
+        if (ui.app == nullptr) continue;
+        const PrAppEventKind kind = a.kind == android::ImeAction::Kind::Text ? PrAppEventKind_Text
+            : a.kind == android::ImeAction::Kind::CompositionUpdate ? PrAppEventKind_CompositionUpdate
+                                                                     : PrAppEventKind_CompositionEnd;
+        prAppAndroidTextInput(ui.app, kind, {a.text.data(), a.text.size()}, PrAppTextRange{a.caret, a.caret});
+    }
+    jintArray out = env->NewIntArray(jsize(keys.size()));
+    if (out != nullptr && !keys.empty()) env->SetIntArrayRegion(out, 0, jsize(keys.size()), keys.data());
+    return out;
+}
+
+// NexusActivity.nativeImeEdit: one of the input connection's edits (NexusActivity's EDIT_*), through the session.
+jintArray JNICALL nativeImeEdit(JNIEnv* env, jclass, jint edit, jstring text, jint before, jint after) {
+    SystemUi& ui = systemUi();
+    const std::string t = utf8Of(env, text);
+    std::lock_guard<std::mutex> hold(ui.lock);
+    std::vector<android::ImeAction> actions;
+    switch (edit) {
+        case 0: actions = ui.ime.commit(t); break;
+        case 1: actions = ui.ime.compose(t); break;
+        case 2: actions = ui.ime.finishComposing(); break;
+        case 3: actions = ui.ime.deleteAround(before, after); break;
+        case 4: actions = ui.ime.editorAction(); break;
+        default: break;
+    }
+    return deliverIme(env, ui, actions);
+}
+
+// NexusActivity.nativeKeyText: what a key typed (android_ime.h keyText), as text for the window. True if it typed.
+jboolean JNICALL nativeKeyText(JNIEnv*, jclass, jint unicode, jboolean control, jboolean alt, jboolean meta) {
+    const std::string text = android::keyText(uint32_t(unicode), control == JNI_TRUE, alt == JNI_TRUE, meta == JNI_TRUE);
+    if (text.empty()) return JNI_FALSE;
+    SystemUi& ui = systemUi();
+    std::lock_guard<std::mutex> hold(ui.lock);
+    if (ui.app != nullptr) prAppAndroidTextInput(ui.app, PrAppEventKind_Text, {text.data(), text.size()}, {});
+    return JNI_TRUE;
+}
+
+// The window's text input changed (pr/app_android.h PrAppAndroidTextInputFn), on its thread: the activity puts the soft
+// keyboard up or down (NexusActivity.textInput), on its own thread.
+void textInputChanged(void*, bool editing, PrAppTextInputKind, PrRect) {
+    SystemUi& ui = systemUi();
+    if (ui.vm == nullptr || ui.activityClass == nullptr || ui.textInput == nullptr) return;
+    JNIEnv* env = nullptr;
+    if (ui.vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_EDETACHED &&
+            ui.vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+        std::fprintf(stderr, "nexus: the window's thread could not reach Java: the soft keyboard stays as it is\n");
+        return;
+    }
+    env->CallStaticVoidMethod(ui.activityClass, ui.textInput, editing ? JNI_TRUE : JNI_FALSE);
+    if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
 // NexusActivity.nativeInsets: the decor view's insets changed.
@@ -124,12 +225,16 @@ void JNICALL nativeInsets(JNIEnv*, jclass, jint left, jint top, jint right, jint
     handInsets(ui);
 }
 
-// The window opened over `app`, or closed (null): what the activity reports goes to it from now on.
+// The window opened over `app`, or closed (null): what the activity reports goes to it from now on, and its text input
+// comes back.
 void systemUiWindow(PrApp* app) {
     SystemUi& ui = systemUi();
     std::lock_guard<std::mutex> hold(ui.lock);
+    if (ui.app != nullptr && app == nullptr) prAppAndroidSetTextInputFn(ui.app, nullptr, nullptr);
     ui.app = app;
+    if (app != nullptr) prAppAndroidSetTextInputFn(app, textInputChanged, nullptr);
     handInsets(ui);
+    handKeyboard(ui);
 }
 
 // stdout and stderr, which go nowhere in an app, to the system's log: each line read off a pipe on a thread of its own.
@@ -278,6 +383,8 @@ struct App {
     PrRect keyboard{};                      // the frame's on-screen keyboard, as last said in the log
     float keyboardRoom = 0;                 // px of content above the on-screen keyboard this frame; 0: none covers it
     bool framed = false;                    // a frame has begun: the first is said in the log
+    TouchPan pan;                           // a finger's drag as the pan iOS makes of it (touch_pan.h)
+    std::vector<PrAppEvent> panned;         // the events the pan gives in place of one
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
         HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
 };
@@ -378,6 +485,7 @@ bool open(void* context, PrStudioWindow* window) {
         board.initialExtent = {1000, 780};
         board.open = a.urls->handle();
         a.board = std::make_unique<PraxBoard>(board);
+        a.board->setTouchPans(true);
         a.view.board = a.board.get();
         a.host.board = a.board.get();
     }
@@ -419,6 +527,8 @@ void palette(void*, PrStudioWindow* window, const PrAppUserPreferences*, PrKitPa
     *out = prStudioWindowKit(window)->theme.palette;
 }
 
+void take(App& a, PrStudioWindow* window, const PrAppEvent& e);
+
 void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     App& a = appOf(context);
     if (!a.framed) {
@@ -438,7 +548,10 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
             double(f->safeArea.bottom), double(f->safeArea.right), double(f->keyboard.top), double(f->keyboard.bottom));
     a.safeArea = f->safeArea;
     a.keyboard = f->keyboard;
-    a.keyboardRoom = roomAboveKeyboard(f->extent, f->safeArea, f->keyboard);
+    // A hardware keyboard is the input while one is attached (DeviceFacts::hardwareKeyboard): no room is kept for a soft
+    // one, whatever the system reports.
+    a.view.device.hardwareKeyboard = prAppAndroidHardwareKeyboard(prStudioWindowApp(window));
+    a.keyboardRoom = roomAboveKeyboard(f->extent, f->safeArea, f->keyboard, a.view.device.hardwareKeyboard);
     // The form factor (idiom.h): a tablet's from a smaller side of 600 logical pixels, as Android draws the line, else a
     // phone's. Every phone and tablet rule follows from it in shared code, as on iPad and iPhone: a tablet's content
     // stands ui_style.tablet_edge from its sides (promptWidthFor), and on both the AI's replies and the person's messages
@@ -448,24 +561,48 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
     a.view.dialogsAtTop = a.view.windowApp.surface.flags.mobile_top_dialogs;
     a.view.tapEndsEditing = a.view.windowApp.surface.flags.mobile_tap_ends_editing;
     a.host.beginFrame(prStudioWindowKit(window), a.fonts, f->time, f->display);
+    // A finger's coast moves on with the frame (touch_pan.h).
+    a.panned.clear();
+    a.pan.frame(f->time, a.panned);
+    for (const PrAppEvent& e : a.panned) take(a, window, e);
 }
 
-bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
+// An event for the window, as Prax's Studio window gives it: to nexus, and what nexus does not take to the window's ui.
+void take(App& a, PrStudioWindow* window, const PrAppEvent& e) {
+    if (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_PointerDown)
+        a.view.lastInput = e.time;
+    if (!a.host.event(e)) prUiPushEvent(prStudioWindowUi(window), kPrUiViewportMain, &e);
+}
+
+// A finger's drag pans, as Prax's UIKit backend makes it on iOS (touch_pan.h): its pointer events go through the pan,
+// which gives the window Scroll events in their place once the drag passes the slop (View::touchPans says where a
+// finger pans). Everything else reaches nexus as it came.
+bool event(void* context, PrStudioWindow* window, const PrAppEvent* e) {
     auto& a = appOf(context);
-    if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text || e->kind == PrAppEventKind_PointerDown)
-        a.view.lastInput = e->time;
-    return a.host.event(*e);
+    a.panned.clear();
+    a.pan.event(*e, a.view.touchPans(), a.panned);
+    if (a.panned.size() == 1 && a.panned[0].kind == e->kind) {
+        if (e->kind == PrAppEventKind_KeyDown || e->kind == PrAppEventKind_Text || e->kind == PrAppEventKind_PointerDown)
+            a.view.lastInput = e->time;
+        return a.host.event(*e);
+    }
+    const std::vector<PrAppEvent> given = a.panned;
+    for (const PrAppEvent& p : given) take(a, window, p);
+    if (a.pan.coasting()) prAppWindowRequestFrame(prStudioWindowAppWindow(window));
+    return true;
 }
 
 // The window in the part of the viewport the system's bars and the on-screen keyboard leave (keyboard_room.h), as on
 // iOS (main_ios.cpp build).
 void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
+    a.view.menuShown = false;   // the phone's list says again whether it shows (View::touchPans)
     a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
 }
 
 bool laidOut(void* context, PrStudioWindow*) {
-    return windowWantsFrame(appOf(context).view);
+    App& a = appOf(context);
+    return windowWantsFrame(a.view) || a.pan.coasting();
 }
 
 void trace(void* context, const PrStudioWindowFrameTimes* t) {
@@ -702,6 +839,9 @@ extern "C" void android_main(struct android_app* activity) {
     prAppAndroidSetActivity(activity);
     const int status = run(args, dirs);
     prAppAndroidSetActivity(nullptr);
+    // The text input's calls into Java attached this thread (textInputChanged): it leaves before it ends.
+    JNIEnv* env = nullptr;
+    if (native->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) native->vm->DetachCurrentThread();
     if (status != 0) {
         std::fprintf(stderr, "nexus: stopped (status %d)\n", status);
         ANativeActivity_finish(native);
@@ -721,11 +861,26 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
     }
     static const JNINativeMethod methods[] = {
         {"nativeInsets", "(IIIII)V", reinterpret_cast<void*>(nativeInsets)},
+        {"nativeHardwareKeyboard", "(Z)V", reinterpret_cast<void*>(nativeHardwareKeyboard)},
+        {"nativeImeStart", "()V", reinterpret_cast<void*>(nativeImeStart)},
+        {"nativeImeEdit", "(ILjava/lang/String;II)[I", reinterpret_cast<void*>(nativeImeEdit)},
+        {"nativeKeyText", "(IZZZ)Z", reinterpret_cast<void*>(nativeKeyText)},
     };
     if (env->RegisterNatives(activity, methods, sizeof methods / sizeof methods[0]) != JNI_OK) {
         env->ExceptionClear();
         __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity's natives could not be registered");
         return JNI_ERR;
+    }
+    SystemUi& ui = systemUi();
+    {
+        std::lock_guard<std::mutex> hold(ui.lock);
+        ui.vm = vm;
+        ui.activityClass = static_cast<jclass>(env->NewGlobalRef(activity));
+        ui.textInput = env->GetStaticMethodID(activity, "textInput", "(Z)V");
+        if (ui.textInput == nullptr) {
+            env->ExceptionClear();
+            __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity has no textInput(boolean): no soft keyboard");
+        }
     }
     env->DeleteLocalRef(activity);
     return JNI_VERSION_1_6;
