@@ -385,21 +385,12 @@ jobs:
           NEXUS_WALL_REPORT: '1'
           NEXUS_WALL_FRESH_PROFILE: '1'
           NEXUS_WALL_RUN: ${{ matrix.run }}
-        # Where this runner's own login reaches hulk, ssh there must work from the sandbox too, and from there no
-        # login back to this machine. A runner with no login to hulk fails the job by name (the rest of the wall still
-        # runs first): no probe is ever skipped.
+        # The ssh probe needs no login to another machine: it goes out to GitHub's sshd, and in to an sshd the test
+        # starts itself on 127.0.0.1 (test/local-sshd.ts).
         run: |
-          if ssh -o BatchMode=yes -o ConnectTimeout=5 hulk true 2>/dev/null; then
-            export NEXUS_WALL_SSH_HOST=hulk NEXUS_WALL_SSH_BACK="$(hostname -s)"
-            ssh_out=ran
-          else
-            echo "::error title=ssh-out probe::no login to hulk from $(hostname -s) as $(id -un): the token wall's ssh-out probe cannot run, and no probe is skipped; the fleet gives this runner's login a key for hulk"
-            ssh_out=missing
-          fi
           # Separate runner workspaces still share /tmp/.mcp.json during SDK setup.
           # Serialize just this test on each Linux host, including across workflow runs.
           flock "$HOME/.cache/nexus-ci/claude-wall.lock" npm run test:functional
-          [ "$ssh_out" = ran ]
 
   # The WSL2 terminal and link tests (wsl2-terminal and wsl2-link below), built with MSVC on a fleet Windows runner
   # (captain's Windows side) as windows.yml's windows job builds them (.github/actions/windows-build, the runner's own build
@@ -973,19 +964,10 @@ jobs:
         env:
           NEXUS_WALL_REPORT: '1'
           NEXUS_WALL_RUN: ${{ matrix.run }}
-        # Where this runner's own login reaches hulk, ssh there must work from the sandbox too, and from there no
-        # login back to this machine. A runner with no login to hulk fails the job by name (the rest of the wall still
-        # runs first): no probe is ever skipped.
+        # The ssh probe needs no login to another machine: it goes out to GitHub's sshd, and in to an sshd the test
+        # starts itself on 127.0.0.1 (test/local-sshd.ts).
         run: |
-          if ssh -o BatchMode=yes -o ConnectTimeout=5 hulk true 2>/dev/null; then
-            export NEXUS_WALL_SSH_HOST=hulk NEXUS_WALL_SSH_BACK="$(hostname -s)"
-            ssh_out=ran
-          else
-            echo "::error title=ssh-out probe::no login to hulk from $(hostname -s) as $(id -un): the token wall's ssh-out probe cannot run, and no probe is skipped; the fleet gives this runner's login a key for hulk"
-            ssh_out=missing
-          fi
           npm run test:functional
-          [ "$ssh_out" = ran ]
 
   # The macOS Release build, with Prax's ThinLTO, and its unit and functional tests, on the fleet Mac with no time
   # limit: ci.yml builds Debug per pull request (no LTO, whose link alone took about 36 s on a hosted runner). The frame
@@ -1507,14 +1489,9 @@ jobs:
           NEXUS_WALL_REPORT: '1'
           NEXUS_WALL_FRESH_PROFILE: '1'
           NEXUS_WALL_RUN: ${{ matrix.run }}
-        # Where this runner's own login reaches hulk, ssh there must work from the sandbox too, and from there no
-        # login back to this machine; a runner with no fleet login skips that probe.
+        # The ssh probe needs no login to another machine: it goes out to GitHub's sshd, and in to an sshd the test
+        # starts itself on 127.0.0.1 (test/local-sshd.ts).
         run: |
-          if ssh -o BatchMode=yes -o ConnectTimeout=5 hulk true 2>/dev/null; then
-            export NEXUS_WALL_SSH_HOST=hulk NEXUS_WALL_SSH_BACK="$(hostname -s)"
-          else
-            echo "no login to hulk from $(hostname -s) as $(id -un): the ssh-out probe is skipped"
-          fi
           # Separate runner workspaces still share /tmp/.mcp.json during SDK setup.
           # Serialize just this test on each Linux host, including across workflow runs.
           flock "$HOME/.cache/nexus-ci/claude-wall.lock" npm run test:functional
