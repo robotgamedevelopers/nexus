@@ -1688,6 +1688,114 @@ class RecordedGrokAgents(unittest.TestCase):
         self.assertEqual(self.changes("leave"), [1])
 
 
+class RecordedGrokGoals(unittest.TestCase):
+    """backends.grok_goal over Grok 1.0.92's ACP recordings (fixtures/grok-1.0.92-goal.json and
+    grok-1.0.92-goal-pause.json). A goal line comes only from goal_updated: active or user_paused sets
+    the objective, cleared or complete clears it. budget_limited, status text and the typed prompt do
+    not. A pause prompt does not pause; session/cancel does."""
+
+    OBJECTIVE = "Reply with the single word done."
+
+    def walk(self, name):
+        recorded = json.loads((HERE / "fixtures" / name).read_text())
+        shown = None
+        changes, lines, ignored = [], [], []
+        pause_at = cancel_at = None
+        for index, item in enumerate(recorded["wire"]):
+            if not isinstance(item, list) or len(item) < 3:
+                continue
+            obj = item[2]
+            if isinstance(obj, str):
+                if "/goal pause" in obj and pause_at is None:
+                    pause_at = index
+                if "session/cancel" in obj and cancel_at is None:
+                    cancel_at = index
+                continue
+            if not isinstance(obj, dict):
+                continue
+            method, params = obj.get("method"), obj.get("params") if isinstance(obj.get("params"), dict) else {}
+            if method == "session/prompt":
+                prompt = params.get("prompt")
+                text = ""
+                if isinstance(prompt, list) and prompt and isinstance(prompt[0], dict):
+                    text = prompt[0].get("text") or ""
+                if isinstance(text, str) and text.startswith("/goal pause") and pause_at is None:
+                    pause_at = index
+            if method == "session/cancel" and cancel_at is None:
+                cancel_at = index
+            report = backends.grok_goal(method, params)
+            update = params.get("update") if isinstance(params.get("update"), dict) else {}
+            if update.get("sessionUpdate") == "goal_updated" and report is None:
+                ignored.append(update.get("status"))
+            if report is None:
+                continue
+            lines.append((index, report, update.get("status")))
+            nxt = report["text"] if report["state"] == "set" else None
+            if nxt != shown:
+                shown = nxt
+                changes.append(("set", shown) if shown is not None else ("cleared",))
+        return {"changes": changes, "lines": lines, "ignored": ignored, "pause_at": pause_at, "cancel_at": cancel_at}
+
+    def test_a_soft_budget_holds_until_clear(self):
+        walked = self.walk("grok-1.0.92-goal.json")
+        self.assertEqual(walked["changes"], [("set", self.OBJECTIVE), ("cleared",)])
+        self.assertEqual(walked["ignored"], ["budget_limited"])
+        self.assertGreater(sum(status == "active" for _, _, status in walked["lines"]), 1)
+        self.assertEqual([status for _, _, status in walked["lines"] if status != "active"], ["cleared"])
+
+    def test_pause_waits_for_cancel_and_complete_clears(self):
+        walked = self.walk("grok-1.0.92-goal-pause.json")
+        self.assertEqual(walked["changes"], [("set", self.OBJECTIVE), ("cleared",)])
+        self.assertEqual(walked["ignored"], [])
+        self.assertLess(walked["pause_at"], walked["cancel_at"])
+        self.assertFalse(any(status == "user_paused" for index, _, status in walked["lines"] if index < walked["cancel_at"]))
+        self.assertTrue(any(status == "user_paused" for index, _, status in walked["lines"] if index > walked["cancel_at"]))
+        self.assertIn("complete", [status for _, _, status in walked["lines"]])
+        self.assertEqual(walked["lines"][-1][2], "cleared")
+
+    def test_other_statuses_and_shapes_write_nothing(self):
+        def note(status, **extra):
+            update = {"sessionUpdate": "goal_updated", "status": status, "objective": self.OBJECTIVE}
+            update.update(extra)
+            return "_x.ai/session_notification", {"sessionId": "s", "update": update}
+
+        self.assertIsNone(backends.grok_goal(*note("budget_limited")))
+        self.assertIsNone(backends.grok_goal(*note("active", objective="")))
+        self.assertIsNone(backends.grok_goal(*note("active", objective=None)))
+        self.assertEqual(backends.grok_goal(*note("user_paused")), {"state": "set", "text": self.OBJECTIVE})
+        self.assertEqual(backends.grok_goal(*note("complete")), {"state": "cleared"})
+        self.assertEqual(backends.grok_goal(*note("cleared", objective="")), {"state": "cleared"})
+        self.assertIsNone(backends.grok_goal("session/prompt", {"prompt": [{"type": "text", "text": "/goal " + self.OBJECTIVE}]}))
+        self.assertIsNone(backends.grok_goal("session/update", {"update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Goal token budget reached"}}}))
+        self.assertIsNone(backends.grok_goal("_x.ai/session_notification", {"update": "text"}))
+        self.assertIsNone(backends.grok_goal("_x.ai/session_notification", None))
+
+    def test_the_turn_handler_reports_only_its_sessions_goal(self):
+        class Turn:
+            def __init__(self, harness):
+                self.harness, self.sid, self.agents, self.lines = harness, "s", None, []
+
+            def goal(self, state, text=""):
+                self.lines.append((state, text))
+
+        turn = Turn("grok")
+        update = backends.acp_update(turn)
+        update("_x.ai/session_notification", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "active", "objective": self.OBJECTIVE}})
+        update("_x.ai/session_notification", {"sessionId": "other", "update": {
+            "sessionUpdate": "goal_updated", "status": "cleared", "objective": ""}})
+        update("_x.ai/session_notification", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "budget_limited", "objective": self.OBJECTIVE}})
+        update("_x.ai/session_notification", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "complete", "objective": self.OBJECTIVE}})
+        self.assertEqual(turn.lines, [("set", self.OBJECTIVE), ("cleared", "")])
+        other = Turn("antigravity")
+        backends.acp_update(other)("_x.ai/session_notification", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "active", "objective": self.OBJECTIVE}})
+        self.assertEqual(other.lines, [])
+
+
 class AntigravityAgentCount(unittest.TestCase):
     """backends.AntigravityAgents over Antigravity's ACP updates for its invoke_subagent and manage_subagents tools."""
 

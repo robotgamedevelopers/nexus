@@ -39,7 +39,8 @@ struct Responder : sync::Responder {
         ++effects;
     }
 };
-// A driver per harness kind (docs/goals.md, "Per harness"): "claude" has a native goal, every other harness the text.
+// A driver per harness kind (docs/goals.md, "Per harness"): "claude" and "grok" have a native goal, every other
+// harness the text.
 // `admit` false: the send is refused with a notice, as Drivers refuses one for an AI with no driver.
 struct HarnessResponder : sync::Responder {
     bool admit = true;
@@ -58,7 +59,9 @@ struct HarnessResponder : sync::Responder {
     void configured(sync::SessionId, const sync::SessionInfo&) override {}
     void sent(sync::SessionId, bool) override {}
     bool admitted() const override { return last; }
-    std::string nativeGoal(const sync::SessionInfo& info) const override { return info.harness == "claude" ? "/goal" : ""; }
+    std::string nativeGoal(const sync::SessionInfo& info) const override {
+        return info.harness == "claude" || info.harness == "grok" ? "/goal" : "";
+    }
 };
 struct Fixture {
     Store store;
@@ -177,13 +180,13 @@ void checks() {
     }
 
     // Per harness (Glenn, 2026-12-02: "Per-harness. Goals are supposed to use the native goal support, and only do it
-    // via text, if the harness doesn't have goal"). Native first: Claude's own /goal goes to it, the goal shows only
-    // once the harness says it holds it, and Nexus never repeats it.
-    {
+    // via text, if the harness doesn't have goal"). Native first: Claude's and Grok's own /goal goes to the harness,
+    // the goal shows only once the harness says it holds it, and Nexus never repeats it.
+    for (const auto* harness : {"claude", "grok"}) {
         HarnessResponder r;
-        Fixture n("claude"); n.drive(r);
+        Fixture n(harness); n.drive(r);
         CHECK(n.command("/goal tests pass") && n.lastPerson() == "/goal tests pass" && n.sends() == 1);
-        CHECK(n.info().goal.empty());                   // not shown before Claude said it holds it
+        CHECK(n.info().goal.empty());                   // not shown before the harness said it holds it
         CHECK(n.hub->goalReported(1, "set", "tests pass", ""));
         CHECK(n.info().goal == "tests pass" && n.info().goalNextMs == 0);
         n.now += 20 * sync::Hub::kGoalIntervalMs;
@@ -211,7 +214,7 @@ void checks() {
     }
     // The goal set on 2026-12-02 shown in gold while nothing held it: a goal whose delivery the driver refused is not
     // shown, and a notice says so. Red with Hub::applyMessage's admitted() check removed.
-    for (const auto* harness : {"codex", "claude"}) {
+    for (const auto* harness : {"codex", "claude", "grok"}) {
         HarnessResponder r; r.admit = false;
         Fixture d(harness); d.drive(r);
         d.command("/goal dropped");
@@ -219,7 +222,9 @@ void checks() {
         CHECK(d.last().find("The goal was not set") != std::string::npos);
         d.now += sync::Hub::kGoalIntervalMs; CHECK(!d.hub->serveGoals());
         r.admit = true;
-        CHECK(d.command("/goal delivered") && (std::string(harness) == "claude" || d.info().goal == "delivered"));
+        const bool native = std::string(harness) == "claude" || std::string(harness) == "grok";
+        CHECK(d.command("/goal delivered"));
+        CHECK(native ? d.info().goal.empty() : d.info().goal == "delivered");
     }
 
     store::MemFs fs;
