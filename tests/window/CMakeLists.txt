@@ -277,9 +277,9 @@ add_test(NAME foreground_unit COMMAND nexus_foreground_tests)
 set_tests_properties(foreground_unit PROPERTIES LABELS unit)
 
 # The foreground process of a real pseudoterminal, on macOS (sysctl) and Linux (/proc): real processes and real time.
-# Windows' is read through WSL2 in wsl2_terminal. Not on iOS: the system starts no process for an app, and iOS has no
-# terminal tabs (docs/ios.md, "What iOS leaves out, by design").
-if(NOT WIN32 AND NOT NEXUS_IOS)
+# Windows' is read through WSL2 in wsl2_terminal. Not on iOS or Android: the system starts no process for an app, and
+# neither has terminal tabs (docs/ios.md, "What iOS leaves out, by design"; src/build_parts.h).
+if(NOT WIN32 AND NOT NEXUS_IOS AND NOT NEXUS_ANDROID)
     add_executable(nexus_foreground_functional foreground_functional.cpp)
     target_compile_options(nexus_foreground_functional PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_foreground_functional PRIVATE nexus_foreground)

@@ -48,7 +48,7 @@ endif()
 # The crate's own unit tests (lib.rs `mod tests`) are compiled with the archive, so the test (policy_unit_native)
 # only runs them. A cross build has no host to run them on.
 set(policy_native_tests)
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if(NOT CMAKE_CROSSCOMPILING)
     set(policy_native_tests
         COMMAND "${CMAKE_COMMAND}" -E env ${policy_cargo_env} "${NEXUS_CARGO}" test --release --locked --lib --no-run
             --manifest-path "${policy_crate}/Cargo.toml" --target-dir "${policy_cargo_target}")
@@ -83,6 +83,9 @@ target_compile_options(nexus_policy PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_policy PRIVATE nexus_policy_runtime prax::json)
 if(APPLE)
     target_link_libraries(nexus_policy PRIVATE "-framework Security" "-framework CoreFoundation" "-liconv")
+elseif(ANDROID)
+    # bionic has the threads in its libc: there is no libpthread.
+    target_link_libraries(nexus_policy PRIVATE dl m)
 elseif(WIN32)
     target_link_libraries(nexus_policy PRIVATE bcrypt ntdll userenv ws2_32 advapi32 synchronization)
 else()

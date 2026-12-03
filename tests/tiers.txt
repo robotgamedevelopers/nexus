@@ -8,6 +8,12 @@
 sync_unit                                   nightly  ALWAYS              # 12.7 s macOS Debug, 3.0 s Linux, 2.4 s Windows
 accounts_unit_ais_cap                       nightly  ALWAYS              # 1.05 s macOS Debug
 
+# Android's unit tests run through qemu's user mode (cmake/android.cmake), several times slower than on the machine:
+# these took 10 s or more there (amd-1, 2026-12-03), so in an Android build they run in the nightly.
+scanner_glow_unit                           nightly  NEXUS_ANDROID       # 43.9 s through qemu
+sync_unit_queue_frames_ten_mib_to_a_reconnecting_window nightly NEXUS_ANDROID  # 11.8 s through qemu
+sync_unit_queue_frames_ten_mib_to_a_fresh_window nightly NEXUS_ANDROID  # 9.7 s through qemu
+
 # The happy path of each feature, end to end, on every pull request.
 link_e2e_loopback                           pr       NEXUS_LINK          # connect: nexus-server over ssh, one round trip
 ais_functional_normal                       pr       NEXUS_SERVER_PARTS  # a session turn with an AI
@@ -57,7 +63,7 @@ policy_unit_stale_bundle_applied            pr       NEXUS_POLICY_TOOL_TESTS    
 policy_unit_quit                            pr       NEXUS_POLICY_TOOL_TESTS            # /quit quits the client only, through the shipped policy
 policy_unit_close                           pr       NEXUS_POLICY_TOOL_TESTS            # /close asks, then closes the session through the server
 policy_unit_take_queue                      pr       NEXUS_POLICY_TOOL_TESTS            # an empty Enter takes the queue only with a turn open and prompts queued
-policy_unit_native                          pr       NEXUS_POLICY_TOOL_TESTS            # the policy reader compiles a rejected input once, until the files change
+policy_unit_native                          pr       NEXUS_POLICY_NATIVE_TESTS          # the policy reader compiles a rejected input once, until the files change
 client_lock_unit                            pr       ALWAYS              # the client lock's rules (no content without the owner's authentication)
 sync_unit_credit_checks                     pr       ALWAYS              # the credits check at a switch: ready, out with its account and reset, unknown, scrubbing, reuse, reset
 window_lock_unit                            pr       NEXUS_WINDOW        # the client lock's window gate, over the fake authenticator
