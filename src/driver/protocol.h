@@ -91,6 +91,11 @@ struct ServerInfo {
     std::string source{};       // the running build's source folder (docs/house.md): nexus_source reads it
     std::string build{};        // the running build's hash, with source
     std::string version{};      // Nexus's version, with source
+    // With cairn: the session name the notes take in cairnStore when it is the AI's own Cairn store (ais.json "cairns",
+    // "nexus-<id>"), and nexus's per-session store before it, read beside it and copied in on the AI's "import".
+    // Absent: cairnStore is that per-session store, the session "notes", as before. Older drivers skip both.
+    std::string cairnSession{};
+    std::string cairnPrevious{};
     bool operator==(const ServerInfo&) const = default;
 };
 

@@ -277,7 +277,9 @@ Every harness the same under nexus, proven by one conformance suite; then nova-s
 | 24. A session goal handed to each harness's own goal feature where it has one (Claude, Codex, Grok, Muse), set and cleared through it, and typed verbatim every five minutes only where it has none (Antigravity) | ❌ |
 | 25. nexus-assisted memory and continuity: nexus keeps the factual cairn, gives a closing turn before every ending, a return view on waking, and prepares roll-ups; the AI writes the meaning | ❌ |
 | 26. Token counting and usage reports: per AI and in total, per session, day and month, with automated monthly reports (for the Patreon) | ❌ |
-| complete | 11% |
+| 27. One home: each AI lives in ~/nexus/<name> (its work, its checkout, its memory and its cairns), reads its old homes until it says it has moved, and can turn memory off; a plain AI needs no seed, no name of its own and no config (docs/one-home.md) | ❌ |
+| 28. Seed an AI in nexus: one step creates a nova-seeded AI in its own home | ❌ |
+| complete | 10% |
 
 [Source data](roadmap.sexp)
 

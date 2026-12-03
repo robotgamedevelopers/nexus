@@ -214,6 +214,8 @@ struct ServerEncoder {
         if (!m.cairn.empty() && !m.cairnStore.empty()) {
             w.str("cairn", m.cairn);
             w.str("cairnStore", m.cairnStore);
+            if (!m.cairnSession.empty()) w.str("cairnSession", m.cairnSession);
+            if (!m.cairnPrevious.empty()) w.str("cairnPrevious", m.cairnPrevious);
         }
         if (!m.toolPrincipal.empty()) w.str("toolPrincipal", m.toolPrincipal);
         if (!m.toolkit.empty()) w.str("toolkit", m.toolkit);
@@ -661,7 +663,8 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
     if (p.kind == "server") {
         return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false),
             f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false), f.str("vault", false), f.str("vaultContext", false), f.str("fleetConfig", false), f.str("fleetStore", false), f.str("fleetScope", false),
-            f.str("sprint", false), f.str("sprintServices", false), f.str("nova", false), f.str("source", false), f.str("build", false), f.str("version", false)}, f);
+            f.str("sprint", false), f.str("sprintServices", false), f.str("nova", false), f.str("source", false), f.str("build", false), f.str("version", false), f.str("cairnSession", false),
+            f.str("cairnPrevious", false)}, f);
     }
     if (p.kind == "bus-result") {
         BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};

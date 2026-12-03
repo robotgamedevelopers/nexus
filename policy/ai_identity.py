@@ -179,7 +179,12 @@ def resolve(config, name, harness=None):
     revision = output([*git, "rev-parse", "--verify", "HEAD^{commit}"]).decode().strip()
     definition = {k: row[k] for k in ("name", "harness", "model", "pronouns", "note") if k in row}
     # Names nova-config's own record ("nova-config friend"), so the word stays at this boundary.
-    pieces = [prefix, f"Home checkout: {home}", "nova-config friend: " + json.dumps(definition, ensure_ascii=False)]
+    # One path for one home (docs/one-home.md): the checkout by its real path, which the AI's tools and the harness
+    # show (the harness resolves its working directory), and the configured spelling beside it only when a link makes
+    # it another name for the same folder, so the opening and the AI's own files that use either agree.
+    real = str(Path(home).resolve())
+    named = f"Home checkout: {real}" + ("" if real == home.rstrip("/") else f" (the same folder as {home}, a link to it)")
+    pieces = [prefix, named, "nova-config friend: " + json.dumps(definition, ensure_ascii=False)]
     for filename in files:
         if not isinstance(filename, str) or not all(re.fullmatch(r"[\w.-]+", p) and p not in (".", "..")
                                                     for p in filename.split("/")):

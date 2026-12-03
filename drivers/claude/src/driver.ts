@@ -95,6 +95,7 @@ export interface HarnessStart {
     noSandbox?: boolean;
     keepsOut: string[];                 // and kept out of these too (--keep-out <dir>; wall.ts limitOf)
     memoryDir?: string;                 // the AI's own memory, whatever the account (--memory-dir; memory.ts)
+    noMemory?: boolean;                 // memory off for the AI: Claude neither reads nor writes one (--no-memory)
     cairn?:() => SessionToolContext | undefined;
     vault?: () => VaultContext | undefined;
     fleetConfig?: () => ReserveContext | undefined;
@@ -197,12 +198,13 @@ export interface Arguments {
     keepsOut?: string[];                // from the server, with --limit: more directories it is kept out of (--keep-out)
     check?: boolean;                    // from the server: check that the driver can start, then exit (check.ts)
     memoryDir?: string;                 // from the server: the AI's memory directory, the same on every account (memory.ts)
+    noMemory?: boolean;                 // from the server: memory is off for the AI (ais.json "memory": false; memory.ts)
 }
 
 /** What the driver's hello lists: the limit, peer messaging, steering, settled turns and --check (docs/driver-protocol.md). */
 export const kFeatures = ['limit', 'native-bus', 'steer', 'settled', 'check'] as const;
 
-const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd, --keep-out <dir> and --memory-dir <dir>, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
+const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd, --keep-out <dir> and --memory-dir <dir> or --no-memory, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
     + '--account <name> (required), --model <model>, --effort <' + kEffortLevels.join('|') + '>, --setting-sources <user,project,local> and '
     + '--claude <path of a claude executable>; --check (from the server) checks that the driver can start, and exits';
 
@@ -213,6 +215,11 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
         const name = argv[i];
         if (name === "--no-sandbox") { a.noSandbox = true; continue; }
         if (name === '--check') { a.check = true; continue; }
+        if (name === '--no-memory') {
+            if (a.memoryDir !== undefined) return { error: '--no-memory and --memory-dir are both given; the server gives one' };
+            a.noMemory = true;
+            continue;
+        }
         const value = argv[i + 1];
         if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir'].includes(name ?? '')) {
             return { error: `unknown or incomplete argument ${name ?? ''}; ${kUsage}` };
@@ -243,6 +250,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
                 break;
             case '--memory-dir':
                 // One directory, absolute, not the root, and nothing the sandbox would read as a pattern.
+                if (a.noMemory === true) return { error: '--no-memory and --memory-dir are both given; the server gives one' };
                 if (a.memoryDir !== undefined || !isAbsolute(value) || value === '/' || hasWildcard(value)) {
                     return { error: `--memory-dir ${value} is not one absolute directory other than / without wildcard characters` };
                 }
@@ -840,6 +848,7 @@ export class Driver {
         if (this.args.gitRemote) start.gitRemote = this.args.gitRemote;
         if (this.args.readDirs) start.readDirs = this.args.readDirs;
         if (this.args.memoryDir) start.memoryDir = this.args.memoryDir;
+        if (this.args.noMemory) start.noMemory = true;
         if (resume === undefined) {
             start.sessionId = this.host.newSessionId();
         } else {
@@ -1117,7 +1126,8 @@ export class Driver {
                 } else {
                     this.sawServer = true;
                     this.reserve = m.reserve && m.reserveContext ? {helper: m.reserve, store: m.reserveContext, ...(m.toolPrincipal ? {principal: m.toolPrincipal, project:this.args.cwd} : {})} : undefined;
-                    this.cairn = m.cairn && m.cairnStore ? {helper: m.cairn, store: m.cairnStore} : undefined;
+                    this.cairn = m.cairn && m.cairnStore ? {helper: m.cairn, store: m.cairnStore,
+                        ...(m.cairnSession ? {args: [m.cairnSession, ...(m.cairnPrevious ? [m.cairnPrevious] : [])]} : {})} : undefined;
                     this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal, project: this.args.cwd, ...(m.fleetScope ? {scope:m.fleetScope} : {})} : undefined;
                     this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext, project: this.args.cwd} : undefined;
                     this.sprint = m.sprint && m.sprintServices && m.toolPrincipal ? {helper: m.sprint, principal: m.toolPrincipal, services: m.sprintServices, project: this.args.cwd, ...(this.args.noSandbox ? {admin: true} : {})} : undefined;

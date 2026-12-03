@@ -1787,3 +1787,14 @@ target_link_libraries(github_call_test PRIVATE nexus_github_call)
 target_compile_options(github_call_test PRIVATE ${warnings})
 add_test(NAME server_unit_github_call COMMAND github_call_test)
 set_tests_properties(server_unit_github_call PROPERTIES LABELS unit TIMEOUT 30)
+
+# One home (src/server/one_home.h, docs/one-home.md): the plan `nexus-server home` follows through a fake disk (unit),
+# and `home make`, `moved` and `plan` on a real disk in the test's own directory, with git on a local repository
+# (functional: no network).
+add_executable(one_home_test one_home_test.cpp ${PROJECT_SOURCE_DIR}/src/server/one_home_command.cpp)
+target_link_libraries(one_home_test PRIVATE nexus_one_home nexus_config_repo)
+target_compile_options(one_home_test PRIVATE ${warnings})
+add_test(NAME server_unit_one_home COMMAND one_home_test unit)
+set_tests_properties(server_unit_one_home PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME server_functional_one_home COMMAND one_home_test functional)
+set_tests_properties(server_functional_one_home PROPERTIES LABELS functional TIMEOUT 120)

@@ -1290,6 +1290,46 @@ void testLimit() {
         uo = us.setKeepsOut({"/data", "/net"}, kStart + 2);   // unlimited: nothing to tighten
         CHECK(uo.commands.empty() && us.phase() == Phase::Working);
     }
+
+    // The old homes (ais.json "old_homes", docs/one-home.md): each given to a limited driver as --read-dir, never to an
+    // unlimited one. One taken away while a turn runs is a tightening: the turn is stopped now, and the next starts
+    // without it (models/OneHome.tla NeverWider). One added waits for the turn's end, then the driver is ended.
+    {
+        Config rc = config();
+        rc.limited = true;
+        rc.reads = {"/old/a", "/old/b"};
+        Output ro;
+        Supervisor rs(rc, {}, kStart, &ro);
+        ro = rs.prompt("one", kStart);
+        CHECK(hasArgs(ro, {"--limit", "cwd", "--read-dir", "/old/a", "--read-dir", "/old/b"}));
+        rs.message(Hello{1, "h", {"limit"}}, kStart + 1);
+        ro = rs.setReads({"/old/b"}, kStart + 2);
+        CHECK(rs.phase() == Phase::Stopping && ro.commands.size() == 1 &&
+              contains(ro.commands[0].line, "\"kind\":\"stop\"") && !ro.effects.empty() &&
+              contains(ro.effects[0].text, "old homes"));
+        ro = rs.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(ended(rs, ro));
+        ro = rs.exited("exited with status 0", kStart + 4);     // started again for the prompt to go on
+        CHECK(hasArgs(ro, {"--read-dir", "/old/b"}) && !ro.commands.empty());
+        CHECK(!ro.commands.empty() &&
+              std::find(ro.commands[0].argv.begin(), ro.commands[0].argv.end(), "/old/a") == ro.commands[0].argv.end());
+        rs.message(Hello{1, "h", {"limit"}}, kStart + 6);
+        ro = rs.setReads({"/old/b", "/old/c"}, kStart + 7);
+        CHECK(ro.commands.empty() && rs.phase() == Phase::Working);
+        ro = rs.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 8);
+        CHECK(ended(rs, ro) && rs.retiring());
+
+        Config uc = config();
+        uc.reads = {"/old/a"};
+        Output uo;
+        Supervisor us(uc, {}, kStart, &uo);
+        uo = us.prompt("one", kStart);
+        CHECK(std::find(uo.commands[0].argv.begin(), uo.commands[0].argv.end(), "--read-dir") ==
+              uo.commands[0].argv.end());
+        us.message(Hello{1, "h"}, kStart + 1);
+        uo = us.setReads({}, kStart + 2);    // unlimited: nothing was granted, nothing to tighten
+        CHECK(uo.commands.empty() && us.phase() == Phase::Working);
+    }
 }
 
 // ---- the credential, errors, the session ----

@@ -1296,3 +1296,29 @@ foreach(seed 1 2 3)
     tlc_test(tlc_config_journal_trace_seed_${seed} ConfigJournalTrace ConfigJournalTrace.cfg pass SEED ${seed}
              STEPS 300 CONFIGWALK)
 endforeach()
+
+# One home (models/OneHome.tla, docs/one-home.md): an AI's memory is one directory on every account and across every
+# restart, and a driver never reads an old home the server no longer grants; its reversed witnesses, a grant taken
+# away that leaves the driver reading it, and a memory per account.
+tlc_test(tlc_one_home_spec OneHome OneHome.cfg pass)
+tlc_test(tlc_one_home_keep_read_rejected OneHome witnesses/WOneHomeKeepRead.cfg invariant PROPERTY NeverWider)
+tlc_test(tlc_one_home_memory_per_account_rejected OneHome witnesses/WOneHomeMemoryPerAccount.cfg invariant
+         PROPERTY MemorySame)
+# Bound to the code: the Supervisor's walks (one_home_walk: prompts, turns, account switches, restarts, old homes
+# dropped, added and let go of, syncs), each a behaviour of the spec; a sync that leaves the driver, and a memory per
+# account, rejected.
+if(NEXUS_SERVER_PARTS)
+    add_executable(one_home_walk one_home_walk.cpp)
+    target_link_libraries(one_home_walk PRIVATE nexus_supervisor)
+    target_compile_options(one_home_walk PRIVATE ${warnings})
+    add_dependencies(model_checks one_home_walk)
+endif()
+foreach(seed 1 2 3)
+    tlc_test(tlc_one_home_trace_seed_${seed} OneHomeTrace OneHomeTrace.cfg pass
+             SIMPLEWALK one_home_walk DATA OneHomeTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault keep-read memory)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_one_home_trace_faulty_${name}_rejected OneHomeTrace OneHomeTrace.cfg deadlock
+             SIMPLEWALK one_home_walk DATA OneHomeTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()

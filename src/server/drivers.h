@@ -354,6 +354,10 @@ private:
     bool limitedOf(const sync::SessionInfo& info) const;
     bool adminOf(const sync::SessionInfo& info) const;
     std::vector<std::string> keepsOut() const;
+    // The old homes the AI may still read (docs/one-home.md): its ais.json "old_homes", less those its home's
+    // .old-homes-done names, and only those that are directories now (a driver refuses a read directory not there).
+    // None for a harness whose driver does not take --read-dir (home.h takesReadDirs).
+    std::vector<std::string> readsOf(const std::string& aiName, const std::string& harness) const;
     // The process wall's variables for a driver started now (policy/host.h kWallReadVariable, kWallWriteVariable):
     // the server policy's lists for this machine's AIs, narrowed to the session's own directory for every driver, limited or not
     // (policy::limitedWall). Empty lists, never wider ones, when the policy fails.

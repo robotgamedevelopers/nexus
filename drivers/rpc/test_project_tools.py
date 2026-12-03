@@ -933,6 +933,20 @@ class Cairn(unittest.IsolatedAsyncioTestCase):
                     writer.close()
                     await writer.wait_closed()
 
+    @unittest.skipUnless(os.getenv("NEXUS_TEST_CAIRN"), "requires built Cairn helper")
+    def test_notes_come_home_to_the_ais_own_store(self):
+        # docs/one-home.md: the session's name in the AI's own store and nexus's previous store follow the store.
+        from nexus_rpc import cairn_tool
+        helper = os.environ["NEXUS_TEST_CAIRN"]
+        with tempfile.TemporaryDirectory() as root:
+            previous, own = str(Path(root) / "server" / "7"), str(Path(root) / "home" / "cairns")
+            self.assertFalse(cairn_tool.call((helper, previous), {"action": "append", "entry": "old", "text": "before"})["isError"])
+            context = (helper, own, "nexus-7", previous)
+            self.assertFalse(cairn_tool.call(context, {"action": "append", "entry": "new", "text": "at home"})["isError"])
+            self.assertTrue((Path(own) / "entries" / "nexus-7" / "new.json").is_file())
+            self.assertEqual(cairn_tool.call(context, {"action": "receipt", "entry": "old"})["content"][0]["text"], "before")
+            self.assertIn("Copied 1", cairn_tool.call(context, {"action": "import"})["content"][0]["text"])
+
 
 class Reserve(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(os.getenv("NEXUS_TEST_RESERVE"), "requires built reservation helper")

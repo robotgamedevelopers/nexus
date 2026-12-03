@@ -33,6 +33,7 @@
 #include "policy/limits.h"
 #include "policy/stale.h"
 #include "server/ai_health.h"
+#include "server/one_home.h"
 #include "server/ai_readiness.h"
 #include "server/builds.h"
 #include "server/bus_inbox.h"
@@ -2852,6 +2853,16 @@ bool validClientId(const std::string& id) {
 }
 
 void readinessAfterApply(const Paths& p);
+
+int home(const Paths& p, const std::vector<std::string>& args) {
+    ServerSettings settings;
+    std::string why;
+    if (!readConfig(p.config, &settings, &why)) {
+        std::fprintf(stderr, "nexus-server: home: %s\n", why.c_str());
+        return 1;
+    }
+    return homeCommand(p, args, serverMachine(settings.machine, hostName()));
+}
 
 int config(const Paths& p, const std::vector<std::string>& args) {
     signal(SIGPIPE, SIG_IGN);

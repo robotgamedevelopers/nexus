@@ -161,7 +161,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
         catalogText = undefined;
     }
     const model = startModel(start.model, catalogText);
-    const memorySettings = withMemory(wall?.settings, start.memoryDir);
+    const memorySettings = withMemory(wall?.settings, start.memoryDir, start.noMemory === true);
     const stream = query({
         prompt: start.prompts,
         options: {

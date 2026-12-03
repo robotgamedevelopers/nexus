@@ -42,6 +42,14 @@ for this nexus session. Drivers use this pair when exposing `nexus_cairn` over M
 text, `index` for recent IDs, and `search` with a keyword `query`. An identical append
 can be retried. Different text under the same ID returns a conflict. Search and index take
 an optional `limit` (1–100, default 20). Resuming a nexus session reopens its store.
+
+For an AI whose ais.json names `cairns` ([one-home.md](one-home.md), "Cairns come home"), `cairnStore` is that
+directory, the AI's own nova-cairn store, and two more optional fields come with it: `cairnSession`, the
+nova-cairn session this nexus session writes (`nexus-<session id>`, letters, digits, `.`, `_` and `-`, at most 128),
+and `cairnPrevious`, the absolute directory of the session's old per-session store, read and never written. A
+receipt or an index falls back to it, search covers the whole own store and it, and the `import` action copies its
+notes into the session once, leaving and naming any whose ID is already there. A driver refuses `cairnSession`
+without `cairn`, and `cairnPrevious` without `cairnSession`. An older driver skips both and writes the old store.
 The server chooses the directory from the numeric nexus session ID for every driver launch.
 
 The server advertises its bundled toolkit and sandbox using absolute `toolkit` and `sandbox` paths. Both drivers publish `nexus_tools`. Its help with no topic lists every family's verbs and the nexus_* tool that runs each; a topic it lacks is refused with the topics it has. Its catalog compares each upstream verb with its nexus entry point. Its help, schema and fleet show actions read bundled data. Its sandbox diagnostics run the installed sandbox with a fixed operation. See [the verb matrix](nova-tools.md).

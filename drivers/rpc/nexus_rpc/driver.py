@@ -48,6 +48,7 @@ QUEUES = {"antigravity"}
 STEER = "nexus-steer-"
 SESSION_ID = re.compile(r"(?!-)[!-~]{1,256}")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+CAIRN_SESSION = re.compile(r"[A-Za-z0-9._-]{1,128}")  # a session name in the AI's own Cairn store (nexus-<id>)
 # The JSON-RPC id prefix of the approval/decide commands the driver sends Muse; their answers are not a call's.
 DECIDE = "nexus-decide-"
 # The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
@@ -1152,6 +1153,13 @@ async def serve(args, reader=None):
                         setattr(args, tool, (helper, context))
                     else:
                         raise ValueError(f"Invalid {tool} configuration")
+                # The AI's own Cairn store (docs/one-home.md): the session's name there and nexus's previous store.
+                session, previous = msg.get("cairnSession"), msg.get("cairnPrevious")
+                if session is not None or previous is not None:
+                    if (args.cairn is None or not isinstance(session, str) or not CAIRN_SESSION.fullmatch(session)
+                            or (previous is not None and not (isinstance(previous, str) and os.path.isabs(previous)))):
+                        raise ValueError("Invalid cairn session")
+                    args.cairn = (*args.cairn, session, *([previous] if previous else []))
                 principal = msg.get("toolPrincipal", "")
                 if not isinstance(principal, str):
                     raise ValueError("Invalid tool principal")

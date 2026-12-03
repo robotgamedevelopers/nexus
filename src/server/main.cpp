@@ -117,6 +117,7 @@ int usage() {
                          "       nexus-server mock-driver|mock-signin ...   (the Mock provider: docs/setup.md)\n"
                          "       nexus-server edges [--roadmap] [--dir DIR]   (the rough edges the AIs reported)\n"
                          "       nexus-server asked [ROUND] [--dir DIR]   (the rounds of the three questions, and the answers)\n"
+                         "       nexus-server home plan|make <ai> [--repo URL] [--old DIR]... | moved <ai> <dir> | show [<ai>]\n"
                          "  accounts and ais: DIR/nexus-config/accounts.json, ais.json (docs/accounts.md)\n"
                          "ID is 1 to 64 letters, digits, '-' or '_'; N is a number from 1\n"
                          "DIR ($HOME/.nexus/server unless given) holds the file drivers, read at each prompt, with lines\n"
@@ -227,7 +228,7 @@ int nexusServerMain(int argc, char** argv) {
         } else if (command == "config" || command == "store" || command == "builds" || command == "handover" ||
                    command == "install" || command == "setup" || command == "supervise" || command == "services" || command == "history-page" || command == "reply-image" ||
                    command == "vault-window" || command == "check-ais" || command == "stop-turn" ||
-                   command == "edges" || command == "asked") {
+                   command == "edges" || command == "asked" || command == "home") {
             configArgs.push_back(argv[i]);
         } else {
             return usage();
@@ -444,6 +445,9 @@ int nexusServerMain(int argc, char** argv) {
     }
     if (command == "check-ais") {
         return nexus::server::checkAIs(paths, configArgs, selfPath());
+    }
+    if (command == "home") {
+        return nexus::server::home(paths, configArgs);
     }
     if (command == "store") {
         return nexus::server::storeCommand(paths, configArgs);
