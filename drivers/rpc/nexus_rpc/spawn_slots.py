@@ -1,0 +1,125 @@
+"""A Muse AI's sub-agent slots: who holds them, a refused spawn's readout, and the line that says one is free
+(models/SpawnSlots.tla).
+
+Muse 1.4.25 holds one of the root's execution slots (agents.execution_capacity, 8 with the root's own unless
+configured) for every sub-agent whose control status is not resultReady or closed, and refuses a spawn with
+root_capacity_exhausted while they are all held. Its refusal names neither the holders nor when one frees, so an AI
+refused all evening of 2026-11-30 could only try again and again. What this module does:
+- it keeps the holders from the session's `subagent` items (their id, path or role, objective and status);
+- a refused spawn of the root is answered at once with a readout (used, limit, and who holds them), steered into the
+  running turn (backends.muse_slots);
+- once a holder ends after a refusal, the AI is told a slot is free: in the running turn when there is one and it
+  takes the line, else at the start of its next turn (backends.muse_prompt, the wake's prompt in muse_idle);
+- nexus_health shows the same readout (driver.Turn.health).
+
+Nothing here does I/O; the caller writes what it returns.
+"""
+
+import json
+
+# Muse's default agents.execution_capacity: the root's own slot and seven sub-agents.
+MUSE_SLOTS = 8
+# The control statuses that end a sub-agent and free its slot (backends.MUSE_ENDED).
+ENDED = {"resultReady", "closed"}
+REFUSAL = "root_capacity_exhausted"
+FREE = ("A sub-agent slot is free now (one ended since Muse refused your spawn with root_capacity_exhausted): "
+        "you can spawn again.")
+
+
+def _numbers(value, out):
+    """occupied and limit, wherever a refusal's output carries them (Muse's CapacitySnapshotV1)."""
+    if isinstance(value, dict):
+        for key in ("occupied", "limit"):
+            if type(value.get(key)) is int and key not in out:
+                out[key] = value[key]
+        for v in value.values():
+            _numbers(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _numbers(v, out)
+    elif isinstance(value, str) and value[:1] in "{[":
+        try:
+            _numbers(json.loads(value), out)
+        except ValueError:
+            pass
+    return out
+
+
+class SpawnSlots:
+    """The slots of one Muse AI's sub-agents, across the hosts its driver starts (models/SpawnSlots.tla: held,
+    refused, notice)."""
+
+    def __init__(self, limit=MUSE_SLOTS):
+        self.limit = limit
+        self.occupied = None    # what Muse's last refusal said was in use, when it said
+        self.holders = {}       # subagentId -> (label, objective, status)
+        self.refused = False    # a refusal the AI has not been told is over
+        self.notice = False     # the free-slot line, owed to the AI's next turn
+
+    def used(self):
+        return 1 + len(self.holders)
+
+    def restart(self):
+        """A new host: the driver closed every sub-agent the roster held (backends.muse_sweep), so every slot of a
+        refused AI is free, and its next turn is told (Restart)."""
+        self.holders.clear()
+        if self.refused:
+            self.refused, self.notice = False, True
+
+    def update(self, method, params):
+        """Takes one notification on the root's session; returns "refused" when it is a refused spawn of the root,
+        "freed" when it ends a holder while a refusal stands (the AI is owed the free-slot line), else None."""
+        item = params.get("item")
+        if method not in ("item/started", "item/updated", "item/completed") or not isinstance(item, dict):
+            return None
+        if item.get("kind") == "toolCall" and item.get("tool") == "subagent_spawn" and method == "item/completed":
+            if REFUSAL not in json.dumps(item):
+                return None
+            seen = _numbers(item, {})
+            if seen.get("limit", 0) > 0:
+                self.limit = seen["limit"]
+            self.occupied = seen.get("occupied")
+            self.refused, self.notice = True, False
+            return "refused"
+        child = item.get("subagentId")
+        if item.get("kind") != "subagent" or not isinstance(child, str):
+            return None
+        status = item.get("controlStatus")
+        if status not in ENDED and not (method == "item/completed" and status is None):
+            label = item.get("agentPath") or item.get("role") or child
+            self.holders[child] = (label, item.get("objective") or "", status or "starting")
+            return None
+        if self.holders.pop(child, None) is None or not self.refused:
+            return None
+        return "freed"
+
+    def told(self, said):
+        """After a "freed": said is whether the running turn took the free-slot line; if not, the next turn gets it."""
+        self.refused = False
+        self.notice = not said
+
+    def take_notice(self):
+        """The free-slot line for a turn that starts, once (Start)."""
+        if not self.notice:
+            return None
+        self.notice = False
+        return FREE
+
+    def readout(self):
+        """Used, limit and the holders, in a few lines."""
+        used = self.used()
+        line = f"Sub-agent slots: {used} of {self.limit} in use (your own turn holds one)."
+        if self.occupied is not None and self.occupied > used:
+            line += (f" Muse counted {self.occupied} at its last refusal: {self.occupied - used} held by sub-agents"
+                     " this driver did not see start (subagent_status lists them).")
+        rows = [f"- {label} ({status}): {objective[:120]}" if objective else f"- {label} ({status})"
+                for label, objective, status in list(self.holders.values())[:16]]
+        if rows:
+            line += "\nHeld by:\n" + "\n".join(rows)
+        return line
+
+    def refusal(self):
+        """The readout steered into the turn after a refused spawn."""
+        return ("Muse refused your sub-agent spawn: root_capacity_exhausted. " + self.readout() +
+                "\nnexus tells you when a slot frees, in this turn or at your next one: no need to poll. To free one"
+                " now, cancel a sub-agent you no longer need (subagent_cancel).")

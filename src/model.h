@@ -40,6 +40,9 @@ struct Entry {
     // An AI entry whose text goes on the AI's text block of the AI entry before it (sync::SessionEntry::continues): the
     // transcript draws the two as one text where nothing it shows stands between them (view.cpp TranscriptItems).
     bool continues = false;
+    // Peer talk, as the server marks it (sync::SessionEntry::peer; docs/peer-talk.md): in hide mode it shows nothing,
+    // but the AI's question that ends its turn.
+    bool peer = false;
 };
 
 // An account-switch notice (the server's Hub::switchNotice: "Switched to <email> (<label>)", or "Switched to <label>"

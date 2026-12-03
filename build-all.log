@@ -1,0 +1,918 @@
+-- nexus: signing Nexus.app with "Apple Development: Glenn Fiedler (47HAKBN85F)" (team D46HKN56C8)
+-- Test tiers: tier_pr_build builds 114 targets for the tier_pr tests
+-- Test tiers: 365 on every pull request (tier_pr), 1858 in the nightly (tier_nightly)
+-- Configuring done (6.1s)
+-- Generating done (5.4s)
+-- Build files have been written to: /Users/glenn/NexusWorkspaces/rc-hitch/build
+[  0%] Built target nexus_policy_tools
+[  0%] Built target nexus_mosh_instruction
+[  0%] Building CXX object CMakeFiles/nexus_signin_open.dir/src/server/signin_open.cpp.o
+[  1%] Building CXX object CMakeFiles/nexus_launch_mode.dir/src/launch_mode.cpp.o
+[  1%] Built target nexus_driver
+[  1%] Built target nexus_store
+[  1%] Built target nexus_hitch
+[  2%] Built target nexus_model
+[  3%] Built target nexus_builds
+[  3%] Building CXX object CMakeFiles/nexus_ui_audio_session.dir/src/ui_audio_session.cpp.o
+[  4%] Built target nexus_reply_images
+[  4%] Building CXX object CMakeFiles/nexus_ui_audio_cue.dir/src/ui_audio_cue.cpp.o
+[  5%] Built target mosh_transport
+[  5%] Built target nexus_config
+[  5%] Built target nexus_scroll
+[  5%] Building CXX object CMakeFiles/nexus_server.dir/src/server/server.cpp.o
+[  5%] Built target nexus_wire
+[  5%] Built target nexus_link
+[  5%] Built target nexus_foreground
+[  5%] Building CXX object CMakeFiles/nexus_relay_wire.dir/src/relay/relay_wire.cpp.o
+[  5%] Building CXX object CMakeFiles/nexus_bus.dir/src/server/bus_listener.cpp.o
+[  5%] Generating nexus-cairn
+[  5%] Linking CXX static library libnexus_ui_audio_session.a
+[  5%] Built target nexus_terminal_launch
+[  5%] Building CXX object CMakeFiles/nexus_server_main.dir/src/server/main.cpp.o
+[  8%] Built target pr_core
+[  8%] Generating nexus-reserve
+[  8%] Generating nexus-roadmap
+[  8%] Generating nexus-tools
+[  8%] Generating nexus-age-keygen
+[  9%] Built target nexus_window_logic
+[  9%] Built target nexus_terminal_watch
+[  9%] Generating nexus-sprint
+[  9%] Building CXX object CMakeFiles/nexus_link_relay_main.dir/src/link/relay_main.cpp.o
+[  9%] Generating nexus-sandbox
+[  9%] Generating nexus-sops
+[  9%] Generating nexus-config
+[  9%] Generating nexus-nova
+[  9%] Building CXX object tests/model/CMakeFiles/model_test.dir/model_test.cpp.o
+[ 10%] Built target pr_quickjs
+[ 10%] Built target nexus_tree_bin
+[ 10%] Linking CXX static library libnexus_launch_mode.a
+[ 10%] Built target nexus_tools_tool
+[ 10%] Built target nexus_cairn_tool
+[ 10%] Built target nexus_roadmap_tool
+[ 10%] Built target nexus_ui_audio_session
+[ 10%] Linking CXX static library libnexus_signin_open.a
+[ 10%] Building CXX object tests/model/CMakeFiles/overlay_test.dir/overlay_test.cpp.o
+[ 10%] Built target nexus_nova_tool
+[ 10%] Building CXX object CMakeFiles/nexus_relay_wire.dir/src/relay/relay_ends.cpp.o
+[ 10%] Building CXX object tests/model/CMakeFiles/client_lock_test.dir/client_lock_test.cpp.o
+[ 10%] Building CXX object tests/model/CMakeFiles/attachments_test.dir/attachments_test.cpp.o
+[ 10%] Building CXX object tests/model/CMakeFiles/reload_attempts_test.dir/reload_attempts_test.cpp.o
+[ 10%] Built target nexus_config_tool
+[ 10%] Built target nexus_reserve_tool
+[ 10%] Linking CXX static library libnexus_ui_audio_cue.a
+[ 10%] Building CXX object tests/model/CMakeFiles/trace_walk.dir/trace_walk.cpp.o
+[ 10%] Built target nexus_sandbox_tool
+[ 10%] Built target nexus_age-keygen_bin
+[ 10%] Building CXX object tests/model/CMakeFiles/notice_tray_test.dir/notice_tray_test.cpp.o
+[ 11%] Building CXX object tests/model/CMakeFiles/glide_walk.dir/glide_walk.cpp.o
+[ 11%] Building CXX object tests/model/CMakeFiles/prompt_quotes_test.dir/prompt_quotes_test.cpp.o
+[ 11%] Built target nexus_launch_mode
+[ 11%] Built target nexus_sprint_tool
+[ 12%] Building CXX object tests/model/CMakeFiles/overlay_walk.dir/overlay_walk.cpp.o
+[ 12%] Building CXX object tests/model/CMakeFiles/lock_walk.dir/lock_walk.cpp.o
+[ 12%] Built target nexus_ui_audio_cue
+[ 12%] Building CXX object tests/model/CMakeFiles/watch_walk.dir/watch_walk.cpp.o
+[ 12%] Built target nexus_signin_open
+[ 12%] Linking CXX executable reload_attempts_test
+[ 12%] Building CXX object CMakeFiles/nexus_relay_wire.dir/src/relay/relay_life.cpp.o
+[ 12%] Building CXX object tests/model/CMakeFiles/login_preparation_trace.dir/login_preparation_trace.cpp.o
+[ 12%] Building CXX object tests/model/CMakeFiles/reply_images_walk.dir/reply_images_walk.cpp.o
+[ 12%] Building CXX object tests/model/CMakeFiles/wsl_foreground_walk.dir/wsl_foreground_walk.cpp.o
+[ 12%] Built target nexus_sops_bin
+[ 12%] Building CXX object CMakeFiles/nexus_relay_wire.dir/src/relay/relay_words.cpp.o
+[ 12%] Building CXX object CMakeFiles/nexus_bus.dir/src/server/bus_grants.cpp.o
+[ 12%] Building CXX object CMakeFiles/nexus_bus.dir/src/server/bus_attachment.cpp.o
+[ 12%] Building CXX object tests/model/CMakeFiles/reload_walk.dir/reload_walk.cpp.o
+[ 12%] Built target reload_attempts_test
+[ 12%] Building CXX object CMakeFiles/nexus_server.dir/src/server/flush_gate.cpp.o
+[ 12%] Linking CXX executable overlay_test
+[ 12%] Linking CXX executable attachments_test
+[ 12%] Linking CXX executable notice_tray_test
+[ 12%] Linking CXX static library libnexus_server_main.a
+[ 12%] Building CXX object tests/model/CMakeFiles/attachments_walk.dir/attachments_walk.cpp.o
+[ 12%] Built target attachments_test
+[ 12%] Built target overlay_test
+[ 12%] Built target nexus_server_main
+[ 12%] Building CXX object tests/model/CMakeFiles/notice_tray_walk.dir/notice_tray_walk.cpp.o
+[ 12%] Building CXX object tests/model/CMakeFiles/find_walk.dir/find_walk.cpp.o
+[ 12%] Building CXX object tests/model/CMakeFiles/ui_audio_walk.dir/ui_audio_walk.cpp.o
+[ 12%] Built target notice_tray_test
+[ 12%] Building CXX object tests/model/CMakeFiles/reply_images_test.dir/reply_images_test.cpp.o
+[ 12%] Linking CXX executable glide_walk
+[ 12%] Linking CXX executable prompt_quotes_test
+[ 12%] Built target glide_walk
+[ 12%] Built target prompt_quotes_test
+[ 12%] Building CXX object tests/window/CMakeFiles/nexus_reply_orphan_tests.dir/test_reply_orphan.cpp.o
+[ 12%] Building CXX object tests/window/CMakeFiles/nexus_overlay_toggle_test.dir/overlay_toggle_test.cpp.o
+[ 12%] Linking CXX executable login_preparation_trace
+[ 12%] Built target login_preparation_trace
+[ 13%] Linking CXX static library libnexus_link_relay_main.a
+[ 13%] Building CXX object tests/window/CMakeFiles/nexus_desktop_notify_test.dir/desktop_notify_test.cpp.o
+[ 13%] Built target nexus_link_relay_main
+[ 13%] Linking CXX executable lock_walk
+[ 13%] Linking CXX executable overlay_walk
+[ 13%] Building CXX object tests/window/CMakeFiles/nexus_terminal_launch_tests.dir/test_terminal_launch.cpp.o
+[ 13%] Built target lock_walk
+[ 13%] Built target overlay_walk
+[ 13%] Building CXX object CMakeFiles/nexus_bus.dir/src/server/bus_inbox.cpp.o
+[ 13%] Linking CXX executable model_test
+[ 13%] Building CXX object tests/window/CMakeFiles/nexus_foreground_tests.dir/test_foreground.cpp.o
+[ 13%] Built target model_test
+[ 13%] Building CXX object tests/window/CMakeFiles/nexus_foreground_functional.dir/foreground_functional.cpp.o
+[ 13%] Linking CXX executable watch_walk
+[ 14%] Linking CXX executable reply_images_walk
+[ 14%] Built target watch_walk
+[ 14%] Built target reply_images_walk
+[ 14%] Building CXX object CMakeFiles/nexus_bus.dir/src/server/bus_sprint.cpp.o
+[ 14%] Building CXX object tests/window/CMakeFiles/nexus_terminal_watch_tests.dir/test_terminal_watch.cpp.o
+[ 14%] Building CXX object tests/window/CMakeFiles/nexus_hitch_tests.dir/test_hitch.cpp.o
+[ 14%] Linking CXX static library libnexus_relay_wire.a
+[ 15%] Building CXX object tests/window/CMakeFiles/nexus_overlay_toggle_test.dir/__/__/src/overlay_toggle.cpp.o
+[ 15%] Building CXX object tests/model/CMakeFiles/find_walk.dir/__/__/src/transcript_find.cpp.o
+[ 16%] Linking CXX executable wsl_foreground_walk
+[ 16%] Built target nexus_relay_wire
+[ 16%] Linking CXX executable reply_images_test
+[ 17%] Building CXX object tests/window/CMakeFiles/nexus_ui_audio_session_tests.dir/test_ui_audio_session.cpp.o
+[ 17%] Linking CXX executable notice_tray_walk
+[ 17%] Built target wsl_foreground_walk
+[ 17%] Built target reply_images_test
+[ 17%] Linking CXX executable reload_walk
+[ 17%] Linking CXX executable nexus_ui_audio_session_tests
+[ 17%] Building CXX object tests/window/CMakeFiles/nexus_config_tests.dir/test_config.cpp.o
+[ 17%] Building CXX object tests/window/CMakeFiles/nexus_ui_audio_output_tests.dir/test_ui_audio_output.cpp.o
+[ 17%] Built target notice_tray_walk
+[ 17%] Linking CXX executable nexus_reply_orphan_tests
+[ 17%] Built target reload_walk
+[ 17%] Building CXX object tests/window/CMakeFiles/nexus_scroll_glide_tests.dir/test_scroll_glide.cpp.o
+[ 17%] Building CXX object tests/window/CMakeFiles/nexus_desktop_notify_test.dir/__/__/src/desktop_notify.cpp.o
+[ 17%] Built target nexus_ui_audio_session_tests
+[ 17%] Building CXX object tests/window/CMakeFiles/nexus_scanner_glow_tests.dir/scanner_glow_test.cpp.o
+[ 17%] Built target nexus_reply_orphan_tests
+[ 17%] Building CXX object tests/window/CMakeFiles/nexus_fake_ssh.dir/fake_ssh.cpp.o
+[ 17%] Building CXX object tests/window/CMakeFiles/nexus_paste_read_tests.dir/test_paste_read.cpp.o
+[ 17%] Linking CXX executable nexus_foreground_tests
+[ 18%] Linking CXX executable ui_audio_walk
+[ 19%] Linking CXX executable fake_ssh/ssh
+[ 20%] Built target nexus_slow_ssh
+[ 20%] Building OBJCXX object tests/window/CMakeFiles/nexus_key_forward_tests.dir/key_forward_test.mm.o
+[ 20%] Built target nexus_foreground_tests
+[ 20%] Built target nexus_fake_ssh
+[ 20%] Built target ui_audio_walk
+[ 20%] Building CXX object tests/store/CMakeFiles/store_test.dir/store_test.cpp.o
+[ 20%] Building CXX object tests/store/CMakeFiles/journal_walk.dir/journal_walk.cpp.o
+[ 20%] Building CXX object tests/store/CMakeFiles/store_lock_walk.dir/store_lock_walk.cpp.o
+[ 21%] Linking CXX executable nexus_terminal_watch_tests
+[ 21%] Linking CXX executable nexus_hitch_tests
+[ 22%] Linking CXX executable client_lock_test
+[ 22%] Built target nexus_terminal_watch_tests
+[ 22%] Linking CXX executable attachments_walk
+[ 22%] Built target nexus_hitch_tests
+[ 22%] Building OBJCXX object tests/window/CMakeFiles/nexus_key_forward_tests.dir/__/__/src/key_forward_mac.mm.o
+[ 22%] Building CXX object tests/store/CMakeFiles/store_functional_test.dir/store_functional_test.cpp.o
+[ 22%] Building CXX object tests/server/CMakeFiles/server_pass_test.dir/pass_test.cpp.o
+[ 22%] Built target attachments_walk
+[ 22%] Built target client_lock_test
+[ 22%] Building CXX object tests/server/CMakeFiles/builds_test.dir/builds_test.cpp.o
+[ 22%] Building CXX object tests/server/CMakeFiles/nexus_fake_claude.dir/fake_claude.cpp.o
+[ 22%] Linking CXX executable nexus_foreground_functional
+[ 22%] Built target nexus_foreground_functional
+[ 22%] Building CXX object tests/server/CMakeFiles/builds_functional.dir/builds_functional.cpp.o
+[ 22%] Linking CXX executable nexus_paste_read_tests
+[ 22%] Built target nexus_paste_read_tests
+[ 22%] Building CXX object tests/server/CMakeFiles/builds_walk.dir/builds_walk.cpp.o
+[ 22%] Linking CXX executable nexus_overlay_toggle_test
+[ 23%] Linking CXX executable nexus_config_tests
+[ 23%] Linking CXX executable nexus_terminal_launch_tests
+[ 23%] Linking CXX executable find_walk
+[ 23%] Built target nexus_overlay_toggle_test
+[ 23%] Built target nexus_config_tests
+[ 23%] Building CXX object tests/server/CMakeFiles/nexus_fake_launchd.dir/fake_launchd.cpp.o
+[ 23%] Built target nexus_terminal_launch_tests
+[ 23%] Building CXX object tests/server/CMakeFiles/rollback_walk.dir/rollback_walk.cpp.o
+[ 23%] Building CXX object tests/mock/CMakeFiles/nexus_mock_logic.dir/mock.cpp.o
+[ 23%] Built target find_walk
+[ 23%] Building CXX object tests/mock/CMakeFiles/nexus_mock_link.dir/mock_link.cpp.o
+[ 23%] Building CXX object tests/wire/CMakeFiles/nexus_wire_next.dir/next/gen/NexusNextTable.cpp.o
+[ 24%] Linking CXX executable nexus_scroll_glide_tests
+[ 24%] Built target nexus_scroll_glide_tests
+[ 24%] Building CXX object tests/wire/CMakeFiles/nexus_wire_next.dir/next/gen/NexuswirenextView.cpp.o
+[ 24%] Linking CXX executable nexus_ui_audio_output_tests
+[ 24%] Linking CXX executable server_pass_test
+[ 24%] Built target nexus_ui_audio_output_tests
+[ 24%] Building CXX object tests/wire/CMakeFiles/nexus_wire_next_side.dir/wire_next.cpp.o
+[ 24%] Built target server_pass_test
+[ 24%] Building CXX object tests/wire/CMakeFiles/nexus_wire_prev.dir/prev/gen/NexusPrevTable.cpp.o
+[ 24%] Linking CXX executable nexus_scanner_glow_tests
+[ 24%] Built target nexus_scanner_glow_tests
+[ 24%] Building CXX object tests/wire/CMakeFiles/nexus_wire_prev_side.dir/wire_prev.cpp.o
+[ 24%] Linking CXX executable nexus_desktop_notify_test
+[ 24%] Linking CXX executable nexus_fake_claude
+[ 24%] Built target nexus_desktop_notify_test
+[ 24%] Linking CXX static library libnexus_bus.a
+[ 24%] Building CXX object tests/wire/CMakeFiles/nexus_wire_main.dir/main5/gen/NexusMainTable.cpp.o
+[ 24%] Building CXX object tests/wire/CMakeFiles/nexus_wire_main_side.dir/wire_main.cpp.o
+[ 24%] Built target nexus_fake_claude
+[ 24%] Built target nexus_bus
+[ 24%] Building CXX object tests/link/CMakeFiles/instruction_unit.dir/instruction_unit.cpp.o
+[ 24%] Building CXX object tests/wire/CMakeFiles/nexus_wire_prev.dir/prev/gen/NexuswireprevView.cpp.o
+[ 24%] Linking CXX executable store_lock_walk
+[ 24%] Building CXX object tests/wire/CMakeFiles/nexus_wire_main.dir/main5/gen/NexuswiremainView.cpp.o
+[ 25%] Linking OBJCXX executable nexus_key_forward_tests
+[ 25%] Linking CXX executable nexus_fake_launchd
+[ 25%] Linking CXX executable journal_walk
+[ 25%] Built target store_lock_walk
+[ 25%] Built target nexus_fake_launchd
+[ 25%] Building CXX object CMakeFiles/nexus_server_leaky.dir/src/server/server.cpp.o
+[ 25%] Built target journal_walk
+[ 25%] Building CXX object CMakeFiles/nexus_server_main_leaky.dir/src/server/main.cpp.o
+[ 25%] Built target nexus_key_forward_tests
+[ 25%] Building CXX object CMakeFiles/nexus_server_leaky.dir/src/server/flush_gate.cpp.o
+[ 25%] Building CXX object tests/link/CMakeFiles/nexus_fake_vendor.dir/fake_vendor.cpp.o
+[ 25%] Linking CXX static library libnexus_mock_link.a
+[ 25%] Built target nexus_mock_link
+[ 25%] Built target nexus_policy
+[ 25%] Built target nexus_accounts
+[ 25%] Linking CXX executable store_functional_test
+[ 25%] Built target store_functional_test
+[ 25%] Building CXX object CMakeFiles/nexus_durable.dir/src/server/durable.cpp.o
+[ 25%] Built target nexus_supervisor
+[ 25%] Building CXX object CMakeFiles/nexus_durable.dir/src/server/secret_files.cpp.o
+[ 25%] Linking CXX static library libnexus_mock_logic.a
+[ 27%] Built target nexus_sync
+[ 27%] Built target nexus_mock_logic
+[ 28%] Building CXX object CMakeFiles/nexus_durable.dir/src/server/secret_lines.cpp.o
+[ 28%] Building CXX object CMakeFiles/nexus_durable.dir/src/server/login_life.cpp.o
+[ 28%] Linking CXX executable builds_test
+[ 28%] Built target builds_test
+[ 28%] Building CXX object CMakeFiles/nexus_drivers.dir/src/server/drivers.cpp.o
+[ 28%] Building CXX object CMakeFiles/nexus_drivers.dir/src/server/reply_image.cpp.o
+[ 28%] Building CXX object CMakeFiles/nexus_drivers.dir/src/server/bus_relay.cpp.o
+[ 29%] Linking CXX executable builds_walk
+[ 29%] Linking CXX executable trace_walk
+[ 29%] Building CXX object CMakeFiles/nexus_ai_health.dir/src/server/ai_readiness.cpp.o
+[ 29%] Built target builds_walk
+[ 30%] Building CXX object CMakeFiles/nexus_services.dir/src/server/service_process.cpp.o
+[ 30%] Built target trace_walk
+[ 30%] Building CXX object CMakeFiles/nexus_signin_runner.dir/src/server/signin_runner.cpp.o
+[ 30%] Linking CXX executable nexus_fake_vendor
+[ 30%] Built target nexus_fake_vendor
+[ 30%] Building CXX object CMakeFiles/nexus_mock_provider.dir/src/driver/scripted.cpp.o
+[ 30%] Linking CXX executable rollback_walk
+[ 30%] Linking CXX executable instruction_unit
+[ 30%] Built target rollback_walk
+[ 30%] Building CXX object CMakeFiles/nexus_mock_provider.dir/src/server/mock_signin.cpp.o
+[ 30%] Built target instruction_unit
+[ 30%] Building CXX object CMakeFiles/nexus_config_repo.dir/src/server/config_repo.cpp.o
+[ 30%] Building CXX object CMakeFiles/nexus_handover.dir/src/server/drain.cpp.o
+[ 30%] Building CXX object CMakeFiles/nexus_supervision.dir/src/server/supervision.cpp.o
+[ 30%] Building CXX object CMakeFiles/nexus_install.dir/src/server/install.cpp.o
+[ 30%] Linking CXX static library libnexus_wire_prev.a
+[ 30%] Linking CXX executable builds_functional
+[ 30%] Built target nexus_wire_prev
+[ 30%] Building CXX object CMakeFiles/nexus_setup.dir/src/server/setup.cpp.o
+[ 30%] Built target builds_functional
+[ 30%] Linking CXX static library libnexus_server_main_leaky.a
+[ 30%] Built target nexus_signin_gate
+[ 30%] Built target nexus_server_main_leaky
+[ 30%] Generating nexus-secrets
+[ 30%] Built target pr_core_cpp
+[ 30%] Built target pr_studio_icons
+[ 30%] Building CXX object CMakeFiles/launch_mode_test.dir/tests/build/launch_mode_test.cpp.o
+[ 30%] Linking CXX static library libnexus_server.a
+[ 30%] Built target nexus_server
+[ 30%] Built target pr_geom
+[ 30%] Building CXX object CMakeFiles/nexus_ai_health.dir/src/server/ai_health.cpp.o
+[ 30%] Building CXX object CMakeFiles/nexus_handover.dir/src/server/supervise_state.cpp.o
+[ 30%] Built target pr_task
+[ 30%] Building CXX object CMakeFiles/nexus_services.dir/src/server/service_manifest.cpp.o
+[ 30%] Built target nexus_secrets_tool
+[ 30%] Built target pr_surface
+[ 31%] Built target pr_path
+[ 31%] Building CXX object CMakeFiles/nexus_handover.dir/src/server/handover.cpp.o
+[ 32%] Linking CXX static library libnexus_wire_next.a
+[ 32%] Built target nexus_wire_next
+[ 32%] Building CXX object CMakeFiles/nexus_handover.dir/src/server/launch_agent.cpp.o
+[ 32%] Linking CXX static library libnexus_durable.a
+[ 32%] Built target nexus_durable
+[ 32%] Built target pr_locale
+[ 34%] Built target pr_deflate
+[ 34%] Built target pr_brotli
+[ 34%] Built target pr_lzfse
+[ 34%] Building CXX object CMakeFiles/nexus_handover.dir/src/server/swap.cpp.o
+[ 34%] Built target pr_lz4
+[ 34%] Built target pr_zstd
+[ 34%] Built target pr_mime
+[ 34%] Built target pr_jpeg
+[ 34%] Built target pr_gif
+[ 35%] Built target pr_bmp
+[ 35%] Built target pr_tiff
+[ 36%] Built target pr_hdr
+[ 36%] Built target pr_psd
+[ 36%] Built target pr_qoi
+[ 36%] Built target pr_tga
+[ 36%] Built target pr_bc
+[ 36%] Built target pr_etc2
+[ 36%] Built target pr_basis
+[ 36%] Built target pr_webp
+[ 36%] Built target pr_core_quickjs_cpp
+[ 36%] Built target pr_backend
+[ 36%] Built target pr_json
+[ 37%] Built target pr_unicode
+[ 38%] Built target pr_net
+[ 38%] Built target pr_process
+[ 39%] Built target pr_tls
+[ 39%] Built target pr_storage
+[ 40%] Built target pr_webidl
+[ 41%] Built target pr_charset
+[ 41%] Built target pr_html_entity
+[ 41%] Built target pr_audio
+[ 42%] Built target pr_tex
+[ 42%] Building CXX object CMakeFiles/policy_reload_test.dir/tests/policy/reload.cpp.o
+[ 42%] Building CXX object CMakeFiles/policy_stale_bundle_test.dir/tests/policy/stale_bundle.cpp.o
+[ 43%] Linking CXX executable launch_mode_test
+[ 43%] Built target launch_mode_test
+[ 43%] Building CXX object CMakeFiles/policy_wall_test.dir/tests/policy/wall.cpp.o
+[ 43%] Linking CXX static library libnexus_wire_main.a
+[ 43%] Built target nexus_wire_main
+[ 43%] Building CXX object CMakeFiles/policy_quit_test.dir/tests/policy/quit_command.cpp.o
+[ 43%] Building CXX object CMakeFiles/policy_window_commands_test.dir/tests/policy/window_commands.cpp.o
+[ 43%] Building CXX object CMakeFiles/policy_close_test.dir/tests/policy/close_command.cpp.o
+[ 43%] Linking CXX executable store_test
+[ 43%] Built target store_test
+[ 43%] Building CXX object CMakeFiles/policy_take_queue_test.dir/tests/policy/take_queue.cpp.o
+[ 43%] Linking CXX static library libnexus_wire_prev_side.a
+[ 43%] Linking CXX static library libnexus_services.a
+[ 43%] Built target nexus_wire_prev_side
+[ 43%] Linking CXX executable policy_stale_bundle_test
+[ 43%] Building CXX object tests/model/CMakeFiles/bus_delivery_trace.dir/bus_delivery_trace.cpp.o
+[ 43%] Built target nexus_services
+[ 43%] Linking CXX executable policy_reload_test
+[ 43%] Building CXX object tests/model/CMakeFiles/strip_walk.dir/strip_walk.cpp.o
+[ 43%] Building CXX object tests/model/CMakeFiles/bus_delivery_trace.dir/bus_peer_trace.cpp.o
+[ 43%] Building CXX object tests/model/CMakeFiles/bus_delivery_trace.dir/__/__/src/server/bus_grants.cpp.o
+[ 43%] Linking CXX executable policy_quit_test
+[ 43%] Linking CXX static library libnexus_signin_runner.a
+[ 43%] Built target nexus_signin_runner
+[ 43%] Built target policy_stale_bundle_test
+[ 43%] Building CXX object tests/model/CMakeFiles/attention_trace.dir/attention_trace.cpp.o
+[ 43%] Building CXX object tests/model/CMakeFiles/enrollment_cancel_trace.dir/enrollment_cancel_trace.cpp.o
+[ 43%] Built target policy_reload_test
+[ 43%] Built target policy_quit_test
+[ 43%] Building CXX object tests/model/CMakeFiles/login_switch_walk.dir/login_switch_walk.cpp.o
+[ 43%] Building CXX object tests/model/CMakeFiles/account_menu_walk.dir/account_menu_walk.cpp.o
+[ 43%] Linking CXX executable policy_close_test
+[ 43%] Linking CXX executable policy_window_commands_test
+[ 44%] Linking CXX executable policy_wall_test
+[ 44%] Linking CXX executable policy_take_queue_test
+[ 44%] Linking CXX static library libnexus_config_repo.a
+[ 44%] Building CXX object tests/model/CMakeFiles/bus_delivery_trace.dir/__/__/src/server/bus_attachment.cpp.o
+[ 44%] Built target policy_close_test
+[ 44%] Built target nexus_config_repo
+[ 44%] Building CXX object tests/model/CMakeFiles/bus_delivery_trace.dir/__/__/src/server/sha256.cpp.o
+[ 45%] Building CXX object tests/sync/CMakeFiles/sync_test.dir/sync_test.cpp.o
+[ 45%] Built target policy_window_commands_test
+[ 45%] Built target policy_wall_test
+[ 45%] Linking CXX static library libnexus_mock_provider.a
+[ 46%] Building CXX object tests/sync/CMakeFiles/redial_test.dir/redial_test.cpp.o
+[ 46%] Built target policy_take_queue_test
+[ 46%] Building CXX object tests/sync/CMakeFiles/attention_test.dir/attention_test.cpp.o
+[ 46%] Linking CXX static library libnexus_install.a
+[ 46%] Built target nexus_mock_provider
+[ 46%] Building CXX object tests/sync/CMakeFiles/disconnected_test.dir/disconnected_test.cpp.o
+[ 46%] Building CXX object tests/sync/CMakeFiles/formats_test.dir/formats_test.cpp.o
+[ 46%] Built target nexus_install
+[ 46%] Building CXX object tests/sync/CMakeFiles/native_service_test.dir/native_service_test.cpp.o
+[ 46%] Linking CXX static library libnexus_supervision.a
+[ 46%] Linking CXX executable enrollment_cancel_trace
+[ 46%] Built target nexus_supervision
+[ 46%] Linking CXX static library libnexus_wire_main_side.a
+[ 46%] Building CXX object tests/sync/CMakeFiles/queue_frames_test.dir/queue_frames_test.cpp.o
+[ 46%] Building CXX object tests/sync/CMakeFiles/credit_checks_test.dir/credit_checks_test.cpp.o
+[ 46%] Linking CXX executable formats_test
+[ 46%] Built target enrollment_cancel_trace
+[ 46%] Building CXX object tests/sync/CMakeFiles/sync_test.dir/crafted_tables.cpp.o
+[ 46%] Linking CXX executable account_menu_walk
+[ 46%] Built target nexus_wire_main_side
+[ 46%] Linking CXX executable attention_trace
+[ 46%] Building CXX object tests/sync/CMakeFiles/link_walk.dir/link_walk.cpp.o
+[ 46%] Linking CXX executable disconnected_test
+[ 46%] Built target formats_test
+[ 46%] Building CXX object tests/sync/CMakeFiles/signin_walk.dir/signin_walk.cpp.o
+[ 46%] Built target account_menu_walk
+[ 46%] Building CXX object tests/sync/CMakeFiles/signin_paste_walk.dir/signin_paste_walk.cpp.o
+[ 46%] Linking CXX executable redial_test
+[ 46%] Linking CXX static library libnexus_handover.a
+[ 46%] Building CXX object tests/sync/CMakeFiles/reconnect_walk.dir/reconnect_walk.cpp.o
+[ 46%] Built target attention_trace
+[ 46%] Building CXX object tests/sync/CMakeFiles/disconnected_walk.dir/disconnected_walk.cpp.o
+[ 46%] Built target disconnected_test
+[ 46%] Building CXX object tests/sync/CMakeFiles/problem_lines_walk.dir/problem_lines_walk.cpp.o
+[ 46%] Built target nexus_handover
+[ 46%] Building CXX object tests/sync/CMakeFiles/queue_frames_walk.dir/queue_frames_walk.cpp.o
+[ 46%] Built target redial_test
+[ 46%] Building CXX object tests/sync/CMakeFiles/sign_in_notice_walk.dir/sign_in_notice_walk.cpp.o
+[ 46%] Building CXX object tests/sync/CMakeFiles/hello_walk.dir/hello_walk.cpp.o
+[ 46%] Linking CXX static library libnexus_ai_health.a
+[ 46%] Building CXX object tests/sync/CMakeFiles/secrets_ended_walk.dir/secrets_ended_walk.cpp.o
+[ 46%] Built target nexus_ai_health
+[ 46%] Building CXX object tests/accounts/CMakeFiles/accounts_test.dir/accounts_test.cpp.o
+[ 46%] Linking CXX executable strip_walk
+[ 46%] Linking CXX executable bus_delivery_trace
+[ 46%] Built target bus_delivery_trace
+[ 46%] Built target strip_walk
+[ 46%] Building CXX object tests/accounts/CMakeFiles/accounts_walk.dir/accounts_walk.cpp.o
+[ 46%] Building CXX object tests/accounts/CMakeFiles/config_repo_test.dir/config_repo_test.cpp.o
+[ 46%] Linking CXX executable queue_frames_test
+[ 46%] Linking CXX executable disconnected_walk
+[ 46%] Linking CXX executable reconnect_walk
+[ 46%] Built target queue_frames_test
+[ 46%] Building CXX object tests/accounts/CMakeFiles/accounts_walk.dir/credit_handoff_trace.cpp.o
+[ 46%] Linking CXX static library libnexus_setup.a
+[ 46%] Built target nexus_setup
+[ 46%] Building OBJCXX object tests/window/CMakeFiles/nexus_platform_priority_tests.dir/test_platform_priority.mm.o
+[  0%] Linking CXX executable login_switch_walk
+[  0%] Linking CXX executable attention_test
+[  1%] Linking CXX executable hello_walk
+[  1%] Linking CXX executable native_service_test
+[  1%] Built target reconnect_walk
+[  1%] Built target disconnected_walk
+[  1%] Building CXX object tests/store/CMakeFiles/durable_test.dir/durable_test.cpp.o
+[  3%] Linking CXX executable sign_in_notice_walk
+[  3%] Building CXX object tests/store/CMakeFiles/session_close_walk.dir/session_close_walk.cpp.o
+[ 14%] Built target sign_in_notice_walk
+[ 16%] Building CXX object tests/driver/CMakeFiles/driver_protocol_test.dir/protocol_test.cpp.o
+[ 19%] Built target hello_walk
+[ 23%] Built target login_switch_walk
+[ 23%] Building OBJCXX object tests/window/CMakeFiles/nexus_platform_priority_tests.dir/__/__/src/platform_mac.mm.o
+[ 25%] Built target attention_test
+[ 28%] Building CXX object tests/driver/CMakeFiles/nexus_fake_driver.dir/fake_driver.cpp.o
+[ 32%] Building CXX object tests/driver/CMakeFiles/mock_provider_test.dir/mock_provider_test.cpp.o
+[ 32%] Built target native_service_test
+[ 32%] Linking CXX executable problem_lines_walk
+[ 32%] Building CXX object tests/driver/CMakeFiles/steering_walk.dir/steering_walk.cpp.o
+[ 44%] Linking CXX static library libnexus_drivers.a
+[ 46%] Linking CXX static library libnexus_wire_next_side.a
+[ 48%] Built target nexus_drivers
+[ 50%] Built target nexus_wire_next_side
+[ 50%] Building CXX object tests/driver/CMakeFiles/nexus_soak_driver.dir/soak_driver.cpp.o
+[ 50%] Building CXX object tests/server/CMakeFiles/grey_cursor_walk.dir/grey_cursor_walk.cpp.o
+[ 53%] Linking CXX executable secrets_ended_walk
+[ 60%] Built target problem_lines_walk
+[ 60%] Building CXX object tests/server/CMakeFiles/credits_walk.dir/credits_walk.cpp.o
+[ 64%] Linking CXX executable queue_frames_walk
+[ 69%] Linking CXX static library libnexus_server_leaky.a
+[ 71%] Built target nexus_server_leaky
+[ 73%] Building CXX object tests/server/CMakeFiles/take_queue_walk.dir/take_queue_walk.cpp.o
+[ 75%] Built target secrets_ended_walk
+[ 75%] Building CXX object tests/server/CMakeFiles/goal_queue_walk.dir/goal_queue_walk.cpp.o
+[ 75%] Built target queue_frames_walk
+[ 75%] Linking CXX executable nexus-fake-driver
+[ 78%] Building CXX object tests/server/CMakeFiles/steer_place_walk.dir/steer_place_walk.cpp.o
+[100%] Built target nexus_fake_driver
+[100%] Building CXX object tests/server/CMakeFiles/bus_mail_walk.dir/bus_mail_walk.cpp.o
+[100%] Building CXX object tests/server/CMakeFiles/supervisor_test.dir/supervisor_test.cpp.o
+[100%] Linking CXX executable credit_checks_test
+[100%] Built target credit_checks_test
+[100%] Building CXX object tests/server/CMakeFiles/server_home_test.dir/home_test.cpp.o
+[100%] Linking CXX executable signin_paste_walk
+[100%] Linking CXX executable nexus_platform_priority_tests
+[100%] Linking CXX executable link_walk
+[100%] Built target signin_paste_walk
+[100%] Building CXX object tests/server/CMakeFiles/driver_messages_test.dir/driver_messages_test.cpp.o
+[100%] Built target nexus_platform_priority_tests
+[100%] Building CXX object tests/server/CMakeFiles/pass_walk.dir/pass_walk.cpp.o
+[100%] Linking CXX executable session_close_walk
+[100%] Linking CXX executable grey_cursor_walk
+[100%] Built target link_walk
+[100%] Building CXX object tests/server/CMakeFiles/resume_walk.dir/resume_walk.cpp.o
+[100%] Building CXX object tests/server/CMakeFiles/driver_table_test.dir/driver_table_test.cpp.o
+[100%] Built target grey_cursor_walk
+[100%] Building CXX object tests/server/CMakeFiles/service_manifest_test.dir/service_manifest_test.cpp.o
+[100%] Linking CXX executable mock_provider_test
+[100%] Building CXX object tests/server/CMakeFiles/service_process_functional.dir/service_process_functional.cpp.o
+[100%] Built target session_close_walk
+[100%] Building CXX object tests/server/CMakeFiles/drivers_functional.dir/drivers_functional.cpp.o
+[100%] Linking CXX executable nexus-soak-driver
+[100%] Linking CXX executable config_repo_test
+[100%] Linking CXX executable accounts_walk
+[100%] Built target mock_provider_test
+[100%] Built target nexus_soak_driver
+[100%] Building CXX object tests/server/CMakeFiles/ai_health_test.dir/ai_health_test.cpp.o
+[100%] Building CXX object tests/server/CMakeFiles/ai_health_functional.dir/ai_health_functional.cpp.o
+[100%] Built target config_repo_test
+[100%] Built target accounts_walk
+[100%] Building CXX object tests/server/CMakeFiles/secrets_test.dir/secrets_test.cpp.o
+[100%] Building CXX object tests/server/CMakeFiles/signin_test.dir/signin_test.cpp.o
+[100%] Linking CXX executable steer_place_walk
+[100%] Linking CXX executable take_queue_walk
+[100%] Built target steer_place_walk
+[100%] Building CXX object tests/server/CMakeFiles/reply_image_functional.dir/reply_image_functional.cpp.o
+[100%] Linking CXX executable service_manifest_test
+[100%] Linking CXX executable signin_walk
+[100%] Linking CXX executable server_home_test
+[100%] Linking CXX executable driver_table_test
+[100%] Built target take_queue_walk
+[100%] Building CXX object tests/server/CMakeFiles/handover_test.dir/handover_test.cpp.o
+[100%] Built target service_manifest_test
+[100%] Linking CXX executable goal_queue_walk
+[100%] Built target signin_walk
+[100%] Building CXX object tests/server/CMakeFiles/launch_agent_test.dir/launch_agent_test.cpp.o
+[100%] Building CXX object tests/server/CMakeFiles/nexus_fake_build_server.dir/fake_build_server.cpp.o
+[100%] Built target driver_table_test
+[100%] Built target server_home_test
+[100%] Linking CXX executable accounts_test
+[100%] Built target goal_queue_walk
+[100%] Building CXX object tests/server/CMakeFiles/handover_walk.dir/handover_walk.cpp.o
+[100%] Linking CXX executable steering_walk
+[101%] Building CXX object tests/server/CMakeFiles/supervision_test.dir/supervision_test.cpp.o
+[101%] Building CXX object tests/server/CMakeFiles/supervision_walk.dir/supervision_walk.cpp.o
+[101%] Linking CXX executable bus_mail_walk
+[101%] Built target steering_walk
+[101%] Built target accounts_test
+[101%] Linking CXX executable driver_protocol_test
+[101%] Building CXX object tests/server/CMakeFiles/rollback_functional.dir/rollback_functional.cpp.o
+[101%] Linking CXX executable durable_test
+[101%] Linking CXX executable reply_image_functional
+[101%] Linking CXX executable service_process_functional
+[101%] Linking CXX executable launch_agent_test
+[101%] Linking CXX executable credits_walk
+[101%] Built target bus_mail_walk
+[101%] Building CXX object tests/server/CMakeFiles/takeover_test.dir/takeover_test.cpp.o
+[101%] Built target driver_protocol_test
+[101%] Linking CXX executable ai_health_functional
+[101%] Building CXX object tests/server/CMakeFiles/takeover_walk.dir/takeover_walk.cpp.o
+[101%] Built target durable_test
+[101%] Building CXX object tests/server/CMakeFiles/goals_test.dir/goals_test.cpp.o
+[101%] Built target launch_agent_test
+[101%] Built target service_process_functional
+[101%] Built target reply_image_functional
+[101%] Building CXX object tests/server/CMakeFiles/swap_test.dir/swap_test.cpp.o
+[101%] Building CXX object tests/server/CMakeFiles/drivers_swap_test.dir/drivers_swap_test.cpp.o
+[101%] Built target credits_walk
+[101%] Building CXX object tests/server/CMakeFiles/swap_point_walk.dir/swap_point_walk.cpp.o
+[101%] Building CXX object tests/server/CMakeFiles/swap_record_test.dir/swap_record_test.cpp.o
+[101%] Building CXX object tests/server/CMakeFiles/drivers_input_test.dir/drivers_input_test.cpp.o
+[101%] Built target ai_health_functional
+[101%] Linking CXX executable nexus_fake_build_server
+[101%] Linking CXX executable driver_messages_test
+[101%] Building CXX object tests/server/CMakeFiles/install_test.dir/install_test.cpp.o
+[101%] Linking CXX executable resume_walk
+[103%] Linking CXX executable ai_health_test
+[103%] Linking CXX executable pass_walk
+[103%] Linking CXX executable swap_point_walk
+[103%] Linking CXX executable takeover_test
+[103%] Linking CXX executable handover_walk
+[103%] Linking CXX executable handover_test
+[103%] Linking CXX executable rollback_functional
+[103%] Built target resume_walk
+[103%] Built target driver_messages_test
+[103%] Linking CXX executable supervision_test
+[103%] Linking CXX executable supervision_walk
+[103%] Built target takeover_test
+[103%] Built target nexus_fake_build_server
+[103%] Built target swap_point_walk
+[103%] Built target ai_health_test
+[103%] Building CXX object tests/server/CMakeFiles/install_walk.dir/install_walk.cpp.o
+[103%] Building CXX object tests/server/CMakeFiles/bus_relay_walk.dir/bus_relay_walk.cpp.o
+[103%] Building CXX object tests/server/CMakeFiles/setup_test.dir/setup_test.cpp.o
+[103%] Building CXX object tests/server/CMakeFiles/bus_relay_test.dir/bus_relay_test.cpp.o
+[103%] Building CXX object tests/server/CMakeFiles/driver_end_walk.dir/driver_end_walk.cpp.o
+[103%] Building CXX object tests/server/CMakeFiles/driver_jobs_test.dir/driver_jobs_test.cpp.o
+[103%] Built target rollback_functional
+[103%] Building CXX object tests/wire/CMakeFiles/wire_test.dir/wire_test.cpp.o
+[103%] Built target handover_walk
+[103%] Building CXX object tests/wire/CMakeFiles/nexus_versions_test.dir/nexus_versions_test.cpp.o
+[103%] Built target pass_walk
+[103%] Building CXX object tests/relay/CMakeFiles/relay_unit.dir/relay_test.cpp.o
+[103%] Built target handover_test
+[103%] Building CXX object tests/relay/CMakeFiles/relay_walk.dir/relay_walk.cpp.o
+[103%] Built target supervision_walk
+[103%] Building CXX object tests/mock/CMakeFiles/mock_unit.dir/mock_unit.cpp.o
+[103%] Built target supervision_test
+[103%] Built target pr_color
+[103%] Linking CXX executable goals_test
+[103%] Linking CXX executable swap_test
+[103%] Linking CXX executable secrets_test
+[103%] Built target pr_compress
+[103%] Linking CXX executable sync_test
+[103%] Linking CXX executable drivers_input_test
+[103%] Linking CXX executable install_test
+[103%] Linking CXX executable takeover_walk
+[103%] Built target pr_ico
+[103%] Built target swap_test
+[103%] Built target goals_test
+[103%] Built target pr_compress_select
+[103%] Built target install_test
+[103%] Built target secrets_test
+[103%] Built target pr_exr
+[103%] Linking CXX executable install_walk
+[103%] Built target drivers_input_test
+[103%] Built target pr_emjc
+[103%] Linking CXX executable driver_end_walk
+[105%] Built target sync_test
+[105%] Built target takeover_walk
+[105%] Built target pr_url
+[105%] Built target pr_xml
+[105%] Built target pr_app
+[105%] Building CXX object tests/model/CMakeFiles/readiness_walk.dir/readiness_walk.cpp.o
+[105%] Linking CXX executable relay_walk
+[105%] Linking CXX executable bus_relay_walk
+[105%] Linking CXX executable bus_relay_test
+[105%] Linking CXX executable drivers_swap_test
+[105%] Linking CXX executable swap_record_test
+[105%] Building CXX object tests/sync/CMakeFiles/secrets_walk.dir/secrets_walk.cpp.o
+[105%] Built target pr_markdown
+[105%] Built target driver_end_walk
+[105%] Built target install_walk
+[105%] Built target pr_webidl_quickjs_cpp
+[105%] Linking CXX executable setup_test
+[105%] Linking CXX executable nexus_versions_test
+[105%] Linking CXX executable mock_unit
+[105%] Building CXX object tests/server/CMakeFiles/supervision_functional.dir/supervision_functional.cpp.o
+[105%] Built target relay_walk
+[105%] Building CXX object tests/server/CMakeFiles/handover_functional.dir/handover_functional.cpp.o
+[105%] Building CXX object tests/driver/CMakeFiles/driver_conformance_test.dir/conformance_test.cpp.o
+[105%] Linking CXX executable relay_unit
+[105%] Built target swap_record_test
+[105%] Building CXX object tests/server/CMakeFiles/takeover_functional.dir/takeover_functional.cpp.o
+[105%] Built target bus_relay_walk
+[105%] Built target drivers_swap_test
+[105%] Building CXX object tests/server/CMakeFiles/supervisor_walk.dir/supervisor_walk.cpp.o
+[105%] Built target setup_test
+[105%] Building CXX object tests/driver/CMakeFiles/driver_fake_test.dir/fake_driver_test.cpp.o
+[105%] Linking CXX executable signin_test
+[105%] Built target pr_gpu
+[105%] Linking CXX executable supervisor_test
+[105%] Built target pr_http
+[105%] Built target pr_font
+[105%] Building CXX object tests/link/CMakeFiles/link_unit.dir/link_unit.cpp.o
+[105%] Building CXX object tests/server/CMakeFiles/bus_release_walk.dir/bus_release_walk.cpp.o
+[105%] Built target nexus_versions_test
+[105%] Built target pr_url_quickjs
+[107%] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app_select.dir/select/src/app_select.cpp.o
+[107%] Built target bus_relay_test
+[107%] Built target pr_png
+[107%] Built target pr_gpu_select
+[107%] Built target mock_unit
+[107%] Building CXX object tests/window/CMakeFiles/nexus_window_tests.dir/test_window.cpp.o
+[107%] Linking CXX executable driver_jobs_test
+[107%] Building CXX object tests/window/CMakeFiles/nexus_server_choice_tests.dir/test_server_choice.cpp.o
+[107%] Built target signin_test
+[107%] Built target relay_unit
+[107%] Building CXX object tests/model/CMakeFiles/client_restart_walk.dir/client_restart_walk.cpp.o
+[107%] Building CXX object tests/window/CMakeFiles/nexus_sprint_tests.dir/test_sprint.cpp.o
+[107%] Building CXX object tests/model/CMakeFiles/label_walk.dir/label_walk.cpp.o
+[107%] Built target supervisor_test
+[108%] Building CXX object tests/window/CMakeFiles/nexus_receive_command_tests.dir/test_receive_command.cpp.o
+[108%] Building CXX object tests/window/CMakeFiles/nexus_client_restart_tests.dir/test_client_restart.cpp.o
+[108%] Building CXX object tests/window/CMakeFiles/nexus_remote_tests.dir/test_remote.cpp.o
+[108%] Building CXX object tests/window/CMakeFiles/nexus_launch_paths_tests.dir/test_launch_paths.cpp.o
+[108%] Linking CXX static library libpr_app_select.a
+[108%] Building CXX object tests/window/CMakeFiles/nexus_client_home_tests.dir/test_client_home.cpp.o
+[108%] Built target pr_app_select
+[108%] Building CXX object tests/window/CMakeFiles/nexus_command_tests.dir/test_command.cpp.o
+[108%] Built target driver_jobs_test
+[108%] Building CXX object tests/window/CMakeFiles/nexus_tab_order_file_tests.dir/test_tab_order_file.cpp.o
+[112%] Linking CXX executable nexus_client_home_tests
+[112%] Linking CXX executable nexus_receive_command_tests
+[114%] Linking CXX executable link_unit
+[116%] Linking CXX executable drivers_functional
+[116%] Linking CXX executable readiness_walk
+[116%] Built target nexus_receive_command_tests
+[116%] Linking CXX executable label_walk
+[116%] Building CXX object tests/window/CMakeFiles/nexus_kept_drafts_functional.dir/kept_drafts_functional.cpp.o
+[116%] Built target nexus_client_home_tests
+[116%] Building CXX object tests/window/CMakeFiles/nexus_frame_trace_tests.dir/test_frame_trace.cpp.o
+[116%] Linking CXX executable nexus_server_choice_tests
+[116%] Built target readiness_walk
+[116%] Linking CXX executable nexus_command_tests
+[116%] Building CXX object tests/server/CMakeFiles/bus_attachment_functional.dir/bus_attachment_functional.cpp.o
+[116%] Linking CXX executable driver_fake_test
+[116%] Built target drivers_functional
+[117%] Linking CXX executable driver_conformance_test
+[117%] Building CXX object tests/server/CMakeFiles/bus_listener_functional.dir/bus_listener_functional.cpp.o
+[117%] Linking CXX executable nexus_sprint_tests
+[117%] Built target label_walk
+[117%] Built target link_unit
+[117%] Building CXX object tests/server/CMakeFiles/bus_sprint_test.dir/bus_sprint_test.cpp.o
+[117%] Building CXX object tests/server/CMakeFiles/bus_grants_functional.dir/bus_grants_functional.cpp.o
+[117%] Built target driver_fake_test
+[117%] Built target driver_conformance_test
+[117%] Built target nexus_server_choice_tests
+[117%] Linking CXX executable client_restart_walk
+[117%] Linking CXX executable nexus_launch_paths_tests
+[117%] Building CXX object tests/server/CMakeFiles/bus_sprint_walk.dir/bus_sprint_walk.cpp.o
+[117%] Linking CXX executable nexus_client_restart_tests
+[117%] Linking CXX executable takeover_functional
+[117%] Built target nexus_sprint_tests
+[117%] Linking CXX executable nexus_remote_tests
+[117%] Built target nexus_command_tests
+[117%] Built target pr_texture
+[117%] Building CXX object tests/server/CMakeFiles/bus_chat_probe.dir/bus_chat_probe.cpp.o
+[117%] Linking CXX executable bus_release_walk
+[117%] Linking CXX executable supervision_functional
+[117%] Built target nexus_launch_paths_tests
+[117%] Built target pr_fetch
+[117%] Built target pr_media
+[117%] Linking CXX executable nexus_tab_order_file_tests
+[117%] Linking CXX executable nexus_frame_trace_tests
+[117%] Built target takeover_functional
+[117%] Built target pr_dds
+[117%] Linking CXX executable handover_functional
+[117%] Built target pr_ktx
+[117%] Built target pr_text
+[117%] Built target nexus_remote_tests
+[117%] Built target client_restart_walk
+[117%] Built target pr_image
+[117%] Linking CXX executable supervisor_walk
+[117%] Built target nexus_frame_trace_tests
+[117%] Built target supervision_functional
+[117%] Built target bus_release_walk
+[117%] Built target nexus_client_restart_tests
+[117%] Built target pr_draw
+[117%] Built target pr_vterm
+[117%] Linking CXX executable bus_attachment_functional
+[117%] Built target handover_functional
+[117%] Built target pr_image_select
+[117%] Built target pr_draw_select
+[117%] Built target nexus_view
+[117%] Built target nexus_tab_order_file_tests
+[117%] Built target supervisor_walk
+[117%] Linking CXX executable nexus_kept_drafts_functional
+[117%] Built target nexus_board
+[117%] Built target pr_layout
+[117%] Built target nexus_terminals
+[117%] Linking CXX executable bus_grants_functional
+[117%] Built target nexus_frame
+[117%] Built target pr_text_edit
+[117%] Built target bus_attachment_functional
+[117%] Linking CXX executable bus_chat_probe
+[117%] Linking CXX executable bus_sprint_test
+[117%] Built target bus_grants_functional
+[117%] Built target pr_dom
+[117%] Linking CXX executable nexus_window_tests
+[117%] Built target pr_text_view
+[119%] Linking CXX executable bus_listener_functional
+[119%] Built target pr_css
+[119%] Built target pr_dom_quickjs
+[119%] Built target pr_ui
+[119%] Built target pr_mathml
+[119%] Built target pr_fetch_quickjs
+[119%] Built target nexus_kept_drafts_functional
+[119%] Built target pr_canvas
+[119%] Built target pr_css_quickjs
+[119%] Built target bus_chat_probe
+[119%] Built target bus_sprint_test
+[119%] Built target pr_svg
+[119%] Linking CXX executable secrets_walk
+[119%] Built target pr_studio_command
+[119%] Built target bus_listener_functional
+[119%] Built target pr_ui_cpp
+[119%] Built target pr_svg_quickjs
+[119%] Built target pr_html
+[119%] Built target pr_studio_kit
+[119%] Built target pr_studio_terminal
+[119%] Building CXX object tests/window/CMakeFiles/nexus_stock_window_tests.dir/stock_window_test.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_edit_keys_tests.dir/edit_keys_test.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_live_policy_tests.dir/live_policy_test.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_ui_layer_tests.dir/ui_layer_test.cpp.o
+[119%] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_app.dir/app/src/studio_app.cpp.o
+[119%] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_app.dir/app/src/studio_app_shared.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_travel_keys_tests.dir/travel_keys_test.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_reading_tests.dir/reading_test.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_model_effort_keys_tests.dir/model_effort_keys_test.cpp.o
+[119%] Built target pr_canvas_quickjs
+[119%] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_app.dir/app/src/studio_window.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_keystroke_rules_tests.dir/keystroke_rules_test.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_chat_links_tests.dir/test_chat_links.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_ui_audio_cue_tests.dir/test_ui_audio_cue.cpp.o
+[119%] Built target pr_html_quickjs
+[119%] Building CXX object tests/window/CMakeFiles/nexus_terminal_tests.dir/test_terminal.cpp.o
+[119%] Building CXX object CMakeFiles/nexus_client_module.dir/src/view.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_account_menu_tests.dir/test_account_menu.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_frame_host_tests.dir/test_frame_host.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_board_tests.dir/test_board.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_keyboard_frames_tests.dir/test_keyboard_frames.cpp.o
+[119%] Built target nexus_window_tests
+[119%] Building CXX object CMakeFiles/nexus_client_module.dir/src/frame_host.cpp.o
+[119%] Building CXX object tests/window/CMakeFiles/nexus_disconnected_tests.dir/test_disconnected.cpp.o
+[119%] Built target secrets_walk
+[119%] Building CXX object tests/window/CMakeFiles/nexus_help_overlay_tests.dir/test_help_overlay.cpp.o
+[119%] Linking CXX executable nexus_input_tests
+[119%] Building CXX object tests/window/CMakeFiles/nexus_popups_tests.dir/test_popups.cpp.o
+[121%] Linking CXX static library libpr_studio_app.a
+[121%] Built target pr_studio_app
+[121%] Building CXX object CMakeFiles/nexus_client_module.dir/src/client_module.cpp.o
+[121%] Linking CXX executable bus_sprint_walk
+[121%] Built target nexus_input_tests
+[121%] Building CXX object tests/window/CMakeFiles/account_picker_trace.dir/account_picker_trace.cpp.o
+[121%] Built target bus_sprint_walk
+[121%] Building CXX object tests/window/CMakeFiles/window_login_walk.dir/window_login_walk.cpp.o
+[121%] Linking CXX executable nexus_reading_tests
+[121%] Linking CXX executable wire_test
+[121%] Built target nexus_reading_tests
+[121%] Linking CXX executable nexus_stock_window_tests
+[121%] Linking CXX executable nexus_keystroke_rules_tests
+[123%] Building CXX object tests/window/CMakeFiles/pressed_look_walk.dir/pressed_look_walk.cpp.o
+[123%] Built target wire_test
+[123%] Building CXX object tests/window/CMakeFiles/nexus_frame_tests.dir/test_frames.cpp.o
+[123%] Linking CXX executable nexus_edit_keys_tests
+[123%] Linking CXX executable nexus_live_policy_tests
+[123%] Linking CXX executable nexus_ui_audio_cue_tests
+[123%] Linking CXX executable nexus_chat_links_tests
+[123%] Linking CXX executable nexus_model_effort_keys_tests
+[123%] Built target nexus_edit_keys_tests
+[123%] Built target nexus_stock_window_tests
+[123%] Building CXX object tests/window/CMakeFiles/nexus_signin_host_tests.dir/test_signin_host.cpp.o
+[123%] Building CXX object tests/window/CMakeFiles/nexus_window_lock_tests.dir/test_window_lock.cpp.o
+[123%] Built target nexus_keystroke_rules_tests
+[123%] Building CXX object tests/window/CMakeFiles/nexus_url_opener_tests.dir/test_url_opener.cpp.o
+[123%] Built target nexus_live_policy_tests
+[123%] Built target nexus_chat_links_tests
+[123%] Linking CXX executable nexus_travel_keys_tests
+[123%] Built target nexus_ui_audio_cue_tests
+[123%] Built target nexus_model_effort_keys_tests
+[123%] Linking CXX executable nexus_ui_layer_tests
+[123%] Built target nexus_travel_keys_tests
+[123%] Built target nexus_ui_layer_tests
+[123%] Linking CXX executable nexus_url_opener_tests
+[123%] Built target nexus_url_opener_tests
+[123%] Linking CXX executable nexus_terminal_tests
+[123%] Built target nexus_terminal_tests
+[123%] Linking CXX executable nexus_keyboard_frames_tests
+[123%] Built target nexus_keyboard_frames_tests
+[123%] Linking CXX executable nexus_disconnected_tests
+Linking CXX executable nexus_popups_tests
+[  5%] Linking CXX executable nexus_board_tests
+[  5%] Built target nexus_disconnected_tests
+[ 12%] Linking CXX executable window_login_walk
+[ 23%] Built target nexus_popups_tests
+[ 26%] Linking CXX executable nexus_signin_host_tests
+[ 48%] Linking CXX executable account_picker_trace
+[ 58%] Built target window_login_walk
+[ 58%] Built target nexus_board_tests
+[ 58%] Linking CXX executable nexus_window_lock_tests
+[ 69%] Built target nexus_signin_host_tests
+[ 98%] Linking CXX executable nexus_account_menu_tests
+[100%] Linking CXX executable pressed_look_walk
+[100%] Built target account_picker_trace
+[100%] Built target nexus_window_lock_tests
+Built target nexus_account_menu_tests
+Built target pressed_look_walk
+Linking CXX executable nexus_help_overlay_tests
+Built target nexus_help_overlay_tests
+Linking CXX executable nexus_frame_host_tests
+Built target nexus_frame_host_tests
+Linking CXX executable nexus_frame_tests
+Built target nexus_frame_tests
+Linking CXX shared module nexus-client-41c00aa3a7ec425ae83501efc1fc6c832225826285b7bcb56124d6de119bfc41.bundle
+Built target nexus_client_module
+Building OBJCXX object CMakeFiles/nexus.dir/src/lock_mac.mm.o
+Building OBJCXX object CMakeFiles/nexus.dir/src/key_forward_mac.mm.o
+Building CXX object CMakeFiles/nexus.dir/src/main.cpp.o
+Building CXX object CMakeFiles/nexus.dir/src/ui_audio_queue.cpp.o
+Building CXX object CMakeFiles/nexus.dir/src/offscreen.cpp.o
+Building CXX object CMakeFiles/nexus.dir/src/nexus_main.cpp.o
+Building OBJCXX object CMakeFiles/nexus.dir/src/client_reload.mm.o
+Building OBJCXX object CMakeFiles/nexus.dir/src/platform_mac.mm.o
+Building CXX object CMakeFiles/nexus.dir/src/ui_tool.cpp.o
+Building CXX object CMakeFiles/nexus.dir/src/ui_audio.cpp.o
+Linking CXX executable Nexus.app/Contents/MacOS/Nexus
+/Users/glenn/NexusWorkspaces/rc-hitch/build/Nexus.app/Contents/PlugIns/nexus-client-41c00aa3a7ec425ae83501efc1fc6c832225826285b7bcb56124d6de119bfc41.bundle: replacing existing signature
+/Users/glenn/NexusWorkspaces/rc-hitch/build/Nexus.app: replacing existing signature
+-- no_test_authenticator: /Users/glenn/NexusWorkspaces/rc-hitch/build/Nexus.app/Contents/MacOS/Nexus has none of the stand-in
+[ 67%] Built target nexus
+[ 67%] Building CXX object tests/window/CMakeFiles/nexus_restart_functional.dir/restart_functional.cpp.o
+[ 69%] Building CXX object tests/server/CMakeFiles/setup_functional.dir/setup_functional.cpp.o
+[ 69%] Built target nexus-server
+[ 69%] Built target nexus-signin-open
+[ 69%] Built target nexus-link-relay
+[ 71%] Building CXX object tests/link/CMakeFiles/server_lock.dir/server_lock.cpp.o
+[ 71%] Building CXX object tests/server/CMakeFiles/signin_functional.dir/signin_functional.cpp.o
+[ 73%] Building CXX object tests/link/CMakeFiles/server_home.dir/server_home.cpp.o
+[ 73%] Building CXX object tests/mock/CMakeFiles/nexus_mock.dir/nexus_mock.cpp.o
+[ 75%] Building CXX object CMakeFiles/nexus-server-leaky.dir/tests/link/server_leaky_main.cpp.o
+[ 75%] Building CXX object tests/link/CMakeFiles/agents_soak.dir/agents_soak.cpp.o
+[ 76%] Linking CXX executable nexus-server-leaky
+[100%] Built target nexus-server-leaky
+[101%] Building CXX object tests/link/CMakeFiles/link_e2e.dir/link_e2e.cpp.o
+[101%] Linking CXX executable server_home
+[101%] Built target server_home
+[101%] Linking CXX executable nexus_restart_functional
+[101%] Built target nexus_restart_functional
+[101%] Linking CXX executable nexus-mock
+[101%] Linking CXX executable signin_functional
+[101%] Built target nexus_mock
+[101%] Building CXX object tests/mock/CMakeFiles/mock_e2e.dir/mock_e2e.cpp.o
+[101%] Built target signin_functional
+[101%] Linking CXX executable server_lock
+[101%] Built target server_lock
+[101%] Linking CXX executable agents_soak
+[101%] Linking CXX executable setup_functional
+[101%] Built target agents_soak
+[103%] Linking CXX executable mock_e2e
+[103%] Built target setup_functional
+[103%] Built target mock_e2e
+[103%] Linking CXX executable link_e2e
+[103%] Built target link_e2e
+done 0

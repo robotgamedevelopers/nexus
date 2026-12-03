@@ -116,6 +116,12 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(login_switch_walk PRIVATE ${warnings})
     add_dependencies(model_checks login_switch_walk)
 
+    # The push of friend status (src/sync/friend_notes.cpp), for FriendPushTrace.tla.
+    add_executable(friend_push_walk friend_push_walk.cpp)
+    target_link_libraries(friend_push_walk PRIVATE nexus_sync)
+    target_compile_options(friend_push_walk PRIVATE ${warnings})
+    add_dependencies(model_checks friend_push_walk)
+
     add_executable(account_menu_walk account_menu_walk.cpp)
     target_link_libraries(account_menu_walk PRIVATE nexus_sync)
     target_compile_options(account_menu_walk PRIVATE ${warnings})
@@ -1150,6 +1156,31 @@ foreach(fault move-first keep-driver)
              SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
 
+# The push of friend status (models/FriendPush.tla): changes held for each AI and given at the start of a turn, never
+# inside one, coalesced over a window, a new AI at once; never a pip, never to the AI it is about, filtered by kind.
+# Its reversed witnesses: a note given mid-turn, a pip told, a change told to its own AI, a note before its window, a
+# kind held though turned off.
+tlc_test(tlc_friend_push_spec FriendPush FriendPush.cfg pass)
+tlc_test(tlc_friend_push_mid_turn_rejected FriendPush witnesses/WFriendPushMidTurn.cfg action PROPERTY NoMidTurn)
+tlc_test(tlc_friend_push_pips_rejected FriendPush witnesses/WFriendPushPips.cfg action PROPERTY PipsQuiet)
+tlc_test(tlc_friend_push_self_rejected FriendPush witnesses/WFriendPushSelf.cfg invariant PROPERTY NeverToSelf)
+tlc_test(tlc_friend_push_early_rejected FriendPush witnesses/WFriendPushEarly.cfg action PROPERTY Coalesced)
+tlc_test(tlc_friend_push_unfiltered_rejected FriendPush witnesses/WFriendPushUnfiltered.cfg invariant PROPERTY Filtered)
+# Bound to the code: walks of the real hub (friend_push_walk: persons' prompts that open turns or steer running ones,
+# children, a new AI, kinds turned off, time, notes riding on a prompt and to the AIs a new AI wakes, through the one
+# guard Hub::notesGivable), each a behaviour of the spec; a driver whose activity lags as a steer comes (a note into the
+# running turn), one whose activity flickers as a child starts, a clock a window ahead when giving, and a notify not
+# kept, rejected.
+foreach(seed 1 2 3)
+    tlc_test(tlc_friend_push_trace_seed_${seed} FriendPushTrace FriendPushTrace.cfg pass
+             SIMPLEWALK friend_push_walk DATA FriendPushTraceData SEED ${seed} STEPS 600)
+endforeach()
+foreach(fault mid-turn pips early unfiltered)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_friend_push_trace_faulty_${name}_rejected FriendPushTrace FriendPushTrace.cfg deadlock
+             SIMPLEWALK friend_push_walk DATA FriendPushTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()
+
 # The supervised service name is shared by an old server's draining group and its replacement.
 tlc_test(tlc_managed_service_spec ManagedService ManagedService.cfg pass)
 tlc_test(tlc_managed_service_overlap_rejected ManagedService witnesses/WManagedServiceOverlap.cfg invariant PROPERTY OneProcessGroup)
@@ -1296,3 +1327,57 @@ foreach(seed 1 2 3)
     tlc_test(tlc_config_journal_trace_seed_${seed} ConfigJournalTrace ConfigJournalTrace.cfg pass SEED ${seed}
              STEPS 300 CONFIGWALK)
 endforeach()
+
+# One home (models/OneHome.tla, docs/one-home.md): an AI's memory is one directory on every account and across every
+# restart, and a driver never reads an old home the server no longer grants; its reversed witnesses, a grant taken
+# away that leaves the driver reading it, and a memory per account.
+tlc_test(tlc_one_home_spec OneHome OneHome.cfg pass)
+tlc_test(tlc_one_home_keep_read_rejected OneHome witnesses/WOneHomeKeepRead.cfg invariant PROPERTY NeverWider)
+tlc_test(tlc_one_home_memory_per_account_rejected OneHome witnesses/WOneHomeMemoryPerAccount.cfg invariant
+         PROPERTY MemorySame)
+# Bound to the code: the Supervisor's walks (one_home_walk: prompts, turns, account switches, restarts, old homes
+# dropped, added and let go of, syncs), each a behaviour of the spec; a sync that leaves the driver, and a memory per
+# account, rejected.
+if(NEXUS_SERVER_PARTS)
+    add_executable(one_home_walk one_home_walk.cpp)
+    target_link_libraries(one_home_walk PRIVATE nexus_supervisor)
+    target_compile_options(one_home_walk PRIVATE ${warnings})
+    add_dependencies(model_checks one_home_walk)
+endif()
+foreach(seed 1 2 3)
+    tlc_test(tlc_one_home_trace_seed_${seed} OneHomeTrace OneHomeTrace.cfg pass
+             SIMPLEWALK one_home_walk DATA OneHomeTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault keep-read memory)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_one_home_trace_faulty_${name}_rejected OneHomeTrace OneHomeTrace.cfg deadlock
+             SIMPLEWALK one_home_walk DATA OneHomeTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+# nexus keeps house (src/server/housekeeping.h, models/Housekeeping.tla): the spec with whole clones on and with clones
+# listed only (the default), its reversed witnesses (a listed directory removed without judging it again, so one in use
+# goes; a clone's unpushed work removed; a directory outside the managed roots removed; a dry run that removes; a low
+# disk never answered), the code's walks on three seeds checked against it, and the walks over an Fs that lies to the
+# code as broken code would see the world rejected.
+if(NEXUS_SERVER_PARTS)
+    add_executable(housekeeping_walk housekeeping_walk.cpp)
+    target_link_libraries(housekeeping_walk PRIVATE nexus_housekeeping)
+    target_compile_options(housekeeping_walk PRIVATE ${warnings})
+    add_dependencies(model_checks housekeeping_walk)
+    tlc_test(tlc_housekeeping_spec MCHousekeeping Housekeeping.cfg pass WORKERS 4)
+    tlc_test(tlc_housekeeping_list_only MCHousekeeping HousekeepingListOnly.cfg pass WORKERS 4)
+    tlc_test(tlc_housekeeping_no_recheck WHouseNoRecheck witnesses/WHouseNoRecheck.cfg action PROPERTY RemovesOnlySafe)
+    tlc_test(tlc_housekeeping_unpushed WHouseUnpushed witnesses/WHouseUnpushed.cfg action PROPERTY RemovesOnlySafe)
+    tlc_test(tlc_housekeeping_outside WHouseOutside witnesses/WHouseOutside.cfg invariant PROPERTY NothingOutside)
+    tlc_test(tlc_housekeeping_dry_removes WHouseDryRemoves witnesses/WHouseDryRemoves.cfg action
+             PROPERTY DryRemovesNothing)
+    tlc_test(tlc_housekeeping_pressure_ignored WHousePressureIgnored witnesses/WHousePressureIgnored.cfg liveness)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_housekeeping_trace_${seed} HousekeepingTrace HousekeepingTrace.cfg pass SIMPLEWALK housekeeping_walk
+                 DATA HousekeepingTraceData SEED ${seed} STEPS 1500)
+    endforeach()
+    foreach(fault recheck dirty outside)
+        tlc_test(tlc_housekeeping_trace_faulty_${fault} HousekeepingTrace HousekeepingTrace.cfg invariant
+                 PROPERTY TraceMatches SIMPLEWALK housekeeping_walk DATA HousekeepingTraceData SEED 1 STEPS 1500
+                 FAULTY ${fault})
+    endforeach()
+endif()

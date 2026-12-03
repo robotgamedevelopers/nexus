@@ -1,0 +1,2 @@
+// The Windows program's resources: the app icon (Stella's), resource 1 so that Explorer, the taskbar and the window use it.
+1 ICON "@NEXUS_ICON_ICO@"

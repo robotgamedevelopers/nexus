@@ -348,6 +348,14 @@ Output Supervisor::setKeepsOut(std::vector<std::string> keepsOut, Millis now) {
     return finish();
 }
 
+// Fewer old homes read is a tightening (the AI moved out, or the person took one away); more, a loosening.
+Output Supervisor::setReads(std::vector<std::string> reads, Millis now) {
+    config_.reads = std::move(reads);
+    stopWeaker(now);
+    advance(now);
+    return finish();
+}
+
 // The alive driver keeps less out than the session's limit says: started unlimited while the session is limited, or
 // limited without one of the directories the session's limit keeps out.
 bool Supervisor::weaker() const {
@@ -360,25 +368,49 @@ bool Supervisor::weaker() const {
     if (!driverLimited_) {
         return true;
     }
+    // A read granted at its start that the session's limit no longer grants (models/OneHome.tla NeverWider).
+    if (std::any_of(driverReads_.begin(), driverReads_.end(), [this](const std::string& d) {
+            return std::find(config_.reads.begin(), config_.reads.end(), d) == config_.reads.end();
+        })) {
+        return true;
+    }
     return std::any_of(config_.keepsOut.begin(), config_.keepsOut.end(), [this](const std::string& d) {
         return std::find(driverKeepsOut_.begin(), driverKeepsOut_.end(), d) == driverKeepsOut_.end();
     });
 }
 
-// A turn open on a driver weaker than the session's limit is stopped now, as the person's stop does.
+// A turn open on a driver weaker than the session's limit is stopped now, as the person's stop does: the one change
+// that cannot wait for the turn's end, since the turn would run on with less kept out than its AI's limit. The stop is
+// the server's, not the person's, so the AI is told to go on (Glenn, 2026-11-30: "We aim not to interrupt AIs, and
+// when we do, ask them to please continue."): kInterruptedPrompt first among the waiting prompts, in this step, so
+// that whatever ends the turn (its done, the stop's deadline, the driver's exit, a restart) the next driver, started
+// under the session's limit, is sent it as its first turn (ResumeInterrupted.tla ServerStopResumed; Supervisor.tla
+// LimitSet). The person's stop before that turn is done takes it back (stop).
 void Supervisor::stopWeaker(Millis now) {
     if (phase_ == Phase::Working && weaker()) {
-        effect(Effect::What::Notice, driverAdmin_ && !config_.admin
+        const bool readDropped = driverLimited_ && config_.limited &&
+            std::any_of(driverReads_.begin(), driverReads_.end(), [this](const std::string& d) {
+                return std::find(config_.reads.begin(), config_.reads.end(), d) == config_.reads.end();
+            }) && std::all_of(config_.keepsOut.begin(), config_.keepsOut.end(), [this](const std::string& d) {
+                return std::find(driverKeepsOut_.begin(), driverKeepsOut_.end(), d) != driverKeepsOut_.end();
+            });
+        effect(Effect::What::Notice, readDropped
+            ? config_.name + " no longer reads one of its old homes (old_homes), so the turn that was running with it "
+              "readable was stopped; it goes on without it."
+            : driverAdmin_ && !config_.admin
             ? config_.name + " is no longer admin in ais.json, so the turn that was running with no sandbox was "
-              "stopped; the next turn starts sandboxed."
+              "stopped; it goes on sandboxed."
             : driverLimited_
             ? config_.name + " is now kept out of more directories (limit_keeps_out), so the turn that was running "
-              "without them kept out was stopped; the next turn starts keeping them out."
+              "without them kept out was stopped; it goes on keeping them out."
             : config_.name + " is now limited to its directory, so the turn that was running without the limit was "
-              "stopped; the next turn starts limited.");
+              "stopped; it goes on limited.");
         command(Command::Kind::Write, {}, encode(Stop{state_.openTurn}).line);
         phase_ = Phase::Stopping;
         deadline_ = now + config_.timing.stop;
+        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
+            putFirst(kInterruptedPrompt);
+        }
     }
 }
 
@@ -563,6 +595,14 @@ bool Supervisor::creditsHeld() const {
     return config_.wallMs && credits_.holds(config_.wallMs());
 }
 
+bool Supervisor::outHeld() const {
+    return config_.wallMs && credits_.heldOut(config_.wallMs());
+}
+
+bool Supervisor::throttleHeld() const {
+    return config_.wallMs && credits_.waits(config_.wallMs());
+}
+
 // models/Supervisor.tla ForgetRecoveries: the window passes with nothing owed and the AI well.
 std::optional<Millis> Supervisor::forgetDue() const {
     if (recoveries_ == 0 || owed_ || crashed_ || turnErrored_) {
@@ -571,7 +611,7 @@ std::optional<Millis> Supervisor::forgetDue() const {
     return forgetAt_;
 }
 
-Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool goalCommand) {
+Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool goalCommand, bool peer) {
     if (!person && creditsHeld()) {
         return finish();    // not taken: the caller tries it again after the reset time (OutOfCredits.tla Held)
     }
@@ -584,6 +624,12 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
     } else {
         effect(Effect::What::Prompt, text);
         if (goalCommand) state_.waitingGoals.push_back(state_.waiting.size());
+        // Another AI's message waits for a turn of its own: that turn is peer talk (models/PeerTalk.tla Admit).
+        out_.effects.back().peer = peer;
+        if (peer) {
+            peerWaiting_.push_back(text);
+            if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
+        }
         state_.waiting.push_back(text);
         out_.durable = true;
         if (held_) {
@@ -620,10 +666,16 @@ Output Supervisor::signedIn(Millis now) {
 
 // A stop ends what runs when it arrives: the open turn, or, while the driver starts, the turn about to begin (its
 // prompt is never written; the driver keeps starting for the next). Finding the turn already stopping, or nothing
-// running, it changes nothing: no stop is kept for a later turn.
+// running, it changes nothing: no stop is kept for a later turn. Finding the turn stopping by the server's own stop
+// (stopWeaker), it takes back the prompt to go on that stop wrote: a turn the person stopped is never told to go on
+// (ResumeInterrupted.tla PersonStopNotResumed). While a turn is open only that stop puts the server's prompt first.
 Output Supervisor::stop(Millis now) {
     if (phase_ == Phase::Working) {
         stopOpen(now);
+    } else if (phase_ == Phase::Stopping && state_.openTurn != 0 && !state_.waiting.empty() &&
+               state_.waiting.front() == kInterruptedPrompt) {
+        state_.waiting.erase(state_.waiting.begin());
+        out_.durable = true;
     } else if (state_.openTurn == 0 && !state_.continuationPrompt.empty()) {
         clearContinuation();
         effect(Effect::What::Stopped, "Stopped.");
@@ -694,6 +746,7 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
     out_.taken += parts;
     ++nextWritten_;
     flush(true);    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
+    peerTurn_ = false;  // the person's queue is in the turn: from here it is the person's (models/PeerTalk.tla Join)
     effect(Effect::What::Prompt, joined, state_.openTurn);
     written_.push_back(Written{id, false, joined, goal});
     writtenAt_[id] = now;
@@ -836,8 +889,13 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             turnErrored_ = true;
             limitErrored_ = accountLimit;
             // A usage or model limit is no broken session: the account's own paths (rotation, the person's choice)
-            // go on from it. A missing login is: owed, it recovers once the account signs in.
-            turnErrorRecovers_ = code != ErrorCode::UsageLimit && code != ErrorCode::ModelLimit;
+            // go on from it. A missing login is: owed, it recovers once the account signs in. Nor is a rate limit or
+            // an overload (ErrorCode::RateLimit): the harness has already retried it as its provider asks, so nexus
+            // retries nothing on top of that; the log has the one line, the cursor is red, and the person's next
+            // prompt is the next turn (the owner, 2026-11-30: "without attempting to circumvent any limits or try to
+            // put any additional load onto anthropic's services").
+            turnErrorRecovers_ = code != ErrorCode::UsageLimit && code != ErrorCode::ModelLimit &&
+                code != ErrorCode::RateLimit;
             problem(std::string(errorCodeName(code)), lastCause_);
         }
         // an error of a turn not open (the one a driver writes as it refuses a line) is dropped: it exits next
@@ -861,6 +919,11 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             out_.limitResetAt = e->resetsAt.value_or(0);
             credits_.limitReported(e->resetsAt, driverAccount_);
         }
+        // A rate limit or an overload of the open turn: the wait the provider stated, if it did, holds what the person did
+        // not ask for (Credits::throttled; OutOfCredits.tla Throttle).
+        if (e->code == ErrorCode::RateLimit && current && phase_ != Phase::Stopping) {
+            credits_.throttled(e->resetsAt);
+        }
         if (e->code == ErrorCode::NoCredential) {
             out_.account = driverAccount_;
             out_.signedIn = false;
@@ -874,6 +937,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
     } else if (const auto* agents = std::get_if<ChildAgents>(&message)) {
         childAgents_ = agents->count;
+        childLabels_ = agents->labels;
     } else if (const auto* busy = std::get_if<Busy>(&message)) {
         harnessBusy_ = busy->busy;
     } else if (const auto* goal = std::get_if<GoalReport>(&message)) {
@@ -886,12 +950,20 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // (docs/policy.md, "Nothing depends on remembering").
         // While the credits are held (creditsHeld) it is dropped too: before the reset time the harness gave, a wake is
         // no check of the credits, only the person's own prompt is (OutOfCredits.tla Held).
-        if (phase_ == Phase::Idle && open == 0 && state_.waiting.empty() && state_.continuationPrompt.empty() &&
-            !held_ && !down_ && !creditsHeld() && config_.here && config_.present &&
-            encode(sendOf(state_.nextTurn, w->prompt)).error.empty()) {
-            // No notice: the wake is the system's, not a word anyone said, so the transcript shows only the AI's turn.
-            putFirst(w->prompt);
-            wakeNext_ = true;
+        // While only a provider's stated wait holds the account (throttleHeld, after a rate limit), the wake is kept
+        // and sent once the wait passes (tick; OutOfCredits.tla Arrive, Deliver, HeldDeliversAfterWait): the AI's
+        // sub-agents did finish, and the wait says when to come back, not that the credits are gone.
+        if (wakeable(w->prompt)) {
+            if (outHeld()) {
+                // dropped, as above
+            } else if (throttleHeld()) {
+                heldWake_ = w->prompt;
+            } else {
+                // No notice: the wake is the system's, not a word anyone said, so the transcript shows only the AI's
+                // turn.
+                putFirst(w->prompt);
+                wakeNext_ = true;
+            }
         }
     } else if (std::holds_alternative<Unknown>(message) || std::holds_alternative<AskSecret>(message)) {
         // a kind this version does not know: skipped; an ask for a secret is the server's (Drivers), not the turn's
@@ -1049,6 +1121,10 @@ void Supervisor::giveBack() {
         if (!taken(w.id)) {
             if (w.goalCommand) goals.push_back(back.size());
             back.push_back(w.text);
+            if (peerWritten_.count(w.id) != 0) {
+                peerWaiting_.push_back(w.text);
+                if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
+            }
         }
     }
     if (!back.empty()) {
@@ -1078,6 +1154,7 @@ void Supervisor::cutWritten() {
 void Supervisor::clearSteering() {
     written_.clear();
     writtenAt_.clear();
+    peerWritten_.clear();
     reported_ = Queue{};
     everReported_.clear();
     settled_ = false;
@@ -1095,14 +1172,16 @@ Output Supervisor::bus(const std::string& text, Millis now) {
     if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty()) {
         return into(text, false, now, false);
     }
-    return prompt(text, now, false);
+    return prompt(text, now, false, false, true);
 }
 
 // Into the open turn when the driver takes that kind and the turn is open, not stopping and not settled, and it holds
 // fewer than kMaxQueued the harness has not taken in (models/Steering.tla Steer, CanSteer, InTurn); otherwise a prompt
 // for the next turn, which waits however many wait already. A message the person writes is never refused for count or
 // size.
+// A message that is not the person's is another AI's (bus): peer talk (models/PeerTalk.tla).
 Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool person, bool goalCommand) {
+    const bool peer = !person;
     const bool takes = followUp ? driverFollowsUp_ : driverSteers_;
     if (phase_ == Phase::Working && takes && !settled_ && untaken() < kMaxQueued) {
         const std::uint64_t id = nextWritten_;
@@ -1117,9 +1196,14 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         // reply shown so far, and the reply after it flows below (Glenn, 2026-11-30; models/SteerPlace.tla Placed).
         // The text after it goes on that block (Effect::continues), so a window that hides the message draws one text.
         flush(true);
+        // The person's message makes the turn theirs from here; another AI's leaves its mark as it was, and stands
+        // with the turn: peer talk in a peer turn, shown in the person's (models/PeerTalk.tla Join, PeerSteer).
+        if (!peer) peerTurn_ = false;
         effect(Effect::What::Prompt, text, state_.openTurn);
+        out_.effects.back().peer = peer && peerTurn_;
         written_.push_back(Written{id, followUp, text, goalCommand});
         writtenAt_[id] = now;
+        if (peer) peerWritten_.insert(id);
         command(Command::Kind::Write, {}, line.line);
         if (!person) {
             out_.busWritten.push_back(text);
@@ -1130,7 +1214,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         effect(Effect::What::Notice, config_.name + "'s driver does not take a message into a turn that runs (its "
             "hello names no \"steer\"), so this one waits for the next turn.");
     }
-    return prompt(text, now, person, goalCommand);
+    return prompt(text, now, person, goalCommand, peer);
 }
 
 Output Supervisor::refused(const std::string& cause, Millis now) {
@@ -1155,6 +1239,7 @@ Output Supervisor::closed(const std::string& what, Millis now) {
 
 Output Supervisor::exited(const std::string& how, Millis now) {
     childAgents_ = 0;
+    childLabels_.clear();
     harnessBusy_ = false;
     if (phase_ == Phase::None) {
         return finish();
@@ -1201,7 +1286,21 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     return finish();
 }
 
+bool Supervisor::wakeable(const std::string& prompt) const {
+    return phase_ == Phase::Idle && state_.openTurn == 0 && state_.waiting.empty() &&
+        state_.continuationPrompt.empty() && !held_ && !down_ && config_.here && config_.present &&
+        encode(sendOf(state_.nextTurn, prompt)).error.empty();
+}
+
 Output Supervisor::tick(Millis now) {
+    // A wake kept through a provider's stated wait goes once nothing holds the account (OutOfCredits.tla Deliver), as
+    // it would have when it came; until the AI is at rest for it, it stays kept, and the next turn sent takes it.
+    if (heldWake_ && !creditsHeld() && wakeable(*heldWake_)) {
+        putFirst(*std::exchange(heldWake_, std::nullopt));
+        wakeNext_ = true;
+        advance(now);
+        return finish();
+    }
     if (!deadline_ || now < *deadline_) {
         // No phase deadline has passed: a recovery owed, or else the end of the recoveries' window, in its turn.
         if (const std::optional<Millis> at = recoveryDue(); at && now >= *at) {
@@ -1251,6 +1350,9 @@ Output Supervisor::shutdown(Millis now) {
 
 void Supervisor::effect(Effect::What what, std::string text, std::uint64_t turn) {
     out_.effects.push_back(Effect{what, std::move(text), turn});
+    // The AI's text and its tool lines in a peer turn are peer talk; a notice, an error, a stop or a cut never is: what
+    // went wrong, and what the person must know, always shows (models/PeerTalk.tla Surfaces).
+    out_.effects.back().peer = (what == Effect::What::Reply || what == Effect::What::Tool) && peerTurn();
 }
 
 void Supervisor::problem(const std::string& code, const std::string& cause) {
@@ -1349,6 +1451,7 @@ void Supervisor::startDriver(Millis now) {
         return;
     }
     childAgents_ = 0;
+    childLabels_.clear();
     harnessBusy_ = false;
     // A harness resume ID belongs to the account that reported it. A legacy ID with no recorded owner
     // cannot be attributed after an earlier account switch. Seed a fresh session from the Nexus transcript.
@@ -1406,6 +1509,9 @@ void Supervisor::startDriver(Millis now) {
             for (const std::string& d : config_.keepsOut) {
                 argv.insert(argv.end(), {"--keep-out", d});
             }
+            for (const std::string& d : config_.reads) {
+                argv.insert(argv.end(), {"--read-dir", d});
+            }
         } else if (config_.admin) {
             // ais.json's admin (accounts::adminFor): no sandbox at all, on every harness (docs/accounts.md "admin").
             argv.emplace_back("--no-sandbox");
@@ -1446,6 +1552,7 @@ void Supervisor::startDriver(Millis now) {
     driverAdmin_ = config_.admin && !config_.limited;
     driverLimited_ = config_.limited;
     driverKeepsOut_ = config_.limited ? config_.keepsOut : std::vector<std::string>{};
+    driverReads_ = config_.limited ? config_.reads : std::vector<std::string>{};
     // Given at the start, above (Supervisor.tla StartDriver: told is the setting); a start naming no program tells none.
     driverModel_ = named ? config_.model : std::string();
     driverEffort_ = named ? config_.effort : std::string();
@@ -1485,6 +1592,7 @@ void Supervisor::writeNext() {
                 "before repeating any operation whose outcome is uncertain. Do not repeat completed work.]\n\n";
         }
         openPrompt_ = state_.continuationPrompt;
+        peerTurn_ = false;
     } else {
         state_.goalTurn = !state_.waitingGoals.empty() && state_.waitingGoals.front() == 0;
         if (!state_.goalTurn && state_.summary && config_.summarize) {
@@ -1492,6 +1600,11 @@ void Supervisor::writeNext() {
         }
         openPrompt_ = std::move(state_.waiting.front());
         popWaiting();
+        // A turn another AI's message opens is peer talk; any other (the person's, a goal's, a wake, a recovery's) is
+        // not (models/PeerTalk.tla Open).
+        const auto peer = std::find(peerWaiting_.begin(), peerWaiting_.end(), openPrompt_);
+        peerTurn_ = peer != peerWaiting_.end();
+        if (peerTurn_) peerWaiting_.erase(peer);
         wake = std::exchange(wakeNext_, false);
         if (batchBus() || sync::busPrompt(openPrompt_)) {
             out_.busWritten.push_back(openPrompt_);
@@ -1508,6 +1621,8 @@ void Supervisor::writeNext() {
     send.wake = wake && prefix.empty() && !state_.goalTurn;
     send.goalCommand = state_.goalTurn;
     command(Command::Kind::Write, {}, encode(send).line);
+    // A wake kept through a stated wait is this turn's: the driver gives the turn what it held (heldWake_).
+    heldWake_.reset();
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
     turnErrored_ = false;
@@ -1632,17 +1747,15 @@ void Supervisor::take() {
 // the session's instance is on another machine, or one started under another limit than the session's now (limited or
 // not, or limited keeping out other directories). So is one told a model or effort the session has since put back to
 // the harness's default, which a settings line cannot say: the next one starts on the defaults. So is any while the
-// AI is not in ais.json. A turn open runs to its end first.
+// AI is not in ais.json. A turn open runs to its end first: so does one whose account's login changed (its email, on a
+// reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs").
 void Supervisor::retire(Millis now) {
     const bool changedIdentity = driverEmail_ != expectedEmail(config_.command);
-    if (changedIdentity && driverAccount_ == config_.account && phase_ == Phase::Working) {
-        stopOpen(now);
-    }
     const bool cleared = (!driverModel_.empty() && config_.model.empty()) ||
         (!driverEffort_.empty() && config_.effort.empty());
     if (phase_ == Phase::Idle && (driverAdmin_ != (config_.admin && !config_.limited) || changedIdentity || driverAccount_ != config_.account || driverCwd_ != config_.cwd || !config_.here ||
                                   driverLimited_ != config_.limited ||
-                                  (driverLimited_ && driverKeepsOut_ != config_.keepsOut) || !config_.present ||
+                                  (driverLimited_ && (driverKeepsOut_ != config_.keepsOut || driverReads_ != config_.reads)) || !config_.present ||
                                   cleared)) {
         retiring_ = true;
         endQuietly(now);

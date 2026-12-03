@@ -130,6 +130,10 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
 // pinned to <dir>/builds/<build>/), started fresh with --check and never --check-provider, all at once; each AI's
 // readiness in *ais. False with why when the AIs or the drivers file do not read.
 bool canaryReadiness(const Paths& p, const std::string& build, std::vector<install::AIReady>* ais, std::string* why);
+// `nexus-server housekeep [--dry-run]`: asks the running server for a housekeeping run now (docs/housekeeping.md),
+// waits for its process to end, and prints what it did (housekeeping::statusMain). Exit 0 when it ran, 1 when the
+// server refused or none answers, 2 for wrong arguments.
+int housekeep(const Paths& p, const std::vector<std::string>& args);
 // `nexus-server stop-turn <session|ai>`: a stop of that session's current turn, sent through the server.
 int stopTurn(const Paths& p, const std::vector<std::string>& args);
 // Asks the running server whether it serves, and from which build: prints its answer, `SERVING` and then
@@ -140,5 +144,7 @@ int status(const Paths& p);
 // history and remote work on the files and the repository directly; reload and restore ask the running server, which
 // decides.
 int config(const Paths& p, const std::vector<std::string>& args);
+// nexus-server home (server/one_home.h): an AI's one home, on this server's machine.
+int home(const Paths& p, const std::vector<std::string>& args);
 
 } // namespace nexus::server

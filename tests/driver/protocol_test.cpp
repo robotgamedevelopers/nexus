@@ -16,6 +16,7 @@
 #include <string_view>
 #include <optional>
 #include <type_traits>
+#include <variant>
 #include <vector>
 
 #include "driver/protocol.h"
@@ -83,6 +84,8 @@ std::vector<DriverMessage> driverMessages() {
         Session{"5f0c2a8e-1d34-4b7e-9a51-3c6f2b0d9e77"},
         Session{std::string(256, '~')},
         ChildAgents{3}, ChildAgents{0}, TextEnd{3},
+        ChildAgents{3, {"Review the parser fix", "", "caf\xc3\xa9 \xe2\x9c\x93"}},
+        ChildAgents{2, {"hostname probe"}},
         Tool{3, "Bash", "ls -la src"},
         Tool{3, "Read", ""},
         Tool{3, "Edit", "caf\xc3\xa9 \xe2\x9c\x93"},
@@ -222,6 +225,40 @@ void encode_refusals() {
     CHECK(contains(encodeError(Done{1, Outcome::Ok, std::nullopt, Usage{kMaxInteger + 1, {}, {}, {}}}),
         "input_tokens"));
     CHECK(!encodeError(Text{1, "bad\xff"}).empty());
+    // A child's label is one line within its bound, and there are never more labels than children.
+    // The encoder writes no label the server would not read as written: more labels than children, a line break, a label
+    // past its bound.
+    CHECK(contains(encodeError(ChildAgents{1, {"a", "b"}}), "read back"));
+    CHECK(contains(encodeError(ChildAgents{1, {"two\nlines"}}), "read back"));
+    CHECK(contains(encodeError(ChildAgents{1, {std::string(kMaxChildLabel + 1, 'a')}}), "read back"));
+    CHECK(encode(DriverMessage(ChildAgents{1, {std::string(kMaxChildLabel, 'a')}})).error.empty());
+    // The server never refuses a child-agents line over a label (a refusal ends the driver): a bad label reads as none,
+    // labels past the count or 64 are let go, and labels of the wrong type are dropped; the count stands.
+    const auto labelsOf = [](const std::string& line) {
+        const Decoded<DriverMessage> d = decodeDriverMessage(line);
+        CHECK(d.error.empty() && d.message);
+        const auto* m = d.message ? std::get_if<ChildAgents>(&*d.message) : nullptr;
+        CHECK(m != nullptr);
+        return m ? *m : ChildAgents{};
+    };
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"labels\":[1]}") == ChildAgents{1});
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"labels\":\"x\"}") == ChildAgents{1});
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":2,\"labels\":[\"a\\nb\",\"ok\"]}") ==
+          (ChildAgents{2, {"", "ok"}}));
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":2,\"labels\":[\"x\\u0085y\",\"\\u007f\"]}") ==
+          (ChildAgents{2, {"", ""}}));
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"labels\":[\"" + std::string(kMaxChildLabel + 1, 'a') +
+                   "\"]}") == (ChildAgents{1, {""}}));
+    CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"labels\":[\"a\",\"b\"]}") == (ChildAgents{1, {"a"}}));
+    {
+        std::string many = "{\"kind\":\"child-agents\",\"count\":100,\"labels\":[";
+        for (int i = 0; i < 100; ++i) many += std::string(i ? "," : "") + "\"w\"";
+        const ChildAgents m = labelsOf(many + "]}");
+        CHECK(m.count == 100 && m.labels.size() == kMaxChildLabels);
+    }
+    // An older driver's count alone is read as before: no labels.
+    const Decoded<DriverMessage> old = decodeDriverMessage("{\"kind\":\"child-agents\",\"count\":2}");
+    CHECK(old.message && *old.message == DriverMessage(ChildAgents{2}));
     CHECK(!encodeError(Credential{Billing(7), ""}).empty());
     CHECK(!encodeError(Done{1, Outcome(9), std::nullopt, std::nullopt}).empty());
 }

@@ -27,10 +27,18 @@ void put_entry(Writer& w, const Entry& e) {
         frame.u32(e.account_email_end);
         if (e.detail_start != 0 || e.answer) frame.u32(e.detail_start);
         if (e.answer) frame.u8(1);
-    } else if (e.kind == 5 && !e.bus_prompt.empty()) {
+    } else if (e.kind == 5 && (!e.bus_prompt.empty() || e.peer)) {
+        // A bus message's tail: its original envelope, then (when set) a byte 1 saying it is peer talk.
         frame.str(e.bus_prompt);
-    } else if (e.kind == 1 && e.continues) {
-        // An AI entry's tail: 1, its text goes on the block before it. A reader from before it counts it as skipped.
+        if (e.peer) frame.u8(1);
+    } else if (e.kind == 1 && (e.continues || e.peer)) {
+        // An AI entry's tail: 1 when its text goes on the block before it (else 0), then (when set) a byte 1 saying it
+        // is peer talk (docs/formats.md). A reader from before either counts what it does not know as skipped.
+        frame.u8(e.continues ? 1 : 0);
+        if (e.peer) frame.u8(1);
+    } else if (e.kind == 3 && e.peer) {
+        // A tool line's tail: a byte 1 saying it is peer talk (docs/formats.md). A reader from before it counts the
+        // byte as skipped.
         frame.u8(1);
     }
     w.bytes(frame.out());
@@ -50,8 +58,12 @@ bool get_entry(Reader& r, Entry& e, std::uint64_t* skipped) {
         if (in.ok() && !in.done()) e.answer = in.u8() == 1;
     } else if (e.kind == 5 && in.ok() && !in.done()) {
         e.bus_prompt = in.str();
+        if (in.ok() && !in.done()) e.peer = in.u8() == 1;
     } else if (e.kind == 1 && in.ok() && !in.done()) {
         e.continues = in.u8() == 1;
+        if (in.ok() && !in.done()) e.peer = in.u8() == 1;
+    } else if (e.kind == 3 && in.ok() && !in.done()) {
+        e.peer = in.u8() == 1;
     }
     if (in.ok() && !in.done() && skipped != nullptr) {
         ++*skipped;

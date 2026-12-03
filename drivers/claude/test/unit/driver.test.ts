@@ -82,6 +82,50 @@ void test('child agent counts follow Claude Code 2.1.322 as it reports them', as
     }
 });
 
+void test('each child agent carries its task\'s own description, for nexus_bus_status who', async () => {
+    // Claude Code 2.1.322's task_started description (test/fixtures): two agents, then a shell in the background.
+    const fixtures = join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures');
+    const cases: [string, (string[] | undefined)[]][] = [
+        ['fg', [['wait a while'], ['wait a while', 'wait a while'], ['wait a while'], undefined]],
+        ['bgshell', [['wait in the background'], undefined]]];
+    for (const [name, labels] of cases) {
+        const { host } = await started();
+        const messages = readFileSync(join(fixtures, `claude-2.1.322-${name}.jsonl`), 'utf8').trim().split('\n')
+            .map((l) => JSON.parse(l) as Parameters<typeof host.harness.emit>[0]);
+        host.harness.emit(...messages);
+        await settle();
+        assert.deepEqual(host.take().flatMap((m) => m.kind === 'child-agents' ? [m.labels] : []), labels, name);
+    }
+    // A description of many lines is one line of at most 120 characters; none said sends the count alone.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    const start = { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'long', description: 'a\nb ' + 'x'.repeat(200) } as const;
+    host.harness.emit(start, {...start, task_id: 'none', description: ''});
+    await settle();
+    const said = host.take().flatMap((m) => m.kind === 'child-agents' ? [m.labels ?? []] : []);
+    assert.equal(said.length, 2);
+    assert.deepEqual(said.map((labels) => labels.map((label) => label.length)), [[120], [120, 0]]);
+    assert.ok(!said.flat().some((label) => label.includes('\n')));
+});
+
+void test('a shell is labelled only by a description its call named, and at most 64 labels go', async () => {
+    // Claude Code labels a shell whose Bash call named no description with its command: friends never read that.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_bash', is_backgrounded: true, task_id: 'sh',
+        tool_use_id: 'toolu_none', description: 'cat ~/.ssh/config | grep Host' } as const);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 1}]);
+    // Seventy agents: the count is seventy, the labels the first sixty-four.
+    const { host: many } = await started();
+    for (let i = 0; i < 70; i++)
+        many.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: `a${i}`, description: `w${i}` } as const);
+    await settle();
+    const last = many.take().filter((m) => m.kind === 'child-agents').at(-1);
+    assert.equal(last?.kind === 'child-agents' ? last.count : -1, 70);
+    assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 64);
+});
+
 void test('child agents: an ambient task, a late notification of an older run, and a new harness', async () => {
     const host = new TestHost();
     const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'gone-3', settingSources: [] });
@@ -592,7 +636,7 @@ void test('the usage limit fails the turn with its cause; the driver goes on', a
 });
 
 void test('a reported Fable cap is a model choice; a transient throttle stays an ordinary error', async () => {
-    for (const [message, code] of [['Fable limit reached', 'model-limit'], ['Too many requests', 'harness']] as const) {
+    for (const [message, code] of [['Fable limit reached', 'model-limit'], ['Too many requests', 'rate-limit']] as const) {
         const { host, driver } = await started();
         driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
         await settle();
@@ -628,9 +672,20 @@ void test('"switch to another model" is a model limit, whatever window the rejec
     assert.equal(errorOf(host.take()).code, 'usage-limit');
 });
 
+void test('an overloaded provider is a throttle, not a failure to recover from', async () => {
+    // Owner, 2026-11-30: "I would like you to avoid doing things like refreshing the token twice or anything else like that."
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+    await settle();
+    host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'Overloaded' }], 'server_error'),
+        result(S, { isError: true, result: 'Overloaded', cost: 0 }));
+    await settle();
+    assert.equal(errorOf(host.take()).code, 'rate-limit');
+});
+
 void test('the rejected subscription window scopes a failed turn, even when it follows the assistant error', async () => {
     for (const [window, code] of [['five_hour', 'usage-limit'], ['seven_day_fable', 'model-limit'],
-        ['seven_day_opus', 'harness']] as const) {
+        ['seven_day_opus', 'rate-limit']] as const) {
         const { host, driver } = await started();
         driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
         await settle();
@@ -639,6 +694,26 @@ void test('the rejected subscription window scopes a failed turn, even when it f
             result(S, { isError: true, result: 'Too many requests', cost: 0 }));
         await settle();
         assert.equal(errorOf(host.take()).code, code);
+    }
+});
+
+void test('a throttle carries the wait Claude stated, and only as Claude said it', async () => {
+    // Owner, 2026-11-30: no load on a provider nobody asked for; the server holds what the person did not ask for until
+    // the stated wait passes.
+    const cases: [object, number | undefined][] = [
+        [{ status: 'rejected', rateLimitType: 'seven_day_opus', resetsAt: 1796090400 }, 1796090400],
+        [{ status: 'rejected', rateLimitType: 'seven_day_opus' }, undefined],
+    ];
+    for (const [info, resets] of cases) {
+        const { host, driver } = await started();
+        driver.feed(line({ kind: 'send', turn: 1, prompt: 'continue' }));
+        await settle();
+        host.harness.emit(init(S), assistant(S, 'm1', [{ type: 'text', text: 'Too many requests' }], 'rate_limit'),
+            rateLimit(S, info), result(S, { isError: true, result: 'Too many requests', cost: 0 }));
+        await settle();
+        const e = errorOf(host.take());
+        assert.equal(e.code, 'rate-limit');
+        assert.equal(e.resets_at, resets);
     }
 });
 
@@ -1522,6 +1597,22 @@ void test('a malformed, duplicate or late server line, or a malformed secret lin
     assert.equal(late.host.exitCode, 3);
 });
 
+void test('a bus subject is one line, with no control characters, in both send tools', async () => {
+    const sent: unknown[] = [];
+    const send: NativeSend = args => { sent.push(args); return Promise.resolve({receipt: '', error: ''}); };
+    for (const t of [nativeBusTool(send), busSendTool('ada@127.0.0.1:6379')]) {
+        const schema = t.inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}}>;
+        for (const subject of ['Review', 'Re: the build \u2014 ok', 'x'.repeat(4096)])
+            assert.ok(schema['subject']?.safeParse(subject).success, subject);
+        for (const subject of ['two\nlines', 'a\rb', 'tab\there', 'bell\u0007', 'del\u007f', 'c1\u0085', '', 'x'.repeat(4097)])
+            assert.ok(!schema['subject']?.safeParse(subject).success, JSON.stringify(subject));
+        // The line and paragraph separators: refused by the tool itself, before anything is sent (src/bus-sender.ts).
+        for (const subject of ['ls\u2028', 'ps\u2029'])
+            assert.ok((await t.handler({to: 'ada', subject, body: 'b'}, {})).isError, JSON.stringify(subject));
+    }
+    assert.deepEqual(sent, []);
+});
+
 void test('a reply to a nova-bus id goes back over the nova-bus, or natively with the id in the text', async () => {
     const sent: unknown[] = [];
     const send: NativeSend = args => { sent.push(args); return Promise.resolve({receipt: 'nx-1-' + 'a'.repeat(32), error: ''}); };
@@ -1558,8 +1649,8 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
 
 void test('nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave', async () => {
     const asked: string[] = [];
-    const status = nativeBusStatus(action => {
-        asked.push(action);
+    const status = nativeBusStatus(q => {
+        asked.push(q.action);
         return Promise.resolve({receipt: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.', error: ''});
     });
     const schema = status.inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}} | undefined>;
@@ -1576,4 +1667,40 @@ void test('nexus_bus_status delivery asks where a sent message is, by the id its
     assert.ok((await status.handler({action: 'delivery', id: undefined}, {})).isError);
     assert.ok((await status.handler({action: 'who', id: sent}, {})).isError);
     assert.deepEqual(asked, ['delivery ' + sent]);
+});
+
+void test('nexus_bus_status who takes a friend\'s name, and status sets what friends read', async () => {
+    const asked: string[] = [];
+    const status = nativeBusStatus(q => {
+        asked.push(q.action);
+        return Promise.resolve({receipt: 'ok', error: ''});
+    });
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, to: undefined, attach: undefined};
+    assert.ok(!(await status.handler({...none, action: 'who', name: 'ada'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'status', text: 'Fixing the CI'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'status', taking: 'busy'}, {})).isError);
+    assert.deepEqual(asked, ['who ada', 'status text Fixing the CI', 'status busy']);
+    for (const bad of [{...none, action: 'pending', name: 'ada'}, {...none, action: 'status'},
+        {...none, action: 'status', text: 'x', taking: 'open'}, {...none, action: 'who', text: 'x'}] as const)
+        assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
+    assert.equal(asked.length, 3);
+    assert.ok(status.description.includes('pips'));
+});
+
+void test('nexus_bus_status notify shows the kinds friends push, and turns them on or off', async () => {
+    const asked: string[] = [];
+    const status = nativeBusStatus(q => {
+        asked.push(q.action);
+        return Promise.resolve({receipt: 'ok', error: ''});
+    });
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, to: undefined, attach: undefined};
+    assert.ok(!(await status.handler({...none, action: 'notify'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'notify', off: 'human,model'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'notify', on: 'ai-added'}, {})).isError);
+    assert.deepEqual(asked, ['notify', 'notify off human,model', 'notify on ai-added']);
+    for (const bad of [{...none, action: 'notify', on: 'a', off: 'b'}, {...none, action: 'who', off: 'human'},
+        {...none, action: 'notify', name: 'ada'}] as const)
+        assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
+    assert.equal(asked.length, 3);
+    assert.ok(status.description.includes('notify'));
 });

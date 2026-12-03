@@ -16,6 +16,7 @@
 //                     (docs/secrets.md, "The token wall")
 //   harness/claude/<name>/  the Claude driver's own state for that account (its CLAUDE_CONFIG_DIR), kept apart from
 //                     the login so that the logins can be walled whole
+//   notes/            the wakes and the board, and the board's files (server/note_store.h, docs/notes.md)
 //   ais/<name>/memory/  the AI's own memory, the same on every account (aiMemoryDir), when ais.json names none; the
 //                     Claude driver makes it at its start and lets that AI, and no other, read and write it
 //
@@ -24,8 +25,9 @@
 
 #pragma once
 
-#include <functional>
 #include <cstdint>
+#include <functional>
+#include <string_view>
 #include <optional>
 #include <string>
 #include <vector>
@@ -104,9 +106,56 @@ std::string aiMemoryDir(const std::string& home, const accounts::Registry* regis
 // per account (docs/accounts.md, "Where an AI's memory lives").
 bool takesMemoryDir(const std::string& harness);
 
+// Whether `harness`'s driver takes "--no-memory" (memory off: the harness's own memory turned off too, where it has a
+// switch): every driver that takesMemoryDir, Claude's and the RPC drivers' (drivers/rpc, docs/accounts.md "Memory off").
+bool takesNoMemory(const std::string& harness);
+
+// Whether `harness`'s driver takes "--read-dir <dir>" (an old home granted read only, docs/one-home.md): every driver
+// that takesMemoryDir, Claude's wall and the RPC drivers' (Codex's sandbox profile, the project shell's wall).
+bool takesReadDirs(const std::string& harness);
+
 // `command` (a driver's) with `--memory-dir <dir>` added when `harness` takes it and `dir` is not empty; a value the
 // command already gives is replaced, so the AI's own memory is the one a driver starts with.
 void addMemoryDir(std::vector<std::string>* command, const std::string& harness, const std::string& dir);
+
+// The AI name's memory as its driver is told it (docs/one-home.md, "No memory"): with memory on (Registry::memoryOn,
+// on with no registry), addMemoryDir with aiMemoryDir; off, "--no-memory" in place of any --memory-dir, so that no
+// directory is made, given or loaded. Only for a harness that takesMemoryDir; "--no-memory" only for one that
+// takesNoMemory, whose own memory it turns off.
+void addMemory(std::vector<std::string>* command, const std::string& harness, const std::string& home,
+               const accounts::Registry* registry, const std::string& name);
+
+// One home (docs/one-home.md): every AI lives in <home_root>/<name>, its own repository checked out there, its memory
+// and its cairns inside it, and its nexus work directory that home. home_root is ais.json's "home_root", else the
+// server's HOME with kHomeRootUnderHome. Kept apart from ~/.nexus, the server's own state, by name: "nexus" is not
+// ".nexus", and aiHomeRoot is refused when it is or is inside ~/.nexus (homeRootRefusal).
+inline const char* const kHomeRootUnderHome = "nexus";
+
+// The directory every AI's home is in: the registry's home_root when it gives one, else HOME/nexus. Empty when there is
+// neither (no absolute home).
+std::string aiHomeRoot(const std::string& home, const accounts::Registry* registry);
+
+// The AI name's home, <aiHomeRoot>/<name>; empty when there is no root or the name is not a name.
+std::string aiHomeDir(const std::string& home, const accounts::Registry* registry, const std::string& name);
+
+// Why root cannot be the home root with HOME home, or empty: the root, HOME itself or above it, or ~/.nexus or
+// anything in it (the server's own state, which no AI's home may be in).
+std::string homeRootRefusal(const std::string& root, const std::string& home);
+
+// The file in an AI's home where the AI itself says it has finished moving out of an old home: one absolute directory
+// per line, each one of its "old_homes". Read at each driver start; a directory named there is no longer granted.
+inline const char* const kOldHomesDone = ".old-homes-done";
+
+// The old homes the AI is still granted to read: its "old_homes" in the file's order, less each line of
+// doneText (the text of kOldHomesDone in its home; lines compared whole, surrounding blanks trimmed, a line not
+// an old home of its ignored). Only ever fewer than the file's list.
+std::vector<std::string> oldHomesGranted(const std::vector<std::string>& oldHomes, std::string_view doneText);
+
+// The AI name's Cairn store when ais.json names one ("cairns"), else empty: nexus's own per-session store.
+std::string aiCairnsDir(const accounts::Registry* registry, const std::string& name);
+
+// The session name a nexus session's notes take in the AI's own Cairn store: "nexus-<id>" (sessions/nexus-<id>.md).
+std::string cairnSessionName(std::uint64_t id);
 
 // The one program (launch_mode.h) inside its macOS application, below the folder that holds it: a build's
 // Nexus.app/Contents/MacOS/Nexus (docs/builds.md "The layout").

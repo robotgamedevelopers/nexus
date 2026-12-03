@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=nexus
+Comment=One person and several AIs in one window
+Exec=nexus
+Icon=nexus
+Terminal=false
+Categories=Utility;Development;

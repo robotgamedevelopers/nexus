@@ -91,6 +91,11 @@ struct ServerInfo {
     std::string source{};       // the running build's source folder (docs/house.md): nexus_source reads it
     std::string build{};        // the running build's hash, with source
     std::string version{};      // Nexus's version, with source
+    // With cairn: the session name the notes take in cairnStore when it is the AI's own Cairn store (ais.json "cairns",
+    // "nexus-<id>"), and nexus's per-session store before it, read beside it and copied in on the AI's "import".
+    // Absent: cairnStore is that per-session store, the session "notes", as before. Older drivers skip both.
+    std::string cairnSession{};
+    std::string cairnPrevious{};
     bool operator==(const ServerInfo&) const = default;
 };
 
@@ -181,8 +186,15 @@ struct Quota {
     bool operator==(const Quota&) const = default;
 };
 
+// The harness's running child agents and background programs. `labels`, optional (older drivers send none), is each
+// child's own short description as its harness reported it when the child started (a Claude task's description, a
+// Grok sub-agent's description, ...), one line of at most kMaxChildLabel bytes each, at most `count` of them; a
+// child with no label is "" (nexus_bus_status who says unlabelled). The count stays authoritative.
+inline constexpr std::size_t kMaxChildLabel = 480;
+inline constexpr std::size_t kMaxChildLabels = 64;
 struct ChildAgents {
     std::uint32_t count;
+    std::vector<std::string> labels{};
     bool operator==(const ChildAgents&) const = default;
 };
 
@@ -216,7 +228,7 @@ struct Done {
 
 // What kind of error: a broken protocol rule, no usable credential, a --resume id the harness does not know, the
 // harness's own failure, or anything else (also what a code this version does not know reads as).
-enum class ErrorCode { Protocol, NoCredential, SessionNotFound, Harness, UsageLimit, ModelLimit, Other };
+enum class ErrorCode { Protocol, NoCredential, SessionNotFound, Harness, UsageLimit, ModelLimit, RateLimit, Other };
 
 // Something went wrong: what, and what a person does about it. `turn` when it belongs to one. A driver started with
 // `--check` (docs/driver-protocol.md, "Checking that a driver can start") also says what failed: `check` (arguments,
@@ -277,6 +289,10 @@ struct Settled {
 struct BusQuery {
     std::uint64_t turn = 0;
     std::string nonce, action;
+    // The board verbs' arguments (sync/notes.h; docs/notes.md): `board post` takes to (empty: the shared board),
+    // text and attach; `board read`, `board save`, `board take` and `cancel` take id; `board save` may take name.
+    std::string to{}, text{}, id{}, name{};
+    std::vector<std::string> attach{};
     bool operator==(const BusQuery&) const = default;
 };
 
@@ -299,6 +315,10 @@ struct Busy {
 struct BusSend {
     std::uint64_t turn = 0;
     std::string nonce, to, subject, body, replyTo;
+    // A timed message (sync/notes.h): `at`, a UTC time, or `in`, a duration; both empty: now.
+    std::string at{}, in{};
+    // With at or in: its key (a slug); a pending wake of this AI with the same key is replaced.
+    std::string key{};
     bool operator==(const BusSend&) const = default;
 };
 

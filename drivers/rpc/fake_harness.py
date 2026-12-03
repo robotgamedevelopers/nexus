@@ -44,6 +44,9 @@ if mode == "codex":
     assert os.environ["CODEX_HOME"] == str(home / ".codex")
 elif mode == "grok":
     assert os.environ["GROK_HOME"] == str(home / ".grok") and os.environ["GROK_AGENT"] == "nexus-conversation"
+    # Grok's own memory switch (--no-memory), for a test to see.
+    if "GROK_MEMORY" in os.environ:
+        (home / "grok-memory").write_text(os.environ["GROK_MEMORY"])
 elif mode == "muse":
     assert os.environ["TBH_CREDENTIAL_BACKEND"] == "file"
 elif mode == "antigravity":
@@ -59,6 +62,9 @@ bad = (home / "signed-out").exists()
 
 
 def check_context(instructions):
+    # Each startup text the harness is given, for a test to read what it said (the AI's memory among it).
+    with open(home / "instructions.jsonl", "a") as f:
+        f.write(json.dumps(instructions) + "\n")
     if (home / "primary-instructions").exists():
         # The primary context, then the file-access rule every session carries (nexus_rpc/file-access-rule.txt).
         primary, rule = instructions.rstrip("\n").split("\n\n", 1)
@@ -386,7 +392,9 @@ for line in sys.stdin:
             fault = json.loads(scenario.read_text())
             for notification in fault.get("events", []):
                 event(notification["method"], **notification["params"])
-            print(json.dumps({"id": msg["id"], **fault["response"]}), flush=True)
+            # No response: the harness holds the prompt open, as agy may after its agent executor error.
+            if "response" in fault:
+                print(json.dumps({"id": msg["id"], **fault["response"]}), flush=True)
             continue
         if prompt == "hold-tool":
             # A tool command started in a process group of its own, as Codex starts a shell command.

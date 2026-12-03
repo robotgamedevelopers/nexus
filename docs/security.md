@@ -50,10 +50,12 @@ words are one list, `cmake/stand_in_markers.cmake`, shared by both checks).
 
 An AI commits in its own home itself. Its `git pull`, `git fetch` and `git push` to any GitHub repository go
 through its driver (`drivers/rpc/nexus_rpc/git_grant.py`): Git's ext transport takes the AI's GitHub URLs to two
-sockets the driver serves, and the driver runs ssh to github.com for each connection, outside the sandbox. The Codex,
-Antigravity, Grok and Muse drivers also serve `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet
-machine in the registry, never this one, or a copy between one and the AI's work directory or tmp, its TMPDIR and `/tmp`, landing at the path given; a
-copy_to makes a missing remote folder) as tools (`broker_tools.py`). All three run on the person's own
+sockets the driver serves, and the driver runs ssh to github.com for each connection, outside the sandbox. Every
+driver also serves a walled AI `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet machine in the
+registry, never this one, or a copy between one and the AI's work directory or tmp, its TMPDIR and `/tmp`, landing at the path given; a copy_to makes a missing remote folder) as tools, from one implementation
+(`broker_tools.py`, its tools defined in `tools.json`, as every nexus tool is): the Codex, Antigravity, Grok and Muse drivers in
+process, and the Claude driver by running `broker_tools.py mcp-call` once per call from the build's RPC runtime beside
+it (`drivers/rpc/bin/python`, `drivers/claude/src/broker.ts`). All three run on the person's own
 GitHub login and ssh keys; the AI never reads a key or a token: its sandbox reads `~/.ssh/known_hosts` and
 `~/.ssh/config` but no key in `~/.ssh`, the walled project shell reads nothing of `~/.ssh` (its `ssh`, `scp` and
 `sftp` only name `nexus_ssh`), and `gh` runs only an

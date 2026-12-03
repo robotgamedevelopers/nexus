@@ -171,6 +171,9 @@ struct TranscriptStyle {
     // refusals, errors, sign-in, credits, account switches), and always an answer the server marked.
     std::vector<EntryKind> hideModeKinds{EntryKind::Tool, EntryKind::Bus};
     std::vector<std::string> hideModeNoticeFragments;
+    // Peer talk in hide mode (transcript_style.hide_mode.peer_talk; docs/peer-talk.md): "fold", stock, shows nothing
+    // of it (no line, no count, no space) but the AI's question that ends a peer turn; "show" draws it as any entry.
+    bool hideModeFoldsPeerTalk = true;
     bool hideModeHides(EntryKind kind, std::string_view text, bool answer) const {
         if (answer || kind == EntryKind::AI || kind == EntryKind::Person) return false;
         for (const EntryKind k : hideModeKinds)

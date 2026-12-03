@@ -214,6 +214,8 @@ struct ServerEncoder {
         if (!m.cairn.empty() && !m.cairnStore.empty()) {
             w.str("cairn", m.cairn);
             w.str("cairnStore", m.cairnStore);
+            if (!m.cairnSession.empty()) w.str("cairnSession", m.cairnSession);
+            if (!m.cairnPrevious.empty()) w.str("cairnPrevious", m.cairnPrevious);
         }
         if (!m.toolPrincipal.empty()) w.str("toolPrincipal", m.toolPrincipal);
         if (!m.toolkit.empty()) w.str("toolkit", m.toolkit);
@@ -273,7 +275,10 @@ struct DriverEncoder {
         w.str("kind", "quota").num("minutes", m.minutes).num("used_percent", m.usedPercent);
         if (!m.model.empty()) w.str("model", m.model);
     }
-    void operator()(const ChildAgents& m) { w.str("kind", "child-agents").num("count", m.count); }
+    void operator()(const ChildAgents& m) {
+        w.str("kind", "child-agents").num("count", m.count);
+        if (!m.labels.empty()) w.strings("labels", m.labels);
+    }
     void operator()(const Tool& m) { w.str("kind", "tool").turn(m.turn).str("name", m.name).str("summary", m.summary); }
     void operator()(const Done& m) {
         w.str("kind", "done").turn(m.turn).str("outcome", outcomeName(m.outcome));
@@ -308,10 +313,18 @@ struct DriverEncoder {
     }
     void operator()(const BusQuery& m) {
         w.str("kind", "bus-query").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+        if (!m.to.empty()) w.str("to", m.to);
+        if (!m.text.empty()) w.str("text", m.text);
+        if (!m.id.empty()) w.str("id", m.id);
+        if (!m.name.empty()) w.str("name", m.name);
+        if (!m.attach.empty()) w.strings("attach", m.attach);
     }
     void operator()(const BusSend& m) {
         w.str("kind", "bus-send").turn(m.turn).str("nonce", m.nonce).str("to", m.to).str("subject", m.subject)
             .str("body", m.body).str("reply_to", m.replyTo);
+        if (!m.at.empty()) w.str("at", m.at);
+        if (!m.in.empty()) w.str("in", m.in);
+        if (!m.key.empty()) w.str("key", m.key);
     }
     void operator()(const House& m) {
         w.str("kind", "house").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
@@ -406,6 +419,18 @@ public:
                 fail(std::string("has \"") + std::string(key) + "\" that is not an array of strings");
                 return {};
             }
+            out.emplace_back(view(prJsonString(doc_, e)));
+        }
+        return out;
+    }
+
+    // An optional array of strings read for display only: anything else under `key` reads as none, never a failure.
+    std::vector<std::string> lenientStrings(std::string_view key) {
+        std::vector<std::string> out;
+        const PrJsonValueIndex v = member(key);
+        if (v == kPrJsonMissing || prJsonKind(doc_, v) != PrJsonKind_Array) return out;
+        for (PrJsonValueIndex e = prJsonFirst(doc_, v); e != kPrJsonMissing; e = prJsonAfter(doc_, v, e)) {
+            if (prJsonKind(doc_, e) != PrJsonKind_String) return {};
             out.emplace_back(view(prJsonString(doc_, e)));
         }
         return out;
@@ -597,6 +622,7 @@ std::string_view errorCodeName(ErrorCode code) {
         case ErrorCode::Harness: return "harness";
         case ErrorCode::UsageLimit: return "usage-limit";
         case ErrorCode::ModelLimit: return "model-limit";
+        case ErrorCode::RateLimit: return "rate-limit";
         case ErrorCode::Other: break;
     }
     return "other";
@@ -660,7 +686,8 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
     if (p.kind == "server") {
         return result<ServerMessage>(ServerInfo{f.strings("features", true), f.str("roadmap", false), f.str("cairn", false), f.str("cairnStore", false),
             f.str("reserve", false), f.str("reserveContext", false), f.str("toolPrincipal", false), f.str("toolkit", false), f.str("sandbox", false), f.str("vault", false), f.str("vaultContext", false), f.str("fleetConfig", false), f.str("fleetStore", false), f.str("fleetScope", false),
-            f.str("sprint", false), f.str("sprintServices", false), f.str("nova", false), f.str("source", false), f.str("build", false), f.str("version", false)}, f);
+            f.str("sprint", false), f.str("sprintServices", false), f.str("nova", false), f.str("source", false), f.str("build", false), f.str("version", false), f.str("cairnSession", false),
+            f.str("cairnPrevious", false)}, f);
     }
     if (p.kind == "bus-result") {
         BusResult m{f.str("nonce", true, true), f.str("receipt", true), f.str("error", true)};
@@ -735,8 +762,17 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "quota")
         return result<DriverMessage>(Quota{unsigned(f.integer("minutes", true, 1, 525600).value_or(0)),
             unsigned(f.integer("used_percent", true, 0, INT32_MAX).value_or(0)), f.str("model", false, true)}, f);
-    if (kind == "child-agents")
-        return result<DriverMessage>(ChildAgents{static_cast<std::uint32_t>(f.integer("count", true, 0, UINT32_MAX - 1).value_or(0))}, f);
+    if (kind == "child-agents") {
+        ChildAgents m{static_cast<std::uint32_t>(f.integer("count", true, 0, UINT32_MAX - 1).value_or(0))};
+        // Labels are for display only, so a bad one never refuses the line (and never ends the driver): labels that are
+        // not an array of strings are dropped, those past the count or kMaxChildLabels are let go, and a label with a
+        // control character, a line break or more than kMaxChildLabel bytes reads as none ("unlabelled").
+        m.labels = f.lenientStrings("labels");
+        m.labels.resize(std::min<std::size_t>(m.labels.size(), std::min<std::size_t>(m.count, kMaxChildLabels)));
+        for (auto& label : m.labels)
+            if (breaksTheLine(label) || label.size() > kMaxChildLabel) label.clear();
+        return result<DriverMessage>(std::move(m), f);
+    }
     if (kind == "tool") {
         Tool m;
         m.turn = f.turn();
@@ -778,7 +814,7 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
             m.turn = turn;
         const std::string code = f.str("code", false);
         for (ErrorCode c : {ErrorCode::Protocol, ErrorCode::NoCredential, ErrorCode::SessionNotFound,
-                 ErrorCode::Harness, ErrorCode::UsageLimit, ErrorCode::ModelLimit})
+                 ErrorCode::Harness, ErrorCode::UsageLimit, ErrorCode::ModelLimit, ErrorCode::RateLimit})
             if (code == errorCodeName(c))
                 m.code = c;
         m.resetsAt = f.integer("resets_at", false, 1, kMaxInteger);
@@ -790,7 +826,13 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "bus-query") {
-        return result<DriverMessage>(BusQuery{f.turn(), f.str("nonce", true, true), f.str("action", true, true)}, f);
+        BusQuery m{f.turn(), f.str("nonce", true, true), f.str("action", true, true)};
+        m.to = f.str("to", false);
+        m.text = f.str("text", false);
+        m.id = f.str("id", false);
+        m.name = f.str("name", false);
+        m.attach = f.strings("attach", false);
+        return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "house") {
         House m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("did", false), f.str("happened", false),
@@ -801,6 +843,9 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "bus-send") {
         BusSend m{f.turn(), f.str("nonce", true, true), f.str("to", true, true), f.str("subject", true, true),
                   f.str("body", true), f.str("reply_to", false)};
+        m.at = f.str("at", false);
+        m.in = f.str("in", false);
+        m.key = f.str("key", false);
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "ask-secret") {

@@ -384,6 +384,23 @@ foreach(fault attached prune-exited)
              PROPERTY TraceMatches PYWALK PYSCRIPT ssh_job_walk.py DATA SshJobTraceData SEED 1 STEPS 150
              FAULTY ${fault})
 endforeach()
+# A Muse AI's sub-agent slots (models/SpawnSlots.tla; drivers/rpc/nexus_rpc/spawn_slots.py, backends.muse_slots,
+# muse_owed): a refused spawn is answered in the turn with who holds the slots, and once one frees the AI is told, in
+# the running turn or at its next one, so it never polls. The spec per commit; a reversed witness for the driver
+# before it, which read past root_capacity_exhausted (Known), and for one that drops the line when a slot frees
+# between turns; and the binding, the driver's own walk (drivers/rpc/spawn_slots_walk.py), each fault shown rejected.
+tlc_test(tlc_rpc_spawn_slots SpawnSlots SpawnSlots.cfg pass)
+tlc_test(tlc_rpc_spawn_slots_witness_deaf WSpawnSlotsDeaf WSpawnSlotsDeaf.cfg invariant PROPERTY Known)
+tlc_test(tlc_rpc_spawn_slots_witness_lost WSpawnSlotsLost WSpawnSlotsLost.cfg invariant PROPERTY Known)
+foreach(seed 1 2 3 4)
+    tlc_test(tlc_rpc_spawn_slots_trace_seed_${seed} SpawnSlotsTrace SpawnSlotsTrace.cfg pass PYWALK
+             PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED ${seed} STEPS 150)
+endforeach()
+foreach(fault deaf lost)
+    tlc_test(tlc_rpc_spawn_slots_trace_faulty_${fault}_rejected SpawnSlotsTrace SpawnSlotsTrace.cfg invariant
+             PROPERTY TraceMatches PYWALK PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150
+             FAULTY ${fault})
+endforeach()
 # The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped
@@ -478,25 +495,47 @@ if(NEXUS_WINDOW_LOGIC AND NOT WIN32)
     endforeach()
 endif()
 
+# Each Go module's unit tests are compiled as part of the build (`go test -run '^$'` compiles, links and vets them and
+# runs none), so that ctest only runs them. Compiled in ctest instead, seven modules at once under `ctest -j`, each
+# `go test` using every core, they took 52 to 73 s of their 120 s on an 8-core WSL1 machine with a cold cache, and timed
+# out on a smaller one; compiled here, 2 to 8 s. The environment matches the tests' (GOTOOLCHAIN=local, CGO as is), so
+# they find what this compiled in the build cache.
+function(nexus_go_tests_compiled name dir)
+    file(GLOB_RECURSE inputs CONFIGURE_DEPENDS ${dir}/*.go ${dir}/go.mod ${dir}/go.sum)
+    file(GLOB capabilities CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/tools/capabilities/*.go)
+    set(stamp ${CMAKE_CURRENT_BINARY_DIR}/go_tests_${name}.stamp)
+    add_custom_command(OUTPUT ${stamp}
+        COMMAND ${CMAKE_COMMAND} -E env GOTOOLCHAIN=local ${NEXUS_GO} test -count=1 -run ^$ ./...
+        COMMAND ${CMAKE_COMMAND} -E touch ${stamp}
+        WORKING_DIRECTORY ${dir}
+        DEPENDS ${inputs} ${capabilities}
+        VERBATIM)
+    add_custom_target(nexus_go_tests_${name} ALL DEPENDS ${stamp})
+endfunction()
+
 if(TARGET nexus_roadmap_tool)
+    nexus_go_tests_compiled(roadmap ${PROJECT_SOURCE_DIR}/tools/roadmap)
     add_test(NAME driver_roadmap COMMAND ${NEXUS_GO} test ./...)
     set_tests_properties(driver_roadmap PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/roadmap
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
 
 if(TARGET nexus_cairn_tool)
+    nexus_go_tests_compiled(cairn ${PROJECT_SOURCE_DIR}/tools/cairn)
     add_test(NAME driver_cairn COMMAND ${NEXUS_GO} test ./...)
     set_tests_properties(driver_cairn PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/cairn
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
 
 if(TARGET nexus_reserve_tool)
+    nexus_go_tests_compiled(reserve ${PROJECT_SOURCE_DIR}/tools/reserve)
     add_test(NAME driver_reserve COMMAND ${NEXUS_GO} test ./...)
     set_tests_properties(driver_reserve PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/reserve
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
 
 if(TARGET nexus_sprint_tool)
+    nexus_go_tests_compiled(sprint ${PROJECT_SOURCE_DIR}/tools/sprint)
     add_test(NAME driver_sprint COMMAND ${NEXUS_GO} test -count=1 ./...)
     set_tests_properties(driver_sprint PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/sprint
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
@@ -508,6 +547,7 @@ if(TARGET nexus_tools_tool)
     add_test(NAME driver_vault_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/vault_package.py ${CMAKE_BINARY_DIR})
     set_tests_properties(driver_vault_package PROPERTIES LABELS functional TIMEOUT 120)
     foreach(helper IN ITEMS toolkit sandbox secrets)
+        nexus_go_tests_compiled(${helper} ${PROJECT_SOURCE_DIR}/tools/${helper})
         add_test(NAME driver_${helper} COMMAND ${NEXUS_GO} test ./...)
         set_tests_properties(driver_${helper} PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/${helper}
             LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")

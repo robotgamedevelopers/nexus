@@ -553,8 +553,11 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
         assert.ok(!l.allowRead.includes(p), p);
     }
     assert.ok(!l.allowRead.some((p) => p.startsWith('/var/h/.ssh') || p.startsWith('/private/var/h/.ssh')));
-    // Writes: its directory and the temporary ones only.
-    assert.deepEqual(l.allowWrite, ['/private/var/h/w', '/var/t', '/private/var/t', '/tmp', '/private/tmp']);
+    // Writes: its directory and its own temporary directory only, never /tmp or /private/tmp (owner's sweep, 2026-11-30).
+    assert.deepEqual(l.allowWrite, ['/private/var/h/w', '/var/t', '/private/var/t']);
+    for (const shared of ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders']) {
+        assert.ok(!l.allowWrite.includes(shared) && !l.allowRead.includes(shared), shared);
+    }
     assert.deepEqual(l.roots, ['/private/var/h/w']);
     // The project's folder, named by the resolved directory, under the state directory in both forms.
     assert.deepEqual(l.reads, ['/var/h/.nexus/server/harness/claude/main/projects/-private-var-h-w',
@@ -563,7 +566,7 @@ void test('a limited AI\'s sandbox reads none of HOME and the data roots but its
     assert.equal(projectStateOf('/c', '/Users/me/my proj.x'), '/c/projects/-Users-me-my-proj-x');
     // A temporary directory that holds HOME is not written (a test's HOME in /tmp).
     const inTmp = limitOf('/tmp/run/h', '/tmp/run/h/w', '/tmp/run/h/.nexus/c', [], 'darwin', { TMPDIR: '/tmp/run/t' }, '/n/node', (p) => p, () => true);
-    assert.deepEqual(inTmp.allowWrite, ['/tmp/run/h/w', '/tmp/run/t', '/private/tmp']);
+    assert.deepEqual(inTmp.allowWrite, ['/tmp/run/h/w', '/tmp/run/t']);
     // On macOS the reads are an allow-list: everything under / is denied but what allowRead names (kSystemReads).
     assert.deepEqual(inTmp.denyRead, ['/']);
     assert.ok(!inTmp.allowRead.includes('/tmp/run/h') && !inTmp.allowRead.includes('/Users') && !inTmp.allowRead.includes('/System'));

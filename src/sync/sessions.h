@@ -93,6 +93,10 @@ struct SessionEntry {
     // An AI entry whose text goes on the AI's text block of the AI entry before it: the server cut the block there,
     // where a message was taken into the turn or at the entry limit (server/supervisor.h Effect::continues).
     bool continues = false;
+    // Peer talk (docs/peer-talk.md, models/PeerTalk.tla): another AI's bus message that opens a turn of its own or goes
+    // into such a turn, and the AI's text and tool lines in that turn before anything the person wrote into it. The
+    // window shows it as nothing in hide mode (docs/peer-talk.md). Never the person's entry or a notice.
+    bool peer = false;
     bool operator==(const SessionEntry&) const = default;
 };
 

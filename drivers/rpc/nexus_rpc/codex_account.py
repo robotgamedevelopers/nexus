@@ -9,6 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import served
 from .account_runtime import EnrollmentRefused, cache_env, nova_reserve_dir, nova_stand_ins
 from .git_grant import push_guard, with_push_guard
 
@@ -19,10 +20,10 @@ SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_f
 # approval"): every tool project_tools.listed_tools can list but project_shell (Codex has its own shell).
 APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
-                  "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret")
+                  "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health")
 # How long Codex waits for a nexus tool's answer: nexus_ask_secret's, past the server's 10-minute dialog deadline
-# (secret_tool.TIMEOUT_SECONDS), so the server's own timeout answers first. Codex's default is 60 s.
-TOOL_TIMEOUT_SECONDS = 660
+# (tools.json's timeoutSeconds for it), so the server's own timeout answers first. Codex's default is 60 s.
+TOOL_TIMEOUT_SECONDS = served.timeout("nexus_ask_secret")
 # A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
 NEEDS_SANDBOX = True
 _AUTH = (
@@ -100,7 +101,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     """The working directory, resolved, the -c settings of the permission profile the AI's commands run under (its
     filesystem: what it reads, writes and never reaches; and its network), and the environment its shell is given.
     tmp_dir: the AI's own temporary directory, writable and its TMPDIR. git_grant: the driver's GitHub grant
-    (git_grant.GitGrant) whose sockets the AI's git reaches."""
+    (git_grant.GitGrant) whose sockets the AI's git reaches. memory_dir: the AI's own memory (memory.open_memory_dir),
+    read and write; read_dirs: ais.json's readable_dirs, read and never written."""
     workspace = Path(cwd).resolve(strict=True)
     operator = Path.home()
     protected = [
@@ -186,18 +188,19 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         ):
             raise ValueError("Choose a temporary directory separate from the protected directories.")
         access[str(tmp)] = "write"
-    # The person's temporary directory, as Codex's own workspace-write grants it: macOS mktemp writes there whatever
-    # TMPDIR says (measured 2026-11-29), and scripts call it. Codex's sandbox writes /tmp itself, whatever this profile
-    # names (measured 2026-11-30); the process wall grants every AI the temporary directories to write.
+    # Its own temporary directory only (tmp_dir, inside the server's per-AI TMPDIR): never /tmp, /private/tmp or the
+    # login's whole temporary directory, where other AIs' and the person's files are (owner's sweep, 2026-11-30: a
+    # stale scratchpad there held the person's keys). Codex's own seatbelt grants /tmp whatever a profile names, so
+    # those are named "none" below, the more specific rule; the AI's tmp_dir, more specific still, stays writable.
+    shared_tmp = [Path(p).resolve() for p in ("/tmp", "/private/tmp")]
     user_tmp = user_temp_dir()
-    # A protected directory inside it stays unreachable: the more specific "none" below wins.
-    if user_tmp and not any(user_tmp.is_relative_to(p) for p in resolved):
-        access[str(user_tmp)] = "write"
     # nova-reserve's machine directory, and nothing else of /var/tmp: a reservation a command takes opens its gate and
     # slot locks there to write (account_runtime.nova_reserve_dir).
     reserve = nova_reserve_dir()
     if reserve and not any(reserve.is_relative_to(p) or p.is_relative_to(reserve) for p in resolved):
         access[str(reserve)] = "write"
+    if user_tmp:
+        shared_tmp += [user_tmp, user_tmp.parent] if user_tmp.name == "T" else [user_tmp]
     # The AI commits in its own checkout: Codex keeps a workspace root's .git read-only unless the profile names it, so
     # it is named writable; its hooks and config, which git runs or reads for the person outside any sandbox, stay
     # read-only, so nothing the AI writes there runs as the person.
@@ -217,15 +220,17 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         access[str(git_grant.directory)] = "read"
         if git_grant.helper:
             access[str(git_grant.helper)] = "read"
-    # ssh's host keys and host aliases, never a key: the more specific read wins over ~/.ssh's none.
-    for name in ("known_hosts", "config", "config.d"):
-        if (operator / ".ssh" / name).exists():
-            access[str((operator / ".ssh" / name).resolve())] = "read"
     # The push guard the launcher gave this driver (nexus_policy push_guard): Codex's git runs its hooks, so they and
     # what they run are read (docs/security.md, "The push guard").
     hooks = push_guard(os.environ if environ is None else environ)
     if hooks:
         access[str(Path(hooks).parent)] = "read"
+    # The shared temporary directories, none: the AI's own tmp_dir inside one is more specific and stays writable.
+    # No ~/.ssh file either (its host aliases and host keys): an AI not configured admin reads its own directory and
+    # its tmp, and the GitHub grant reaches GitHub without them (owner, 2026-11-30: "The rest should be sandboxed").
+    for path in shared_tmp:
+        if str(path) not in access:
+            access[str(path)] = "none"
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
@@ -259,12 +264,18 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     ], shell_env
 
 
+# --no-memory (ais.json's "memory": false, docs/one-home.md "No memory"): Codex's own memories off, neither written
+# from its threads nor read into them (MemoriesToml generate_memories and use_memories, booleans Codex checks: a
+# string there is refused), and the feature itself.
+MEMORY_OFF = ("features.memories=false", "memories.generate_memories=false", "memories.use_memories=false")
+
+
 def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=(), bus_sender=None,
-                 project_socket=None, tmp_dir=None, git_grant=None, admin=False, memory_dir=None):
+                 project_socket=None, tmp_dir=None, git_grant=None, admin=False, memory_dir=None, memory_off=False):
     """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
     its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
-        settings = admin_settings()
+        settings = admin_settings() + (list(MEMORY_OFF) if memory_off else [])
         if project_socket:
             settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                              "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
@@ -293,6 +304,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         MULTI_AGENT,
         "features.skill_mcp_dependency_install=false",
         PROJECT_DOC,
+        *(MEMORY_OFF if memory_off else ()),
     ]
     if shell_env:
         settings.append("shell_environment_policy.set={" + ", ".join(

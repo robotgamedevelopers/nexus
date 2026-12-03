@@ -33,12 +33,14 @@
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
 #include "pr/text_layout.h"
+#include "pr/text_shaping.h"
 #include "pr/text.h"
 #include "pr/ui_records.h"
 #include "pr/ui_text_edit.h"
 #include "pr/unicode_grapheme.h"
 
 #include "bus_line.h"
+#include "peer_talk.h"
 #include "credits_bubble.h"
 #include "scanner_glow.h"
 #include "style.h"
@@ -1941,10 +1943,12 @@ struct Builder {
             TranscriptItems& items = itemsOf(tab);
             const float offset = view.scrolls[tab.id];
             float y = items.inset;
+            float entryTop = y;     // the top of the entry's first item (a long entry has an item a piece)
             for (std::size_t i = 0; i < items.first.size(); ++i) {
                 const float h = heightOf(items, i, tab);
+                if (items.pieces[i].index == 0) entryTop = y;
                 if (y + h > offset) {
-                    view.hideAnchors[tab.id] = HideAnchor{items.first[i], offset - y};
+                    view.hideAnchors[tab.id] = HideAnchor{items.first[i], offset - entryTop};
                     break;
                 }
                 y += h;
@@ -2084,15 +2088,34 @@ struct Builder {
             other[tab.id].steps == look.textSteps && items.steps == look.textSteps ? &other[tab.id] : nullptr;
         const float shorter = (look.ui.entry_gap - look.ui.line_pitch) * k();   // a paragraph's gap, not an entry's
         const std::vector<Entry>& entries = tab.transcript;
+        const bool folds = hide && look.transcriptStyle.hideModeFoldsPeerTalk;
+        std::size_t laidOut = entries.size();
         for (std::size_t i = items.entries; i < entries.size(); ++i) {
             const Entry& e = entries[i];
-            if (hiddenEntry(e, hide))
+            // Peer talk, in hide mode, shows nothing: no line, no count, no space (docs/peer-talk.md; Glenn,
+            // 2026-12-02: "i don't need or want to see 3 messages with stella"). The one exception is the AI's text
+            // that ends a peer turn with a question, which the person is the one to answer: it stands as the AI's
+            // text does, once its turn is known to be over (until then nothing after it is laid out).
+            if (folds && e.peer) {
+                const CursorState cursor = view.cursor ? view.cursor(tab.id) : CursorState::None;
+                const bool busy = cursor == CursorState::Busy || cursor == CursorState::Working;
+                const bool growingPeer = view.growingPeer && view.growingPeer(tab.id);
+                const PeerShown shown = peerShown(entries, i, busy, growingPeer);
+                if (shown == PeerShown::Undecided) {
+                    laidOut = i;
+                    break;
+                }
+                if (shown == PeerShown::Hidden)
+                    continue;
+            } else if (hiddenEntry(e, hide)) {
                 continue;
+            }
             // An AI text that goes on the AI's block before it (Entry::continues), with nothing shown between, is that
             // item's: the two draw as one text (joinedReply), wherever the server cut the block (2026-11-30: a reply's
             // link drew as `[name` and `](file:///...)` two paragraphs apart, a message from another AI hidden between).
             if (e.kind == EntryKind::AI && e.continues && !items.first.empty() &&
                     entries[items.first.back()].kind == EntryKind::AI) {
+                uncutItem(items);    // a joined text draws whole: its pieces were cut from its first entry's alone
                 items.lines.back() += uint32_t(std::count(e.text.begin(), e.text.end(), '\n'));
                 items.chars.back() += uint32_t(e.text.size());
                 items.count.back() = uint32_t(i + 1 - items.first.back());
@@ -2117,13 +2140,16 @@ struct Builder {
                 items.height.back() = 0;    // it grew: laid out again before its height is known
                 continue;
             }
+            // A long entry stands as one item until it comes into sight, then is cut into its pieces (declareItems,
+            // cutItem), so that a long reply arriving parses nothing on the frame it arrives.
+            const bool longEntry = !view.wholeEntries && e.kind == EntryKind::AI && e.text.size() > kPieceEntryBytes;
             float height = 0;
-            if (known != nullptr && e.kind != EntryKind::Tool) {
+            if (known != nullptr && e.kind != EntryKind::Tool && !longEntry) {
                 const auto at = std::lower_bound(known->first.begin(), known->first.end(), uint32_t(i));
                 const auto j = std::size_t(at - known->first.begin());
                 if (at != known->first.end() && *at == i && known->count[j] == 1 && known->height[j] > 0) {
                     // Its height there with an entry's gap after it, however the other mode spaced what follows.
-                    const bool shortened = j + 1 < known->continues.size() && known->continues[j + 1];
+                    const bool shortened = j + 1 < known->continues.size() && known->continues[j + 1] == kItemContinuesReply;
                     height = known->height[j] + (shortened ? shorter : 0);
                 }
             }
@@ -2140,6 +2166,7 @@ struct Builder {
                 items.count.pop_back();
                 items.height.pop_back();
                 items.continues.pop_back();
+                items.pieces.pop_back();
                 std::erase_if(items.declared, [&](const auto& d) { return d.first >= items.first.size(); });
             }
             items.first.push_back(uint32_t(i));
@@ -2147,10 +2174,177 @@ struct Builder {
             items.chars.push_back(uint32_t(e.text.size()));
             items.count.push_back(1);
             items.height.push_back(height);
-            items.continues.push_back(std::uint8_t(continues));
+            items.continues.push_back(continues ? kItemContinuesReply : kItemAfterEntry);
+            EntryPiece piece;
+            if (longEntry) piece.count = 0;     // not cut yet
+            items.pieces.push_back(piece);
         }
-        items.entries = entries.size();
+        items.entries = laidOut;
         return items;
+    }
+
+    // A piece of a long entry as itemsOf makes it an item: the piece, its lines and bytes for its estimated height
+    // (heightOf), and how it stands below the piece above it.
+    struct PieceSpan {
+        EntryPiece piece;
+        std::uint32_t lines = 1;
+        std::uint32_t chars = 0;
+        std::uint8_t after = kItemAfterEntry;
+    };
+
+    static bool quotedParagraph(const ChatParagraph& p) {
+        return !p.runs.empty() && p.runs.front().role == PrKitTextRole_Body && p.runs.front().text.starts_with("│ ");
+    }
+    // A paragraph's bytes as it is drawn: its runs, a table's cells.
+    static std::uint32_t paragraphBytes(const ChatParagraph& p) {
+        std::size_t n = p.marker.size();
+        for (const auto& run : p.runs) n += run.text.size();
+        for (const auto& row : p.tableRows)
+            for (const auto& cell : row)
+                for (const auto& run : cell.runs) n += run.text.size();
+        return std::uint32_t(n);
+    }
+    // Whether an entry is laid out by its pieces: an AI's reply past kPieceEntryBytes, in Markdown, that is not a usage
+    // report (those keep their own layout) nor one label of plain text.
+    const ChatMarkdown* piecedMarkdown(const Tab& tab, std::size_t i) {
+        if (i >= tab.transcript.size()) return nullptr;
+        const Entry& e = tab.transcript[i];
+        if (view.wholeEntries || e.kind != EntryKind::AI || e.text.size() <= kPieceEntryBytes || !look.transcriptStyle.markdown ||
+                isCostReport(e.text) || answersUsage(tab, i))
+            return nullptr;
+        const auto& paragraphs = view.markdown.get(e.text, false);
+        if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().tableRows.empty() &&
+                paragraphs.front().runs.front().text == e.text)
+            return nullptr;
+        return &paragraphs;
+    }
+
+    // The pieces of the entry at `i` (EntryPiece): one, the whole entry, unless it is long (piecedMarkdown). A long
+    // entry is cut between paragraphs where neither is a quote or an image, and a paragraph longer than a piece inside
+    // itself: a code block at a line feed, a table between rows, prose (not a list item or a quote) after a space. Each
+    // piece holds about kPieceBytes of drawn text. Depends only on the entry's text, so both modes of hide mode, every
+    // width and every text scale cut it the same.
+    std::vector<PieceSpan> piecesOf(const Tab& tab, std::size_t i) {
+        const ChatMarkdown* parsed = piecedMarkdown(tab, i);
+        if (!parsed) return {PieceSpan{}};
+        const ChatMarkdown& paragraphs = *parsed;
+        std::vector<PieceSpan> spans(1);
+        std::uint32_t bytes = 0;    // in the piece being made
+        const auto cut = [&](EntryCut at, std::uint8_t after) {
+            spans.back().piece.to = at;
+            spans.back().chars = bytes;
+            spans.push_back(PieceSpan{});
+            spans.back().piece.from = at;
+            spans.back().after = after;
+            bytes = 0;
+        };
+        const auto breakable = [&](std::size_t p) {   // between paragraphs p - 1 and p
+            const auto& a = paragraphs[p - 1];
+            const auto& b = paragraphs[p];
+            return a.image.empty() && b.image.empty() && !quotedParagraph(a) && !quotedParagraph(b);
+        };
+        for (std::size_t p = 0; p < paragraphs.size(); ++p) {
+            const auto& paragraph = paragraphs[p];
+            const std::uint32_t size = paragraphBytes(paragraph);
+            if (p > 0 && bytes > 0 && bytes + size > kPieceBytes && breakable(p))
+                cut(EntryCut{std::uint32_t(p), 0}, paragraph.depth && paragraphs[p - 1].depth ? kItemAfterListItem : kItemAfterParagraph);
+            ++spans.back().lines;
+            if (size <= kPieceBytes || !paragraph.image.empty() || quotedParagraph(paragraph) ||
+                    (paragraph.depth && paragraph.tableRows.empty())) {
+                bytes += size;
+                continue;
+            }
+            if (!paragraph.tableRows.empty()) {
+                // Between rows, the header row in the first piece.
+                for (std::size_t r = 0; r < paragraph.tableRows.size(); ++r) {
+                    std::uint32_t row = 0;
+                    for (const auto& c : paragraph.tableRows[r])
+                        for (const auto& run : c.runs) row += std::uint32_t(run.text.size());
+                    if (r > 1 && bytes + row > kPieceBytes) cut(EntryCut{std::uint32_t(p), std::uint32_t(r)}, kItemFlush);
+                    bytes += row;
+                    ++spans.back().lines;
+                }
+                continue;
+            }
+            // A code block after a line feed; prose after a space, in a run that is plain text (no code, no link).
+            std::uint32_t at = 0;
+            for (const auto& run : paragraph.runs) {
+                const std::string_view text = run.text;
+                const bool plain = paragraph.codeBlock || (!run.inlineCode && run.href.empty());
+                for (std::size_t c = 0; c < text.size(); ++c) {
+                    ++bytes;
+                    const char ch = text[c];
+                    if (paragraph.codeBlock && ch == '\n') ++spans.back().lines;
+                    const bool edge = paragraph.codeBlock ? ch == '\n' : ch == ' ';
+                    // Not the paragraph's last byte, so no piece is empty.
+                    if (plain && edge && bytes >= kPieceBytes && at + c + 1 < size)
+                        cut(EntryCut{std::uint32_t(p), std::uint32_t(at + c + 1)}, kItemFlush);
+                }
+                at += std::uint32_t(text.size());
+            }
+        }
+        spans.back().chars = bytes;
+        for (std::uint32_t n = 0; n < spans.size(); ++n) {
+            spans[n].piece.index = n;
+            spans[n].piece.count = std::uint32_t(spans.size());
+        }
+        return spans;
+    }
+
+    // Cuts the long entry that item `i` stands for (EntryPiece::count 0) into its pieces, an item each (piecesOf), or
+    // marks it whole. The items after it move along, and so do the overscan's free items (TranscriptItems::held).
+    // The last item, if it is a piece of an entry, made that whole entry again, one item not to be cut (EntryPiece):
+    // what goes on its block (Entry::continues) is about to join it, and pieces are cut from one entry's text.
+    static void uncutItem(TranscriptItems& items) {
+        if (items.pieces.empty()) return;
+        const EntryPiece last = items.pieces.back();
+        const std::size_t first = items.first.size() - 1 - (last.count > 1 ? last.index : 0);
+        std::uint32_t lines = 0, chars = 0;
+        for (std::size_t j = first; j < items.first.size(); ++j) { lines += items.lines[j]; chars += items.chars[j]; }
+        const std::size_t size = first + 1;
+        items.first.resize(size);
+        items.count.resize(size);
+        items.lines.resize(size);
+        items.chars.resize(size);
+        items.height.resize(size);
+        items.continues.resize(size);
+        items.pieces.resize(size);
+        items.lines.back() = lines;
+        items.chars.back() = chars;
+        items.height.back() = 0;
+        items.pieces.back() = EntryPiece{};
+        std::erase_if(items.held, [&](std::uint32_t h) { return h >= size; });
+        std::erase_if(items.declared, [&](const auto& d) { return d.first >= size; });
+    }
+
+    void cutItem(const Tab& tab, TranscriptItems& items, std::size_t i) {
+        auto spans = piecesOf(tab, items.first[i]);
+        if (spans.size() == 1) {
+            items.pieces[i] = EntryPiece{};
+            return;
+        }
+        const std::uint32_t entry = items.first[i];
+        const std::uint8_t continues = items.continues[i];
+        const std::size_t more = spans.size() - 1;
+        const auto at = [&](auto& v) { return v.begin() + std::ptrdiff_t(i); };
+        items.first.insert(at(items.first), more, entry);
+        items.count.insert(at(items.count), more, 1);
+        items.lines.insert(at(items.lines), more, 0);
+        items.chars.insert(at(items.chars), more, 0);
+        items.height.insert(at(items.height), more, 0.f);
+        items.continues.insert(at(items.continues), more, kItemAfterEntry);
+        items.pieces.insert(at(items.pieces), more, EntryPiece{});
+        for (std::size_t p = 0; p < spans.size(); ++p) {
+            items.lines[i + p] = spans[p].lines;
+            items.chars[i + p] = spans[p].chars;
+            items.height[i + p] = 0;
+            items.continues[i + p] = p == 0 ? continues : spans[p].after;
+            items.pieces[i + p] = spans[p].piece;
+        }
+        for (auto& held : items.held)
+            if (held > i) held += std::uint32_t(more);
+        for (auto& declared : items.declared)
+            if (declared.first > i) declared.first += std::uint32_t(more);
     }
 
     // The heights of the items the last round declared, from the last layout, with the gap after each; and the
@@ -2170,6 +2364,15 @@ struct Builder {
                     items.height[item] = r.bottom - r.top + gapAfter(items, item);
             }
         }
+        // The first round of a frame keeps what the previous frame declared (its last round's), the overscan's free
+        // items; a tab not built in the previous frame holds none.
+        if (view.frameSerial != items.builtFrame) {
+            items.held.clear();
+            if (!switched && items.builtFrame != 0 && items.builtFrame + 1 == view.frameSerial)
+                for (const auto& d : items.declared) items.held.push_back(d.first);
+            std::sort(items.held.begin(), items.held.end());
+            items.builtFrame = view.frameSerial;
+        }
         items.declared.clear();
         if (items.width < 1)
             items.width = view.extent.x * look.prompt.width / 100;
@@ -2177,11 +2380,20 @@ struct Builder {
 
     // The gap below an item: the column's, an entry's, or a paragraph's where the next item continues its reply (hide
     // mode, TranscriptItems::continues), which stands that much higher (Part::ContinuedReply).
-    float gapAfter(const TranscriptItems& items, std::size_t i) const {
-        return continues(items, i + 1) ? look.ui.line_pitch * k() : look.ui.entry_gap * k();
+    float gapAfter(const TranscriptItems& items, std::size_t i) const { return gapAbove(items, i + 1); }
+    // The gap above an item: an entry's, a paragraph's where it continues its reply (hide mode) or its entry after a
+    // paragraph, a list's between two items of a list, none inside a paragraph (TranscriptItems::continues).
+    float gapAbove(const TranscriptItems& items, std::size_t i) const {
+        switch (i < items.continues.size() ? items.continues[i] : kItemAfterEntry) {
+            case kItemContinuesReply:
+            case kItemAfterParagraph: return look.ui.line_pitch * k();
+            case kItemAfterListItem: return look.ui.line_pitch * k() * look.transcriptStyle.listItemGapLines;
+            case kItemFlush: return 0;
+            default: return look.ui.entry_gap * k();
+        }
     }
     static bool continues(const TranscriptItems& items, std::size_t i) {
-        return i < items.continues.size() && items.continues[i] != 0;
+        return i < items.continues.size() && items.continues[i] == kItemContinuesReply;
     }
 
     // An item's height with the gap after it: as last laid out, or an estimate from its text until it is.
@@ -2204,59 +2416,97 @@ struct Builder {
         return rows * look.ui.line_pitch * s + pad + gap;
     }
 
-    // Declares the items from the scroll's `offset` (or the end) a screen either side of the `viewport`, the spacers
-    // for the items before and after them, and keeps which items it declared for the next round to measure.
+    // Declares the items from the scroll's `offset` (or the end) and up to a screen either side of the `viewport`, the
+    // spacers for the items before and after them, and keeps which items it declared for the next round to measure.
     // With `fromTop` the items start at the one at `offset`, none above it: where the view stands again after a change of
     // hide mode (View::hideAnchors), the item there is placed exactly where the heights say, whatever the layout of the
     // items above it would make of their estimates.
     void declareItems(PrLayoutNode column, const Tab& tab, TranscriptItems& items, bool atEnd,
             float offset, float viewport, float columnInset, bool fromTop = false) {
-        const std::size_t n = items.first.size();
-        if (n == 0)
+        if (items.first.empty())
             return;
         std::size_t first = 0;
-        std::size_t end = n;
+        std::size_t end = 0;
         float above = 0;        // the items before `first`, px
         float below = 0;        // the items from `end` on, px
-        if (atEnd) {
-            // From the newest back, two screens' worth.
-            float acc = 0;
-            first = n;
-            while (first > 0 && acc < 2 * viewport) {
-                --first;
-                acc += heightOf(items, first, tab);
-            }
-            for (std::size_t i = 0; i < first; ++i)
-                above += heightOf(items, i, tab);
-        } else {
-            const float top = fromTop ? offset : offset - viewport;
-            const float bottom = offset + 2 * viewport;
-            float y = columnInset;
-            first = n;
+        // A long entry not yet cut that the items take in is cut into its pieces (cutItem), and the items found again.
+        for (bool cut = true; cut;) {
+            const std::size_t n = items.first.size();
+            first = 0;
             end = n;
-            for (std::size_t i = 0; i < n; ++i) {
-                const float h = heightOf(items, i, tab);
-                if (first == n && y + h > top) {
-                    first = i;
+            above = below = 0;
+            // The overscan, beyond the items in sight, takes on the items the previous frame declared and others up to
+            // kOverscanBytes of text a frame (TranscriptItems::held); the rest of it follows on the next frames. A window
+            // that counts no frames takes it all at once.
+            std::uint32_t budget = view.frameSerial != 0 ? kOverscanBytes : ~std::uint32_t(0);
+            const auto overscan = [&](std::size_t i) {
+                if (std::binary_search(items.held.begin(), items.held.end(), std::uint32_t(i))) return true;
+                if (items.chars[i] > budget) return false;
+                budget -= items.chars[i];
+                return true;
+            };
+            if (atEnd) {
+                // From the newest back, a screen in sight, then a second screen's worth of overscan above it.
+                float acc = 0;
+                first = n;
+                while (first > 0 && acc < viewport) {
+                    --first;
+                    acc += heightOf(items, first, tab);
                 }
-                if (first != n && y > bottom) {
-                    end = i;
-                    break;
+                while (first > 0 && acc < 2 * viewport && overscan(first - 1)) {
+                    --first;
+                    acc += heightOf(items, first, tab);
                 }
+                for (std::size_t i = 0; i < first; ++i)
+                    above += heightOf(items, i, tab);
+            } else {
+                const float top = fromTop ? offset : offset - viewport;
+                const float bottom = offset + 2 * viewport;
+                float y = columnInset;
+                first = n;
+                end = n;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const float h = heightOf(items, i, tab);
+                    if (first == n && y + h > top) {
+                        first = i;
+                    }
+                    if (first != n && y > bottom) {
+                        end = i;
+                        break;
+                    }
+                    if (first == n) {
+                        above += h;
+                    }
+                    y += h;
+                }
+                // No item reaches the top (the offset is past the content, as when it shrank): the last item is declared,
+                // and the spacer above stands for the items before it only.
                 if (first == n) {
-                    above += h;
+                    first = n - 1;
+                    above -= heightOf(items, first, tab);
                 }
-                y += h;
+                // The overscan below the view (the items that start under its bottom), as far as it may go this frame. The
+                // overscan above stays whole: an item there laid out later would change its height above the view.
+                float at = columnInset + above;
+                for (std::size_t i = first; i < end; ++i) {
+                    if (i > first && at >= offset + viewport && !overscan(i)) {
+                        end = i;
+                        break;
+                    }
+                    at += heightOf(items, i, tab);
+                }
+                for (std::size_t i = end; i < n; ++i)
+                    below += heightOf(items, i, tab);
             }
-            // No item reaches the top (the offset is past the content, as when it shrank): the last item is declared,
-            // and the spacer above stands for the items before it only.
-            if (first == n) {
-                first = n - 1;
-                above -= heightOf(items, first, tab);
+            cut = false;
+            for (std::size_t i = end; i-- > first;) {
+                if (items.pieces[i].count == 0) {
+                    cutItem(tab, items, i);
+                    cut = true;
+                }
             }
-            for (std::size_t i = end; i < n; ++i)
-                below += heightOf(items, i, tab);
         }
+        const std::size_t n = items.first.size();
         const uint64_t base = uint64_t(tab.id) << 8;
         // A spacer is followed by the column's gap, as an item is: its own height leaves that out. Before an item that
         // continues the reply above it (hide mode), the gap in the heights is a paragraph's, which the item's own
@@ -2485,18 +2735,52 @@ struct Builder {
         auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
         if (!shaper) return 0;
         if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
-        const auto linesAt = [&](float width) {
-            const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width};
-            prTextLayoutSet(tabLayout.get(), &desc);
+        // The text is shaped once and broken at each width from that shaping, as a text layout breaks it
+        // (prTextLayoutSet: prTextShapingBreakLine from each line's start; a line's width its content's, without the line
+        // feed and the spaces that end it; an empty line after a final line feed): the same lines, without shaping the
+        // whole text again for each of up to 64 widths, which cost a window's first frame at the studio's size 7 ms of
+        // its 11 over a long history (docs/frame-budget.md, the audit of 2026-12-02).
+        struct Line { uint32_t start, end; float width; };
+        std::vector<Line> wrapped;
+        const auto bytes = static_cast<uint32_t>(text.size());
+        std::unique_ptr<PrTextShaping, decltype(&prTextShapingDestroy)> shaping{prTextShapingCreate(), prTextShapingDestroy};
+        {
+            std::unique_ptr<PrTextShapingScratch, decltype(&prTextShapingScratchDestroy)> scratch{
+                prTextShapingScratchCreate(), prTextShapingScratchDestroy};
+            const PrTextFeatureSetDesc plain{};
+            PrTextFeatureSet* features = prTextFeatureSetCreate(&plain);
+            const PrTextPiece piece{.kind = PrTextPieceKind_Text, .end = bytes, .font = font, .features = features};
+            const PrTextShapingDesc desc{.text = sv(text), .pieces = &piece, .pieceCount = 1, .shaper = shaper};
+            prTextShapingSet(shaping.get(), &desc, scratch.get());
+            prTextFeatureSetRelease(features);
             ++view.typesetLayouts;
-            return prTextLayoutLineCount(tabLayout.get());
+        }
+        const auto widthOf = [&](uint32_t start, uint32_t end) {
+            while (end > start && (text[end - 1] == '\n' || text[end - 1] == ' ')) --end;
+            const PrTextShapingLine content{.start = start, .end = end};
+            return prTextShapingLineWidth(shaping.get(), &content);
         };
-        // The line count first, and each paragraph's from the same layout: a bubble with no paragraph that wraps, or
-        // one that wraps to five lines and more, is settled by one layout.
+        const auto linesAt = [&](float width) {
+            wrapped.clear();
+            for (uint32_t first = 0;;) {
+                const PrTextShapingLine line{.start = first, .end = bytes};
+                const uint32_t end = prTextShapingBreakLine(shaping.get(), sv(text), &line,
+                    width > 0 ? width : std::numeric_limits<float>::infinity(), nullptr);
+                wrapped.push_back(Line{first, end, widthOf(first, end)});
+                if (end >= bytes) {
+                    if (end != 0 && text[end - 1] == '\n') wrapped.push_back(Line{end, end, widthOf(end, end)});
+                    break;
+                }
+                first = end;
+            }
+            return static_cast<uint32_t>(wrapped.size());
+        };
+        // The line count first, and each paragraph's from the same breaking: a bubble with no paragraph that wraps, or
+        // one that wraps to five lines and more, is settled by one.
         const uint32_t lines = linesAt(innerCap);
         uint32_t most = 0, run = 0;
         for (uint32_t i = 0; i < lines; ++i) {
-            const auto end = prTextLayoutLine(tabLayout.get(), i).end;
+            const auto end = wrapped[i].end;
             most = std::max(most, ++run);
             if (end == 0 || end >= text.size() || text[end - 1] == '\n') run = 0;
         }
@@ -2528,16 +2812,16 @@ struct Builder {
         for (int step = 0; step < 64 && width >= narrowest; ++step) {
             const uint32_t count = linesAt(width);
             float widest = 0;
-            for (uint32_t i = 0; i < count; ++i) widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            for (uint32_t i = 0; i < count; ++i) widest = std::max(widest, wrapped[i].width);
             if (!(widest > 0)) break;
             float cost = 0;
             for (uint32_t i = 0, first = 0; i < count; ++i) {
-                const auto line = prTextLayoutLine(tabLayout.get(), i);
+                const auto& line = wrapped[i];
                 const bool last = line.end == 0 || line.end >= text.size() || text[line.end - 1] == '\n';
                 if (!last) continue;
                 if (i > first)
                     for (uint32_t j = first; j <= i; ++j) {
-                        const float room = (widest - prTextLayoutLine(tabLayout.get(), j).width) / widest;
+                        const float room = (widest - wrapped[j].width) / widest;
                         cost += room * room * (j == i ? 3 : 1);
                     }
                 first = i + 1;
@@ -2828,29 +3112,19 @@ struct Builder {
     // longest word, padded and ruled, has to fit the reply's width; while they do not, the column with the longest word
     // lets its words break anywhere, until the rest fit. So a narrow window breaks words only in the columns that must,
     // and the table never runs past the reply's edge.
-    std::vector<bool> tableWholeWordColumns(const ChatParagraph& paragraph, const Tab* tab) {
-        const auto& rows = paragraph.tableRows;
+    static PrKitTextRole tableRole(std::size_t r, PrKitTextRole role) {
+        return r != 0 ? role : role == PrKitTextRole_Body ? PrKitTextRole_Strong :
+            role == PrKitTextRole_Mono ? PrKitTextRole_MonoStrong : role;
+    }
+    float tableRoom(const Tab* tab) {
         const float column = tab ? itemsOf(*tab).width : view.extent.x * look.prompt.width / 100;
         const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
-        const float room = (column - panelPadding) * look.transcriptStyle.replyWidth / 100;
+        return (column - panelPadding) * look.transcriptStyle.replyWidth / 100;
+    }
+    // Which columns may break their words, from each column's longest word (tableWholeWordColumns).
+    std::vector<bool> wholeWordsOf(const std::vector<float>& longest, float room) {
         const float cellEdges = 2 * look.transcriptStyle.captionPaddingX * k() + look.ui.output_border_width * k();
         const float letter = kit->theme.types[PrKitTextRole_Body].size;
-        std::vector<float> longest(rows.front().size(), 0.f);
-        for (size_t c = 0; c < longest.size(); ++c)
-            for (size_t r = 0; r < rows.size(); ++r) {
-                if (c >= rows[r].size()) continue;
-                for (const auto& run : rows[r][c].runs) {
-                    const auto role = r != 0 ? run.role : run.role == PrKitTextRole_Body ? PrKitTextRole_Strong :
-                        run.role == PrKitTextRole_Mono ? PrKitTextRole_MonoStrong : run.role;
-                    std::string_view text = run.text;
-                    while (!text.empty()) {
-                        const auto space = text.find_first_of(" \n");
-                        longest[c] = std::max(longest[c], menuTextWidth(text.substr(0, space), static_cast<PrKitTextRole>(role)));
-                        if (space == text.npos) break;
-                        text.remove_prefix(space + 1);
-                    }
-                }
-            }
         std::vector<bool> whole(longest.size(), true);
         float needed = look.ui.output_border_width * k();
         for (const float w : longest) needed += w + cellEdges;
@@ -2864,6 +3138,133 @@ struct Builder {
         }
         return whole;
     }
+    // A table's key in View::tableWholeWords and View::tableSizings: its cells' text and roles, the faces they are set in
+    // and the room.
+    std::string tableKey(const ChatParagraph& paragraph, float room) {
+        const auto& rows = paragraph.tableRows;
+        const float cellEdges = 2 * look.transcriptStyle.captionPaddingX * k() + look.ui.output_border_width * k();
+        const float letter = kit->theme.types[PrKitTextRole_Body].size;
+        const auto roleOf = tableRole;
+        std::string key;
+        const auto put = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof value); };
+        put(room);
+        put(cellEdges);
+        put(letter);
+        put(look.ui.output_border_width * k());
+        for (const auto role : {PrKitTextRole_Body, PrKitTextRole_Strong, PrKitTextRole_Mono, PrKitTextRole_MonoStrong}) {
+            put(kit->fonts[role]);
+            if (kit->fonts[role]) put(prTextFontStyle(kit->fonts[role]).size);
+        }
+        for (size_t r = 0; r < rows.size(); ++r) {
+            put(rows[r].size());
+            for (const auto& cell : rows[r]) {
+                put(cell.runs.size());
+                for (const auto& run : cell.runs) {
+                    put(roleOf(r, run.role));
+                    put(run.text.size());
+                    key.append(run.text);
+                }
+            }
+        }
+        return key;
+    }
+    std::vector<bool> tableWholeWordColumns(const ChatParagraph& paragraph, const Tab* tab) {
+        const auto& rows = paragraph.tableRows;
+        const float room = tableRoom(tab);
+        const auto roleOf = tableRole;
+        std::string key = tableKey(paragraph, room);
+        if (const auto found = view.tableWholeWords.find(key); found != view.tableWholeWords.end()) return found->second;
+        std::vector<float> longest(rows.front().size(), 0.f);
+        for (size_t c = 0; c < longest.size(); ++c)
+            for (size_t r = 0; r < rows.size(); ++r) {
+                if (c >= rows[r].size()) continue;
+                for (const auto& run : rows[r][c].runs) {
+                    const auto role = roleOf(r, run.role);
+                    std::string_view text = run.text;
+                    while (!text.empty()) {
+                        const auto space = text.find_first_of(" \n");
+                        longest[c] = std::max(longest[c], menuTextWidth(text.substr(0, space), static_cast<PrKitTextRole>(role)));
+                        if (space == text.npos) break;
+                        text.remove_prefix(space + 1);
+                    }
+                }
+            }
+        const auto whole = wholeWordsOf(longest, room);
+        if (view.tableWholeWords.size() >= 64) view.tableWholeWords.clear();
+        view.tableWholeWords.emplace(std::move(key), whole);
+        return whole;
+    }
+
+    // A long table's columns as each of its pieces sizes them (View::TableSizing): each column's widest cell and its
+    // longest word, so that two rows of no height holding them give every piece the columns the whole table takes
+    // (automatic table layout sizes a column by its cells' widest content and longest word alone). Found without
+    // measuring every cell, which would cost the frame that first shows the table what laying it out whole did: the
+    // few cells and words with the most bytes in each column are measured, and the widest taken.
+    const View::TableSizing& tableSizing(const ChatParagraph& paragraph, const Tab* tab) {
+        const auto& rows = paragraph.tableRows;
+        const float room = tableRoom(tab);
+        std::string key = tableKey(paragraph, room);
+        if (const auto found = view.tableSizings.find(key); found != view.tableSizings.end()) return found->second;
+        constexpr std::size_t kCandidates = 8;
+        const std::size_t columns = rows.front().size();
+        View::TableSizing sizing;
+        sizing.widest.assign(columns, 0);
+        sizing.longest.resize(columns);
+        std::vector<float> longest(columns, 0.f);
+        for (std::size_t c = 0; c < columns; ++c) {
+            // The cells, and the words, with the most bytes.
+            std::vector<std::pair<std::size_t, std::uint32_t>> cells;        // bytes, row
+            struct Word { std::size_t bytes; std::uint32_t row; PrKitTextRole role; std::string_view text; };
+            std::vector<Word> words;
+            for (std::size_t r = 0; r < rows.size(); ++r) {
+                if (c >= rows[r].size()) continue;
+                std::size_t bytes = 0;
+                for (const auto& run : rows[r][c].runs) {
+                    bytes += run.text.size();
+                    std::string_view text = run.text;
+                    while (!text.empty()) {
+                        const auto space = text.find_first_of(" \n");
+                        const auto word = text.substr(0, space);
+                        if (!word.empty()) words.push_back(Word{word.size(), std::uint32_t(r), tableRole(r, run.role), word});
+                        if (space == text.npos) break;
+                        text.remove_prefix(space + 1);
+                    }
+                }
+                cells.emplace_back(bytes, std::uint32_t(r));
+                if (words.size() > 4 * kCandidates) {
+                    std::partial_sort(words.begin(), words.begin() + kCandidates, words.end(),
+                        [](const Word& a, const Word& b) { return a.bytes > b.bytes; });
+                    words.resize(kCandidates);
+                }
+            }
+            const auto most = std::min(kCandidates, cells.size());
+            std::partial_sort(cells.begin(), cells.begin() + std::ptrdiff_t(most), cells.end(),
+                [](const auto& a, const auto& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
+            float widest = -1;
+            for (std::size_t n = 0; n < most; ++n) {
+                const auto r = cells[n].second;
+                float width = 0;
+                for (const auto& run : rows[r][c].runs) width += menuTextWidth(run.text, tableRole(r, run.role));
+                if (width > widest) {
+                    widest = width;
+                    sizing.widest[c] = r;
+                }
+            }
+            const auto fewest = std::min(kCandidates, words.size());
+            std::partial_sort(words.begin(), words.begin() + std::ptrdiff_t(fewest), words.end(),
+                [](const Word& a, const Word& b) { return a.bytes > b.bytes; });
+            for (std::size_t n = 0; n < fewest; ++n) {
+                const float width = menuTextWidth(words[n].text, words[n].role);
+                if (width > longest[c]) {
+                    longest[c] = width;
+                    sizing.longest[c] = View::TableSizing::Word{words[n].row, words[n].role, std::string(words[n].text)};
+                }
+            }
+        }
+        sizing.whole = wholeWordsOf(longest, room);
+        if (view.tableSizings.size() >= 64) view.tableSizings.clear();
+        return view.tableSizings.emplace(std::move(key), std::move(sizing)).first->second;
+    }
 
     // Lets the text at `node` break a word only when the word alone is wider than its line (overflow-wrap: break-word),
     // rather than at any character (Kit's wrap, overflow-wrap: anywhere), which lets a table squeeze a column to a
@@ -2876,10 +3277,26 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
 
-    PrLayoutNode markdownTable(PrLayoutNode parent, const ChatParagraph& paragraph, const Tab* tab) {
+    // Paints nothing of `node` and takes no pointer, while it keeps its place in the layout.
+    void unseen(PrLayoutNode node) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto color = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+        color.visibility = PrLayoutVisibility_Hidden;
+        color.pointerEvents = PrLayoutPointerEvents_None;
+        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &color);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // A table, or of a long table only its rows [rowFrom, rowTo) (a piece of a long entry, EntryPiece): those rows
+    // after two of no height that size its columns as the whole table's (tableSizing).
+    PrLayoutNode markdownTable(PrLayoutNode parent, const ChatParagraph& paragraph, const Tab* tab, size_t rowFrom = 0,
+            size_t rowTo = SIZE_MAX) {
         const auto& rows = paragraph.tableRows;
         if (rows.empty() || rows.front().empty()) return kPrLayoutNodeNone;
-        const auto wholeWords = tableWholeWordColumns(paragraph, tab);
+        rowTo = std::min(rowTo, rows.size());
+        const bool sliced = rowFrom > 0 || rowTo < rows.size();
+        const View::TableSizing* sizing = sliced ? &tableSizing(paragraph, tab) : nullptr;
+        const auto wholeWords = sizing ? sizing->whole : tableWholeWordColumns(paragraph, tab);
         // A Markdown table is flowing document content. Each row takes the height of its tallest cell. Its columns take
         // the width their content needs (automatic table layout), so a short table stays short and a long one fills the
         // reply and wraps its cells' words, never past the reply's edge.
@@ -2905,7 +3322,58 @@ struct Builder {
         const float x = look.transcriptStyle.captionPaddingX * k(), y = look.transcriptStyle.captionPaddingY * k();
         const auto rule = prLayoutUnitFromPx(look.ui.output_border_width * k());
         const auto edge = prColor16FromColor(rgb(look.prompt.border));
-        for (size_t r = 0; r < rows.size(); ++r) {
+        if (sizing) {
+            // Two rows of no height, unseen: each column's widest cell, then its longest word, in their cells' looks and
+            // with their side rules and padding, so that the columns take the widths the whole table gives them.
+            for (int which = 0; which < 2; ++which) {
+                const auto row = prLayoutTreeFrameElement(tree, table, 0, rowIndex);
+                tableSizers.push_back(row);
+                for (size_t c = 0; c < count; ++c) {
+                    auto cellStyle = prLayoutStyleDefault();
+                    auto cellBox = prLayoutBoxStyleDefault();
+                    cellBox.display = PrLayoutDisplay_TableCell;
+                    padding(cellBox, 0, x, 0, x);
+                    auto decoration = prLayoutDecorationStyleDefault();
+                    for (const int side : {int(PrRectSide_Left), int(PrRectSide_Right)}) {
+                        if (side == PrRectSide_Left && c != 0) continue;
+                        cellBox.border[side] = rule;
+                        decoration.borderColor[side] = edge;
+                        decoration.borderStyle[side] = PrDrawBorderStyle_Solid;
+                    }
+                    cellStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cellBox);
+                    cellStyle.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+                    const auto cell = prLayoutTreeFrameElement(tree, row, 0, prLayoutStyleIntern(tree, &cellStyle));
+                    auto body = textStyle(PrKitTextRole_Body, kChatTone);
+                    body.wrap = PrKitWrap_Wrap;
+                    const auto text = prKitText(kit, cell, {}, body);
+                    // No height, its overflow hidden and unseen: it sizes the column alone.
+                    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, text));
+                    auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                    box.height = px(0);
+                    box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;
+                    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                    prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &record));
+                    unseen(text);
+                    if (wholeWords[c]) breakOnlyLongWords(text);
+                    const auto span = [&](std::string_view words, PrKitTextRole role) {
+                        auto look = textStyle(role, kChatTone);
+                        look.wrap = PrKitWrap_Wrap;
+                        const auto node = prKitText(kit, text, {}, look);
+                        unseen(node);
+                        if (wholeWords[c]) breakOnlyLongWords(node);
+                        prLayoutTreeFrameText(tree, node, 0, sv(words));
+                    };
+                    if (which == 0) {
+                        const auto r = sizing->widest[c];
+                        if (c < rows[r].size())
+                            for (const auto& run : rows[r][c].runs) span(run.text, tableRole(r, run.role));
+                    } else if (!sizing->longest[c].text.empty()) {
+                        span(sizing->longest[c].text, sizing->longest[c].role);
+                    }
+                }
+            }
+        }
+        for (size_t r = rowFrom; r < rowTo; ++r) {
             const auto row = prLayoutTreeFrameElement(tree, table, 0, rowIndex);
             for (size_t c = 0; c < count; ++c) {
                 auto cellStyle = prLayoutStyleDefault();
@@ -2992,7 +3460,9 @@ struct Builder {
             units.emplace_back(source);
             return units;
         }
-        for (const auto& paragraph : view.markdown.get(source, e.kind != EntryKind::AI)) {
+        // Parsed here, not through the view's cache of the messages it draws (View::markdown): a count over thousands of
+        // entries would push every message in sight out of it, and the next round would parse them all again.
+        for (const auto& paragraph : parseChatMarkdown(source, e.kind != EntryKind::AI)) {
             if (!paragraph.marker.empty()) units.push_back(paragraph.marker);
             for (const auto& row : paragraph.tableRows)
                 for (const auto& cell : row)
@@ -3006,6 +3476,47 @@ struct Builder {
         return units;
     }
 
+    // The find bar's matches in a piece of a long entry (EntryPiece), counted in the texts the piece sets, in order, as
+    // lightMatches counts them in its nodes.
+    std::uint32_t pieceMatches(const ChatMarkdown& paragraphs, const EntryPiece& piece, std::string_view query) {
+        std::uint32_t n = 0;
+        const auto count = [&](std::string_view text) { n += std::uint32_t(TranscriptFind::find(text, query).size()); };
+        const std::size_t end = std::min<std::size_t>(paragraphs.size(), piece.to.at > 0 ? std::size_t(piece.to.paragraph) + 1 :
+            std::size_t(piece.to.paragraph));
+        for (std::size_t i = piece.from.paragraph; i < end; ++i) {
+            const auto& paragraph = paragraphs[i];
+            if (!paragraph.image.empty()) continue;
+            const std::size_t from = i == piece.from.paragraph ? piece.from.at : 0;
+            const std::size_t to = i == piece.to.paragraph && piece.to.at > 0 ? piece.to.at : SIZE_MAX;
+            if (!paragraph.tableRows.empty()) {
+                for (std::size_t r = from; r < std::min(to, paragraph.tableRows.size()); ++r)
+                    for (const auto& cell : paragraph.tableRows[r])
+                        for (const auto& run : cell.runs) count(run.text);
+                continue;
+            }
+            if (paragraph.depth && from == 0) count(paragraph.marker);
+            std::size_t at = 0;
+            for (const auto& run : paragraph.runs) {
+                std::string_view content = run.text;
+                if (&run == &paragraph.runs.front() && quotedParagraph(paragraph)) content.remove_prefix(std::string_view("│ ").size());
+                const std::size_t start = at;
+                at += content.size();
+                const std::size_t a = std::max(start, from), b = std::min(at, to);
+                if (a < b) count(content.substr(a - start, b - a));
+            }
+        }
+        return n;
+    }
+    // The find bar's matches in an entry's pieces before item `item` (one of its pieces).
+    std::uint32_t matchesBefore(const Tab& tab, const TranscriptItems& items, std::size_t item) {
+        if (items.pieces[item].index == 0) return 0;
+        const auto& paragraphs = view.markdown.get(tab.transcript[items.first[item]].text, false);
+        std::uint32_t n = 0;
+        for (std::size_t i = item - items.pieces[item].index; i < item; ++i)
+            n += pieceMatches(paragraphs, items.pieces[i], view.find.matches.query());
+        return n;
+    }
+
     // Lights the find bar's matches in the items declared this round, the current one brighter, and brings the current
     // one into view when asked. A collapsed bus message holding the current match was declared expanded.
     void lightMatches(const Tab& tab, const TranscriptItems& items) {
@@ -3014,6 +3525,7 @@ struct Builder {
         const auto* current = bar.matches.current();
         std::vector<PrLayoutNode> controls;
         for (const auto& c : view.controls) controls.push_back(c.node);
+        controls.insert(controls.end(), tableSizers.begin(), tableSizers.end());
         const auto match = prColor16FromColor(rgb(look.colors.find_match));
         const auto now = prColor16FromColor(rgb(look.colors.find_current));
         PrLayoutNode reveal = kPrLayoutNodeNone;
@@ -3021,7 +3533,7 @@ struct Builder {
             if (item >= items.first.size()) continue;
             const std::size_t entry = items.first[item];
             if (!bar.matches.matchesIn(entry) && items.count[item] == 1) continue;
-            std::uint32_t ordinal = 0;
+            std::uint32_t ordinal = matchesBefore(tab, items, item);    // a long entry's matches in its pieces above
             std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
                 if (std::find(controls.begin(), controls.end(), n) != controls.end()) return;
                 if (prLayoutNodeKind(tree, n) == PrLayoutNodeKind_Text) {
@@ -3078,7 +3590,7 @@ struct Builder {
         PrStringView changed{};
         if (prKitTextChanged(kit, edit, &changed)) {
             bar.matches.setQuery(std::string_view(changed.data, changed.size));
-            bar.matches.refresh(tab.transcript, tab.transcriptGeneration, [&](std::size_t i) { return findUnits(tab, i); }, true);
+            refreshFind(tab, true);
             bar.reveal = true;
         }
         const auto& words = look.words;
@@ -3103,11 +3615,26 @@ struct Builder {
         if (prKitActivated(kit, next)) { bar.matches.next(); bar.reveal = true; }
     }
 
+    // Counts the find bar's matches over the tab's transcript (TranscriptFind::refresh), making the units of
+    // kFindUnitBytes of entries a frame, so that opening the bar, or a key, over a long transcript never holds a frame;
+    // frames follow while some are left. A window that counts no frames makes them all at once.
+    void refreshFind(const Tab& tab, bool force) {
+        std::size_t budget = SIZE_MAX;
+        if (view.frameSerial != 0) {
+            budget = view.findUnitsFrame != view.frameSerial ? kFindUnitBytes : 0;
+            view.findUnitsFrame = view.frameSerial;
+        }
+        view.find.matches.refresh(tab.transcript, tab.transcriptGeneration, [&](std::size_t i) { return findUnits(tab, i); },
+            force, budget);
+        view.energyAnimating |= view.find.matches.pending();
+    }
+
     void openFind() {
         if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) return;
         auto& bar = view.find;
         bar.open = true;
         bar.focus = true;
+        if (bar.tab != model.tab(model.active()).id) bar.matches.forget();
         bar.tab = model.tab(model.active()).id;
         bar.matches.refresh({}, ~std::uint64_t(0), {}, true);
         bar.reveal = true;
@@ -3242,7 +3769,7 @@ struct Builder {
             }
             return advance;
         });
-        if (view.orphanBreaks.size() >= 512) view.orphanBreaks.clear();
+        if (view.orphanBreaks.size() >= 4096) view.orphanBreaks.clear();
         view.orphanBreaks.emplace(std::move(key), at);
         return at;
     }
@@ -3367,8 +3894,11 @@ struct Builder {
         seatFirstLine(block, band);
     }
 
+    // With `piece`, only that piece of a long entry (EntryPiece, piecesOf): its paragraphs, and of a paragraph cut
+    // between pieces only its own lines or rows, each as the whole entry sets it.
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
-            const View::GlyphTrail* trail = nullptr, const Tab* tab = nullptr, size_t entryIndex = SIZE_MAX) {
+            const View::GlyphTrail* trail = nullptr, const Tab* tab = nullptr, size_t entryIndex = SIZE_MAX,
+            const EntryPiece* entryPiece = nullptr) {
         const bool cost = (speaker == EntryKind::AI || speaker == EntryKind::Notice) && isCostReport(source);
         const bool usage = cost || (speaker == EntryKind::AI && answersUsage(model.tab(model.active()), entryIndex)) ||
             (speaker == EntryKind::Notice && (source.starts_with("**Usage**\n") || source.starts_with("**Subscription usage**")));
@@ -3540,8 +4070,23 @@ struct Builder {
             prLayoutTreeFrameText(tree, span, 0, sv(mark));
             return span;
         };
-        for (size_t i = 0; i < paragraphs.size(); ++i) {
+        // A piece's paragraphs, and its first one's images and selection blocks as the whole entry counts them.
+        size_t firstParagraph = 0, endParagraph = paragraphs.size();
+        if (entryPiece) {
+            firstParagraph = std::min<size_t>(entryPiece->from.paragraph, paragraphs.size());
+            endParagraph = std::min<size_t>(paragraphs.size(), entryPiece->to.at > 0 ? size_t(entryPiece->to.paragraph) + 1 :
+                size_t(entryPiece->to.paragraph));
+            for (size_t i = 0; i < firstParagraph; ++i) {
+                if (paragraphs[i].image.empty()) ++part;
+                else if (speaker == EntryKind::AI && tab != nullptr) ++images;
+            }
+        }
+        for (size_t i = firstParagraph; i < endParagraph; ++i) {
             const auto& paragraph = paragraphs[i];
+            // The part of the paragraph the piece holds: bytes of its drawn runs, or rows of a table.
+            const size_t sliceFrom = entryPiece && i == entryPiece->from.paragraph ? entryPiece->from.at : 0;
+            size_t sliceTo = entryPiece && i == entryPiece->to.paragraph && entryPiece->to.at > 0 ? entryPiece->to.at : SIZE_MAX;
+            const bool sliced = sliceFrom > 0 || sliceTo != SIZE_MAX;
             if (!paragraph.image.empty()) {
                 list = quote = kPrLayoutNodeNone;
                 if (wideTables) prose = kPrLayoutNodeNone;   // the paragraphs after an image follow it
@@ -3556,7 +4101,7 @@ struct Builder {
             }
             if (wideTables && !paragraph.tableRows.empty()) {
                 list = quote = prose = kPrLayoutNodeNone;
-                select(markdownTable(column, paragraph, tab));
+                select(markdownTable(column, paragraph, tab, sliceFrom, sliceTo));
                 continue;
             }
             const bool proseStarts = !prose;
@@ -3584,7 +4129,7 @@ struct Builder {
             const auto container = quoted ? quote : prose;
             if (!paragraph.tableRows.empty()) {
                 list = kPrLayoutNodeNone;
-                if (auto table = markdownTable(container, paragraph, tab)) select(table);
+                if (auto table = markdownTable(container, paragraph, tab, sliceFrom, sliceTo)) select(table);
                 continue;
             }
             const auto em = kit->theme.types[PrKitTextRole_Body].size;
@@ -3607,14 +4152,38 @@ struct Builder {
             const auto text = prKitText(kit, row, {}, body);
             if (quoted) quoteLinePitch(text);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
+            // A code block cut between pieces ends this one at the line feed before the cut, which the next piece's
+            // first line stands below.
+            if (sliceTo != SIZE_MAX && paragraph.codeBlock) {
+                size_t at = 0;
+                for (const auto& run : paragraph.runs) {
+                    if (sliceTo > at && sliceTo <= at + run.text.size()) {
+                        if (run.text[sliceTo - at - 1] == '\n') --sliceTo;
+                        break;
+                    }
+                    at += run.text.size();
+                }
+            }
+            // A run's text as drawn, of the piece's part of the paragraph: `at` is where the run starts among the
+            // paragraph's drawn runs, and moves past it.
+            const auto clipped = [&](const ChatRun& run, size_t& at) {
+                std::string_view content = run.text;
+                if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
+                    content.remove_prefix(quoteMark.size());
+                const size_t start = at;
+                at += content.size();
+                if (!sliced) return content;
+                const size_t a = std::max(start, sliceFrom), b = std::min(at, sliceTo);
+                return a < b ? content.substr(a - start, b - a) : std::string_view{};
+            };
             std::size_t orphanAt = std::string_view::npos;
-            if (speaker == EntryKind::AI && !paragraph.codeBlock && !(growing && i + 1 == paragraphs.size())) {
+            if (speaker == EntryKind::AI && !paragraph.codeBlock && !(growing && i + 1 == paragraphs.size()) &&
+                    sliceTo == SIZE_MAX) {
                 std::string drawn;
                 std::vector<OrphanPiece> pieces;
+                size_t at = 0;
                 for (const auto& run : paragraph.runs) {
-                    std::string_view content = run.text;
-                    if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
-                        content.remove_prefix(quoteMark.size());
+                    const std::string_view content = clipped(run, at);
                     if (content.empty()) continue;
                     const auto role = quoted ? quoteRole() :
                         bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
@@ -3631,10 +4200,9 @@ struct Builder {
                 orphanAt = orphanBreak(drawn, pieces, replyMeasureWidth(tab, proseIndent(paragraph, quoted)));
             }
             std::size_t drawnAt = 0;
+            size_t runAt = 0;
             for (const auto& run : paragraph.runs) {
-                std::string_view content = run.text;
-                if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
-                    content.remove_prefix(quoteMark.size());
+                const std::string_view content = clipped(run, runAt);
                 if (content.empty()) continue;
                 const auto emit = [&](std::string_view piece) {
                     if (piece.empty()) return;
@@ -3705,7 +4273,7 @@ struct Builder {
             // the gutter's, outside the selection, so a double-click, a drag and a copy all leave them out.
             select(text);
         }
-        if (speaker == EntryKind::AI && !usage)
+        if (speaker == EntryKind::AI && !usage && (!entryPiece || entryPiece->index == 0))
             seatReply(column, paragraphs);
     }
 
@@ -3735,7 +4303,10 @@ struct Builder {
     // One item, keyed by its tab and place, so that it keeps its node and its set text as the items in sight change.
     PrLayoutNode declareItem(PrLayoutNode column, const Tab& tab, const TranscriptItems& items, std::size_t i,
             uint64_t base) {
-        const PrUiKey key = prHashMixKeys(base | 2, items.first[i]);
+        const EntryPiece& piece = items.pieces[i];
+        // A long entry's first piece keeps the key an entry laid out whole has; each other piece has its own.
+        const PrUiKey key = piece.index == 0 ? prHashMixKeys(base | 2, items.first[i]) :
+            prHashMixKeys(prHashMixKeys(base | 2, items.first[i]), piece.index);
         const Entry& e = tab.transcript[items.first[i]];
         switch (e.kind) {
             case EntryKind::Bus: {
@@ -3760,6 +4331,15 @@ struct Builder {
             case EntryKind::Notice: {
                 PrLayoutNode entry = element(column, e.kind == EntryKind::Person ? Part::Entry :
                     continues(items, i) ? Part::ContinuedReply : Part::ReplyRow, 0, key);
+                // A long entry's next piece stands as its paragraphs, lines and rows do: the column's gap above it is
+                // taken back to theirs (gapAbove).
+                if (piece.index > 0) {
+                    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, entry));
+                    auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                    box.margin[PrRectSide_Top] = px(gapAbove(items, i) - look.ui.entry_gap * k());
+                    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                    prLayoutTreeFrameSetStyle(tree, entry, prLayoutStyleIntern(tree, &record));
+                }
                 const std::string_view switched = switchLine(e);
                 PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
                     e.kind == EntryKind::Person ? element(entry, Part::PersonBubble) :
@@ -3818,7 +4398,8 @@ struct Builder {
                     if (e.kind == EntryKind::Person && text == label)
                         balanceSentBubble(bubble, tab, text);
                     if (e.kind != EntryKind::Person || !text.empty())
-                        message(bubble, text, e.kind, gain, trail, &tab, items.first[i]);
+                        message(bubble, text, e.kind, gain, trail, &tab, items.first[i],
+                            piece.count > 1 && !joined ? &piece : nullptr);
                 }
                 return entry;
             }
@@ -4027,8 +4608,12 @@ struct Builder {
             while (i < items.first.size() && items.first[i] + items.count[i] <= anchor.entry)
                 y += heightOf(items, i++, tab);
             if (i < items.first.size()) {
-                if (items.first[i] <= anchor.entry)
-                    y += std::clamp(anchor.into, 0.0f, std::max(heightOf(items, i, tab) - 1, 0.0f));
+                if (items.first[i] <= anchor.entry) {
+                    float tall = 0;     // the entry's items: a long entry's pieces
+                    for (std::size_t j = i; j < items.first.size() && items.first[j] == items.first[i]; ++j)
+                        tall += heightOf(items, j, tab);
+                    y += std::clamp(anchor.into, 0.0f, std::max(tall - 1, 0.0f));
+                }
                 offset = y;
                 prLayoutNodeSetScroll(tree, scroller, {prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
                 prLayoutTreeFrameSetStyle(tree, scroller, style(ui, look, Part::Transcript, flushTop));
@@ -4042,22 +4627,48 @@ struct Builder {
         }
         if (auto target = view.selection.reveal; target && !view.selection.visible(*target)) {
             offset = columnInset;
-            for (size_t i = 0; i < items.first.size() && items.first[i] < target->entry; ++i)
+            size_t i = 0;
+            for (; i < items.first.size() && items.first[i] < target->entry; ++i)
                 offset += heightOf(items, i, tab);
+            // In a long entry, down to the piece that holds the block's paragraph (a block a paragraph, images aside).
+            if (i < items.first.size() && items.first[i] == target->entry && items.pieces[i].count > 1) {
+                const auto& paragraphs = view.markdown.get(tab.transcript[target->entry].text, false);
+                std::size_t p = 0;
+                for (std::size_t blocks = 0; p < paragraphs.size(); ++p) {
+                    if (!paragraphs[p].image.empty()) continue;
+                    if (blocks++ == target->part) break;
+                }
+                for (; i + 1 < items.first.size() && items.first[i + 1] == target->entry; ++i) {
+                    const auto& to = items.pieces[i].to;
+                    if (p < to.paragraph || (p == to.paragraph && to.at > 0)) break;
+                    offset += heightOf(items, i, tab);
+                }
+            }
             prLayoutNodeSetScroll(tree, scroller, {prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
             atEnd = false;
         }
         // The find bar's current match, scrolled to when it changed and its item stands outside the view; the view then
         // reveals its very line (lightMatches).
         if (view.find.open && view.find.tab == tab.id) {
-            view.find.matches.refresh(tab.transcript, tab.transcriptGeneration, [&](std::size_t i) { return findUnits(tab, i); },
-                std::exchange(view.findStale, false));
+            const bool stale = std::exchange(view.findStale, false);
+            if (stale) view.find.matches.forget();
+            refreshFind(tab, stale);
+
             const auto* current = view.find.matches.current();
             if (view.find.reveal && current) {
                 float top = columnInset, bottom = top;
+                // A long entry's piece holding the match (EntryPiece), counting the matches in its pieces in order.
+                std::uint32_t seen = 0;
+                const ChatMarkdown* paragraphs = nullptr;
                 for (size_t i = 0; i < items.first.size() && items.first[i] <= current->entry; ++i) {
+                    if (items.first[i] == current->entry && items.pieces[i].count > 1) {
+                        if (!paragraphs) paragraphs = &view.markdown.get(tab.transcript[items.first[i]].text, false);
+                        if (seen > current->ordinal) break;
+                        seen += pieceMatches(*paragraphs, items.pieces[i], view.find.matches.query());
+                    }
                     top = bottom;
                     bottom += heightOf(items, i, tab);
+                    if (paragraphs && seen > current->ordinal) break;
                 }
                 PrLayoutScrollInfo info{};
                 float shown = offset;
@@ -4088,7 +4699,8 @@ struct Builder {
         // that block's item, as one text with it: a link cut by the server reads whole while it still grows, and
         // nothing moves when it closes and joins that item as its entry.
         growingJoins = grows && view.growingContinues && view.growingContinues(tab.id) && !items.first.empty() &&
-            items.entries == tab.transcript.size() && tab.transcript[items.first.back()].kind == EntryKind::AI;
+            items.entries == tab.transcript.size() && tab.transcript[items.first.back()].kind == EntryKind::AI &&
+            items.pieces.back().count == 1;     // a whole item, not a long one
         declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
         lightMatches(tab, items);
         const bool drawnInItem = growingJoins && !items.declared.empty() &&
@@ -4101,9 +4713,14 @@ struct Builder {
             // In hide mode, growing under the AI's last text with only hidden entries between, it reads on as one reply.
             const bool continued = view.hideMode && !items.first.empty() &&
                 tab.transcript[items.first.back()].kind == EntryKind::AI;
-            message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
-                std::string_view(*growing).substr(0, shownGrowing), EntryKind::AI, 1, &reply, &tab,
-                tab.transcript.size());
+            // Peer talk growing shows nothing in hide mode from its first word (docs/peer-talk.md): never drawn and
+            // then taken away. A question that ends its turn shows once it closes and the turn is over (itemsOf).
+            const bool folded = view.hideMode && look.transcriptStyle.hideModeFoldsPeerTalk && view.growingPeer &&
+                view.growingPeer(tab.id);
+            if (!folded)
+                message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
+                    std::string_view(*growing).substr(0, shownGrowing), EntryKind::AI, 1, &reply, &tab,
+                    tab.transcript.size());
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -7292,6 +7909,9 @@ struct Builder {
     // Reuse the shaping scratch space while measuring the titles of a newly arrived tab group.
     std::unique_ptr<PrTextLayout, decltype(&prTextLayoutDestroy)> tabLayout{nullptr, prTextLayoutDestroy};
     std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> fallbackTabShaper{nullptr, prTextShaperDestroy};
+    // The rows of no height that size a long table's columns in its pieces (markdownTable): the find bar lights no
+    // match in them.
+    std::vector<PrLayoutNode> tableSizers{};
 
 };
 
@@ -7414,6 +8034,7 @@ UiMetrics askedUiOf(const View& view) {
 } // namespace
 
 bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
+    ++view.frameSerial;
     Look& look = *view.look;
     const auto& surface = view.windowApp.surface;
     if (view.board) {
@@ -7432,7 +8053,11 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     if (!scaleChanged && !opacityChanged && !cardChanged && !transcriptChanged && !uiChanged) return false;
     if (scaleChanged || cardChanged) view.tabWidths.clear();
     if (opacityChanged || cardChanged || transcriptChanged || uiChanged) {
-        if (uiChanged || transcriptChanged) view.items.clear();
+        if (uiChanged || transcriptChanged) {
+            view.items.clear();
+            view.tableWholeWords.clear();   // kept by the fonts' addresses, which a new set of fonts may reuse
+            view.findStale = true;  // what the find bar searches is what the transcript shows
+        }
         look.ui = askedMetrics;
         look.colors = surface.colors;
         look.words = surface.words;
@@ -7567,7 +8192,8 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
             const auto i = std::size_t(at - items.first.begin());
             const std::string* growing = view.growing ? view.growing(tab.id) : nullptr;
             const bool withGrowing = growing && !growing->empty() && view.growingContinues &&
-                view.growingContinues(tab.id) && i + 1 == items.first.size() && items.entries == tab.transcript.size();
+                view.growingContinues(tab.id) && i + 1 == items.first.size() && items.entries == tab.transcript.size() &&
+                items.pieces[i].count == 1 && items.pieces[i].to.paragraph == ~0u;
             if (items.count[i] > 1 || withGrowing) {
                 joined = joinedReply(tab, entry, items.count[i], withGrowing ? growing : nullptr);
                 if (withGrowing) joined.resize(std::max(chatShownWhileGrowing(joined), joined.size() - growing->size()));

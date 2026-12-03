@@ -19,7 +19,7 @@ func TestSeatRemoveTakesTheRuleAndFiles(t *testing.T) {
 	assert.Contains(t, f.stderr.String(), "SECRETS SEAT REMOVE REFUSED reason=other: this node granted bo values ("+f.pins+"/bo.ledger); delete that ledger and the pin "+f.pins+"/bo.pub first")
 	assert.FileExists(t, filepath.Join(f.store, "bo.grants.yaml"))
 	assert.Equal(t, 2, f.main("seat", "remove", "bo", "--store", f.store), "without --pins, the default pins, which are not there")
-	assert.Contains(t, f.stderr.String(), "SECRETS SEAT REMOVE REFUSED reason=no-pin: pin directory /home/ada/.config/nova-secrets/pins")
+	assert.Contains(t, f.stderr.String(), "SECRETS SEAT REMOVE REFUSED reason=no-pin: no pin for recovery in "+f.home+"/.config/nova-secrets/pins; pin it once with --recovery")
 	empty := filepath.Join(t.TempDir(), "pins")
 	require.NoError(t, os.MkdirAll(empty, 0o700))
 	assert.Equal(t, 2, f.main("seat", "remove", "bo", "--store", f.store, "--pins", empty), "an empty directory is no pin directory: its silence is no guard")

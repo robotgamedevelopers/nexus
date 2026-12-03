@@ -87,8 +87,15 @@ class Profile(unittest.TestCase):
     def test_the_ai_has_its_own_writable_tmpdir(self):
         command = self.command()
         self.assertEqual(self.filesystem(command)[json.dumps(str(self.tmp.resolve()))], '"write"')
-        with mock.patch.object(codex_account, "user_temp_dir", return_value=self.tmp.parent.resolve() / "user"):
-            self.assertEqual(self.filesystem(self.command())[json.dumps(str(self.tmp.parent.resolve() / "user"))], '"write"')
+        # The shared temporary directories, the login's own among them, are none, never write (owner's sweep,
+        # 2026-11-30: a stale scratchpad there held the person's keys, readable by every AI).
+        user = self.tmp.parent.resolve() / "user" / "T"
+        with mock.patch.object(codex_account, "user_temp_dir", return_value=user):
+            access = self.filesystem(self.command())
+        for shared in (user, user.parent, Path("/tmp").resolve(), Path("/private/tmp").resolve()):
+            self.assertEqual(access[json.dumps(str(shared))], '"none"', shared)
+        self.assertEqual(access[json.dumps(str(self.tmp.resolve()))], '"write"')
+        self.assertEqual({v for k, v in access.items() if ".ssh" in k}, {'"none"'}, "no ~/.ssh file is read")
         self.assertNotIn('":slash_tmp"', self.filesystem(command))
         self.assertIn(f"TMPPREFIX={json.dumps(str(self.tmp.resolve() / 'zsh'))}", setting(command, "shell_environment_policy.set="))
         self.assertIn(f"TMPDIR={json.dumps(str(self.tmp.resolve()))}", setting(command, "shell_environment_policy.set="))
@@ -163,6 +170,45 @@ class Broker(unittest.TestCase):
         self.assertEqual(ai_name(SimpleNamespace(bus_sender="stella@studio", tool_principal="x")), "stella")
         self.assertEqual(ai_name(SimpleNamespace(bus_sender=None, tool_principal="johnny")), "johnny")
         self.assertEqual(ai_name(SimpleNamespace()), "")
+
+    def test_the_tools_come_from_the_one_file_the_claude_driver_reads_too(self):
+        served = json.loads(Path(broker_tools.__file__).with_name("tools.json").read_text())
+        self.assertEqual(broker_tools.TOOLS, [{"name": name, "description": served[name]["description"],
+                                               "inputSchema": served[name]["inputSchema"]}
+                                              for name in ("nexus_github", "nexus_ssh")])
+        self.assertEqual(broker_tools.NAMES, {"nexus_github", "nexus_ssh"})
+
+    def test_mcp_call_runs_one_call_from_standard_input(self):
+        # The Claude driver's way in (drivers/claude/src/broker.ts): no process starts; the call is a fake.
+        import io
+        calls = []
+
+        async def fake(name, arguments, **binding):
+            calls.append((name, arguments, binding))
+            return broker_tools.text(0, b"ok")
+
+        def run(request):
+            out = io.StringIO()
+            body = request if isinstance(request, bytes) else json.dumps(request).encode()
+            self.assertEqual(broker_tools.mcp_call(io.BytesIO(body), out, call_tool=fake), 0)
+            return json.loads(out.getvalue())
+
+        result = run({"name": "nexus_ssh", "arguments": {"action": "run", "host": "h", "command": "true"},
+                      "ai": "rowan", "home": "/w/rowan", "registry": ["/b/nexus-secrets", "/s/store", "/w/rowan"]})
+        self.assertEqual(result, {"content": [{"type": "text", "text": "Exit 0\nok"}], "isError": False})
+        self.assertEqual(calls, [("nexus_ssh", {"action": "run", "host": "h", "command": "true"},
+                                  {"ai": "rowan", "home": "/w/rowan",
+                                   "registry": ("/b/nexus-secrets", "/s/store", "/w/rowan")})])
+        calls.clear()
+        run({"name": "nexus_github", "arguments": {"args": ["pr", "list"]}, "ai": "", "home": "", "registry": None})
+        self.assertEqual(calls, [("nexus_github", {"args": ["pr", "list"]}, {"ai": "", "home": None, "registry": None})])
+        calls.clear()
+        for bad in ({"name": "project_shell", "ai": "a", "home": "/h"}, {"name": "nexus_ssh", "ai": 1, "home": "/h"},
+                    {"name": "nexus_ssh", "ai": "a", "home": "relative"}, [], b"{not json",
+                    {"name": "nexus_ssh", "ai": "a", "home": "/h", "registry": ["relative"]},
+                    b" " * (broker_tools.CALL_LIMIT + 1)):
+            self.assertTrue(run(bad)["isError"], bad)
+        self.assertEqual(calls, [])
 
     def test_gh_runs_on_the_persons_login_but_never_reaches_a_credential(self):
         self.assertEqual(broker_tools.gh_argv(["pr", "create", "--repo", "o/r", "--title", "t", "--body", "a@b"],

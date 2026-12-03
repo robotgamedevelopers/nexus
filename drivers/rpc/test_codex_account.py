@@ -168,7 +168,7 @@ class Accounts(unittest.TestCase):
         # refused with "MCP tool call requires approval" on Studio, 2026-11-29.
         from nexus_rpc.project_tools import TOOL as SHELL, listed_tools
         listed = {tool["name"] for tool in listed_tools(
-            shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
+            health=True, shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
             vault=("/v",), cairn=("/c",), roadmap="/m", nova="/n", sandbox="/w", query_bus=object(),
             native_send=object(), ask_secret=object())} | {tool["name"] for tool in listed_tools(sender="a")}
         listed.discard(SHELL["name"])
@@ -354,7 +354,8 @@ class Accounts(unittest.TestCase):
         self.addCleanup(listener.close)
         tmp = self.root / "tmp"
         tmp.mkdir()
-        # The person's ssh host files are read; a private key and the GitHub login never are.
+        # No ~/.ssh file is read, host files or a key, nor the GitHub login; the shared temporary directories are
+        # neither written nor read, the AI's own is (owner's sweep, 2026-11-30).
         ssh, gh = self.operator / ".ssh", self.operator / ".config/gh"
         ssh.mkdir()
         gh.mkdir(parents=True)
@@ -364,9 +365,10 @@ class Accounts(unittest.TestCase):
             opts = chat_command(BINARY, self.home, self.cwd, limited=limited, tmp_dir=str(tmp))[3:]
             env = process_env("codex", self.home)
             for script, success in (("touch .git/index.lock && rm .git/index.lock", True),
-                                    ("touch .git/hooks/pre-commit", False), ("mktemp", True),
+                                    ("touch .git/hooks/pre-commit", False), (f"TMPDIR={tmp} mktemp", True),
+                                    ("touch /private/tmp/nexus-shared-probe", False),
                                     (f"/usr/bin/nc -U {stray} </dev/null", False),
-                                    (f"cat {ssh / 'known_hosts'} {ssh / 'config'}", True),
+                                    (f"cat {ssh / 'known_hosts'}", False), (f"cat {ssh / 'config'}", False),
                                     (f"cat {ssh / 'id_ed25519'}", False), (f"cat {gh / 'hosts.yml'}", False)):
                 with self.subTest(limited=limited, script=script):
                     res = subprocess.run([BINARY, "sandbox", *opts, "-P", PROFILE, "--", "/bin/sh", "-c", script],

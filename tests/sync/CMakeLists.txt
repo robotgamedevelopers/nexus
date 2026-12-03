@@ -55,7 +55,14 @@ add_executable(credit_checks_test credit_checks_test.cpp)
 target_link_libraries(credit_checks_test PRIVATE nexus_sync)
 target_compile_options(credit_checks_test PRIVATE ${warnings})
 
-add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test queue_frames_test)
+# What an AI is given of a message on the bus (src/sync/bus_envelope.h, audit BUS-1): logic only, the mark's random
+# source an argument.
+add_executable(bus_envelope_test bus_envelope_test.cpp)
+target_link_libraries(bus_envelope_test PRIVATE nexus_sync)
+target_compile_options(bus_envelope_test PRIVATE ${warnings})
+
+add_dependencies(model_checks sync_test redial_test attention_test disconnected_test formats_test queue_frames_test
+    bus_envelope_test)
 
 # A measurement, not a test: encode and decode times of the sessions diff and the actions in each format
 # (wire_bench.cpp says which messages). Run by hand (`cmake --build build --target wire_bench`); it reads the clock, and
@@ -143,6 +150,10 @@ set_tests_properties(sync_unit_formats PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_native_service COMMAND native_service_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-service-test")
 set_tests_properties(sync_unit_native_service PROPERTIES LABELS unit TIMEOUT 30)
+foreach(group subject_line prompt text_stays_inside random_marks summary_lines)
+    add_test(NAME sync_unit_bus_envelope_${group} COMMAND bus_envelope_test ${group})
+    set_tests_properties(sync_unit_bus_envelope_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
 # One test per case, so that each is well under a second and they run side by side.
 foreach(case ten_mib_to_a_fresh_window ten_mib_to_a_reconnecting_window older_window_gets_a_prefix_and_a_problem
         queue_runs_on_the_wire)
@@ -404,6 +415,12 @@ tlc_test(tlc_out_of_credits_witness_past_reset WCreditsPastReset witnesses/WCred
 # another model that kept the limit's hold on the work (HoldOnItsModel).
 tlc_test(tlc_out_of_credits_witness_model_out WCreditsModelOut witnesses/WCreditsModelOut.cfg invariant PROPERTY BrokenModelOut)
 tlc_test(tlc_out_of_credits_witness_model_kept WCreditsModelKept witnesses/WCreditsModelKept.cfg invariant PROPERTY BrokenModelKept)
+# The wait a provider stated with a rate limit (the owner, 2026-11-30): a turn the person did not type opened before it
+# passed (NothingSentWhileHeld); what came during it goes once it passes (HeldDeliversAfterWait), and its reversed
+# witness, the server that kept it and never sent it.
+tlc_test(tlc_out_of_credits_witness_wait_sent WCreditsWaitSent witnesses/WCreditsWaitSent.cfg invariant PROPERTY BrokenWaitSent)
+tlc_test(tlc_out_of_credits_wait_delivers OutOfCredits OutOfCreditsWaitLive.cfg pass)
+tlc_test(tlc_out_of_credits_witness_wait_stuck WCreditsWaitStuck witnesses/WCreditsWaitStuck.cfg liveness)
 
 # QueueFrames.tla (models/QueueFrames.tla): a queue of any length reaching a window in frames (src/sync/pacer.h), with
 # every property on two instances, its reversed witnesses (the state sent with no pacer, as main before it; a diff that

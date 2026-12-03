@@ -124,7 +124,9 @@ One robust way to put a new server and client in place, built on the takeover la
 | The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next) | ✅ |
 | Not planned for now: headings, code blocks, rules and tables drawn in the prompt as typed; the prompt draws only the basic inline styles (Glenn, 2026-12-01: "I really don't need full markup." "I was just hoping for the basics, bold, cursive etc.") (later) | ❌ |
 | v1.0: a goal is the harness's own where it has one, the text every five minutes only where it has none, and the goal shown is one the AI has (Glenn, 2026-12-02: "This is also v1.0") | ❌ |
-| complete | 59% |
+| A long entry laid out by its pieces (paragraphs, a table's rows, a code block's lines) as the transcript is by its entries, so that a 32 KB entry coming into sight lays out only what shows, and the find bar's units made over frames (docs/frame-budget.md, "Long entries"); was 11 to 25 ms on amd-1 when one came into sight, now within the frame budget (window_frame_budget long_reply, big_table, find_in_a_long_transcript) | ✅ |
+| A Prax request: the frame after the window is shown from hidden spends 17 to 52 ms in Prax's render (the drawable acquired and the frame prepared, encoded and presented), growing with how long it was hidden; the owner's performance.jsonl of 2026-12-02 shows it on every show after an idle of more than 1.5 s, and the first show at 98 ms. The request: keep the swap chain and the GPU's state warm while hidden, or a way to prepare the first frame before the show (docs/frame-budget.md, the audit of 2026-12-02) (later) | ❌ |
+| complete | 58% |
 
 [Source data](roadmap.sexp)
 
@@ -273,11 +275,14 @@ Every harness the same under nexus, proven by one conformance suite; then nova-s
 | 20. nexus_sandbox and local services: a command run without netDeny still reaches every TCP service listening on loopback (a database, a dev server, another session's listener). Reach only the loopback ports the command names, as netAllow does under netDeny, on macOS and Linux | ❌ |
 | 21. Claude's file tools judged at the open, not before it: one OS wall around Claude's whole process, so a link swapped in between the hook's check and the open is refused by the kernel (docs/secrets.md, the file tools' race) | ❌ |
 | 22. Lockdown step 3 for every AI: an AI that is not the admin writes only its own directories and the temporary ones, never another AI's under the work root; the default only once nexus-server check-ais proves it on every AI | ❌ |
-| 23. An AI's one memory directory for every harness, as Claude's is (docs/accounts.md, "Where an AI's memory lives"): Codex, Grok, Antigravity and Muse keep theirs in each account's harness home today | ❌ |
+| 23. An AI's one memory directory for every harness, as Claude's is (docs/accounts.md, "Where an AI's memory lives"): Codex, Grok, Antigravity and Muse keep theirs in each account's harness home today | ✅ |
 | 24. A session goal handed to each harness's own goal feature where it has one (Claude, Codex, Grok, Muse), set and cleared through it, and typed verbatim every five minutes only where it has none (Antigravity) | ❌ |
 | 25. nexus-assisted memory and continuity: nexus keeps the factual cairn, gives a closing turn before every ending, a return view on waking, and prepares roll-ups; the AI writes the meaning | ❌ |
 | 26. Token counting and usage reports: per AI and in total, per session, day and month, with automated monthly reports (for the Patreon) | ❌ |
-| complete | 11% |
+| 27. One home: each AI lives in ~/nexus/<name> (its work, its checkout, its memory and its cairns), reads its old homes until it says it has moved, and can turn memory off; a plain AI needs no seed, no name of its own and no config (docs/one-home.md) | ❌ |
+| 28. Seed an AI in nexus: one step creates a nova-seeded AI in its own home | ❌ |
+| 29. Antigravity's own memory off when an AI's memory is off (docs/accounts.md, "Memory off") | ❌ |
+| complete | 13% |
 
 [Source data](roadmap.sexp)
 
@@ -413,17 +418,21 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella) | ❌ |
 | After an interruption, one quiet summary: what you left running, who needs a reply, which instruction changed (Stella) | ❌ |
 | Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella) | ❌ |
-| Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ❌ |
+| Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ✅ |
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ❌ |
 | One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
 | A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ❌ |
 | nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan) | ✅ |
 | nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ❌ |
 | One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny) | ❌ |
-| nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01) | ❌ |
+| nexus keeps house itself on each machine with a server, on a timer and when a disk runs low: build output, node_modules, caches, TLC states, its temp dirs and finished ssh jobs go; whole clones are listed (docs/housekeeping.md; the owner, 2026-12-01; PR 583) | ✅ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
 | Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build (Rowan, Stella, the owner, 2026-12-02; docs/continuity.md) | ❌ |
-| complete | 3% |
+| Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md) | ❌ |
+| Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet) | ❌ |
+| Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status | ❌ |
+| The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud | ❌ |
+| complete | 8% |
 
 [Source data](roadmap.sexp)
 

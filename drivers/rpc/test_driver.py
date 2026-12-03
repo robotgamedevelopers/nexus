@@ -5,6 +5,7 @@ import errno
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,9 @@ def run_fixture():
             if "--keep-out" in sys.argv:
                 assert sys.argv[sys.argv.index("--keep-out") + 1] in kwargs["keep_out"]
         (home / "room").mkdir(mode=0o700, exist_ok=True)
+        # Codex's own memories turned off (--no-memory), for a test to see.
+        if kwargs.get("memory_off"):
+            (home / "memory-off").touch()
         # The driver's tool socket, for a fake harness that calls the tools the driver serves.
         if kwargs.get("project_socket"):
             (home / "mcp-socket").write_text(str(kwargs["project_socket"]))
@@ -65,8 +69,13 @@ def run_fixture():
         sprint_tool.TOOL["inputSchema"]["properties"]["action"]["pattern"] = planted
 
     sandbox = getattr(provider, "NEEDS_SANDBOX", False) and "NEXUS_TEST_REAL_SANDBOX" in os.environ
+    # The time now a reset said as a wait is read against (backends.now): a test's own, never the wall clock.
+    from nexus_rpc import backends as clock
+    fixed = os.environ.get("NEXUS_TEST_NOW")
+    stamp = patch.object(clock, "now", lambda: float(fixed), create=True) if fixed else contextlib.nullcontext()
     with patch.object(provider, "chat_command", fake_command), patch.object(driver, "CHECK_DEADLINE", deadline), \
-            patch.object(provider, "NEEDS_SANDBOX", sandbox, create=True), patch.object(os, "listdir", privacy):
+            patch.object(provider, "NEEDS_SANDBOX", sandbox, create=True), patch.object(os, "listdir", privacy), \
+            stamp:
         sys.exit(main())
 
 
@@ -408,6 +417,71 @@ class Protocol(unittest.TestCase):
                 self.assertNotIn("usage", done)
                 self.assertNotIn("session_cost_usd", done)
 
+    def test_memory_is_the_same_directory_on_every_account(self):
+        # Rowan, 2026-12-01: an AI woke with an empty memory after an account switch. The AI's one memory directory
+        # (--memory-dir) reaches every harness on every account: what is written there on one is given on the next.
+        for h in HARNESSES:
+            with self.subTest(h=h), tempfile.TemporaryDirectory() as root:
+                memory = Path(root) / ".nexus/server/ais/stella/memory"
+                said = []
+                for name in ("sample", "second"):
+                    with self.driver(h, "--memory-dir", str(memory), root=root, name=name) as (p, account):
+                        self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                        said.append((account / "instructions.jsonl").read_text().splitlines()[0])
+                    if name == "sample":
+                        # Made at the first start, owner only, and the AI keeps its index there.
+                        self.assertEqual(stat.S_IMODE(memory.stat().st_mode), 0o700)
+                        (memory / "MEMORY.md").write_text("- [fleet](fleet.md) the fleet is mine to administer\n")
+                first, second = map(json.loads, said)
+                self.assertIn(f"Your memory is the directory {memory.resolve()}.", first)
+                self.assertIn("It has no MEMORY.md yet.", first)
+                self.assertIn("- [fleet](fleet.md) the fleet is mine to administer", second)
+                # Codex's own tools reach it; the others' only through the project shell, which an AI not limited
+                # has none of, so it is told that it has the index alone.
+                self.assertEqual("Read and write it by its full path" in second, h == "codex")
+
+    def test_no_memory_loads_nothing_makes_nothing_and_turns_the_harness_own_off(self):
+        # ais.json's "memory": false (Glenn, 2026-12-01, for Patrick): no directory made, no index in the startup
+        # text, and the harness's own memory off where it has a switch (Codex's memories, Grok's GROK_MEMORY=0).
+        for h in HARNESSES:
+            with self.subTest(h=h), tempfile.TemporaryDirectory() as root:
+                with self.driver(h, "--no-memory", root=root) as (p, account):
+                    self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                    said = json.loads((account / "instructions.jsonl").read_text().splitlines()[0])
+                    self.assertNotIn("memory is the directory", said)
+                    self.assertNotIn("MEMORY.md", said)
+                    self.assertEqual((account / "memory-off").exists(), h == "codex")
+                    self.assertEqual((account / "grok-memory").read_text() if h == "grok" else None,
+                                     "0" if h == "grok" else None)
+                self.assertFalse(Path(root, ".nexus/server/ais").exists())
+        # Both at once is the server's mistake, refused in one line, never one of them quietly.
+        with tempfile.TemporaryDirectory() as root:
+            memory = Path(root) / ".nexus/server/ais/stella/memory"
+            for h in HARNESSES:
+                with self.subTest(h=h, pair=True), \
+                        self.driver(h, "--no-memory", "--memory-dir", str(memory), root=root) as (p, account):
+                    error = self.read(p)
+                    self.assertEqual(error["code"], "other")
+                    self.assertIn("--no-memory", error["cause"])
+                    self.assertIn("memory directory", error["cause"])
+                    self.assertEqual(p.wait(timeout=3), 1)
+                    self.assertFalse((account / "sent").exists())
+            self.assertFalse(memory.exists())
+
+    def test_memory_directory_refusals(self):
+        with tempfile.TemporaryDirectory() as root:
+            for h in ("codex", "grok"):
+                for extra in (["--memory-dir", root], ["--memory-dir", root + "/.ssh"],
+                              ["--memory-dir", root + "/kept/memory"],
+                              ["--memory-dir", root + "/.nexus/server/harness"]):
+                    with self.subTest(h=h, extra=extra), self.driver(h, *extra, root=root) as (p, account):
+                        error = self.read(p)
+                        self.assertEqual(error["code"], "other")
+                        self.assertIn("memory directory", error["cause"])
+                        self.assertEqual(p.wait(timeout=3), 1)
+                        self.assertFalse((account / "sent").exists())
+            self.assertFalse(Path(root, "kept").exists())
+
     def test_primary_conversation_and_driver_restart(self):
         for harness in HARNESSES:
             with self.subTest(harness=harness), tempfile.TemporaryDirectory() as home:
@@ -514,6 +588,10 @@ class Protocol(unittest.TestCase):
             (home / "codex-events.json").write_text(json.dumps(script))
             events = self.reply(p, 1)
             self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 2, 3, 2, 1])
+            # Each with what it works on, as Codex named it (nexus_bus_status who).
+            self.assertEqual([e.get("labels") for e in events if e["kind"] == "child-agents"],
+                             [["/root/a"], ["/root/a", "/root/b"], ["/root/a", "/root/b", "/root/c"],
+                              ["/root/b", "/root/c"], ["/root/c"]])
             self.assertEqual(events[-1]["outcome"], "ok", events)
             (home / "codex-events.json").unlink()
             events = self.reply(p, 2)
@@ -1009,12 +1087,12 @@ class Protocol(unittest.TestCase):
         cases = {
             "codex": (
                 ({"codexErrorInfo": "usageLimitExceeded"}, "usage-limit"),
-                ({"codexErrorInfo": "rateLimitExceeded", "message": "Usage limit reached"}, "harness"),
+                ({"codexErrorInfo": "rateLimitExceeded", "message": "Usage limit reached"}, "rate-limit"),
                 ({"codexErrorInfo": "sessionBudgetExceeded"}, "harness"),
             ),
             "grok": (
                 ({"kind": "usage_pool_exhausted"}, "usage-limit"),
-                ({"kind": "global_rate_limit"}, "harness"),
+                ({"kind": "global_rate_limit"}, "rate-limit"),
                 ({"kind": "concurrency_limit"}, "harness"),
             ),
             "antigravity": (
@@ -1037,6 +1115,40 @@ class Protocol(unittest.TestCase):
                         self.assertEqual(events[-2]["code"], wanted, events)
                         self.assertEqual(events[-1]["outcome"], "error")
                         self.assertTrue((home / account_runtime.RECEIPT).exists())
+
+    def test_antigravity_toolbox_refusal_fails_the_turn_loudly(self):
+        # agy 1.5.16 refused Emma's whole toolbox on 2026-11-30 (a lookahead in nexus_sprint's schema): it answered
+        # each prompt with its agent executor error as reply text, and a held prompt hung her with nothing shown.
+        # The driver fails the turn naming the tool, never shows the error as her words, and does not wait on agy.
+        said = ('agent executor error: building toolbox: tool "mcp_nexus_project_nexus_sprint" advertises an invalid '
+                'parameter schema: "schema://tool-parameters.json#" is not valid against metaschema\n'
+                "    - at '/properties/action/pattern': '^(?!x)' is not valid regex: error parsing regexp: invalid or "
+                "unsupported Perl syntax: `(?!`")
+        chunks = [said[:9], said[9:40], said[40:]]
+        events = [{"method": "session/update", "params": {"sessionId": "provider-session", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": c}}}} for c in chunks]
+        for held in (False, True):
+            with self.subTest(held=held), self.driver("antigravity") as (p, home):
+                fault = {"events": events}
+                if not held:
+                    fault["response"] = {"result": {"stopReason": "end_turn"}}
+                (home / "prompt-errors.json").write_text(json.dumps(fault))
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-1]["outcome"], "error", reply)
+                self.assertEqual(reply[-2]["code"], "harness", reply)
+                self.assertIn("Antigravity failed the turn: it refused the nexus tool nexus_sprint", reply[-2]["cause"])
+                self.assertIn("unsupported Perl syntax", reply[-2]["cause"])
+                self.assertFalse([e for e in reply if e["kind"] == "text"], reply)
+        # Words that only begin like the error are the AI's own and are shown whole.
+        with self.driver("antigravity") as (p, home):
+            words = [{"method": "session/update", "params": {"sessionId": "provider-session", "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": c}}}}
+                     for c in ("agent ", "executor is fine")]
+            (home / "prompt-errors.json").write_text(json.dumps(
+                {"events": words, "response": {"result": {"stopReason": "end_turn"}}}))
+            reply = self.reply(p, 1)
+            self.assertEqual(reply[-1]["outcome"], "ok", reply)
+            self.assertEqual("".join(e["delta"] for e in reply if e["kind"] == "text"), "agent executor is fine")
 
     def test_out_of_credits_resets_at_only_as_the_harness_said(self):
         # Glenn, 2026-11-30: "if you can show something nice as well in the bubble like "Resets at <date and time>"",
@@ -1253,6 +1365,11 @@ class Protocol(unittest.TestCase):
             {"kind": "stop", "turn": 0},
             {"kind": "settings", "effort": 2},
             {"kind": "server", "features": [True]},
+            # A session in the AI's own Cairn store needs the Cairn helper, a plain name and an absolute previous store.
+            {"kind": "server", "features": [], "cairnSession": "nexus-1"},
+            {"kind": "server", "features": [], "cairn": "/c", "cairnStore": "/s", "cairnSession": "../x"},
+            {"kind": "server", "features": [], "cairn": "/c", "cairnStore": "/s", "cairnSession": "nexus-1",
+             "cairnPrevious": "relative"},
         ):
             with self.subTest(message=message), self.driver("codex") as (p, account):
                 p.stdin.write(json.dumps(message) + "\n")
@@ -1405,7 +1522,8 @@ class Protocol(unittest.TestCase):
             while [e["steer"] for e in seen if e["kind"] == "queue"] != [[1], []]:
                 seen.append(self.read_or_fail(
                     p, f"the first message was not taken in while the sub-agent ran: {seen}"))
-            self.assertIn({"kind": "child-agents", "count": 1}, seen)
+            # The count, with the sub-agent's Role as its label (who).
+            self.assertIn({"kind": "child-agents", "count": 1, "labels": ["Hostname Runner"]}, seen)
             # The sub-agent runs, and agy runs the first message: the second goes to agy too, at once.
             self.send(p, "steer", turn=1, id=2, text="Nexus message from stella: and this")
             events = []
@@ -1536,6 +1654,88 @@ class PastedImages(unittest.TestCase):
             self.assertIn("past the", refused[0])
 
 
+class ChildLabels(unittest.TestCase):
+    """Turn.child_agents carries each child's label beside the count (docs/driver-protocol.md, child-agents)."""
+
+    def emitted(self, steps):
+        turn = driver.Turn.__new__(driver.Turn)
+        turn.children, turn.agent_count, turn.programs = 0, 0, set()
+        turn.agents = backends.GrokAgents("root")
+        out = []
+        with patch.object(driver, "emit", lambda kind, **f: out.append({"kind": kind, **f})):
+            for step in steps:
+                step(turn)
+        return out
+
+    def spawn(self, child, description=None):
+        update = {"sessionUpdate": "subagent_spawned", "subagent_id": child}
+        if description is not None:
+            update["description"] = description
+        return lambda turn: turn.child_agents(turn.agents.update(
+            "_x.ai/session_notification", {"sessionId": "root", "update": update}))
+
+    def test_labels_follow_the_children(self):
+        out = self.emitted([self.spawn("a", "hostname  probe\nnow"), self.spawn("b"),
+                            lambda turn: turn.program("p", True), lambda turn: turn.reaped()])
+        self.assertEqual(out, [{"kind": "child-agents", "count": 1, "labels": ["hostname probe now"]},
+                               {"kind": "child-agents", "count": 2, "labels": ["hostname probe now", ""]},
+                               {"kind": "child-agents", "count": 3, "labels": ["hostname probe now", "", ""]},
+                               {"kind": "child-agents", "count": 0}])
+
+    def test_no_label_said_sends_the_count_alone(self):
+        self.assertEqual(self.emitted([self.spawn("a")]), [{"kind": "child-agents", "count": 1}])
+
+    def test_a_label_is_cut_to_one_line_of_120(self):
+        out = self.emitted([self.spawn("a", "x" * 300)])
+        self.assertEqual(len(out[0]["labels"][0]), 120)
+
+    def test_a_label_has_no_control_character(self):
+        # Every C0 and C1 control, DEL, and the separators: a label the server would refuse once ended the driver.
+        out = self.emitted([self.spawn("a", "a\x00b\x07c\x7fd\x85e\x9ff\u2028g")])
+        self.assertEqual(out[0]["labels"], ["a b c d e f g"])
+
+    def test_at_most_64_labels_go_and_the_count_stays(self):
+        out = self.emitted([self.spawn("c%02d" % i, "w%d" % i) for i in range(70)])
+        self.assertEqual(out[-1]["count"], 70)
+        self.assertEqual(len(out[-1]["labels"]), 64)
+
+
+class NotesTools(unittest.TestCase):
+    """The notes on the rpc driver's tools (docs/notes.md): nexus_bus_send's at and in, and nexus_bus_status's
+    scheduled, cancel and board verbs, checked here and handed to the server with their arguments."""
+
+    def test_a_send_takes_at_or_in_not_both(self):
+        from nexus_rpc.bus_tool import native_message
+        base = {"to": "ada", "subject": "Check the profile", "body": "It ends at 16:40."}
+        for timed in ({"at": "2026-12-02T16:45Z"}, {"at": "2026-12-02T16:45:30Z"}, {"in": "40m"}, {"in": "1h30m"}, {}):
+            self.assertTrue(native_message({**base, **timed}), timed)
+        for bad in ({"at": "2026-12-02T16:45Z", "in": "40m"}, {"at": "2026-12-02T16:45"}, {"at": "tomorrow"},
+                    {"in": "40"}, {"in": "2w"}, {"in": 40}, {"key": "ci-watch"}, {"in": "40m", "key": "CI"},
+                    {"in": "40m", "key": "-x"}, {"in": "40m", "key": 3}):
+            self.assertFalse(native_message({**base, **bad}), bad)
+        self.assertTrue(native_message({**base, "in": "40m", "key": "ci-watch"}))
+
+    def test_the_notes_verbs_carry_their_arguments(self):
+        from nexus_rpc.bus_tool import status_query
+        post = {"action": "board post", "text": "Who takes the build?", "to": "nexus/emma", "attach": ["out/log.txt"]}
+        for good in ({"action": "scheduled"}, {"action": "cancel", "id": "nw-4"}, {"action": "board"},
+                     {"action": "board all"}, post,
+                     {"action": "board post", "text": "shared"}, {"action": "board read", "id": "nb-7"},
+                     {"action": "board take", "id": "nb-7"}, {"action": "board save", "id": "nb-7", "name": "log.txt"}):
+            self.assertEqual(status_query(good), good)
+        self.assertEqual(status_query({"action": "cancel", "id": "nw-0123456789abcdef-3"}),
+                         {"action": "cancel", "id": "nw-0123456789abcdef-3"})
+        self.assertIsNone(status_query({"action": "cancel", "id": "nw-0123456789abcdeg-3"}))
+        for bad in ({"action": "cancel"}, {"action": "cancel", "id": "nb-x"}, {"action": "board post"},
+                    {"action": "board post", "text": "  "}, {"action": "board", "text": "x"},
+                    {"action": "board read", "id": "nb-1", "to": "emma"}, {"action": "board take", "id": "nb-1", "name": "a"},
+                    {"action": "board save", "id": "nb-1", "name": "a/b"}, {"action": "scheduled", "id": "nw-1"},
+                    {"action": "cancel", "id": "nx-3-" + "a" * 32}, {"action": "board post", "text": "x", "attach": "f"}):
+            self.assertIsNone(status_query(bad), bad)
+        sent = "nx-3-" + "a" * 32
+        self.assertEqual(status_query({"action": "delivery", "id": sent}), {"action": "delivery " + sent})
+
+
 class DeliveryQuery(unittest.TestCase):
     """nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave."""
 
@@ -1548,11 +1748,37 @@ class DeliveryQuery(unittest.TestCase):
                     {"action": "delivery", "id": sent + " who"}, {"action": "who", "id": sent}, {"action": "tell"}, []):
             self.assertIsNone(status_action(bad), bad)
 
+    def test_who_takes_a_name_and_status_sets_what_friends_read(self):
+        from nexus_rpc.bus_tool import status_action
+        self.assertEqual(status_action({"action": "who", "name": "ada"}), "who ada")
+        self.assertEqual(status_action({"action": "who", "name": "live"}), "who live")
+        self.assertEqual(status_action({"action": "who", "name": "offline"}), "who offline")
+        self.assertEqual(status_action({"action": "status", "text": "Fixing the CI"}), "status text Fixing the CI")
+        for taking in ("open", "busy", "clear"):
+            self.assertEqual(status_action({"action": "status", "taking": taking}), "status " + taking)
+        for bad in ({"action": "who", "name": "a b"}, {"action": "who", "name": 7}, {"action": "pending", "name": "ada"},
+                    {"action": "status"}, {"action": "status", "text": "two\nlines"}, {"action": "status", "text": ""},
+                    {"action": "status", "text": "x" * 201}, {"action": "status", "taking": "maybe"},
+                    {"action": "status", "text": "x", "taking": "open"}, {"action": "who", "text": "x"}):
+            self.assertIsNone(status_action(bad), bad)
+
+    def test_notify_shows_and_sets_the_kinds_friends_push(self):
+        from nexus_rpc.bus_tool import status_action, STATUS_TOOL
+        self.assertEqual(status_action({"action": "notify"}), "notify")
+        self.assertEqual(status_action({"action": "notify", "off": "human,model"}), "notify off human,model")
+        self.assertEqual(status_action({"action": "notify", "on": "ai-added"}), "notify on ai-added")
+        for bad in ({"action": "notify", "on": "a", "off": "b"}, {"action": "notify", "off": "Human"},
+                    {"action": "notify", "off": "human,"}, {"action": "notify", "off": "x" * 257},
+                    {"action": "notify", "off": 3}, {"action": "notify", "name": "ada"},
+                    {"action": "who", "off": "human"}):
+            self.assertIsNone(status_action(bad), bad)
+        self.assertIn("notify", STATUS_TOOL["description"])
+
     def test_the_query_sent_to_nexus_names_the_id(self):
         turn = driver.Turn.__new__(driver.Turn)
         asked = []
 
-        async def mail_request(kind, args, result):
+        async def mail_request(kind, args, result, wait=30):
             asked.append((kind, args))
             return result("DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.")
         turn.mail_request = mail_request
@@ -1689,6 +1915,17 @@ class RecordedCodexAgents(unittest.TestCase):
 
     def test_an_agent_running_when_the_parent_is_interrupted(self):
         self.assertEqual(self.changes("stop"), [1])
+
+    def test_each_agent_labelled_by_its_path(self):
+        # What nexus_bus_status who says the agent works on: the agentPath Codex gave it at its spawn.
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-subagent-after-turn.json").read_text())
+        agents = backends.CodexAgents(recorded["session"])
+        seen = []
+        for method, params, *_ in recorded["messages"]:
+            agents.update(method, params)
+            if agents.labels() and agents.labels() not in seen:
+                seen.append(agents.labels())
+        self.assertEqual(seen, [["/root/hostname"]])
 
 
 class MuseAgentCount(unittest.TestCase):
@@ -1839,6 +2076,16 @@ class RecordedGrokAgents(unittest.TestCase):
     def test_a_worker_left_running_as_the_prompt_ends(self):
         self.assertEqual(self.changes("leave"), [1])
 
+    def test_each_worker_labelled_by_its_description(self):
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.88-subagent-after-turn.json").read_text())
+        agents = backends.GrokAgents(recorded["session"])
+        seen = []
+        for method, params, *_ in recorded.get("notifications", recorded.get("messages", [])):
+            agents.update(method, params)
+            if agents.labels() and agents.labels() not in seen:
+                seen.append(agents.labels())
+        self.assertEqual(seen, [["hostname probe"]])
+
 
 class RecordedGrokGoals(unittest.TestCase):
     """backends.grok_goal over Grok 1.0.92's ACP recordings (fixtures/grok-1.0.92-goal.json and
@@ -1969,6 +2216,39 @@ class AntigravityAgentCount(unittest.TestCase):
             self.call("invoke_subagent", "b", "failed"), self.call("invoke_subagent", "c", "completed"),
         ]), [0, 1, 1, 1, 2])
 
+    def test_three_workers_count_three_when_each_update_carries_only_its_id_and_status(self):
+        # Emma, 2026-12-02: three nexus-worker sub-agents running and one pip shown. An update that says only what
+        # changed (ACP's tool_call_update: its toolCallId and status) is known by its tool_call.
+        def bare(key, status):
+            return "session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": key, "status": status}}
+        agents = backends.AntigravityAgents(self.ROOT)
+        counts = [agents.update(*n) for n in [
+            self.call("invoke_subagent", "a", "in_progress", kind="tool_call", Role="Worker A", TypeName="nexus-worker"),
+            self.call("invoke_subagent", "b", "in_progress", kind="tool_call", Role="Worker B", TypeName="nexus-worker"),
+            self.call("invoke_subagent", "c", "in_progress", kind="tool_call", Role="Worker C", TypeName="nexus-worker"),
+            bare("a", "completed"), bare("b", "completed"), bare("c", "completed"), bare("c", "completed"),
+            self.call("manage_subagents", "k", "in_progress", kind="tool_call", Action="kill_all"), bare("k", "completed"),
+        ]]
+        self.assertEqual(counts, [0, 0, 0, 1, 2, 3, 3, 3, 0])
+        self.assertEqual(agents.labels(), [])
+
+    def test_three_workers_from_the_recorded_shape_count_three_with_their_roles(self):
+        # Antigravity 1.5.16's own invoke_subagent reports (fixtures/antigravity-1.5.16-subagent-spawn.json), three times
+        # over, each update then cut to what ACP says it must carry.
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-spawn.json").read_text())
+        calls = [(m, p) for m, p, *_ in recorded["messages"] if p.get("update", {}).get("name") == "invoke_subagent"]
+        agents = backends.AntigravityAgents(recorded["session"])
+        for worker in ("A", "B", "C"):
+            for method, params in calls:
+                update = dict(params["update"], toolCallId=params["update"]["toolCallId"] + worker)
+                if update["sessionUpdate"] == "tool_call":
+                    update["rawInput"] = dict(update["rawInput"], Role="Worker " + worker)
+                else:
+                    update = {k: update[k] for k in ("sessionUpdate", "toolCallId", "status")}
+                agents.update(method, dict(params, update=update))
+        self.assertEqual(agents.labels(), ["Worker A", "Worker B", "Worker C"])
+
     def test_kill_all_ends_them(self):
         self.assertEqual(self.counts([
             self.call("invoke_subagent", "a", "completed"), self.call("invoke_subagent", "b", "completed"),
@@ -2011,6 +2291,13 @@ class RecordedAntigravityAgents(unittest.TestCase):
 
     def test_a_refused_type_counts_nothing(self):
         self.assertEqual(self.changes("refused"), [])
+
+    def test_each_worker_labelled_by_its_role_never_its_prompt(self):
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-spawn.json").read_text())
+        agents = backends.AntigravityAgents(recorded["session"])
+        for method, params, *_ in recorded["messages"]:
+            agents.update(method, params)
+        self.assertEqual(agents.labels(), ["Hostname Runner"])
 
 
 class AccountFiles(unittest.TestCase):

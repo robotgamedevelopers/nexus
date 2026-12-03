@@ -15,6 +15,8 @@ from . import secret_tool
 from .catalog import acp_catalog, acp_option, acp_values, discover
 from .codex_goal import CodexGoal, goal_request
 from .codex_account import PERSONAL_PAID_PLANS
+from . import spawn_slots
+from .spawn_slots import SpawnSlots
 from pathlib import Path
 
 
@@ -38,11 +40,44 @@ def _ms_reset(value):
     return None
 
 
-def quota_reset(provider, error):
+def now():
+    """The time now, Unix seconds: the one clock a reset time said as a wait ("Resets in 1h29m53s") is read against.
+    A test sets it (test_driver.run_fixture, NEXUS_TEST_NOW); nothing else reads the wall clock for a reset."""
+    return time.time()
+
+
+# The longest wait a harness's "resets in" can name: a subscription's windows are hours to a month. A wait further off
+# is a misreading, never a time to show.
+LATEST_RESET_SECONDS = 32 * 24 * 3600
+_UNITS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def reset_in(said, at):
+    """The reset time a harness's words give as a wait from now ("Resets in 1h29m53s", Antigravity's quota notice),
+    Unix seconds, with `at` the time now (Unix seconds); None when the words give none that can be read with certainty."""
+    if not isinstance(said, str) or type(at) not in (int, float):
+        return None
+    m = re.search(r"\bresets?\s+in\s+((?:\d{1,5}\s*[dhms]\s*){1,4})(?![a-z])", said, re.I)
+    if m is None:
+        return None
+    seconds = sum(int(n) * _UNITS[u.lower()] for n, u in re.findall(r"(\d+)\s*([dhms])", m.group(1), re.I))
+    return int(at + seconds) if 0 < seconds <= LATEST_RESET_SECONDS else None
+
+
+def quota_reset(provider, error, at=None):
     """When an exhausted quota resets, as the provider's own turn failure says it, Unix seconds; None when it does not.
     Muse's TurnError (and an RPC error's data) carries QuotaDetail {limitKind, resetsAtMs} (the strings of Muse's MSP
     schema in the deployed binary: TurnError kind, message, retryable, quota; QuotaDetail limitKind, resetsAtMs).
-    Codex, Grok and Antigravity give no reset time in a failure: theirs comes from the usage the driver reads."""
+    Antigravity's message names a wait ("Resets in 1h29m53s"), read against `at` (the time now, else now()).
+    Codex and Grok give no reset time in a failure: theirs comes from the usage the driver reads."""
+    if provider == "antigravity" and isinstance(error, dict):
+        data = error.get("data", error)
+        fields = data if isinstance(data, dict) else {}
+        for said in (error.get("message"), fields.get("message"), data):
+            found = reset_in(said, now() if at is None else at)
+            if found is not None:
+                return found
+        return None
     if provider != "muse" or not isinstance(error, dict):
         return None
     data = error.get("data", error)
@@ -53,6 +88,31 @@ def quota_reset(provider, error):
 def grok_quota_kind(fields):
     kind = fields.get("errorKind") or fields.get("kind") or fields.get("code")
     return kind in ("usage_limit_reached", "usage_pool_exhausted") if isinstance(kind, str) else None
+
+
+def rate_limit(provider):
+    return Failure(f"The {provider} provider throttled the turn or was overloaded, after its program's own retries.",
+                   "rate-limit")
+
+
+# HTTP statuses that say the provider throttled or is overloaded: Nexus does not try again on top of the program's own
+# retries (docs/driver-protocol.md rate-limit).
+THROTTLE_STATUSES = {429, 503, 529}
+
+
+def turn_throttle(error):
+    """Whether a provider's turn failure is a throttle or an overload, from its typed fields only."""
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") in THROTTLE_STATUSES:
+        return True
+    data = error.get("data", error)
+    fields = data if isinstance(data, dict) else {}
+    info = fields.get("codexErrorInfo")
+    if info in ("rateLimitExceeded", "serverOverloaded") or fields.get("kind") == "global_rate_limit":
+        return True
+    return isinstance(info, dict) and any(
+        isinstance(detail, dict) and detail.get("httpStatusCode") in THROTTLE_STATUSES for detail in info.values())
 
 
 def turn_quota(provider, error):
@@ -76,14 +136,48 @@ def turn_quota(provider, error):
     # Some ACP and older app-server errors only carry a human-readable diagnostic.
     # Match explicit provider phrases at the start. Other balances, 429s and
     # ambiguous throttling errors must leave the selected account alone.
-    prefixes = {
-        "antigravity": r"out of (?:ai )?credits",
-        "grok": r"usage limit reached|usage balance exhausted|out of credits",
-        "codex": r"usage limit reached|you(?:'ve| have) (?:hit|reached) your usage limit",
-    }
-    pattern = rf"^(?:{prefixes[provider]})(?:[.!:]|$)"
-    return any(isinstance(value, str) and re.match(pattern, value.strip(), re.I)
+    pattern = rf"^(?:{QUOTA_PHRASES[provider]})(?:[.!:]|$)"
+    return any(isinstance(value, str) and re.match(pattern, _unmarked(value), re.I)
                for value in (error.get("message"), fields.get("message"), data))
+
+
+# Each harness's own words for its account's exhausted usage at the start of a failure's message (never of reply
+# text: turn_quota). Antigravity's account quota reads "Individual quota reached. ..." (agy 1.5.x).
+QUOTA_PHRASES = {
+    "antigravity": r"individual quota reached|out of (?:ai )?credits",
+    "grok": r"usage limit reached|usage balance exhausted|out of credits",
+    "codex": r"usage limit reached|you(?:'ve| have) (?:hit|reached) your usage limit",
+    "muse": r"out of credits",
+}
+
+# A harness that says its account's limit as the turn's reply text rather than as a failure, and the whole of that
+# notice. Only Antigravity does: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.
+# Resets in 1h29m53s." (agy 1.5.x, in Glenn's transcript 2026-12-02, once per prompt written into the turn). Codex,
+# Grok and Muse fail the turn with a typed limit (turn_quota). Reply text is the model's to write, so a phrase alone
+# ("Out of credits.") is never a limit: only this notice, whole, with nothing before or after it.
+QUOTA_NOTICES = {
+    "antigravity": (r"individual quota reached\. please upgrade your subscription to increase your limits\."
+                    r"(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
+}
+
+
+def _unmarked(said):
+    """The words without the warning sign and spaces a harness puts before a notice ("⚠ Individual quota ...")."""
+    return said.strip().lstrip("\u26a0\ufe0f").strip()
+
+
+def quota_notice(harness, said, at):
+    """The usage limit a harness said as reply text (QUOTA_NOTICES), or None: the text the harness gave at once (one
+    ACP chunk, one Codex or Muse message) must be the whole notice. It is never shown as text: it is the turn's
+    usage-limit, with the wait it names read against `at` (the time now, Unix seconds), so the server holds the account
+    until then and the window draws its one "Out of credits" bubble (docs/driver-protocol.md), as Claude's does."""
+    notice = QUOTA_NOTICES.get(harness)
+    if notice is None or not isinstance(said, str):
+        return None
+    words = _unmarked(said)
+    if not re.fullmatch(notice, words, re.I):
+        return None
+    return usage_limit(reset_in(words, at))
 
 
 # Keep unknown or newly introduced plans out of the prompt path until their billing is known.
@@ -406,12 +500,19 @@ class CodexAgents:
         self.root = root
         self.family = {root}
         self.running = set()
+        self.named = {}     # each agent's path as Codex gave it at its spawn (agentPath, "/root/hostname"): its label
         self.calls = set()  # (thread, item) of commands still in their exec_command call (codex_programs)
 
-    def mark(self, child, running):
+    def mark(self, child, running, path=None):
         if isinstance(child, str) and child != self.root:
             self.family.add(child)
             (self.running.add if running else self.running.discard)(child)
+            if running and isinstance(path, str) and path:
+                self.named.setdefault(child, path)
+
+    def labels(self):
+        """What each running agent works on, as Codex named it: its agentPath; "" where it gave none."""
+        return [self.named.get(child, "") for child in sorted(self.running)]
 
     def update(self, method, params):
         """Takes one notification from the app server; returns the number of agents running."""
@@ -422,7 +523,7 @@ class CodexAgents:
         if isinstance(item, dict) and item.get("type") == "subAgentActivity":
             kind = item.get("kind")
             if kind in ("started", "interacted", "completed", "interrupted"):
-                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"))
+                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"), item.get("agentPath"))
         elif isinstance(item, dict) and item.get("type") == "collabAgentToolCall":
             states = item.get("agentsStates")
             for child, state in (states.items() if isinstance(states, dict) else ()):
@@ -493,7 +594,7 @@ class MuseAgents:
     RUNNING = {"accepted", "starting", "running", "closing"}
 
     def __init__(self):
-        self.running = set()
+        self.running = {}   # item id: its agentPath as Muse gave it ("main/hostname/1"), never its objective (a prompt)
 
     def update(self, method, params):
         """Takes one notification on the turn's session; returns the number of agents running."""
@@ -504,8 +605,16 @@ class MuseAgents:
                 live = method != "item/completed" and item.get("status", "inProgress") == "inProgress"
                 if live and item.get("kind") == "subagent" and "controlStatus" in item:
                     live = item["controlStatus"] in self.RUNNING
-                (self.running.add if live else self.running.discard)(key)
+                if live:
+                    path = item.get("agentPath")
+                    self.running[key] = path if isinstance(path, str) else self.running.get(key, "")
+                else:
+                    self.running.pop(key, None)
         return len(self.running)
+
+    def labels(self):
+        """What each running agent works on, as Muse named it: its agentPath; "" where it gave none."""
+        return list(self.running.values())
 
 # Muse's control statuses that end a child: its result is ready, or it is closed. Every other status, a status this
 # driver does not know among them (the enum is open), is a child that holds one of the root's execution slots
@@ -528,14 +637,15 @@ async def muse_close(rpc, sid, child):
     return True
 
 
-async def muse_sweep(rpc, sid):
+async def muse_sweep(rpc, sid, slots=None):
     """Run at every start of a Muse host, before any turn: closes each child the session's roster holds that has not
     ended (models/MuseRoster.tla Sweep). Muse runs its sub-agents in the host's own process, so at a host's start none
     is running, whatever the roster says. Muse 1.4.25 keeps holding a root slot for each of them: one still
     accepted, starting or running until its recovery scan, which runs after session/resume answers (and passes over a
     child that was never bound to a session), and then one recoveryPending until something waits on it. Aurora's
     spawns were refused root_capacity_exhausted all evening of 2026-11-30 by children of hosts that had stopped at
-    15:25 and 15:54. Returns the children closed."""
+    15:25 and 15:54. A child it cannot close stays a holder of `slots` (spawn_slots.SpawnSlots). Returns the children
+    closed."""
     try:
         listed = await rpc.call("subagent/list", {"sessionId": sid})
     except Failure as error:
@@ -548,8 +658,11 @@ async def muse_sweep(rpc, sid):
     closed = []
     for row in rows:
         child = row.get("subagentId") if isinstance(row, dict) else None
-        if isinstance(child, str) and row.get("controlStatus") not in MUSE_ENDED and await muse_close(rpc, sid, child):
-            closed.append(child)
+        if isinstance(child, str) and row.get("controlStatus") not in MUSE_ENDED:
+            if await muse_close(rpc, sid, child):
+                closed.append(child)
+            elif slots is not None:
+                slots.update("item/updated", {"item": {**row, "kind": "subagent"}})
     if closed:
         logging.warning("muse: closed %d sub-agent%s left from the host's last run, whose runtime ended with it: %s",
                         len(closed), "" if len(closed) == 1 else "s", ", ".join(closed))
@@ -567,6 +680,46 @@ async def muse_recovered(rpc, sid, method, params):
     return False
 
 
+async def muse_say(rpc, turn, tid, line):
+    """Steers one line of the driver's own into the running turn tid; returns whether Muse took it in (it refuses a
+    turn that has ended)."""
+    try:
+        await rpc.call("turn/steer", {"commandId": uuid7(), "sessionId": turn.sid, "expectedTurnId": tid,
+                                      "input": [text(line)]})
+    except Failure as error:
+        logging.warning("muse: the turn did not take the driver's line (%s): %s", error, line.split("\n", 1)[0])
+        return False
+    return True
+
+
+async def muse_slots(rpc, turn, method, params, tid=None):
+    """The AI's sub-agent slots (spawn_slots.SpawnSlots, models/SpawnSlots.tla), on one notification of its session:
+    a refused spawn is logged and answered in the running turn tid with who holds the slots; a holder that ends while
+    a refusal stands frees one, and the AI is told in the running turn, or, when there is none or it does not take
+    the line, at its next turn's start (muse_turn)."""
+    slots = getattr(turn, "slots", None)
+    event = slots.update(method, params) if slots is not None else None
+    if event == "refused":
+        logging.warning("muse: a sub-agent spawn was refused root_capacity_exhausted. %s",
+                        slots.readout().replace("\n", " "))
+        if tid:
+            await muse_say(rpc, turn, tid, slots.refusal())
+    elif event == "freed":
+        said = bool(tid) and await muse_say(rpc, turn, tid, spawn_slots.FREE)
+        slots.told(said)
+        logging.warning("muse: a sub-agent slot freed after a refused spawn; the AI is told %s",
+                        "now" if said else "at its next turn")
+
+
+async def muse_owed(rpc, turn, tid):
+    """At a turn's start: the free-slot line the AI is owed (a slot freed after a refused spawn while no turn took the
+    line) is steered into it; one the turn does not take waits for the next (models/SpawnSlots.tla Start)."""
+    slots = getattr(turn, "slots", None)
+    owed = slots.take_notice() if slots is not None else None
+    if owed and not await muse_say(rpc, turn, tid, owed):
+        slots.notice = True
+
+
 class GrokAgents:
     """The sub-agents a Grok turn started that are running (models/RpcChildAgents.tla).
 
@@ -581,7 +734,7 @@ class GrokAgents:
     def __init__(self, root):
         self.root = root
         self.family = {root}
-        self.running = set()
+        self.running = {}   # child session: the description Grok gave it at its spawn
 
     def update(self, method, params):
         """Takes one notification from the harness; returns the number of agents running."""
@@ -592,10 +745,15 @@ class GrokAgents:
         if isinstance(child, str) and child != self.root:
             if kind == "subagent_spawned":
                 self.family.add(child)
-                self.running.add(child)
+                said = update.get("description")
+                self.running[child] = said if isinstance(said, str) else ""
             elif kind == "subagent_finished":
-                self.running.discard(child)
+                self.running.pop(child, None)
         return len(self.running)
+
+    def labels(self):
+        """What each running sub-agent works on: the description Grok reported at its spawn; "" where none."""
+        return list(self.running.values())
 
 
 class AntigravityAgents:
@@ -610,19 +768,38 @@ class AntigravityAgents:
 
     def __init__(self, root):
         self.root = root
-        self.running = set()
+        self.running = {}   # tool call: the Role the AI gave the sub-agent (rawInput.Role), never its Prompt
+        self.invoked = {}   # tool call: its Role, for every invoke_subagent call seen and not yet ended
+        self.managing = {}  # tool call: its Action, for every manage_subagents call seen
 
     def update(self, method, params):
-        """Takes one notification from the harness; returns the number of agents running."""
+        """Takes one notification from the harness; returns the number of agents running. A call is known by what its
+        first report said: an update may carry only its toolCallId and status (ACP's tool_call_update sends what
+        changed), so the name and input of its tool_call stand for it."""
         update = params.get("update") if method == "session/update" and params.get("sessionId") == self.root else None
-        if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
-                and update.get("status") == "completed"):
-            key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
-            if name == "invoke_subagent" and isinstance(key, str):
-                self.running.add(key)
-            elif name == "manage_subagents" and isinstance(raw, dict) and raw.get("Action") == "kill_all":
+        if not isinstance(update, dict) or update.get("sessionUpdate") not in ("tool_call", "tool_call_update"):
+            return len(self.running)
+        key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
+        if not isinstance(key, str):
+            return len(self.running)
+        if name == "invoke_subagent":
+            role = raw.get("Role") if isinstance(raw, dict) else None
+            self.invoked[key] = role if isinstance(role, str) else self.invoked.get(key, "")
+        elif name == "manage_subagents" and isinstance(raw, dict):
+            self.managing[key] = raw.get("Action")
+        status = update.get("status")
+        if key in self.invoked and status == "completed":
+            self.running[key] = self.invoked.pop(key)
+        elif key in self.invoked and status == "failed":
+            del self.invoked[key]
+        elif key in self.managing and status in ("completed", "failed"):
+            if self.managing.pop(key) == "kill_all" and status == "completed":
                 self.running.clear()
         return len(self.running)
+
+    def labels(self):
+        """What each sub-agent works on: the Role invoke_subagent gave it; "" where none."""
+        return list(self.running.values())
 
 
 async def codex(rpc, turn):
@@ -803,6 +980,8 @@ async def codex_turn(rpc, turn, tid):
             completed = params["turn"]
             if completed["status"] == "failed" and turn_quota("codex", completed.get("error") or failure_notice):
                 raise usage_limit()
+            if completed["status"] == "failed" and turn_throttle(completed.get("error") or failure_notice):
+                raise rate_limit("codex")
             if completed["status"] != "completed":
                 raise Failure("Codex did not complete the turn.")
             return
@@ -886,7 +1065,7 @@ def served_methods(turn):
     project = getattr(turn, "project_enabled", False)
     get = lambda name: getattr(turn, name, None)
     return {tool["name"] for tool in project_tools.listed_tools(
-        shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
+        health=bool(get("project_socket")), shell=project, broker=project or get("harness") == "codex", toolkit_path=get("toolkit"), reserve=get("reserve"),
         fleet_config=get("fleet_config"), sprint=get("sprint"), vault=get("vault"), cairn=get("cairn"),
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
         native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn))}
@@ -1039,9 +1218,53 @@ def grok_goal(method, params):
     return None
 
 
+# Antigravity answers a prompt whose agent cannot start with that error as the reply's text, not as an RPC error, and
+# may then hold the prompt open: "agent executor error: building toolbox: tool "mcp_nexus_project_nexus_sprint"
+# advertises an invalid parameter schema: ... is not valid regex: ... unsupported Perl syntax: `(?!`" (agy 1.5.16 on
+# 2026-11-30, Emma's turns, after a lookahead in nexus_sprint's schema). No turn can run until the cause is fixed.
+EXECUTOR_ERROR = "agent executor error:"
+REFUSED_TOOL = re.compile(r'building toolbox: tool "?([^"\s]+)"? advertises an invalid parameter schema')
+SERVED_PREFIX = "mcp_nexus_project_"
+
+
+def executor_failure(said):
+    """The turn failure for Antigravity's agent executor error `said`, naming the refused tool when agy named one."""
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    why = " ".join(lines[-1].split())[:200] if len(lines) > 1 else ""
+    tool = REFUSED_TOOL.search(said)
+    if tool:
+        name = tool.group(1).removeprefix(SERVED_PREFIX)
+        return Failure(f"Antigravity failed the turn: it refused the nexus tool {name}, whose parameter schema is invalid to agy"
+                       + (f" ({why})" if why else "") + ". No turn can run until that tool's schema is fixed.")
+    return Failure("Antigravity failed the turn: its agent could not start: " + " ".join(said.split())[:300])
+
+
 def acp_update(turn):
-    """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal."""
+    """The handler of an ACP turn's notifications: its replies, its sub-agents, its quota and, for Grok, its goal.
+    On Antigravity a reply that opens with its agent executor error is never shown as the AI's words: it fails the
+    turn (executor_failure), at once when agy names the refused tool, else when the prompt ends (acp_prompt)."""
     sid, agents = turn.sid, turn.agents
+    held = []
+
+    def said(chunk):
+        if turn.harness != "antigravity" or held is None:
+            turn.delta(chunk)
+            return
+        held.append(chunk)
+        text = "".join(held)
+        if text.startswith(EXECUTOR_ERROR):
+            if REFUSED_TOOL.search(text):
+                raise executor_failure(text)
+        elif not EXECUTOR_ERROR.startswith(text):
+            release()
+
+    def release():
+        nonlocal held
+        text, held = "".join(held or []), None
+        if text.startswith(EXECUTOR_ERROR):
+            raise executor_failure(text)
+        if text:
+            turn.delta(text)
 
     def update(method, params):
         if agents:
@@ -1058,13 +1281,14 @@ def acp_update(turn):
             and params.get("sessionId") == sid
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
-            turn.delta(u["content"]["text"])
+            said(u["content"]["text"])
         if method == "session/update" and params.get("sessionId") == sid and u.get("sessionUpdate") == "usage_update":
             # ACP's usage_update may carry the session's cumulative cost; Antigravity 1.5.16 gives none
             # (fixtures/antigravity-1.5.16-subagent-spawn.json), so then nothing is said.
             cost = u.get("cost")
             if isinstance(cost, dict) and cost.get("currency") == "USD":
                 turn.cost(cost.get("amount"))
+    update.release = release
     return update
 
 
@@ -1116,6 +1340,7 @@ async def acp_prompt(rpc, turn):
     result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
                             quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
     await turn.steered_end(rpc, update)
+    update.release()
     metadata = result.get("_meta")
     if turn.harness == "grok":
         acp_usage(turn, metadata.get("usage") if isinstance(metadata, dict) else None)
@@ -1231,7 +1456,10 @@ async def muse(rpc, turn):
         await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
     turn.session_model = turn.model
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
-    await muse_sweep(rpc, sid)
+    # The slots outlive a host: a refused AI's are all free once the sweep has closed its sub-agents (restart).
+    turn.slots = getattr(turn, "slots", None) or SpawnSlots()
+    turn.slots.restart()
+    await muse_sweep(rpc, sid, turn.slots)
     turn.sid = sid
     turn.agents = MuseAgents()
     await muse_prompt(rpc, turn)
@@ -1243,6 +1471,7 @@ async def muse_turn(rpc, turn, tid):
     sid, agents = turn.sid, turn.agents
     await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
                                                          "expectedTurnId": tid, "input": [text(said)]})
+    await muse_owed(rpc, turn, tid)
     while True:
         method, params = await rpc.event()
         if method == "usage/changed":
@@ -1254,6 +1483,7 @@ async def muse_turn(rpc, turn, tid):
             muse_usage(turn, params)
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params)
+        await muse_slots(rpc, turn, method, params, tid)
         if method == "item/completed":
             item = params["item"]
             if item.get("turnId") == tid and item.get("kind") == "agentMessage":
@@ -1329,6 +1559,7 @@ async def muse_idle(rpc, turn):
             continue
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params)
+        await muse_slots(rpc, turn, method, params)
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         if item.get("kind") == "subagent" and item.get("controlStatus") == "resultReady":
             result = item.get("result") if isinstance(item.get("result"), dict) else {}

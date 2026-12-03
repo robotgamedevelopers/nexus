@@ -27,6 +27,7 @@
 #include "driver/protocol.h"
 #include "policy/host.h"
 #include "server/home.h"
+#include "server/one_home.h"
 #include "server/login_life.h"
 #include "sync/signin.h"
 
@@ -349,6 +350,7 @@ std::vector<Subject> subjects(const World& w) {
         s.limited = accounts::limitedFor(w.registry, ai.name, s.account);
         s.admin = !s.limited && accounts::adminFor(w.registry, ai.name, s.account);
         s.keepsOut = w.registry->keepsOut;
+        if (takesReadDirs(s.harness)) s.reads = oldHomesReadable(w.home, w.registry, ai.name);
         if (account != nullptr && account->requiresVerifiedEmail() && s.takesAccount && !w.verifiedHelper.empty() &&
                 !w.authClaude.empty()) {
             s.accountEmail = account->email;
@@ -356,7 +358,7 @@ std::vector<Subject> subjects(const World& w) {
                                                w.verifiedHelper, "--auth-claude", w.authClaude});
         }
         // Checked as a start takes it: a memory directory ais.json names must be there (docs/accounts.md).
-        if (s.driverProblem.empty()) addMemoryDir(&s.command, s.harness, aiMemoryDir(w.home, w.registry, ai.name));
+        if (s.driverProblem.empty()) addMemory(&s.command, s.harness, w.home, w.registry, ai.name);
         out.push_back(std::move(s));
     }
     return out;
@@ -383,6 +385,8 @@ std::string fingerprint(const Subject& s) {
     put(s.limited ? "limited" : "free");
     put(s.admin ? "admin" : "sandboxed");
     for (const std::string& d : s.keepsOut) put(d);
+    put("reads");
+    for (const std::string& d : s.reads) put(d);
     return f;
 }
 
@@ -484,6 +488,7 @@ std::vector<std::string> probeArgv(const Subject& s, bool deep) {
     if (s.limited) {
         argv.insert(argv.end(), {"--limit", "cwd"});
         for (const std::string& d : s.keepsOut) argv.insert(argv.end(), {"--keep-out", d});
+        for (const std::string& d : s.reads) argv.insert(argv.end(), {"--read-dir", d});
     } else if (s.admin) {
         argv.push_back("--no-sandbox");
     }

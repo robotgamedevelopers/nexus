@@ -183,6 +183,36 @@ using KitTabs = std::unique_ptr<PrKitTabs, KitTabsFree>;
 // either side, are declared each round; spacers stand for the rest, so the scroll covers the whole transcript and a
 // round costs the same with fifty entries or fifty thousand. An item is an entry, or a run of tool lines, which stand
 // together. Each item's height is the one it took at its last layout, or until then an estimate from its text.
+// A place in an AI entry's Markdown (parseChatMarkdown): a paragraph, and in it a byte of its drawn runs (prose, a code
+// block) or a row (a table); 0 is the paragraph's start.
+struct EntryCut {
+    std::uint32_t paragraph = 0;
+    std::uint32_t at = 0;
+};
+
+// The part of an entry one transcript item lays out. A long AI entry (past kPieceEntryBytes, as a reply the server cut
+// into 32 KB entries makes) is laid out by its pieces of about kPieceBytes each, so that the frame that brings it into
+// sight sets the pieces in sight and not the whole entry (docs/frame-budget.md, "Long entries"): its paragraphs from
+// `from` up to `to` (to.at 0: up to the start of to.paragraph; a paragraph past the last: to the end). An entry laid out
+// whole is one piece, of every paragraph.
+struct EntryPiece {
+    EntryCut from;
+    EntryCut to{~std::uint32_t(0), 0};
+    std::uint32_t index = 0;    // its place among its entry's pieces
+    std::uint32_t count = 1;    // its entry's pieces
+};
+inline constexpr std::uint32_t kPieceEntryBytes = 6 * 1024;
+inline constexpr std::uint32_t kPieceBytes = 2 * 1024;
+
+// TranscriptItems::continues: how an item stands below the one above it.
+enum : std::uint8_t {
+    kItemAfterEntry = 0,    // an entry's gap (the column's)
+    kItemContinuesReply,    // hide mode: AI text after AI text with only hidden entries between, a paragraph's gap
+    kItemAfterParagraph,    // the next piece of an entry, after a paragraph: a paragraph's gap
+    kItemAfterListItem,     // the next piece of an entry, after an item of the same list: the list's gap
+    kItemFlush,             // the next piece of an entry, inside a paragraph (lines, rows): no gap
+};
+
 struct TranscriptItems {
     std::uint64_t generation = 0;
     std::size_t entries = 0;                    // the transcript's entries grouped into items so far
@@ -197,11 +227,26 @@ struct TranscriptItems {
     PrLayoutNode column = kPrLayoutNodeNone;    // the transcript's column, as the last round built it
     float width = 0;                            // the column's width at the last layout, px
     int steps = 0;                              // the text scale the heights were laid out at
-    std::vector<std::uint8_t> continues;        // each item continues the AI's reply above it (hide mode: AI text
-                                                // after AI text, with only hidden entries between), so it stands a
-                                                // paragraph's gap below it rather than an entry's
+    std::vector<std::uint8_t> continues;        // how each item stands below the one above it (kItemAfterEntry...):
+                                                // hide mode's AI text after AI text, with only hidden entries between,
+                                                // stands a paragraph's gap below it rather than an entry's, and the
+                                                // pieces of a long entry stand as its paragraphs, lines and rows do
+    std::vector<EntryPiece> pieces;             // the part of its entry each item lays out
     float inset = 0;                            // the column's inset above the first item at the last layout, px
+    // The items the previous frame declared (View::frameSerial), in order: the overscan keeps them at no cost, and
+    // takes on at most kOverscanBytes of others a frame (view.cpp declareItems).
+    std::vector<std::uint32_t> held;
+    std::uint64_t builtFrame = 0;               // the View::frameSerial of the frame that last declared items here
 };
+
+// The text of items newly declared beyond the view a frame may take on, bytes (view.cpp declareItems). The items in
+// sight are always declared; the screen of overscan beyond them fills over the next frames when it is new, so that a
+// window shown, a tab switched to or a jump sets one screen of new text in a frame, not two or three.
+inline constexpr std::uint32_t kOverscanBytes = 4096;
+
+// The bytes of entries whose searchable units the find bar makes in a frame (TranscriptFind::refresh): about 1.5 ms of
+// Markdown on amd-1. A transcript of 5,000 entries is made in about 40 frames, the newest first.
+inline constexpr std::size_t kFindUnitBytes = 48 * 1024;
 
 // Hide mode (docs/policy.md, "Hide mode"): whether an entry stays in an AI's transcript. With the mode on, it hides only
 // what `style` classes as AI-to-AI talk, chatter and the AI's command-line activity (TranscriptStyle::hideModeHides,
@@ -456,9 +501,24 @@ struct View {
     // A sent bubble's balanced width (balancedSentMaxWidth) by its text, face and room, emptied past 512, so a bubble is
     // measured once, not per round: a round that draws it again only looks it up.
     std::unordered_map<std::string, float> balancedWidths;
-    // An AI paragraph's orphan break (view.cpp orphanBreak) by its text, faces and width, emptied past 512: the shaping
+    // An AI paragraph's orphan break (view.cpp orphanBreak) by its text, faces and width, emptied past 4,096 (a 32 KB
+    // entry in sight holds hundreds of paragraphs, and two of them past 512 emptied it within each round): the shaping
     // runs once per paragraph and width, never per round.
     std::unordered_map<std::string, std::size_t> orphanBreaks;
+    // A table's columns that wrap at spaces alone (view.cpp tableWholeWordColumns) by its cells' text and faces and its
+    // room, emptied past 64: each word of every cell is measured once per table and width, never per round (a
+    // 2,000-row table took 20 ms a round to measure, docs/frame-budget.md, the audit of 2026-12-02).
+    std::unordered_map<std::string, std::vector<bool>> tableWholeWords;
+    // A long table's columns as its pieces all size them (view.cpp tableSizing), by the same key, emptied past 64: each
+    // piece of the table holds two rows of no height, of each column's widest cell and longest word, so that every piece
+    // takes the columns the whole table would.
+    struct TableSizing {
+        std::vector<bool> whole;                // as tableWholeWords
+        std::vector<std::uint32_t> widest;      // each column's widest cell, by its row
+        struct Word { std::uint32_t row = 0; PrKitTextRole role{}; std::string text; };
+        std::vector<Word> longest;              // each column's longest word, in its run's role
+    };
+    std::unordered_map<std::string, TableSizing> tableSizings;
     // Text layouts made to typeset bubbles (balance, orphans) since the view began; a round served from the caches adds
     // none (window_functional_sent_balance, window_functional_reply_orphans).
     std::size_t typesetLayouts = 0;
@@ -568,6 +628,9 @@ struct View {
     // Whether that growing text goes on the AI's text block of the AI entry before it (sync::SessionEntry::continues):
     // then the transcript draws it as one text with that entry's item (TranscriptItems). Unset: it does not.
     std::function<bool(std::size_t id)> growingContinues;
+    // Whether the AI's text still growing in a tab is peer talk (sync::SessionEntry::peer): in hide mode it shows
+    // nothing, never drawn and then taken away (docs/peer-talk.md).
+    std::function<bool(std::size_t id)> growingPeer;
     // With a server: the state cursor of an AI's tab (by Tab::id), under its last text (cursor.h). Unset: none.
     // It shows a send at once (FrameHost::cursorShown): a send pressed shows the AI at work until the server's state
     // holds it; nothing pressed shows idle ahead of the server (models/PressedLook.tla).
@@ -747,6 +810,11 @@ struct View {
     static constexpr float kAtEnd = -1;
     std::vector<float> scrolls;
     std::optional<std::size_t> followEndTab; // a prompt action requests the newest transcript before the next layout
+    // Counts the window's frames (beginWindowFrame): 0 in a window that never begins one, where every round declares the
+    // whole overscan at once (declareItems).
+    std::uint64_t frameSerial = 0;
+    std::uint64_t findUnitsFrame = 0;
+    bool wholeEntries = false;          // tests only: every entry laid out whole, none by its pieces (EntryPiece)   // the frame whose budget of the find bar's units was spent (kFindUnitBytes)
     std::vector<TranscriptItems> items;         // each AI's transcript as laid out, by Tab::id
     std::vector<TranscriptItems> hiddenItems;   // the same in hide mode, kept apart so each mode keeps its heights
     // Hide mode (docs/policy.md, "Hide mode"; Command-H, the policy's hide_mode command): one setting for every AI's

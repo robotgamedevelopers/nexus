@@ -1,5 +1,6 @@
 #include "server/bus_inbox.h"
 #include "server/home.h"
+#include "sync/bus_envelope.h"
 #include "sync/bus_peer.h"
 
 #include <chrono>
@@ -113,6 +114,7 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
     // The sprint's message as the AI is shown it: a nag is acknowledged with nothing shown or kept, and a deal is taken
     // first (its take runs off the poll loop: asked again on a later pass).
     BusMessage sprintShown, sprintRead;
+    SprintShown sprintSaid;
     if (admit == BusAdmit::Sprint) {
         // The sprint's mail is sorted line by line, so a staged body is read back: the sprint's own few lines.
         if (message.bodyFile) {
@@ -123,10 +125,10 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
         }
         const BusMessage& sprintMail = message.bodyFile ? sprintRead : message;
         sprintShown = sprintMail;
-        switch (sprint_.receive(recipient, workspace->second, sprintMail, &sprintShown.body)) {
+        switch (sprint_.receive(recipient, workspace->second, sprintMail, &sprintSaid)) {
         case SprintDesk::Step::Quiet: errors_.erase(recipient); return BusAccept::Admit;
         case SprintDesk::Step::Wait: return BusAccept::Wait;
-        case SprintDesk::Step::Show: break;
+        case SprintDesk::Step::Show: sprintShown.body = sprintSaid.text; break;
         }
     }
     const BusMessage& mail = admit == BusAdmit::Sprint ? sprintShown : message;
@@ -170,12 +172,21 @@ BusAccept BusInbox::receive(sync::Hub& hub, const std::string& recipient, const 
             return BusAccept::Admit;
         }
     }
-    // Its header says when it was sent (its stream id's time), not only that it arrived (sync/bus_peer.h).
-    const std::string prompt = sync::busInboxPrompt(message.from, message.id, message.replyTo, message.subject,
-        (mail.bodySize() > kBusInlineBytes ? "Text attachment: " : "") + prepared.body.promptBody);
+    // The sender's text between the marks of its envelope (or in its file), its subject on one line, and Nexus's own
+    // words on the sprint's after it, so that nothing the sender wrote reads as the person's (sync/bus_envelope.h). Its
+    // header says when it was sent (its stream id's time), not only that it arrived (sync/bus_peer.h busSentLine).
+    sync::BusEnvelope envelope{"Message from " + message.from + " on the message bus (id " + message.id + ")\n" +
+                                   sync::busSentLine(sync::busStreamMs(message.id).value_or(0)),
+                               message.from, message.replyTo, message.subject, {}, {}, sprintSaid.note};
+    if (mail.bodySize() > kBusInlineBytes) envelope.attachment = prepared.body.promptBody;
+    else envelope.text = prepared.body.promptBody;
+    const std::string prompt = sync::busPrompt(envelope);
+    // The person sees Nexus's note in the message's bubble, after the sprint's text, as before.
+    std::string display = std::move(prepared.body.displayBody);
+    if (!sprintSaid.note.empty()) display += "\n\n" + sprintSaid.note;
 
     std::string why;
-    if (!hub.receiveBus(recipient, message.id, message.from, prepared.body.displayBody, prompt, &why))
+    if (!hub.receiveBus(recipient, message.id, message.from, display, prompt, &why))
         return refuse(recipient, why);
     errors_.erase(recipient);
     return BusAccept::Admit;

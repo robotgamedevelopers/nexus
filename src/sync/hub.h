@@ -42,6 +42,7 @@
 #include "policy/host.h"
 #include "sync/actions.h"
 #include "sync/credit_checks.h"
+#include "sync/friend_notes.h"
 #include "sync/secrets.h"
 #include "sync/sessions.h"
 
@@ -212,6 +213,10 @@ public:
     // Whether another AI's message to session `id` waits now for a reason of the responder's: its account is out of
     // credits until the reset time (Supervisor::creditsHeld). The hub then holds a Nexus AI's message (Hub::sendBus).
     virtual bool busHeld(SessionId id) const { (void)id; return false; }
+    // Whether the bus message prepareBus admitted last is peer talk: it opens a turn of its own, or goes into a turn
+    // another AI's message opened that the person has not written into (docs/peer-talk.md, models/PeerTalk.tla). Its
+    // entry is marked so (SessionEntry::peer). False for a responder that does not tell.
+    virtual bool busPeer() const { return false; }
     // The changes a queue of `prompt` makes: the prompt at the end of the queue first, then anything that follows (the
     // oldest taken at once, when the AI is free), committed the same way.
     virtual std::vector<SessionChange> queue(SessionId id, const std::string& prompt) = 0;
@@ -359,11 +364,37 @@ public:
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
     bool receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
+    // `status text <words>`, `status open`, `status busy` and `status clear` set the asking AI's own line that friends
+    // read with who (in memory: set again after a server restart).
     // nexus_bus_status: "pending" counts the messages waiting for the conversation's next turn and those written into
     // its open turn that the driver still holds (`held`, the supervisor's: each prompt and how many milliseconds ago it
     // was written, when known), so it never says "Waiting 0" while mail is held (Emma, 2026-12-02).
     std::string busStatus(SessionId from, const std::string& action,
-                          const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held = {}) const;
+                          const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held = {});
+    // What one Nexus AI is doing, from state the hub already holds (nexus_bus_status who; Glenn, 2026-12-02:
+    // "Visibility is good and will help friends work together."). The one place a friend's state is read: who formats
+    // it, and a change of it per AI is observed by comparing two of them.
+    using FriendStatus = sync::FriendStatus;
+    std::vector<FriendStatus> friends() const;
+    // What session `id`'s child agents are working on (Supervisor::childLabels; in memory only): `count` children,
+    // the first of them labelled by `labels`.
+    void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels);
+    // What each AI is told of its friends without asking (sync/friend_notes.h, models/FriendPush.tla). The server calls
+    // it each pass; it reads the AIs only when a friend's state changed since (friendsChanged), at most once every
+    // kFriendsEveryMs, and once every kFriendsHeartbeatMs for the changes time makes. True when it gave a note.
+    bool serveFriendNotes();
+    // Its two halves, unconditionally (the trace walk, tests): read every AI's state now and hold each change for the
+    // AIs that take its kind; and give a new AI's note, in a turn of its own, to every AI that is not working and has
+    // nothing queued or waiting. True when one was given.
+    void observeFriends();
+    bool wakeFriends();
+    // A friend's state may have changed: the next serveFriendNotes reads them.
+    void friendsChanged() { friendsDirty_ = true; }
+    // The kinds of friend notes `ai` turned off (nexus_bus_status notify), durable in the store; 0: every one on.
+    KindsOff notifyOff(const std::string& ai) const;
+    const FriendNotes& friendNotes() const { return friendNotes_; }
+    // Session `id`'s driver was started again to recover it (Supervisor's recoveries): counted for today, in memory.
+    void noteRestart(SessionId id);
     // A Nexus AI's nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"): to another Nexus AI, by its
     // name or as nexus/<name>, delivered here and its receipt returned; to a name outside Nexus in the sending AI's
     // bus roster (setBusSenders), nothing is delivered here, and *relay (when given) is filled for the server to send
@@ -384,6 +415,16 @@ public:
     // the time of each change is this server's, and one from before it last started is said to be not known. Empty
     // for an id the AI did not send.
     std::string busDelivery(SessionId from, const std::string& id) const;
+    // A wake that is due (sync/notes.h): delivered once as a turn of `recipient`'s first session on its default
+    // instance, never into an open turn. NotNow while that session has a turn open, or cannot take a message now (its
+    // account signed out, the person's queued prompts, out of credits, older held messages): the caller keeps it and
+    // asks again. Delivered also when it was already (its receipt is in the store, so a crash between the delivery and
+    // the notes' write never delivers it twice; models/Notes.tla FiresOnce).
+    enum class NoteDelivery { Delivered, NotNow, Refused };
+    NoteDelivery deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
+                             const std::string& display, const std::string& prompt, std::string* why);
+    // The session a wake to `ai` is delivered in (0: none yet; one is made at delivery).
+    SessionId noteSession(const std::string& ai) const;
     // Held messages go on: each recipient that can take mail now is given its oldest held message first, each in turn,
     // until one cannot be. Returns whether any went. The server calls it on every pass.
     bool deliverHeld();
@@ -410,9 +451,9 @@ public:
 
     // The AI's text still growing in session `id`, its open entry, after the stored transcript (empty: none). In
     // memory only. A session the store does not hold has none. Within the hub's text limit: longer text is refused
-    // (false). `continues`: it goes on the block of the AI entry before it (SessionEntry::continues). Returns true when
-    // the state changed.
-    bool setOpen(SessionId id, const std::string& text, bool continues = false);
+    // (false). `continues`: it goes on the block of the AI entry before it (SessionEntry::continues). `peer`: it is peer
+    // talk (SessionEntry::peer). Returns true when the state changed.
+    bool setOpen(SessionId id, const std::string& text, bool continues = false, bool peer = false);
 
     // What the AI of session `id` is doing now (sync/sessions.h Activity), as its Responder works it out: in memory
     // only, Idle until set. A session the store does not hold has none (false). Returns true when the state changed.
@@ -497,6 +538,11 @@ public:
     // The process wall for a driver started now (policy/host.h processWall): the server policy's answer.
     policy::ProcessWall processWall(const policy::WallContext& context, std::string& why) const {
         return policy::processWall(application_, bundlePath_(), context, why);
+    }
+    // Housekeeping's settings (policy/rules/server/housekeeping.star, docs/housekeeping.md): the server policy's answer
+    // to `context` (server/housekeeping_posix.h policyContext), as JSON text, or empty and why.
+    std::string housekeeping(const std::string& context, std::string& why) const {
+        return application_.decide(bundlePath_(), "housekeeping", context, why);
     }
 
     // Called by the server with its validated installer route. The workspace key in instance is the
@@ -755,7 +801,10 @@ private:
     bool createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault = false);
     bool closeSession(const Action& action, std::string* why, const std::string& client);
     bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
-    bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false);
+    // `notes`: friend notes that ride on this prompt when it starts a turn (Hub::apply, a person's prompt), given once
+    // it is committed.
+    bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false,
+                      const std::vector<std::string>& notes = {});
     bool takeQueueAction(const Action& action, const StoredSession& session, std::string* why, const std::string& client);
     bool set(const Action& action, std::string* why, const std::string& client, bool announce = false, const std::optional<std::string>& effort = {});
     bool accountAction(const Action& action, std::string* why, const std::string& client);
@@ -797,6 +846,36 @@ private:
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
+    // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,
+    // goalClock_): what friends() says of how long.
+    std::map<SessionId, std::pair<int, std::uint64_t>> activitySince_;
+    mutable std::map<std::string, std::uint64_t> lastOnline_;  // by AI: when friends() last found it online
+    std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
+    std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
+    std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
+    std::map<std::string, std::pair<std::string, std::string>> notes_; // by AI: its status text, and open or busy
+    FriendNotes friendNotes_;
+    std::map<std::string, std::uint64_t> typed_;          // by AI: when a person last typed a prompt to it
+    std::map<std::string, unsigned> contextResets_;       // by AI: its compactions and clears since the start
+    std::map<std::string, std::uint64_t> stuckSeen_;      // by message id: when it was first seen not yet in a turn
+    bool givingNotes_ = false;
+    bool friendsDirty_ = true;
+    std::uint64_t friendsReadMs_ = 0;
+    bool friendsRead_ = false;
+    // Whether the friend notes held for session `id`'s AI may go into a turn starting in it now: its AI configured, the
+    // session open, its turn not running and no child of it at work (Busy counts as working), nothing queued or
+    // waiting for its driver, nothing held back from it. The one guard against a note inside a turn (NoMidTurn).
+    bool notesGivable(SessionId id) const;
+    // The notes as the block that rides on a prompt (after its text: a message's own header stays its first line).
+    static std::string notesBlock(const std::vector<std::string>& notes);
+    // A new AI's note, in a turn of its own through the Nexus message path, to session `id` (wakeFriends).
+    bool wakeWithNotes(SessionId id);
+    bool sessionWorking(SessionId id) const;
+    std::vector<Undelivered> undelivered(std::uint64_t now);
+    // The messages AI `sender` sent AI `to` (newest first, at most `most`): each one's id and the stages it reached,
+    // with their times where known.
+    std::vector<std::string> sentLines(const std::string& sender, const std::string& to, std::size_t most) const;
+    std::map<SessionId, std::pair<std::uint64_t, unsigned>> restarts_; // each session's recoveries: UTC day, count
     std::map<SessionId, Credits> credits_;      // each session out of credits, and when they reset
     AttentionDesk attention_;                       // the marks and what each window views, in memory only
     std::map<SessionId, std::uint64_t> turnStart_;  // when each running session's turn began (attentionClock_)

@@ -33,8 +33,9 @@ def tree(root):
 
 class Check(unittest.TestCase):
     def check(self, harness, *args, receipt=True, version=None, cwd=None, env=None, git=False, commit=None,
-              session=None):
-        """Runs the driver as the server's health check does; returns its lines, status and the account home."""
+              session=None, more=None):
+        """Runs the driver as the server's health check does; returns its lines, status and the account home. more:
+        the arguments, made from the temporary HOME, a test adds (the AI's memory directory)."""
         with tempfile.TemporaryDirectory() as root:
             account = Path(root) / ".nexus/server/harness" / harness / "sample"
             account.mkdir(parents=True, mode=0o700)
@@ -63,7 +64,8 @@ class Check(unittest.TestCase):
                 run = subprocess.run(
                     [sys.executable, "-c", "from test_driver import run_fixture; run_fixture()", harness,
                      "--binary", str(fake), "--account", "sample", "--cwd", str(workspace),
-                     "--startup-context-fd", str(instructions.fileno()), *args, "--check"],
+                     "--startup-context-fd", str(instructions.fileno()), *args,
+                     *(more(Path(root)) if more else []), "--check"],
                     cwd=HERE, pass_fds=[instructions.fileno()], stdin=subprocess.DEVNULL,
                     capture_output=True, text=True, timeout=30,
                     env={**os.environ, "HOME": root, **(env or {})})
@@ -98,6 +100,19 @@ class Check(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertTrue(line["cause"] and line["fix"])
         return line
+
+    def test_the_memory_directory_is_checked_as_a_start_opens_it_and_never_made(self):
+        # nexus's own place, missing: ready, and the check makes nothing (the tree is compared); a directory ais.json
+        # names, missing, or one no AI may use: not ready, at the definition step, as the Claude driver's check says.
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                _, line, status = self.check(harness, more=lambda root: [
+                    "--memory-dir", str(root / ".nexus/server/ais/stella/memory")])
+                self.assertEqual((line, status), ({"kind": "ready"}, 0))
+                for more in (lambda root: ["--memory-dir", str(root / "kept/memory")],
+                             lambda root: ["--memory-dir", str(root)]):
+                    line = self.failed(harness, "definition", more=more)
+                    self.assertIn("memory directory", line["cause"])
 
     def test_muse_refusing_session_start_is_named(self):
         # Muse starts a session with no model turn: the check starts one as a turn would, and a refusal says Muse's

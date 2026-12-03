@@ -33,6 +33,7 @@
 #include "policy/limits.h"
 #include "policy/stale.h"
 #include "server/ai_health.h"
+#include "server/one_home.h"
 #include "server/ai_readiness.h"
 #include "server/builds.h"
 #include "server/bus_inbox.h"
@@ -43,6 +44,7 @@
 #include "server/durable.h"
 #include "server/home.h"
 #include "server/house.h"
+#include "server/housekeeping_posix.h"
 #include "server/pass.h"
 #include "server/login_life.h"
 #include "server/secret_files.h"
@@ -518,6 +520,17 @@ private:
     std::map<std::string, std::string> healthHarness_;     // by AI: its harness at the last scan
     std::set<std::string> healthAdmin_;                    // the AIs that were ais.json's admin at the last scan
     Millis nextHealthScan_ = 0;
+    // nexus keeps house (server/housekeeping.h, docs/housekeeping.md): the run's schedule, the settings the policy last
+    // gave and when, and the run going now (its process, started by houseStart).
+    std::optional<housekeeping::Schedule> houseSchedule_;
+    housekeeping::Settings houseSettings_;
+    std::string houseProblem_;
+    std::int64_t houseSettingsAt_ = -1;
+    pid_t housePid_ = -1;
+    bool houseServe();
+    bool houseRefresh(std::int64_t now);
+    bool houseStart(const std::string& reason, bool dryRun, std::string* why);
+    int houseWaitMs() const;
     std::string machine_, host_;
     bool healthServe(Millis now);
     void healthScan(Millis now);
@@ -658,6 +671,11 @@ bool Server::restoreAll(std::string* why) {
     }
     // A usage limit's reset time is the harness's, in Unix seconds: held against the system clock (Supervisor::creditsHeld).
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
+    driverOptions.notesDir = paths_.dir + "/notes";     // the wakes and the board (server/note_store.h)
+    // Whether a wake from another AI may start `ai`'s driver: its notify filter's wake-from-others kind, kept in the store.
+    driverOptions.wakesFromOthers = [this](const std::string& ai) {
+        return hub_ == nullptr || (hub_->notifyOff(ai) & sync::bit(sync::NoteKind::WakeFromOthers)) == 0;
+    };
     // A native send to an AI outside Nexus goes on the message bus as its AI (server/bus_relay.h).
     driverOptions.busRun = runCommandWithInput;
     // The house: the source of the build this server runs, if it holds one, and the AIs' rough edges and answers in
@@ -1371,6 +1389,18 @@ void Server::control(int fd) {
     }
     // `nexus-server stale`: each driver adopted from an older build that still runs, and why it is kept (Drivers::
     // staleReport), on one line, tab-separated: `OK` and none, or `OK` and one entry per driver.
+    // `nexus-server housekeep [--dry-run]`: a housekeeping run now (docs/housekeeping.md).
+    if (request == "housekeep" || request == "housekeep dry-run") {
+        std::string why;
+        if (drain_.draining() || stopping_)
+            why = "the server is draining or stopping";
+        else if (!houseRefresh(static_cast<std::int64_t>(std::time(nullptr))))
+            why = houseProblem_;
+        else if (houseStart("asked", request == "housekeep dry-run", &why))
+            writeAll(fd, "OK " + std::to_string(housePid_) + "\n");
+        if (!why.empty()) writeAll(fd, "ERROR " + why + "\n");
+        return;
+    }
     if (request == "stale") {
         std::string reply = "OK";
         if (drivers_) {
@@ -1455,7 +1485,7 @@ void Server::control(int fd) {
         // The reply's start is what a `new` that states a format reads as a server from before formats: keep it.
         writeAll(fd, "ERROR unknown request; the requests are `new`, `new <client> <next>`, either with "
             "` format <n>` and then ` hello <hello>`, `status`, `processes`, `drain`, `swap <build>`, `stop`, "
-            "`config reload`, `config restore <commit>`, `config sign-in <account>`, `check-ais`, `check-ais recheck`, "
+            "`config reload`, `config restore <commit>`, `config sign-in <account>`, `check-ais`, `check-ais recheck`, `housekeep`, "
             "`services reload` and `services status`\n");
         return;
     }
@@ -1668,6 +1698,135 @@ bool Server::healthFinish(const Ticket& ticket, const Verdict& verdict, Millis n
 }
 
 // The book's states into the hub's AIs, which carries them to the windows. True when what a window gets changed.
+// nexus keeps house (server/housekeeping.h, docs/housekeeping.md). The settings are the server policy's
+// (decide("housekeeping")), asked again at most once per pressure-check interval; a run is a process of its own
+// (`nexus-server housekeep-run`), niced, so a long scan never holds this loop.
+bool Server::houseRefresh(std::int64_t now) {
+    if (houseSettingsAt_ >= 0 && now - houseSettingsAt_ < houseSettings_.pressureCheckSeconds)
+        return houseProblem_.empty();
+    houseSettingsAt_ = now;
+    housekeeping::PolicyContext context;
+    context.home = paths_.home;
+    if (drivers_) drivers_->wallDirs(&context.aiDirs, &context.temp);
+    std::string why;
+    housekeeping::Settings s;
+    const std::string answer = hub_ ? hub_->housekeeping(housekeeping::policyContext(context), why) : std::string();
+    if (why.empty() && !hub_) why = "the server holds no policy yet";
+    if (why.empty()) housekeeping::fromPolicy(answer, paths_.home, &s, &why);
+    if (!why.empty()) {
+        const std::string problem = "housekeeping is off: the policy's settings cannot be used: " + why +
+            " (policy/rules/server/housekeeping.star, config.json housekeeping)";
+        if (problem != houseProblem_) std::fprintf(stderr, "nexus-server: %s\n", problem.c_str());
+        houseProblem_ = problem;
+        return false;
+    }
+    std::vector<std::string> dropped;
+    s = housekeeping::floored(s, &dropped);
+    if (!houseProblem_.empty() || !(s == houseSettings_)) {
+        std::string roots;
+        for (const auto& r : s.roots) roots += (roots.empty() ? "" : ", ") + r;
+        std::fprintf(stderr, "nexus-server: housekeeping: %s, every %s and when a disk runs low; roots %s\n",
+            !s.enabled ? "off" : s.dryRun ? "on, dry runs only" : "on",
+            housekeeping::ageText(s.everySeconds).c_str(), roots.empty() ? "none" : roots.c_str());
+        for (const auto& d : dropped)
+            std::fprintf(stderr, "nexus-server: housekeeping leaves out %s: never the root, the home directory or above "
+                "it, ~/.nexus, ~/.ssh, ~/.config, ~/Library or a person's own folder\n", d.c_str());
+    }
+    houseProblem_.clear();
+    houseSettings_ = s;
+    return true;
+}
+
+bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why) {
+    if (housePid_ > 0) {
+        *why = "a run is going now (process " + std::to_string(housePid_) + "); `nexus-server housekeeping` shows it";
+        return false;
+    }
+    if (paths_.self.empty()) {
+        *why = "the server does not know its own program, so it cannot start a run";
+        return false;
+    }
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&files, 2, paths_.log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    // No other file of this process (the store's lock among them): on macOS by POSIX_SPAWN_CLOEXEC_DEFAULT, on Linux
+    // by glibc's addclosefrom_np. Its own process group, so a stop of the server's group does not cut a removal.
+#if defined(__APPLE__)
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT);
+#else
+    posix_spawn_file_actions_addclosefrom_np(&files, 3);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+#endif
+    posix_spawnattr_setpgroup(&attr, 0);
+    std::vector<std::string> args = serverCommand(paths_.self);
+    args.push_back("housekeep-run");
+    for (const auto& a : housekeeping::runArgs(houseSettings_, dryRun, reason, {})) args.push_back(a);
+    args.insert(args.end(), {"--dir", paths_.dir});
+    std::vector<char*> argv;
+    for (std::string& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    pid_t pid = 0;
+    const int rc = posix_spawn(&pid, paths_.self.c_str(), &files, &attr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&files);
+    posix_spawnattr_destroy(&attr);
+    if (rc != 0) {
+        *why = "cannot start `" + paths_.self + " housekeep-run`: " + std::strerror(rc);
+        return false;
+    }
+    housePid_ = pid;
+    const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+    if (!houseSchedule_) houseSchedule_.emplace(now);
+    houseSchedule_->started(now, reason.rfind("pressure", 0) == 0);
+    std::fprintf(stderr, "nexus-server: housekeeping: %s started (%s), process %d; `nexus-server housekeeping` shows "
+        "what it does\n", dryRun ? "a dry run" : "a run", reason.c_str(), static_cast<int>(pid));
+    return true;
+}
+
+bool Server::houseServe() {
+    const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+    if (!houseSchedule_) houseSchedule_.emplace(now);
+    if (housePid_ > 0) {
+        int status = 0;
+        const pid_t r = ::waitpid(housePid_, &status, WNOHANG);
+        if (r == 0) return false;
+        std::fprintf(stderr, "nexus-server: housekeeping: the run ended (%s); `nexus-server housekeeping` shows what it "
+            "did\n", r < 0 ? "not ours to wait for" : WIFEXITED(status) && WEXITSTATUS(status) == 0 ? "nothing failed" :
+            WIFEXITED(status) ? "a removal failed: see housekeeping.log" : "killed by a signal");
+        housePid_ = -1;
+        houseSchedule_->ended();
+    }
+    if (houseSchedule_->waitSeconds(now, houseSettings_) > 0) return false;
+    if (!houseRefresh(now) || !houseSettings_.enabled) {
+        houseSchedule_->looked(now);
+        return false;
+    }
+    std::vector<housekeeping::Space> spaces;
+    if (houseSchedule_->lookDue(now, houseSettings_)) {
+        std::vector<std::string> where = houseSettings_.roots;
+        where.insert(where.end(), houseSettings_.temps.begin(), houseSettings_.temps.end());
+        spaces = housekeeping::spaces(where);
+        houseSchedule_->looked(now);
+    }
+    const auto due = houseSchedule_->due(now, spaces, houseSettings_);
+    if (!due) return false;
+    std::string why;
+    if (!houseStart(*due, houseSettings_.dryRun, &why))
+        std::fprintf(stderr, "nexus-server: housekeeping: %s\n", why.c_str());
+    return false;
+}
+
+int Server::houseWaitMs() const {
+    if (housePid_ > 0) return 1000;   // the run's end is looked for each second
+    if (!houseSchedule_) return 0;
+    const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+    const std::int64_t s = houseSchedule_->waitSeconds(now, houseSettings_);
+    return static_cast<int>(std::min<std::int64_t>(s * 1000, kMaxWaitMs));
+}
+
 bool Server::healthPublish() {
     bool changed = false;
     for (const auto& [ai, e] : book_.entries()) {
@@ -2175,6 +2334,8 @@ PassOrder::Outcome Server::wait(std::string* why) {
             pass_.fds.push_back(p);
         }
     }
+    // Housekeeping's next look at free space, or its timer.
+    if (!drain_.draining() && !stopping_) waitMs = std::min(waitMs, houseWaitMs());
     // The health check's probes, and its next look at what its checks look at.
     if (probes_ && !drain_.draining() && !stopping_) {
         for (const pollfd& p : probes_->fds()) pass_.fds.push_back(p);
@@ -2316,10 +2477,13 @@ PassOrder::Outcome Server::apply(std::string* why) {
             break;
     }
     if (!drain_.draining() && !stopping_ && healthServe(nowMs())) changed = true;
+    if (!drain_.draining() && !stopping_) houseServe();
     // Process explicit goal cancellation above before admitting reminders in this same pass.
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveGoals()) changed = true;
     // Nexus AIs' messages held for a recipient that could not take them go on once it can (Hub::deliverHeld).
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->deliverHeld()) changed = true;
+    // What each AI is told of its friends without asking (Hub::serveFriendNotes; models/FriendPush.tla).
+    if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveFriendNotes()) changed = true;
     if (!hub_->failed() && !drain_.draining() && !stopping_ && housePass(nowMs())) changed = true;
     if (hub_->failed()) {
         // What reached the disk is unknown: stop before acknowledging anything more. A restart reopens the store from
@@ -2853,6 +3017,16 @@ bool validClientId(const std::string& id) {
 
 void readinessAfterApply(const Paths& p);
 
+int home(const Paths& p, const std::vector<std::string>& args) {
+    ServerSettings settings;
+    std::string why;
+    if (!readConfig(p.config, &settings, &why)) {
+        std::fprintf(stderr, "nexus-server: home: %s\n", why.c_str());
+        return 1;
+    }
+    return homeCommand(p, args, serverMachine(settings.machine, hostName()));
+}
+
 int config(const Paths& p, const std::vector<std::string>& args) {
     signal(SIGPIPE, SIG_IGN);
     ConfigRepo repo(p.dir + "/nexus-config");
@@ -3299,6 +3473,35 @@ int stopTurn(const Paths& p, const std::vector<std::string>& args) {
     }
     std::printf("stop sent to %s; the server log says what it stopped\n", reply.substr(3).c_str());
     return 0;
+}
+
+int housekeep(const Paths& p, const std::vector<std::string>& args) {
+    signal(SIGPIPE, SIG_IGN);
+    const bool dryRun = args.size() == 1 && args[0] == "--dry-run";
+    if (!args.empty() && !dryRun) {
+        std::fprintf(stderr, "usage: nexus-server housekeep [--dry-run] [--dir DIR]\n"
+            "  asks the running server to clean up now (docs/housekeeping.md) and prints what went; --dry-run removes "
+            "nothing and says what would go\n");
+        return 2;
+    }
+    std::string reply;
+    std::string why;
+    if (!ask(p, dryRun ? "housekeep dry-run" : "housekeep", std::string(), &reply, &why)) {
+        std::fprintf(stderr, "nexus-server: %s; nothing was run (housekeeping runs in the server)\n", why.c_str());
+        return 1;
+    }
+    if (!reply.starts_with("OK ")) {
+        std::fprintf(stderr, "nexus-server: %s\n", reply.starts_with("ERROR ") ? reply.substr(6).c_str() : reply.c_str());
+        return 1;
+    }
+    char* end = nullptr;
+    const long pid = std::strtol(reply.c_str() + 3, &end, 10);
+    std::printf("%s started (process %ld); waiting for it\n", dryRun ? "a dry run" : "a run", pid);
+    std::fflush(stdout);
+    // The run is the server's child: this process only watches it end, then reads what it wrote.
+    while (pid > 0 && ::kill(static_cast<pid_t>(pid), 0) == 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    return housekeeping::statusMain(p.dir);
 }
 
 // `nexus-server stale`: the drivers adopted from an older build by a swap that still run, and why each is kept (a turn

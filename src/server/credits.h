@@ -58,18 +58,33 @@ public:
         shown_.account = account_;
     }
 
-    // A turn answered with no error: the credits are back, and the bubble goes.
+    // A turn answered with no error: the credits are back, and the bubble goes; a provider's stated wait is over too.
     void answered() { clear(); }
 
+    // The provider throttled the open turn or was overloaded (a driver's rate-limit, after the harness's own retries),
+    // and said when to come back (Unix seconds), or did not. A stated wait holds what the person did not ask for until
+    // it passes (waits), as a reset time holds out of credits, with no bubble and nothing in the transcript (the owner,
+    // 2026-11-30: "without attempting to circumvent any limits or try to put any additional load onto anthropic's
+    // services"). The later of two stated waits stands; one not stated leaves an earlier one as it was.
+    void throttled(std::optional<std::uint64_t> resetAt) {
+        if (resetAt && *resetAt != 0 && *resetAt <= kMaxResetAt && *resetAt > waitUntil_) waitUntil_ = *resetAt;
+    }
+
     // The session's account changed (Glenn, 2026-11-30; OutOfCredits.tla Switch): the credits that ran out were the
-    // old account's, so the bubble, its reset time and its hold go with it.
+    // old account's, so the bubble, its reset time and its hold go with it, and so does a wait the provider stated
+    // for that account.
     void accountChanged() { clear(); }
 
     bool out() const { return shown_.out; }
     // Out, and the reset time the harness gave (Unix seconds) is after `wallMs` (milliseconds since 1970).
-    bool holds(std::uint64_t wallMs) const {
+    bool heldOut(std::uint64_t wallMs) const {
         return shown_.out && shown_.resetAt != 0 && shown_.resetAt <= kMaxResetAt && shown_.resetAt * 1000 > wallMs;
     }
+    // The wait the provider stated with a rate limit or an overload is after `wallMs`.
+    bool waits(std::uint64_t wallMs) const { return waitUntil_ != 0 && waitUntil_ * 1000 > wallMs; }
+    // Nothing but the person's own prompt goes to the account: out with a reset time ahead, or a stated wait ahead.
+    bool holds(std::uint64_t wallMs) const { return heldOut(wallMs) || waits(wallMs); }
+    std::uint64_t waitUntil() const { return waitUntil_; }
     // What the window shows: out, the reset time, and the account that ran out by its name (the hub turns the name
     // into the text to show: Hub::setCredits).
     const sync::Credits& shown() const { return shown_; }
@@ -88,11 +103,13 @@ private:
         shown_ = {};
         reported_ = 0;
         account_.clear();
+        waitUntil_ = 0;
     }
 
     sync::Credits shown_{};
     std::uint64_t reported_ = 0;
     std::string account_;       // the account the reports were of
+    std::uint64_t waitUntil_ = 0;   // a provider's stated wait, Unix seconds; not carried across a swap or a restart
 };
 
 } // namespace nexus::server

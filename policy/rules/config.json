@@ -29,6 +29,21 @@
   "quote_style": {"show_marks": false, "outline_width": 3},
   "auto_accounts": true,
   "process_wall": {"work_roots": ["~/NexusWorkspaces"], "reads": []},
+  "housekeeping": {
+    "enabled": true,
+    "dry_run": false,
+    "every_hours": 6,
+    "pressure_check_minutes": 5,
+    "low_free_percent": 10,
+    "low_free_gib": 50,
+    "quiet_hours": 24,
+    "clone_quiet_days": 7,
+    "cache_max_gib": 20,
+    "job_keep_hours": 24,
+    "remove": {"build": true, "node_modules": true, "cache": true, "temp": true, "tlc": true, "jobs": true, "clones": false},
+    "roots": [],
+    "keep": []
+  },
   "attention": {"long_turn_seconds": 120},
   "credits": {"reuse_seconds": 300},
   "server_limits": {
@@ -234,7 +249,8 @@
     ],
     "hide_mode": {
       "kinds": ["tool", "bus"],
-      "notice_fragments": []
+      "notice_fragments": [],
+      "peer_talk": "fold"
     },
     "notice_ink": "#ffffff",
     "panel_fill": "#15171b",

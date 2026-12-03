@@ -83,17 +83,6 @@ inline std::optional<std::uint64_t> busStreamMs(std::string_view id) {
     return ms;
 }
 
-// The header of a message from the message bus as the receiving AI is given it: who sent it, its id, when it was sent,
-// what it replies to and its subject; then the body.
-inline std::string busInboxPrompt(std::string_view from, std::string_view id, std::string_view replyTo,
-                                  std::string_view subject, std::string_view body) {
-    std::string prompt = "Message from " + std::string(from) + " on the message bus (id " + std::string(id) + ")";
-    prompt += "\n" + busSentLine(busStreamMs(id).value_or(0));
-    if (!replyTo.empty()) prompt += "\nIn reply to: " + std::string(replyTo);
-    if (!subject.empty()) prompt += "\nSubject: " + std::string(subject);
-    return prompt + "\n\n" + std::string(body);
-}
-
 // Whether a prompt is another AI's message as the server gives it to the AI: a Nexus AI's native send ("Nexus message
 // from <name> (id nx-...)") or a message from the message bus ("Message from <name> on the message bus (id ...)").
 inline bool busPrompt(std::string_view prompt) {

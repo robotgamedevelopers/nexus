@@ -19,7 +19,10 @@ from pathlib import Path
 
 from . import secret_tool
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
-from .backends import BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, turn_quota, usage_limit
+from .ai_dirs import Refused, memory_text, place_text
+from . import backends
+from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
+                       quota_notice, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
 from .codex_goal import goal_request
 
@@ -47,6 +50,7 @@ QUEUES = {"antigravity"}
 STEER = "nexus-steer-"
 SESSION_ID = re.compile(r"(?!-)[!-~]{1,256}")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+CAIRN_SESSION = re.compile(r"[A-Za-z0-9._-]{1,128}")  # a session name in the AI's own Cairn store (nexus-<id>)
 # The JSON-RPC id prefix of the approval/decide commands the driver sends Muse; their answers are not a call's.
 DECIDE = "nexus-decide-"
 # The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
@@ -63,6 +67,8 @@ IDLE_GRACE = 30
 # server restart. ..." in front of the AI's prompt, however the last process ended. Reaped at every turn's end, every
 # turn was a restart to agy (Emma, 2026-12-01: 30 and more a day). models/RpcChildAgents.tla, Parks.
 PARKS = {"antigravity"}
+# Seconds nexus_health waits for the server's answer on the bus before it says the bus is not answering.
+HEALTH_WAIT = 5
 # How long the harness's no-model start in a check (its --version) may take before it counts as hung, in seconds.
 CHECK_DEADLINE = 10
 NAMES = {"codex": "Codex", "antigravity": "Antigravity", "grok": "Grok", "muse": "Muse"}
@@ -91,6 +97,7 @@ def error(code, cause, *, account=None, fix=None, **fields):
         "protocol": "Check the nexus driver protocol.",
         "no-credential": sign_in_fix(account),
         "usage-limit": "Wait for the included usage to reset or select another signed-in account.",
+        "rate-limit": "Send the prompt again once the provider has recovered; nexus does not retry it.",
         "session-not-found": "The next prompt uses a new harness session.",
     }
     emit(
@@ -295,10 +302,22 @@ class Rpc:
                         code = "turn-ended"
                     elif quota_provider and turn_quota(quota_provider, err):
                         raise usage_limit(quota_reset(quota_provider, err))
+                    elif quota_provider and turn_throttle(err):
+                        raise rate_limit(quota_provider)
                     else:
                         code = "harness"
                     raise Failure(refused(method, err), code, revoked=code == "no-credential")
                 return msg["result"]
+
+
+# Every control character (C0, DEL, C1) and line or paragraph separator: none is ever in a label.
+_LABEL_BREAKERS = re.compile("[\u0000-\u001f\u007f-\u009f\u2028\u2029]+")
+
+
+def child_label(text):
+    """A child's label as the server takes it: one line with no control character, at most 120 characters."""
+    line = " ".join(_LABEL_BREAKERS.sub(" ", text).split()) if isinstance(text, str) else ""
+    return line if len(line) <= 120 else line[:119] + "\u2026"
 
 
 class Turn:
@@ -527,17 +546,44 @@ class Turn:
             return result("Supply a recipient, a subject and a message body.", True)
         return await self.mail_request("bus-send", args, result)
 
-    async def query_bus(self, args):
-        from .bus_tool import status_action
+    async def query_bus(self, args, wait=30):
+        from .bus_tool import status_query
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
-        action = status_action(args)
-        if action is None:
+        query = status_query(args)
+        if query is None:
             from .bus_tool import STATUS_REFUSAL
             return result(STATUS_REFUSAL, True)
-        return await self.mail_request("bus-query", {"action": action}, result)
+        return await self.mail_request("bus-query", query, result, wait)
 
-    async def mail_request(self, kind, args, result):
+    async def health(self):
+        """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer, and
+        how many of its sub-agent slots are in use (project_tools.HEALTH)."""
+        lines = ["Tools: up (this call came over them)."]
+        drops = getattr(getattr(self, "tool_link", None), "drops", None) or []
+        if drops:
+            lines[0] += (f" They dropped and came back {len(drops)} time{'s' if len(drops) != 1 else ''} on this"
+                         f" host; the last cause: {drops[-1][0]}.")
+        if getattr(self, "bus_status", False):
+            answer = await self.query_bus({"action": "pending"}, wait=HEALTH_WAIT)
+            said = answer["content"][0]["text"].split("\n", 1)[0]
+            waiting = said.removeprefix("Waiting ")
+            lines.append(f"Bus: not answering ({said})." if answer["isError"] else
+                         f"Bus: delivering; {waiting} message{'' if waiting == '1' else 's'} waiting for this turn.")
+        elif getattr(self, "native_bus", False):
+            lines.append("Bus: nexus_bus_send is yours; delivery is not checked here (no nexus_bus_status grant).")
+        elif getattr(self, "bus_sender", None):
+            lines.append("Bus: you send over the message bus (nexus_bus_send); delivery is not checked here.")
+        else:
+            lines.append("Bus: none for this AI.")
+        slots = getattr(self, "slots", None)
+        if slots is not None:
+            lines.append(slots.readout())
+        else:
+            lines.append(f"Sub-agents: {self.agent_count} running; {self.harness} reports no slot limit to nexus.")
+        return {"isError": False, "content": [{"type": "text", "text": "\n".join(lines)}]}
+
+    async def mail_request(self, kind, args, result, wait=30):
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
         if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
@@ -545,7 +591,7 @@ class Turn:
         reply = self.mail[nonce] = asyncio.get_running_loop().create_future()
         try:
             emit(kind, **msg)
-            answer = await asyncio.wait_for(reply, 30)
+            answer = await asyncio.wait_for(reply, wait)
             return result(answer["error"] or answer["receipt"], bool(answer["error"]))
         except TimeoutError:
             return result("nexus did not confirm delivery before the timeout.", True)
@@ -609,13 +655,22 @@ class Turn:
 
     def child_agents(self, count=None):
         """Reports the turn's running child agents, and the background programs the harness runs for the AI, when
-        their number changes (docs/driver-protocol.md); count, when given, is the harness's agents."""
+        their number or what they work on changes (docs/driver-protocol.md); count, when given, is the harness's
+        agents. Each agent's label is the one its harness gave it at its start (the tracker's labels(), cut to one
+        line of 120 characters); a program has none. Labels go only when one says something."""
         if count is not None:
             self.agent_count = count
         total = self.agent_count + len(self.programs)
-        if total != self.children:
+        tracker = getattr(self, "agents", None)
+        said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
+        labels = [child_label(label) for label in said[:min(self.agent_count, 64)]]
+        labels += [""] * (min(total, 64) - len(labels))
+        if not any(labels):
+            labels = []
+        if (total, labels) != (self.children, getattr(self, "labels", [])):
             self.children = total
-            emit("child-agents", count=total)
+            self.labels = labels
+            emit("child-agents", count=total, **({"labels": labels} if labels else {}))
 
     def program(self, key, running):
         """A background program of the AI's starts (running) or ends."""
@@ -637,6 +692,12 @@ class Turn:
     def delta(self, value):
         if not isinstance(value, str):
             raise Failure("The harness returned non-text output.")
+        # A harness's own out-of-credits notice said as reply text is the turn's usage limit, never text in the
+        # transcript (Glenn, 2026-12-02: "they shouldn't tell me they are out of credits in the text"): the window
+        # shows the one "Out of credits" bubble, and the server holds the account to the reset time it names.
+        limit = quota_notice(self.harness, value, backends.now())
+        if limit is not None:
+            raise limit
         for pos in range(0, len(value), 32000):
             emit("text", turn=self.number, delta=value[pos : pos + 32000])
             self.writing = True
@@ -692,6 +753,9 @@ class Turn:
                     options["bus_sender"] = self.bus_sender
                 if getattr(self, "write_dir", []):
                     options["write_dirs"] = self.write_dir
+                # With no memory, Codex's own memories off too (codex_account.MEMORY_OFF).
+                if getattr(self, "no_memory", False):
+                    options["memory_off"] = True
                 if getattr(self, "read_dir", []):
                     options["read_dirs"] = self.read_dir
                 if not options.get("admin"):
@@ -709,6 +773,10 @@ class Turn:
                 # without it (project_tools), the default says so to the AI and runs on without the shell.
                 project = False
                 self.instructions += "\nThis nexus server has no packaged sandbox, so you have no project shell."
+            if getattr(self, "memory_dir", None):
+                # Codex's own tools reach it (its profile grants it), as the project shell does (project_tools); with
+                # neither, the AI has its index and no way to change it this conversation.
+                self.instructions += memory_text(self.memory_dir, admin or self.harness == "codex" or bool(project))
             grant = None
             if not admin and (self.harness == "codex" or project):
                 # Every AI's git reaches GitHub through its driver (git_grant.py): the person's login unless the AI
@@ -742,7 +810,7 @@ class Turn:
                 self.tool_link = ToolLink(self.harness)
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
@@ -759,7 +827,7 @@ class Turn:
                 self.project_enabled = bool(project)
                 options["project_socket"] = socket
                 if project:
-                    self.instructions += f"\nYour assigned project is {self.cwd}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
+                    self.instructions += f"\nYour assigned project is {Path(self.cwd).resolve()}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
                 if self.harness == "muse" and project:
                     self.instructions += ("\nMuse's own shell and file tools are off here by design: your shell is the"
                                           " nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
@@ -790,8 +858,16 @@ class Turn:
                 ) from err
             if self.harness in {"grok", "muse"} or (self.harness == "antigravity" and not options):
                 self.cwd = str(home / "room")
+            if project:
+                # The harness starts in its private room, never in the work directory (docs/accounts.md, "Where a
+                # sub-agent starts"): the AI and its sub-agents are told which one is theirs.
+                self.instructions += place_text(self.args.cwd, self.cwd)
             if self.harness == "grok":
                 env["GROK_AGENT"] = "nexus-conversation"
+                if getattr(self, "no_memory", False):
+                    # Grok's own cross-session memory, off for the whole process: GROK_MEMORY=0 wins over its
+                    # config.toml and its managed remote setting (Grok's own docs, in the 1.0.92 binary).
+                    env["GROK_MEMORY"] = "0"
             proc = await asyncio.create_subprocess_exec(
                 *command,
                 env=env,
@@ -1119,6 +1195,13 @@ async def serve(args, reader=None):
                         setattr(args, tool, (helper, context))
                     else:
                         raise ValueError(f"Invalid {tool} configuration")
+                # The AI's own Cairn store (docs/one-home.md): the session's name there and nexus's previous store.
+                session, previous = msg.get("cairnSession"), msg.get("cairnPrevious")
+                if session is not None or previous is not None:
+                    if (args.cairn is None or not isinstance(session, str) or not CAIRN_SESSION.fullmatch(session)
+                            or (previous is not None and not (isinstance(previous, str) and os.path.isabs(previous)))):
+                        raise ValueError("Invalid cairn session")
+                    args.cairn = (*args.cairn, session, *([previous] if previous else []))
                 principal = msg.get("toolPrincipal", "")
                 if not isinstance(principal, str):
                     raise ValueError("Invalid tool principal")
@@ -1366,6 +1449,9 @@ def main():
     parser.add_argument("--write-dir", action="append", default=[])
     parser.add_argument("--read-dir", action="append", default=[])
     parser.add_argument("--keep-out", action="append", default=[])
+    # ais.json's "memory": false (docs/one-home.md, "No memory", src/server/home.h addMemory): no memory at all, and
+    # the harness's own off too.
+    parser.add_argument("--no-memory", action="store_true")
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
     parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--bus-sender")
@@ -1407,6 +1493,9 @@ def main():
             parse_alias(args.git_alias)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
+        if args.memory_dir and args.no_memory:
+            raise Refused("The AI's memory directory and --no-memory were both given: the server gives one or the other.",
+                          CHECK_FIXES["arguments"], args.memory_dir)
         for excluded in args.keep_out:
             if not Path(excluded).is_absolute() or Path(excluded).resolve() == Path("/"):
                 raise ValueError("Invalid kept-out directory.")
@@ -1424,7 +1513,8 @@ def main():
             try:
                 args.memory_dir = open_memory_dir(args.memory_dir, make=not args.check, keep_out=args.keep_out)
             except MemoryRefused as refused:
-                raise Failure(str(refused), "other") from None
+                # Named at the definition step in a check, with its own fix, as the Claude driver's check names it.
+                raise Refused(refused.cause[0].upper() + refused.cause[1:] + ".", refused.fix, args.memory_dir) from None
         else:
             args.memory_dir = None
         step = "definition"
@@ -1472,6 +1562,9 @@ def main():
         return asyncio.run(serve(args))
     except CheckFailure as exc:
         error("other", str(exc), fix=exc.fix, check=exc.check, **exc.fields)
+    except Refused as exc:
+        # The memory or a read directory: its cause names it, and the server's message table knows it by that.
+        error("other", str(exc), fix=exc.fix, **({"check": "definition", "path": str(exc.path)} if checking else {}))
     except Failure as exc:
         if not checking:
             error(exc.code, str(exc), account=args.account)

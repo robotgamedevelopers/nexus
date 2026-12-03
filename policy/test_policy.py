@@ -238,6 +238,9 @@ class PersonalPolicy(unittest.TestCase):
         home = root / "login"
         installed = root / "installed-guard"
         (installed / "git-hooks").mkdir(parents=True)
+        # Whatever the machine's umask (002 on some benches), the guard is the user's alone, as an install leaves it.
+        for path in (installed, installed / "git-hooks"):
+            path.chmod(0o755)
         inherited = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false"}
 
         def launch(harness, extra=None):
@@ -500,6 +503,23 @@ class PersonalPolicy(unittest.TestCase):
         self.assertIn("too large", nexus_policy.project_agents(str(project), 1000))
         self.assertIn("y" * 2000, nexus_policy.project_agents(str(project), 100000))
 
+    def test_the_opening_names_one_path_for_a_linked_home(self):
+        # Rowan, 2026-12-01: "Two paths for one self": the opening named the configured path, the AI's own files the
+        # link's; the opening names the real path, and the configured one only as another name for it.
+        import ai_identity
+        home = self.committed_home()
+        link = self.profile.parent / "linked-home"
+        link.symlink_to(home)
+        self.checked_ai(link)
+        config = json.loads((self.profile / "identities.json").read_text())
+        prompt, identity = ai_identity.resolve(config, "review", "codex")
+        real = str(home.resolve())
+        self.assertIn(f"Home checkout: {real} (the same folder as {link}, a link to it)", prompt)
+        self.checked_ai(home.resolve())
+        config = json.loads((self.profile / "identities.json").read_text())
+        prompt, _ = ai_identity.resolve(config, "review", "codex")
+        self.assertIn(f"Home checkout: {real}\n", prompt)
+
     def test_check_starts_the_driver_and_publishes_nothing(self):
         server = self.profile.parent / "server-home"
         server.mkdir()
@@ -684,6 +704,31 @@ class PersonalPolicy(unittest.TestCase):
                 self.assertIn(f"cy's home folder ({home}) can't be read", error["cause"])
                 self.assertNotIn("git could not read", error["cause"])
                 self.assertNotIn("limit", error["cause"] + error["fix"])
+
+    def test_the_evaluation_deadline_is_an_argument_and_stops_the_evaluator(self):
+        # Time is an argument: a clock that is past the deadline at its second reading stops the evaluator at once,
+        # whatever the machine's load, and says so. The limits themselves are not the test's to change.
+        from nexus_policy import EVALUATION_CPU_SECONDS, EVALUATION_SECONDS, decision
+        self.assertEqual((EVALUATION_SECONDS, EVALUATION_CPU_SECONDS), (3, 2))
+        context = {"ai": "review", "provider": "claude", "account": "", "resuming": False}
+        readings = iter([100.0, 100.0 + EVALUATION_SECONDS])
+        with self.assertRaisesRegex(ValueError, "driver_start did not finish within 3 seconds"):
+            decision(self.profile.absolute(), context, clock=lambda: next(readings))
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(-1, os.WNOHANG)  # the stopped evaluator was reaped
+        self.assertEqual(decision(self.profile.absolute(), context, clock=lambda: 0.0), {})
+
+    def test_an_evaluator_killed_by_a_signal_is_named(self):
+        # A signal in place of an answer (SIGKILL is the CPU limit's) is an error with its cause, never an empty answer.
+        import nexus_policy
+        def killed(profile, context):
+            os.kill(os.getpid(), 9)
+        real = nexus_policy.evaluate
+        nexus_policy.evaluate = killed
+        self.addCleanup(setattr, nexus_policy, "evaluate", real)
+        context = {"ai": "review", "provider": "claude", "account": "", "resuming": False}
+        with self.assertRaisesRegex(ValueError, "policy evaluator exited -9 [(]stopped at its 2 s CPU limit"):
+            nexus_policy.decision(self.profile.absolute(), context, clock=lambda: 0.0)
 
     def test_profile_file_links_refused(self):
         config = self.profile / "config.json"
