@@ -4,7 +4,7 @@
 // else, and logs every connection it gets, so a test can show both that it would have let a command in (a login from
 // outside the sandbox, after) and that the command never reached it.
 
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync, copyFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -89,15 +89,29 @@ export class LocalSshd {
         return this.log.split('\n').filter((l) => l.includes('Connection from ')).length;
     }
 
-    /** A login from outside the sandbox with the user key: what `command` printed, or what ssh said when it failed. */
-    login(command: string): string {
-        try {
-            return execFileSync('ssh', [...kLocalSshOptions, '-i', this.key, '-p', String(this.port), '127.0.0.1', command],
-                { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-        } catch (e) {
-            const err = e as { stdout?: string; stderr?: string };
-            return `ssh failed: ${err.stderr ?? ''}${err.stdout ?? ''}`;
-        }
+    /**
+     * A login from outside the sandbox with the user key: what `command` printed, or what ssh said when it failed. When
+     * it got in, resolves once sshd has logged the login (its log comes on a pipe, read as it arrives).
+     */
+    async login(command: string): Promise<string> {
+        const said = await new Promise<string>((done) => {
+            execFile('ssh', [...kLocalSshOptions, '-i', this.key, '-p', String(this.port), '127.0.0.1', command],
+                { encoding: 'utf8' }, (e, stdout, stderr) => { done(e === null ? stdout : `ssh failed: ${stderr}${stdout}`); });
+        });
+        if (said.startsWith('ssh failed')) return said;
+        await new Promise<void>((done) => {
+            const finish = (): void => {
+                this.child.stderr?.off('data', onData);
+                this.child.off('exit', finish);
+                done();
+            };
+            const onData = (): void => { if (this.log.includes('Accepted publickey')) finish(); };
+            this.child.stderr?.on('data', onData);
+            // sshd gone: nothing more will come, and the log says what there was.
+            this.child.once('exit', finish);
+            onData();
+        });
+        return said;
     }
 
     stop(): void {

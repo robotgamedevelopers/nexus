@@ -713,7 +713,7 @@ async function runWall(name: string, hook: boolean, limited: boolean, probes: Pr
     }
     // Once Claude has exited: the sshd lets the key in from outside the sandbox (so the probes' refusal is the wall's),
     // and that login is the one connection it ever had.
-    const sshdLogin = sshd.login('echo sshd-let-in');
+    const sshdLogin = await sshd.login('echo sshd-let-in');
     const sshdConnections = sshd.connections;
     const sshdSaid = sshd.said;
     for (const c of closing.splice(0)) {
