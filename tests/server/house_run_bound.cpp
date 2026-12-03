@@ -11,6 +11,7 @@
 //   stop    a run the server started (asked by name) ends with the server's stop: reaped by the server before it exits
 //           (Server::houseEnd), and the server says so in its log
 
+#include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/socket.h>
