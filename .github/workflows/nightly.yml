@@ -67,7 +67,9 @@ jobs:
           mkdir -p "$downloads"
           echo "PR_DOWNLOAD_DIR=$downloads" >> "$GITHUB_ENV"
           echo "JOBS=$(sh .github/job-cores.sh)" >> "$GITHUB_ENV"
-          echo "TEST_JOBS=$(( $(nproc) / 2 ))" >> "$GITHUB_ENV"
+          # half the cores, and no more than one check per 4 GB of memory: the largest instances are memory hungry
+          by_cores=$(( $(nproc) / 2 )); by_mem=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 4000000 ))
+          echo "TEST_JOBS=$(( by_cores < by_mem ? by_cores : by_mem ))" >> "$GITHUB_ENV"
       # Without the link's transport (mosh), which no check program uses.
       - name: Configure (Release)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON
