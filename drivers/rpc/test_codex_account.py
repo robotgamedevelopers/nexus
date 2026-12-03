@@ -65,6 +65,21 @@ class Accounts(unittest.TestCase):
                 self.assertIn(json.dumps(str(Path(tmp).resolve() / store)) + '="none"', profile)
             self.assertIn('"/srv/s"="none"', profile)
 
+    def test_readable_dirs_are_read_and_writable_dirs_written(self):
+        # ais.json's readable_dirs reach Codex's profile as reads (the Nexus parity audit, 2026-11-30).
+        with mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True):
+            cache, docs = self.root / "cache", self.root / "docs"
+            cache.mkdir()
+            docs.mkdir()
+            command = chat_command("/codex", self.home, str(self.cwd), limited=True, write_dirs=[str(cache)],
+                                   read_dirs=[str(docs), str(cache)])
+            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+            self.assertIn(json.dumps(str(docs)) + '="read"', profile)
+            self.assertIn(json.dumps(str(cache)) + '="write"', profile)
+            (self.operator / ".ssh").mkdir()
+            with self.assertRaises(ValueError):
+                chat_command("/codex", self.home, str(self.cwd), limited=True, read_dirs=[str(self.operator / ".ssh")])
+
     def test_an_ai_not_limited_reads_the_process_wall_not_the_disk(self):
         # 2026-11-30: a command walking the home directory put up macOS's Music and Photos prompts, charged to
         # nexus-server. Codex's profile named ":root" read for every AI not limited; now the wall's reads only.

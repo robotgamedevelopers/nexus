@@ -94,8 +94,8 @@ def admin_settings():
 MULTI_AGENT = "features.multi_agent=true"
 
 
-def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), tmp_dir=None, git_grant=None,
-                        memory_dir=None):
+def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=(), tmp_dir=None,
+                        git_grant=None, memory_dir=None):
     """The working directory, resolved, the -c settings of the permission profile the AI's commands run under (its
     filesystem: what it reads, writes and never reaches; and its network), and the environment its shell is given.
     tmp_dir: the AI's own temporary directory, writable and its TMPDIR. git_grant: the driver's GitHub grant
@@ -170,6 +170,14 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         ):
             raise ValueError("Choose a writable directory separate from the protected directories.")
         access[str(path)] = "write"
+    # ais.json's readable_dirs: read, never written (a writable directory named again stays writable).
+    for item in read_dirs:
+        path = Path(item).resolve(strict=True)
+        if not Path(item).is_absolute() or not path.is_dir() or any(c in str(path) for c in "*?[]") or any(
+            path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
+        ):
+            raise ValueError("Choose a readable directory separate from the protected directories.")
+        access.setdefault(str(path), "read")
     if tmp_dir:
         tmp = Path(tmp_dir).resolve(strict=True)
         if not tmp.is_dir() or any(c in str(tmp) for c in "*?[]") or any(
@@ -243,8 +251,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     ], shell_env
 
 
-def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None,
-                 tmp_dir=None, git_grant=None, admin=False, memory_dir=None):
+def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=(), bus_sender=None,
+                 project_socket=None, tmp_dir=None, git_grant=None, admin=False, memory_dir=None):
     """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
     its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
@@ -257,8 +265,8 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     if not SUPPORTS_LIMIT:
         raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
     workspace, profile, shell_env = permission_settings(home, cwd, keep_out=keep_out, limited=limited,
-                                                        write_dirs=write_dirs, tmp_dir=tmp_dir, git_grant=git_grant,
-                                                        memory_dir=memory_dir)
+                                                        write_dirs=write_dirs, read_dirs=read_dirs, tmp_dir=tmp_dir,
+                                                        git_grant=git_grant, memory_dir=memory_dir)
     operator = Path.home()
     # A fresh private CODEX_HOME has no trusted projects. Pin that decision for
     # each ancestor too, so a checkout cannot introduce an MCP server or hook.
@@ -311,12 +319,13 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
 COMMIT_PROBE = "touch .git/nexus-check.lock && rm .git/nexus-check.lock"
 
 
-def commit_probe_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()):
+def commit_probe_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=()):
     """`codex sandbox` under the same permission profile as the AI's conversations, making and removing a lock file in
     the checkout's .git; None when the working directory is no git checkout."""
     if not (Path(cwd) / ".git").is_dir():
         return None
-    _, profile, _ = permission_settings(home, cwd, keep_out=keep_out, limited=limited, write_dirs=write_dirs)
+    _, profile, _ = permission_settings(home, cwd, keep_out=keep_out, limited=limited, write_dirs=write_dirs,
+                                        read_dirs=read_dirs)
     return [binary, "sandbox", *(item for setting in profile for item in ("-c", setting)), "--", "/bin/sh", "-c",
             COMMIT_PROBE]
 

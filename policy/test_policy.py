@@ -262,7 +262,7 @@ class PersonalPolicy(unittest.TestCase):
         flags, _ = json.loads(subprocess.check_output(command, text=True))
         self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"], startup["writable_dirs"])
         # A Codex AI's git reaches GitHub through its driver on the person's login (git_grant.py), or on the AI's own
-        # ssh alias once it has one; read-only directories stay Claude's.
+        # ssh alias once it has one.
         startup["repository"] = "https://github.com/example/review"
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
@@ -272,9 +272,22 @@ class PersonalPolicy(unittest.TestCase):
         publish()
         flags, _ = json.loads(subprocess.check_output(command, text=True))
         self.assertEqual(flags[flags.index("--git-alias") + 1], "github-review")
+        # Every harness takes readable_dirs and writable_dirs (the Nexus parity audit, 2026-11-30): read-only
+        # directories were Claude's alone, and the launcher refused them for every other harness.
         startup["readable_dirs"] = ["/shared/docs"]
-        publish()
-        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        for harness in ("codex", "grok", "muse", "antigravity"):
+            with self.subTest(harness=harness):
+                fixture["items"][0]["fields"]["harness"] = harness
+                publish()
+                each = list(command)
+                each[each.index("codex")] = harness
+                run = subprocess.run(each, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                flags, _ = json.loads(run.stdout)
+                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--read-dir"], ["/shared/docs"])
+                self.assertEqual([flags[i+1] for i, flag in enumerate(flags) if flag == "--write-dir"],
+                                 startup["writable_dirs"])
+        fixture["items"][0]["fields"]["harness"] = "codex"
         for key in ("repository", "github_ssh_alias", "readable_dirs"):
             startup.pop(key)
         startup["bus_listener"] = "127.0.0.1:6379"

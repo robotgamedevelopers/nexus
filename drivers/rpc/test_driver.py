@@ -463,10 +463,22 @@ class Protocol(unittest.TestCase):
 
     def test_no_sandbox_refuses_every_restriction(self):
         for extra in (["--no-sandbox", "--limit", "cwd"], ["--no-sandbox", "--keep-out", "/data"],
-                      ["--no-sandbox", "--write-dir", "/tmp"]):
+                      ["--no-sandbox", "--write-dir", "/tmp"], ["--no-sandbox", "--read-dir", "/tmp"]):
             with self.subTest(extra=extra), self.driver("codex", *extra) as (p, account):
                 self.assertEqual(self.read(p)["code"], "other")
                 self.assertEqual(p.wait(timeout=3), 1)
+                self.assertFalse((account / "sent").exists())
+
+    def test_every_harness_takes_extra_write_and_read_directories(self):
+        # ais.json's writable_dirs and readable_dirs (the Nexus parity audit, 2026-11-30): a Grok, Muse or
+        # Antigravity AI with writable_dirs failed at start, and none took --read-dir.
+        for provider in HARNESSES:
+            with self.subTest(provider=provider), \
+                    self.driver(provider, "--write-dir", "/tmp", "--read-dir", "/usr") as (p, account):
+                self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+        for extra in (["--read-dir", "relative"], ["--write-dir", "/"]):
+            with self.subTest(extra=extra), self.driver("grok", *extra) as (p, account):
+                self.assertEqual(self.read(p)["code"], "other")
                 self.assertFalse((account / "sent").exists())
 
     def test_advertised_scope(self):
