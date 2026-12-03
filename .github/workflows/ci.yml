@@ -148,55 +148,6 @@ jobs:
       - name: The tier_pr tests that start the real server
         run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -R "$NEXUS_MAC_LINK" -j "$TEST_JOBS" --output-on-failure
 
-  # The Apple Watch app (watch/, docs/watch.md): its core alone (cmake -S watch: no Prax, no link) with its unit tests,
-  # then the watchOS app built warning-free for the simulator and for a watch (arm64_32, signed ad hoc), on the fleet Mac
-  # (Xcode's watchOS SDKs, Ninja), each in the runner's own build directory. Its models run nightly (nightly.yml, shard
-  # watch-app); its speech test is nightly.yml's watch-speech job.
-  #
-  # PARKED (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS
-  # only."): this job runs by hand only (workflow_dispatch), never per pull request or on a push to main, until Nexus is
-  # feature complete on macOS (docs/ci-tiers.md "Parked platforms", docs/roadmap.sexp "platforms-back").
-  watch:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Build directory
-        uses: ./.github/actions/fleet-build
-        with:
-          name: watch
-          rust: "false"
-      - name: The watchOS SDKs
-        shell: bash
-        run: |
-          set -euo pipefail
-          for sdk in watchos watchsimulator; do
-            if ! xcrun --sdk "$sdk" --show-sdk-path >/dev/null; then
-              echo "::error::no $sdk SDK in $(xcode-select -p) on $(hostname -s)"
-              exit 1
-            fi
-          done
-      - name: The core and its unit tests
-        run: |
-          cmake -S watch -B "$NEXUS_BUILD/core" -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$NEXUS_BUILD/core" --parallel "$JOBS" --target watch_core_test
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD/core" -L unit --output-on-failure
-      - name: The app, for the simulator
-        run: |
-          cmake -S . -B "$NEXUS_BUILD/sim" -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchsimulator \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$NEXUS_BUILD/sim" --parallel "$JOBS"
-          cmake "-DAPP=$NEXUS_BUILD/sim/watch/nexus.app/nexus" -P watch/tests/no_test_options.cmake
-      - name: The app, for a watch
-        run: |
-          cmake -S . -B "$NEXUS_BUILD/device" -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchos \
-            -DCMAKE_OSX_ARCHITECTURES=arm64_32 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$NEXUS_BUILD/device" --parallel "$JOBS"
-          cmake "-DAPP=$NEXUS_BUILD/device/watch/nexus.app/nexus" -P watch/tests/no_test_options.cmake
-
   # The Python tests run in two jobs side by side, each in 2 minutes: server-policy (the policy host's tests and the Go
   # helpers' unit tests) and server-policy-rpc (the rpc drivers' tests, the larger part). .github/python-tests.py runs
   # each test in its own worker process, one worker per core, and lists the slowest tests at the end. Measured
@@ -586,43 +537,3 @@ jobs:
       # macOS's x86_64 slice under Rosetta runs in the nightly: built and run beside arm64 it took the job past 2 minutes.
       rosetta: false
       status: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-
-  # 64-bit Windows (x64 only; there is no 32-bit build), with MSVC at /W4 and warnings as errors (CMakeLists.txt sets
-  # the flags): the native window and its unit tests, on captain's Windows side. On Windows only the overlay window is
-  # native; nexus-server, its store, the driver protocol and supervisor, the link over mosh and every test of them build
-  # and run as the Linux build inside WSL2 (the nightly's wsl2-functional and wsl2-link) and on Linux (the linux job),
-  # so a native Windows build leaves them out (CMakeLists.txt NEXUS_SERVER_PARTS, NEXUS_LINK), and the model checks'
-  # walks with them, which TLC runs on Linux and macOS. What is built here: nexus.exe over Prax's Win32 backend of
-  # lib/app, its window logic, its link to nexus-link-relay inside WSL2 (src/relay/relay_port.h), the libraries it
-  # links, and the unit tests among them that run per pull request (tier_pr_build); the two tests the nightly's
-  # wsl2-terminal and wsl2-link run across the WSL2 boundary are built by its windows-wsl2-test. The runner's own
-  # build directory, on D: (.github/actions/windows-build).
-  #
-  # PARKED (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS
-  # only."): this job runs by hand only (workflow_dispatch), never per pull request or on a push to main, until Nexus is
-  # feature complete on macOS (docs/ci-tiers.md "Parked platforms", docs/roadmap.sexp "platforms-back").
-  windows:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, nexus-pr, Windows, X64]
-    timeout-minutes: 2
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Build directory, configure and build
-        uses: ./.github/actions/windows-build
-        with:
-          # What the tier_pr tests run, and the window itself (no tier_pr test runs nexus.exe).
-          target: tier_pr_build nexus
-          # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
-          lto: "OFF"
-      # The fast unit tests (tests/tiers.txt); the slower ones run in the nightly's windows-nightly.
-      - name: The tier_pr tests
-        run: |
-          & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -C Release -L '^tier_pr$' -j $env:TEST_JOBS --output-on-failure
-          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
-      - name: The window was built
-        run: if (-not (Test-Path "$env:NEXUS_BUILD\Release\nexus.exe")) { throw "no nexus.exe in $env:NEXUS_BUILD\Release" }

@@ -393,7 +393,7 @@ jobs:
           [ "$ssh_out" = ran ]
 
   # The WSL2 terminal and link tests (wsl2-terminal and wsl2-link below), built with MSVC on a fleet Windows runner
-  # (captain's Windows side) as ci.yml's windows job builds them (.github/actions/windows-build, the runner's own build
+  # (captain's Windows side) as windows.yml's windows job builds them (.github/actions/windows-build, the runner's own build
   # directory; no limit here).
   windows-wsl2-test:
     if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-wsl2-test '))
@@ -1153,7 +1153,7 @@ jobs:
           $root = 'D:\nexus-ci'
           $toolchain = '1.98.1-x86_64-pc-windows-msvc'
           $rustup = "$root\cargo\bin\rustup.exe"
-          if (-not (Test-Path $rustup)) { throw "no rustup at $rustup on $env:COMPUTERNAME: the windows-build action installs it (run ci.yml's windows job once)" }
+          if (-not (Test-Path $rustup)) { throw "no rustup at $rustup on $env:COMPUTERNAME: the windows-build action installs it (run windows.yml once)" }
           $env:RUSTUP_HOME = "$root\rustup"
           $env:CARGO_HOME = "$root\cargo"
           & $rustup run $toolchain cargo --version
@@ -1267,7 +1267,7 @@ jobs:
       - name: Every iOS test (tier_pr and tier_nightly) on a simulator device
         run: bash .github/ctest.sh --test-dir build -L '^tier_(pr|nightly)$' -j "$TEST_JOBS" --output-on-failure
 
-  # Windows, as ci.yml's windows job builds it, on a fleet Windows runner: the unit tests too slow for a pull request. The WSL2
+  # Windows, as windows.yml's windows job builds it, on a fleet Windows runner: the unit tests too slow for a pull request. The WSL2
   # terminal test needs a WSL2 distribution: wsl2-terminal runs it inside captain's.
   windows-nightly:
     if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-nightly '))

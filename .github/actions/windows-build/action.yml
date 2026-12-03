@@ -1,4 +1,4 @@
-# The native Windows build (ci.yml's windows job says what it holds) on a fleet Windows runner (captain's Windows side,
+# The native Windows build (windows.yml's windows job says what it holds) on a fleet Windows runner (captain's Windows side,
 # label nexus-pr; never a GitHub-hosted one): MSVC x64 at /W4, warnings as errors. Used by ci.yml and cache-warm.yml.
 #
 # Everything is kept on the machine between jobs, on D: (C: is nearly full on captain), in a directory of the runner's

@@ -124,7 +124,7 @@ is signed with `-DNEXUS_WATCH_TEAM=<identity>`, or ad hoc without one, which no 
 
 ## Tests
 
-- **Manual workflow** ([CI](../.github/workflows/ci.yml), job `watch`): the core's unit tests, and the app built warning-free for the simulator and
+- **Manual workflow** ([watch.yml](../.github/workflows/watch.yml), job `watch`): the core's unit tests, and the app built warning-free for the simulator and
   for a watch. The still-frames test is among the unit tests (`watch_unit_screen`): a fresh launch's frames are all
   its first until the phone reaches the server. They run only there, in the watch's own build (`cmake -S watch`):
   nexus's own build leaves the watch out of its default targets.
