@@ -1,0 +1,41 @@
+{
+  "about": "Each harness's out-of-credits refusal, defined once (Glenn, 2026-12-02: \"All harnesses should show that\" and \"Claude is already perfect. don't break it. that's the template\"). Every case is answered by its harness's driver: drivers/rpc/test_quota_cases.py for Codex, Antigravity, Grok and Muse, drivers/claude/test/unit/quota-cases.test.ts for Claude. Each driver answers every case of its harnesses, and the turn ends as Claude's does: one usage-limit error with the reset time the harness named (resets_at, Unix seconds, read against now), done outcome error, and no text of the refusal in the transcript. A harness with no case, or a case no driver answers, fails both tests. A not_limits entry is an AI's own text that only mentions the words: it is said as text and the turn ends well.",
+  "now": 1796000000,
+  "cases": [
+    {"name": "antigravity quota notice as reply text (what Glenn saw)", "harness": "antigravity", "form": "reply",
+     "said": "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h29m53s.",
+     "resets_at": 1796005393},
+    {"name": "antigravity quota notice with no reset", "harness": "antigravity", "form": "reply",
+     "said": "Individual quota reached. Please upgrade your subscription to increase your limits.",
+     "resets_at": null},
+    {"name": "antigravity quota refusal of the prompt", "harness": "antigravity", "form": "error",
+     "error": {"code": -32000, "message": "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m."},
+     "resets_at": 1796007500},
+    {"name": "antigravity out of credits", "harness": "antigravity", "form": "error",
+     "error": {"code": -32000, "data": {"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}},
+     "resets_at": null},
+    {"name": "codex usage limit notice as reply text", "harness": "codex", "form": "reply",
+     "said": "You've hit your usage limit. Upgrade to Pro or try again later.",
+     "resets_at": null},
+    {"name": "codex typed usage limit", "harness": "codex", "form": "error",
+     "error": {"code": -32000, "data": {"codexErrorInfo": "usageLimitExceeded"}},
+     "resets_at": null},
+    {"name": "grok usage limit notice as reply text", "harness": "grok", "form": "reply",
+     "said": "Usage limit reached. Resets in 3h.",
+     "resets_at": 1796010800},
+    {"name": "grok typed usage limit", "harness": "grok", "form": "error",
+     "error": {"code": -32000, "data": {"kind": "usage_pool_exhausted"}},
+     "resets_at": null},
+    {"name": "muse typed tier limit with its reset", "harness": "muse", "form": "error",
+     "error": {"code": -32000, "data": {"quota": {"limitKind": "tierLimit", "resetsAtMs": 1796090400123}}},
+     "resets_at": 1796090400},
+    {"name": "claude usage limit (the template)", "harness": "claude", "form": "reply",
+     "said": "You've hit your session limit · resets 5pm (Europe/London)",
+     "resets_at": 1796058000}
+  ],
+  "not_limits": [
+    {"harness": "antigravity", "said": "Individual quota reached is what agy prints when the account is out.\nNothing is wrong here."},
+    {"harness": "antigravity", "said": "The log said: Individual quota reached. Resets in 1h."},
+    {"harness": "grok", "said": "Out of credits? No: the billing call answered 37 percent used."}
+  ]
+}
