@@ -190,7 +190,8 @@ and breaking 32 KB of text alone takes about 10 ms. Now an AI entry past 6 KB (`
 pieces of about 2 KB (`kPieceBytes`, `EntryPiece` in `src/view.h`), each an item of the transcript, so that a frame
 sets only the pieces in sight and its overscan. The entry stands as one item, with an estimated height, until it first
 comes into the items a round takes in; then it is cut (`cutItem`): its Markdown parsed once, and cut between
-paragraphs where neither is a quote or an image, and a paragraph longer than a piece inside itself: a code block at a
+paragraphs where neither is a quote or an image and the whole entry would put a paragraph's gap between them (never
+under a heading, nor between a paragraph and the list it leads into, which stand closer: `chatGapAbove`), and a paragraph longer than a piece inside itself: a code block at a
 line feed, a table between rows, prose (not a list item or a quote) after a space. A piece after the first stands
 below the one above it as its paragraphs, list items, lines and rows do (`gapAbove`: a paragraph's gap, a list's, or
 none), not an entry's. A long table's pieces each hold two rows of no height, unseen, of each column's widest cell and
