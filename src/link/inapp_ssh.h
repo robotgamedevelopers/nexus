@@ -69,6 +69,11 @@ bool deviceKey(const std::string& dir, const std::string& comment, DeviceKey* ou
 extern const char kInAppSshKex[];
 extern const char kInAppSshHostKeys[];
 
+// The link's one line for a handshake that failed, from libssh2's error code and message: the key exchange is named
+// only when that step failed (LIBSSH2_ERROR_KEX_FAILURE), so that a server that never answered (an sshd still starting,
+// a port with no sshd) is not blamed on it.
+std::string handshakeFailure(const std::string& where, int code, const std::string& message);
+
 // True if this build's libssh2 takes both lists whole: a session made and freed, with no connection. False, with why
 // (the library was built without the post-quantum exchange, or names a host key it lacks).
 bool inAppSshOffers(std::string* why);

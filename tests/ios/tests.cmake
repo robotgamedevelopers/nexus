@@ -123,7 +123,7 @@ set_tests_properties(ios_keyboard_unit PROPERTIES LABELS "unit;ios" TIMEOUT 30)
 # ios_ssh_unit: the in-app ssh's parts that need no connection (tests/ios/ssh_unit.cpp), in a directory of its own.
 add_executable(ios_ssh_unit ${PROJECT_SOURCE_DIR}/tests/ios/ssh_unit.cpp)
 target_compile_options(ios_ssh_unit PRIVATE ${NEXUS_WARNINGS})
-target_link_libraries(ios_ssh_unit PRIVATE nexus_ios_link)
+target_link_libraries(ios_ssh_unit PRIVATE nexus_ios_link nexus_libssh2)
 add_test(NAME ios_ssh_unit COMMAND ios_ssh_unit ${CMAKE_BINARY_DIR}/tests/ios/ssh)
 set_tests_properties(ios_ssh_unit PROPERTIES LABELS "unit;ios" TIMEOUT 30)
 

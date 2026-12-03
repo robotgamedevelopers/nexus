@@ -280,9 +280,8 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
     libssh2_session_set_timeout(session, long(timeoutSeconds) * 1000);
     if (!offerMethods(session, &why)) return finish(failed(255, "ssh to " + where + ": " + why));
     if (libssh2_session_handshake(session, fd) != 0)
-        return finish(failed(255, "ssh to " + where + ": the handshake failed: " + sshError(session) + ". This device "
-            "offers only post-quantum key exchange (" + kInAppSshKex + "), which the server's sshd must allow: "
-            "OpenSSH 9.9 or later does by default"));
+        return finish(
+            failed(255, handshakeFailure(where, libssh2_session_last_errno(session), sshError(session))));
 
     // The host key, trusted on first use.
     std::size_t keyLength = 0;
@@ -379,6 +378,13 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
 const char kInAppSshKex[] = "mlkem768x25519-sha256";
 const char kInAppSshHostKeys[] =
     "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256";
+
+std::string handshakeFailure(const std::string& where, int code, const std::string& message) {
+    if (code == LIBSSH2_ERROR_KEX_FAILURE)
+        return "ssh to " + where + ": the handshake failed: the server does not allow " + kInAppSshKex +
+            " (OpenSSH 9.9 or later does)";
+    return "ssh to " + where + ": the handshake failed: " + message;
+}
 
 bool inAppSshOffers(std::string* why) {
     initLibssh2();
