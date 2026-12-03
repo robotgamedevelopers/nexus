@@ -44,7 +44,8 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
 
 - **Which server.** The client config's `server user@host` (`Library/Application Support/.nexus/client/config` in the
   app's container), or `--server user@host` at launch. The user is part of it: the device has no ssh config to take one
-  from. On a tailnet, the host is the server's tailnet name, reached through the Tailscale app.
+  from. On a tailnet, the host is the server's tailnet name, reached through the Tailscale app. The sshd is on port 22
+  unless `--ssh-port N` at launch names another (a test's own sshd, say).
 - **The device's key.** The app makes an ECDSA P-256 key on first use and keeps it in its client home (`ssh-key`, 0600);
   it never leaves the device. Its public line is in the app's Documents (`nexus-ssh-key.pub`, shown by the Files app and
   a Mac's Finder), and in the window's message when the server does not take it.
