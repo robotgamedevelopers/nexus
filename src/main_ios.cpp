@@ -384,6 +384,7 @@ bool open(void* context, PrStudioWindow* window) {
         board.initialExtent = {1000, 780};
         board.open = openWhileUnlocked(*a.lock, a.urls->handle(), logLine);
         a.board = std::make_unique<PraxBoard>(board);
+        a.board->setTouchPans(true);
         a.view.board = a.board.get();
         a.host.board = a.board.get();
         a.terminals = std::make_unique<RemoteTerminals>(prStudioWindowApp(window), a.fonts, windowToken());
@@ -479,6 +480,7 @@ bool event(void* context, PrStudioWindow*, const PrAppEvent* e) {
 // keyboard and without it (FrameHost::buildAbove).
 void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 extent) {
     App& a = appOf(context);
+    a.view.menuShown = false;
     a.host.buildAbove(prStudioWindowKit(window), root, contentBox(extent, a.safeArea, a.keyboardRoom));
 }
 
@@ -486,6 +488,9 @@ void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 exte
 // editing text lets the view go as the first responder first, so the keyboard rises with its keys (keyboard_start.h).
 bool laidOut(void* context, PrStudioWindow* window) {
     App& a = appOf(context);
+    // A finger's drag pans (Prax's touch pans: Scroll events with UIKit's coast, which the transcript and the
+    // Dashboard scroll by; scroll_glide.h pan), unless the phone's list of AIs shows, which a finger scrolls itself.
+    prUiSetTouchPans(prStudioWindowUi(window), a.view.touchPans());
     if (a.textInput.frameEnds(prUiOutput(prStudioWindowUi(window)).hasTextInput) == KeyboardStart::Present) {
         PrSurface surface{};
         if (prAppWindowSurface(prStudioWindowAppWindow(window), &surface) == PrStatus_Ok)
