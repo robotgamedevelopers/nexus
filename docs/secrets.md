@@ -321,7 +321,9 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   out is signed in again); one that ends with no answer (the endpoint unreachable, the account busy) leaves the
   refusal owed, asked again each minute. Two answers within ten minutes of each other, and a third refusal, are taken
   as the login's end. An interrupted or revoked answer about a login a sign-in replaced while the helper ran is
-  dropped.
+  dropped. Only a refusal that a sign-in can fix counts: a harness that bills an API key it found (the driver's
+  `credential` line says `api-key`) is no refused token, and is never renewed or asked to sign in; its driver is held
+  until the person's next prompt, with the cause in the server's log. Paid extra usage is no refusal at all.
 - **The same request the CLI makes.** The helper reads the token endpoint and client id from the installed Claude CLI
   (its production OAuth settings: exactly one of each, on a Claude or Anthropic host, or it refuses with exit 17)
   and sends the CLI's refresh: `grant_type=refresh_token`, the refresh token, the client id and the grant's scopes.

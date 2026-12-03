@@ -970,6 +970,14 @@ void conversation_commands() {
     CHECK(store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(store.find(2)->info.contextEpoch == 0 && store.find(2)->transcript.empty());
     CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("No subscription bound") != std::string::npos);
+    // A harness's command that buys usage or turns extra usage on is answered here, never handed to the AI (Glenn,
+    // 2026-12-03: "Just don't allow *buying it* from inside nexus OK").
+    for (const char* buy : {"/extra-usage", "/upgrade max", "/Buy", "  /top-up 20"}) {
+        const std::size_t before = store.find(1)->transcript.size();
+        CHECK(send(buy) && store.find(1)->transcript.size() == before + 1);
+        CHECK(store.find(1)->transcript.back()->kind == EntryKind::Notice);
+        CHECK(store.find(1)->transcript.back()->text.starts_with("nexus never buys usage"));
+    }
     nexus::accounts::Registry registry;
     registry.accounts = {{"one", "codex"}, {"two", "claude"}, {"three", "claude"}};
     registry.ais = {{"ada", {"three", "two"}, "three"}, {"bea", {"one"}, "one"}};

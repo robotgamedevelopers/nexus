@@ -940,6 +940,13 @@ any prompt does, with no notice. The table is `_COMMANDS` in `policy/rules/clien
 window's `prompt_command` (which keeps the account reminder's Enter and the window's sign-in off a command) is its
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
+nexus uses the paid extra usage or credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't
+allow *buying it* from inside nexus OK"). A harness's own command that would buy usage, change a plan or turn extra
+usage on (`/upgrade`, `/extra-usage`, `/buy`, `/billing`, `/subscribe`, `/purchase`, `/top-up`, `/topup`; any case,
+any words after; `_PURCHASE_COMMANDS` in `server/conversation.star`) is answered by the server in every state with one
+notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings,
+outside nexus.", and is never sent to the AI or its harness (`sync_unit`).
+
 A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
 account commands (`/select`, `/account`) bind Enter and Command-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
