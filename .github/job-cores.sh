@@ -2,7 +2,7 @@
 # the machine's core count, TEST_JOBS, and ci.yml's opening comment says why): the runner's share of its host's cores,
 # NOVA_JOB_CORES, which each fleet runner exports, so that compiles sharing a host do not each ask for the whole
 # machine; the machine's core count where it is unset or not a positive integer. Prints the
-# number, and says on stderr (the step's log) which it used. Windows does the same in pwsh (ci.yml, windows).
+# number, and says on stderr (the step's log) which it used. Windows does the same in pwsh (windows.yml).
 cores=${NOVA_JOB_CORES:-}
 case "$cores" in
   '' | *[!0-9]* | 0*)

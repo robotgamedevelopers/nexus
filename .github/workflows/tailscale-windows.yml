@@ -99,7 +99,7 @@ jobs:
           }
           "NEXUS_GO_CACHES=$dir\go" >> $env:GITHUB_ENV
           "NEXUS_TAILSCALE_DOWNLOADS=$dir\downloads" >> $env:GITHUB_ENV
-          # Compiles use the runner's core share and tests the processor count, as ci.yml's windows job.
+          # Compiles use the runner's core share and tests the processor count, as windows.yml's windows job.
           $jobs = [Environment]::ProcessorCount
           $share = 0
           if ("$env:NOVA_JOB_CORES" -match '^[1-9][0-9]*$' -and [int]::TryParse($env:NOVA_JOB_CORES, [ref]$share)) {

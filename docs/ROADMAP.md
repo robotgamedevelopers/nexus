@@ -532,7 +532,8 @@ Parked until nexus is feature complete on macOS (Glenn, 2026-11-30). The client 
 | Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783) (later) | ❌ |
 | iOS depth: four findings from the 2026-11-30 audit, parked with the platform and not fixed: the in-app ssh's host key pinning, the test gate, and where and how the device's ssh key is kept (one task each) (later) | ❌ |
 | Bring Windows, iOS and watch back to per-pull-request CI and main pushes once nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: "Please punt on all platforms for the moment. We focus on releasing first with MacOS only."); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md "Parked platforms"). The macOS app and the Linux server are always supported and never parked. (later) | ❌ |
-| complete | 22% |
+| Windows: windows.yml back on every pull request inside its 2 minutes, warm on captain; the warm build now passes 2 minutes compiling Prax's Slang shaders, which MSBuild runs again on every build | ❌ |
+| complete | 21% |
 
 [Source data](roadmap.sexp)
 

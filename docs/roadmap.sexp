@@ -354,6 +354,7 @@
      ("win-watchdog-hooks" "Windows depth: a watchdog for a hung relay; keep the NEXUS_WSL_RELAY test hook out of shipping builds; show a notice when history requests are dropped; show a bubble for a message sent when nextAction()==0 (frame_host.cpp:779-783)" :later t)
      ("ios-ssh-edges" "iOS depth: four findings from the 2026-11-30 audit, parked with the platform and not fixed: the in-app ssh's host key pinning, the test gate, and where and how the device's ssh key is kept (one task each)" :later t)
      ("platforms-back" "Bring Windows, iOS and watch back to per-pull-request CI and main pushes once nexus is feature complete on macOS, not right after the first release (Glenn, 2026-11-30: \"Please punt on all platforms for the moment. We focus on releasing first with MacOS only.\"); parked to by-hand runs in ci.yml, ios.yml and cache-warm.yml, each job back inside the 2 minutes before it gates (docs/ci-tiers.md \"Parked platforms\"). The macOS app and the Linux server are always supported and never parked." :later t)
+     ("windows-per-pr" "Windows: windows.yml back on every pull request inside its 2 minutes, warm on captain; the warm build now passes 2 minutes compiling Prax's Slang shaders, which MSBuild runs again on every build")
      )
    :columns (("done" "done"))
    :cells (
@@ -384,13 +385,14 @@
      ("win-watchdog-hooks" "done" "t-win-watchdog-hooks")
      ("ios-ssh-edges" "done" "ios-ssh-edges")
      ("platforms-back" "done" "t-platforms-back")
+     ("windows-per-pr" "done" "t-windows-per-pr")
      ))
   (:id "t-watch-turn" :type :task :title "The watch's voice turn, modelled and bound to the code" :state :done
    :evidence ("watch/models/VoiceTurn.tla: ctest -L model tlc_watchapp_model_voice tlc_watchapp_witness_WVt*" "watch/tests/voice_walk.cpp, watch/models/VoiceTurnTrace.tla: ctest -L model tlc_watchapp_trace_voice_*" "watch/tests/core_test.cpp: ctest -L unit watch_unit_turn watch_unit_match watch_unit_capi" "watch/tests/speech.cmake: ctest -L functional watch_speech watch_speech_planted"))
   (:id "t-watch-relay" :type :task :title "The relay between watch and phone, modelled and bound to the code" :state :done
    :evidence ("watch/models/Relay.tla: ctest -L model tlc_watchapp_model_relay tlc_watchapp_witness_WRl*" "watch/tests/relay_walk.cpp, watch/models/RelayTrace.tla: ctest -L model tlc_watchapp_trace_relay_*" "watch/tests/core_test.cpp: ctest -L unit watch_unit_frames watch_unit_watchlink watch_unit_phone"))
   (:id "t-watch-app" :type :task :title "The watchOS app, built in CI and driven in the simulator" :state :done
-   :evidence (".github/workflows/ci.yml: job watch" "docs/watch.md: the simulator's end to end"))
+   :evidence (".github/workflows/watch.yml: job watch" "docs/watch.md: the simulator's end to end"))
   (:id "t-watch-phone" :type :task :title "The iPhone's side of the relay" :state :todo)
   (:id "t-watch-device" :type :task :title "The watch app on a real watch" :state :todo)
   ; Apple Watch, voice first (owner, 2026-12-03, live, pointing at Claude on Apple Watch): "So this is definitely my
@@ -986,7 +988,7 @@
   (:id "t-mail-tab" :type :task :title "Mail tab" :state :todo)
   (:id "t-social-tab" :type :task :title "Social tab" :state :todo)
   (:id "t-windows-wsl2" :type :task :title "Windows: native window to nexus-server in WSL2 through nexus-link-relay, tested across the boundary in CI; terminal tabs are WSL2 shells" :state :done
-   :evidence ("src/relay/relay_wire.h, src/relay/relay_life.h, src/relay/relay_port.h, src/link/relay_main.cpp" "tests/relay/relay_test.cpp: ctest -L unit relay_unit" "models/RelayLife.tla: ctest -L model tlc_relay_* (spec, eight reversed witnesses, tests/relay/relay_walk.cpp traces and three faulty walks rejected)" "tests/window/test_frame_host.cpp: ctest -L unit frame_host_unit (cutActionsAreShown)" "tests/link/link_unit.cpp: ctest -L unit link_unit (bootstrap_command_local)" "tests/relay/wsl2_link.cpp, tests/relay/wsl2_link.sh: .github/workflows/nightly.yml wsl2-link" ".github/workflows/ci.yml windows: nexus.exe at MSVC /W4 /WX" "tests/window/test_wsl2_terminal.cpp: .github/workflows/nightly.yml wsl2-terminal")
+   :evidence ("src/relay/relay_wire.h, src/relay/relay_life.h, src/relay/relay_port.h, src/link/relay_main.cpp" "tests/relay/relay_test.cpp: ctest -L unit relay_unit" "models/RelayLife.tla: ctest -L model tlc_relay_* (spec, eight reversed witnesses, tests/relay/relay_walk.cpp traces and three faulty walks rejected)" "tests/window/test_frame_host.cpp: ctest -L unit frame_host_unit (cutActionsAreShown)" "tests/link/link_unit.cpp: ctest -L unit link_unit (bootstrap_command_local)" "tests/relay/wsl2_link.cpp, tests/relay/wsl2_link.sh: .github/workflows/nightly.yml wsl2-link" ".github/workflows/windows.yml windows: nexus.exe at MSVC /W4 /WX" "tests/window/test_wsl2_terminal.cpp: .github/workflows/nightly.yml wsl2-terminal")
    :note "2026-11-25: Prax's Win32 lib/app compiles at the pin (87bcd16); what kept the window off Windows was nexus's own code at /W4 /WX, now fixed. mosh's transport, compiled unmodified, cannot run natively on Windows (its sender reads /dev/urandom for every datagram's chaff, src/crypto/prng.h), so the window's link runs as the Linux build inside WSL2 (nexus-link-relay) and the native window talks to it over wsl.exe's pipes: private to the two processes, no port, no key, no network setting. The Link and Reconnect models are unchanged: the relay's link is the window's link. The relays' life is models/RelayLife.tla, bound to RelayLife by trace: one relay at a time, a backoff of 1 s doubling to 10 s, the window's numbers across relays, and a relay that ends is a new link, as a new launch of the window is: its unacknowledged actions are cut, never sent again (nothing applied twice) and shown to the person, a message among them back in its tab. wsl2-link kills the relay across the real boundary and checks the window shows it, starts the next, and goes on. Not yet on Windows: attachment upload (ssh from Windows). 2026-12-02: drafts are kept across launches on Windows (src/tab_order.cpp, LockFileEx and MoveFileEx).")
   (:id "t-terminal-tabs" :type :task :title "Terminal tabs: a shell per tab after the AIs" :state :done
    :evidence ("tests/window/test_terminal.cpp" "tests/model: tlc_witness_add_before_ai, tlc_trace_faulty_close_rejected"))
@@ -1105,6 +1107,8 @@
   (:id "t-edge-3" :type :task :title "EDGE-3: nexus-ios-gate admits any argument and any NEXUS_ variable; admit only the exact command shapes and the variables the link sends" :state :todo)
   (:id "t-edge-4" :type :task :title "EDGE-4: the device's ssh key is a plain file that goes into backups; keep it in the Keychain, this device only" :state :todo)
   (:id "t-edge-18" :type :task :title "EDGE-18: the device's key file is written without O_NOFOLLOW, fchmod, a full-write loop or fsync; write it the way the journal writes" :state :todo)
+  (:id "t-windows-per-pr" :type :task :title "windows.yml per pull request inside 2 minutes" :state :todo
+   :note "2026-12-03: main builds again under MSVC /W4 (#803); cache-warm's windows-release green on both of captain's runners (run 47184427745). ci.yml's windows job, dispatched right after on a warm directory (run 47186302075), passed Prax's C++ libraries in 32 s, then compiled lib/draw's .slang shaders until the 2 minutes ran out. The likely cause, read from the code and not yet tried on captain: Prax's pr_slang writes its header with file(CONFIGURE), which leaves it untouched when unchanged; Ninja's restat takes that, MSBuild's timestamps do not, so the shaders compile on every build. The fix is Prax's (the fork, offered to pdoane/prax), then a pin. Until then the job is windows.yml, by hand only, so no pull request shows it skipped.")
   (:id "t-platforms-back" :type :task :title "Windows, iOS and watch back on per-pull-request CI after nexus is feature complete on macOS" :state :todo)
   (:id "t-real-isolation" :type :task :title "Real isolation: AIs, API-billed fleet workers and CI workers in a sandboxed microVM, VM or container (local hypervisor, or GCP or AWS)" :state :todo)
   (:id "t-sanitizers-fuzzing" :type :task :title "Sanitizers over every test program (derived, not listed), ThreadSanitizer, and fuzz targets for the hand-written parsers" :state :todo)
