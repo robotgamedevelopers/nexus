@@ -894,6 +894,11 @@ def handle(event, state, config):
         # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
         # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
         window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+        # This answer reads a draft whose first character is neither "/" nor whitespace only as "not empty" (every use
+        # of ui.draft below looks for a command at its start), so the window asks again for a keystroke into such a
+        # draft only when it starts or stops being one: typing never waits on these rules (Glenn, 2026-12-02: "every
+        # effect and sound should be triggered *immediately*"). A fork that reads more of the draft leaves it out.
+        window["draft_commands_only"] = all([c.startswith("/") for c in config.get("prompt_commands", _NEXUS_COMMANDS)])
         tabs = state.get("ui", {}).get("tabs", [])
         if config.get("centered_account_menu", False) or config.get("tab_labels"):
             window["tab_titles"] = [(t["label"][:1].upper() + t["label"][1:]) if t["kind"] == "ai" else config.get("tab_labels", {}).get(t["kind"], t["label"]) for t in tabs]

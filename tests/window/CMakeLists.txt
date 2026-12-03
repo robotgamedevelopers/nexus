@@ -73,6 +73,14 @@ if(NEXUS_WINDOW_LOGIC)
         add_test(NAME model_effort_keys_unit COMMAND nexus_model_effort_keys_tests)
         set_tests_properties(model_effort_keys_unit PROPERTIES LABELS unit)
 
+        # Typing never waits on the client rules (keystroke_rules_test.cpp): a plain keystroke runs no Starlark, a
+        # command draft and Enter's chords are decided as before. Pure logic.
+        add_executable(nexus_keystroke_rules_tests keystroke_rules_test.cpp)
+        target_compile_options(nexus_keystroke_rules_tests PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(nexus_keystroke_rules_tests PRIVATE nexus_view)
+        add_test(NAME keystroke_rules_unit COMMAND nexus_keystroke_rules_tests)
+        set_tests_properties(keystroke_rules_unit PROPERTIES LABELS unit)
+
         # The reading features' logic: quotes, bus lines, the find bar's matches (reading_test.cpp). Pure logic.
         add_executable(nexus_reading_tests reading_test.cpp)
         target_compile_options(nexus_reading_tests PRIVATE ${NEXUS_WARNINGS})

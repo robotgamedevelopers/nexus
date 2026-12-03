@@ -231,6 +231,13 @@ Windows the handover is the same, over an inherited pipe and the old window's pr
 pair. Not supported on iOS yet, where it says so.
 
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
+`draft_commands_only: true` says the answer reads a `draft` whose first character is neither `/` nor whitespace
+only as "not empty": the window then asks `app.window` again for a keystroke into such a draft only when the draft
+starts or stops being one, so typing plain text runs no Starlark and never waits on the rules (Glenn, 2026-12-02:
+"every effect and sound should be triggered *immediately*"). A draft that starts with `/` or whitespace is asked
+about on every keystroke. The stock rules return it unless a `prompt_commands` entry does not start with `/`; a fork
+that reads more of the draft leaves it out, and every keystroke is asked about as before (`keystroke_rules_unit`).
+Enter, Command-Enter and Command-Shift-Enter are decided on the press by `app.prompt_key`, as ever.
 The prompt handler receives `signed_out` and can return `clear_local` to clear the active
 AI's visible history and draft. The window can bind a key to `["replace_draft", text]`.
 The stock Tab binding derives its completions from `ui.catalog.models` and `ui.model`.
