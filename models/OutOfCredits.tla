@@ -585,6 +585,10 @@ HeldRunsNothing == pending => ~open
 \* ever: the person's turns, not the stated wait.
 HeldDeliversAfterWait == due ~> (~due \/ held \/ pending)
 
+\* The stated wait's liveness on a smaller instance (OutOfCreditsWaitLive.cfg, under its time cap): no lookup in flight
+\* and no model limit, parts the wait never touches and whose own properties the full spec checks.
+WaitInstance == flying = {} /\ ~pending
+
 \* Bounds for TLC: the counters stop where a broken mode has already shown itself.
 Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3
 
