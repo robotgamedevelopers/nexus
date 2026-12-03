@@ -43,6 +43,7 @@
 #include "credits_bubble.h"
 #include "reply_images.h"
 #include "cursor.h"
+#include "device_facts.h"
 #include "finger_scroll.h"
 #include "hitch.h"
 #include "model.h"
@@ -431,6 +432,8 @@ struct VoicePanel {
 
 struct View {
     WindowCalendar calendar;
+    // What this device is and what its system shows (device_facts.h): set by the build, and by a test to each value.
+    DeviceFacts device = buildDeviceFacts();
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> connectingFont{nullptr, prTextFontRelease};
     std::unique_ptr<PrTextFont, decltype(&prTextFontRelease)> clockFont{nullptr, prTextFontRelease};
     std::function<void(const Chirp&)> playChirp;

@@ -7384,7 +7384,8 @@ struct Builder {
             prJsonWriterKey(w, sv(key)); prJsonWriterNumber(w, value);
         }
         prJsonWriterEndObject(w);
-        if (view.calendar.valid) {
+        // No clock where the system shows one (DeviceFacts::systemShowsClock): the policy draws none (clock_text "").
+        if (view.calendar.valid && !view.device.systemShowsClock) {
             prJsonWriterKey(w, sv("clock"));
             prJsonWriterBeginObject(w);
             const auto number = [&](const char* key, int value) {
