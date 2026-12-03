@@ -68,6 +68,11 @@ export function nativeBusStatus(query: BusStatus) {
 }
 
 const busId = /^\d+-\d+$/u;
+// A subject is one line (src/sync/bus_envelope.h; the server refuses any other): tools.json's pattern refuses the
+// control characters (C0, DEL, C1), and these the line and paragraph separators, which no pattern can name for every
+// harness (Go's regexp has no \u escape, and the SDK writes them back as \u2028 and \u2029).
+const separator = /[\u2028\u2029]/u;
+const notOneLine = {isError: true, content: [{type: 'text' as const, text: 'A subject is one line, with no control characters.'}]};
 
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
     return tool(...served('nexus_bus_send'),
@@ -75,6 +80,7 @@ export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSe
             // As tools.json's nexus_bus_send allows: an AI of this nexus by its name or as nexus/<name>, or an AI
             // outside nexus in the sending AI's bus roster; the server decides which, and refuses any other.
             const args = raw as unknown as PeerMessage;
+            if (separator.test(args.subject)) return notOneLine;
             const timed = args.at !== undefined || args.in !== undefined;
             if (args.key !== undefined && !timed)
                 return {isError: true, content: [{type: 'text' as const, text: 'A key names a timed message; give at or in with it.'}]};
@@ -106,6 +112,7 @@ export function busSendTool(grant: string) {
     return tool(...served('nexus_bus_send.peer'),
         async raw => {
             const {to, subject, body, reply_to} = raw as unknown as PeerMessage;
+            if (separator.test(subject)) return notOneLine;
             const home = homedir();
             const result = await new Promise<string>((resolve, reject) => {
                 const child = spawn(join(home, '.local/bin/nova-secrets'), ['exec', '--only', 'NOVA_BUS_PASSWORD', '--',

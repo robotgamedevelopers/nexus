@@ -1597,17 +1597,20 @@ void test('a malformed, duplicate or late server line, or a malformed secret lin
     assert.equal(late.host.exitCode, 3);
 });
 
-void test('a bus subject is one line, with no control characters, in both send tools', () => {
-    const send: NativeSend = () => Promise.resolve({receipt: '', error: ''});
-    const schemas = [nativeBusTool(send).inputSchema, busSendTool('ada@127.0.0.1:6379').inputSchema] as unknown as
-        Record<string, {safeParse(v: unknown): {success: boolean}}>[];
-    for (const schema of schemas) {
-        for (const subject of ['Review', 'Re: the build — ok', 'x'.repeat(4096)])
+void test('a bus subject is one line, with no control characters, in both send tools', async () => {
+    const sent: unknown[] = [];
+    const send: NativeSend = args => { sent.push(args); return Promise.resolve({receipt: '', error: ''}); };
+    for (const t of [nativeBusTool(send), busSendTool('ada@127.0.0.1:6379')]) {
+        const schema = t.inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}}>;
+        for (const subject of ['Review', 'Re: the build \u2014 ok', 'x'.repeat(4096)])
             assert.ok(schema['subject']?.safeParse(subject).success, subject);
-        for (const subject of ['two\nlines', 'a\rb', 'tab\there', 'bell\u0007', 'del\u007f', 'c1\u0085', 'ls ',
-            'ps ', '', 'x'.repeat(4097)])
+        for (const subject of ['two\nlines', 'a\rb', 'tab\there', 'bell\u0007', 'del\u007f', 'c1\u0085', '', 'x'.repeat(4097)])
             assert.ok(!schema['subject']?.safeParse(subject).success, JSON.stringify(subject));
+        // The line and paragraph separators: refused by the tool itself, before anything is sent (src/bus-sender.ts).
+        for (const subject of ['ls\u2028', 'ps\u2029'])
+            assert.ok((await t.handler({to: 'ada', subject, body: 'b'}, {})).isError, JSON.stringify(subject));
     }
+    assert.deepEqual(sent, []);
 });
 
 void test('a reply to a nova-bus id goes back over the nova-bus, or natively with the id in the text', async () => {
