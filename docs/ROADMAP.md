@@ -121,7 +121,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | HDR and wide gamut: the window asks Prax for its HDR swap chain (half floats, extended sRGB, EDR, gamut-mapped to the display) once Prax's display pass keeps alpha for a see-through window, and once nexus draws colours past sRGB or brighter than SDR white (later) | ❌ |
 | The window reconnects by itself when its server stops or is replaced, and after a crash, with no message and the state cursor grey meanwhile; it names itself (--client) and resends from its first unacknowledged action (--next) | ✅ |
 | Not planned for now: headings, code blocks, rules and tables drawn in the prompt as typed; the prompt draws only the basic inline styles (Glenn, 2026-12-01: "I really don't need full markup." "I was just hoping for the basics, bold, cursive etc.") (later) | ❌ |
-| complete | 66% |
+| v1.0: a goal is the harness's own where it has one, the text every five minutes only where it has none, and the goal shown is one the AI has (Glenn, 2026-12-02: "This is also v1.0") | ❌ |
+| complete | 64% |
 
 [Source data](roadmap.sexp)
 
