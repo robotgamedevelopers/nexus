@@ -386,6 +386,7 @@ struct Outlined {
 
 // The stack level a node takes, if it is positioned with one.
 std::optional<int32_t> level(const Window& w, PrLayoutNode node) {
+    if (!(prLayoutNodeKind(w.tree, node) & PrLayoutNodeKindFlag_Box)) return std::nullopt;   // text: no style of its own
     const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
     const auto box = prLayoutBoxStyleRecord(w.tree, record.groups[PrLayoutGroup_Box]);
     if (box.position == PrLayoutPosition_Static || !box.zIndexed) return std::nullopt;
