@@ -1493,7 +1493,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 // and the next /usage shows what it found.
                 // Any signed-in subscription is handed over, as before; the server answers at once for one that has
                 // no lookup (Server::usageCommand).
-                if (usable(row->name)) checks_.ask(row->name, creditsNow());
+                if (signedIn_.contains(row->name)) checks_.ask(row->name, creditsNow());
                 const auto sample = quota_.find(row->name);
                 if (sample == quota_.end() || sample->second.empty()) {
                     state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});
