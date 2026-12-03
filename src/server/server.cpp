@@ -145,6 +145,12 @@ std::string errnoText(const std::string& what) {
     return what + ": " + std::strerror(errno);
 }
 
+// claudeOwnEmail with the server's own environment: CLAUDE_CONFIG_DIR when it is set, else the server's home.
+std::string ownClaudeEmailNow(const std::string& home) {
+    const char* configDir = std::getenv("CLAUDE_CONFIG_DIR");
+    return claudeOwnEmail(home, configDir != nullptr ? configDir : "");
+}
+
 // The digest of an account's stored verified Claude login (empty: none): only to tell whether it changed.
 std::string verifiedStoreDigest(const std::string& accountDir) {
     std::ifstream file(accountDir + "/verified-claude.json", std::ios::binary);
@@ -838,6 +844,9 @@ bool Server::restoreAll(std::string* why) {
     hub_->identityWith([logins = paths_.accounts](const accounts::Account& a) {
         return a.provider == "claude" ? verifiedClaudeEmail(logins + "/" + a.name) : std::string();
     });
+    // This machine's own Claude login's email, for the row of the account it is (Hub::shownEmail): read at start and at
+    // each config load, never while serving a frame.
+    hub_->ownClaudeEmail(ownClaudeEmailNow(paths_.home));
     // A login lost: ask in the window only when a paste can fix it, saying why (server/login_life.h loginAsk).
     hub_->loginsWith([logins = paths_.accounts](const accounts::Account& a) {
         if (a.requiresVerifiedEmail()) return sync::Hub::LoginAsk{false, "Sign in to " + a.email + " in nexus to verify this account."};
@@ -1670,6 +1679,7 @@ void Server::configApply(int fd, const std::string& request) {
     if (ok) {
         const bool reload = request == "config reload";
         config_->applying(reload);   // only a reload commits over the working files: they are what it applies
+        hub_->ownClaudeEmail(ownClaudeEmailNow(paths_.home));
         ok = hub_->applyAccounts(next, message, &lines);
         nextBusRefresh_ = 0;
         if (ok && probes_) {        // what changed shows checking now, and its checks start

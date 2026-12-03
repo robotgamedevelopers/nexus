@@ -1568,6 +1568,69 @@ void hub_notice_once() {
     CHECK(s.store.find(1)->transcript.size() == entries + 3);
 }
 
+// The window's account rows: each account by its email. A Claude account with no email in accounts.json shows this
+// machine's own Claude login's (Hub::ownClaudeEmail, read from Claude Code's config) when it is the only Claude account
+// without one: a machine with one account shows one row, its email. Display only: accounts.json is not changed.
+void hub_own_email() {
+    store::MemFs fs;
+    server::DurableStore store;
+    std::string why;
+    CHECK(store.open(fs, "store", &why));
+    Responder responder;
+    sync::Hub hub(store, sync::Limits{}, &responder);
+    sync::Action ensure;
+    ensure.kind = sync::ActionKind::Ensure;
+    ensure.aiName = "f";
+    hub.apply(ensure, &why);
+    const auto rows = [&] {
+        for (const sync::ServerAI& ai : hub.state().ais())
+            if (ai.name == "f") return ai.accounts;
+        return std::vector<sync::AccountChoice>{};
+    };
+    accounts::Registry one;
+    one.accounts = {accounts::Account{"main", "claude"}};
+    one.ais = {accounts::AI{"f", {"main"}, "main"}};
+    CHECK(hub.useAccounts(one, nullptr).empty());
+    CHECK(rows().size() == 1 && rows()[0].name == "main" && rows()[0].email.empty());
+    hub.ownClaudeEmail("user@example.com");
+    CHECK(rows().size() == 1 && rows()[0].name == "main" && rows()[0].email == "user@example.com");
+    CHECK(hub.accounts()->account("main")->email.empty() && !hub.accounts()->account("main")->requiresVerifiedEmail());
+    // The session on it shows the same (its primary choice).
+    for (const sync::SessionId id : store.ids()) {
+        const auto* s = hub.state().find(id);
+        CHECK(s != nullptr && (!s->info.primaryAccount || s->info.primaryAccount->email == "user@example.com"));
+    }
+    // An email of its own is shown as it is.
+    accounts::Registry own = one;
+    own.accounts[0].email = "set@example.com";
+    CHECK(hub.useAccounts(own, nullptr).empty());
+    CHECK(rows().size() == 1 && rows()[0].email == "set@example.com");
+    // Two Claude accounts without an email: whose login it is cannot be told, and neither shows it.
+    accounts::Registry two;
+    two.accounts = {accounts::Account{"main", "claude"}, accounts::Account{"spare", "claude"}};
+    two.ais = {accounts::AI{"f", {"main", "spare"}, "main"}};
+    CHECK(hub.useAccounts(two, nullptr).empty());
+    CHECK(rows().size() == 2 && rows()[0].email.empty() && rows()[1].email.empty());
+    // One with that email already: it is that one's, and the other shows none.
+    two.accounts[1].email = "USER@example.com";
+    CHECK(hub.useAccounts(two, nullptr).empty());
+    CHECK(rows().size() == 2 && rows()[0].email.empty() && rows()[1].email == "USER@example.com");
+    // Another email beside it: the one without shows this machine's.
+    two.accounts[1].email = "other@example.com";
+    CHECK(hub.useAccounts(two, nullptr).empty());
+    CHECK(rows()[0].email == "user@example.com" && rows()[1].email == "other@example.com");
+    // Never another provider's account.
+    accounts::Registry other;
+    other.accounts = {accounts::Account{"main", "codex"}};
+    other.ais = {accounts::AI{"f", {"main"}, "main"}};
+    CHECK(hub.useAccounts(other, nullptr).empty());
+    CHECK(rows().size() == 1 && rows()[0].email.empty());
+    // No login on this machine: nothing to show.
+    CHECK(hub.useAccounts(one, nullptr).empty());
+    hub.ownClaudeEmail("");
+    CHECK(rows().size() == 1 && rows()[0].email.empty());
+}
+
 // An older window (format 4, from before sign-ins) and a newer server: with only such windows linked, an account is
 // asked for by a paste, as before sign-ins (AGENTS.md, models/SignIn.tla FallBack). Since 2026-12-01 the server refuses
 // such a window at its Hello (kMinPeer 6), so no link of it ever reaches the hook; the hook is driven directly here.
@@ -2130,7 +2193,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_restart_no_card", hub_restart_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_own_email", hub_own_email}, {"hub_restart_no_card", hub_restart_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

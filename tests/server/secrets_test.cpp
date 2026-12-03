@@ -1063,6 +1063,22 @@ void files_disk() {
 void logins() {
     using server::LoginSeen;
     using server::kDayMs;
+    // This machine's own Claude login's email, read from Claude Code's global config (claudeOwnEmailIn): the address
+    // alone, and only one that looks like one.
+    CHECK(server::claudeOwnEmailIn(R"({"numStartups":3,"oauthAccount":{"accountUuid":"u","emailAddress":"user@example.com",)"
+                                   R"("organizationName":"o"},"projects":{}})") == "user@example.com");
+    CHECK(server::claudeOwnEmailIn(R"({"numStartups":3})").empty());                          // never signed in
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":""}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":"no-at-sign"}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":"a b@example.com"}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":"@example.com"}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":7}})").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"emailAddress":"user@example.com"})").empty());       // not the login's
+    CHECK(server::claudeOwnEmailIn("{not json").empty() && server::claudeOwnEmailIn("").empty());
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":")" + std::string(250, 'a') +
+                                   R"(@b.c"}})").size() == 254);                               // 254 bytes: kept
+    CHECK(server::claudeOwnEmailIn(R"({"oauthAccount":{"emailAddress":")" + std::string(251, 'a') +
+                                   R"(@b.c"}})").empty());                                     // past 254 bytes
     const server::LoginTerm claude = server::loginTerm("claude");
     CHECK(claude.lifetimeMs == 365 * kDayMs && !claude.renewable && holds(claude.makeNew, "claude setup-token"));
     CHECK(server::loginTerm("other").lifetimeMs == 0);
@@ -1308,6 +1324,23 @@ void login_files() {
     std::filesystem::create_symlink(dir / "elsewhere", path);
     seen = server::inspectLogin(path);
     CHECK(seen.file == LoginSeen::File::Unusable && holds(seen.problem, "symbolic link") && !leaks(seen.problem));
+    // This machine's own Claude login's email: Claude Code's global config in the home, or in CLAUDE_CONFIG_DIR.
+    const auto own = dir / "own-home";
+    std::filesystem::create_directories(own / "config");
+    const auto writeConfig = [&](const std::filesystem::path& file, std::string_view body) {
+        const int fd = ::open(file.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        CHECK(fd >= 0 && ::write(fd, body.data(), body.size()) == static_cast<ssize_t>(body.size()));
+        CHECK(::close(fd) == 0);
+    };
+    CHECK(server::claudeOwnEmail(own.string(), "").empty());                    // no Claude Code here
+    writeConfig(own / ".claude.json", R"({"oauthAccount":{"emailAddress":"home@example.test"}})");
+    CHECK(server::claudeOwnEmail(own.string(), "") == "home@example.test");
+    writeConfig(own / "config" / ".claude.json", R"({"oauthAccount":{"emailAddress":"dir@example.test"}})");
+    CHECK(server::claudeOwnEmail(own.string(), (own / "config").string()) == "dir@example.test");
+    CHECK(server::claudeOwnEmail("relative", "").empty() && server::claudeOwnEmail("", "").empty());
+    std::filesystem::rename(own / ".claude.json", own / "real.json");
+    std::filesystem::create_symlink(own / "real.json", own / ".claude.json");
+    CHECK(server::claudeOwnEmail(own.string(), "").empty());                    // a link is not Claude Code's file
     std::filesystem::remove_all(dir);
 }
 #endif
