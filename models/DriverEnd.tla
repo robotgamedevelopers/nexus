@@ -88,7 +88,7 @@ Start(p) ==
 
 \* A job leaves the driver's group (setsid), leading a group of its own.
 Lead(p) ==
-    /\ drv = "running" /\ p \in attached \cap Jobs \ led
+    /\ drv = "running" /\ p \in (attached \cap Jobs) \ led
     /\ led' = led \cup {p}
     /\ UNCHANGED <<drv, started, live, attached, seen, known, turn, srv, cut, hit>>
 
@@ -108,7 +108,7 @@ LookNow == (seen \cap live) \cup attached
 \* The jobs after a look: each one taken before that still runs, and each attached job leading its group now ("first_sight":
 \* only among those the look sees for the first time).
 KnownNow ==
-    (known \cap LookNow) \cup (attached \cap led \ (IF Bug = "first_sight" THEN seen ELSE {}))
+    (known \cap LookNow) \cup ((attached \cap led) \ (IF Bug = "first_sight" THEN seen ELSE {}))
 
 Look ==
     /\ drv = "running" /\ Bug # "group_only"
@@ -141,7 +141,7 @@ Ending(before, jobs) ==
 End == drv = "running" /\ IF Bug = "group_only" THEN Ending({}, {}) ELSE Ending(LookNow, KnownNow)
 
 \* It dies by itself: only the last look's set and its verdicts (assumed whole: every job leading its group taken).
-Crash == drv = "running" /\ attached \subseteq seen /\ attached \cap led \subseteq known /\ Ending(seen, known)
+Crash == drv = "running" /\ attached \subseteq seen /\ (attached \cap led) \subseteq known /\ Ending(seen, known)
 
 \* The grace has passed: SIGKILL for every target that still runs.
 Sweep ==
