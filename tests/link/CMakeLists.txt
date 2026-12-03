@@ -165,6 +165,14 @@ add_dependencies(server_home nexus-server)
 add_test(NAME server_home_functional COMMAND server_home ${server} /tmp/nexus-home-${build_hash})
 set_tests_properties(server_home_functional PROPERTIES LABELS functional TIMEOUT 60)
 
+# The time at the start of every line of server.log (src/server/log_stamp.h), the server's own and a driver's, in the
+# real nexus-server started as `new` starts it (tests/link/server_log.cpp).
+add_executable(server_log server_log.cpp)
+target_compile_options(server_log PRIVATE ${warnings})
+add_dependencies(server_log nexus-server)
+add_test(NAME server_log_functional COMMAND server_log ${server} /tmp/nexus-log-${build_hash})
+set_tests_properties(server_log_functional PROPERTIES LABELS functional TIMEOUT 60)
+
 # The store's lock in the real nexus-server: servers raced on one store, `new` raced, the holder killed with SIGKILL,
 # and `store check` beside a running server (tests/link/server_lock.cpp). HOME is the test's own directory.
 add_executable(server_lock server_lock.cpp)

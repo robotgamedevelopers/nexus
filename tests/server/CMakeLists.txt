@@ -1036,6 +1036,15 @@ foreach(group state units lifecycle handover_stop rollback dual_fail crash unrea
     set_tests_properties(supervision_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
 
+# The time at the start of every line of server.log (src/server/log_stamp.h): unit, time an argument.
+add_executable(log_stamp_test log_stamp_test.cpp)
+target_link_libraries(log_stamp_test PRIVATE nexus_supervision)
+target_compile_options(log_stamp_test PRIVATE ${warnings})
+foreach(group format lines)
+    add_test(NAME log_stamp_unit_${group} COMMAND log_stamp_test ${group})
+    set_tests_properties(log_stamp_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+
 if(NOT WIN32)
     add_executable(supervision_functional supervision_functional.cpp)
     target_link_libraries(supervision_functional PRIVATE nexus_supervision nexus_handover nexus_builds nexus_store)
