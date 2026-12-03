@@ -2,12 +2,15 @@
 // synthesizer. Built with ARC. Each callback the OS makes, on whatever thread, only posts an event to the inbox.
 
 #include "voice/speech.h"
+#include "voice/audio_session.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 #import <Speech/Speech.h>
 
 #include <atomic>
+#include <cstdio>
+#include <memory>
 
 using nexus::voice::SpeechEvent;
 using nexus::voice::SpeechInbox;
@@ -16,6 +19,7 @@ using nexus::voice::SpeechInbox;
 @property(nonatomic, assign) SpeechInbox* inbox;
 @property(nonatomic, strong) AVSpeechSynthesizer* synthesizer;
 @property(nonatomic, strong) AVSpeechUtterance* current;
+@property(nonatomic, copy) void (^finished)(AVSpeechUtterance* utterance);   // on the delegate's thread
 @end
 
 @implementation NexusSpeechVoice
@@ -24,6 +28,7 @@ using nexus::voice::SpeechInbox;
     // Only the utterance last asked for: one stopped (stopSpeaking) is the turn's own doing, and one replaced since
     // must not end the next early.
     if (utterance == self.current) self.inbox->post({SpeechEvent::Kind::Spoken, true});
+    if (self.finished) self.finished(utterance);
 }
 @end
 
@@ -80,15 +85,34 @@ public:
         voice_.synthesizer = [[AVSpeechSynthesizer alloc] init];
         voice_.synthesizer.delegate = voice_;
         engine_ = [[AVAudioEngine alloc] init];
+        // The utterance last asked for finished: the voice no longer speaks, and the session goes back to mixing
+        // (audio_session.h), on the speech's queue as every change of the session is.
+        dispatch_queue_t queue = queue_;
+        __weak NexusSpeechVoice* weakVoice = voice_;
+        AppleSpeech* self_ = this;
+        auto alive = alive_;
+        voice_.finished = ^(AVSpeechUtterance* utterance) {
+            dispatch_async(queue, ^{
+                if (!*alive || weakVoice == nil || utterance != weakVoice.current) return;
+                weakVoice.current = nil;
+                self_->speaking_ = false;
+                self_->settle();
+            });
+        };
     }
 
     // Every call runs on the speech's own serial queue, in order: starting the audio session and the engine takes the
     // OS hundreds of milliseconds, and no frame waits on audio (speech.h). The destructor waits for what is queued.
     ~AppleSpeech() override {
+        voice_.finished = nil;
         dispatch_sync(queue_, ^{
             stopAudio();
             [task_ cancel];
             [voice_.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+            listening_ = speaking_ = false;
+            settle();
+            *alive_ = false;    // a block the OS queues after this finds the speech gone
+            ++*generation_;     // and a recognizer's late result is a replaced listen's
         });
     }
 
@@ -128,12 +152,15 @@ private:
         [task_ cancel];
         task_ = nil;
         stopAudio();
-        const unsigned generation = ++generation_;
+        const unsigned generation = ++*generation_;
+        listening_ = false;
         SFSpeechRecognizer* recognizer = recognizerFor(locale_);
         if (auto why = unavailable(recognizer, locale_); !why.empty()) {
+            settle();
             inbox_.post({SpeechEvent::Kind::Failed, false, why});
             return;
         }
+        listening_ = true;
         NSError* error = nil;
 #if TARGET_OS_IOS || TARGET_OS_WATCH
         AVAudioSession* session = [AVAudioSession sharedInstance];
@@ -141,6 +168,8 @@ private:
                           options:AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionAllowBluetoothHFP
                             error:&error] ||
                 ![session setActive:YES withOptions:0 error:&error]) {
+            listening_ = false;
+            settle();
             inbox_.post({SpeechEvent::Kind::Failed, false, "The microphone could not start: " +
                 utf8(error.localizedDescription) + ". Close any app recording audio, then tap the microphone again."});
             return;
@@ -153,6 +182,8 @@ private:
         AVAudioInputNode* input = engine_.inputNode;
         AVAudioFormat* format = [input outputFormatForBus:0];
         if (format.sampleRate <= 0 || format.channelCount == 0) {
+            listening_ = false;
+            settle();
             inbox_.post({SpeechEvent::Kind::Failed, false,
                 "No microphone is available. Connect one (or allow it in Settings), then tap the microphone again."});
             return;
@@ -165,23 +196,39 @@ private:
         [engine_ prepare];
         if (![engine_ startAndReturnError:&error]) {
             stopAudio();
+            listening_ = false;
+            settle();
             inbox_.post({SpeechEvent::Kind::Failed, false, "The microphone could not start: " +
                 utf8(error.localizedDescription) + ". Tap the microphone to try again."});
             return;
         }
         SpeechInbox* inbox = &inbox_;
-        std::atomic<unsigned>* current = &generation_;
+        std::shared_ptr<std::atomic<unsigned>> current = generation_;   // shared: the handler may outlive this
+        dispatch_queue_t queue = queue_;
+        AppleSpeech* self_ = this;
+        auto alive = alive_;
+        // A listen that ends by itself (its final result, or a failure) lets the microphone go and the session mix
+        // again, as a stop does.
+        auto ended = ^{
+            dispatch_async(queue, ^{
+                if (!*alive || current->load() != generation || !self_->listening_) return;
+                self_->stopAudio();
+                self_->listening_ = false;
+                self_->settle();
+            });
+        };
         task_ = [recognizer recognitionTaskWithRequest:request
                                          resultHandler:^(SFSpeechRecognitionResult* result, NSError* failed) {
             if (current->load() != generation) return; // a listen since replaced this one
             if (result != nil) {
                 inbox->post({SpeechEvent::Kind::Heard, bool(result.isFinal),
                     utf8(result.bestTranscription.formattedString)});
-                if (result.isFinal) return;
+                if (result.isFinal) return ended();
             }
             if (failed != nil) {
                 if (silence(failed)) inbox->post({SpeechEvent::Kind::Heard, true, std::string()});
                 else inbox->post({SpeechEvent::Kind::Failed, false, failure(failed)});
+                ended();
             }
         }];
     }
@@ -189,9 +236,12 @@ private:
     void stopNow() {
         stopAudio();
         [request_ endAudio]; // the recognizer gives its final result through the task's handler
+        listening_ = false;
+        settle();
     }
 
     void speakNow(const std::string& say) {
+        speaking_ = true;
 #if TARGET_OS_IOS || TARGET_OS_WATCH
         NSError* error = nil;
         AVAudioSession* session = [AVAudioSession sharedInstance];
@@ -207,6 +257,27 @@ private:
     void quietNow() {
         voice_.current = nil;
         [voice_.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        speaking_ = false;
+        settle();
+    }
+
+    // With the voice neither listening nor speaking (audio_session.h), the session goes back to the window's: ambient,
+    // let go with the other apps told, so their music resumes and the next cue mixes with it. A refusal is said once.
+    void settle() {
+#if TARGET_OS_IOS || TARGET_OS_WATCH
+        if (voice::audioSessionFor(listening_, speaking_) != voice::AudioSessionMode::Ambient) return;
+        NSError* error = nil;
+        AVAudioSession* session = [AVAudioSession sharedInstance];
+        const bool ambient = [session setCategory:AVAudioSessionCategoryAmbient error:&error];
+        const bool released = ambient &&
+            [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&error];
+        if (!released && !settleSaid_) {
+            settleSaid_ = true;
+            std::fprintf(stderr, "nexus: voice: the audio session did not go back to mixing with other apps (%s); "
+                "a sound may pause what another app plays until nexus is opened again\n",
+                utf8(error.localizedDescription).c_str());
+        }
+#endif
     }
 
     void stopAudio() {
@@ -221,8 +292,12 @@ private:
     AVAudioEngine* engine_ = nil;
     SFSpeechAudioBufferRecognitionRequest* request_ = nil;
     SFSpeechRecognitionTask* task_ = nil;
-    std::atomic<unsigned> generation_{0};
+    std::shared_ptr<std::atomic<unsigned>> generation_ = std::make_shared<std::atomic<unsigned>>(0);
     bool tapped_ = false;
+    bool listening_ = false, speaking_ = false;     // the voice's state, on queue_ (audio_session.h)
+    bool settleSaid_ = false;
+    // False once the destructor has run on queue_: a block queued after reaches nothing of this (only on queue_).
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     dispatch_queue_t queue_ = nil;
 };
 
