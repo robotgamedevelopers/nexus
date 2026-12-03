@@ -69,7 +69,7 @@ def project_lines(project):
         return ""
     return (f"\n\nYour assigned project is {project}: use the nexus_project project_shell tool there for files, Git, "
             "builds and tests. The workspace and command directory Antigravity names (a room/project-... folder) is "
-            "Nexus's configuration room, not your project: never read or write files there.")
+            "nexus's configuration room, not your project: never read or write files there.")
 
 
 def write_project_agents(config, mcp=None, *, instructions=None, project=None):
