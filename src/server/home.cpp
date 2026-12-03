@@ -27,6 +27,14 @@ bool serverHome(const char* home, std::string* resolved, std::string* top, std::
     return true;
 }
 
+std::string pushGuardNotice(const std::string& place, const std::function<bool(const std::string& path)>& exists) {
+    if (exists(place)) {
+        return {};
+    }
+    return "nexus-server: no push guard is installed at " + place + " (a directory, or a link to one, holding "
+        "git-hooks/; docs/security.md, \"The push guard\"): every AI's git runs without it";
+}
+
 std::string oldLayoutRefusal(const std::string& top, const std::string& dir,
                              const std::function<bool(const std::string& path)>& exists) {
     if (top.empty()) {

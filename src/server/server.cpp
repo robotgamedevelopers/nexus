@@ -690,6 +690,14 @@ bool Server::restoreAll(std::string* why) {
         std::fprintf(stderr, "nexus-server: this machine has no name (gethostname failed, and the config sets no "
             "machine), so no AI's instance runs here; set `machine <name>` in %s\n", paths_.config.c_str());
     }
+    // Once per server, not once per AI start (docs/security.md, "The push guard"): the launcher is silent about it.
+    {
+        const std::string notice = pushGuardNotice(paths_.home + "/.nexus/server/push-guard", [](const std::string& p) {
+            std::error_code ec;
+            return std::filesystem::exists(p, ec);
+        });
+        if (!notice.empty()) std::fprintf(stderr, "%s\n", notice.c_str());
+    }
     machine_ = machine;
     host_ = host;
     probes_ = std::make_unique<health::Probes>(health::posixProbes());

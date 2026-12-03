@@ -86,5 +86,7 @@ one, holding `git-hooks/`), and the launcher every AI's driver line runs through
 (`GIT_CONFIG_COUNT` and its pairs). The Claude driver passes it to Claude's commands; the Codex, Antigravity, Grok and
 Muse drivers give it to the AI's walled shell and to Codex's shell after the GitHub grant's own settings, with the
 guard's directory (its hooks and the programs and rules they run) readable in the wall. With nothing installed there,
-the AI starts as before and the server log says, at each start, that no push guard is installed and where it goes; a
-guard another user owns or could change refuses the start.
+the AI starts as before and the server log says, once at the server's start, that no push guard is installed and where
+it goes; a guard another user owns or could change refuses the start. Placing it is an operator step: neither
+`nexus-server install` nor `tools/nexus-deploy-main` creates `~/.nexus/server/push-guard`, and the fleet's `push-guard`
+play writes the hooks for each seat login's own git (`~/.config/nova-fleet`, `core.hooksPath`), not this directory.

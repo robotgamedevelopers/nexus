@@ -261,7 +261,8 @@ class PersonalPolicy(unittest.TestCase):
                 run = launch(harness)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertEqual(json.loads(run.stdout.splitlines()[-1]), inherited)
-                self.assertIn("no push guard is installed at " + str(home / ".nexus/server/push-guard"), run.stderr)
+                # The server says it once at its start (pushGuardNotice); the launcher runs per AI start and is silent.
+                self.assertNotIn("push guard", run.stderr)
         (home / ".nexus/server").mkdir(parents=True, exist_ok=True)
         (home / ".nexus/server/push-guard").symlink_to(installed)
         for harness in harnesses:
