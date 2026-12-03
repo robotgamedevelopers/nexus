@@ -119,7 +119,7 @@ export type DriverMessage =
     | { kind: 'session'; id: string }
     | { kind: 'text'; turn: number; delta: string }
     | { kind: 'quota'; minutes: number; used_percent: number; model?: string }
-    | { kind: 'child-agents'; count: number }
+    | { kind: 'child-agents'; count: number; labels?: string[] }
     // The harness is doing work of its own, or will wake the AI, with no Nexus turn open (an older server skips it).
     | { kind: 'busy'; busy: boolean }
     // What Claude said of its own goal (docs/goals.md, "Per harness"): set, cleared (or met), or refused with its words.

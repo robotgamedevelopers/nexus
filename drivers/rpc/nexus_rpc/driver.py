@@ -308,6 +308,16 @@ class Rpc:
                 return msg["result"]
 
 
+# Every control character (C0, DEL, C1) and line or paragraph separator: none is ever in a label.
+_LABEL_BREAKERS = re.compile("[\u0000-\u001f\u007f-\u009f\u2028\u2029]+")
+
+
+def child_label(text):
+    """A child's label as the server takes it: one line with no control character, at most 120 characters."""
+    line = " ".join(_LABEL_BREAKERS.sub(" ", text).split()) if isinstance(text, str) else ""
+    return line if len(line) <= 120 else line[:119] + "\u2026"
+
+
 class Turn:
     def __init__(self, args, prompt, number):
         self.__dict__.update(vars(args))
@@ -643,13 +653,22 @@ class Turn:
 
     def child_agents(self, count=None):
         """Reports the turn's running child agents, and the background programs the harness runs for the AI, when
-        their number changes (docs/driver-protocol.md); count, when given, is the harness's agents."""
+        their number or what they work on changes (docs/driver-protocol.md); count, when given, is the harness's
+        agents. Each agent's label is the one its harness gave it at its start (the tracker's labels(), cut to one
+        line of 120 characters); a program has none. Labels go only when one says something."""
         if count is not None:
             self.agent_count = count
         total = self.agent_count + len(self.programs)
-        if total != self.children:
+        tracker = getattr(self, "agents", None)
+        said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
+        labels = [child_label(label) for label in said[:min(self.agent_count, 64)]]
+        labels += [""] * (min(total, 64) - len(labels))
+        if not any(labels):
+            labels = []
+        if (total, labels) != (self.children, getattr(self, "labels", [])):
             self.children = total
-            emit("child-agents", count=total)
+            self.labels = labels
+            emit("child-agents", count=total, **({"labels": labels} if labels else {}))
 
     def program(self, key, running):
         """A background program of the AI's starts (running) or ends."""

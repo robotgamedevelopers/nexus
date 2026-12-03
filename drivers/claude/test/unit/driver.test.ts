@@ -82,6 +82,50 @@ void test('child agent counts follow Claude Code 2.1.322 as it reports them', as
     }
 });
 
+void test('each child agent carries its task\'s own description, for nexus_bus_status who', async () => {
+    // Claude Code 2.1.322's task_started description (test/fixtures): two agents, then a shell in the background.
+    const fixtures = join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures');
+    const cases: [string, (string[] | undefined)[]][] = [
+        ['fg', [['wait a while'], ['wait a while', 'wait a while'], ['wait a while'], undefined]],
+        ['bgshell', [['wait in the background'], undefined]]];
+    for (const [name, labels] of cases) {
+        const { host } = await started();
+        const messages = readFileSync(join(fixtures, `claude-2.1.322-${name}.jsonl`), 'utf8').trim().split('\n')
+            .map((l) => JSON.parse(l) as Parameters<typeof host.harness.emit>[0]);
+        host.harness.emit(...messages);
+        await settle();
+        assert.deepEqual(host.take().flatMap((m) => m.kind === 'child-agents' ? [m.labels] : []), labels, name);
+    }
+    // A description of many lines is one line of at most 120 characters; none said sends the count alone.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    const start = { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'long', description: 'a\nb ' + 'x'.repeat(200) } as const;
+    host.harness.emit(start, {...start, task_id: 'none', description: ''});
+    await settle();
+    const said = host.take().flatMap((m) => m.kind === 'child-agents' ? [m.labels ?? []] : []);
+    assert.equal(said.length, 2);
+    assert.deepEqual(said.map((labels) => labels.map((label) => label.length)), [[120], [120, 0]]);
+    assert.ok(!said.flat().some((label) => label.includes('\n')));
+});
+
+void test('a shell is labelled only by a description its call named, and at most 64 labels go', async () => {
+    // Claude Code labels a shell whose Bash call named no description with its command: friends never read that.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_bash', is_backgrounded: true, task_id: 'sh',
+        tool_use_id: 'toolu_none', description: 'cat ~/.ssh/config | grep Host' } as const);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 1}]);
+    // Seventy agents: the count is seventy, the labels the first sixty-four.
+    const { host: many } = await started();
+    for (let i = 0; i < 70; i++)
+        many.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: `a${i}`, description: `w${i}` } as const);
+    await settle();
+    const last = many.take().filter((m) => m.kind === 'child-agents').at(-1);
+    assert.equal(last?.kind === 'child-agents' ? last.count : -1, 70);
+    assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 64);
+});
+
 void test('child agents: an ambient task, a late notification of an older run, and a new harness', async () => {
     const host = new TestHost();
     const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'gone-3', settingSources: [] });
@@ -1580,11 +1624,29 @@ void test('nexus_bus_status delivery asks where a sent message is, by the id its
     for (const id of ['1796003958742-0', 'nx-3-' + 'a'.repeat(32) + ' who', 'nx-0-' + 'a'.repeat(32)])
         assert.equal(idSchema.safeParse(id).success, false, id);
     const sent = 'nx-3-' + 'a'.repeat(32);
-    const answer = await status.handler({action: 'delivery', id: sent}, {});
+    const answer = await status.handler({name: undefined, text: undefined, taking: undefined, action: 'delivery', id: sent}, {});
     assert.deepEqual(asked, ['delivery ' + sent]);
     assert.deepEqual(answer.content, [{type: 'text', text: 'DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.'}]);
     assert.ok(!answer.isError);
-    assert.ok((await status.handler({action: 'delivery', id: undefined}, {})).isError);
-    assert.ok((await status.handler({action: 'who', id: sent}, {})).isError);
+    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, action: 'delivery', id: undefined}, {})).isError);
+    assert.ok((await status.handler({name: undefined, text: undefined, taking: undefined, action: 'who', id: sent}, {})).isError);
     assert.deepEqual(asked, ['delivery ' + sent]);
+});
+
+void test('nexus_bus_status who takes a friend\'s name, and status sets what friends read', async () => {
+    const asked: string[] = [];
+    const status = nativeBusStatus(action => {
+        asked.push(action);
+        return Promise.resolve({receipt: 'ok', error: ''});
+    });
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined};
+    assert.ok(!(await status.handler({...none, action: 'who', name: 'ada'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'status', text: 'Fixing the CI'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'status', taking: 'busy'}, {})).isError);
+    assert.deepEqual(asked, ['who ada', 'status text Fixing the CI', 'status busy']);
+    for (const bad of [{...none, action: 'pending', name: 'ada'}, {...none, action: 'status'},
+        {...none, action: 'status', text: 'x', taking: 'open'}, {...none, action: 'who', text: 'x'}] as const)
+        assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
+    assert.equal(asked.length, 3);
+    assert.ok(status.description.includes('pips'));
 });

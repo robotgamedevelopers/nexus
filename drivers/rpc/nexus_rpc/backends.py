@@ -433,12 +433,19 @@ class CodexAgents:
         self.root = root
         self.family = {root}
         self.running = set()
+        self.named = {}     # each agent's path as Codex gave it at its spawn (agentPath, "/root/hostname"): its label
         self.calls = set()  # (thread, item) of commands still in their exec_command call (codex_programs)
 
-    def mark(self, child, running):
+    def mark(self, child, running, path=None):
         if isinstance(child, str) and child != self.root:
             self.family.add(child)
             (self.running.add if running else self.running.discard)(child)
+            if running and isinstance(path, str) and path:
+                self.named.setdefault(child, path)
+
+    def labels(self):
+        """What each running agent works on, as Codex named it: its agentPath; "" where it gave none."""
+        return [self.named.get(child, "") for child in sorted(self.running)]
 
     def update(self, method, params):
         """Takes one notification from the app server; returns the number of agents running."""
@@ -449,7 +456,7 @@ class CodexAgents:
         if isinstance(item, dict) and item.get("type") == "subAgentActivity":
             kind = item.get("kind")
             if kind in ("started", "interacted", "completed", "interrupted"):
-                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"))
+                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"), item.get("agentPath"))
         elif isinstance(item, dict) and item.get("type") == "collabAgentToolCall":
             states = item.get("agentsStates")
             for child, state in (states.items() if isinstance(states, dict) else ()):
@@ -520,7 +527,7 @@ class MuseAgents:
     RUNNING = {"accepted", "starting", "running", "closing"}
 
     def __init__(self):
-        self.running = set()
+        self.running = {}   # item id: its agentPath as Muse gave it ("main/hostname/1"), never its objective (a prompt)
 
     def update(self, method, params):
         """Takes one notification on the turn's session; returns the number of agents running."""
@@ -531,8 +538,16 @@ class MuseAgents:
                 live = method != "item/completed" and item.get("status", "inProgress") == "inProgress"
                 if live and item.get("kind") == "subagent" and "controlStatus" in item:
                     live = item["controlStatus"] in self.RUNNING
-                (self.running.add if live else self.running.discard)(key)
+                if live:
+                    path = item.get("agentPath")
+                    self.running[key] = path if isinstance(path, str) else self.running.get(key, "")
+                else:
+                    self.running.pop(key, None)
         return len(self.running)
+
+    def labels(self):
+        """What each running agent works on, as Muse named it: its agentPath; "" where it gave none."""
+        return list(self.running.values())
 
 # Muse's control statuses that end a child: its result is ready, or it is closed. Every other status, a status this
 # driver does not know among them (the enum is open), is a child that holds one of the root's execution slots
@@ -652,7 +667,7 @@ class GrokAgents:
     def __init__(self, root):
         self.root = root
         self.family = {root}
-        self.running = set()
+        self.running = {}   # child session: the description Grok gave it at its spawn
 
     def update(self, method, params):
         """Takes one notification from the harness; returns the number of agents running."""
@@ -663,10 +678,15 @@ class GrokAgents:
         if isinstance(child, str) and child != self.root:
             if kind == "subagent_spawned":
                 self.family.add(child)
-                self.running.add(child)
+                said = update.get("description")
+                self.running[child] = said if isinstance(said, str) else ""
             elif kind == "subagent_finished":
-                self.running.discard(child)
+                self.running.pop(child, None)
         return len(self.running)
+
+    def labels(self):
+        """What each running sub-agent works on: the description Grok reported at its spawn; "" where none."""
+        return list(self.running.values())
 
 
 class AntigravityAgents:
@@ -681,19 +701,38 @@ class AntigravityAgents:
 
     def __init__(self, root):
         self.root = root
-        self.running = set()
+        self.running = {}   # tool call: the Role the AI gave the sub-agent (rawInput.Role), never its Prompt
+        self.invoked = {}   # tool call: its Role, for every invoke_subagent call seen and not yet ended
+        self.managing = {}  # tool call: its Action, for every manage_subagents call seen
 
     def update(self, method, params):
-        """Takes one notification from the harness; returns the number of agents running."""
+        """Takes one notification from the harness; returns the number of agents running. A call is known by what its
+        first report said: an update may carry only its toolCallId and status (ACP's tool_call_update sends what
+        changed), so the name and input of its tool_call stand for it."""
         update = params.get("update") if method == "session/update" and params.get("sessionId") == self.root else None
-        if (isinstance(update, dict) and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
-                and update.get("status") == "completed"):
-            key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
-            if name == "invoke_subagent" and isinstance(key, str):
-                self.running.add(key)
-            elif name == "manage_subagents" and isinstance(raw, dict) and raw.get("Action") == "kill_all":
+        if not isinstance(update, dict) or update.get("sessionUpdate") not in ("tool_call", "tool_call_update"):
+            return len(self.running)
+        key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
+        if not isinstance(key, str):
+            return len(self.running)
+        if name == "invoke_subagent":
+            role = raw.get("Role") if isinstance(raw, dict) else None
+            self.invoked[key] = role if isinstance(role, str) else self.invoked.get(key, "")
+        elif name == "manage_subagents" and isinstance(raw, dict):
+            self.managing[key] = raw.get("Action")
+        status = update.get("status")
+        if key in self.invoked and status == "completed":
+            self.running[key] = self.invoked.pop(key)
+        elif key in self.invoked and status == "failed":
+            del self.invoked[key]
+        elif key in self.managing and status in ("completed", "failed"):
+            if self.managing.pop(key) == "kill_all" and status == "completed":
                 self.running.clear()
         return len(self.running)
+
+    def labels(self):
+        """What each sub-agent works on: the Role invoke_subagent gave it; "" where none."""
+        return list(self.running.values())
 
 
 async def codex(rpc, turn):

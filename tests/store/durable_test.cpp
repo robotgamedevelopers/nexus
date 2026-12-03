@@ -763,6 +763,126 @@ void test_native_bus() {
     CHECK(ds.find(1) && ds.find(1)->busPrompts.empty());
 }
 
+// What a Nexus AI sees of its friends (nexus_bus_status who; Glenn, 2026-12-02: "Visibility is good and will help
+// friends work together."): each AI's state, the pips its window draws, what each child works on (labelled by its
+// harness, or unlabelled, as from an older driver's count alone), and with a name, that friend in full. Time is the
+// hub's clock, an argument here.
+void test_friend_status() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, "opus", "high"}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    for (const auto* name : {"ada", "bo", "cy"}) registry.ais.push_back({name, {}, {}, {}});
+    registry.ais[0].admin = true, registry.ais[0].limit = false;
+    std::string why;
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    std::uint64_t now = 1'796'000'000'000;   // 2026-11-30T00:53:20Z
+    hub.goalsWith([&] { return now; });
+    hub.useAccounts(registry, nullptr);
+    CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+    CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+    const SessionId ada = 1, bo = 2;
+    const auto has = [](const std::string& text, const std::string& part) {
+        if (text.find(part) != std::string::npos) return true;
+        std::fprintf(stderr, "no \"%s\" in:\n%s\n", part.c_str(), text.c_str());
+        return false;
+    };
+    // ada works with a tool in flight and two children: one its harness labelled, one it did not.
+    CHECK(hub.commit(ada, {SessionChange{entry(EntryKind::Tool, "Bash: make test"), {}}}, &why));
+    CHECK(hub.setActivity(ada, Activity::Working, 3));
+    hub.setChildren(ada, 2, {"Review the parser fix"});
+    now += 5'000;
+    auto who = hub.busStatus(bo, "who");
+    CHECK(who.starts_with("As of 2026-11-30T00:53:25Z\n"));
+    CHECK(has(who, "\nada\tworking\tpips 3\tfor 5s\nada\tchild\tReview the parser fix\nada\tchild\tunlabelled\n"));
+    CHECK(has(who, "\nbo\tidle\tpips 0\tfor 5s\n"));
+    // Offline last, with why and when it was last online: cy never started.
+    CHECK(who.ends_with("\ncy\toffline\tnever started\tnot online since this server started 2026-11-30T00:53:20Z"));
+    // The short form leaves the detail out.
+    CHECK(who.find("\tgoal\t") == std::string::npos);
+    // An older driver sends its count alone: every child unlabelled. The last child gone, no child line.
+    hub.setChildren(ada, 1, {});
+    CHECK(has(hub.busStatus(bo, "who"), "\nada\tchild\tunlabelled\nbo\t"));
+    hub.setChildren(ada, 0, {});
+    CHECK(hub.busStatus(bo, "who").find("\tchild\t") == std::string::npos);
+    // In full: goal, model and effort, account and credits, the tool and how long it runs, messages waiting, restarts
+    // today, what it says of itself, its seat.
+    hub.noteRestart(ada);
+    hub.noteRestart(ada);
+    auto full = hub.busStatus(bo, "who ada");
+    CHECK(has(full, "\nada\tworking\tpips 3\tfor 5s\n"));
+    CHECK(has(full, "\nada\tgoal\tnone\n"));
+    CHECK(has(full, "\nada\tmodel\topus\teffort high\n"));
+    CHECK(has(full, "\nada\taccount\tnone\tcredits not known\n"));
+    CHECK(has(full, "\nada\ttool\tBash\tfor 5s\n"));
+    CHECK(full.find("make test") == std::string::npos);     // the tool's name, never its arguments
+    CHECK(has(full, "\nada\twaiting\t0 messages from other AIs\n"));
+    CHECK(has(full, "\nada\trestarts today\t2\n"));
+    CHECK(has(full, "\nada\tsays\tnothing\tnot said if taking new work\n"));
+    CHECK(has(full, "\nada\tseat\tadmin"));
+    CHECK(full.find("\nbo\t") == std::string::npos);
+    // The restarts are today's: the next day has none.
+    now += 86'400'000;
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\trestarts today\t0\n"));
+    // What an AI says of itself, which its friends read; one line, cut to 200 bytes.
+    CHECK(has(hub.busStatus(ada, "status text Fixing\tthe CI"), "Fixing the CI"));
+    CHECK(has(hub.busStatus(ada, "status busy"), "busy for new work"));
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\tsays\tFixing the CI\tbusy for new work\n"));
+    CHECK(hub.busStatus(ada, "status text " + std::string(300, 'x')).find(std::string(201, 'x')) == std::string::npos);
+    CHECK(has(hub.busStatus(ada, "status clear"), "nothing said"));
+    CHECK(hub.busStatus(ada, "status maybe").empty());
+    // The messages bo sent ada, with their stages; one ada answered is answered, which proves it was delivered.
+    const std::string sent = hub.sendBus(bo, std::string(32, 'a'), "ada", "Review", "Please check.", {}, why);
+    CHECK(!sent.empty());
+    auto stages = hub.busStatus(bo, "who ada");
+    CHECK(has(stages, "\nada\tfrom you\t" + sent + "\tsent 2026-12-01T00:53:25Z; "));
+    CHECK(stages.find("answered") == std::string::npos);
+    CHECK(has(hub.busStatus(bo, "who ada"), "not yet in a turn"));
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\twaiting\t"));
+    now += 60'000;
+    const std::string reply = hub.sendBus(ada, std::string(32, 'b'), "bo", "Re", "Done.", sent, why);
+    CHECK(!reply.empty());
+    CHECK(has(hub.busStatus(bo, "who ada"), sent + "\tsent 2026-12-01T00:53:25Z; answered by " + reply +
+              " sent 2026-12-01T00:54:25Z"));
+    // Only the sender sees its messages' stages.
+    CHECK(hub.busStatus(ada, "who bo").find(sent) == std::string::npos);
+    // A name that is no AI here.
+    CHECK(has(hub.busStatus(bo, "who zed"), "No AI named zed"));
+    // Down: offline, since when, and last online then; online first, so bo comes before it. who live and who offline
+    // each give one half (Glenn, 2026-12-02: "who is online, who is offline").
+    CHECK(hub.setActivity(ada, Activity::Down, 0));
+    const std::string downAt = busSentLine(now).substr(6);
+    now += 2'000;
+    who = hub.busStatus(bo, "who");
+    CHECK(has(who, "\nada\toffline\tdriver down since " + downAt + "\tlast online " + downAt + "\n"));
+    CHECK(who.find("\nbo\tidle") < who.find("\nada\toffline") && who.find("\nada\toffline") < who.find("\ncy\toffline"));
+    const auto live = hub.busStatus(bo, "who live");
+    CHECK(has(live, "\nbo\tidle") && live.find("\nada\t") == std::string::npos && live.find("\ncy\t") == std::string::npos);
+    const auto offline = hub.busStatus(bo, "who offline");
+    CHECK(has(offline, "\nada\toffline") && has(offline, "\ncy\toffline") && offline.find("\nbo\t") == std::string::npos);
+    // Out of credits is offline too; then nothing is online.
+    CHECK(hub.setCredits(bo, Credits{true, 0, {}}));
+    CHECK(has(hub.busStatus(bo, "who"), "\nbo\toffline\tout of credits, back "));
+    CHECK(has(hub.busStatus(bo, "who live"), "No nexus AI is online."));
+    CHECK(hub.setCredits(bo, Credits{}));
+    CHECK(hub.setActivity(ada, Activity::Idle, 0));
+    CHECK(has(hub.busStatus(bo, "who"), "\nada\tidle\tpips 0\tfor 0s\n"));
+    // The one place a friend's state is read: friends() says what who says.
+    const auto friends = hub.friends();
+    CHECK(friends.size() == 3 && friends[0].name == "ada" && friends[0].state == "idle" && friends[0].offline.empty() &&
+          friends[2].state == "configured" && friends[2].offline == "never started" && !friends[2].lastOnlineMs);
+}
+
 // Every delivered message's header says when it was sent, not only that it arrived (Emma, 2026-12-01: hours-old
 // queued assignments arrived after live "stop" replies and looked fresh): a native send at the hub's clock, a message
 // from the message bus at the time its stream id carries.
@@ -1123,7 +1243,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held},
-                         {"native_bus_outside", test_native_bus_outside},
+                         {"native_bus_outside", test_native_bus_outside}, {"friend_status", test_friend_status},
                          {"close", test_close}, {"close_batch", test_close_batch}};
 
 } // namespace

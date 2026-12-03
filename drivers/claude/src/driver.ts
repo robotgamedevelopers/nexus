@@ -536,6 +536,13 @@ export class Driver {
     private readonly nested = new Set<string>();              // tasks an agent started (parent_task_id)
     private readonly foreground = new Map<string, string | undefined>();   // shells and the like, until backgrounded
     private readonly described = new Map<string, string>();   // each counted task's description, for the wake
+    private readonly labels = new Map<string, string>();      // each task's own description, for who (writeChildren)
+    // The tool calls whose input named its own description (a Bash call's `description`): a shell task's label only
+    // then, since Claude Code otherwise labels it with the command itself, which friends never read (who).
+    private readonly explicit = new Set<string>();
+    // And the descriptions those calls named, for a background task the SDK's level reports before its task_started
+    // (background_tasks_changed carries no tool_use_id): a shell's label then only when its call named those words.
+    private readonly explicitWords = new Set<string>();
     private finished: string[] = [];             // the agents that ended since the last turn or wake, with results
     private commands = 0;                        // and how many of those are background commands, not agents
     // Claude has results it will give the AI: a background task ended (not stopped) and no request has begun since.
@@ -801,6 +808,17 @@ export class Driver {
         return false;
     }
 
+    /** The count of child-agents, with what each works on: its task's own description as Claude reported it at
+     * task_started (cut to one line of 120 characters; "" for none, or a shell backgrounded with none), only when one
+     * has a label (docs/driver-protocol.md, child-agents labels). */
+    private writeChildren(): void {
+        // At most 64 labels (the server lets go of more); the count stays the real number.
+        const labels = [...this.children.keys()].slice(0, 64).map((id) => cut(this.labels.get(id) ?? '', 120));
+        this.write(labels.some((label) => label !== '')
+            ? {kind: 'child-agents', count: this.children.size, labels}
+            : {kind: 'child-agents', count: this.children.size});
+    }
+
     private launch(resume: string | undefined): void {
         if (this.children.size) {
             this.children.clear();
@@ -812,6 +830,7 @@ export class Driver {
         this.nested.clear();
         this.foreground.clear();
         this.described.clear();
+        this.labels.clear();
         this.finished = [];
         this.commands = 0;
         this.held = undefined;
@@ -1586,16 +1605,23 @@ export class Driver {
                 // Monitors were cut by restarts with nothing counted).
                 if (m.subtype === 'task_started' && m.ambient !== true) {
                     const agent = m.task_type === 'local_agent' || Boolean(m.subagent_type) || Boolean(m.spawn_depth);
+                    // An agent's description is its own (the Agent tool requires one); a shell's only where its call named one.
+                    const label = agent || (m.tool_use_id !== undefined && this.explicit.has(m.tool_use_id))
+                        ? oneLine(m.description) : '';
+                    if (m.tool_use_id !== undefined) this.explicit.delete(m.tool_use_id);
                     this.foreground.delete(m.task_id);
                     this.background.delete(m.task_id);
                     if (m.parent_task_id) this.nested.add(m.task_id); else this.nested.delete(m.task_id);
                     if (agent || m.is_backgrounded === true || (m.is_backgrounded === undefined && m.task_type !== 'local_bash')) {
                         this.children.set(m.task_id, m.run_id);
                         this.described.set(m.task_id, (agent ? 'a' : 'c') + oneLine(m.description));
+                        this.labels.set(m.task_id, label);
                         if (m.is_backgrounded === true && !this.nested.has(m.task_id)) this.background.add(m.task_id);
                     } else {
                         this.children.delete(m.task_id);
                         this.foreground.set(m.task_id, m.run_id);
+                        // Kept for the moment it moves to the background: its label then (writeChildren).
+                        this.labels.set(m.task_id, label);
                     }
                 } else if (m.subtype === 'task_updated' && m.patch.is_backgrounded === true) {
                     // A foreground task moved to the background: it now outlives the turn.
@@ -1620,7 +1646,10 @@ export class Driver {
                         // for it. A stopped task's does not (recorded: no turn follows a stopped shell).
                         if (this.background.delete(m.task_id) && m.status !== 'stopped') this.queued = true;
                     }
-                    if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) this.nested.delete(m.task_id);
+                    if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) {
+                        this.nested.delete(m.task_id);
+                        this.labels.delete(m.task_id);
+                    }
                 } else if (m.subtype === 'background_tasks_changed') {
                     // The SDK's level: every live background task, to replace our set with (sdk.d.ts
                     // SDKBackgroundTasksChangedMessage), so a missed task_notification never holds the AI working or a
@@ -1635,6 +1664,7 @@ export class Driver {
                         this.described.delete(id);
                         this.background.delete(id);
                         this.nested.delete(id);
+                        this.labels.delete(id);
                     }
                     for (const [id, t] of level) {
                         if (this.children.has(id)) continue;
@@ -1642,12 +1672,16 @@ export class Driver {
                         this.foreground.delete(id);
                         this.children.set(id, t.run_id);
                         this.described.set(id, (agent ? 'a' : 'c') + oneLine(t.description));
+                        // An agent's description is its own label; a shell's only where a call named those words, else
+                        // the one its start gave, if any (who).
+                        const words = oneLine(t.description);
+                        if (agent || this.explicitWords.has(words)) this.labels.set(id, words);
                         if (t.parent_task_id) this.nested.add(id); else this.background.add(id);
                     }
                 }
                 // Rising before falling: the server never reads a count of zero ahead of the busy that follows it.
                 this.syncBusy();
-                if (this.children.size !== before) this.write({kind: 'child-agents', count: this.children.size});
+                if (this.children.size !== before) this.writeChildren();
                 if (m.subtype === 'init' && m.apiKeySource !== 'none') {
                     this.write({ kind: 'credential', billing: 'api-key', ...(this.plan === '' ? {} : { plan: this.plan }) });
                     this.refuseCredential(`Claude started a turn billing an API key (apiKeySource ${m.apiKeySource}), not the subscription login; nexus runs Claude only on a subscription`,
@@ -1729,6 +1763,19 @@ export class Driver {
     private messageId = '';
 
     private assistant(m: SDKAssistantMessage): void {
+        // The tool calls that named their own description, turn or none (a background shell's call may come in a turn
+        // Claude began itself): a shell task's label only then (task_started, labels).
+        for (const b of m.message.content) {
+            if (b.type !== 'tool_use') continue;
+            const input: unknown = b.input;
+            if (typeof input === 'object' && input !== null && 'description' in input
+                && typeof input.description === 'string' && input.description.trim() !== '') {
+                this.explicit.add(b.id);
+                if (this.explicit.size > 256) this.explicit.delete(this.explicit.values().next().value ?? '');
+                this.explicitWords.add(oneLine(input.description));
+                if (this.explicitWords.size > 256) this.explicitWords.delete(this.explicitWords.values().next().value ?? '');
+            }
+        }
         const t = this.current();
         if (t === undefined) {
             return;

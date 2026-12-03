@@ -514,6 +514,10 @@ class Protocol(unittest.TestCase):
             (home / "codex-events.json").write_text(json.dumps(script))
             events = self.reply(p, 1)
             self.assertEqual([e["count"] for e in events if e["kind"] == "child-agents"], [1, 2, 3, 2, 1])
+            # Each with what it works on, as Codex named it (nexus_bus_status who).
+            self.assertEqual([e.get("labels") for e in events if e["kind"] == "child-agents"],
+                             [["/root/a"], ["/root/a", "/root/b"], ["/root/a", "/root/b", "/root/c"],
+                              ["/root/b", "/root/c"], ["/root/c"]])
             self.assertEqual(events[-1]["outcome"], "ok", events)
             (home / "codex-events.json").unlink()
             events = self.reply(p, 2)
@@ -1410,7 +1414,8 @@ class Protocol(unittest.TestCase):
             while [e["steer"] for e in seen if e["kind"] == "queue"] != [[1], []]:
                 seen.append(self.read_or_fail(
                     p, f"the first message was not taken in while the sub-agent ran: {seen}"))
-            self.assertIn({"kind": "child-agents", "count": 1}, seen)
+            # The count, with the sub-agent's Role as its label (who).
+            self.assertIn({"kind": "child-agents", "count": 1, "labels": ["Hostname Runner"]}, seen)
             # The sub-agent runs, and agy runs the first message: the second goes to agy too, at once.
             self.send(p, "steer", turn=1, id=2, text="Nexus message from stella: and this")
             events = []
@@ -1541,6 +1546,52 @@ class PastedImages(unittest.TestCase):
             self.assertIn("past the", refused[0])
 
 
+class ChildLabels(unittest.TestCase):
+    """Turn.child_agents carries each child's label beside the count (docs/driver-protocol.md, child-agents)."""
+
+    def emitted(self, steps):
+        turn = driver.Turn.__new__(driver.Turn)
+        turn.children, turn.agent_count, turn.programs = 0, 0, set()
+        turn.agents = backends.GrokAgents("root")
+        out = []
+        with patch.object(driver, "emit", lambda kind, **f: out.append({"kind": kind, **f})):
+            for step in steps:
+                step(turn)
+        return out
+
+    def spawn(self, child, description=None):
+        update = {"sessionUpdate": "subagent_spawned", "subagent_id": child}
+        if description is not None:
+            update["description"] = description
+        return lambda turn: turn.child_agents(turn.agents.update(
+            "_x.ai/session_notification", {"sessionId": "root", "update": update}))
+
+    def test_labels_follow_the_children(self):
+        out = self.emitted([self.spawn("a", "hostname  probe\nnow"), self.spawn("b"),
+                            lambda turn: turn.program("p", True), lambda turn: turn.reaped()])
+        self.assertEqual(out, [{"kind": "child-agents", "count": 1, "labels": ["hostname probe now"]},
+                               {"kind": "child-agents", "count": 2, "labels": ["hostname probe now", ""]},
+                               {"kind": "child-agents", "count": 3, "labels": ["hostname probe now", "", ""]},
+                               {"kind": "child-agents", "count": 0}])
+
+    def test_no_label_said_sends_the_count_alone(self):
+        self.assertEqual(self.emitted([self.spawn("a")]), [{"kind": "child-agents", "count": 1}])
+
+    def test_a_label_is_cut_to_one_line_of_120(self):
+        out = self.emitted([self.spawn("a", "x" * 300)])
+        self.assertEqual(len(out[0]["labels"][0]), 120)
+
+    def test_a_label_has_no_control_character(self):
+        # Every C0 and C1 control, DEL, and the separators: a label the server would refuse once ended the driver.
+        out = self.emitted([self.spawn("a", "a\x00b\x07c\x7fd\x85e\x9ff\u2028g")])
+        self.assertEqual(out[0]["labels"], ["a b c d e f g"])
+
+    def test_at_most_64_labels_go_and_the_count_stays(self):
+        out = self.emitted([self.spawn("c%02d" % i, "w%d" % i) for i in range(70)])
+        self.assertEqual(out[-1]["count"], 70)
+        self.assertEqual(len(out[-1]["labels"]), 64)
+
+
 class DeliveryQuery(unittest.TestCase):
     """nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave."""
 
@@ -1551,6 +1602,20 @@ class DeliveryQuery(unittest.TestCase):
         self.assertEqual(status_action({"action": "who"}), "who")
         for bad in ({"action": "delivery"}, {"action": "delivery", "id": "1796003830024-0"},
                     {"action": "delivery", "id": sent + " who"}, {"action": "who", "id": sent}, {"action": "tell"}, []):
+            self.assertIsNone(status_action(bad), bad)
+
+    def test_who_takes_a_name_and_status_sets_what_friends_read(self):
+        from nexus_rpc.bus_tool import status_action
+        self.assertEqual(status_action({"action": "who", "name": "ada"}), "who ada")
+        self.assertEqual(status_action({"action": "who", "name": "live"}), "who live")
+        self.assertEqual(status_action({"action": "who", "name": "offline"}), "who offline")
+        self.assertEqual(status_action({"action": "status", "text": "Fixing the CI"}), "status text Fixing the CI")
+        for taking in ("open", "busy", "clear"):
+            self.assertEqual(status_action({"action": "status", "taking": taking}), "status " + taking)
+        for bad in ({"action": "who", "name": "a b"}, {"action": "who", "name": 7}, {"action": "pending", "name": "ada"},
+                    {"action": "status"}, {"action": "status", "text": "two\nlines"}, {"action": "status", "text": ""},
+                    {"action": "status", "text": "x" * 201}, {"action": "status", "taking": "maybe"},
+                    {"action": "status", "text": "x", "taking": "open"}, {"action": "who", "text": "x"}):
             self.assertIsNone(status_action(bad), bad)
 
     def test_the_query_sent_to_nexus_names_the_id(self):
@@ -1694,6 +1759,17 @@ class RecordedCodexAgents(unittest.TestCase):
 
     def test_an_agent_running_when_the_parent_is_interrupted(self):
         self.assertEqual(self.changes("stop"), [1])
+
+    def test_each_agent_labelled_by_its_path(self):
+        # What nexus_bus_status who says the agent works on: the agentPath Codex gave it at its spawn.
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-subagent-after-turn.json").read_text())
+        agents = backends.CodexAgents(recorded["session"])
+        seen = []
+        for method, params, *_ in recorded["messages"]:
+            agents.update(method, params)
+            if agents.labels() and agents.labels() not in seen:
+                seen.append(agents.labels())
+        self.assertEqual(seen, [["/root/hostname"]])
 
 
 class MuseAgentCount(unittest.TestCase):
@@ -1844,6 +1920,16 @@ class RecordedGrokAgents(unittest.TestCase):
     def test_a_worker_left_running_as_the_prompt_ends(self):
         self.assertEqual(self.changes("leave"), [1])
 
+    def test_each_worker_labelled_by_its_description(self):
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.88-subagent-after-turn.json").read_text())
+        agents = backends.GrokAgents(recorded["session"])
+        seen = []
+        for method, params, *_ in recorded.get("notifications", recorded.get("messages", [])):
+            agents.update(method, params)
+            if agents.labels() and agents.labels() not in seen:
+                seen.append(agents.labels())
+        self.assertEqual(seen, [["hostname probe"]])
+
 
 class RecordedGrokGoals(unittest.TestCase):
     """backends.grok_goal over Grok 1.0.92's ACP recordings (fixtures/grok-1.0.92-goal.json and
@@ -1974,6 +2060,39 @@ class AntigravityAgentCount(unittest.TestCase):
             self.call("invoke_subagent", "b", "failed"), self.call("invoke_subagent", "c", "completed"),
         ]), [0, 1, 1, 1, 2])
 
+    def test_three_workers_count_three_when_each_update_carries_only_its_id_and_status(self):
+        # Emma, 2026-12-02: three nexus-worker sub-agents running and one pip shown. An update that says only what
+        # changed (ACP's tool_call_update: its toolCallId and status) is known by its tool_call.
+        def bare(key, status):
+            return "session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": key, "status": status}}
+        agents = backends.AntigravityAgents(self.ROOT)
+        counts = [agents.update(*n) for n in [
+            self.call("invoke_subagent", "a", "in_progress", kind="tool_call", Role="Worker A", TypeName="nexus-worker"),
+            self.call("invoke_subagent", "b", "in_progress", kind="tool_call", Role="Worker B", TypeName="nexus-worker"),
+            self.call("invoke_subagent", "c", "in_progress", kind="tool_call", Role="Worker C", TypeName="nexus-worker"),
+            bare("a", "completed"), bare("b", "completed"), bare("c", "completed"), bare("c", "completed"),
+            self.call("manage_subagents", "k", "in_progress", kind="tool_call", Action="kill_all"), bare("k", "completed"),
+        ]]
+        self.assertEqual(counts, [0, 0, 0, 1, 2, 3, 3, 3, 0])
+        self.assertEqual(agents.labels(), [])
+
+    def test_three_workers_from_the_recorded_shape_count_three_with_their_roles(self):
+        # Antigravity 1.5.16's own invoke_subagent reports (fixtures/antigravity-1.5.16-subagent-spawn.json), three times
+        # over, each update then cut to what ACP says it must carry.
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-spawn.json").read_text())
+        calls = [(m, p) for m, p, *_ in recorded["messages"] if p.get("update", {}).get("name") == "invoke_subagent"]
+        agents = backends.AntigravityAgents(recorded["session"])
+        for worker in ("A", "B", "C"):
+            for method, params in calls:
+                update = dict(params["update"], toolCallId=params["update"]["toolCallId"] + worker)
+                if update["sessionUpdate"] == "tool_call":
+                    update["rawInput"] = dict(update["rawInput"], Role="Worker " + worker)
+                else:
+                    update = {k: update[k] for k in ("sessionUpdate", "toolCallId", "status")}
+                agents.update(method, dict(params, update=update))
+        self.assertEqual(agents.labels(), ["Worker A", "Worker B", "Worker C"])
+
     def test_kill_all_ends_them(self):
         self.assertEqual(self.counts([
             self.call("invoke_subagent", "a", "completed"), self.call("invoke_subagent", "b", "completed"),
@@ -2016,6 +2135,13 @@ class RecordedAntigravityAgents(unittest.TestCase):
 
     def test_a_refused_type_counts_nothing(self):
         self.assertEqual(self.changes("refused"), [])
+
+    def test_each_worker_labelled_by_its_role_never_its_prompt(self):
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-spawn.json").read_text())
+        agents = backends.AntigravityAgents(recorded["session"])
+        for method, params, *_ in recorded["messages"]:
+            agents.update(method, params)
+        self.assertEqual(agents.labels(), ["Hostname Runner"])
 
 
 class AccountFiles(unittest.TestCase):

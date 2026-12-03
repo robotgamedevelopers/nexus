@@ -275,7 +275,10 @@ struct DriverEncoder {
         w.str("kind", "quota").num("minutes", m.minutes).num("used_percent", m.usedPercent);
         if (!m.model.empty()) w.str("model", m.model);
     }
-    void operator()(const ChildAgents& m) { w.str("kind", "child-agents").num("count", m.count); }
+    void operator()(const ChildAgents& m) {
+        w.str("kind", "child-agents").num("count", m.count);
+        if (!m.labels.empty()) w.strings("labels", m.labels);
+    }
     void operator()(const Tool& m) { w.str("kind", "tool").turn(m.turn).str("name", m.name).str("summary", m.summary); }
     void operator()(const Done& m) {
         w.str("kind", "done").turn(m.turn).str("outcome", outcomeName(m.outcome));
@@ -408,6 +411,18 @@ public:
                 fail(std::string("has \"") + std::string(key) + "\" that is not an array of strings");
                 return {};
             }
+            out.emplace_back(view(prJsonString(doc_, e)));
+        }
+        return out;
+    }
+
+    // An optional array of strings read for display only: anything else under `key` reads as none, never a failure.
+    std::vector<std::string> lenientStrings(std::string_view key) {
+        std::vector<std::string> out;
+        const PrJsonValueIndex v = member(key);
+        if (v == kPrJsonMissing || prJsonKind(doc_, v) != PrJsonKind_Array) return out;
+        for (PrJsonValueIndex e = prJsonFirst(doc_, v); e != kPrJsonMissing; e = prJsonAfter(doc_, v, e)) {
+            if (prJsonKind(doc_, e) != PrJsonKind_String) return {};
             out.emplace_back(view(prJsonString(doc_, e)));
         }
         return out;
@@ -739,8 +754,17 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "quota")
         return result<DriverMessage>(Quota{unsigned(f.integer("minutes", true, 1, 525600).value_or(0)),
             unsigned(f.integer("used_percent", true, 0, INT32_MAX).value_or(0)), f.str("model", false, true)}, f);
-    if (kind == "child-agents")
-        return result<DriverMessage>(ChildAgents{static_cast<std::uint32_t>(f.integer("count", true, 0, UINT32_MAX - 1).value_or(0))}, f);
+    if (kind == "child-agents") {
+        ChildAgents m{static_cast<std::uint32_t>(f.integer("count", true, 0, UINT32_MAX - 1).value_or(0))};
+        // Labels are for display only, so a bad one never refuses the line (and never ends the driver): labels that are
+        // not an array of strings are dropped, those past the count or kMaxChildLabels are let go, and a label with a
+        // control character, a line break or more than kMaxChildLabel bytes reads as none ("unlabelled").
+        m.labels = f.lenientStrings("labels");
+        m.labels.resize(std::min<std::size_t>(m.labels.size(), std::min<std::size_t>(m.count, kMaxChildLabels)));
+        for (auto& label : m.labels)
+            if (breaksTheLine(label) || label.size() > kMaxChildLabel) label.clear();
+        return result<DriverMessage>(std::move(m), f);
+    }
     if (kind == "tool") {
         Tool m;
         m.turn = f.turn();
