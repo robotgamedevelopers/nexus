@@ -9,6 +9,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -76,10 +77,11 @@ bool underDir(const std::string& path, const std::string& dir) {
 }
 
 bool NoteStore::open(std::string* why) {
-    std::error_code ec;
-    fs::create_directories(dir_, ec);
-    if (ec) {
-        if (why) *why = "cannot make " + dir_ + ": " + ec.message();
+    // Its own directory only, never a parent: the server's <dir>/notes, in a server directory that is there. A missing
+    // parent is a server directory moved or removed, and making it would leave a directory at the old name, as a moved
+    // server's house did (server_lock_functional, 2026-12-03).
+    if (::mkdir(dir_.c_str(), 0700) != 0 && errno != EEXIST) {
+        if (why) *why = "cannot make " + dir_ + ": " + std::strerror(errno);
         return false;
     }
     ::chmod(dir_.c_str(), 0700);
@@ -96,6 +98,7 @@ bool NoteStore::open(std::string* why) {
         if (notes_.epoch.empty()) notes_.epoch = drawEpoch();
         return true;
     }
+    std::error_code ec;
     fs::rename(dir_ + "/notes", dir_ + "/notes.unreadable", ec);
     if (why) *why = dir_ + "/notes is not one this build reads; moved aside to notes.unreadable, and the notes start empty";
     notes_ = {};

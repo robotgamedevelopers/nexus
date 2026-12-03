@@ -337,11 +337,40 @@ void commands() {
     fs::remove_all(dir, ec);
 }
 
+// The server's directory moved while it runs (server_lock_functional's dirMoved and configAfterMove): a house that
+// asks where its directory is at each write (Server::dirNow) writes in the moved one and never makes the old name; one
+// given the old name as a string (as the server's was) makes it again at its next write, the bug's witness.
+void moved() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::current_path() / "house_test_moved";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "srv");
+    std::string where = (root / "srv" / "house").string();
+    House h([&] { return where; }, posixDisk(), build("b1"));
+    CHECK(h.load(kT0, nullptr));
+    CHECK(h.report("ada", "claude", "did", "happened", "expected", "", kT0).error.empty());
+    CHECK(fs::exists(root / "srv" / "house" / "edges"));
+    fs::rename(root / "srv", root / "srv-old", ec);
+    CHECK(!ec);
+    where = (root / "srv-old" / "house").string();
+    CHECK(h.report("bo", "codex", "did", "happened", "expected", "", kT0 + 1).error.empty());
+    CHECK(!fs::exists(root / "srv"));
+    House again((root / "srv-old" / "house").string(), posixDisk(), build("b1"));
+    CHECK(again.load(kT0, nullptr) && again.edges().size() == 1 &&
+          again.edges().at(edgeId("did", "happened")).reports.size() == 2);
+    // The witness: by the old name as a string, the next write makes the moved directory's old name again.
+    House byName((root / "srv" / "house").string(), posixDisk(), build("b1"));
+    CHECK(byName.report("cy", "grok", "x", "y", "z", "", kT0 + 2).error.empty());
+    CHECK(fs::exists(root / "srv"));
+    fs::remove_all(root, ec);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::map<std::string, void (*)()> groups{{"records", records}, {"edges", edges}, {"fixed", fixed},
-        {"asked", asked}, {"plain", plain}, {"source", source}, {"commands", commands}};
+        {"asked", asked}, {"plain", plain}, {"source", source}, {"commands", commands}, {"moved", moved}};
     if (argc == 2) {
         const auto g = groups.find(argv[1]);
         if (g == groups.end()) {
