@@ -517,6 +517,10 @@ The working strip and the prompt stay. With it off, every entry shows as it alwa
 - **One reply reads as one.** Where only hidden entries stand between two of the AI's texts, the second stands a
   paragraph's gap under the first (the gap between paragraphs of one message, `ui_style.line_pitch`), not an entry's,
   so the two read as one reply, with no empty box between them; the AI's text still growing follows on the same way.
+  Where the second goes on the first's text block (the server cut the block where a message was taken into the turn,
+  and marked the rest, `continues` in `docs/formats.md`), the two are one text, drawn as the AI wrote it: a link, a
+  code span, bold or a code block the cut fell inside draws whole, in its paragraph. With hide mode off the message
+  stands between them, where it was taken in.
 - **The view stays put.** A transcript scrolled up keeps the entry at the top of its view where it was, as far into
   it as it was; where that entry is hidden in the new mode, the first entry after it that shows takes its place at the
   top. A transcript at its end stays at its end. Every AI's tab changes at once, each keeping its own place. The first

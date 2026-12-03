@@ -123,25 +123,26 @@ private:
             if (e.what == Effect::What::Reply) {
                 if (late_ && !held_.empty()) {
                     held_ += e.text;
-                    log_.push_back(entryAI(held_));
+                    log_.push_back(entryAI(held_, e.continues));
                     held_.clear();
                 } else {
-                    log_.push_back(entryAI(e.text));
+                    log_.push_back(entryAI(e.text, e.continues));
                 }
             } else if (e.what == Effect::What::Prompt) {
-                log_.push_back("[k |-> \"person\", ps |-> <<>>, seen |-> " + std::to_string(pieces_) + "]");
+                log_.push_back("[k |-> \"person\", ps |-> <<>>, seen |-> " + std::to_string(pieces_) + ", on |-> FALSE]");
             } else {
                 fail("an effect the walk does not expect: " + e.text);
             }
         }
         if (closes && !held_.empty()) {
-            log_.push_back(entryAI(held_));
+            log_.push_back(entryAI(held_, false));
             held_.clear();
         }
     }
 
-    static std::string entryAI(const std::string& text) {
-        return "[k |-> \"ai\", ps |-> " + piecesOf(text) + ", seen |-> 0]";
+    // An AI entry, with whether it goes on the AI entry before it (Effect::continues).
+    static std::string entryAI(const std::string& text, bool on) {
+        return "[k |-> \"ai\", ps |-> " + piecesOf(text) + ", seen |-> 0, on |-> " + (on ? "TRUE" : "FALSE") + "]";
     }
 
     // The old code's order, for --faulty-late: a Reply that a message's entry closed is held back, and goes in with
@@ -205,7 +206,7 @@ private:
         r << "[op |-> \"" << op << "\", turn |-> " << (s.state().openTurn != 0 ? "TRUE" : "FALSE") << ", pieces |-> "
           << pieces_ << ", open |-> " << piecesOf(late_ ? held_ + s.gathered() : s.gathered()) << ", log |-> <<";
         for (std::size_t i = 0; i < log_.size(); ++i) r << (i ? ", " : "") << log_[i];
-        r << ">>]";
+        r << ">>, cont |-> " << (s.continuing() ? "TRUE" : "FALSE") << "]";
         trace_.push_back(r.str());
     }
 

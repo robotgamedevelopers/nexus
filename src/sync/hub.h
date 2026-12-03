@@ -410,8 +410,9 @@ public:
 
     // The AI's text still growing in session `id`, its open entry, after the stored transcript (empty: none). In
     // memory only. A session the store does not hold has none. Within the hub's text limit: longer text is refused
-    // (false). Returns true when the state changed.
-    bool setOpen(SessionId id, const std::string& text);
+    // (false). `continues`: it goes on the block of the AI entry before it (SessionEntry::continues). Returns true when
+    // the state changed.
+    bool setOpen(SessionId id, const std::string& text, bool continues = false);
 
     // What the AI of session `id` is doing now (sync/sessions.h Activity), as its Responder works it out: in memory
     // only, Idle until set. A session the store does not hold has none (false). Returns true when the state changed.

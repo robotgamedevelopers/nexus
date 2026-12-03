@@ -189,7 +189,9 @@ struct TranscriptItems {
     std::vector<std::uint32_t> first;           // each item's first entry
     std::vector<std::uint32_t> lines;           // its lines (line feeds and one, summed over a run of tool lines)
     std::vector<std::uint32_t> chars;           // its bytes of text
-    std::vector<std::uint32_t> count;           // its entries (more than one for a run of tool lines)
+    std::vector<std::uint32_t> count;           // its entries (more than one for a run of tool lines, and for an AI
+                                                // text with the texts that go on its block, Entry::continues, and the
+                                                // entries hidden between them)
     std::vector<float> height;                  // px with the gap after it, as last laid out; 0 until it is
     std::vector<std::pair<std::uint32_t, PrLayoutNode>> declared;  // the items the last round declared, and nodes
     PrLayoutNode column = kPrLayoutNodeNone;    // the transcript's column, as the last round built it
@@ -563,6 +565,9 @@ struct View {
     // captured key, under the same modal rules, and cleared each round.
     std::vector<std::pair<PrAppKey, PrAppModifierFlags>> forwardedChords;
     std::function<const std::string*(std::size_t id)> growing;
+    // Whether that growing text goes on the AI's text block of the AI entry before it (sync::SessionEntry::continues):
+    // then the transcript draws it as one text with that entry's item (TranscriptItems). Unset: it does not.
+    std::function<bool(std::size_t id)> growingContinues;
     // With a server: the state cursor of an AI's tab (by Tab::id), under its last text (cursor.h). Unset: none.
     // It shows a send at once (FrameHost::cursorShown): a send pressed shows the AI at work until the server's state
     // holds it; nothing pressed shows idle ahead of the server (models/PressedLook.tla).

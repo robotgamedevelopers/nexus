@@ -636,6 +636,10 @@ tlc_test(tlc_take_queue_trace_faulty_stop_agents_rejected TakeQueueTrace TakeQue
 # supervisor's walks (steer_place_walk) checked against the spec, and a walk that keeps the old order rejected.
 tlc_test(tlc_steer_place SteerPlace SteerPlace.cfg pass NIGHTLY)
 tlc_test(tlc_steer_place_witness_noflush SteerPlace witnesses/WSteerPlaceNoFlush.cfg invariant PROPERTY Placed)
+# The reversed witness of a cut that never marks the text after it as going on its block (the window drew a link cut in
+# two as `[name` and `](url)`): OneTextPerBlock.
+tlc_test(tlc_steer_place_witness_nocontinue SteerPlace witnesses/WSteerPlaceNoContinue.cfg invariant
+         PROPERTY OneTextPerBlock)
 foreach(seed 1 2 3)
     tlc_test(tlc_steer_place_trace_seed_${seed} SteerPlaceTrace SteerPlaceTrace.cfg pass SIMPLEWALK steer_place_walk
              DATA SteerPlaceTraceData SEED ${seed} STEPS 400)

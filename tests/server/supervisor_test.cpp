@@ -3039,6 +3039,44 @@ void testSteerPlace() {
         const Output o = s.steer("go", kStart + 2);
         CHECK(whats(o) == std::vector<What>{What::Prompt});
     }
+    {
+        // The text after the cut goes on the block the cut closed mid-way (Effect::continues), open and closed, so a
+        // window that hides the message draws one text: a link the cut fell inside draws whole. The reply before the cut
+        // goes on nothing; a block the driver ends goes on nothing after it.
+        Supervisor s = steered({"steer", "settled"});
+        s.message(Text{1, "in [b.sh"}, kStart + 2);
+        Output o = s.steer("note", kStart + 3);
+        CHECK(!o.effects[0].continues && s.continuing());     // what comes next goes on this block
+        s.message(Text{1, "](f)"}, kStart + 4);
+        CHECK(s.gathered() == "](f)" && s.continuing());
+        o = s.steer("again", kStart + 5);     // cut again mid-block: still the same block
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}) && o.effects[0].continues);
+        s.message(Text{1, ", done."}, kStart + 6);
+        o = s.message(TextEnd{1}, kStart + 7);
+        CHECK(whats(o) == std::vector<What>{What::Reply} && o.effects[0].continues && !s.continuing());
+        s.message(Text{1, "Next."}, kStart + 8);
+        CHECK(!s.continuing());
+        o = s.message(TextEnd{1}, kStart + 9);
+        CHECK(!o.effects[0].continues);
+    }
+    {
+        // A message taken in after the block ended (nothing growing) cuts nothing: the next text is a block of its own.
+        Supervisor s = steered({"steer", "settled"});
+        s.message(Text{1, "Done."}, kStart + 2);
+        s.message(TextEnd{1}, kStart + 3);
+        s.steer("go", kStart + 4);
+        s.message(Text{1, "Then."}, kStart + 5);
+        CHECK(!s.continuing());
+        const Output o = s.message(doneOf(1), kStart + 6);
+        CHECK(!o.effects.empty() && o.effects[0].what == What::Reply && !o.effects[0].continues);
+    }
+    {
+        // Text past the entry limit (10 bytes here): each piece after the first goes on the block.
+        Supervisor s = steered({"steer", "settled"});
+        const Output o = s.message(Text{1, "0123456789abcdefghijKL"}, kStart + 2);
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Reply}));
+        CHECK(!o.effects[0].continues && o.effects[1].continues && s.continuing() && s.gathered() == "KL");
+    }
 }
 
 // ---- an empty Enter never ends the AI's sub-agents (Glenn, 2026-11-30; models/TakeQueue.tla KeepsAgents) ----

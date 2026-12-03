@@ -546,6 +546,18 @@ Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models
   `account_email_end` (written as 0 when only the detail is set); a store reader from before it reads the email
   offset and counts the rest as skipped.
 
+### An AI text that goes on its block
+
+Appended within format 7 (`schema/Nexus.schema`, `src/server/supervisor.h` `Effect::continues`):
+
+- `EntryChange.continues` (`bool`): an AI entry whose text goes on the AI's text block of the AI entry before it. The
+  server closes the block still growing where a message is taken into the turn (the message stands below the text
+  shown then) and where the text reaches the entry limit; the AI's text after either cut is marked, open and when it
+  closes, so that the window draws the pieces as one text, with nothing cut out of a link, a code span, emphasis or a
+  code block, where nothing it shows stands between them (hide mode hides the message). Absent reads false: an older
+  window draws each piece by itself, as before. The store writes it as one byte, 1, in an AI entry's tail; a store
+  reader from before it counts the byte as skipped.
+
 
 ### A queue in frames
 
