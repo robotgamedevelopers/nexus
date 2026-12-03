@@ -1,9 +1,9 @@
 // Unit tests of the in-app ssh (src/link/inapp_ssh.h): reading the link's ssh commands, the device key's public line
 // (against one OpenSSH's ssh-keygen wrote), the known-hosts decision, the device key kept in a directory, the key
-// exchange offered (post-quantum alone, and in this build's libssh2), and the runner's answers that need no
-// connection. No sockets and no network: the one address resolved is numeric, which getaddrinfo answers without asking
-// anyone. Run on a simulator device; its one argument is a directory of its own,
-// under the build tree, that the test empties and uses.
+// exchange offered (post-quantum alone, and in this build's libssh2), the handshake's failure line, and the runner's
+// answers that need no connection. No sockets and no network: the one address resolved is numeric, which getaddrinfo
+// answers without asking anyone. Run on a simulator device; its one argument is a directory of its own, under the build
+// tree, that the test empties and uses.
 //
 // Usage: ios_ssh_unit DIR
 
@@ -14,6 +14,8 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+
+#include <libssh2.h>
 
 #include "link/bootstrap.h"
 #include "link/inapp_ssh.h"
@@ -135,6 +137,23 @@ void offers_post_quantum_key_exchange_only() {
     CHECK(offered);
 }
 
+// A failed handshake is one short line, and names the post-quantum exchange only when that step is what failed.
+void handshake_failure_names_the_step_that_failed() {
+    const std::string kex =
+        handshakeFailure("me@host", LIBSSH2_ERROR_KEX_FAILURE, "Unable to exchange encryption keys");
+    CHECK(kex == "ssh to me@host: the handshake failed: the server does not allow mlkem768x25519-sha256 (OpenSSH 9.9 "
+                 "or later does)");
+    for (const int code : {LIBSSH2_ERROR_BANNER_RECV, LIBSSH2_ERROR_SOCKET_DISCONNECT, LIBSSH2_ERROR_TIMEOUT}) {
+        const std::string line = handshakeFailure("me@host", code, "Failed getting banner");
+        CHECK(line == "ssh to me@host: the handshake failed: Failed getting banner");
+        CHECK(line.find("mlkem") == std::string::npos);
+        CHECK(line.find("post-quantum") == std::string::npos);
+    }
+    const std::string banner = handshakeFailure("me@host", LIBSSH2_ERROR_BANNER_RECV, "Failed getting banner");
+    for (const std::string& line : {kex, banner})
+        CHECK(line.size() <= 120 && line.find('\n') == std::string::npos);
+}
+
 void runner_answers_without_a_connection(const std::string& dir) {
     InAppSshOptions o;
     o.dir = dir;
@@ -173,6 +192,7 @@ int main(int argc, char** argv) {
     known_hosts_trust_on_first_use();
     device_key_is_made_once_and_kept(dir);
     offers_post_quantum_key_exchange_only();
+    handshake_failure_names_the_step_that_failed();
     runner_answers_without_a_connection(dir);
     if (failures != 0) {
         std::fprintf(stderr, "ios_ssh_unit: %d check(s) failed\n", failures);
