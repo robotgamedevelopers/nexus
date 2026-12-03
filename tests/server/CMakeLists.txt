@@ -988,7 +988,7 @@ if(NOT WIN32)
 
     string(MD5 handover_build_hash "${CMAKE_BINARY_DIR}")
     string(SUBSTRING "${handover_build_hash}" 0 10 handover_build_hash)
-    set(handover_func_base "/tmp/nexus-ho-${handover_build_hash}")
+    set(handover_func_base "${NEXUS_SOCKET_TEMP}/nexus-ho-${handover_build_hash}")
     foreach(case drain_idle_and_turn drain_deadline_and_legacy rollback_crash_and_hang crash_every_step
                  concurrent_and_locks launch_agent launch_agent_supervise)
         add_test(NAME handover_functional_${case} COMMAND handover_functional
@@ -1185,7 +1185,7 @@ if(NOT WIN32)
     target_compile_options(supervision_functional PRIVATE ${warnings})
     add_dependencies(supervision_functional nexus_fake_build_server)
 
-    set(supervision_func_base "/tmp/nexus-sup-${handover_build_hash}")
+    set(supervision_func_base "${NEXUS_SOCKET_TEMP}/nexus-sup-${handover_build_hash}")
     foreach(case start_and_stop drain_handover post_start_rollback dual_fail_halt units_and_locks swap_keeps_current
                  spawn_sees_swapped abandoned)
         add_test(NAME supervision_functional_${case} COMMAND supervision_functional
@@ -1367,7 +1367,7 @@ if(NOT WIN32)
     target_compile_options(takeover_functional PRIVATE ${warnings})
     add_dependencies(takeover_functional nexus_fake_build_server)
 
-    set(takeover_func_base "/tmp/nexus-tk-${handover_build_hash}")
+    set(takeover_func_base "${NEXUS_SOCKET_TEMP}/nexus-tk-${handover_build_hash}")
     foreach(case e2e_old_layout_refused_handover_drain e2e_post_start_crash_format5_compat_rollback
                  e2e_breaking_format5_refuses_rollback_and_halts)
         add_test(NAME takeover_functional_${case} COMMAND takeover_functional

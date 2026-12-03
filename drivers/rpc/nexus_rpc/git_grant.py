@@ -80,7 +80,32 @@ def git_env(directory, helper=None):
 # Where the drivers keep their sockets (this grant's, and the project tools' MCP socket): never /tmp or TMPDIR, which every
 # sandbox may write (docs/policy.md "The process wall"), so no AI's sandbox can remove another session's socket or reach
 # it through a grant. Each sandbox is given its own sockets by name.
-SOCKET_ROOT = "/var/tmp"
+DEFAULT_SOCKET_ROOT = "/var/tmp"
+# The longest socket root: /var/tmp and a little more. A socket's address holds 104 bytes (macOS) or 108 (Linux), and
+# the grant's sockets sit some 60 bytes below the root.
+SOCKET_ROOT_MAX = 20
+
+
+def socket_root(given):
+    """The drivers' socket root: /var/tmp, or NEXUS_SOCKET_ROOT (`given`) when the server gives one. A CI runner's jobs
+    write only their own directory (Glenn, 2026-12-03: "jobs write only their own work dir"), so the fleet's runners
+    close /var/tmp to them; the job names a short directory of its own instead, outside its TMPDIR (.github/workflows/
+    ci.yml, server-policy-rpc). A root given is an existing directory, absolute and at most SOCKET_ROOT_MAX bytes, or
+    the driver refuses to start and says why: never a quiet fall back to /var/tmp."""
+    if not given:
+        return DEFAULT_SOCKET_ROOT
+    root = given.rstrip("/")
+    if not given.startswith("/") or not root:
+        raise ValueError(f"NEXUS_SOCKET_ROOT must be an absolute directory other than /, not {given!r}")
+    if len(root) > SOCKET_ROOT_MAX:
+        raise ValueError(f"NEXUS_SOCKET_ROOT {given!r} is longer than {SOCKET_ROOT_MAX} bytes: a socket's address "
+                         "below it would not fit")
+    if not os.path.isdir(root):
+        raise ValueError(f"NEXUS_SOCKET_ROOT {given!r} is not a directory")
+    return root
+
+
+SOCKET_ROOT = socket_root(os.environ.get("NEXUS_SOCKET_ROOT"))
 
 
 def _install_helper(directory):

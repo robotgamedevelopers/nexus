@@ -14,7 +14,7 @@ from unittest import mock
 from nexus_rpc import codex_account
 from nexus_rpc import broker_tools
 from nexus_rpc import project_tools
-from nexus_rpc.git_grant import SOCKET_ROOT, GitGrant, git_env, parse_alias, parse_repository, ssh_argv
+from nexus_rpc.git_grant import SOCKET_ROOT, SOCKET_ROOT_MAX, GitGrant, socket_root, git_env, parse_alias, parse_repository, ssh_argv
 
 
 FLEET = [("hetzner2", "100.64.0.2"), ("mini-m5", "100.64.0.3"), ("h", ""), ("studio", "100.64.0.1")]
@@ -127,6 +127,19 @@ class Grant(unittest.TestCase):
             self.assertFalse(root == shared or shared in root.parents or root in shared.parents, (root, shared))
         self.assertEqual(GitGrant()._base, SOCKET_ROOT)
         self.assertIs(project_tools.SOCKET_ROOT, SOCKET_ROOT)
+
+    def test_a_socket_root_given_is_short_absolute_and_there_or_refused(self):
+        # A fleet runner's job cannot write /var/tmp (Glenn, 2026-12-03: "jobs write only their own work dir"), so it
+        # names a root of its own (NEXUS_SOCKET_ROOT). Unset or empty is /var/tmp; a root given that cannot hold the
+        # sockets is refused, loudly, never quietly replaced by /var/tmp.
+        self.assertEqual(socket_root(None), "/var/tmp")
+        self.assertEqual(socket_root(""), "/var/tmp")
+        for refused, why in (("/", "absolute directory other than /"), ("relative/s", "absolute directory"),
+                             ("/" + "a" * SOCKET_ROOT_MAX, "longer than"), ("/nexus-no-such-dir", "not a directory")):
+            with self.assertRaisesRegex(ValueError, why, msg=refused):
+                socket_root(refused)
+        self.assertEqual(socket_root("/usr/"), "/usr")
+        self.assertEqual(socket_root("/var/tmp"), "/var/tmp")
 
     def test_any_github_repository_over_the_persons_login_or_the_ais_alias(self):
         self.assertEqual(parse_alias("github.com"), "github.com")

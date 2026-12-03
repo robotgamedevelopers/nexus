@@ -211,6 +211,13 @@ jobs:
           for build in $(jobs -p); do wait "$build"; done
           export NEXUS_TEST_ROADMAP="$runtime/nexus-roadmap" NEXUS_TEST_CAIRN="$runtime/nexus-cairn"
           export NEXUS_TEST_RESERVE="$runtime/nexus-reserve"
+          # A fleet runner closes /tmp and /var/tmp to its jobs (they write only their own directory) and gives them a
+          # short TMPDIR. The drivers' sockets then go to a short directory of the job's own beside its TMPDIR, never in
+          # it (git_grant.socket_root): every sandbox writes TMPDIR.
+          if ! [ -w /var/tmp ]; then
+            mkdir -p "$TMPDIR/s" "$TMPDIR/t"
+            export NEXUS_SOCKET_ROOT="$TMPDIR/s" TMPDIR="$TMPDIR/t"
+          fi
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start drivers/rpc
 
   # The Python tests that need a real Mac and no vendor CLI (.github/python-mac-tests.txt: macOS Seatbelt, APFS's

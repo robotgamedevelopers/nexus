@@ -1,6 +1,7 @@
 #include "server/bus_listener.h"
 
 #include "launch_mode.h"
+#include "socket_temp.h"
 #include "server/bus_attachment.h"
 #include "server/bus_frame.h"
 #include "sync/bus_peer.h"
@@ -269,8 +270,8 @@ struct BusListeners::Hook {
                       const std::string& launcher, bool prefixed, int stagingDir) {
         tooOld = markRefused = false;
         if (!home.starts_with('/') || !self.starts_with('/')) return "the home and server executable must be absolute paths";
-        char temp[] = "/tmp/nexus-bus-XXXXXX";
-        if (!::mkdtemp(temp)) return "cannot create a private directory for delivery";
+        std::string temp = socketTempRoot() + "/nexus-bus-XXXXXX";
+        if (!::mkdtemp(temp.data())) return "cannot create a private directory for delivery under " + socketTempRoot();
         directory = temp;
         path = directory + "/receive";
         closeFd(stagingFd);

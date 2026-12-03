@@ -2,6 +2,7 @@
 // acknowledge, just as it would on Redis. Each run owns its tools, child processes and receipts.
 #include "server/bus_frame.h"
 #include "server/bus_listener.h"
+#include "socket_temp.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -51,8 +52,8 @@ void writeFile(const fs::path& path, const std::string& data, bool executable = 
 struct Home {
     fs::path root;
     Home() {
-        char pattern[] = "/tmp/nexus-bus-test-XXXXXX";
-        require(::mkdtemp(pattern) != nullptr, "could not create test home");
+        std::string pattern = nexus::socketTempRoot() + "/nexus-bus-test-XXXXXX";
+        require(::mkdtemp(pattern.data()) != nullptr, ("could not create test home under " + nexus::socketTempRoot()).c_str());
         root = pattern;
         const auto bin = root / ".local/bin";
         fs::create_directories(bin);
