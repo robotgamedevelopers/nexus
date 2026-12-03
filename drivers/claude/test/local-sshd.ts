@@ -62,13 +62,13 @@ export class LocalSshd {
             const up = await new Promise<boolean>((done) => {
                 const onData = (): void => {
                     if (sshd.log.includes(`Server listening on 127.0.0.1 port ${String(port)}`)) {
-                        child.stderr?.off('data', onData);
+                        child.stderr.off('data', onData);
                         child.off('exit', onExit);
                         done(true);
                     }
                 };
-                const onExit = (): void => { child.stderr?.off('data', onData); done(false); };
-                child.stderr?.on('data', onData);
+                const onExit = (): void => { child.stderr.off('data', onData); done(false); };
+                child.stderr.on('data', onData);
                 child.once('exit', onExit);
                 child.once('error', (e) => { sshd.log += String(e); onExit(); });
             });
