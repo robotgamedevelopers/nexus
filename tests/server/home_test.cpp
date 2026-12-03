@@ -225,10 +225,86 @@ void oldLayout() {
     CHECK(has(both, "(" + top + "/store, " + top + "/config)") && both.find('\n') == std::string::npos);
 }
 
+// One home (docs/one-home.md): every AI's home is <home_root>/<name>, the root one value (ais.json "home_root", else
+// ~/nexus), never in ~/.nexus; the old homes the AI said it is done with are no longer granted; a nexus session's notes
+// in the AI's own Cairn store are the session nexus-<id>.
+void oneHome() {
+    CHECK(aiHomeRoot("/Users/me", nullptr) == "/Users/me/nexus");
+    CHECK(aiHomeRoot("/Users/me/", nullptr) == "/Users/me/nexus");
+    CHECK(aiHomeRoot("", nullptr).empty() && aiHomeRoot("rel", nullptr).empty());
+    CHECK(aiHomeDir("/Users/me", nullptr, "emma") == "/Users/me/nexus/emma");
+    CHECK(aiHomeDir("/Users/me", nullptr, "../x").empty() && aiHomeDir("", nullptr, "emma").empty());
+    accounts::Registry r;
+    r.homeRoot = "/Volumes/nexus/homes/";
+    CHECK(aiHomeRoot("/Users/me", &r) == "/Volumes/nexus/homes/");
+    CHECK(aiHomeDir("/Users/me", &r, "emma") == "/Volumes/nexus/homes/emma");
+    // The root is never HOME, above it, or in ~/.nexus: "nexus" and ".nexus" are different places.
+    CHECK(homeRootRefusal("/Users/me/nexus", "/Users/me").empty());
+    CHECK(homeRootRefusal("/Users/me/nexus/", "/Users/me/").empty());
+    CHECK(!homeRootRefusal("/Users/me", "/Users/me").empty());
+    CHECK(!homeRootRefusal("/Users", "/Users/me").empty());
+    CHECK(!homeRootRefusal("/", "/Users/me").empty());
+    CHECK(!homeRootRefusal("nexus", "/Users/me").empty());
+    CHECK(homeRootRefusal("/Users/me/.nexus", "/Users/me").find("~/.nexus") != std::string::npos);
+    CHECK(homeRootRefusal("/Users/me/.nexus/server/homes", "/Users/me").find("~/.nexus") != std::string::npos);
+    CHECK(homeRootRefusal("/Users/me/.nexusish", "/Users/me").empty());
+    // Old homes still granted: the file's list less the lines the AI wrote, compared whole.
+    const std::vector<std::string> old{"/Users/me/emma-working", "/Users/me/NexusWorkspaces/emma"};
+    CHECK(oldHomesGranted(old, "") == old);
+    CHECK(oldHomesGranted(old, "  /Users/me/emma-working/  \n") ==
+          std::vector<std::string>{"/Users/me/NexusWorkspaces/emma"});
+    CHECK(oldHomesGranted(old, "/Users/me/emma-working\n/Users/me/NexusWorkspaces/emma").empty());
+    CHECK(oldHomesGranted(old, "/Users/me/emma\n/Users/me/emma-working/sub\n/elsewhere\n") == old);
+    CHECK(oldHomesGranted({}, "/Users/me/emma-working").empty());
+    // The AI's own Cairn store, and the session's name in it.
+    CHECK(aiCairnsDir(nullptr, "emma").empty() && aiCairnsDir(&r, "emma").empty());
+    accounts::AI emma{"emma", {}, ""};
+    emma.cairns = "/Users/me/nexus/emma/cairns";
+    r.ais = {emma};
+    CHECK(aiCairnsDir(&r, "emma") == "/Users/me/nexus/emma/cairns");
+    CHECK(cairnSessionName(42) == "nexus-42");
+}
+
+// No memory (docs/one-home.md, "No memory"): "memory": false for an AI, or at the top of ais.json for every AI that does
+// not say otherwise, gives its driver --no-memory and no directory; the default, and "memory": true, give one.
+void noMemory() {
+    accounts::Registry r;
+    accounts::AI claude{"Claude", {"work"}, "work"};
+    accounts::AI kept{"kept", {"work"}, "work"};
+    kept.memory = "/Users/me/nexus/kept/working-memory";
+    r.ais = {claude, kept};
+    auto told = [&](const std::string& name, const std::string& harness = "claude") {
+        std::vector<std::string> c{"/node", "/main.js", "--account", "work"};
+        addMemory(&c, harness, "/Users/me", &r, name);
+        return std::vector<std::string>(c.begin() + 4, c.end());
+    };
+    // A new install: each AI has an empty memory directory of its own (it may use it or not).
+    CHECK(r.memoryOn("Claude"));
+    CHECK((told("Claude") == std::vector<std::string>{"--memory-dir", "/Users/me/.nexus/server/ais/Claude/memory"}));
+    r.ais[0].memoryOn = false;
+    CHECK((told("Claude") == std::vector<std::string>{"--no-memory"}));
+    CHECK(told("Claude", "codex").empty());
+    r.ais[0].memoryOn.reset();
+    r.memoryDefault = false;
+    CHECK((told("Claude") == std::vector<std::string>{"--no-memory"}));
+    // A directory named, or "memory": true, is on whatever the top says.
+    CHECK((told("kept") == std::vector<std::string>{"--memory-dir", "/Users/me/nexus/kept/working-memory"}));
+    r.ais[0].memoryOn = true;
+    CHECK((told("Claude") == std::vector<std::string>{"--memory-dir", "/Users/me/.nexus/server/ais/Claude/memory"}));
+    // Off replaces a --memory-dir the drivers file's line gives, and is said once.
+    r.ais[0].memoryOn = false;
+    std::vector<std::string> c{"/node", "/main.js", "--memory-dir", "/x"};
+    addMemory(&c, "claude", "/Users/me", &r, "Claude");
+    addMemory(&c, "claude", "/Users/me", &r, "Claude");
+    CHECK((c == std::vector<std::string>{"/node", "/main.js", "--no-memory"}));
+}
+
 int main() {
     home();
     oldLayout();
     memory();
+    oneHome();
+    noMemory();
     serverConfig();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

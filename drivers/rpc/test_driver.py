@@ -1253,6 +1253,11 @@ class Protocol(unittest.TestCase):
             {"kind": "stop", "turn": 0},
             {"kind": "settings", "effort": 2},
             {"kind": "server", "features": [True]},
+            # A session in the AI's own Cairn store needs the Cairn helper, a plain name and an absolute previous store.
+            {"kind": "server", "features": [], "cairnSession": "nexus-1"},
+            {"kind": "server", "features": [], "cairn": "/c", "cairnStore": "/s", "cairnSession": "../x"},
+            {"kind": "server", "features": [], "cairn": "/c", "cairnStore": "/s", "cairnSession": "nexus-1",
+             "cairnPrevious": "relative"},
         ):
             with self.subTest(message=message), self.driver("codex") as (p, account):
                 p.stdin.write(json.dumps(message) + "\n")

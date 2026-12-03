@@ -348,6 +348,14 @@ Output Supervisor::setKeepsOut(std::vector<std::string> keepsOut, Millis now) {
     return finish();
 }
 
+// Fewer old homes read is a tightening (the AI moved out, or the person took one away); more, a loosening.
+Output Supervisor::setReads(std::vector<std::string> reads, Millis now) {
+    config_.reads = std::move(reads);
+    stopWeaker(now);
+    advance(now);
+    return finish();
+}
+
 // The alive driver keeps less out than the session's limit says: started unlimited while the session is limited, or
 // limited without one of the directories the session's limit keeps out.
 bool Supervisor::weaker() const {
@@ -358,6 +366,12 @@ bool Supervisor::weaker() const {
         return false;
     }
     if (!driverLimited_) {
+        return true;
+    }
+    // A read granted at its start that the session's limit no longer grants (models/OneHome.tla NeverWider).
+    if (std::any_of(driverReads_.begin(), driverReads_.end(), [this](const std::string& d) {
+            return std::find(config_.reads.begin(), config_.reads.end(), d) == config_.reads.end();
+        })) {
         return true;
     }
     return std::any_of(config_.keepsOut.begin(), config_.keepsOut.end(), [this](const std::string& d) {
@@ -374,7 +388,16 @@ bool Supervisor::weaker() const {
 // LimitSet). The person's stop before that turn is done takes it back (stop).
 void Supervisor::stopWeaker(Millis now) {
     if (phase_ == Phase::Working && weaker()) {
-        effect(Effect::What::Notice, driverAdmin_ && !config_.admin
+        const bool readDropped = driverLimited_ && config_.limited &&
+            std::any_of(driverReads_.begin(), driverReads_.end(), [this](const std::string& d) {
+                return std::find(config_.reads.begin(), config_.reads.end(), d) == config_.reads.end();
+            }) && std::all_of(config_.keepsOut.begin(), config_.keepsOut.end(), [this](const std::string& d) {
+                return std::find(driverKeepsOut_.begin(), driverKeepsOut_.end(), d) != driverKeepsOut_.end();
+            });
+        effect(Effect::What::Notice, readDropped
+            ? config_.name + " no longer reads one of its old homes (old_homes), so the turn that was running with it "
+              "readable was stopped; the next turn starts without it."
+            : driverAdmin_ && !config_.admin
             ? config_.name + " is no longer admin in ais.json, so the turn that was running with no sandbox was "
               "stopped; it goes on sandboxed."
             : driverLimited_
@@ -1421,6 +1444,9 @@ void Supervisor::startDriver(Millis now) {
             for (const std::string& d : config_.keepsOut) {
                 argv.insert(argv.end(), {"--keep-out", d});
             }
+            for (const std::string& d : config_.reads) {
+                argv.insert(argv.end(), {"--read-dir", d});
+            }
         } else if (config_.admin) {
             // ais.json's admin (accounts::adminFor): no sandbox at all, on every harness (docs/accounts.md "admin").
             argv.emplace_back("--no-sandbox");
@@ -1461,6 +1487,7 @@ void Supervisor::startDriver(Millis now) {
     driverAdmin_ = config_.admin && !config_.limited;
     driverLimited_ = config_.limited;
     driverKeepsOut_ = config_.limited ? config_.keepsOut : std::vector<std::string>{};
+    driverReads_ = config_.limited ? config_.reads : std::vector<std::string>{};
     // Given at the start, above (Supervisor.tla StartDriver: told is the setting); a start naming no program tells none.
     driverModel_ = named ? config_.model : std::string();
     driverEffort_ = named ? config_.effort : std::string();
@@ -1655,7 +1682,7 @@ void Supervisor::retire(Millis now) {
         (!driverEffort_.empty() && config_.effort.empty());
     if (phase_ == Phase::Idle && (driverAdmin_ != (config_.admin && !config_.limited) || changedIdentity || driverAccount_ != config_.account || driverCwd_ != config_.cwd || !config_.here ||
                                   driverLimited_ != config_.limited ||
-                                  (driverLimited_ && driverKeepsOut_ != config_.keepsOut) || !config_.present ||
+                                  (driverLimited_ && (driverKeepsOut_ != config_.keepsOut || driverReads_ != config_.reads)) || !config_.present ||
                                   cleared)) {
         retiring_ = true;
         endQuietly(now);

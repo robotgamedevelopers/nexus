@@ -74,6 +74,115 @@ bool takesMemoryDir(const std::string& harness) {
     return harness == "claude" || harness == "codex" || harness == "grok" || harness == "antigravity" || harness == "muse";
 }
 
+bool takesNoMemory(const std::string& harness) {
+    return harness == "claude";
+}
+
+bool takesReadDirs(const std::string& harness) {
+    return harness == "claude";
+}
+
+void addMemory(std::vector<std::string>* command, const std::string& harness, const std::string& home,
+               const accounts::Registry* registry, const std::string& name) {
+    if (registry == nullptr || registry->memoryOn(name)) {
+        addMemoryDir(command, harness, aiMemoryDir(home, registry, name));
+        return;
+    }
+    if (command->empty() || !takesMemoryDir(harness)) {
+        return;
+    }
+    for (std::size_t i = 1; i < command->size(); ++i) {
+        if ((*command)[i] == "--no-memory") {
+            return;
+        }
+        if ((*command)[i] == "--memory-dir" && i + 1 < command->size()) {
+            command->erase(command->begin() + static_cast<std::ptrdiff_t>(i),
+                           command->begin() + static_cast<std::ptrdiff_t>(i) + 2);
+            break;
+        }
+    }
+    if (takesNoMemory(harness)) {
+        command->push_back("--no-memory");
+    }
+}
+
+std::string aiHomeRoot(const std::string& home, const accounts::Registry* registry) {
+    if (registry != nullptr && !registry->homeRoot.empty()) {
+        return registry->homeRoot;
+    }
+    if (home.empty() || home[0] != '/') {
+        return {};
+    }
+    std::string h = home;
+    while (h.size() > 1 && h.back() == '/') {
+        h.pop_back();
+    }
+    return (h == "/" ? std::string() : h) + "/" + kHomeRootUnderHome;
+}
+
+std::string aiHomeDir(const std::string& home, const accounts::Registry* registry, const std::string& name) {
+    std::string root = aiHomeRoot(home, registry);
+    if (root.empty() || !accounts::isName(name)) {
+        return {};
+    }
+    while (root.size() > 1 && root.back() == '/') {
+        root.pop_back();
+    }
+    return (root == "/" ? std::string() : root) + "/" + name;
+}
+
+std::string homeRootRefusal(const std::string& root, const std::string& home) {
+    auto trim = [](std::string p) {
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        return p;
+    };
+    const std::string r = trim(root), h = trim(home);
+    auto under = [](const std::string& p, const std::string& top) {
+        return p == top || top == "/" || p.compare(0, top.size() + 1, top + "/") == 0;
+    };
+    if (r.empty() || r[0] != '/') {
+        return root + " is not an absolute directory";
+    }
+    if (r == "/" || (!h.empty() && under(h, r))) {
+        return root + " is " + (r == h ? "the home directory itself" : "the root or above the home directory");
+    }
+    if (!h.empty() && under(r, h + "/.nexus")) {
+        return root + " is in ~/.nexus, the server's own state, which no AI's home may be in";
+    }
+    return {};
+}
+
+std::vector<std::string> oldHomesGranted(const std::vector<std::string>& oldHomes, std::string_view doneText) {
+    std::vector<std::string> done;
+    std::size_t at = 0;
+    while (at <= doneText.size()) {
+        std::size_t end = doneText.find('\n', at);
+        if (end == std::string_view::npos) end = doneText.size();
+        std::string_view line = doneText.substr(at, end - at);
+        while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front()))) line.remove_prefix(1);
+        while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.remove_suffix(1);
+        while (line.size() > 1 && line.back() == '/') line.remove_suffix(1);
+        if (!line.empty()) done.emplace_back(line);
+        at = end + 1;
+    }
+    std::vector<std::string> out;
+    for (const std::string& d : oldHomes) {
+        std::string_view k = d;
+        while (k.size() > 1 && k.back() == '/') k.remove_suffix(1);
+        if (std::find(done.begin(), done.end(), k) == done.end()) out.push_back(d);
+    }
+    return out;
+}
+
+std::string aiCairnsDir(const accounts::Registry* registry, const std::string& name) {
+    const accounts::AI* ai = registry != nullptr ? registry->aiNamed(name) : nullptr;
+    return ai != nullptr ? ai->cairns : std::string();
+}
+
+std::string cairnSessionName(std::uint64_t id) {
+    return "nexus-" + std::to_string(id);
+}
+
 void addMemoryDir(std::vector<std::string>* command, const std::string& harness, const std::string& dir) {
     if (command->empty() || !takesMemoryDir(harness) || dir.empty()) {
         return;

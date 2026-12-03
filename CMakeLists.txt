@@ -355,7 +355,14 @@ if(NEXUS_SERVER_PARTS)
     add_library(nexus_drivers STATIC src/server/drivers.cpp src/server/reply_image.cpp src/server/bus_relay.cpp)
     target_include_directories(nexus_drivers PUBLIC src)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images)
+    target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home)
+
+    # One home (src/server/one_home.h, docs/one-home.md): each AI's home, its old homes and the plan that makes a home.
+    # Reads the file system; the command that makes one is nexus_server's (one_home_command.cpp).
+    add_library(nexus_one_home STATIC src/server/one_home.cpp)
+    target_include_directories(nexus_one_home PUBLIC src)
+    target_compile_options(nexus_one_home PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_one_home PUBLIC nexus_supervisor nexus_accounts)
 
     # The AI health check (src/server/ai_health.h): whether each AI can run, before any prompt, and the book of its
     # verdicts (src/server/ai_readiness.h, models/AIReadiness.tla). Its files and processes go through seams, so its
@@ -363,7 +370,7 @@ if(NEXUS_SERVER_PARTS)
     add_library(nexus_ai_health STATIC src/server/ai_readiness.cpp src/server/ai_health.cpp)
     target_include_directories(nexus_ai_health PUBLIC src)
     target_compile_options(nexus_ai_health PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable)
+    target_link_libraries(nexus_ai_health PUBLIC nexus_supervisor nexus_durable nexus_one_home)
 
     # nexus_github in the server (src/server/github_call.h): the server policy's decision of a gh call
     # (policy/rules/server/github.star) and the command that runs it with GH_TOKEN from nova-secrets. No OS, no time.
@@ -654,7 +661,7 @@ if(NEXUS_LINK)
     target_include_directories(nexus_test_seams_off PUBLIC src)
     target_compile_options(nexus_test_seams_off PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_test_seams_off PUBLIC nexus_store)
-    add_library(nexus_server STATIC src/server/server.cpp)
+    add_library(nexus_server STATIC src/server/server.cpp src/server/one_home_command.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
@@ -732,7 +739,7 @@ if(NEXUS_LINK)
     # A test's alone, never shipped: nexus-server built to write each forwarded sign-in callback's query to its log, the
     # reversed witness that link_e2e_signin's search of server.log finds such a leak (link_e2e_signin_leaky). Built
     # only as link_e2e's dependency.
-    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp)
+    add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/one_home_command.cpp)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")

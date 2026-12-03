@@ -26,6 +26,7 @@
 
 #include "server/driver_messages.h"
 #include "server/home.h"
+#include "server/one_home.h"
 #include "policy/host.h"
 
 extern char** environ;
@@ -580,7 +581,7 @@ ResolvedDriver Drivers::resolve(sync::SessionId id) const {
                                            "--auth-claude", options_.authClaude});
     }
     // The AI's own memory, the same whatever account the session is on (docs/accounts.md, "Where an AI's memory lives").
-    addMemoryDir(&r.command, harness, aiMemoryDir(options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName));
+    addMemory(&r.command, harness, options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName);
     return r;
 }
 
@@ -614,6 +615,20 @@ bool Drivers::adminOf(const sync::SessionInfo& info) const {
 // The directories a limited driver keeps out on top of its own (ais.json "limit_keeps_out"); none without files.
 std::vector<std::string> Drivers::keepsOut() const {
     return hub_ != nullptr && hub_->accounts() != nullptr ? hub_->accounts()->keepsOut : std::vector<std::string>{};
+}
+
+std::vector<std::string> Drivers::readsOf(const std::string& aiName, const std::string& harness) const {
+    if (!takesReadDirs(harness)) {
+        return {};
+    }
+    std::vector<std::string> missing;
+    std::vector<std::string> out = oldHomesReadable(options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName,
+                                                    &missing);
+    for (const std::string& m : missing) {
+        std::fprintf(stderr, "nexus-server: %s's old home %s is not there now; its driver starts without it\n",
+                     aiName.c_str(), m.c_str());
+    }
+    return out;
 }
 
 std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) const {
@@ -774,6 +789,7 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     c.command = driver.command;
     c.cwd = driver.cwd;
     c.keepsOut = keepsOut();
+    c.reads = readsOf(c.name, stored != nullptr ? stored->info.harness : std::string());
     if (stored != nullptr) {
         const accounts::Instance* in = instanceOf(stored->info);
         c.here = in == nullptr || sameMachine(in->machine, options_.machine, options_.hostName);
@@ -1177,6 +1193,7 @@ Output Drivers::syncSlot(sync::SessionId id, Supervisor& sup, Millis now) {
     append(out, sup.setLimited(limitedOf(s->info), now));
     append(out, sup.setAdmin(adminOf(s->info), now));
     append(out, sup.setKeepsOut(keepsOut(), now));
+    append(out, sup.setReads(readsOf(s->info.aiName, s->info.harness), now));
     if (!none) {
         append(out, sup.configure(r.command, dir, options_.table, now));
     }
@@ -1868,6 +1885,14 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (!options_.cairnRoot.empty() && ::access(options_.cairn.c_str(), X_OK) == 0) {
                 info.cairn = options_.cairn;
                 info.cairnStore = options_.cairnRoot + "/" + std::to_string(id);
+                // Cairns come home (docs/one-home.md): an AI whose ais.json names its own Cairn store writes this
+                // session's notes there, as the session nexus-<id>; nexus's per-session store stays readable beside it.
+                const std::string own = aiCairnsDir(hub_ != nullptr ? hub_->accounts() : nullptr, aiOf(id));
+                if (!own.empty()) {
+                    info.cairnPrevious = info.cairnStore;
+                    info.cairnStore = own;
+                    info.cairnSession = cairnSessionName(id);
+                }
             }
             if (!options_.reserveRoot.empty() && ::access(options_.reserve.c_str(), X_OK) == 0) {
                 info.toolPrincipal = aiOf(id);

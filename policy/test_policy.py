@@ -500,6 +500,23 @@ class PersonalPolicy(unittest.TestCase):
         self.assertIn("too large", nexus_policy.project_agents(str(project), 1000))
         self.assertIn("y" * 2000, nexus_policy.project_agents(str(project), 100000))
 
+    def test_the_opening_names_one_path_for_a_linked_home(self):
+        # Rowan, 2026-12-01: "Two paths for one self": the opening named the configured path, the AI's own files the
+        # link's; the opening names the real path, and the configured one only as another name for it.
+        import ai_identity
+        home = self.committed_home()
+        link = self.profile.parent / "linked-home"
+        link.symlink_to(home)
+        self.checked_ai(link)
+        config = json.loads((self.profile / "identities.json").read_text())
+        prompt, identity = ai_identity.resolve(config, "review", "codex")
+        real = str(home.resolve())
+        self.assertIn(f"Home checkout: {real} (the same folder as {link}, a link to it)", prompt)
+        self.checked_ai(home.resolve())
+        config = json.loads((self.profile / "identities.json").read_text())
+        prompt, _ = ai_identity.resolve(config, "review", "codex")
+        self.assertIn(f"Home checkout: {real}\n", prompt)
+
     def test_check_starts_the_driver_and_publishes_nothing(self):
         server = self.profile.parent / "server-home"
         server.mkdir()

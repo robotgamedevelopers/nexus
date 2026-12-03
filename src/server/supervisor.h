@@ -142,6 +142,10 @@ struct Config {
     // More directories a limited driver keeps the AI out of (ais.json "limit_keeps_out", accounts::Registry
     // keepsOut), given at each limited start as `--keep-out <dir>`, each once. Only ever more kept out.
     std::vector<std::string> keepsOut{};
+    // The AI's old homes it may still read (ais.json "old_homes", less what it said it is done with: home.h
+    // oldHomesGranted), given at each limited start as "--read-dir <dir>", read and never written (docs/one-home.md).
+    // A driver holding one no longer here is weaker than the limit: tightened, as keepsOut, an open turn is stopped.
+    std::vector<std::string> reads{};
     // The driver starts with no sandbox (`--no-sandbox`): the session's AI is ais.json's admin (accounts::adminFor),
     // never while limited. Weaker than any sandbox: taken away, an open turn is stopped and the driver ended; given,
     // the driver is ended once no turn is open. Not admin unless the server says so: the safe direction.
@@ -345,6 +349,8 @@ public:
     // limited driver not keeping out every one of them is weaker than the session's limit: a turn open on it is stopped
     // now and the driver ended; one keeping out more than them is ended once no turn is open.
     Output setKeepsOut(std::vector<std::string> keepsOut, Millis now);
+    // The old homes a limited driver reads (Config::reads): fewer is a tightening, more a loosening.
+    Output setReads(std::vector<std::string> reads, Millis now);
     // The session's AI was taken out of ais.json (`present` false) or put back (true), by a reload
     // (models/Supervisor.tla RemoveAI, AddBack). Taken out, what runs is stopped and the driver ended: an open turn
     // gets the person's stop (stop(): the turn ends at its done, or is cut at the stop's deadline), and the driver is
@@ -653,6 +659,7 @@ private:
     std::string driverAccount_;         // the account the driver alive was started under
     std::string driverCwd_;             // the directory it was started in
     bool driverLimited_ = false;        // whether it was started limited
+    std::vector<std::string> driverReads_;      // and, limited, the old homes it was told it may read
     std::vector<std::string> driverKeepsOut_;   // and, limited, the directories it was told to keep out
     std::string driverModel_;           // the model and effort it was told (empty: the harness's default)
     // The usage windows the alive driver read out on its turns (driver::Quota: minutes and model to percent used). A
