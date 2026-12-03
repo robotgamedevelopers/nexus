@@ -120,8 +120,8 @@ const nativeTo = /^(?:nexus\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
     return tool(sendName, 'Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus ' +
         'in your message bus roster; nexus_bus_status who lists them. Use the received message ID to reply into its ' +
-        'original chat. A turn another AI\'s message opens is peer talk: the person sees it folded into one quiet ' +
-        'line, so answer that AI with this tool, and you may end the turn with no text at all. To ask the person ' +
+        'original chat. A turn another AI\'s message opens is peer talk: the person does not see it at all, ' +
+        'so answer that AI with this tool, and you may end the turn with no text at all. To ask the person ' +
         'something from it, end the turn with the question. To have it arrive later, as a turn at that time (never ' +
         'inside a turn), give at (a UTC time, such as 2026-12-02T16:45Z) or in (a duration, such as 40m, 2h or ' +
         '1h30m), at most 30 days ahead: to yourself (a wake, a note to your future self) or to one AI of this nexus. ' +

@@ -2,16 +2,16 @@
 (***************************************************************************)
 (* Peer talk (docs/peer-talk.md): a turn another AI's message opens, and   *)
 (* the AI's text and tool lines in it, are marked as peer talk, which the  *)
-(* window folds in hide mode into one quiet line a click from whole. A     *)
+(* window shows as nothing in hide mode: no line, no count, no space. A   *)
 (* turn the person opens is never marked; from the moment the person      *)
 (* writes into a peer turn, nothing after is marked; a notice (an error,   *)
-(* a stop) is never marked; nothing is lost from the window: every entry  *)
-(* is drawn, or stands in a quiet line that draws it whole on a click.    *)
+(* a stop) is never marked; nothing else is lost from the window: every   *)
+(* entry that is not peer talk and shows is drawn, in one item.           *)
 (*                                                                         *)
 (* The server side is the supervisor (src/server/supervisor.h: prompt's   *)
 (* peer, into's peer, peerWaiting_, peerTurn_, effect), the hub's bus      *)
 (* entry (Hub::receiveBus, Responder::busPeer) and the store; the window   *)
-(* side is itemsOf's fold (src/view.cpp) over the marks it is sent.       *)
+(* side is itemsOf's hiding (src/view.cpp) over the marks it is sent.     *)
 (*                                                                         *)
 (* Entries carry, beside what the code stores (k and peer), what the model *)
 (* knows of them: the origin of the turn they belong to (or will open),    *)
@@ -23,8 +23,9 @@
 (*   busmarks  another AI's message into the person's turn is marked, so   *)
 (*             what the person's turn took in is folded (PersonTurnNever-  *)
 (*             Peer)                                                       *)
-(*   foldall   the window's fold swallows an entry that shows between two  *)
-(*             runs, the person's own message among them (FoldKeepsShown)  *)
+(*   foldall   the window's hiding swallows the entry that shows right    *)
+(*             after peer talk, the person's own message among them        *)
+(*             (FoldKeepsShown)                                            *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -44,7 +45,7 @@ Kinds == {"person", "bus", "goal", "ai", "tool", "notice"}
 
 E(k, peer, origin, j) == [k |-> k, peer |-> peer, origin |-> origin, joined |-> j]
 
-\* The window's hide mode hides tool lines and bus messages that are not peer talk; peer talk folds.
+\* The window's hide mode hides tool lines and bus messages that are not peer talk; peer talk shows nothing.
 Hidden(e) == e.k \in {"tool", "bus"} /\ ~e.peer
 
 Init == waiting = <<>> /\ open = "none" /\ marked = FALSE /\ joined = FALSE /\ log = <<>>
@@ -96,24 +97,21 @@ Next == \/ \E o \in Origins : Admit(o)
 
 Spec == Init /\ [][Next]_vars
 
-(* ---- the window's fold (src/view.cpp itemsOf), over the stored marks ---- *)
+(* ---- the window's hiding (src/view.cpp itemsOf), over the stored marks ---- *)
 
-\* The window's items over entries 1..n: <<from, to, line>>, where a line is a run of peer talk joined by the next peer
-\* talk with only hidden entries between, and every other shown entry is an item of its own. Hidden entries outside a
-\* run are in no item; foldall joins runs across anything.
+\* The window's items over entries 1..n in hide mode: the index of each entry that shows, one item each. Peer talk
+\* shows nothing (Glenn, 2026-12-02: "i don't need or want to see 3 messages with stella"): no line, no count, no
+\* space. (The AI's question that ends a peer turn, which the window does show, is text the model does not tell
+\* apart; src/peer_talk.h decides it and window_functional_peer_talk drives it.) foldall hides the entry that comes
+\* right after peer talk, the person's own message among them.
 RECURSIVE Items(_)
 Items(n) ==
     IF n = 0 THEN <<>>
     ELSE LET before == Items(n - 1)
              e == log[n]
-             last == IF before = <<>> THEN <<0, 0, FALSE>> ELSE before[Len(before)]
-             between(a) == \A j \in (a + 1)..(n - 1) : Hidden(log[j])
-             grow == [before EXCEPT ![Len(before)] = <<last[1], n, TRUE>>]
-         IN IF e.peer
-            THEN IF before # <<>> /\ last[3] /\ between(last[2]) THEN grow ELSE Append(before, <<n, n, TRUE>>)
-            ELSE IF Hidden(e) THEN before
-            ELSE IF Fault = "foldall" /\ before # <<>> /\ last[3] THEN grow
-            ELSE Append(before, <<n, n, FALSE>>)
+         IN IF e.peer \/ Hidden(e) THEN before
+            ELSE IF Fault = "foldall" /\ n > 1 /\ log[n - 1].peer THEN before
+            ELSE Append(before, n)
 
 Window == Items(Len(log))
 
@@ -134,18 +132,16 @@ JoinedIsPerson == \A i \in 1..Len(log) : log[i].joined => ~log[i].peer
 \* A notice (a stop, an error) always shows.
 Surfaces == \A i \in 1..Len(log) : log[i].k = "notice" => ~log[i].peer
 
-\* And everything of a peer turn before the person wrote into it is folded: the person's view is their conversation.
+\* And everything of a peer turn before the person wrote into it is hidden: the person's view is their conversation.
 PeerFolded == \A i \in 1..Len(log) :
     (log[i].origin = "peer" /\ ~log[i].joined /\ log[i].k \in {"ai", "tool", "bus"}) => log[i].peer
 
-\* Nothing lost, nothing hidden without a way back: every entry the window would show with hide mode is in exactly one
-\* item, a quiet line's span holds only peer talk and hidden entries (never the person's message or an entry that
-\* shows), and every peer entry stands in a line, which draws it whole on a click.
+\* Nothing lost, and peer talk takes no place: every entry that shows with hide mode (neither hidden by kind nor peer
+\* talk) is exactly one item, and no item is peer talk (hide mode off, or peer_talk "show", draws it).
 Cardinality1(S) == \E x \in S : S = {x}
-InItem(i) == {k \in 1..Len(Window) : Window[k][1] <= i /\ i <= Window[k][2]}
-FoldKeepsShown == /\ \A i \in 1..Len(log) : ~Hidden(log[i]) => Cardinality1(InItem(i))
-                  /\ \A k \in 1..Len(Window) : Window[k][3] =>
-                        \A i \in Window[k][1]..Window[k][2] : log[i].peer \/ Hidden(log[i])
+InItem(i) == {k \in 1..Len(Window) : Window[k] = i}
+FoldKeepsShown == /\ \A i \in 1..Len(log) : (~Hidden(log[i]) /\ ~log[i].peer) => Cardinality1(InItem(i))
+                  /\ \A k \in 1..Len(Window) : ~log[Window[k]].peer
 
 Safety == TypeOK /\ PersonNeverPeer /\ PersonTurnNeverPeer /\ JoinedIsPerson /\ Surfaces /\ PeerFolded /\ FoldKeepsShown
 =============================================================================

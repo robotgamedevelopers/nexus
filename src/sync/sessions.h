@@ -95,7 +95,7 @@ struct SessionEntry {
     bool continues = false;
     // Peer talk (docs/peer-talk.md, models/PeerTalk.tla): another AI's bus message that opens a turn of its own or goes
     // into such a turn, and the AI's text and tool lines in that turn before anything the person wrote into it. The
-    // window folds a run of it into one quiet line, a click away from whole. Never the person's entry or a notice.
+    // window shows it as nothing in hide mode (docs/peer-talk.md). Never the person's entry or a notice.
     bool peer = false;
     bool operator==(const SessionEntry&) const = default;
 };
