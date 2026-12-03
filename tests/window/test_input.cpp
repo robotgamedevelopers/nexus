@@ -6645,6 +6645,166 @@ void quoteStandsOneGapFromItsText() {
     }
 }
 
+// A reply as Rowan writes one: a heading, a paragraph, a list with a nested item, a paragraph after it, a bold lead-in
+// over a table, and a code block; and the /info card (policy/rules/server/conversation.star, its shape today).
+constexpr const char* kSpacingReply =
+    "Intro line before the heading.\n\n"
+    "## Findings\n\n"
+    "The ring keeps four slots.\n\n"
+    "- First item in the list\n"
+    "- Second item in the list\n"
+    "  - Nested item under it\n"
+    "- Third item in the list\n\n"
+    "Paragraph after the list.\n\n"
+    "**Bold lead-in**\n\n"
+    "| Cell head | Other head |\n|---|---|\n| Cell one | Cell two |\n\n"
+    "```\ncode line one\n```";
+constexpr const char* kSpacingInfo =
+    "**Session info**\n\n- **AI:** ada\n- **Pronouns:** she/her\n- **Harness:** claude\n"
+    "- **Account:** ada@example.com (signed in)\n- **Model:** `opus` → `claude-opus-5-5`\n- **Effort:** medium\n"
+    "- **Repository:** [https://github.com/example/ring](https://github.com/example/ring)\n\n"
+    "**Working directories**\n\n- `/work/ring`\n- `/work/ring-tools`";
+
+struct MarkdownGaps {
+    float aboveHeading = -1, belowHeading = -1, leadIntoList = -1, item = -1, nested = -1, nestedIndent = -1,
+        afterList = -1, belowBoldLeadIn = -1, tableCellTop = -1, aboveCode = -1;
+    float infoBelowTitle = -1, infoRow = -1, infoAboveSection = -1, infoBelowSection = -1;
+};
+
+// Each gap of kSpacingReply and kSpacingInfo as drawn: from the bottom of one text's line box to the top of the next.
+// `before` sets the spacing of the window before 2026-12-03 (every block a line apart, list items 0.4 lines).
+MarkdownGaps markdownGaps(Harness& h, bool before) {
+    // The policy's style, as config.json gives it (the window takes its look from it each frame).
+    auto& style = h.view.windowApp.transcriptStyle;
+    if (before) {
+        style.headingGapLines = style.leadGapLines = 1;
+        style.listItemGapLines = 0.4f;
+    }
+    h.extent = h.view.extent = {1400, 2600};
+    h.model.append(0, {EntryKind::Person, "/info"});
+    h.model.append(0, {EntryKind::Notice, kSpacingInfo});
+    h.model.append(0, {EntryKind::AI, kSpacingReply});
+    for (int i = 0; i < 4; ++i) h.frame();
+    const auto t = h.view.transcript;
+    const auto box = [&](const char* text) {
+        const auto leaf = h.findTextStarting(t, text);
+        CHECK(leaf);
+        return leaf ? h.bounds(leaf) : PrRect{};
+    };
+    const auto gap = [&](const char* a, const char* b) { return box(b).top - box(a).bottom; };
+    MarkdownGaps g;
+    g.aboveHeading = gap("Intro line", "Findings");
+    g.belowHeading = gap("Findings", "The ring keeps");
+    g.leadIntoList = gap("The ring keeps", "First item");
+    g.item = gap("First item", "Second item");
+    g.nested = gap("Second item", "Nested item");
+    g.nestedIndent = box("Nested item").left - box("Second item").left;
+    g.afterList = gap("Third item", "Paragraph after");
+    g.belowBoldLeadIn = gap("Bold lead-in", "Cell head");
+    g.tableCellTop = box("Cell one").top - box("Cell head").bottom;
+    g.aboveCode = gap("Cell one", "code line one");
+    g.infoBelowTitle = gap("Session info", "AI") ;
+    g.infoRow = gap("AI", "Pronouns");
+    g.infoAboveSection = gap("https://github", "Working directories");
+    g.infoBelowSection = gap("Working directories", "/work/ring");
+    return g;
+}
+
+void printGaps(const char* name, const MarkdownGaps& g) {
+    std::printf("%s: above heading %.1f, below heading %.1f, paragraph to list %.1f, item to item %.1f, item to nested %.1f, "
+        "nested indent %.1f, list to paragraph %.1f, bold lead-in to table %.1f, table header to row %.1f, table to code %.1f; "
+        "/info: title to first row %.1f, row to row %.1f, above a section %.1f, section title to its first row %.1f\n", name,
+        double(g.aboveHeading), double(g.belowHeading), double(g.leadIntoList), double(g.item), double(g.nested),
+        double(g.nestedIndent), double(g.afterList), double(g.belowBoldLeadIn), double(g.tableCellTop), double(g.aboveCode),
+        double(g.infoBelowTitle), double(g.infoRow), double(g.infoAboveSection), double(g.infoBelowSection));
+}
+
+// A heading belongs to what is under it (Glenn, 2026-12-03: "I dislike the big spaces between the headings and the
+// bulleted lists", "they don't feel \"connected\""): in an AI's reply and in the /info card alike, the space under a
+// heading (a `#` line or a line bold throughout) is well under the space above it, a paragraph leads into its list
+// closer than a paragraph's blank line, list items are evenly and tightly spaced, a list stands a blank line from the
+// paragraph after it, and every other block keeps the blank line. The /info card is a grid: its labels share one left
+// edge, its values another, right of every label. Plant: Part::Paragraphs' line_pitch under a heading (spaceAbove
+// gone), or /info drawn as Markdown again.
+void markdownHeadingsHoldTheirContent() {
+    Harness old;
+    const auto was = markdownGaps(old, true);
+    printGaps("before", was);
+    Harness h;
+    const auto g = markdownGaps(h, false);
+    printGaps("after", g);
+    const float k = h.look.ui.scale(h.look.textSteps), pitch = h.look.ui.line_pitch * k;
+    const auto near = [](float a, float b) { return std::fabs(a - b) <= 1.5f; };
+    CHECK(g.belowHeading < g.aboveHeading / 2);
+    CHECK(g.belowBoldLeadIn < g.aboveHeading * 0.75f);     // the table's cell padding is under it too
+    CHECK(g.leadIntoList < pitch && g.leadIntoList > g.belowHeading);
+    CHECK(near(g.item, g.nested) && g.item < pitch / 2);
+    CHECK(g.nestedIndent > 0);
+    // Every other gap as it was: above a heading, after a list, a table's rows, the code block, the nested indent.
+    CHECK(near(g.afterList, was.afterList) && near(g.aboveHeading, was.aboveHeading) && near(g.aboveCode, was.aboveCode));
+    CHECK(near(g.tableCellTop, was.tableCellTop) && near(g.nestedIndent, was.nestedIndent));
+    CHECK(g.belowHeading < was.belowHeading && g.leadIntoList < was.leadIntoList && g.item < was.item);
+    CHECK(g.infoBelowTitle < g.infoAboveSection / 2 && g.infoBelowSection < g.infoAboveSection / 2);
+    CHECK(g.infoRow >= 0 && g.infoRow < pitch / 2);
+    // The /info grid: no bullets, every label at one left edge, every value at one left edge right of all labels.
+    for (const auto entry : h.entries())
+        if (h.findTextStarting(entry, "Session info")) CHECK(!h.findTextStarting(entry, "•"));
+    // Glenn's live reply (nexus 1.0.6): a bold label ending in a colon sits close over its list, as a heading does,
+    // and the paragraph after the list keeps a paragraph's blank line, before and after.
+    for (const bool before : {true, false}) {
+        Harness l;
+        if (before) l.view.windowApp.transcriptStyle.headingGapLines = 1;
+        l.extent = l.view.extent = {1400, 1200};
+        l.model.append(0, {EntryKind::AI, "**Likely outcomes:**\n\n* item one\n* item two\n\nNothing changes."});
+        for (int i = 0; i < 4; ++i) l.frame();
+        const auto at = [&](const char* text) {
+            const auto leaf = l.findTextStarting(l.view.transcript, text);
+            CHECK(leaf);
+            return leaf ? l.bounds(leaf) : PrRect{};
+        };
+        const float into = at("item one").top - at("Likely outcomes").bottom;
+        const float after = at("Nothing changes").top - at("item two").bottom;
+        std::printf("%s: bold label to its list %.1f, list to the next paragraph %.1f\n", before ? "before" : "after",
+            double(into), double(after));
+        if (!before) CHECK(into < after / 2 && near(after, g.afterList));
+    }
+    const auto& labels = h.view.sessionInfoLabels;
+    const auto& values = h.view.sessionInfoValues;
+    CHECK(labels.size() == 7 && values.size() == 9);
+    float labelsRight = 0;
+    for (const auto node : labels) {
+        CHECK(near(h.bounds(node).left, h.bounds(labels.front()).left));
+        labelsRight = std::max(labelsRight, h.bounds(node).right);
+    }
+    for (size_t i = 0; i < labels.size() && i < values.size(); ++i) {
+        CHECK(near(h.bounds(values[i]).left, h.bounds(values.front()).left));
+        CHECK(h.bounds(values[i]).left > labelsRight);
+        CHECK(near(h.bounds(values[i]).top, h.bounds(labels[i]).top));      // a label on its value's line
+    }
+    for (const char* label : {"AI", "Pronouns", "Harness", "Account", "Model", "Effort", "Repository"})
+        CHECK(h.findText(h.view.transcript, label));
+    for (const char* value : {"ada", "she/her", "claude", "ada@example.com", "opus", "claude-opus-5-5", "medium", "/work/ring"})
+        CHECK(h.findTextStarting(h.view.transcript, value));
+    // The facts the Markdown showed are all there: "(signed in)" and the arrow too.
+    CHECK(h.findTextStarting(h.view.transcript, " (signed in)") || h.findTextStarting(h.view.transcript, "ada@example.com (signed in)"));
+}
+
+// kSpacingReply and the /info card drawn offscreen at 2x, at the spacing before and after 2026-12-03
+// (`--markdown-spacing-shot <before.png> <after.png>`).
+int markdownSpacingShot(const char* beforePng, const char* afterPng) {
+    int failed = 0;
+    for (const bool before : {true, false}) {
+        Harness h;
+        markdownGaps(h, before);
+        h.extent = h.view.extent = {1100, 1500};
+        for (int i = 0; i < 4; ++i) h.frame();
+        OffscreenFrame frame(h.view, h.fonts, h.extent, 2, false);
+        for (int i = 0; i < 4; ++i) frame.frame();
+        failed += frame.write(before ? beforePng : afterPng, false) ? 0 : 1;
+    }
+    return failed ? 1 : 0;
+}
+
 // Glenn's case (2026-12-01: "This is too much vertical space"): an AI's line, the person's message quoting it with the
 // reply under it, a quote alone, and the prompt holding the same line quoted by a double-click with one word typed under
 // it, drawn offscreen at 2x (`--quote-gap-shot <out.png>`).
@@ -11757,6 +11917,12 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--attachments-once") { attachmentsNeverWaitAndLoadOnce(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--quote-gap-shot") return quoteGapShot(argv[2]);
+    if (argc == 4 && std::string(argv[1]) == "--markdown-spacing-shot") return markdownSpacingShot(argv[2], argv[3]);
+    if (argc == 2 && std::string(argv[1]) == "--markdown-spacing") {
+        markdownHeadingsHoldTheirContent();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
     if (argc == 4 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2], std::atoi(argv[3]));
     if (argc == 2 && std::string(argv[1]) == "--prompt-markdown-cost") return promptMarkdownCost();

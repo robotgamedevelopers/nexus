@@ -400,6 +400,10 @@ if(NEXUS_WINDOW)
         -P "${PROJECT_SOURCE_DIR}/tests/policy/group_close.cmake")
     set_tests_properties(window_group_close PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_input COMMAND nexus_input_tests)
+    # A heading sits close over what it heads in a reply and in the /info card, which is an aligned grid
+    # (view.cpp spaceAbove, sessionInfo); it prints each gap, before and after 2026-12-03.
+    add_test(NAME window_functional_markdown_spacing COMMAND nexus_input_tests --markdown-spacing)
+    set_tests_properties(window_functional_markdown_spacing PROPERTIES LABELS functional TIMEOUT 60)
     add_test(NAME window_functional_reply_measure COMMAND nexus_input_tests --reply-measure)
     set_tests_properties(window_functional_reply_measure PROPERTIES LABELS functional TIMEOUT 60)
     # Sent bubbles of 2-4 lines use the narrowest width that keeps that line count.

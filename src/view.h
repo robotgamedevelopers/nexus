@@ -594,6 +594,8 @@ struct View {
     PrLayoutNode accountAnchor = kPrLayoutNodeNone;
     PrLayoutNode accountMenu = kPrLayoutNodeNone;
     std::vector<PrLayoutNode> accountRows;
+    // The last /info card drawn (sessionInfo in view.cpp): its labels and its values, for the tests that measure it.
+    std::vector<PrLayoutNode> sessionInfoLabels, sessionInfoValues;
     std::string lastHighlightedAccount;
     uint64_t tabGroupGeneration = 0;
     uint64_t draggingTab = 0;

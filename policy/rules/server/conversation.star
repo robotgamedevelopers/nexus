@@ -100,16 +100,19 @@ def _command(state):
         target = catalog.get("resolved", {}).get(model)
         email = state.get("account_email") or "email unavailable"
         repository = identity.get("repository") or "unreported"
-        repo = _code(repository)
+        repo = _code(repository) if identity.get("repository") else _text(repository)
         if repository.startswith("https://") or repository.startswith("http://"):
             url = repository.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
             repo = "[" + _text(repository) + "](" + url + ")"
         lines = [
             "- **AI:** " + _text(state["ai"]),
-            "- **Harness:** " + _code(state.get("harness") or "unknown"),
-            "- **Account:** " + _code(email) + " (" + _text(state.get("login_state") or "unknown") + ")",
+            # Plain words in plain text; code only for what is literally an identifier or a path, the model and the
+            # directories (Glenn, 2026-12-03: "The /info page feels poorly laid out"). The window lays these rows out as
+            # a grid (src/view.cpp sessionInfo, chat_markdown.h chatSessionInfo).
+            "- **Harness:** " + _text(state.get("harness") or "unknown"),
+            "- **Account:** " + _text(email) + " (" + _text(state.get("login_state") or "unknown") + ")",
             "- **Model:** " + _code(model) + (" → " + _code(target) if target and target != model else ""),
-            "- **Effort:** " + _code(state.get("effort") or identity.get("effort") or catalog.get("default_efforts", {}).get(model) or "harness default"),
+            "- **Effort:** " + _text(state.get("effort") or identity.get("effort") or catalog.get("default_efforts", {}).get(model) or "harness default"),
             "- **Repository:** " + repo,
         ]
         if identity.get("pronouns"):

@@ -285,6 +285,71 @@ std::vector<ChatInlineSpan> chatInlineSpans(const std::vector<ChatSourceRun>& ru
     return spans;
 }
 
+namespace {
+
+bool quotedParagraph(const ChatParagraph& p) {
+    return !p.runs.empty() && p.runs.front().decoration;
+}
+
+bool plainBlock(const ChatParagraph& p) {
+    return p.image.empty() && p.tableRows.empty() && !p.codeBlock && !quotedParagraph(p);
+}
+
+} // namespace
+
+bool chatHeading(const ChatParagraph& paragraph) {
+    if (paragraph.depth || !plainBlock(paragraph)) return false;
+    bool any = false, heading = true, strong = true;
+    for (const auto& run : paragraph.runs) {
+        if (run.decoration || run.text.find_first_not_of(" \t\n") == std::string::npos) continue;
+        any = true;
+        heading = heading && (run.role == PrKitTextRole_Heading || run.role == PrKitTextRole_Title);
+        strong = strong && run.role == PrKitTextRole_Strong && !run.inlineCode && run.href.empty();
+    }
+    return any && (heading || strong);
+}
+
+ChatGap chatGapAbove(const ChatMarkdown& paragraphs, size_t i) {
+    if (i == 0 || i >= paragraphs.size()) return ChatGap::Paragraph;
+    const auto& above = paragraphs[i - 1];
+    const auto& block = paragraphs[i];
+    if (quotedParagraph(block) || quotedParagraph(above) || !block.image.empty()) return ChatGap::Paragraph;
+    if (chatHeading(above)) return ChatGap::AfterHeading;
+    if (block.depth && !above.depth && plainBlock(above)) return ChatGap::LeadIn;
+    return ChatGap::Paragraph;
+}
+
+std::vector<ChatInfoSection> chatSessionInfo(std::string_view source) {
+    std::vector<ChatInfoSection> sections;
+    const auto bold = [](std::string_view line) {
+        return line.size() > 4 && line.starts_with("**") && line.ends_with("**") &&
+            line.substr(2, line.size() - 4).find('*') == std::string_view::npos ? line.substr(2, line.size() - 4) :
+            std::string_view{};
+    };
+    while (!source.empty()) {
+        const auto end = source.find('\n');
+        auto line = source.substr(0, end);
+        source = end == std::string_view::npos ? std::string_view{} : source.substr(end + 1);
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        if (line.empty()) continue;
+        if (const auto title = bold(line); !title.empty()) {
+            sections.push_back({std::string(title), {}});
+            continue;
+        }
+        if (sections.empty()) return {};
+        if (!line.starts_with("- ")) {
+            sections.back().rows.push_back({{}, std::string(line)});
+            continue;
+        }
+        line.remove_prefix(2);
+        const auto close = line.starts_with("**") ? line.find(":** ") : std::string_view::npos;
+        if (close == std::string_view::npos) sections.back().rows.push_back({{}, std::string(line)});
+        else sections.back().rows.push_back({std::string(line.substr(2, close - 2)), std::string(line.substr(close + 4))});
+    }
+    if (sections.empty() || sections.front().title != "Session info" || sections.front().rows.empty()) return {};
+    return sections;
+}
+
 std::string chatTableMarkdown(const ChatParagraph& table) {
     std::string out;
     const auto cellText = [](const ChatCell& cell) {

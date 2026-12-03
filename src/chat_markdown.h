@@ -49,6 +49,32 @@ ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, boo
 // written back, a `|` in a cell escaped, and the alignment row after the header with each column's marker.
 std::string chatTableMarkdown(const ChatParagraph& table);
 
+// How far a block of a message stands below the block above it (Glenn, 2026-12-03: "I dislike the big spaces between
+// the headings and the bulleted lists", "they don't feel \"connected\""). A heading belongs to what is under it: the
+// block after one stands closer to it (AfterHeading) than the paragraph's blank line above it (Paragraph). A paragraph
+// followed at once by a list leads into it (LeadIn). A list's next item is the list's own gap, not a block's.
+enum class ChatGap { Paragraph, AfterHeading, LeadIn };
+
+// A heading: a `#` line, or a paragraph bold throughout ("**Session info**"), outside a list, a quote, a table and code.
+bool chatHeading(const ChatParagraph& paragraph);
+
+// The gap above block `i` of `paragraphs` (Paragraph for the first).
+ChatGap chatGapAbove(const ChatMarkdown& paragraphs, size_t i);
+
+// The /info answer (policy/rules/server/conversation.star) as its card lays it out (Glenn, 2026-12-03: "The /info page
+// feels poorly laid out"): its sections, each a title ("Session info", "Working directories") and rows, a row a label
+// ("AI") and its value as Markdown inline text (`- **AI:** ada`), or a value alone (`- `/a/path``, `Unreported`).
+// Empty when `source` is not that shape, and the bubble draws it as Markdown.
+struct ChatInfoRow {
+    std::string label, value;
+    bool operator==(const ChatInfoRow&) const = default;
+};
+struct ChatInfoSection {
+    std::string title;
+    std::vector<ChatInfoRow> rows;
+};
+std::vector<ChatInfoSection> chatSessionInfo(std::string_view source);
+
 // A link as a bubble shows it: the bytes [start, end) of the source that show in the link ink, and where it goes.
 struct ChatLink {
     size_t start, end;
