@@ -1252,7 +1252,8 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     const std::string reply = "send\nemit {\"kind\":\"session\",\"id\":\"s-1\"}\n"
         "emit {\"kind\":\"text\",\"delta\":\"hello back\"}\nemit {\"kind\":\"text-end\"}\n"
         "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
-    CHECK(writeFile(dir + "/ada.script", "option cycle\nemit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\"}\n"
+    CHECK(writeFile(dir + "/ada.script", "option cycle\ncount-starts " + dir + "/ada.starts\n"
+        "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\"}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n" + reply));
     CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) +
         "\n"));
@@ -1351,13 +1352,9 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
         return false;
     };
     CHECK(settle(joinedAnswered));
-    // Answered by ada's driver, not by one restarted after the session broke on it.
-    const auto unbroken = [&] {
-        const sync::SessionView* s = w.session->state().find(adaSession);
-        return s != nullptr && std::none_of(s->entries.begin(), s->entries.end(), [](const sync::EntryRef& e) {
-            return e->text.find("no reply for send") != std::string::npos;
-        });
-    };
+    // Answered by ada's first driver, not by one restarted after the session broke on it (a harness error is no
+    // transcript entry: the fake counts its starts).
+    const auto unbroken = [&] { return readFile(dir + "/ada.starts") == "1\n"; };
     CHECK(unbroken());
     const std::size_t noted = w.model.tab(tabOf(w.model, "ada")).transcript.size();
     CHECK(noted > 2);
