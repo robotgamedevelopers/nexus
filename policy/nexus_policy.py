@@ -19,6 +19,14 @@ import starlark
 MAX_SOURCE = 64 * 1024
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PRIMARY_CONTEXT = "You are chatting with the user in nexus. Help with the requests they make in this conversation."
+# The project's AGENTS.md, appended to every AI's startup context by the launcher (project_agents), between these two
+# lines. Every harness takes the startup context once per conversation, so the block reaches each AI once.
+PROJECT_AGENTS_BEGIN = "<<< nexus: the project's AGENTS.md >>>"
+PROJECT_AGENTS_END = "<<< nexus: end of the project's AGENTS.md >>>"
+# The most of AGENTS.md given whole, and the room a startup context keeps for what the launcher and driver add after it.
+MAX_PROJECT_AGENTS = 128 * 1024
+MAX_STARTUP_CONTEXT = 256 * 1024
+STARTUP_MARGIN = 8 * 1024
 
 
 def exec_with_context(program, arguments, flag, instructions):
@@ -32,6 +40,51 @@ def exec_with_context(program, arguments, flag, instructions):
         descriptor.seek(0)
         os.set_inheritable(descriptor.fileno(), True)
         os.execv(program, [program, *arguments, flag, str(descriptor.fileno())])
+
+
+def project_agents(project, room):
+    """The block that gives the AI the AGENTS.md of its project directory, or "" when there is none. The directory is
+    the AI's own, so the file is opened where it is, never through a link, and must be a regular file with one link;
+    one that cannot be given whole (past MAX_PROJECT_AGENTS or the `room` left in the context) is named, never cut."""
+    if not project:
+        return ""
+    path = os.path.join(project, "AGENTS.md")
+    try:
+        directory = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return ""
+    try:
+        try:
+            fd = os.open("AGENTS.md", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+        except FileNotFoundError:
+            return ""
+        except OSError as error:
+            why = os.strerror(error.errno) if error.errno else str(error)
+            note = f"{path} was not read ({why}): it must be a regular file, not a link."
+            return f"\n\n{PROJECT_AGENTS_BEGIN}\n{note}\n{PROJECT_AGENTS_END}\n"
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            os.close(fd)
+            note = f"{path} was not read: it must be a regular file with one link."
+        else:
+            with open(fd, "rb") as stream:
+                data = stream.read(MAX_PROJECT_AGENTS + 1)
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+            block = (f"\n\n{PROJECT_AGENTS_BEGIN}\nThe project's rules, from {path}:\n\n{text}\n"
+                     f"{PROJECT_AGENTS_END}\n") if text is not None else ""
+            if text is None:
+                note = f"{path} was not read: it is not UTF-8 text."
+            elif len(data) > MAX_PROJECT_AGENTS or len(block.encode()) > room:
+                note = (f"{path} is too large to give here whole ({info.st_size} bytes): read it there, with your "
+                        "file tools, before working in the project.")
+            else:
+                return block
+    finally:
+        os.close(directory)
+    return f"\n\n{PROJECT_AGENTS_BEGIN}\n{note}\n{PROJECT_AGENTS_END}\n"
 
 
 def publish_ai_info(identity, cwd, model, effort):
@@ -268,6 +321,11 @@ def cli():
                     extra.extend(["--git-alias", alias])
             if not checking:
                 publish_ai_info(identity, option("--cwd"), defaults.get("model", ""), defaults.get("effort", ""))
+            # The project's AGENTS.md for every harness, once per session: it rides the startup context, which each
+            # driver gives its harness once (docs/policy.md, "The project's AGENTS.md").
+            room = (MAX_STARTUP_CONTEXT - STARTUP_MARGIN - len(instructions.encode())
+                    - len(nova_steer.instructions().encode()))
+            instructions = instructions.rstrip("\n") + project_agents(option("--project-root") or option("--cwd"), room)
             step = "arguments"
             exec_with_context(args.program, [*args.arguments, *extra], "--startup-context-fd", instructions)
         if args.command == "check":
