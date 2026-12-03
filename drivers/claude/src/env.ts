@@ -116,7 +116,7 @@ export function claudeTmpFits(dir: string, uid: number): boolean {
 export function makeClaudeTmp(uid: number, mkdtemp: (prefix: string) => string = mkdtempSync,
     realpath: (p: string) => string = realpathSync, remove: (p: string) => void = (p) => { rmSync(p, { recursive: true, force: true }); }): string {
     const made = mkdtemp(kClaudeTmpPrefix);
-    let real = made;
+    let real: string;
     try {
         real = realpath(made);
     } catch (e) {

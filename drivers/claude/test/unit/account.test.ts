@@ -313,7 +313,7 @@ void test('Claude\'s temporary directory is named as the file system resolves it
     ] as const;
     assert.equal(makeClaudeTmp(501, ...fs('/private/tmp/')), '/private/tmp/nx-a1b2c3');
     assert.equal(makeClaudeTmp(501, ...fs('/tmp/')), '/tmp/nx-a1b2c3');
-    assert.deepEqual(removed, []);
+    assert.equal(removed.length, 0);
     // Resolved somewhere too long for Claude to use: refused, and nothing left behind.
     assert.throws(() => makeClaudeTmp(501, ...fs('/very/long/temporary/root/x/')), /too long/);
     assert.deepEqual(removed, ['/very/long/temporary/root/x/nx-a1b2c3']);
