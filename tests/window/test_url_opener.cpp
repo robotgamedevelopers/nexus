@@ -151,8 +151,11 @@ void done() {
         std::shared_ptr<std::atomic<int>> seen;
         Slow(std::shared_ptr<std::atomic<int>> s) : seen(std::move(s)) {}
         Slow(const Slow&) = default;
+        // Slow by work, not by yields: 20000 sched_yield calls on a loaded Linux machine each gave up a whole time
+        // slice, and the join this checks took past the test's 30 s (seen under ctest -j beside the window's tests).
         ~Slow() {
-            for (int i = 0; i < 20000; ++i) std::this_thread::yield();
+            volatile unsigned spin = 0;
+            for (unsigned i = 0; i < 2000000; ++i) spin = spin + i;
         }
     };
     TestClock time;
