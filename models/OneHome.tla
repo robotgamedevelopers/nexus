@@ -11,8 +11,10 @@
 \*
 \* NeverWider: a running driver reads no old home the server no longer grants (a sandbox never opens wider than the
 \* configured directories). MemorySame: a running driver's memory is the AI's one directory, whatever the account.
-\* Faults, for the reversed witnesses: "keep_read" (a grant taken away leaves the running driver as it is) and
-\* "memory_per_account" (each account's memory its own, as before PR #558).
+\* TurnEndsOnlyAtFinish: a grant taken away mid-turn never ends the turn; the turn goes on under the narrower grant.
+\* Faults, for the reversed witnesses: "keep_read" (a grant taken away leaves the running driver as it is),
+\* "memory_per_account" (each account's memory its own, as before PR #558) and "stop_ends" (a grant taken away ends
+\* the turn and leaves it ended, as before the server's stop was resumed).
 EXTENDS FiniteSets
 
 CONSTANTS Accounts, Dirs, Fault,
@@ -70,17 +72,22 @@ Restart == /\ running /\ ~working
            /\ UNCHANGED <<account, configured, done, seen, working, held, mem, dacct>>
 
 \* The server decides the grant again from the files as they are (a reload, a session's change): a driver holding one
-\* no longer granted is stopped now, its turn with it (a tightening); one granted less or more and idle is ended; one
+\* no longer granted is stopped now, its turn with it (a tightening), and the turn goes on at once in a driver started
+\* with the grant as it is now, its first turn the server's prompt to go on (Supervisor::stopWeaker; the server's stop
+\* is resumed, models/ResumeInterrupted.tla ServerStopResumed); one granted less or more and idle is ended; one
 \* granted more and working ends at its turn's end (Finish).
 SyncWith(c, d) ==
     LET s == c \ d IN
     /\ configured' = c /\ done' = d /\ seen' = s
     /\ IF running /\ ~(held \subseteq s) /\ Fault # "keep_read"
-       THEN running' = FALSE /\ working' = FALSE
+       THEN IF working /\ Fault # "stop_ends"
+            THEN /\ running' = TRUE /\ working' = TRUE
+                 /\ held' = s /\ mem' = Mem(account) /\ dacct' = account
+            ELSE running' = FALSE /\ working' = FALSE /\ UNCHANGED <<held, mem, dacct>>
        ELSE IF running /\ ~working /\ held # s /\ Fault # "keep_read"
-       THEN running' = FALSE /\ UNCHANGED working
-       ELSE UNCHANGED <<running, working>>
-    /\ UNCHANGED <<account, held, mem, dacct>>
+       THEN running' = FALSE /\ UNCHANGED <<working, held, mem, dacct>>
+       ELSE UNCHANGED <<running, working, held, mem, dacct>>
+    /\ UNCHANGED account
 
 \* The person takes an old home away (nexus-server home moved), or gives one, and reloads.
 Drop(o) == o \in configured /\ SyncWith(configured \ {o}, done)
@@ -103,4 +110,6 @@ NeverWider == running => held \subseteq seen
 SeenConfigured == seen \subseteq configured
 \* A running driver's memory is the AI's one directory, whatever account it runs on and however often it restarted.
 MemorySame == running => mem = Memory
+\* A turn ends only at its own end (Finish leaves the grant as it is): a sync that takes a grant away goes on with it.
+TurnEndsOnlyAtFinish == [][working /\ ~working' => UNCHANGED <<configured, done, seen>>]_vars
 =============================================================================

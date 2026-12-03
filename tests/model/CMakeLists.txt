@@ -1353,12 +1353,16 @@ foreach(seed 1 2 3)
 endforeach()
 
 # One home (models/OneHome.tla, docs/one-home.md): an AI's memory is one directory on every account and across every
-# restart, and a driver never reads an old home the server no longer grants; its reversed witnesses, a grant taken
-# away that leaves the driver reading it, and a memory per account.
+# restart, a driver never reads an old home the server no longer grants, and a turn whose grant is taken away goes
+# on; its reversed witnesses, a grant taken away that leaves the driver reading it, a memory per account, and a turn
+# ended for good by a grant taken away.
 tlc_test(tlc_one_home_spec OneHome OneHome.cfg pass)
 tlc_test(tlc_one_home_keep_read_rejected OneHome witnesses/WOneHomeKeepRead.cfg invariant PROPERTY NeverWider)
 tlc_test(tlc_one_home_memory_per_account_rejected OneHome witnesses/WOneHomeMemoryPerAccount.cfg invariant
          PROPERTY MemorySame)
+# A grant taken away mid-turn that ends the turn for good, as before the server's stop was resumed (Supervisor::
+# stopWeaker): rejected by TurnEndsOnlyAtFinish.
+tlc_test(tlc_one_home_stop_ends_rejected OneHome witnesses/WOneHomeStopEnds.cfg action PROPERTY TurnEndsOnlyAtFinish)
 # Bound to the code: the Supervisor's walks (one_home_walk: prompts, turns, account switches, restarts, old homes
 # dropped, added and let go of, syncs), each a behaviour of the spec; a sync that leaves the driver, and a memory per
 # account, rejected.
