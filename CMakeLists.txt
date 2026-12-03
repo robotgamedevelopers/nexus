@@ -124,9 +124,19 @@ FetchContent_Declare(prax
     # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And a fifth (the fork's slang-stamp,
     # d428e1a3): pr_slang's command outputs a stamp it touches on every run, with the shader header its byproduct, so a
     # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
-    # newer than an unchanged header. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/d428e1a315c7d45863fe04625fd912c1813d5323
-    URL_HASH SHA256=dd30564c7aaff10db86210b4b34359ebec66e1c88961e46051fbc35a4223cccf
+    # newer than an unchanged header. And the Android client's five (the fork's nexus-android, aa58bc07: d428e1a3
+    # merged with each, a branch of its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface
+    # (the activity's ANativeWindow) that the Vulkan backend presents through VK_KHR_android_surface; android-app,
+    # lib/app's Android backend over NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands
+    # the glue's activity over with prAppAndroidSetActivity, then prAppCreate's default backend is Android's; the
+    # program's Java side gives the insets and the hardware keyboard), its lifecycle a TLA+ module of its own;
+    # android-font, lib/font's Android backend (PrFontSystemBackend_Android, the default there), the system's fonts as
+    # /system/etc/fonts.xml lists them; vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only
+    # where the device has it (the Mali-G1-Ultra has not, and Prax fell back to drawing nothing); and
+    # studio-surface-change, a window's swap chain follows its surface (Android gives a new window on every resume).
+    # Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/aa58bc073ee1b1e287fc89c67225cb22155c125b
+    URL_HASH SHA256=0d1253480a6dd06a5e21e8b95006f2bb22d80fca26b5d525d42c93e3a64c61c6
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
