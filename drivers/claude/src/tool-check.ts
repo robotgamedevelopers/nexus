@@ -27,7 +27,7 @@ export async function listedTools(): Promise<Listed> {
     const answer = () => Promise.resolve({ receipt: '', error: 'the tools check calls nothing' });
     const ask = () => Promise.resolve('refused: malformed');
     const native = secretMcpServer(ask, kGrant, answer, () => true, () => undefined, never, never, () => undefined,
-        never, never, answer, never, never);
+        never, never, answer, never, never, never);
     const legacy = secretMcpServer(ask, kGrant);
     return [...(await listed(native)).map((t) => ({ listing: 'every-binding', ...t })),
         ...(await listed(legacy)).map((t) => ({ listing: 'legacy-bus', ...t }))];

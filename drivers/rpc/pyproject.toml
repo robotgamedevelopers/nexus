@@ -12,4 +12,4 @@ description = "nexus drivers for Codex, Antigravity, Grok and Muse"
 packages = ["nexus_rpc"]
 
 [tool.setuptools.package-data]
-nexus_rpc = ["ai-setup.txt", "file-access-rule.txt", "git-connect"]
+nexus_rpc = ["ai-setup.txt", "file-access-rule.txt", "git-connect", "broker_tools.json"]

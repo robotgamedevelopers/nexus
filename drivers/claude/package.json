@@ -12,7 +12,7 @@
     "nexus-claude-driver": "dist/src/main.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"const f=require('node:fs');f.copyFileSync('../rpc/nexus_rpc/ai-setup.txt', 'dist/src/ai-setup.txt');f.copyFileSync('../rpc/nexus_rpc/file-access-rule.txt', 'dist/src/file-access-rule.txt')\"",
+    "build": "tsc -p tsconfig.json && node -e \"const f=require('node:fs');f.copyFileSync('../rpc/nexus_rpc/ai-setup.txt', 'dist/src/ai-setup.txt');f.copyFileSync('../rpc/nexus_rpc/file-access-rule.txt', 'dist/src/file-access-rule.txt');f.copyFileSync('../rpc/nexus_rpc/broker_tools.json', 'dist/src/broker_tools.json')\"",
     "lint": "eslint --max-warnings 0 .",
     "test": "node --test --test-concurrency=4 'dist/test/unit/*.test.js'",
     "check": "npm run build && npm run lint && npm test",

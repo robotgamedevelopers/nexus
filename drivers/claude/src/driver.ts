@@ -46,6 +46,7 @@ import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { kNovaTimeoutMs, novaTools, type NovaContext } from './nova.js';
+import { brokerTools, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -106,6 +107,7 @@ export interface HarnessStart {
     queryBus?: BusStatus;
     supportsNativeMail?: () => boolean;
     askSecret: (account: string, what: string, why: string) => Promise<string>;
+    broker?: () => BrokerContext | undefined;   // nexus_github and nexus_ssh, for a walled AI (broker.ts)
 }
 
 /** Model and effort changes; an absent field is no change (in `inUse`, the value the driver was started with). */
@@ -463,7 +465,7 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = 11 * 60 * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined): McpSdkServerConfigWithInstance {
     return createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
@@ -473,6 +475,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
         // Every nexus_* result is held to kToolResultCap (result-cap.ts), so the harness never spills one to a file.
         tools: [
             ...(toolkit ? [toolkitTool(toolkit)] : []),
+            ...(broker ? brokerTools(broker) : []),
             ...(nova ? novaTools(nova) : []),
             ...(reserve ? [reserveTool(reserve)] : []),
             ...(cairn ? [cairnTool(cairn)] : []),
@@ -505,7 +508,13 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
  * so what the smoke test lists (test/unit/smoke.test.ts) is what Claude is shown. */
 export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
     return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
-        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova);
+        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker);
+}
+
+/** The AI's name in a bus grant (ai@address), or undefined with none. */
+function busName(grant: string | undefined): string | undefined {
+    const name = grant?.split('@')[0];
+    return name === '' ? undefined : name;
 }
 
 export class Driver {
@@ -561,6 +570,7 @@ export class Driver {
     private vault: VaultContext | undefined;
     private fleetConfig: ConfigContext | undefined;
     private sprint: SprintContext | undefined;
+    private toolPrincipal: string | undefined;    // the server's name for this AI's tool calls (server line)
     private toolkit: string | undefined;
     private nova: NovaContext | undefined;
     private roadmap: string | undefined;
@@ -821,6 +831,10 @@ export class Driver {
         start.roadmap = () => this.roadmap;
         start.supportsNativeMail = () => this.nativeBus;
         if (this.args.noSandbox) start.noSandbox = true;
+        // GitHub and ssh on the person's logins for every walled AI, as the RPC drivers give theirs (broker.ts); the
+        // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.
+        else start.broker = () => ({ai: busName(this.args.busSender) ?? this.toolPrincipal ?? '', home: this.args.cwd,
+            ...(this.vault ? {registry: [this.vault.helper, this.vault.store, ...(this.vault.project ? [this.vault.project] : [])]} : {})});
         if (this.args.busSender) start.busSender = this.args.busSender;
         if (this.args.busListener) start.busListener = this.args.busListener;
         if (this.args.gitRemote) start.gitRemote = this.args.gitRemote;
@@ -1108,6 +1122,7 @@ export class Driver {
                     this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext, project: this.args.cwd} : undefined;
                     this.sprint = m.sprint && m.sprintServices && m.toolPrincipal ? {helper: m.sprint, principal: m.toolPrincipal, services: m.sprintServices, project: this.args.cwd, ...(this.args.noSandbox ? {admin: true} : {})} : undefined;
                     this.toolkit = m.toolkit;
+                    this.toolPrincipal = m.toolPrincipal;
                     const fleet = [...(this.args.noSandbox ? ['--admin'] : []), ...(m.fleetStore && m.toolPrincipal ? [m.fleetStore, m.toolPrincipal] : [])];
                     this.nova = m.nova ? {helper: m.nova, ...(m.sandbox ? {sandbox: m.sandbox} : {}), ...(fleet.length ? {fleet} : {})} : undefined;
                     this.roadmap = m.roadmap;
