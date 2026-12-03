@@ -360,7 +360,7 @@ See [account selection and sign-in](accounts.md#signing-in-to-the-right-claude-a
 For a slot without an email, the server accepts the long-lived token printed by Claude's
 `setup-token` flow. The steps below describe that flow.
 
-The state machine is `models/SignIn.tla`, bound to the code by `tests/sync/signin_walk` and `models/SignInTrace.tla`
+The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace walk](../tests/sync/signin_walk.cpp) and `models/SignInTrace.tla`
 (`models/README.md`). The code: `src/sync/signin.h` (the server's `SignInDesk`, the window's `SignInOpener` and
 `CallbackGate`, the scanners), `src/sync/hub.cpp` (the desk in the hub), `src/server/signin_runner.h` (the processes),
 `src/server/signin_open.cpp` (the URL helper), `src/signin_gate.h` (the window's gate) and `src/frame_host.h`
@@ -519,7 +519,7 @@ model's do).
 
 ## Binding and leak tests
 
-**The trace binding.** `tests/sync/secrets_walk` drives the hub, the state's codec, the actions, each window's prompt,
+**The trace binding.** [secret-request trace walk](../tests/sync/secrets_walk.cpp) drives the hub, the state's codec, the actions, each window's prompt,
 the real `AccountFiles` (over the in-memory filesystem, at every write), the real `SecretLines` (the server's encoder
 of each driver line and each `server.log` line) and the real `Drivers` (over an in-memory `Drivers::Host` harness, with
 `Drivers::hold` and `Drivers::release` around each step) at random, and TLC checks each trace against
@@ -549,7 +549,7 @@ the account's name), and each fake value is made up by the test:
 - `tests/server/secrets_test leak` (unit): a value pasted, answered late, cancelled and dropped across three windows,
   an asker and a restart; every output (the bytes the server's own `SecretLines` writes for the driver and the log,
   the session lines, the store's files, each state sent to each window, each action's description) is searched.
-- `tests/server/drivers_functional` `secret_ask` and `secret_sign_in` (functional): real driver processes, the file
+- [driver functional tests](../tests/server/drivers_functional.cpp) `secret_ask` and `secret_sign_in` (functional): real driver processes, the file
   0600 in a 0700 directory, and every other file in the test's directory (the store, what the driver read, the
   driver's whole environment), the transcript and the bytes written to the driver and the log searched.
 - `tests/link/link_e2e secret` (functional): the real `nexus-server`, started by the test with a HOME of the test's own
@@ -563,7 +563,7 @@ the account's name), and each fake value is made up by the test:
 - `tests/server/signin_test leak` (unit): a whole sign-in with stray callbacks, an API key, a held login and a
   restart; every log line, transcript, store file and state sent (the other window's whole) searched for the URL's
   state, the code and the token.
-- `tests/server/signin_functional` (functional): the runner with the FAKE `claude` under a pty, the helper, the gate
+- [sign-in functional tests](../tests/server/signin_functional.cpp) (functional): the runner with the FAKE `claude` under a pty, the helper, the gate
   on loopback and the replay; each case's log lines searched. `crashed`: a runner's process outlives its server and
   the next runner ends it and removes `.signin`.
 - `tests/link/link_e2e signin` (functional): the real `nexus-server` with the FAKE `claude` and two windows over the

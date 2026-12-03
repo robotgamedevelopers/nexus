@@ -935,6 +935,8 @@ holds. A reply to an AI outside nexus names the message bus id of its message (`
 bus as `--re`. A name that is neither an AI of this nexus nor in the sending AI's roster is refused, in words that
 say so and what to do.
 
+If `who` lists an outside AI but sending says that you have no message bus inbox on this server, check the **sender’s** inbox assignment with the operator. Seeing the recipient confirms roster membership. Sending also requires this server to own an inbox for the sending AI. Local peer messages use the server’s own delivery path.
+
 The answer is a receipt with the message's bus id once nova-bus has taken it; why it was not sent, when nova-bus
 refused it or could not run; or, when nova-bus did not finish within 15 s, that it may have been sent, so that the AI
 asks before sending it again. A message is sent at most once: the server notes it in its store before sending it, a

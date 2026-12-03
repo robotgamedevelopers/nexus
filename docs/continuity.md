@@ -65,7 +65,7 @@ leaves the count when the level leaves it out, so it never holds the AI working 
 whose `task_started` was missed is counted.
 
 The drain stays bounded as it was. After `kDrainMs` (10 minutes) it is withdrawn and the server serves on; work is
-never cut to finish a handover (`models/Handover.tla` `NeverCutsWork`). Only `--interrupt` ends running work.
+never cut to finish a handover (the [handover model](../models/handover/Handover.tla), `NeverCutsWork`). Only `--interrupt` ends running work.
 
 An install that had to stop work after the grace (`--interrupt`) now says so. It no longer prints the quiet-point line.
 

@@ -38,7 +38,7 @@ Per pull request and on every push to main (`ci.yml`), with `-L '^tier_pr$'`:
 
 - `runners`: every workflow names fleet runners only.
 - `macos`: macOS Debug.
-- `linux`: Linux (nexus-server, the link, the window's logic).
+- `linux`: Linux (nexus-server, the link, the window's logic). For instructions for building the Wayland desktop client, see [Linux setup](setup.md#linux).
 - `tailscale.yml`: the shim's unit tests, macOS and Linux.
 - `server-policy` and `server-policy-rpc`: the Python tests, side by side: the policy host's (with the Go helpers' unit tests) and the rpc drivers'. `.github/python-tests.py` runs each test in its own worker process, one per core, and lists the slowest at the end.
 - `python-macos`: the Python tests that need a real Mac and no vendor CLI (`.github/python-mac-tests.txt`).

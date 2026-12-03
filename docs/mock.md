@@ -51,11 +51,8 @@ A client runs the mock's command on the server's machine in place of `nexus-serv
   ```
 
   The client config's `server-command <words>` does the same as the flag.
-- **iPad and iPhone** (the `port/ios` and `ios/iphone-form` branches, not yet on `main`): the client config's
-  `server user@host` and `server-command <words>` in the app's container, once the app reads `server-command` as the
-  window does. Its ssh key runs behind `tools/nexus-ios-gate`, which has to let the mock's command through too.
-- **Apple Watch** (the `watch/client` branch): the phone's relay takes the command as `nr_host_new`'s `command`
-  (`watch/host/nexus_relay.h`), as the Mac's relay host in its simulator test already does with a server of its own.
+- **iPad and iPhone.** The client reads `--server-command WORDS` or the `server-command` setting. The standard device SSH key permits only the production link commands. For a local simulator preview, use the state file described below. See [iOS connection and device setup](ios.md#reaching-the-server).
+- **Apple Watch simulator.** The Mac relay host supplies the bootstrap command to `nr_host_new`. The [watch simulator test](watch.md#the-simulators-end-to-end) exercises that route. A physical watch still needs the iPhone relay.
 - **Windows**: `--server-command` and the config's `server-command` go to the relay in WSL2 as `-- COMMAND`
   (`relay/relay_words.h` `relayWithServerCommand`), which runs them in place of `nexus-server new`.
 
