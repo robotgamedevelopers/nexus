@@ -274,13 +274,14 @@ void testState() {
     // Equal states: no diff at all.
     CHECK(later.diff_from(later).empty());
 
-    // A window of format 3 is sent no terminals, and holds none.
-    sync::Sessions old;
-    old.setFormat(3);
-    sync::Sessions oldServer = later;
-    oldServer.setFormat(3);
-    old.apply_string(oldServer.init_diff());
-    CHECK(!old.terminalsServed() && old.terminals().empty());
+    // Formats below 6 are refused at hello (sync/formats.h kMinPeer); the terminals read through in every format a
+    // window may speak, so a window at the floor is sent them as any other.
+    sync::Sessions floor;
+    floor.setFormat(6);
+    sync::Sessions floorServer = later;
+    floorServer.setFormat(6);
+    floor.apply_string(floorServer.init_diff());
+    CHECK(floor.terminalsServed() && floor.findTerminal(id) && *floor.findTerminal(id)->lines[1] == "TWO-CHANGED");
 
     // Refused: a diff that keeps a terminal or a row the state lacks, a screen out of bounds, rows out of order.
     auto refused = [](const sync::Sessions& from, const sync::Sessions& to, const sync::Sessions& at) {
