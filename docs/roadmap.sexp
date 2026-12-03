@@ -47,6 +47,10 @@
      ("fa-hk-benches" "Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet)")
      ("fa-hk-status" "Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status")
      ("fa-hk-rented" "The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud")
+     ("fa-read-the-house" "Every AI, on any harness and any nexus, reads the source of the build that is running it, read-only and without leaving its wall, with the build hash; and a map of that code written for any AI (the owner, 2026-12-01; PRs 594, 589, 586)")
+     ("fa-rough-edge" "A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589)")
+     ("fa-harness-review" "A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged)")
+     ("fa-asked-again" "The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589)")
      )
    :columns (("done" "done"))
    :cells (
@@ -87,6 +91,10 @@
      ("fa-hk-benches" "done" "t-fa-hk-benches")
      ("fa-hk-status" "done" "t-fa-hk-status")
      ("fa-hk-rented" "done" "t-fa-hk-rented")
+     ("fa-read-the-house" "done" "t-fa-read-the-house")
+     ("fa-rough-edge" "done" "t-fa-rough-edge")
+     ("fa-harness-review" "done" "t-fa-harness-review")
+     ("fa-asked-again" "done" "t-fa-asked-again")
      ))
   (:id "t-fa-no-acting" :type :task :title "nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :doing)
   (:id "t-fa-hook-kept" :type :task :title "An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook" :state :doing
@@ -131,6 +139,13 @@
   (:id "t-fa-hk-benches" :type :task :title "Benches keep house through a nova-fleet play running housekeep-run" :state :todo)
   (:id "t-fa-hk-status" :type :task :title "Every machine's last housekeeping run is readable from one place" :state :todo)
   (:id "t-fa-hk-rented" :type :task :title "Housekeeping reports rented machines past their return date and unattached volumes" :state :todo)
+  (:id "t-fa-read-the-house" :type :task :title "Read the source of the running build, read-only, any harness, plus the map doc (PRs 594, 589, 586)" :state :done
+   :evidence ("drivers/claude/src/house.ts, drivers/rpc/nexus_rpc/house_tool.py: nexus_source" "drivers/claude/test/unit/house.test.ts" "drivers/rpc/test_house_tool.py" "tests/driver/tool_cases.json: the source cases, answered by both drivers (tool-cases.test.ts, test_tool_cases.py)" "tests/server/house_test.cpp: ctest -R house_unit_source" "docs/the-code-that-runs-you.md"))
+  (:id "t-fa-rough-edge" :type :task :title "nexus_rough_edge: durable, receipted, deduped, told once when fixed (PRs 594, 589)" :state :done
+   :evidence ("models/RoughEdge.tla NeverLost, ToldOnlyIfFixed, TellOnce: ctest -L model tlc_rough_edge*" "tests/server/house_test.cpp: ctest -R house_unit_records house_unit_edges house_unit_fixed" "drivers/claude/test/unit/house.test.ts" "drivers/rpc/test_house_tool.py"))
+  (:id "t-fa-harness-review" :type :task :title "Harness driver and tool schema PRs go to that harness's AIs for review, non-blocking (PR 585 closed unmerged)" :state :todo)
+  (:id "t-fa-asked-again" :type :task :title "Asked again: off by default, the owner turns it on; rounds kept and compared (PRs 594, 589)" :state :done
+   :evidence ("tests/server/house_test.cpp: ctest -R house_unit_asked" "drivers/claude/test/unit/house.test.ts" "drivers/rpc/test_house_tool.py" "docs/house.md"))
   ; The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits or
   ; try to put any additional load onto anthropic's services." What the provider-load work left (nexus-provider-use review).
   (:id "provider-load" :type :roadmap :title "Provider load nobody asked for: what is left"
