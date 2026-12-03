@@ -1448,9 +1448,9 @@ sync::Action signInAction(sync::ActionKind kind, std::uint64_t id, const std::st
 // mosh's transport): the flow is offered to both; the first claims it and its state alone carries the URL, the other
 // sees it held; the first window's link ends and the flow is let go of; the second takes it over, and its state now
 // carries the URL; it sends the callback up as a window on another machine would, the server replays it to the fake's
-// listener, and the fake's login lands in a1's verified-claude.json, its identity as a1's email.
-// An AI's `config sign-in a1`, asked while the flow waits, answers
-// `signed in` once it does; one for an account not set up is refused. Then, the server stopped, every file the run
+// listener, and the fake's login lands in a1's verified-claude.json, its identity as a1's email. The start offers
+// nothing (a1 was refused by nobody in this run): the flow is the one an AI's `config sign-in a1` asks for, which answers
+// `signed in` once it is; one for an account not set up is refused. Then, the server stopped, every file the run
 // left (server.log first) and every state the second window held before it held the flow is searched for the URL's
 // state, the code and the token.
 //
@@ -1505,18 +1505,22 @@ int signin(const std::string& binary, const std::string& dir, const std::string&
     const std::string tok1 = "tokE2eWindowOne1";
     const std::string tok2 = "tokE2eWindowTwo2";
 
+    // The start offers nothing: a1, never refused in this run, counts as signed in (Hub::refused_; the owner,
+    // 2026-11-30: "Stop false signing in please. That's the bug.").
+    CHECK(settle([&] { return w1.session->state().aisKnown() && w2.session->state().aisKnown(); }));
+    CHECK(w1.session->state().offers().empty() && w2.session->state().offers().empty());
+    // The AI's ask mints the flow; it answers once the account is signed in.
+    CommandResult asked;
+    std::thread ai([&] {
+        asked = runCommand(Command{binary, {"config", "sign-in", "a1", "--dir", dir}, "nexus-server config sign-in a1"},
+                           120);
+    });
     // Offered to both: flow 1, a1's, held by no window.
     CHECK(settle([&] {
         const sync::SignInOffer* a = offerOf(w1.session->state(), 1);
         const sync::SignInOffer* b = offerOf(w2.session->state(), 1);
         return a != nullptr && b != nullptr && a->opener.empty() && b->opener.empty();
     }));
-    // The AI's ask, while the flow waits: it answers once the account is signed in.
-    CommandResult asked;
-    std::thread ai([&] {
-        asked = runCommand(Command{binary, {"config", "sign-in", "a1", "--dir", dir}, "nexus-server config sign-in a1"},
-                           120);
-    });
     const CommandResult nobody = runCommand(Command{binary, {"config", "sign-in", "nobody", "--dir", dir},
                                                     "nexus-server config sign-in nobody"}, 20);
     CHECK(nobody.end == CommandResult::End::Exited && nobody.code == 1 &&
