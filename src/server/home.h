@@ -184,6 +184,12 @@ std::string sandboxBinOf(const std::string& self);
 // '/', in `resolved`: the one place the server resolves its home. False, with why, when `home` is null or empty.
 bool serverHome(const char* home, std::string* resolved, std::string* top, std::string* dir, std::string* why);
 
+// The one line the server's log carries, once, at its start, when no push guard is installed at `place` (HOME/.nexus/
+// server/push-guard; docs/security.md, "The push guard"): empty when `exists` says there is one. The launcher
+// (policy/nexus_policy.py push_guard) starts every AI with a guard when there is one, and says nothing when there is not:
+// it runs once per AI start, and this runs once per server.
+std::string pushGuardNotice(const std::string& place, const std::function<bool(const std::string& path)>& exists);
+
 // The layout from before ~/.nexus/server existed: a store, drivers, config, server.log or server.sock at the top of
 // `top` (~/.nexus), or the `.migrating` an older build left in `dir` (~/.nexus/server) when its one-time move into
 // `dir` was cut. Releases up to 0.2.17 moved it; this one does not, and a server that finds any of it refuses to start

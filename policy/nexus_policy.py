@@ -99,14 +99,12 @@ PUSH_GUARD = ".nexus/server/push-guard"
 def push_guard(environ, home=None):
     """Add core.hooksPath = the push guard's git-hooks to `environ`, after the git settings it already carries
     (GIT_CONFIG_COUNT and its pairs), as with-push-guard did for Claude alone. Returns the hooks directory, or None,
-    with one line in the server's log, when no guard is installed. A guard another user owns or could change is
-    refused."""
+    when no guard is installed: the server says so once, in its own log (src/server/home.h pushGuardNotice), and this
+    runs at every AI start. A guard another user owns or could change is refused."""
     place = Path(home or Path.home()) / PUSH_GUARD
     try:
         root = place.resolve(strict=True)
     except FileNotFoundError:
-        print(f"nexus_policy: no push guard is installed at {place} (a directory, or a link to one, holding "
-              "git-hooks/): this AI's git runs without it", file=sys.stderr)
         return None
     hooks = root / "git-hooks"
     for path in (root, hooks):
