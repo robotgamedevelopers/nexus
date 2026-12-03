@@ -454,8 +454,7 @@ void popupOverADimmedWindow() {
 
 // The sheet is full modal, and says so with the modal outline (Glenn, 2026-12-02: "Please do a pulsing orange thick
 // outline, like the cursor OK?" / "This indicates full modal."): transcript_style.modal_outline_width, shipped and by
-// default 3 points, drawn in the prompt caret's lamp (promptLamp), so its colour is the caret's orange and its light is
-// the caret's pulse at the frame's time. The time is the frame's, made up. Plants: the old one-pixel rule outline; a
+// default 3 points, drawn in the prompt caret's orange, breathing modal_pulse_slowdown times slower than the caret. The time is the frame's, made up. Plants: the old one-pixel rule outline; a
 // pulse on a clock or curve of its own; a colour of its own.
 void modalOutlineIsTheCaret() {
     CHECK(TranscriptStyle{}.modalOutlineWidth == 3);
@@ -465,7 +464,11 @@ void modalOutlineIsTheCaret() {
     w.commandQuestion();
     w.frame();
     CHECK(w.view.help.open);
-    const PipPulse pulse{&style.scannerCurve, style.scannerSeconds, style.scannerPulseFloor, style.scannerMotion};
+    // Its own breath, modal_pulse_slowdown (default 5) times the caret's cycle (Glenn, 2026-12-02: "make the nexus help
+    // thick outline pulse MUCH slower" / "maybe 5X"), on the frame's clock.
+    CHECK(TranscriptStyle{}.modalPulseSlowdown == 5 && style.modalPulseSlowdown == 5);
+    const PipPulse pulse{&style.scannerCurve, style.scannerSeconds * style.modalPulseSlowdown, style.scannerPulseFloor,
+        style.scannerMotion};
     std::set<int> levels;
     for (const double at : {1000.0, 1000.375, 1000.75}) {
         w.time = at;
@@ -473,12 +476,8 @@ void modalOutlineIsTheCaret() {
         const auto& drawn = w.view.modalOutlineDrawn;
         // Thick: 3 points times the scale, never the one-pixel rule.
         CHECK(drawn.width >= 3);
-        // The caret's light at that time: the one-pip pulse, half a cycle opposite the scanner's.
-        // The caret's clock is the active tab's scanner's (scannerClock): the seconds since it started.
-        const auto found = w.view.scanners.find(w.ai().id);
-        CHECK(found != w.view.scanners.end());
-        const double clock = w.view.time - (found == w.view.scanners.end() ? 0 : found->second.started);
-        const auto expected = int(std::lround(pulse.opposite(clock) * 255));
+        // The slowed pulse's light at the frame's time.
+        const auto expected = int(std::lround(pulse.opposite(w.view.time) * 255));
         CHECK(drawn.level == expected);
         levels.insert(drawn.level);
         // The caret's orange: red over green over blue, as the caret's ink #ff801f is, at any light.

@@ -1122,7 +1122,15 @@ struct Builder {
     // breathe together). Reduced motion holds it lit. 0 wide draws none.
     void modalOutline(PrLayoutNode card) {
         if (card == kPrLayoutNodeNone || look.transcriptStyle.modalOutlineWidth <= 0) return;
-        const auto [lamp, level] = promptLamp();
+        // Its own, slower breath (Glenn, 2026-12-02: "make the nexus help thick outline pulse MUCH slower" / "maybe
+        // 5X"): the caret's pulse, transcript_style.modal_pulse_slowdown times longer.
+        const bool animate = idleAnimation(view.lastInput);
+        view.energyAnimating |= animate;
+        PipPulse pulse = pipPulse();
+        pulse.seconds *= std::max(1.0f, look.transcriptStyle.modalPulseSlowdown);
+        const auto level = uint8_t(std::lround((animate ? pulse.opposite(view.time) : 1.0) * 255));
+        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
+        const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
         auto& group = record.groups[PrLayoutGroup_Decoration];
         auto decoration = prLayoutDecorationStyleRecord(tree, group);
