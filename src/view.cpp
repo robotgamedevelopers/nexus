@@ -1172,7 +1172,11 @@ struct Builder {
         auto box = prLayoutBoxStyleDefault();
         box.display = PrLayoutDisplay_Block;
         box.position = PrLayoutPosition_Absolute;
-        for (auto& side : box.inset) side = px(0);
+        // At the card's outer edge: an absolute box is placed in its containing block's padding box, so past the
+        // card's border (the dialogs' hairline) by its width.
+        for (int side = 0; side < PrRectSide_Count; ++side)
+            box.inset[side] = px(cardDecoration.borderStyle[side] == PrDrawBorderStyle_None ? 0.0f :
+                -prLayoutUnitToPx(cardBox.border[side]));
         box.zIndexed = 1;
         auto decoration = prLayoutDecorationStyleDefault();
         std::copy(std::begin(cardDecoration.radii), std::end(cardDecoration.radii), std::begin(decoration.radii));
