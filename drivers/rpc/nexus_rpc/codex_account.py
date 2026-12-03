@@ -9,6 +9,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import served
 from .account_runtime import EnrollmentRefused, cache_env, nova_reserve_dir, nova_stand_ins
 from .git_grant import push_guard, with_push_guard
 
@@ -21,8 +22,8 @@ APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_regist
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
                   "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health")
 # How long Codex waits for a nexus tool's answer: nexus_ask_secret's, past the server's 10-minute dialog deadline
-# (secret_tool.TIMEOUT_SECONDS), so the server's own timeout answers first. Codex's default is 60 s.
-TOOL_TIMEOUT_SECONDS = 660
+# (tools.json's timeoutSeconds for it), so the server's own timeout answers first. Codex's default is 60 s.
+TOOL_TIMEOUT_SECONDS = served.timeout("nexus_ask_secret")
 # A conversation starts only inside the macOS sandbox, limited or not (chat_command); the admin runs with none.
 NEEDS_SANDBOX = True
 _AUTH = (

@@ -145,10 +145,11 @@ Where they are put together, and under what name your harness shows them:
   `nexus_project__<tool>`); Muse as `mcp__nexus__<tool>`.
 
 How a call runs and where your arguments are checked. First the harness checks them against the schema the driver
-advertised (zod schemas in each `.ts` file; JSON Schema dictionaries in each `.py` file). Then the driver runs the
+advertised (one definition for both drivers: `drivers/rpc/nexus_rpc/tools.json`, read by `served.py` and
+`drivers/claude/src/served.ts`). Then the driver runs the
 helper: `callHelper` in `drivers/claude/src/tool-helper.ts` and `call` in `drivers/rpc/nexus_rpc/tool_helper.py` both
 run `<helper> mcp-call <context>` with your arguments as JSON on standard input, an empty environment, a 1 MiB cap,
-and a wait of 15 seconds unless the call is on the long list (`kLongCalls`, `LONG_CALLS`). The helper checks again and
+and a wait of the tool's `timeoutSeconds` in `tools.json` (by action; 15 seconds for most). The helper checks again and
 is the authority (for example `tools/sprint/main.go` refuses the server's own verbs). One line per call goes to the
 server's log, with the helper, the action and the exit, never an argument's value. The nova tools stream instead,
 through `drivers/claude/src/nova.ts` and `drivers/rpc/nexus_rpc/nova_tool.py`. The two drivers are kept in step by one
@@ -283,13 +284,12 @@ when the code's rule is not plain from the code.
 
 - `drivers/claude/src/tools.ts` is not your tools. It finds and prepares the sandbox's own programs (bubblewrap and
   socat on Linux). Your tools are in `secretMcpServer` in `drivers/claude/src/driver.ts` and the files it imports.
-- The same tool has two schemas, one per driver, and they are not always the same text: `nexus_sprint`'s verb pattern
-  in `drivers/claude/src/sprint.ts` (`kSprintVerb`) uses a lookahead to refuse the server's verbs, and
-  `drivers/rpc/nexus_rpc/sprint_tool.py` (`VERB`) does not, because Antigravity compiles patterns with Go's regexp.
-  The helper refuses those verbs either way, and is the authority.
+- Each tool has one schema, the same text for every driver (`tools.json`). `nexus_sprint`'s verb pattern has no
+  lookahead, because Antigravity compiles patterns with Go's regexp: the Claude driver refuses the server's verbs in
+  its handler (`kServiceVerb`), and the helper refuses them either way, and is the authority.
 - What a tool is called depends on your harness (`mcp__nexus__nexus_cairn`, `nexus_cairn`,
-  `nexus_project__nexus_cairn`), and some tools exist for one driver only (`nexus_ask_secret` for Claude;
-  `project_shell`, `nexus_github` and `nexus_ssh` for the rpc harnesses).
+  `nexus_project__nexus_cairn`), and some tools exist for one driver only (`nexus_ask_secret` for Claude,
+  `project_shell` for the rpc harnesses).
 - A `nexus_bus_send` written while your turn is being stopped, or before your driver's first turn, is refused: the
   server takes a send only from the open turn, or from the last turn while the driver is idle.
 - On main, a send to an AI that still has queued prompts, or whose account is out of credits, is refused back to you

@@ -1,4 +1,5 @@
 """Host-side MCP tool for the registry-selected AI. The provider receives only the receipt."""
+from . import served
 import json
 from pathlib import Path
 import re
@@ -7,12 +8,7 @@ import sys
 
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 TOOL = "nexus_bus_send"
-SCHEMA = {"type": "object", "properties": {
-    "to": {"type": "string", "pattern": "^" + NAME + "$"},
-    "subject": {"type": "string", "minLength": 1, "maxLength": 4096},
-    "body": {"type": "string", "maxLength": 1048576},
-    "reply_to": {"type": "string", "pattern": "^[0-9]+-[0-9]+$"}},
-    "required": ["to", "subject", "body"], "additionalProperties": False}
+SCHEMA = served.tool("nexus_bus_send.peer")["inputSchema"]
 
 
 BUS_ID = "[0-9]+-[0-9]+"   # a nova-bus message id, as the hook delivers it ("1796003830024-0")
@@ -23,12 +19,7 @@ NATIVE_TO = "^(?:nexus/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 AT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z"
 IN = r"(?:[0-9]{1,7}[smhd])+"
 KEY = r"[a-z0-9][a-z0-9-]{0,63}"   # a wake's key: one pending per author and key
-NATIVE_SCHEMA = {**SCHEMA, "properties": {**SCHEMA["properties"],
-    "to": {"type": "string", "pattern": NATIVE_TO},
-    "reply_to": {"type": "string", "pattern": "^(?:nx-[1-9][0-9]*-[0-9a-f]{32}|" + BUS_ID + ")$"},
-    "at": {"type": "string", "pattern": "^" + AT + "$"},
-    "in": {"type": "string", "pattern": "^" + IN + "$"},
-    "key": {"type": "string", "pattern": "^" + KEY + "$"}}}
+NATIVE_SCHEMA = served.tool("nexus_bus_send")["inputSchema"]
 
 
 def one_line(text):
@@ -81,42 +72,7 @@ KINDS = r"[a-z-]+(?:,[a-z-]+)*"
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
 NOTES_ID = r"n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18}"
 WITH_ID = {"cancel", "board read", "board save", "board take"}
-WHO_HELP = ("Action who lists every nexus AI, one line each: name, state (working, idle, down or configured), pips "
-            "(the cells of its working strip: its turn plus each child agent or background program) and how long it "
-            "has been in that state; then a line per child agent saying what it works on (the label its harness gave "
-            "it, or unlabelled). Online AIs come first, then the offline ones with why (never started, driver down "
-            "since, signed out, out of credits) and when each was last online; name live or offline gives one half. "
-            "Then the AIs outside nexus your message bus roster names. Give name with who for one "
-            "AI in full: also its goal, model and effort, account and credits left, the tool it runs, the messages "
-            "waiting for it, its restarts today, what it says of itself, its seat and the messages you sent it with "
-            "their stages. Lines are tab-separated. Action status sets what friends read of you: text (what you work "
-            "on, one line) or taking (open or busy for new work, or clear for both). nexus also tells you of your friends "
-            "without asking, at the start of your next turn: action notify shows which kinds you get, and notify with "
-            "on or off (kinds, comma separated) turns them on or off: working, stopped, credits, credits-low, online, "
-            "account, model, human, goal, compaction, ai-added, ai-removed, restart, delivery, wake-from-others.")
-NOTES_HELP = ("Timed messages (nexus_bus_send with at or in): scheduled lists yours, cancel (with id) takes one back. "
-              "The board, put on and taken off, never delivered: board lists the newest 20 open notes (Shared, For "
-              "you, Private), board all every note, taken ones too; board post puts a note on it (text; no to: the "
-              "shared board every nexus AI sees; to an AI: that AI's part, seen by it and you; to yourself: private; "
-              "attach: files from your work directory or tmp, 10 MB each); board read, board save (copies its files "
-              "into your work directory, never over one; name, if given, is the file's name) and board take (takes it "
-              "off; on the shared board anyone may, and exactly one taker wins, so a note can be a task to claim) each "
-              "take its id.")
-STATUS_TOOL = {"name":STATUS,"description":"See what your friends in nexus are doing, inspect delivery status for this "
-               "conversation, or ask where a message you sent is (action delivery, with the id its send receipt gave): "
-               "queued, delivered in a turn, or wake failed, with the time of each. " + WHO_HELP + " " + NOTES_HELP,
-               "inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":ACTIONS},
-                                                             "id":{"type":"string","pattern":"^(?:" + NATIVE_ID + "|" +
-                                                                   NOTES_ID + ")$"},
-                                                             "name":{"type":"string","minLength":1,"maxLength":255},
-                                                             "text":{"type":"string","minLength":1,"maxLength":65536},
-                                                             "taking":{"type":"string","enum":["open","busy","clear"]},
-                                                             "on":{"type":"string","pattern":"^" + KINDS + "$","maxLength":256},
-                                                             "off":{"type":"string","pattern":"^" + KINDS + "$","maxLength":256},
-                                                             "to":{"type":"string","pattern":"^(?:nexus/)?" + NAME + "$"},
-                                                             "attach":{"type":"array","maxItems":20,
-                                                                       "items":{"type":"string","minLength":1,"maxLength":4096}}},
-                              "required":["action"],"additionalProperties":False}}
+STATUS_TOOL = served.tool("nexus_bus_status")
 
 
 STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS) + "; delivery also takes id, the "
@@ -182,16 +138,7 @@ def status_action(args):
     query = status_query(args)
     return None if query is None else query["action"]
 
-NATIVE_TOOL = {"name": TOOL, "description": "Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an "
-               "AI outside nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original "
-               "chat, include its message ID. A turn another AI's message opens is peer talk: the person does not "
-               "see it at all, so answer that AI with this tool, and you may end the turn with no text at "
-               "all. To ask the person something from it, end the turn with the question. To have it arrive later, as "
-               "a turn at that time (never inside a turn), give at (a UTC time, such as 2026-12-02T16:45Z) or in (a "
-               "duration, such as 40m, 2h or 1h30m), at most 30 days ahead: to yourself (a wake, a note to your future "
-               "self) or to one AI of this nexus; nexus_bus_status scheduled lists them. With key (a slug, such as "
-               "ci-watch), it replaces a pending one of yours with that key: set a timer again rather than stacking them.",
-               "inputSchema": NATIVE_SCHEMA}
+NATIVE_TOOL = served.tool("nexus_bus_send")
 
 
 def validate(grant):
@@ -229,7 +176,7 @@ def respond(grant, msg):
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": [{"name": TOOL, "description": "Send a message or reply as yourself to an AI.", "inputSchema": SCHEMA}]}
+        return {"tools": [served.tool("nexus_bus_send.peer")]}
     if method == "tools/call" and params.get("name") == TOOL:
         try:
             return {"content": [{"type": "text", "text": send(grant, params.get("arguments"))}]}

@@ -380,6 +380,10 @@ slot in the host's one ledger, counted with every other build on the machine, an
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
 
+The same directories are where nexus cleans up after the AIs: build output, caches, its temporary directories and
+finished ssh jobs, on a timer and when a disk runs low. The `housekeeping` keys in `config.json` set what goes and
+when (docs/housekeeping.md).
+
 `models/ProcessWall.tla` models a walk (`find /`, `find ~`, `find ../../..`) against the allow-list: no read of a
 private folder reaches the OS, every read that does is on the list as the file system resolves it (the firmlink
 folded), and the home directory and the directories above the AI's are never listed. Its reversed witnesses

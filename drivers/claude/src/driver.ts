@@ -37,7 +37,7 @@ import type {
     SettingSource,
 } from '@anthropic-ai/claude-agent-sdk';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
-import { z } from 'zod';
+import { served, servedTimeout } from './served.js';
 import { cairnTool } from './cairn.js';
 import { registryTool } from './registry.js';
 import { vaultTool, type VaultContext } from './vault.js';
@@ -470,8 +470,9 @@ export function toolSummary(name: string, input: unknown): string {
 
 export const kSecretToolName = 'nexus_ask_secret';
 export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
-/** Past the server's 10-minute dialog deadline (docs/secrets.md), so the server's timeout answers first. */
-export const kSecretToolTimeoutMs = 11 * 60 * 1000;
+/** tools.json's bound: past the server's 10-minute dialog deadline (docs/secrets.md), so the server's timeout answers
+ * first. */
+export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
 export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined): McpSdkServerConfigWithInstance {
@@ -494,21 +495,10 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
             ...(roadmap ? [roadmapTool(roadmap, () => reserve?.()?.project)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
-            tool(
-                kSecretToolName,
-                'Ask the person, in the nexus window\'s secret dialog, to paste a secret for an account this AI is '
-                    + 'linked to (for a claude account, what is "oauth-token"). Writes ask-secret and waits for the '
-                    + 'person\'s answer, returning "stored" once the file is saved or "refused: <reason>" ("no-client", '
-                    + '"busy", "cancelled", "timeout" or "malformed"); the secret value never crosses this tool.',
-                {
-                    account: z.string().describe('The account name in accounts.json (1 to 64 letters, digits, -, _ or .)'),
-                    what: z.string().describe('The secret file the account\'s provider documents (for claude, "oauth-token")'),
-                    why: z.string().describe('One short line shown in the dialog saying why the secret is needed (at most 200 UTF-8 bytes)'),
-                },
-                async ({ account, what, why }) => ({
-                    content: [{ type: 'text' as const, text: await askSecret(account, what, why) }],
-                }),
-            ),
+            tool(...served(kSecretToolName), async raw => {
+                const { account, what, why } = raw as { account: string; what: string; why: string };
+                return { content: [{ type: 'text' as const, text: await askSecret(account, what, why) }] };
+            }),
         ].map((t) => capped(t)),
     });
 }

@@ -4,6 +4,7 @@ nexus-nova helper (tools/nova), which calls the nova-* command itself: its messa
 A call's output streams back as it comes (an MCP progress notification per line, when the caller sent a
 progressToken), and its result is "Exit N" and the output, an error when N is not 0, as project_shell's is.
 """
+from . import served
 import asyncio
 import json
 import os
@@ -12,52 +13,14 @@ import sys
 
 from .tool_helper import log_line
 
-# A play or a sandboxed build can run for hours; the same bound as nexus_reserve's run.
-TIMEOUT = 10815
+# A play or a sandboxed build can run for hours: tools.json's bound for these tools (timeoutSeconds).
+TIMEOUT = max(served.timeout(name) for name in ("nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean"))
 # What the result keeps: the end of a long play (its recap and its failure) matters most.
 KEEP = 131072
 
-FLEET = {"name": "nexus_fleet",
-         "description": "Run nova-fleet, the fleet's Ansible plays: every host change is a play. action is a nova-fleet verb "
-                        "(plays, show, check, rented, up, help) or a play's name (from plays); args are the rest of its "
-                        "command line, e.g. action health, args [\"--check\", \"--\", \"-l\", \"hetzner2\"]. The play's "
-                        "output streams back as it runs; the result is nova-fleet's exit (0 done, 1 the play failed, 2 "
-                        "could not run) and its output. plays, show, check, rented and help, with their own arguments, "
-                        "are every AI's; a play, up, commit-guard or other arguments need the admin mark or the "
-                        "fleet.run capability.",
-         "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False, "properties": {
-             "action": {"type": "string", "description": "plays, show, check, rented, up, help, or a play name"},
-             "args": {"type": "array", "items": {"type": "string"}, "description": "nova-fleet's arguments after the verb"},
-         }}}
-SANDBOX = {"name": "nexus_sandbox",
-           "description": "Run nova-sandbox (this server's packaged build): run one command inside a kernel-enforced wall "
-                          "(only the read and write directories named are reachable; netDeny closes the network), or "
-                          "check the backend, probe the wall, or read help. The result is nova-sandbox's exit (the "
-                          "command's own, 2 malformed, 125 the wall refused, 126 not executable, 127 not found) and its "
-                          "output.",
-           "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": False, "properties": {
-               "action": {"type": "string", "enum": ["run", "check", "probe", "help"]},
-               "topic": {"type": "string", "description": "help: a verb"},
-               "read": {"type": "array", "items": {"type": "string"}, "description": "absolute directories, readable"},
-               "write": {"type": "array", "items": {"type": "string"}, "description": "absolute directories, writable"},
-               "netDeny": {"type": "boolean"},
-               "netAllow": {"type": "array", "items": {"type": "string"}, "description": "with netDeny: a loopback host:port to reopen; on Linux that port opens on every address"},
-               "gpu": {"type": "boolean"},
-               "env": {"type": "array", "items": {"type": "string"}, "description": "environment names to pass"},
-               "argv": {"type": "array", "items": {"type": "string"}, "description": "run: the command and its arguments"},
-           }}}
-GO_CACHE_CLEAN = {"name": "nexus_go_cache_clean",
-                  "description": "Run nova-go-cache-clean (macOS): trim a login's Go build cache of files unchanged for "
-                                 "the age (DISK_CLEAN_AGE_MIN, default 2880 minutes; DISK_CLEAN_PRESSED_MIN, default 360, "
-                                 "on a volume over DISK_WARN_PCT used). action dry-run removes nothing and says WOULD.",
-                  "inputSchema": {"type": "object", "required": ["action", "cache"], "additionalProperties": False,
-                                  "properties": {
-                                      "action": {"type": "string", "enum": ["clean", "dry-run"]},
-                                      "cache": {"type": "string", "description": "the cache `go env GOCACHE` names"},
-                                      "ageMinutes": {"type": "integer", "minimum": 0},
-                                      "pressedMinutes": {"type": "integer", "minimum": 0},
-                                      "warnPercent": {"type": "integer", "minimum": 0, "maximum": 100},
-                                  }}}
+FLEET = served.tool("nexus_fleet")
+SANDBOX = served.tool("nexus_sandbox")
+GO_CACHE_CLEAN = served.tool("nexus_go_cache_clean")
 
 # MCP tool name -> nexus-nova's tool
 TOOLS = {"nexus_fleet": ("fleet", FLEET), "nexus_sandbox": ("sandbox", SANDBOX),

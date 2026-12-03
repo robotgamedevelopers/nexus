@@ -40,10 +40,13 @@
      ("fa-registry-filter" "nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan)")
      ("fa-sandbox-probe" "nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora)")
      ("fa-one-name" "One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny)")
-     ("fa-housekeeping" "nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01)")
+     ("fa-housekeeping" "nexus keeps house itself on each machine with a server, on a timer and when a disk runs low: build output, node_modules, caches, TLC states, its temp dirs and finished ssh jobs go; whole clones are listed (docs/housekeeping.md; the owner, 2026-12-01; PR 583)")
      ("fa-tab-sessions" "Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible)")
      ("fa-continuity" "Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build (Rowan, Stella, the owner, 2026-12-02; docs/continuity.md)")
      ("fa-notes" "Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md)")
+     ("fa-hk-benches" "Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet)")
+     ("fa-hk-status" "Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status")
+     ("fa-hk-rented" "The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud")
      )
    :columns (("done" "done"))
    :cells (
@@ -81,6 +84,9 @@
      ("fa-tab-sessions" "done" "t-fa-tab-sessions")
      ("fa-continuity" "done" "t-fa-continuity")
      ("fa-notes" "done" "t-fa-notes")
+     ("fa-hk-benches" "done" "t-fa-hk-benches")
+     ("fa-hk-status" "done" "t-fa-hk-status")
+     ("fa-hk-rented" "done" "t-fa-hk-rented")
      ))
   (:id "t-fa-no-acting" :type :task :title "nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never" :state :doing)
   (:id "t-fa-hook-kept" :type :task :title "An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook" :state :doing
@@ -115,12 +121,16 @@
    :evidence ("tools/secrets/registry_inventory_test.go: go test ./tools/secrets" "tools/toolkit/answer_test.go: go test ./tools/toolkit" "tests/driver/tool_cases.json: the nexus_tools full cases"))
   (:id "t-fa-sandbox-probe" :type :task :title "nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora)" :state :todo)
   (:id "t-fa-one-name" :type :task :title "One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny)" :state :todo)
-  (:id "t-fa-housekeeping" :type :task :title "nexus keeps house itself, on a timer; no AI ever cleans up by hand" :state :todo)
+  (:id "t-fa-housekeeping" :type :task :title "nexus keeps house itself on each machine with a server, on a timer and when a disk runs low (PR 583)" :state :done
+   :evidence ("tests/server/housekeeping_test.cpp: ctest -L unit -R server_unit_housekeeping" "models/Housekeeping.tla: ctest -L model tlc_housekeeping*"))
   (:id "t-fa-tab-sessions" :type :task :title "Sessions in a tab: a vertical list of one AI's sessions; plain tabs with no history equally supported" :state :todo)
   (:id "t-fa-continuity" :type :task :title "Continuity across driver restarts: no ghosts, no silent kills, memory carried" :state :doing
    :evidence ("models/DriverEnd.tla: ctest -L model tlc_driver_end*" "tests/server/driver_jobs_test.cpp: ctest -R drivers_unit_jobs" "tests/server/driver_jobs_functional.cpp: ctest -R drivers_functional_jobs_end" "drivers/claude/test/unit/busy.test.ts"))
   (:id "t-fa-notes" :type :task :title "Wakes and the board: timed messages delivered once at a turn boundary; put on, take off" :state :doing
    :evidence ("models/Notes.tla: ctest -L model tlc_notes*" "tests/server/notes_test.cpp: ctest -R server_unit_notes" "drivers/claude/test/unit/notes.test.ts" "drivers/rpc/test_driver.py NotesTools"))
+  (:id "t-fa-hk-benches" :type :task :title "Benches keep house through a nova-fleet play running housekeep-run" :state :todo)
+  (:id "t-fa-hk-status" :type :task :title "Every machine's last housekeeping run is readable from one place" :state :todo)
+  (:id "t-fa-hk-rented" :type :task :title "Housekeeping reports rented machines past their return date and unattached volumes" :state :todo)
   ; The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits or
   ; try to put any additional load onto anthropic's services." What the provider-load work left (nexus-provider-use review).
   (:id "provider-load" :type :roadmap :title "Provider load nobody asked for: what is left"

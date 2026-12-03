@@ -707,6 +707,20 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     return env;
 }
 
+void Drivers::wallDirs(std::vector<std::string>* aiDirs, std::vector<std::string>* temp) const {
+    aiDirs->clear();
+    std::string problem;
+    const DriverTable table = readDriverTable(problem);
+    for (const auto& [name, ai] : table.ais)
+        if (!ai.cwd.empty()) aiDirs->push_back(ai.cwd);
+    if (const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr)
+        for (const auto& ai : registry->ais)
+            for (const auto& in : ai.instances)
+                if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName))
+                    aiDirs->push_back(in.dir);
+    *temp = wallTemp(std::getenv("TMPDIR"));
+}
+
 bool Drivers::imageScope(sync::SessionId id, ImageScope* scope, std::string* why) const {
     return fileScope(id, scope, why);
 }

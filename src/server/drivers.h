@@ -308,6 +308,11 @@ public:
     // for it (reply images; the board's attachments, with the temporary directory added, and saves).
     bool fileScope(sync::SessionId id, ImageScope* scope, std::string* why) const;
 
+    // The process wall's own directories (policy::WallContext): each AI's directory on this machine (the drivers
+    // file's `ai` rows and ais.json's instances here) and the temporary directories. Housekeeping's managed roots
+    // start from these (docs/housekeeping.md).
+    void wallDirs(std::vector<std::string>* aiDirs, std::vector<std::string>* temp) const;
+
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap). swappable(): whether this is a swap
     // point for the drivers: no batch held and nothing kept for one (holding), no send between send() and sent(), no
     // secret ask or bus message read and not yet handed on, and no driver starting (its hello not yet read: what it

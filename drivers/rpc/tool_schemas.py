@@ -29,7 +29,7 @@ _GRANT = "ada@127.0.0.1:6379"
 def listings():
     every = project_tools.listed_tools(shell=True, broker=_ON, toolkit_path=_ON, reserve=_ON, fleet_config=_ON,
                                        sprint=_ON, vault=_ON, cairn=_ON, roadmap=_ON, nova=_ON, sandbox=_ON,
-                                       query_bus=True, native_send=True)
+                                       query_bus=True, native_send=True, ask_secret=True, health=True)
     return {
         "every-binding": every,
         "legacy-bus": project_tools.listed_tools(sender="ada"),
