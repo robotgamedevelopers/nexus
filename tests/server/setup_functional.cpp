@@ -540,7 +540,7 @@ int wslRun(const std::string& program, const std::string& root) {
     return failures ? 1 : 0;
 }
 
-// The Mock provider end to end (docs/setup.md, "Testing without an AI account"): setup with --harness mock and
+// The Mock provider end to end (docs/mock.md, "The Mock provider"): setup with --harness mock and
 // --auto-sign-in, then a client over the real link on loopback, as a window: the primary Mock AI signs in through the
 // real path (a claim, the runner starting `nexus server mock-signin`, its URL handed over through nexus-signin-open,
 // the receipt, the hub's probe) and answers a prompt; then a second Mock AI, Ada, on a second Mock account (mock2,
@@ -629,6 +629,8 @@ int mockRun(const std::string& program, const std::string& root) {
     const std::string drivers = read(ctx.serverDir + "/drivers");
     CHECK(has(drivers, "primary mock mock " + root + "/work\n"));
     CHECK(has(drivers, "signin mock [\"" + bin + "\",\"mock-signin\",\"--auto\"]\n"));
+    // The Mock is served only where the server's config turns it on (docs/mock.md): setup writes the line.
+    CHECK(has(read(ctx.serverDir + "/config"), "mock-provider on\n"));
     if (code != kExitOk) return 1;
 
     mock::Client c;

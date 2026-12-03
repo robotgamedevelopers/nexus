@@ -1,4 +1,4 @@
-// The Mock provider's sign-in helper (docs/setup.md, "Testing without an AI account"): `nexus server mock-signin
+// The Mock provider's sign-in helper (docs/mock.md, "The Mock provider"): `nexus server mock-signin
 // --account NAME [--auto]`, the drivers file's `signin mock` command, which the server's sign-in runner starts like any
 // provider's enrollment helper (server/signin_runner.h). It stands in for a vendor's login and touches nothing real:
 //

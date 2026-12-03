@@ -20,7 +20,7 @@ On a [Linux desktop](setup.md#linux), build the Wayland window. On [Windows](win
 | Operate a server or update an installation | [The server](#the-server) · [Install an update](builds.md#install) · [Service migration](service-migration.md) · [Continuity across restarts](continuity.md) |
 | Understand access and authentication | [Desktop and server security](security.md) · [Authentication contracts](authentication.md) · [Account state machines](account-layer.md) |
 | Work on nexus itself | [Source map](the-code-that-runs-you.md) · [Driver protocol](driver-protocol.md) · [Wire and store formats](formats.md) · [CI tiers](ci-tiers.md) · [Formal models](../models/README.md) |
-| Try a client without a provider subscription | [Mock provider setup](setup.md#testing-without-an-ai-account) · [Scripted development server](mock.md) |
+| Try a client without a provider subscription | [Mock provider (testing nexus only)](mock.md#the-mock-provider) · [Scripted development server](mock.md) |
 
 ## The window today
 

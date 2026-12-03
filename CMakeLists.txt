@@ -467,7 +467,7 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_signin_open PUBLIC src)
     target_compile_options(nexus_signin_open PRIVATE ${NEXUS_WARNINGS})
 
-    # The Mock provider (docs/setup.md, "Testing without an AI account"): its driver, the scripted driver the server's
+    # The Mock provider (docs/mock.md, "The Mock provider"): its driver, the scripted driver the server's
     # tests start too (src/driver/scripted.h, tests/driver nexus-fake-driver), and its sign-in helper
     # (src/server/mock_signin.h). Verbs of the one program: `nexus server mock-driver`, `nexus server mock-signin`.
     add_library(nexus_mock_provider STATIC src/driver/scripted.cpp src/server/mock_signin.cpp)

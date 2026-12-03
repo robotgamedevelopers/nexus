@@ -67,6 +67,19 @@ void serverConfig() {
     CHECK(readServerConfig("bus-names bare\n", "/s/config", &s, &warnings, &why) && !s.prefixedBusNames);
     CHECK(!readServerConfig("bus-names nexus\n", "/s/config", &s, &warnings, &why) && !s.prefixedBusNames);
     CHECK(has(why, "bus-names nexus is neither bare") && has(why, "prefixed (nexus/<name>)"));
+    // mock-provider: off unless the config says on, so a person's server (no config, or one without the line) never
+    // serves the Mock provider (docs/mock.md); anything but on or off is refused.
+    {
+        ServerSettings m;
+        CHECK(!ServerSettings{}.mockProvider);
+        CHECK(readServerConfig("# nothing yet\n", "/s/config", &m, &warnings, &why) && !m.mockProvider);
+        CHECK(readServerConfig("claude /usr/bin/claude\n", "/s/config", &m, &warnings, &why) && !m.mockProvider);
+        CHECK(readServerConfig("mock-provider on\n", "/s/config", &m, &warnings, &why) && m.mockProvider &&
+              warnings.empty());
+        CHECK(readServerConfig("mock-provider off\n", "/s/config", &m, &warnings, &why) && !m.mockProvider);
+        CHECK(!readServerConfig("mock-provider yes\n", "/s/config", &m, &warnings, &why) && !m.mockProvider);
+        CHECK(has(why, "mock-provider yes is neither on"));
+    }
     // retire-at-idle: not given, the default harnesses (server/drivers.h); a list; none; a bad name refused.
     {
         ServerSettings r;

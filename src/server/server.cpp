@@ -786,6 +786,8 @@ bool Server::restoreAll(std::string* why) {
     hub_->goalsLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
+    // The Mock provider only where the config turns it on (mock-provider on, docs/mock.md): never on a person's server.
+    hub_->serveMock(settings_.mockProvider);
     terminals_ = std::make_unique<TerminalHost>(newEpoch(), loginShell(environ));
     publishTerminals();
     makeBus();

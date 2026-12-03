@@ -204,7 +204,7 @@ int nexusServerMain(int argc, char** argv) {
         return usage();
     const std::string command = argv[1];
     if (command == "bus-deliver") return argc == 3 ? nexus::server::busDeliver(argv[2]) : usage();
-    // The Mock provider (docs/setup.md, "Testing without an AI account"): its driver and its sign-in helper, each with
+    // The Mock provider (docs/mock.md, "The Mock provider"): its driver and its sign-in helper, each with
     // argv[0] the verb.
     if (command == "mock-driver") return nexus::driver::mockDriverMain(argc - 1, argv + 1);
     if (command == "mock-signin") return nexus::server::mockSigninMain(argc - 1, argv + 1);

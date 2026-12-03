@@ -2406,15 +2406,31 @@ std::vector<std::string> Hub::useAccounts(accounts::Registry registry, AccountsK
     if (auto problem = accountRosterProblem(registry); !problem.empty()) {
         return {std::move(problem)};
     }
+    // The Mock provider, on a server that does not serve it (serveMock): taken out before anything is shown, and the
+    // files committed without it, so a Mock tab an older build saved goes and stays gone.
+    const std::vector<std::string> mock = mockServed_ ? std::vector<std::string>{} : accounts::withoutMock(&registry);
+    std::vector<std::string> report;
+    if (!mock.empty() && keeper != nullptr) {
+        std::string failed;
+        if (!keeper->keep(registry, std::string(accounts::kMockTakenOut), &failed)) {
+            report.push_back("the Mock provider is not served, but taking it out of accounts.json and ais.json was not "
+                "committed (" + failed + "): it is left out until the next start commits it");
+        }
+    }
+    for (const std::string& line : mock) {
+        report.push_back("took out " + line + ": " + std::string(accounts::kMockTakenOut));
+    }
     if (startedMs_ == 0) startedMs_ = goalClock_();
     take(std::move(registry));
     keeper_ = keeper;
-    std::vector<std::string> report;
     settle(&report, "as the server started");
     return report;
 }
 
-bool Hub::applyAccounts(const accounts::Registry& next, const std::string& message, std::vector<std::string>* report) {
+bool Hub::applyAccounts(const accounts::Registry& given, const std::string& message, std::vector<std::string>* report) {
+    // A hand edit that adds the Mock provider to a server that does not serve it: applied without it, and said.
+    accounts::Registry next = given;
+    const std::vector<std::string> mock = mockServed_ ? std::vector<std::string>{} : accounts::withoutMock(&next);
     std::vector<std::string> lines = accounts::problems(next);
     if (lines.empty()) {
         if (auto problem = accountRosterProblem(next); !problem.empty()) {
@@ -2446,6 +2462,9 @@ bool Hub::applyAccounts(const accounts::Registry& next, const std::string& messa
         for (SessionId id : store_.ids()) {
             responder_->present(id, isPrimary(id) || accounts_->aiNamed(store_.find(id)->info.aiName) != nullptr);
         }
+    }
+    for (const std::string& line : mock) {
+        lines.push_back("left out " + line + ": " + std::string(accounts::kMockTakenOut));
     }
     if (report != nullptr) {
         *report = std::move(lines);
@@ -3737,6 +3756,9 @@ bool Hub::accountAction(const Action& action, std::string* why, const std::strin
                     "\" is not";
             } else if (next.account(a) != nullptr) {
                 refused = "the account " + a + " is already set up";
+            } else if (action.text == accounts::kMockHarness && !mockServed_) {
+                refused = "the Mock provider is for testing nexus itself and this server does not serve it (its config "
+                    "says no mock-provider on: docs/mock.md); set up an account of a real provider, as claude";
             } else {
                 accounts::Account added{a, action.text};
                 added.email = accounts::defaultEmail(action.text, a);    // a Mock account: <name>@localhost
