@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -371,11 +372,11 @@ void everyKindWalked() {
 // The help sheet's thick pulsing outline (view.cpp modalOutline: the caret's lamp, its pulse modal_pulse_slowdown times
 // slower, held lit when idle animation is off) is on every select page and the login page too, through the same code:
 // the /select modal ("account_modal"), the signed-out selector and the model and effort choices ("account_selector"),
-// the /account dialog, and the sign-in card ("sign_in"). Each is checked on the node the outline is on: that node is the
-// popup's card face (the popup's own card or the face drawn over it), its decoration holds the lamp, and nothing inside
-// it that paints a fill reaches into the outline's band, which would cover it (Prax paints an outline with its box, so
-// a box painted later covers it). Plants: outline the selector's card rather than its face (SelectorBackground covers
-// it); leave the sign-in card without one; give a page a lamp of its own.
+// the /account dialog, and the sign-in card ("sign_in"). Each is checked on the outline's own box: over the popup's card
+// (or the face drawn on it), as big and with its corners, in the lamp, and stacked so nothing inside the card can paint
+// over it (Prax paints an outline with its box, so a box painted later covers it: the /account dialog's
+// title bar, a selector's face). Plants: draw the outline on the card's own decoration (the title bar and the face
+// cover it); leave the sign-in card without one; give a page a lamp of its own; let it take the pointer.
 
 struct Outlined {
     bool drawn = false;
@@ -383,30 +384,31 @@ struct Outlined {
     int level = -1;
 };
 
-// Whether a node paints a fill of its own.
-bool paintsFill(const Window& w, PrLayoutNode node) {
+// The stack level a node takes, if it is positioned with one.
+std::optional<int32_t> level(const Window& w, PrLayoutNode node) {
     const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
-    const PrColor fill = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]).background;
-    return fill.a > 0;
+    const auto box = prLayoutBoxStyleRecord(w.tree, record.groups[PrLayoutGroup_Box]);
+    if (box.position == PrLayoutPosition_Static || !box.zIndexed) return std::nullopt;
+    return prLayoutEffectStyleRecord(w.tree, record.groups[PrLayoutGroup_Effect]).zIndex;
 }
 
-// A fill inside `node`, at any depth, that reaches into the band `width` wide inside node's edge.
-bool coversBand(const Window& w, PrLayoutNode node, const PrRect& edge, float width) {
+// A box inside `node`, at any depth, but `except`, stacked at or above `top`: it could paint over the outline.
+bool stackedOver(const Window& w, PrLayoutNode node, PrLayoutNode except, int32_t top) {
     for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c)) {
-        const PrRect b = w.bounds(c);
-        const bool reaches = b.right > b.left && b.bottom > b.top && (b.left < edge.left + width - 0.5f ||
-            b.top < edge.top + width - 0.5f || b.right > edge.right - width + 0.5f || b.bottom > edge.bottom - width + 0.5f);
-        if (reaches && paintsFill(w, c)) {
-            std::fprintf(stderr, "a fill at (%g, %g)-(%g, %g) covers the outline band of (%g, %g)-(%g, %g)\n", b.left, b.top,
-                b.right, b.bottom, edge.left, edge.top, edge.right, edge.bottom);
+        if (c == except) continue;
+        const auto z = level(w, c);
+        if (z && *z >= top) {
+            const PrRect b = w.bounds(c);
+            std::fprintf(stderr, "a box at level %d, (%g, %g)-(%g, %g), stacks over the outline\n", *z, b.left, b.top, b.right, b.bottom);
             return true;
         }
-        if (coversBand(w, c, edge, width)) return true;
+        if (stackedOver(w, c, except, top)) return true;
     }
     return false;
 }
 
-// The popup of `kind` is drawn with the modal outline, on its card face, uncovered.
+// The popup of `kind` is drawn with the modal outline: its own box over the card (or over the face drawn on it), as
+// big as it and with its corners, in the lamp, never the pointer's target, stacked above everything in the card.
 Outlined outlined(Window& w, const std::string& kind) {
     Outlined out;
     const PrLayoutNode card = w.popup(kind);
@@ -415,21 +417,28 @@ Outlined outlined(Window& w, const std::string& kind) {
         std::fprintf(stderr, "%s: no popup (%d) or no outline drawn\n", kind.c_str(), card != kPrLayoutNodeNone);
         return out;
     }
-    // On the card or the face drawn over it (a child of the card).
-    const bool onCard = drawn.node == card || prLayoutNodeParent(w.tree, drawn.node) == card;
+    const PrLayoutNode over = prLayoutNodeParent(w.tree, drawn.node);
+    const bool onCard = over == card || prLayoutNodeParent(w.tree, over) == card;
     const PrLayoutStyle record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, drawn.node));
     const auto d = prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]);
     const PrColor color = d.outlineColor;
     const PrColor ink = prColor16FromColor(drawn.ink);
     const bool lamp = d.outlineStyle == PrDrawBorderStyle_Solid && std::fabs(prLayoutUnitToPx(d.outlineWidth) - drawn.width) < 0.01f &&
         color.r == ink.r && color.g == ink.g && color.b == ink.b && color.a == ink.a;
-    const PrRect edge = w.bounds(drawn.node);
-    const bool face = paintsFill(w, drawn.node);
-    if (!face) std::fprintf(stderr, "%s: the outlined node paints no fill\n", kind.c_str());
-    const bool shows = face && !coversBand(w, drawn.node, edge, drawn.width);
-    if (!onCard || !lamp || !shows)
-        std::fprintf(stderr, "%s: outline on the card %d, the lamp %d, uncovered on a face %d\n", kind.c_str(), onCard, lamp, shows);
-    out.drawn = onCard && lamp && shows;
+    const PrLayoutStyle overRecord = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, over));
+    const auto overDecoration = prLayoutDecorationStyleRecord(w.tree, overRecord.groups[PrLayoutGroup_Decoration]);
+    bool corners = true;
+    for (int i = 0; i < 8; ++i) corners = corners && d.radii[i].bits == overDecoration.radii[i].bits;
+    const PrRect a = w.bounds(drawn.node), b = w.bounds(over);
+    const bool covers = std::fabs(a.left - b.left) < 0.5f && std::fabs(a.top - b.top) < 0.5f && std::fabs(a.right - b.right) < 0.5f &&
+        std::fabs(a.bottom - b.bottom) < 0.5f && a.right - a.left > 1;
+    const bool through = prLayoutColorStyleRecord(w.tree, record.groups[PrLayoutGroup_Color]).pointerEvents == PrLayoutPointerEvents_None;
+    const auto top = level(w, drawn.node);
+    const bool above = top && !stackedOver(w, card, drawn.node, *top);
+    if (!onCard || !lamp || !corners || !covers || !through || !above)
+        std::fprintf(stderr, "%s: on the card %d, the lamp %d, its corners %d, its size %d, pointer through %d, on top %d\n",
+            kind.c_str(), onCard, lamp, corners, covers, through, above);
+    out.drawn = onCard && lamp && corners && covers && through && above;
     out.ink = drawn.ink;
     out.level = drawn.level;
     return out;

@@ -712,6 +712,9 @@ struct StackLevel {
     void make(const Look&, PrLayoutEffectStyle& effect) const { effect.zIndex = level; }
 };
 
+// The stack level of a modal card's outline (Builder::modalOutline) inside its card: above all the card holds.
+constexpr int32_t kModalOutlineLevel = 1000;
+
 PrLayoutStyleIndex style(PrUi* ui, const Look& look, Part p, bool flushTop = false) {
     int16_t s = static_cast<int16_t>(look.textSteps);
     if (p == Part::SelectorLayer)
@@ -1154,16 +1157,40 @@ struct Builder {
         const auto level = uint8_t(std::lround((animate ? pulse.opposite(view.time) : 1.0) * 255));
         const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
         const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
-        auto& group = record.groups[PrLayoutGroup_Decoration];
-        auto decoration = prLayoutDecorationStyleRecord(tree, group);
+        // Prax paints an outline with its box, so anything inside the card painted after the card (a dialog's title
+        // bar, a selector's face) would cover an outline on the card itself. The outline is a box of its own over the
+        // whole card: absolute at the card's edges, with the card's corners, stacked above everything in it, and
+        // never the pointer's target. The card is its containing block (positioned in place if it was not).
+        auto cardRecord = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+        auto cardBox = prLayoutBoxStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Box]);
+        if (cardBox.position == PrLayoutPosition_Static) {
+            cardBox.position = PrLayoutPosition_Relative;
+            cardRecord.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cardBox);
+            prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &cardRecord));
+        }
+        const auto cardDecoration = prLayoutDecorationStyleRecord(tree, cardRecord.groups[PrLayoutGroup_Decoration]);
+        auto box = prLayoutBoxStyleDefault();
+        box.display = PrLayoutDisplay_Block;
+        box.position = PrLayoutPosition_Absolute;
+        for (auto& side : box.inset) side = px(0);
+        box.zIndexed = 1;
+        auto decoration = prLayoutDecorationStyleDefault();
+        std::copy(std::begin(cardDecoration.radii), std::end(cardDecoration.radii), std::begin(decoration.radii));
         decoration.outlineStyle = PrDrawBorderStyle_Solid;
         decoration.outlineColor = prColor16FromColor(lamp.body);
         decoration.outlineWidth = prLayoutUnitFromPx(look.transcriptStyle.modalOutlineWidth * k());
         decoration.outlineOffset = -decoration.outlineWidth;
-        group = prLayoutDecorationStyleIntern(tree, &decoration);
-        prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
-        view.modalOutlineDrawn = {card, look.transcriptStyle.modalOutlineWidth * k(), lamp.body, level};
+        auto hit = prLayoutColorStyleDefault();
+        hit.pointerEvents = PrLayoutPointerEvents_None;
+        auto effect = prLayoutEffectStyleDefault();
+        effect.zIndex = kModalOutlineLevel;
+        auto record = prLayoutStyleDefault();
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
+        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+        record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(tree, &effect);
+        const auto outline = prUiElement(ui, card, prHashString(sv("modal-outline"), 0), prLayoutStyleIntern(tree, &record), 0);
+        view.modalOutlineDrawn = {outline, look.transcriptStyle.modalOutlineWidth * k(), lamp.body, level};
     }
 
     // Prax places an embedded dialog immediately after its input-blocking cover in the overlay.
