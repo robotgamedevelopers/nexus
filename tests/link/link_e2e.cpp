@@ -1252,7 +1252,7 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     const std::string reply = "send\nemit {\"kind\":\"session\",\"id\":\"s-1\"}\n"
         "emit {\"kind\":\"text\",\"delta\":\"hello back\"}\nemit {\"kind\":\"text-end\"}\n"
         "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n";
-    CHECK(writeFile(dir + "/ada.script", "option cycle\ncount-starts " + dir + "/ada.starts\n"
+    CHECK(writeFile(dir + "/ada.script", "count-starts " + dir + "/ada.starts\n"
         "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\"}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n" + reply));
     CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) +
@@ -1371,7 +1371,7 @@ int aisFromServer(const std::string& binary, const std::string& dir, const std::
     CHECK(settle([&] { return aiTabs(w.model).size() == 1; }));
     CHECK((aiTabs(w.model) == std::vector<std::string>{"ada"}));
     CHECK(w.model.tab(tabOf(w.model, "ada")).id == adaId);
-    CHECK(w.model.tab(tabOf(w.model, "ada")).transcript.size() == noted);
+    CHECK(w.model.tab(tabOf(w.model, "ada")).transcript.size() == 2);
     CHECK(w.strip.kept().count("bo") == 1 && w.strip.kept().at("bo") == "half a prompt for bo");
 
     // bo back in ais.json: a new tab for bo, with the draft the person left in the old one.
