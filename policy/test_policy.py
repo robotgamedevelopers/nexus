@@ -22,6 +22,12 @@ class PersonalPolicy(unittest.TestCase):
         before = os.environ.get("TMPDIR")
         os.environ["TMPDIR"] = str(self.tmp)
         self.addCleanup(lambda: os.environ.pop("TMPDIR") if before is None else os.environ.update(TMPDIR=before))
+        # HOME in the test's own directory too: a driver publishes ai-info under HOME, and a runner's own HOME is read-only
+        self.own_home = Path(tmp.name) / "login-home"
+        self.own_home.mkdir()
+        was = os.environ.get("HOME")
+        os.environ["HOME"] = str(self.own_home)
+        self.addCleanup(lambda: os.environ.pop("HOME") if was is None else os.environ.update(HOME=was))
 
     def check(self, *extra):
         return subprocess.run([*self.command, "check", str(self.profile), "review", *extra],
@@ -214,8 +220,8 @@ class PersonalPolicy(unittest.TestCase):
                 registry.chmod(0o700)
                 run = subprocess.run([*self.command, "ai-driver", str(self.profile), "review", harness,
                                       sys.executable, str(capture), "--cwd", str(root)],
-                                     env={**os.environ, "NEXUS_WORK_ROUTES": "inherited"}, text=True,
-                                     capture_output=True)
+                                     env={**os.environ, "HOME": str(root), "NEXUS_WORK_ROUTES": "inherited"}, text=True,
+                                     capture_output=True)  # HOME in the test's own dir: ai-driver publishes ai-info under it, never the login's
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 got = json.loads(run.stdout.splitlines()[-1])
                 self.assertEqual(json.loads(got) if got else got, expected)

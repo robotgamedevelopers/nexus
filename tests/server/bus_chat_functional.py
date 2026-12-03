@@ -529,7 +529,7 @@ esac
 
 if __name__ == "__main__":
     for scenario in ("chat", "sprint-prefixed", "sprint-bare", "sprint-mail"):
-        with tempfile.TemporaryDirectory(prefix=f"nexus-{scenario}-", dir="/tmp") as directory:
+        with tempfile.TemporaryDirectory(prefix=f"nexus-{scenario}-", dir=tempfile.gettempdir()) as directory:
             root = Path(directory).resolve()
             binary, driver, probe = (Path(arg).absolute() for arg in sys.argv[1:])
             try:

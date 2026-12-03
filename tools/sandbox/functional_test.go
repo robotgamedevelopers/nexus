@@ -485,10 +485,10 @@ func TestFunctionalEverySignalIsForwarded(t *testing.T) {
 
 // TestAnOuterWallReachesNoUnixSocket: a caller that names an outer wall (an AI's nexus_sandbox grants) reaches no unix
 // socket, even one inside its --write. Without one, macOS reaches a socket inside a --write (project_shell reaches its
-// GitHub grant's sockets so), and Linux none. The socket is under /tmp: a path under TMPDIR can pass the kernel's limit.
+// GitHub grant's sockets so), and Linux none. The socket is under TMPDIR, which a CI runner keeps short (a unix socket path is 107 bytes at most).
 func TestAnOuterWallReachesNoUnixSocket(t *testing.T) {
 	t.Parallel()
-	root, err := os.MkdirTemp("/tmp", "nsx")
+	root, err := os.MkdirTemp("", "nsx")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	job, err := filepath.EvalSymlinks(root)
@@ -538,7 +538,7 @@ func TestAnOuterWallReachesNoUnixSocket(t *testing.T) {
 // is written and read, and no unix socket in it is reached, on macOS as on Linux (where none is anyway).
 func TestDenySocketsWritesButReachesNoSocket(t *testing.T) {
 	t.Parallel()
-	root, err := os.MkdirTemp("/tmp", "nsd")
+	root, err := os.MkdirTemp("", "nsd")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	job, err := filepath.EvalSymlinks(root)
