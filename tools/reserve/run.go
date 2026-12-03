@@ -131,7 +131,7 @@ func runProject(dir, owner, project string, r request, out io.Writer) error {
 				return err
 			}
 			if result.State == "held" && result.Held != nil {
-				held = result.Held.Token
+				held = result.Held.Lease
 				break
 			}
 			if !time.Now().Before(until) {
