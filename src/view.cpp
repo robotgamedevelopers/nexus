@@ -3188,7 +3188,7 @@ struct Builder {
         // changes a long text makes every fraction of a pixel are not walked one by one: at most about a hundred
         // breakings of the text, once per text (balancedWidths). Runs of up to four lines are tried and costed as
         // before.
-        float best = innerCap, bestCost = std::numeric_limits<float>::max();
+        float best = innerCap, bestTried = innerCap, bestCost = std::numeric_limits<float>::max();
         float width = innerCap;
         const float narrowest = std::max(longest - 0.5f, innerCap / 2);
         const bool longRuns = most > 4;
@@ -3211,11 +3211,13 @@ struct Builder {
                 first = i + 1;
                 ++r;
             }
-            if (cost < bestCost) { bestCost = cost; best = widest; }
+            if (cost < bestCost) { bestCost = cost; best = widest; bestTried = width; }
             width = std::min(std::min(width, widest) - 0.5f, width - stride);
         }
-        // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
-        const float inner = std::min(innerCap, std::ceil(best) + 1.f);
+        // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted), but never past the width the
+        // chosen wrap was broken at: a wrap whose widest line is within that pixel of the next one changes there, and the
+        // bubble drew a wrap that was never costed (a long run ending on a short line, seen with DejaVu Sans on Linux).
+        const float inner = std::min({innerCap, bestTried, std::ceil(best) + 1.f});
         if (inner >= innerCap - 0.5f) return 0;
         return inner + 2 * pad;
     }
