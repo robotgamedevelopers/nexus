@@ -11,18 +11,21 @@
 //              both ways on, unless --no-login-item); run
 //              from a build tree (its CMakeCache.txt names the checkout); the server directory holds no server
 //              that setup did not make (a build placed, a server serving, or a login item for it: refused, exit 3,
-//              pointing to `install`); every program it needs is there (else exit 4, each with its install command)
+//              pointing to `install`); every program it needs is there (else exit 4, each with its install command),
+//              the Claude harness one that answers `--version` with Claude Code kMeasuredClaude or newer
 //   test       the build's own unit tests (`ctest -L unit`), which must run at least one test and fail none; their
 //              count is the build's test evidence (docs/builds.md "What binds tested to the content")
-//   stage      the one program, its helpers, the Claude driver (`npm ci`, `npm run build`, production modules only)
+//   stage      the one program, its helpers, the Claude driver (`npm ci`, `npm run build`, production modules only,
+//              without the optional per-platform Claude the Agent SDK would bundle: `--omit=optional`)
 //              and the formats file, in <dir>/setup-stage, as docs/builds.md "Staging a build of the one program"
 //   place      `builds place` with the evidence, the record <dir>/setup written, `builds current`
 //   python     the driver launcher's Python environment, <dir>/venv (uv, else python3 3.11 or newer): nexus_policy
 //              and nexus_rpc, never outside the server directory
 //   config     the drivers file for one AI, the installing harness on the account NAME (default main) in the
-//              workspace (default ~/NexusWorkspaces/<harness>), and the server config's `claude` program; a file
-//              already there is left as it is and said. --name: the name the installing AI goes by, which its tab
-//              shows (primary-name); none, the tab shows its harness's product (Claude, ChatGPT, Gemini, Grok, Muse)
+//              workspace (default ~/NexusWorkspaces/<harness>; the Claude driver with `--claude` the person's own
+//              claude), and the server config's `claude` program, the same path; a file already there is left as it
+//              is and said. --name: the name the installing AI goes by, which its tab shows (primary-name); none,
+//              the tab shows its harness's product (Claude, ChatGPT, Gemini, Grok, Muse)
 //   links      ~/.local/bin/nexus-server and ~/.local/bin/nexus-receive (default directory only); inside WSL also
 //              ~/.local/bin/nexus-link-relay, which the Windows window runs through wsl.exe
 //   login item the launch agent (macOS, and the window's own at login) or the systemd user unit (Linux), written
@@ -164,13 +167,21 @@ struct DriverPaths {
     std::string python;      // <dir>/venv/bin/python
     std::string node;        // claude: the node program
     std::string claudeMain;  // claude: <dir>/current/drivers/claude/dist/src/main.js
-    std::string binary;      // other harnesses: their program
+    std::string binary;      // the harness's program: claude's the Claude Code the driver runs (its --claude)
 };
 std::string driversText(const Options& o, const std::string& workspace, const DriverPaths& p);
 
 // What the primary conversation's tab is called, as setup prints it: "tab: Rowan" for --name Rowan, else "tab: Claude
 // (no name given)", the harness's product (docs/accounts.md, "An AI's name").
 std::string tabLine(const Options& o);
+
+// The Claude Code version the Claude driver's walls and stream were measured on (drivers/claude/src/claude.ts
+// kMeasuredClaude, the pinned Agent SDK's claudeCodeVersion): the driver refuses an older one, and so does setup.
+constexpr const char* kMeasuredClaude = "2.1.322";
+
+// What `<claude> --version` ran as (`r`) says of the Claude at `path`: "" when it is kMeasuredClaude or newer, with
+// the version in *version; else the one line that says what is wrong and the fix.
+std::string claudeRefusal(const Run& r, const std::string& path, std::string* version);
 
 // `ctest` output: the number of tests that ran when all passed, else 0 with why.
 std::size_t testsPassed(const std::string& ctestOutput, std::string* why);

@@ -6,16 +6,20 @@ import { test } from 'node:test';
 
 import type { Account, AccountRefusal } from '../../src/account.js';
 import { checkStart, kCheckDeadlineMs, realCheckSystem, type CheckSystem, type VersionRun } from '../../src/check.js';
+import { kMeasuredClaude } from '../../src/claude.js';
 import { listedTools, toolProblems, type Listed } from '../../src/tool-check.js';
 import { parseArguments } from '../../src/driver.js';
 import type { DriverMessage } from '../../src/protocol.js';
 
 const kHome = '/Users/person';
-const kModules = '/opt/nexus/drivers/claude/node_modules';
+const kClaude = '/Users/person/.local/bin/claude';
 
 function failure(code: string): Error {
     return Object.assign(new Error(`${code}: refused`), { code });
 }
+
+/** What `claude --version` prints. */
+const printed = (version: string): VersionRun => ({ status: 0, out: `${version} (Claude Code)\n` });
 
 /** A machine whose every answer can be changed; it records what ran and with what deadline. */
 function machine(change: Partial<CheckSystem> = {}): CheckSystem & { runs: [string, number][] } {
@@ -23,17 +27,15 @@ function machine(change: Partial<CheckSystem> = {}): CheckSystem & { runs: [stri
     const sys: CheckSystem = {
         platform: 'darwin',
         arch: 'arm64',
-        musl: false,
         home: kHome,
-        nodeModules: kModules,
         realpath: (path) => path,
         listDir: () => undefined,
-        exists: (path) => path === `${kModules}/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`,
+        exists: () => false,
         executable: () => undefined,
         readGrant: () => ({ mode: 0o600, text: JSON.stringify({ version: 1, email: 'person@example.com', credential: {} }) }),
         runVersion: (path, deadlineMs): Promise<VersionRun> => {
             runs.push([path, deadlineMs]);
-            return Promise.resolve({ status: 0 });
+            return Promise.resolve(printed(kMeasuredClaude));
         },
         tools: () => Promise.resolve([]),
         ...change,
@@ -48,9 +50,11 @@ const signedOut = (): AccountRefusal => ({ cause: 'the account main is not logge
 
 type ErrorLine = Extract<DriverMessage, { kind: 'error' }>;
 
+/** A check of `argv`, with --claude kClaude unless `claude` is false (or argv names one). */
 async function check(argv: string[], sys = machine(), find: (name: string, verified: boolean) => Account | AccountRefusal = signedIn,
-    tools?: { cause: string; fix: string }): Promise<{ hello: DriverMessage; last: DriverMessage }> {
-    const lines = await checkStart(['--account', 'main', '--cwd', '/work', ...argv, '--check'], sys, find, tools);
+    tools?: { cause: string; fix: string }, claude = true): Promise<{ hello: DriverMessage; last: DriverMessage }> {
+    const named = claude && !argv.includes('--claude') ? ['--claude', kClaude] : [];
+    const lines = await checkStart(['--account', 'main', '--cwd', '/work', ...named, ...argv, '--check'], sys, find, tools);
     assert.equal(lines.length, 2);
     const [hello, last] = lines;
     assert.ok(hello?.kind === 'hello' && hello.features?.includes('check') === true);
@@ -59,8 +63,8 @@ async function check(argv: string[], sys = machine(), find: (name: string, verif
 }
 
 async function failed(argv: string[], step: string, sys = machine(), find = signedIn as (name: string, verified: boolean) => Account | AccountRefusal,
-    tools?: { cause: string; fix: string }): Promise<ErrorLine> {
-    const { last } = await check(argv, sys, find, tools);
+    tools?: { cause: string; fix: string }, claude = true): Promise<ErrorLine> {
+    const { last } = await check(argv, sys, find, tools, claude);
     assert.ok(last.kind === 'error', JSON.stringify(last));
     assert.equal(last.check, step, JSON.stringify(last));
     assert.ok(last.cause !== '' && last.fix !== '');
@@ -75,31 +79,63 @@ void test('parseArguments takes --check, a flag with no value', () => {
     assert.equal('check' in parseArguments(['--account', 'a', '--cwd', '/w']), false);
 });
 
-void test('a good start is ready, and the Claude the SDK ships is found, not run', async () => {
+void test('a good start is ready, and the Claude --claude names is run with --version, under the deadline', async () => {
     const sys = machine();
     const { hello, last } = await check([], sys);
     assert.deepEqual(hello, { kind: 'hello', protocol: 1, harness: 'claude', features: ['limit', 'native-bus', 'steer', 'settled', 'check'] });
     assert.deepEqual(last, { kind: 'ready' });
-    assert.deepEqual(sys.runs, []);
-});
-
-void test('a Claude the drivers file names is run with --version, under the deadline', async () => {
-    const sys = machine();
-    assert.deepEqual((await check(['--claude', '/opt/claude'], sys)).last, { kind: 'ready' });
-    assert.deepEqual(sys.runs, [['/opt/claude', kCheckDeadlineMs]]);
+    assert.deepEqual(sys.runs, [[kClaude, kCheckDeadlineMs]]);
     assert.equal(kCheckDeadlineMs, 10_000);
 });
 
-void test('the limit is checked as a start checks it', async () => {
+void test('with no --claude the check fails the harness and runs nothing: there is no Claude of the driver\'s own', async () => {
+    const sys = machine({ exists: () => true });
+    const none = await failed([], 'harness', sys, signedIn, undefined, false);
+    assert.match(none.cause, /no Claude executable is named/);
+    assert.match(none.fix, /--claude <path>/);
+    assert.deepEqual(sys.runs, []);
+    const relative = await failed(['--claude', 'claude'], 'harness', sys);
+    assert.equal(relative.path, 'claude');
+    assert.deepEqual(sys.runs, []);
+});
+
+void test('with no --claude the check runs the claude found, as a start does (a drivers file from before setup named it)', async () => {
+    const sys = machine({ findClaude: () => kClaude });
+    const { last } = await check([], sys, signedIn, undefined, false);
+    assert.deepEqual(last, { kind: 'ready' });
+    assert.deepEqual(sys.runs, [[kClaude, kCheckDeadlineMs]]);
+    const old = machine({ findClaude: () => kClaude, runVersion: () => Promise.resolve({ status: 0, out: '2.1.289 (Claude Code)\n' }) });
+    assert.match((await failed([], 'harness', old, signedIn, undefined, false)).cause, /older than/);
+});
+
+void test('the Claude\'s version: the measured one or newer is ready, an older one or none is refused, naming the version', async () => {
+    const running = (run: VersionRun) => machine({ runVersion: () => Promise.resolve(run) });
+    assert.deepEqual((await check([], running(printed('2.1.400')))).last, { kind: 'ready' });
+    assert.deepEqual((await check([], running(printed('3.0.0')))).last, { kind: 'ready' });
+    const old = await failed([], 'harness', running(printed('2.1.289')));
+    assert.match(old.cause, /Claude Code 2\.1\.289, older than 2\.1\.322/);
+    assert.match(old.fix, /update/);
+    assert.equal(old.path, kClaude);
+    const unknown = await failed([], 'harness', running({ status: 0, out: 'something else\n' }));
+    assert.match(unknown.cause, /printed no version/);
+});
+
+void test('a verified account\'s --auth-claude must be the same Claude as --claude', async () => {
+    const verified = (auth: string) => ['--account-email', 'person@example.com', '--verified-helper', '/opt/helper', '--auth-claude', auth];
+    const find = (): Account => ({ ...account, token: '' });
+    assert.deepEqual((await check(verified(kClaude), machine(), find)).last, { kind: 'ready' });
+    const two = await failed(verified('/opt/other/claude'), 'harness', machine(), find);
+    assert.match(two.cause, /two Claude executables are configured/);
+});
+
+void test('the limit is checked as a start checks it, on the person\'s Claude', async () => {
     assert.deepEqual((await check(['--limit', 'cwd'])).last, { kind: 'ready' });
     const elsewhere = await failed(['--limit', 'cwd'], 'limit', machine({ platform: 'freebsd' }));
     assert.match(elsewhere.cause, /cannot limit it on freebsd/);
     await failed(['--limit', 'cwd', '--cwd', kHome], 'limit');
-    await failed(['--limit', 'cwd', '--claude', '/opt/claude'], 'limit');
     const unresolved = machine({ realpath: () => { throw failure('ENOENT'); } });
     await failed(['--limit', 'cwd'], 'limit', unresolved);
 });
-
 void test('a sandbox that cannot be set up fails the limit for a limited AI, the harness otherwise', async () => {
     const setup = { cause: 'NEXUS_SANDBOX_BIN is not set', fix: 'start the driver from nexus-server' };
     const limited = await failed(['--limit', 'cwd'], 'limit', machine(), signedIn, setup);
@@ -132,7 +168,7 @@ void test('a missing login is no-credential, naming the account', async () => {
 });
 
 void test('a verified account needs its grant for the configured email and its broker', async () => {
-    const verified = ['--account-email', 'Person@Example.com', '--verified-helper', '/opt/helper', '--auth-claude', '/opt/auth-claude'];
+    const verified = ['--account-email', 'Person@Example.com', '--verified-helper', '/opt/helper', '--auth-claude', kClaude];
     const asked: boolean[] = [];
     const find = (_name: string, isVerified: boolean): Account => { asked.push(isVerified); return { ...account, token: '' }; };
     assert.deepEqual((await check(verified, machine(), find)).last, { kind: 'ready' });
@@ -155,27 +191,13 @@ void test('a named Claude that dies, fails, hangs or cannot start fails the harn
     const running = (run: VersionRun) => machine({ runVersion: () => Promise.resolve(run) });
     const claude = ['--claude', '/opt/claude'];
     assert.equal((await failed(claude, 'harness', running({ signal: 15 }))).signal, 15);
-    assert.equal((await failed(claude, 'harness', running({ status: 2 }))).status, 2);
+    assert.equal((await failed(claude, 'harness', running({ status: 2, out: '' }))).status, 2);
     const slow = await failed(claude, 'harness', running('timeout'));
     assert.equal(slow.errno, 'ETIMEDOUT');
     assert.equal(slow.path, '/opt/claude');
     const absent = await failed(claude, 'harness', running({ error: 'ENOENT' }));
     assert.equal(absent.errno, 'ENOENT');
     assert.equal(absent.path, '/opt/claude');
-});
-
-void test('the Claude the SDK ships must be there and runnable', async () => {
-    const missing = await failed([], 'harness', machine({ exists: () => false }));
-    assert.equal(missing.path, `${kModules}/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`);
-    assert.equal(missing.errno, 'ENOENT');
-    const locked = await failed([], 'harness', machine({ executable: () => { throw failure('EACCES'); } }));
-    assert.equal(locked.errno, 'EACCES');
-    // On Linux with musl the SDK prefers its musl build, then the glibc one.
-    const musl = machine({ platform: 'linux', arch: 'x64', musl: true,
-        exists: (path) => path === `${kModules}/@anthropic-ai/claude-agent-sdk-linux-x64/claude` });
-    assert.deepEqual((await check([], musl)).last, { kind: 'ready' });
-    const none = await failed([], 'harness', machine({ platform: 'linux', arch: 'x64', musl: true, exists: () => false }));
-    assert.equal(none.path, `${kModules}/@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude`);
 });
 
 void test('bad arguments and a bad startup context name their step', async () => {

@@ -3,8 +3,10 @@
 // text block and a successful result; "wait" with a text block that stays open until the driver interrupts, then the
 // result an interrupt gives (error_during_execution); "ask-secret" calls start.askSecret for work's oauth-token and
 // streams the answer ("stored" or "refused: <reason>") as its text block; anything else with an error result. Its
-// account is made up: no file is read, and no token reaches anything.
+// account is made up: no file is read, and no token reaches anything. The --claude the test names is never run: this
+// fake answers its version as the measured one.
 
+import { kMeasuredClaude } from '../src/claude.js';
 import { runProcess } from '../src/run.js';
 import { blockStop, FakeHarness, init, openText, result, streamedText } from './fake-harness.js';
 
@@ -32,4 +34,4 @@ runProcess((start) => {
     };
     return h;
 }, [], (name) => ({ name, dir: '/nonexistent/accounts/' + name, configDir: '/nonexistent/harness/claude/' + name,
-    token: 'conformance' }), () => undefined);
+    token: 'conformance' }), () => undefined, undefined, () => ({ status: 0, out: `${kMeasuredClaude} (Claude Code)\n` }));

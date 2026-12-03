@@ -3,41 +3,37 @@
 // failed. It binds no port, starts no query, writes no file and reads no standard input. Everything outside the
 // process comes in through a CheckSystem, so the unit tests run it on a made-up machine.
 
-import { spawn } from 'node:child_process';
 import { accessSync, constants, existsSync, fstatSync, openSync, closeSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { constants as osConstants } from 'node:os';
-import { dirname } from 'node:path';
 
 import { isAccount, readAccount, type Account, type AccountRefusal } from './account.js';
+import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, kClaudeDeadlineMs, runVersion, type VersionRun } from './claude.js';
 import { kFeatures, parseArguments, type Arguments } from './driver.js';
 import { openMemoryDir, type MemoryFs } from './memory.js';
 import { encode, kProtocolVersion, type CheckFields, type CheckStep, type DriverMessage } from './protocol.js';
 import { limitedStartRefusal, readStartupContext, resolvedCwd } from './run.js';
 import { listedTools, toolProblems, type Listed } from './tool-check.js';
 
-/** How long a Claude named by --claude may take to answer --version before it counts as hung. */
-export const kCheckDeadlineMs = 10_000;
+export type { VersionRun } from './claude.js';
+
+/** How long the Claude --claude names may take to answer --version before it counts as hung. */
+export const kCheckDeadlineMs = kClaudeDeadlineMs;
 
 /** The file of a verified account's grant, in its directory (src/server/nexus-claude-auth STORE). */
 export const kVerifiedGrantFile = 'verified-claude.json';
-
-/** How `<claude> --version` ended: it could not start (the errno's name), a signal, an exit status, or the deadline. */
-export type VersionRun = { error: string } | { signal: number } | { status: number } | 'timeout';
 
 /** The machine a check looks at. Each method throws the operating system's error (with its `code`) when it fails. */
 export interface CheckSystem {
     platform: string;
     arch: string;
-    musl: boolean;                      // a Linux whose C library is musl: the SDK prefers its musl Claude there
     home: string;                       // HOME, for a limited AI's checks
-    nodeModules: string;                // the node_modules the SDK's package is in, where it looks for its Claude
     realpath(path: string): string;
     listDir(path: string): void;
     exists(path: string): boolean;
     executable(path: string): void;     // a file this process may run
     readGrant(path: string): { mode: number; text: string };    // a file, read without following a link
     runVersion(path: string, deadlineMs: number): Promise<VersionRun>;
+    // The person's claude when --claude names none (claude.ts findClaude); absent, none is found.
+    findClaude?: () => string | undefined;
     // Every tool the driver's MCP server lists with every binding on (tool-check.ts listedTools), listed in-process.
     tools: () => Promise<Listed>;
 }
@@ -66,20 +62,6 @@ class Failed extends Error {
         readonly code: 'other' | 'no-credential' = 'other') {
         super(cause);
     }
-}
-
-/**
- * The paths the SDK tries, in order, for the Claude it ships when no --claude is given: its per-platform package's
- * `claude` (the SDK's own resolution, sdk.mjs: the musl build first on a musl Linux, then the other).
- */
-export function bundledClaude(sys: Pick<CheckSystem, 'platform' | 'arch' | 'musl' | 'nodeModules'>): string[] {
-    const sdk = '@anthropic-ai/claude-agent-sdk';
-    const glibc = `${sdk}-linux-${sys.arch}`;
-    const musl = `${glibc}-musl`;
-    const packages = sys.platform === 'linux' ? (sys.musl ? [musl, glibc] : [glibc, musl])
-        : [`${sdk}-${sys.platform}-${sys.arch}`];
-    const exe = sys.platform === 'win32' ? '.exe' : '';
-    return packages.map((p) => `${sys.nodeModules}/${p}/claude${exe}`);
 }
 
 function checkCwd(cwd: string, sys: CheckSystem): void {
@@ -196,42 +178,21 @@ function checkAccount(args: Arguments, sys: CheckSystem, findAccount: (name: str
     }
 }
 
+/**
+ * The Claude this AI runs: the one --claude names, else the one claudeToRun finds (a drivers file from before setup
+ * named it), which must answer --version, within the deadline, with a version
+ * no older than the one nexus measured its walls on (claude.ts). Never one of the driver's own: it installs none.
+ */
 async function checkClaude(args: Arguments, sys: CheckSystem): Promise<void> {
-    if (args.claudePath !== undefined) {
-        const path = args.claudePath;
-        const fix = `install a working claude at ${path}, or correct --claude in this AI's line in nexus-server's drivers file`;
-        const run = await sys.runVersion(path, kCheckDeadlineMs);
-        if (run === 'timeout') {
-            throw new Failed('harness', `the Claude executable ${path} did not answer --version within ${kCheckDeadlineMs / 1000} seconds`,
-                fix, { path, errno: 'ETIMEDOUT' });
-        }
-        if ('error' in run) {
-            throw new Failed('harness', `the Claude executable ${path} could not be started (${reason(run.error)})`, fix,
-                { path, errno: run.error });
-        }
-        if ('signal' in run) {
-            throw new Failed('harness', `the Claude executable ${path} was ended by signal ${run.signal} when asked for its version`,
-                fix, { path, signal: run.signal });
-        }
-        if (run.status !== 0) {
-            throw new Failed('harness', `the Claude executable ${path} exited with status ${run.status} when asked for its version`,
-                fix, { path, status: run.status });
-        }
-        return;
+    const found = claudeToRun(args.claudePath, args.verified?.claude, () => sys.findClaude?.());
+    const named = claudeArgumentRefusal(found, args.verified?.claude);
+    if (named !== undefined) {
+        throw new Failed('harness', named.cause, named.fix, named.fields);
     }
-    const candidates = bundledClaude(sys);
-    const fix = 'install the driver\'s packages again with npm ci, without --omit=optional (drivers/claude), or name a claude '
-        + 'with --claude in this AI\'s line in nexus-server\'s drivers file';
-    const path = candidates.find((p) => sys.exists(p));
-    if (path === undefined) {
-        throw new Failed('harness', `the Claude executable the SDK ships for ${sys.platform}-${sys.arch} is not installed`, fix,
-            { path: candidates[0] ?? sys.nodeModules, errno: 'ENOENT' });
-    }
-    try {
-        sys.executable(path);
-    } catch (e) {
-        throw new Failed('harness', `the Claude executable the SDK ships, ${path}, cannot be run (${reason(codeOf(e))})`, fix,
-            { path, errno: codeOf(e) });
+    const path = found ?? '';
+    const refused = claudeVersionRefusal(path, await sys.runVersion(path, kCheckDeadlineMs));
+    if (refused !== undefined) {
+        throw new Failed('harness', refused.cause, refused.fix, refused.fields);
     }
 }
 
@@ -278,40 +239,12 @@ export async function checkStart(argv: readonly string[], sys: CheckSystem,
     }
 }
 
-/** Runs `<path> --version` with its standard input closed and its output dropped, ended at the deadline. */
-function runVersion(path: string, deadlineMs: number): Promise<VersionRun> {
-    return new Promise((resolve) => {
-        const child = spawn(path, ['--version'], { stdio: 'ignore', detached: true });
-        const timer = setTimeout(() => {
-            resolve('timeout');
-            try {
-                if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
-            } catch {
-                child.kill('SIGKILL');
-            }
-        }, deadlineMs);
-        child.once('error', (e) => { clearTimeout(timer); resolve({ error: codeOf(e) }); });
-        child.once('exit', (status, signal) => {
-            clearTimeout(timer);
-            if (signal !== null) {
-                resolve({ signal: osConstants.signals[signal] });
-            } else {
-                resolve({ status: status ?? 0 });
-            }
-        });
-    });
-}
-
 /** This machine. */
 export function realCheckSystem(home: string): CheckSystem {
-    const report = process.report.getReport() as { header?: { glibcVersionRuntime?: string } };
     return {
         platform: process.platform,
         arch: process.arch,
-        musl: process.platform === 'linux' && report.header?.glibcVersionRuntime === undefined,
         home,
-        // node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs: three directories up.
-        nodeModules: dirname(dirname(dirname(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk')))),
         realpath: (path) => realpathSync(path),
         listDir: (path) => { readdirSync(path); },
         exists: (path) => existsSync(path),
@@ -325,6 +258,7 @@ export function realCheckSystem(home: string): CheckSystem {
             }
         },
         runVersion,
+        findClaude: findClaudeHere,
         tools: listedTools,
     };
 }

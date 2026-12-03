@@ -182,6 +182,14 @@ in [docs/driver-protocol.md](driver-protocol.md). Which program drives which AI 
 (an example: [drivers/claude/drivers.example](../drivers/claude/drivers.example)). Adapters for Codex, Antigravity, Grok and Muse, including their account requirements, are documented in the [RPC driver guide](../drivers/rpc/README.md). The Claude driver,
 [drivers/claude](../drivers/claude), runs Claude on the Claude Agent SDK (TypeScript, Node 20.19 or newer; the SDK is a
 dependency fetched by npm, never kept in this repository) with permission prompts bypassed, in the AI's directory.
+The Claude it runs is the person's own Claude Code, the one `--claude <path>` names in its line (setup writes it, the
+same path as `claude` in the server's config, which signs accounts in); a line without `--claude`, from before setup
+wrote it, runs the configured `claude`, else the one on the PATH or in `~/.local/bin`, `~/.claude/local`,
+`/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`. It installs none of its own, and refuses to start with no
+Claude named or found, or with a Claude that does not run or is older than 2.1.322, the version its walls and
+stream were measured on. Installed for the server, its packages are the production ones without the SDK's optional
+per-platform Claude (`npm ci --omit=dev --omit=optional`): 61 MiB on macOS arm64, where with the bundled copy it was
+379 MiB (measured 2026-12-01 with `du`).
 It runs only on a subscription: it removes every API-key variable from Claude's environment, loads no Claude settings
 files unless told to, and refuses any session that would bill an API key, another provider or paid extra usage, with
 a `no-credential` error saying why and what to do. Its login is the account its `--account <name>` names, and
@@ -219,9 +227,9 @@ changed between turns. Build and test it:
 
 ```sh
 cd drivers/claude
-npm ci            # the pinned SDK and tools, from package-lock.json
+npm ci --omit=optional   # the pinned SDK and tools, from package-lock.json, without the SDK's bundled Claude
 npm run check     # compile (strict), lint, unit tests
-NEXUS_LIVE_ACCOUNT=<name> npm run test:live # opt-in: the real driver on the real SDK, on ~/.nexus/server/accounts/<name>; spends the subscription
+NEXUS_LIVE_ACCOUNT=<name> npm run test:live # opt-in: the real driver on the real SDK and your own claude (NEXUS_LIVE_CLAUDE, else the PATH's), on ~/.nexus/server/accounts/<name>; spends the subscription
 ```
 
 To try it, set nexus up on this machine with [the setup guide](setup.md): `build/nexus-server setup` from a build

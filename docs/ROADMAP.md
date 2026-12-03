@@ -85,7 +85,8 @@ One robust way to put a new server and client in place, built on the takeover la
 | 19. An install's confirm takes a driver the target retired at idle as carried through the swap: an idle AI never rolls a good build back | ✅ |
 | 20. A rollback by swap never restarts the server: the studio's rolled-back install of 2026-12-02 ended the job's supervisor and kickstarted the job after the swap back, cutting three turns | ✅ |
 | 21. On Linux install reads the job's supervisor's build: the server and the supervisor are not dumpable (src/no_core.h), so /proc/<pid>/exe is unreadable to install, the supervisor is taken as one that runs a file it cannot read, and every install on Linux drains rather than swaps | ❌ |
-| complete | 43% |
+| 22. The Claude driver runs the person's own claude; no bundled copy: setup names it (--claude, the same path as the config's), installs the driver without the Agent SDK's optional per-platform Claude (318 of the 379 MiB), and the driver refuses a start without it or on one older than the version its walls were measured on; a drivers file without --claude runs the claude found on the PATH or in its standard places | ✅ |
+| complete | 47% |
 
 [Source data](roadmap.sexp)
 

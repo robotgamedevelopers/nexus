@@ -10,6 +10,7 @@ import { after, test } from 'node:test';
 
 import { configDirOf, type Account } from '../../src/account.js';
 import { checkStart, type CheckSystem } from '../../src/check.js';
+import { kMeasuredClaude, type VersionRun } from '../../src/claude.js';
 import { parseArguments } from '../../src/driver.js';
 import {
     defaultMemoryDir, isDefaultMemoryDir, kAIsUnderHome, memoryDirRefusal, openMemoryDir, withMemory,
@@ -34,12 +35,15 @@ function accountOf(home: string, name: string): Account {
     return { name, dir: `${home}/.nexus/server/accounts/${name}`, configDir: configDirOf(home, name), token: 'not-a-token' };
 }
 
+/** A Claude that answers its version as the measured one: no process runs. */
+const measured = (): VersionRun => ({ status: 0, out: `${kMeasuredClaude} (Claude Code)\n` });
+
 /** The driver's start on `account`, as the server starts it: arguments read, the memory opened, the wall built. */
 function start(home: string, cwd: string, account: string, memory: string, limited: boolean,
     env: Record<string, string> = kPath): { options: WallOptions; memoryDir: string } {
-    const argv = ['--account', account, '--cwd', cwd, ...(limited ? ['--limit', 'cwd'] : []), '--memory-dir', memory];
+    const argv = ['--account', account, '--claude', '/opt/claude', '--cwd', cwd, ...(limited ? ['--limit', 'cwd'] : []), '--memory-dir', memory];
     const ready = prepare(argv, (p) => existsSync(p), (name) => accountOf(home, name), () => undefined, undefined,
-        { home, platform: process.platform, realpath: (p) => realpathSync(p) });
+        { home, platform: process.platform, realpath: (p) => realpathSync(p) }, measured);
     assert.ok(!('refusal' in ready), JSON.stringify(ready));
     const memoryDir = ready.args.memoryDir;
     assert.ok(memoryDir !== undefined, 'the driver took the AI\'s memory directory');
@@ -65,9 +69,9 @@ function autoMemory(o: WallOptions, dir: string): unknown {
 // opens none; --no-memory with --memory-dir is refused, never guessed.
 void test('memory off: no directory, auto-memory off, nothing opened', () => {
     const { home, cwd } = machine();
-    const ready = prepare(['--account', 'a', '--cwd', cwd, '--limit', 'cwd', '--no-memory'], (p) => existsSync(p),
-        (name) => accountOf(home, name), () => undefined, undefined,
-        { home, platform: process.platform, realpath: (p) => realpathSync(p) });
+    const ready = prepare(['--account', 'a', '--claude', '/opt/claude', '--cwd', cwd, '--limit', 'cwd', '--no-memory'],
+        (p) => existsSync(p), (name) => accountOf(home, name), () => undefined, undefined,
+        { home, platform: process.platform, realpath: (p) => realpathSync(p) }, measured);
     assert.ok(!('refusal' in ready), JSON.stringify(ready));
     assert.ok(ready.args.noMemory === true && ready.args.memoryDir === undefined);
     const options = wallOptions(ready.account, home, ready.args.cwd, () => undefined, 1, kPath, { hook: true }, true,
@@ -143,8 +147,8 @@ void test('ais.json\'s memory names a directory the AI already has, which must b
     const r = openMemoryDir(missing, home);
     assert.ok('cause' in r && r.cause.includes('does not exist') && r.fix.includes('"memory"'));
     assert.equal(existsSync(missing), false);
-    const refused = prepare(['--account', 'a', '--cwd', cwd, '--memory-dir', missing], (p) => existsSync(p),
-        (name) => accountOf(home, name), () => undefined, undefined, { home, platform: process.platform, realpath: realpathSync });
+    const refused = prepare(['--account', 'a', '--claude', '/opt/claude', '--cwd', cwd, '--memory-dir', missing], (p) => existsSync(p),
+        (name) => accountOf(home, name), () => undefined, undefined, { home, platform: process.platform, realpath: realpathSync }, measured);
     assert.ok('refusal' in refused && JSON.stringify(refused.refusal).includes('does not exist'));
     // Not a directory.
     writeFileSync(join(scratch, 'kept', 'file'), 'x');
@@ -265,14 +269,15 @@ void test('--memory-dir is one absolute directory, from the server', () => {
 
 void test('the check refuses a named memory directory that is not there, and makes nothing', async () => {
     const sys: CheckSystem = {
-        platform: 'darwin', arch: 'arm64', musl: false, home: '/Users/person', nodeModules: '/n',
+        platform: 'darwin', arch: 'arm64', home: '/Users/person',
         realpath: (p) => p, listDir: () => undefined,
-        exists: (p) => p === '/n/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude' || p === '/kept/memory',
+        exists: (p) => p === '/kept/memory',
         executable: () => undefined, readGrant: () => ({ mode: 0o600, text: '' }),
-        runVersion: () => Promise.resolve({ status: 0 }), tools: () => Promise.resolve([]),
+        runVersion: () => Promise.resolve({ status: 0, out: `${kMeasuredClaude} (Claude Code)\n` }),
+        tools: () => Promise.resolve([]),
     };
     const find = (): Account => accountOf('/Users/person', 'main');
-    const run = (memory: string) => checkStart(['--account', 'main', '--cwd', '/work', '--memory-dir', memory, '--check'],
+    const run = (memory: string) => checkStart(['--account', 'main', '--claude', '/opt/claude', '--cwd', '/work', '--memory-dir', memory, '--check'],
         sys, find);
     assert.deepEqual((await run('/kept/memory'))[1], { kind: 'ready' });
     assert.deepEqual((await run(defaultMemoryDir('/Users/person', 'fresh')))[1], { kind: 'ready' });

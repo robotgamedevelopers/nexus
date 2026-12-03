@@ -607,8 +607,9 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
 1. *The token is in no environment* (the wall for the variable). The driver hands the token to Claude on descriptor 3,
    a socket it writes and closes; `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` names only the number. Claude reads it
    to the newline, closes the descriptor and unsets the name before any tool runs: closing it is Claude's job, not
-   the driver's, and the test shows the pinned Claude does (descriptor 3 and every open descriptor are tried). A
-   Claude executable given in its place (the driver's `--claude <path>`) that does not close it leaves the token on a
+   the driver's, and the test shows the pinned Claude does (descriptor 3 and every open descriptor are tried). The
+   driver runs the person's own Claude (`--claude <path>`, else the one it finds; it installs none) and refuses one older
+   than 2.1.322, the version the test measured; a newer one that stopped closing it would leave the token on a
    descriptor its tools inherit. No process holds the token in its environment, so `printenv`, `env`,
    `/proc/*/environ` and `ps -E` on Claude or the driver show nothing (tried).
 2. *The OS sandbox around every shell command* (the wall for the files, against the shell). Claude's sandbox
@@ -642,10 +643,12 @@ marked *denied by rule, not tested* is what the wall's configuration says and no
    `.claude/settings.json` and `.claude/settings.local.json` (by the shell and by Write), `.mcp.json` (Write, through
    `..`); nexus-server's drivers file and config (by the shell and by Write); `~/.profile`, `~/.zshenv`, a systemd user
    unit and a program in `~/bin` (by the shell); `~/.ssh`, `~/.config/git`, `~/.claude`, `~/Library/LaunchAgents`,
-   `~/.gitconfig` and `~/.bashrc` (by Write); the directories of node, of the driver (with the Claude executable) and,
+   `~/.gitconfig` and `~/.bashrc` (by Write); the directories of node, of the driver and,
    on Linux, of the sandbox's bwrap and socat (by the shell and by Write); and renaming `~/.nexus` or `~/.nexus/server`
    aside (by the shell). Denied by rule, not tested: Claude's `settings.json` and `.claude.json` in the state
-   directory, the other accounts' state under `~/.nexus`, every other PATH directory under HOME, the rest of what the
+   directory, the other accounts' state under `~/.nexus`, the person's Claude the driver runs (the path `--claude`
+   names, its real file, and the folder that file is in unless that is HOME or above it, where an updater puts the
+   next version), every other PATH directory under HOME, the rest of what the
    person's programs run on their own (`kRunsLaterUnderHome` in `wall.ts`: fish and the login environment, tmux, vim,
    emacs, gh, docker, kubectl, aws, go and cargo config, direnv), and renaming a folder above the driver or the build
    (`<build>/sandbox`). Claude's sandbox itself keeps commands off the bash and zsh startup files, `.profile`,
@@ -793,7 +796,7 @@ What it costs:
   access or private key or credential, every `AWS_` name and the ssh agent's socket (`env.ts` `isCredentialVariable`;
   the names removed are logged, never the values). Deny-leaning, and by name: a credential under a name that does not
   look like one still passes. The RPC drivers' harnesses are not covered here.
-- *Every OS: descriptor 3 is Claude's to close* (layer 1). A substituted Claude executable that ignores it leaves the
+- *Every OS: descriptor 3 is Claude's to close* (layer 1). A newer Claude than the one measured that ignores it leaves the
   token on a descriptor its tools inherit.
 - *Every OS: the hook is text-based* and can be spelled around (layers 1 to 5 hold without it against the routes the
   test tries).
@@ -875,8 +878,9 @@ machine already have (`wall.ts` `limitOf`), nothing of nexus's own:
    directory (another case on a case-insensitive volume) is refused.
 
 A limited session does not start, in one line, when its directory does not exist, is HOME or the root, holds `~/.nexus`,
-or is inside `~/.nexus` or `~/.ssh`; on a platform other than macOS and Linux; when HOME is not set; or with `--claude`
-naming another Claude (whose settings nexus has not measured). It never starts unlimited instead (fail closed).
+or is inside `~/.nexus` or `~/.ssh`; on a platform other than macOS and Linux; or when HOME is not set; and, like every
+session, on a Claude older than 2.1.322, whose settings nexus has not measured. It never starts unlimited instead
+(fail closed).
 
 **How long an old limit lasts.** Tightening (a reload that makes a session limited) stops a turn running on a driver
 started without the limit at once, through the stop's own path (the stop's deadline, then the kill); the next turn

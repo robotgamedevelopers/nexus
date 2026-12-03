@@ -11,7 +11,17 @@ import {
     accountsDir, isAccount, kAccountsUnderHome, openConfigDir, readAccount, type Account, type AccountRefusal,
 } from '../../src/account.js';
 import { cacheEnv, harnessEnv, isCredentialVariable, scrub, withoutCredentials } from '../../src/env.js';
-import { prepare } from '../../src/run.js';
+import { kMeasuredClaude, type VersionRun } from '../../src/claude.js';
+import { prepare as prepareStart } from '../../src/run.js';
+
+/** A Claude that answers its version as the measured one: no process runs. */
+const measured = (): VersionRun => ({ status: 0, out: `${kMeasuredClaude} (Claude Code)\n` });
+
+/** The driver's start (run.ts prepare) with a --claude that answers as `measured` (one in `argv` wins). */
+function prepare(...[argv, ...rest]: Parameters<typeof prepareStart>): ReturnType<typeof prepareStart> {
+    const [isDir, find, openConfig, tools, place, version] = rest;
+    return prepareStart(['--claude', '/opt/claude', ...argv], isDir, find, openConfig, tools, place, version ?? measured);
+}
 
 const home = mkdtempSync(join(process.cwd(), '.account-test-'));
 after(() => { rmSync(home, { recursive: true, force: true }); });
@@ -215,13 +225,13 @@ void test('a limited AI starts only where the limit holds, else it is refused be
     assert.match(refused(start('/h/.ssh')), /inside ~\/.ssh/);
     assert.match(refused(start('/h/.nexus')), /holds ~\/.nexus/);
     assert.match(refused(start('/h/w', { ...linux, platform: 'win32' })), /cannot limit it on win32/);
-    assert.match(refused(start('/h/w', linux, ['--claude', '/bin/claude'])), /--claude \/bin\/claude/);
     assert.match(refused(start('/h/w', { ...linux, home: '' })), /HOME is not set/);
     assert.equal(looked, false, 'no account is read for a limited session that cannot start');
     // Its own directory, anywhere else: under HOME, or beside it.
     assert.ok('account' in start('/h/w'));
     assert.ok('account' in start('/srv/proj'));
     assert.ok('account' in start('/h/w', { ...linux, platform: 'darwin' }));
+    assert.ok('account' in start('/h/w', linux, ['--claude', '/bin/claude']), 'the person\'s own Claude keeps the limit');
     // Unlimited, the same places start as before.
     assert.ok('account' in prepare(['--account', 'ready', '--cwd', '/h'], () => true, findAny, () => undefined, undefined, linux));
     // The directory is resolved once: the path checked is the path the session works in (and limitOf is given). A

@@ -144,6 +144,8 @@ std::string makeTree(const std::string& program, const std::string& root) {
 struct Fakes {
     std::string root;
     int ctest = 0, npm = 0, uv = 0, registered = 0, started = 0;
+    std::string claudeVersion = "2.1.322 (Claude Code)\n";   // what the fake claude's --version prints
+    std::vector<std::vector<std::string>> npmRuns;             // each npm command, as run
     std::map<std::string, std::string> loaded;   // name -> file
     std::vector<std::string> order;              // the names registered, in turn
     std::string session = "Aqua";                // what the fake `launchctl managername` says
@@ -186,8 +188,12 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
             ++f.ctest;
             return Run{0, "Test project\n100% tests passed out of 3\n"};
         }
+        if (argv[0] == f.root + "/fake/claude" && argv.size() == 2 && argv[1] == "--version") {
+            return Run{0, f.claudeVersion};
+        }
         if (argv[0] == f.root + "/fake/npm") {
             ++f.npm;
+            f.npmRuns.push_back(argv);
             if (argv[1] == "ci") fs::create_directories(cwd + "/node_modules/sdk");
             if (argv[1] == "run") write(cwd + "/dist/src/main.js", "// the driver\n");
             return Run{0, ""};
@@ -269,12 +275,26 @@ int first(const std::string& program, const std::string& root) {
     const auto unit = supervision::serviceUnitPaths(ctx.serverDir, home, home + "/.nexus/server");
     const std::string unitFile = kMac ? unit.launchdPlistPath : unit.systemdUnitPath;
 
+    Options o;
+    o.workspace = root + "/work";
+
+    // A Claude older than the one nexus measured its walls on: missing, with its fix, before anything is done.
+    {
+        Fakes old;
+        old.root = root;
+        old.claudeVersion = "2.1.289 (Claude Code)\n";
+        Ports oldPorts = fakePorts(ctx, old, ctx.serverDir);
+        Result refused;
+        CHECK(run(ctx, o, oldPorts, refused) == kExitMissing);
+        CHECK(has(joined(refused.err), "missing: Claude Code 2.1.322 or newer") &&
+              has(joined(refused.err), root + "/fake/claude update"));
+        CHECK(old.ctest == 0 && old.npm == 0 && old.uv == 0 && !fs::exists(ctx.serverDir + "/drivers"));
+    }
+
     // The first run: tested, placed, configured, registered, serving.
     Fakes f;
     f.root = root;
     Ports ports = fakePorts(ctx, f, ctx.serverDir);
-    Options o;
-    o.workspace = root + "/work";
     Result r;
     const int code = run(ctx, o, ports, r);
     std::fprintf(stderr, "first run:\n%s%s", joined(r.out).c_str(), joined(r.err).c_str());
@@ -291,6 +311,12 @@ int first(const std::string& program, const std::string& root) {
     CHECK(has(drivers, "primary claude main " + root + "/work\n"));
     CHECK(has(drivers, ctx.serverDir + "/venv/bin/python") && has(drivers, "/current/drivers/claude/dist/src/main.js"));
     CHECK(read(ctx.serverDir + "/config") == "claude " + root + "/fake/claude\n");
+    // The driver runs the person's own claude, the same path as the config's, never one it installed.
+    CHECK(has(drivers, "/current/drivers/claude/dist/src/main.js\",\"--claude\",\"" + root + "/fake/claude\"]"));
+    CHECK(has(drivers, "main.js --claude " + root + "/fake/claude --account main\n"));
+    CHECK(has(joined(r.out), "running Claude Code 2.1.322 at " + root + "/fake/claude"));
+    CHECK(f.npmRuns.size() == 3 && f.npmRuns.back() == (std::vector<std::string>{root + "/fake/npm", "ci", "--omit=dev",
+                                                         "--omit=optional", "--no-audit", "--no-fund"}));
     CHECK(fs::exists(unitFile) && has(read(unitFile), ctx.serverDir));
     CHECK(fs::is_directory(root + "/work"));
     CHECK(!fs::exists(ctx.serverDir + "/setup-stage") && !fs::exists(ctx.serverDir + "/setup-stage.evidence"));

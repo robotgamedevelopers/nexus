@@ -43,6 +43,10 @@ const std::vector<Rule>& rules() {
     {"image_not_seen", {}, {"pasted image"}},
     {"version_unsupported", {}, {"this antigravity version", "this grok version", "cannot accept ai context",
                                  "cannot append ai instructions"}},
+    // The Claude driver runs only the person's own claude (drivers/claude/src/claude.ts): none named, one that does not
+    // run, or one older than the version nexus measured. Its fix (install, `claude update`, or --claude) is in the log.
+    {"claude_not_usable", {}, {"no claude executable is named", "--claude ", "the claude executable ",
+                               "--version printed no version"}},
     {"working_folder", {}, {"cannot work in ", "memory directory"}},
     {"workspace_limit", {}, {"workspace limit", "limit to its directory", "limited to its directory",
                              "workspace file tools", "sandbox", "bwrap", "apparmor", "permission profile"}},

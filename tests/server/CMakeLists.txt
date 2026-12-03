@@ -1668,15 +1668,18 @@ if(NOT WIN32)
 endif()
 
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
-#   unit        setup_test: the record, the drivers file the server reads, ctest's summary (a failure or no test run is
-#               never a pass), the build tree's refusals, the command line, WSL1 refused before any step, macOS
-#               outside the desktop session refused before any step (launchctl faked); KDE's hotkey (setup_unit_kde)
-#               against a fake kglobalaccel and a fake HOME in its working directory: KWin's walk loses Alt-` and Alt-~
-#               only, Nexus gets Alt-`, the printed undo puts it all back, a second run changes nothing. No time,
-#               processes or sockets, and no file outside the working directory.
+#   unit        setup_test: the record, the drivers file the server reads (the Claude driver with --claude, the
+#               person's own), the Claude setup accepts (it runs, Claude Code 2.1.322 or newer), ctest's summary (a
+#               failure or no test run is never a pass), the build tree's refusals, the command line, WSL1 refused
+#               before any step, macOS outside the desktop session refused before any step (launchctl faked); KDE's
+#               hotkey (setup_unit_kde) against a fake kglobalaccel and a fake HOME in its working directory: KWin's
+#               walk loses Alt-` and Alt-~ only, Nexus gets Alt-`, the printed undo puts it all back, a second run
+#               changes nothing. No time, processes or sockets, and no file outside the working directory.
 #   functional  setup_functional_first: in a directory of its own with HOME inside it, a build tree made around a copy of
-#               the real program, with ctest, npm and uv faked and the login item's registration faked (the fake starts
-#               the supervisor, as the service manager would): tested, placed, configured, SERVING; a second run
+#               the real program, with ctest, npm, uv and `claude --version` faked and the login item's registration
+#               faked (the fake starts the supervisor, as the service manager would): tested, placed, configured
+#               (the driver's packages without the optional bundled Claude, the drivers file naming the person's claude),
+#               SERVING; a Claude older than measured is refused as missing, before anything is done; a second run
 #               changes no file and runs nothing; a dry run says nothing to do; a directory holding a server setup did
 #               not make is refused, pointing to install, and left as it was; a login item of that name loaded from
 #               another file is refused before anything is done; not a build tree is refused.
@@ -1694,7 +1697,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers ctest tree usage name wsl1 desktop kde)
+foreach(group record drivers claude ctest tree usage name wsl1 desktop kde)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

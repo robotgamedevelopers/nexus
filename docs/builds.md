@@ -603,7 +603,8 @@ handover **swaps** instead (`docs/roadmap.sexp`, `t-takeover-no-interrupt`; `Srv
 
 `nexus server setup` (`src/server/setup.h`, [the setup guide](setup.md)) is the first install on a machine, run from
 the build tree (`build/nexus-server setup`): it runs the build's unit tests and writes their evidence, stages the tree
-above (the program, its helpers, the Claude driver built with production modules only, and the formats file),
+above (the program, its helpers, the Claude driver built with production modules only and without the Agent SDK's
+optional bundled Claude, and the formats file),
 places it tested and makes it current, makes the drivers' Python environment in `<server dir>/venv`, writes the
 drivers file for one AI (the installing harness as the primary conversation), writes and loads the login item this
 page's supervision runs under (and on macOS the window's), and confirms `SERVING`. It records what it made in
