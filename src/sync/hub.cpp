@@ -581,7 +581,7 @@ std::optional<AccountChoice> Hub::primaryChoice() const {
     const auto* account = accounts_->account(store_.find(*primary_)->info.account);
     if (!account) return {};
     return AccountChoice{account->name, account->label,
-                         signsIn(account->name) && refused_.contains(account->name), account->email};
+                         signsIn(account->name) && refused_.contains(account->name), shownEmail(*account)};
 }
 
 bool Hub::hasBusReceipt(const std::string& recipient, const std::string& id) const {
@@ -2335,7 +2335,8 @@ AccountIndex indexAccounts(const accounts::Registry& registry) {
 std::vector<ServerAI> windowRoster(const accounts::Registry& registry, const AccountIndex& index,
                                       const std::set<std::string>* refused = nullptr, bool canSignIn = false,
                                       const std::optional<AccountRoutes>& routes = {},
-                                      const std::map<std::string, Hub::Health>* health = nullptr) {
+                                      const std::map<std::string, Hub::Health>* health = nullptr,
+                                      const Hub* shown = nullptr) {
     std::vector<ServerAI> ais;
     ais.reserve(registry.ais.size());
     for (const auto& f : registry.ais) {
@@ -2357,7 +2358,8 @@ std::vector<ServerAI> windowRoster(const accounts::Registry& registry, const Acc
                 // Needs a sign-in only once its vendor refused it in this run (Hub::refused_): unknown is signed in.
                 const bool needs = !refused || (canSignIn && hasSignIn(a->second->provider) &&
                                                  refused->contains(name));
-                row.accounts.push_back({name, a->second->label, needs, a->second->email});
+                row.accounts.push_back({name, a->second->label, needs,
+                                        shown != nullptr ? shown->shownEmail(*a->second) : a->second->email});
                 if (a->second->billing == accounts::Billing::Subscription && canRoute(routes, f.name, a->second->provider))
                     ++subscriptions;
             }
@@ -2458,6 +2460,24 @@ static bool sameAddress(const std::string& a, const std::string& b) {
     auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; };
     return !a.empty() && a.size() == b.size() &&
         std::equal(a.begin(), a.end(), b.begin(), [&](char x, char y) { return lower(x) == lower(y); });
+}
+
+void Hub::ownClaudeEmail(std::string email) {
+    if (email == ownClaudeEmail_) return;
+    ownClaudeEmail_ = std::move(email);
+    if (accounts_) stateAIs();
+}
+
+std::string Hub::shownEmail(const accounts::Account& account) const {
+    if (!account.email.empty()) return account.email;
+    if (account.provider != "claude" || ownClaudeEmail_.empty() || !accounts_) return std::string();
+    // The machine's own login is one account's: the only Claude account here without an email, and only while no
+    // account has that email already (it is then that one's).
+    for (const accounts::Account& other : accounts_->accounts) {
+        if (sameAddress(other.email, ownClaudeEmail_)) return std::string();
+        if (other.name != account.name && other.provider == "claude" && other.email.empty()) return std::string();
+    }
+    return ownClaudeEmail_;
 }
 
 static bool sameLogin(const accounts::Account* previous, const accounts::Account& current) {
@@ -4179,7 +4199,7 @@ bool Hub::setHealth(const std::string& ai, Health health) {
 void Hub::stateAIs() {
     auto ais = windowRoster(*accounts_, indexAccounts(*accounts_), &refused_,
                                 signInHooks_.has_value() && secretKeeper_ != nullptr,
-                                responder_ ? responder_->accountRoutes() : std::nullopt, &health_);
+                                responder_ ? responder_->accountRoutes() : std::nullopt, &health_, this);
     if (!state_.aisKnown() || state_.ais() != ais) {
         state_.setAIs(std::move(ais));
     }

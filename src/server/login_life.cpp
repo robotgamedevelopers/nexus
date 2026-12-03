@@ -165,6 +165,34 @@ bool hasVerifiedClaude(const std::string& accountDir, const std::string& expecte
                    [&](char a, char b) { return lower(a) == lower(b); });
 }
 
+std::string claudeOwnEmail(const std::string& home, const std::string& configDir) {
+    // Claude Code's global config: in its config directory when one is named, else in the home.
+    std::string path;
+    if (!configDir.empty() && configDir.front() == '/') path = configDir + "/.claude.json";
+    else if (!home.empty() && home.front() == '/') path = home + "/.claude.json";
+    else return std::string();
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return std::string();
+    // It holds every project's history as well: large, but never past this.
+    constexpr off_t kMostBytes = off_t{32} << 20;
+    struct stat st{};
+    std::string bytes;
+    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::getuid() && st.st_size > 0 &&
+        st.st_size <= kMostBytes) {
+        bytes.resize(static_cast<std::size_t>(st.st_size));
+        std::size_t at = 0;
+        while (at < bytes.size()) {
+            const ssize_t n = ::read(fd, bytes.data() + at, bytes.size() - at);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            at += static_cast<std::size_t>(n);
+        }
+        bytes.resize(at);
+    }
+    ::close(fd);
+    return claudeOwnEmailIn(bytes);
+}
+
 static int enrollmentDirectory(const std::string& home, const std::string& provider, const std::string& account) {
     if (!sync::enrollsByHelper(provider) || !accounts::isName(account) || home.empty() ||
         home.find('\0') != std::string::npos) {
@@ -330,6 +358,28 @@ LoginSeen inspectLogin(const std::string& path) {
     return seen;
 }
 #endif
+
+std::string claudeOwnEmailIn(std::string_view config) {
+    if (config.empty()) return std::string();
+    PrJson* doc = prJsonCreate();
+    std::string email;
+    if (doc && prJsonParse(doc, {config.data(), config.size()}, nullptr)) {
+        const auto account = prJsonMember(doc, 0, {"oauthAccount", 12});
+        const PrStringView address = prJsonString(doc, prJsonMember(doc, account, {"emailAddress", 12}));
+        const std::string_view text = address.data ? std::string_view(address.data, address.size) : std::string_view();
+        const std::size_t at = text.find('@');
+        const bool printable = std::all_of(text.begin(), text.end(), [](char c) {
+            const auto b = static_cast<unsigned char>(c);
+            return b > 0x20 && b < 0x7f;
+        });
+        if (!text.empty() && text.size() <= 254 && printable && at != std::string_view::npos && at != 0 &&
+                at + 1 != text.size()) {
+            email.assign(text);
+        }
+    }
+    prJsonDestroy(doc);
+    return email;
+}
 
 bool loginLive(const std::string& provider, const LoginSeen& seen, std::uint64_t now) {
     if (seen.file != LoginSeen::File::Usable) {

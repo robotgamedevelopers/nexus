@@ -394,6 +394,13 @@ a browser still signed in to one account (a personal session, say) cannot quietl
 conversation is told why, and stays where it was. Without nexus-claude-auth beside the server, an account with no email
 signs in by the older `claude setup-token`, which proves no identity.
 
+Until then, the window's account rows show it by the email of the server machine's own Claude Code login when that
+login can only be this account's: the `oauthAccount.emailAddress` in Claude Code's global config (`~/.claude.json`, or
+`$CLAUDE_CONFIG_DIR/.claude.json`, read at the server's start and at each `config reload`), on the one Claude account
+with no `email`, and only while no account has that email. So a fresh install, whose one account is the installing
+AI's, shows one row: that email. It is display alone: `accounts.json` is not changed, and the sign-in records whoever
+signs in, as above.
+
 To clear an existing nexus login, open the AI tab, type `/logout`
 in the AI's prompt, press **Enter**, and confirm. Finish or stop active work using that login and finish
 or cancel an in-progress sign-in first. nexus clears the credential only when this is the sole open conversation bound to it. Other account slots and the sign-in session in your browser are independent.
