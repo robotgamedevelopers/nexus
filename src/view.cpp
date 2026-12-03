@@ -981,6 +981,7 @@ struct Builder {
     // a row opens its tab. Below, the microphone: a prompt spoken here goes to the AI named (or the first), and who it
     // went to and the reply show here, with the way into that AI's tab.
     void phoneMenu(PrLayoutNode window) {
+        view.menuShown = true;
         PrKitBoxStyle screen{};
         screen.place.flex = PrKitFlex_Fill;
         screen.align = PrKitAlign_Stretch;

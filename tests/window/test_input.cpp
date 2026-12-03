@@ -1747,6 +1747,64 @@ void copyMarkdownConversation() {
     CHECK(copied == "Hello\n\nworld");
 }
 
+// On every touch screen a finger's drag over the transcript scrolls and selects nothing; a double tap still quotes the
+// paragraph into the prompt, as a double-click does; a mouse's drag (an iPad's trackpad, a desktop) still selects
+// (owner, 2026-12-03: "the touch and drag in the output window is scroll", "not select.", "double tap can select
+// paragraph etc. that's fine -- and then quote."). Plant: let a finger's press drag a selection as a mouse's does.
+void aFingerDragSelectsNothing() {
+    Harness h;
+    h.model.append(0, Entry{EntryKind::Person, "Hello there"});
+    h.model.append(0, Entry{EntryKind::AI, "The quick brown fox jumps over the lazy dog."});
+    h.frame(); h.frame();
+    // The reply's first text leaf: on macOS the whole sentence, on Linux's faces its first run of it; either is the
+    // paragraph's text, and a drag across it is a drag over the transcript.
+    const auto quick = h.findTextStarting(h.window(), "The");
+    CHECK(quick);
+    if (!quick) return;
+    const auto r = h.bounds(quick);
+    const PrVec2 from{r.left + 1, (r.top + r.bottom) / 2}, to{r.right - 1, (r.top + r.bottom) / 2};
+    std::string copied;
+    FrameHost host;
+    host.view = &h.view;
+    host.model = &h.model;
+    h.view.copy = [&](const std::string& s) { copied = s; return true; };
+    const auto press = [&](PrAppEventKind kind, PrVec2 at, PrAppPointerType type, uint32_t clicks = 1) {
+        auto e = pointerEvent(kind, at);
+        e.pointer.type = type;
+        e.pointer.clicks = kind == PrAppEventKind_PointerDown ? clicks : 0;
+        return host.event(e);
+    };
+    const auto copy = [&] {
+        copied.clear();
+        host.event(keyEvent(PrAppEventKind_KeyDown, 'C', PrAppKeyCode_KeyC, style::kCommand));
+        return copied;
+    };
+    for (const bool cancelled : {false, true}) {
+        // A finger pressed on the text and dragged across it, then lifted, or cancelled as the system's pan takes it.
+        press(PrAppEventKind_PointerDown, from, PrAppPointerType_Touch);
+        for (int step = 1; step <= 4; ++step)
+            press(PrAppEventKind_PointerMove, {from.x + (to.x - from.x) * float(step) / 4, from.y}, PrAppPointerType_Touch);
+        press(cancelled ? PrAppEventKind_PointerCancel : PrAppEventKind_PointerUp, to, PrAppPointerType_Touch);
+        h.frame();
+        CHECK(copy().empty());
+        CHECK(prLayoutNodeHighlights(h.tree, quick, nullptr, 0) == 0);
+    }
+    // The same drag with a mouse selects the text, as it always has.
+    press(PrAppEventKind_PointerDown, from, PrAppPointerType_Mouse);
+    press(PrAppEventKind_PointerMove, to, PrAppPointerType_Mouse);
+    press(PrAppEventKind_PointerUp, to, PrAppPointerType_Mouse);
+    h.frame();
+    CHECK(!copy().empty());
+    // A double tap quotes the paragraph into the prompt.
+    CHECK(h.model.tab(0).draft.empty());
+    press(PrAppEventKind_PointerDown, from, PrAppPointerType_Touch, 1);
+    press(PrAppEventKind_PointerUp, from, PrAppPointerType_Touch);
+    press(PrAppEventKind_PointerDown, from, PrAppPointerType_Touch, 2);
+    press(PrAppEventKind_PointerUp, from, PrAppPointerType_Touch);
+    h.frame();
+    CHECK(h.model.tab(0).draft == "> The quick brown fox jumps over the lazy dog.\n\n");
+}
+
 void namedBusBubbles() {
     Harness h;
     h.model.append(0, {EntryKind::Bus, "sage\n**Build passed** and [logs](https://example.test/log)"});
@@ -12794,6 +12852,7 @@ const InputCase kInputCases[] = {
     {"namedBusBubbles", [] { namedBusBubbles(); }},
     {"transcriptEdgesAreShared", [] { transcriptEdgesAreShared(); }},
     {"copyMarkdownConversation", [] { copyMarkdownConversation(); }},
+    {"aFingerDragSelectsNothing", [] { aFingerDragSelectsNothing(); }},
     {"checkMarkdownQuote", [] { Harness h; checkMarkdownQuote(h, false); }},
     {"outputParagraphSelection", [] { outputParagraphSelection(); }},
     {"quoteSelectionIntoPrompt", [] { quoteSelectionIntoPrompt(); }},

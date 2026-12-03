@@ -109,7 +109,7 @@ constexpr PrAppInsets kSafe{62, 0, 34, 0};
 PrVec2 roomFor(float keyboardTop) {
     const PrVec2 extent{kWidth, kHeight};
     const PrRect shown = keyboardTop > 0 ? PrRect{0, keyboardTop, kWidth, kHeight} : PrRect{};
-    return nexus::contentBox(extent, kSafe, nexus::roomAboveKeyboard(extent, kSafe, shown));
+    return nexus::contentBox(extent, kSafe, nexus::roomAboveKeyboard(extent, kSafe, shown, false));
 }
 
 // The AI's page laid out in the box the window has (FrameHost::buildAbove gives the window that box): the prompt's
