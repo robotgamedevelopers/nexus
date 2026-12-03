@@ -17,8 +17,9 @@ set(failures "")
 # Info.plists: the usage descriptions each may declare.
 set(plists
     "cmake/Info.plist.in|"
-    # iOS: the server is on the person's own network, which iOS asks to reach (no file, media or contact access).
-    "cmake/ios_info.plist.in|NSLocalNetworkUsageDescription"
+    # iOS: the server is on the person's own network, which iOS asks to reach; and the app lock (docs/ios.md, "The
+    # lock") confirms the device's owner with Face ID (no file, media or contact access in either).
+    "cmake/ios_info.plist.in|NSLocalNetworkUsageDescription,NSFaceIDUsageDescription"
     # watchOS: dictating a prompt to an AI (no file, media or contact access).
     "watch/app/Info.plist.in|NSMicrophoneUsageDescription")
 foreach(row IN LISTS plists)
@@ -28,6 +29,7 @@ foreach(row IN LISTS plists)
     set(allowed "")
     if(n GREATER 1)
         list(GET parts 1 allowed)
+        string(REPLACE "," ";" allowed "${allowed}")
     endif()
     if(NOT EXISTS "${ROOT}/${file}")
         string(APPEND failures "\n  ${file}: missing (the scan names it)")
@@ -36,7 +38,7 @@ foreach(row IN LISTS plists)
     file(READ "${ROOT}/${file}" text)
     string(REGEX MATCHALL "NS[A-Za-z]*UsageDescription" keys "${text}")
     foreach(key IN LISTS keys)
-        if(NOT key STREQUAL allowed)
+        if(NOT key IN_LIST allowed)
             string(APPEND failures "\n  ${file}: declares ${key}")
         endif()
     endforeach()
