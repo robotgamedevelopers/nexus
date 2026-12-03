@@ -357,6 +357,57 @@ class Protocol(unittest.TestCase):
                     self.assertEqual([s["carried"] for s in sent], expected, sent)
                     self.assertEqual([s["began"] for s in sent], expected, sent)
 
+    def test_every_harness_reports_what_it_spent(self):
+        # Each harness's own token reports, in the shapes its fixtures record, reach the turn's done as one usage, the
+        # cached input apart; a report for another turn or thread is not counted. The session's cost goes in only
+        # where the harness gives a whole one (Muse's cumulative cost, an ACP usage_update's); none is made up.
+        sid = "provider-session"
+        codex = [{"method": "thread/tokenUsage/updated", "params": {"threadId": sid, "turnId": turn, "tokenUsage": {
+                     "last": {"inputTokens": i, "cachedInputTokens": c, "cacheWriteInputTokens": 0,
+                              "outputTokens": o, "reasoningOutputTokens": 0, "totalTokens": i + o}}}}
+                 for turn, i, c, o in (("t", 10, 4, 5), ("t", 20, 0, 7), ("other", 99, 0, 99))]
+        codex.append({"method": "thread/tokenUsage/updated", "params": {"threadId": "sub", "turnId": "t", "tokenUsage": {
+            "last": {"inputTokens": 50, "cachedInputTokens": 0, "outputTokens": 50}}}})
+        muse = [{"method": "session/tokenUsage", "params": {
+                    "sessionId": sid, "turnId": turn, "promptTokens": p, "totalTokens": p + o,
+                    "usage": {"inputTokens": p, "outputTokens": o, "cachedTokens": r, "cacheReadTokens": r,
+                              "cacheWriteTokens": 0, "reasoningTokens": 0},
+                    "cumulative": {"promptTokens": p, "outputTokens": o, "totalTokens": p + o, **cost}}}
+                for turn, p, r, o, cost in (("t", 10, 3, 5, {"cost": {"usd": 0.25, "partial": True}}),
+                                            ("t", 12, 0, 6, {"cost": {"usd": 0.5, "partial": False}}),
+                                            ("old", 70, 0, 70, {}))]
+        acp_cost = [{"method": "session/update", "params": {"sessionId": sid, "update": {
+            "sessionUpdate": "usage_update", "used": 15, "size": 1000000, "cost": {"amount": 0.125, "currency": "USD"}}}}]
+        cases = {
+            "codex": ("codex-events.json", codex, None,
+                      {"input_tokens": 26, "output_tokens": 12, "cache_read_tokens": 4, "cache_write_tokens": 0}, None),
+            "muse": ("muse-events.json", muse, None,
+                     {"input_tokens": 19, "output_tokens": 11, "cache_read_tokens": 3, "cache_write_tokens": 0}, 0.5),
+            "antigravity": ("acp-events.json", acp_cost, {"usage": {
+                "cachedReadTokens": 2, "cachedWriteTokens": 1, "inputTokens": 20, "outputTokens": 10,
+                "thoughtTokens": 0, "totalTokens": 30}},
+                {"input_tokens": 17, "output_tokens": 10, "cache_read_tokens": 2, "cache_write_tokens": 1}, 0.125),
+            "grok": ("acp-events.json", [], {"_meta": {"inputTokens": 10, "outputTokens": 5, "usage": {
+                "inputTokens": 20, "outputTokens": 10, "cachedReadTokens": 6, "cacheCreationTokens": 0,
+                "totalTokens": 30, "modelCalls": 2}}},
+                {"input_tokens": 14, "output_tokens": 10, "cache_read_tokens": 6, "cache_write_tokens": 0}, None),
+        }
+        for h, (name, script, result, usage, cost) in cases.items():
+            with self.subTest(h=h), self.driver(h) as (p, home):
+                (home / name).write_text(json.dumps(script))
+                if result:
+                    (home / "prompt-result.json").write_text(json.dumps(result))
+                done = self.reply(p, 1)[-1]
+                self.assertEqual(done["outcome"], "ok", done)
+                self.assertEqual(done.get("usage"), usage)
+                self.assertEqual(done.get("session_cost_usd"), cost)
+                (home / name).unlink()
+                (home / "prompt-result.json").unlink(missing_ok=True)
+                # A turn the harness reports nothing for says nothing: the last turn's counts are not carried over.
+                done = self.reply(p, 2)[-1]
+                self.assertNotIn("usage", done)
+                self.assertNotIn("session_cost_usd", done)
+
     def test_primary_conversation_and_driver_restart(self):
         for harness in HARNESSES:
             with self.subTest(harness=harness), tempfile.TemporaryDirectory() as home:
@@ -622,7 +673,9 @@ class Protocol(unittest.TestCase):
             events = []
             while not events or events[-1]["kind"] != "done":
                 events.append(self.read(p))
-            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
+            # The wake's turn, Muse's or Grok's own, carries the one model call its fixture records: 10 in, 5 out.
+            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok", "usage": {
+                "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0}})
             # The wake's turn ends with nothing on the host: it is reaped, and said not busy before the done (and its
             # settled, which comes just before the done).
             self.assertEqual(events[-3:-1], [{"kind": "busy", "busy": False}, {"kind": "settled", "turn": 2, "aborted": False}])
@@ -712,7 +765,9 @@ class Protocol(unittest.TestCase):
             events = []
             while not events or events[-1]["kind"] != "done":
                 events.append(self.read(p))
-            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok"})
+            # The wake's turn, Muse's or Grok's own, carries the one model call its fixture records: 10 in, 5 out.
+            self.assertEqual(events[-1], {"kind": "done", "turn": 2, "outcome": "ok", "usage": {
+                "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0}})
             start = max(i for i in range(wake_end) if messages[i][0] == "_x.ai/queue/changed" and messages[i][1].get("runningPromptId"))
             wake_reply = [pr["update"]["content"]["text"] for m, pr in messages[start:wake_end]
                           if m == "session/update" and pr["update"].get("sessionUpdate") == "agent_message_chunk"

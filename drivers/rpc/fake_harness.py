@@ -414,6 +414,10 @@ for line in sys.stdin:
                 },
             )
             result = {"stopReason": "end_turn"}
+            # A test's fields of the prompt's result (its usage, say).
+            extra = home / "prompt-result.json"
+            if extra.exists():
+                result.update(json.loads(extra.read_text()))
         elif mode == "codex":
             event(
                 "item/completed",

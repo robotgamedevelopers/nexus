@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from datetime import datetime
 import os
 import re
 import secrets
@@ -9,7 +10,6 @@ import stat
 import time
 import uuid
 import logging
-from datetime import datetime
 
 from . import secret_tool
 from .catalog import acp_catalog, acp_option, acp_values, discover
@@ -361,6 +361,33 @@ def codex_quota(turn, limits):
                         and (resets is None or at > resets)):
                     resets = at
         turn.resets_at = resets
+
+
+def uncached(total, *cached):
+    """The input not read from or written to a cache, where the harness's input count holds the cached tokens too."""
+    if type(total) is not int:
+        return None
+    return max(0, total - sum(c for c in cached if type(c) is int))
+
+
+def codex_usage(turn, usage):
+    """A thread/tokenUsage/updated of the turn: `last` is one model call's counts, OpenAI's way, the cached input
+    inside inputTokens (fixtures/codex-0.167.2-steer-late.json). Codex reports no cost."""
+    last = usage.get("last") if isinstance(usage, dict) else None
+    if isinstance(last, dict):
+        read, write = last.get("cachedInputTokens"), last.get("cacheWriteInputTokens")
+        turn.tokens(uncached(last.get("inputTokens"), read, write), last.get("outputTokens"), read, write)
+
+
+def acp_usage(turn, usage):
+    """The token counts of an ACP prompt's result: Antigravity's `usage` (cachedWriteTokens,
+    fixtures/antigravity-1.5.16-subagent-cancel.json), Grok's `_meta.usage` (cacheCreationTokens, its turn_completed's
+    `usage` alike). Each counts the cached input inside inputTokens (Grok's headless-mode guide: ACP
+    `_meta.usage.inputTokens` is the full prompt sum)."""
+    if isinstance(usage, dict):
+        read = usage.get("cachedReadTokens")
+        write = usage.get("cachedWriteTokens", usage.get("cacheCreationTokens"))
+        turn.tokens(uncached(usage.get("inputTokens"), read, write), usage.get("outputTokens"), read, write)
 
 
 class CodexAgents:
@@ -760,6 +787,8 @@ async def codex_turn(rpc, turn, tid):
         codex_background(turn, method, params)
         if params.get("threadId") != sid:
             continue
+        if method == "thread/tokenUsage/updated" and params.get("turnId") == tid:
+            codex_usage(turn, params.get("tokenUsage"))
         if method == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
             if item.get("type") == "agentMessage":
@@ -1030,6 +1059,12 @@ def acp_update(turn):
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
             turn.delta(u["content"]["text"])
+        if method == "session/update" and params.get("sessionId") == sid and u.get("sessionUpdate") == "usage_update":
+            # ACP's usage_update may carry the session's cumulative cost; Antigravity 1.5.16 gives none
+            # (fixtures/antigravity-1.5.16-subagent-spawn.json), so then nothing is said.
+            cost = u.get("cost")
+            if isinstance(cost, dict) and cost.get("currency") == "USD":
+                turn.cost(cost.get("amount"))
     return update
 
 
@@ -1048,6 +1083,7 @@ async def acp_prompt(rpc, turn):
         u = params.get("update") if isinstance(params.get("update"), dict) else {}
         if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
                 and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
+            acp_usage(turn, u.get("usage"))
             break
     if turn.wake:
         return
@@ -1081,6 +1117,10 @@ async def acp_prompt(rpc, turn):
                             quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
     await turn.steered_end(rpc, update)
     metadata = result.get("_meta")
+    if turn.harness == "grok":
+        acp_usage(turn, metadata.get("usage") if isinstance(metadata, dict) else None)
+    else:
+        acp_usage(turn, result.get("usage"))
     if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
         raise usage_limit()
     if result.get("stopReason") != "end_turn":
@@ -1132,6 +1172,19 @@ async def grok_reset_query(rpc, turn):
 
 
 RESET_QUERIES = {"muse": muse_reset_query, "codex": codex_reset_query, "grok": grok_reset_query}
+
+
+def muse_usage(turn, params):
+    """A session/tokenUsage of the turn, one per model call (fixtures/muse-1.4.25-steer-late.json): promptTokens is the
+    prompt counted once under the provider's cache convention, the cache reads and writes inside it; the cumulative
+    cost is Muse's own estimate for the session, said only when no leg of it lacked a price (MSP CumulativeCost)."""
+    usage = params.get("usage") if isinstance(params.get("usage"), dict) else {}
+    read, write = usage.get("cacheReadTokens"), usage.get("cacheWriteTokens")
+    turn.tokens(uncached(params.get("promptTokens"), read, write), usage.get("outputTokens"), read, write)
+    cumulative = params.get("cumulative")
+    cost = cumulative.get("cost") if isinstance(cumulative, dict) else None
+    if isinstance(cost, dict) and cost.get("partial") is False:
+        turn.cost(cost.get("usd"))
 
 
 async def muse(rpc, turn):
@@ -1197,6 +1250,8 @@ async def muse_turn(rpc, turn, tid):
             continue
         if params.get("sessionId") != sid:
             continue
+        if method == "session/tokenUsage" and params.get("turnId") == tid:
+            muse_usage(turn, params)
         turn.child_agents(agents.update(method, params))
         await muse_recovered(rpc, sid, method, params)
         if method == "item/completed":

@@ -5,6 +5,7 @@ import asyncio
 import errno
 import importlib
 import json
+import math
 import os
 import re
 import signal
@@ -334,6 +335,8 @@ class Turn:
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
         self.paths = {}         # each Codex sub-agent's path, by its thread (backends.codex_gather)
         self.resets_at = None   # when an exhausted quota window resets, Unix seconds, as the harness said (codex_quota)
+        self.usage = {}         # the turn's token counts as the harness reported them, for its done (Turn.tokens)
+        self.session_cost = None  # the harness's own estimate of the whole session's cost in USD, for its done
         # The model (and, on ACP, the effort) the harness session was set to; a kept host's next turn sets what the
         # server has chosen since (renew, backends).
         self.session_model = self.session_effort = None
@@ -348,6 +351,7 @@ class Turn:
         self.model = self.args.model or self.model
         self.effort = self.args.effort
         self.writing = self.abandoned = self.settled = False
+        self.usage, self.session_cost = {}, None
         self.steers = []
         self.target = None
         self.flight, self.refused = set(), set()
@@ -587,6 +591,21 @@ class Turn:
         if (type(minutes) is int and 1 <= minutes <= 525600
                 and type(percent) in (int, float) and 0 <= percent <= 2147483647):
             emit("quota", minutes=minutes, used_percent=round(percent))
+
+    def tokens(self, input=None, output=None, cache_read=None, cache_write=None):
+        """Adds one report of the harness's token counts to the turn's (its done's `usage`, docs/driver-protocol.md):
+        `input` the input not read from or written to a cache, as Claude's input_tokens. A count the harness did not
+        give, or one that is not a whole number from zero, is left out, never guessed."""
+        for key, value in (("input_tokens", input), ("output_tokens", output), ("cache_read_tokens", cache_read),
+                           ("cache_write_tokens", cache_write)):
+            if type(value) is int and 0 <= value < 2**53:
+                self.usage[key] = min(self.usage.get(key, 0) + value, 2**53 - 1)
+
+    def cost(self, usd):
+        """The harness's own estimate of what the whole session has cost so far, in US dollars (its done's
+        `session_cost_usd`); the latest it gave stands."""
+        if type(usd) in (int, float) and math.isfinite(usd) and usd >= 0:
+            self.session_cost = float(usd)
 
     def child_agents(self, count=None):
         """Reports the turn's running child agents, and the background programs the harness runs for the AI, when
@@ -863,7 +882,10 @@ class Turn:
                     # the next turn. Nothing of the turn but its done follows.
                     self.settled = True
                     emit("settled", turn=self.number, aborted=outcome == "stopped")
-                emit("done", turn=self.number, outcome=outcome)
+                spent = {"session_cost_usd": self.session_cost} if self.session_cost is not None else {}
+                if self.usage:
+                    spent["usage"] = dict(self.usage)
+                emit("done", turn=self.number, outcome=outcome, **spent)
         return fatal
 
 
