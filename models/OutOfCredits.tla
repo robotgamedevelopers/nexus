@@ -249,7 +249,7 @@ ServerTurnWith(mode) ==
     /\ UNCHANGED modelVars
 
 \* What was kept goes: the turn the person did not ask for, once nothing holds.
-DeliverWith(mode) == due /\ ~due' /\ ServerTurnWith(mode)
+DeliverWith(mode) == ServerTurnWith(mode) /\ due /\ ~due'
 
 \* Something the person did not ask for comes while held or while a stated wait is ahead, and is kept to go after it:
 \* a wake the supervisor keeps, or a bus message Drivers refuses, which stays in its inbox and is tried again. Nothing
@@ -479,9 +479,9 @@ LiveSpec == Spec /\ \A a \in Accounts : WF_vars(ResultWith(a, "fixed"))
 \* for a message left in its inbox). "stuck": the server that kept it and never sent it.
 WaitLiveSpec ==
     /\ Spec
-    /\ WF_vars(waits /\ ~waits' /\ TimeWith("fixed"))
-    /\ WF_vars(held /\ ~held' /\ TimeWith("fixed"))
-    /\ WF_vars(open /\ ~open' /\ NextWith("fixed"))
+    /\ WF_vars(TimeWith("fixed") /\ waits /\ ~waits')
+    /\ WF_vars(TimeWith("fixed") /\ held /\ ~held')
+    /\ WF_vars(NextWith("fixed") /\ open /\ ~open')
     /\ SF_vars(DeliverWith("fixed"))
 
 \* ---- Properties ----
