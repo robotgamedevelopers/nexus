@@ -11,6 +11,7 @@
 #include <string>
 #include <sys/types.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace nexus::server {
@@ -34,6 +35,34 @@ struct BusMessage {
 };
 
 enum class BusAccept { Retry, Wait, Admit };
+
+// When one inbox's claim of its name (nova-bus's HOOK OK) runs the AI's rehook (models/SprintHook.tla Claim, Admit,
+// RehookOnlyOnLiveHook). An inbox whose last delivery was refused (an account out of credits or signed out) ends its
+// hook by design at each delivery and is started again on the refusal's backoff, up to 30 s: each new hook claims the
+// name and exits before the rehook reads the bus, so a rehook at each claim was refused every time, and logged, twice a
+// minute for each such AI for as long as its account stayed refused (Studio, 2026-12-03: emma signed out, aurora out of
+// credits). The claim is held instead: said once, and run when the inbox next takes a delivery, on a hook that stays.
+class BusClaimGate {
+public:
+    enum class Claim { Run, Hold, HoldSaid };
+    // A hook claimed the name; refused: the inbox's last delivery was refused. Run: run the rehook now. HoldSaid: held,
+    // the first time in this run of refusals (say so). Hold: held, already said.
+    Claim claimed(bool refused) {
+        if (!refused) {
+            held_ = false;
+            return Claim::Run;
+        }
+        if (held_) return Claim::Hold;
+        held_ = true;
+        return Claim::HoldSaid;
+    }
+    // The inbox took a delivery: true when a held claim's rehook runs now.
+    bool admitted() { return std::exchange(held_, false); }
+    bool held() const { return held_; }
+
+private:
+    bool held_ = false;
+};
 
 class BusListeners {
 public:
@@ -86,6 +115,8 @@ public:
     // Called with an inbox's name each time a hook started for it claims the name (nova-bus's HOOK OK: once per hook
     // process, not on a reconnect). Its bus session id is new then, so the sprint hook the AI made on the one before is
     // no longer current; BusInbox runs the AI's rehook (server/bus_sprint.h SprintDesk::rehook).
+    // A hook started again after its inbox refused a delivery holds its claim (BusClaimGate): claimed is called when
+    // that inbox next takes a delivery, not at each restart.
     void setClaimed(std::function<void(const std::string&)> claimed) { claimed_ = std::move(claimed); }
 
 private:
@@ -105,6 +136,7 @@ private:
     std::function<void(const std::string&)> claimed_;
     void reapStopped();
     void park(Hook& hook, const std::string& name);
+    void claim(Hook& hook, const std::string& name);
 };
 
 // Where the Nexus server's mark is: ~/.config/nova-bus/nexus-server under home. nova-bus takes --nexus-server, and so
