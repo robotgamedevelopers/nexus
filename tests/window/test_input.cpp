@@ -2015,6 +2015,43 @@ int promptMarkdownShot(const char* path, int caret = -1) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+// `nexus_input_tests --draft-shot FILE TEXT`: the prompt holding TEXT with the caret at its end, at 2x as the window draws it.
+int draftShot(const char* path, const char* text, float headroom = 0) {
+    Harness h;
+    if (headroom > 0) h.display.headroom = h.display.potentialHeadroom = headroom;
+    h.extent = h.view.extent = {1200, 300};
+    h.model.set_draft(0, text);
+    h.frame();
+    h.frame();
+    h.view.prompted = ~std::size_t(0);
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    if (headroom > 0) shot.setHeadroom(headroom);
+    for (int i = 0; i < 2; ++i) shot.frame();
+    const auto end = uint32_t(std::strlen(text));
+    prUiTextEditSetSelection(shot.ui(), h.view.prompt, PrUiTextSelection{end, end});
+    for (int i = 0; i < 4; ++i) shot.frame();
+    if (headroom > 0) {
+        // With headroom, the brightest red of the text's first 40 characters (linear half floats), as a display of that
+        // headroom draws them: the number the person's eye sees as the white of the text.
+        std::vector<uint8_t> bytes;
+        if (!shot.pixelsHdr(bytes, false)) return 1;
+        const auto half = [](uint16_t v) {
+            const int e = (v >> 10) & 31;
+            const float m = float(v & 1023);
+            return e == 0 ? m / 1024 * std::ldexp(1.f, -14) : (1 + m / 1024) * std::ldexp(1.f, e - 15);
+        };
+        float best = 0;
+        for (uint32_t y = 420; y < 500; ++y)
+            for (uint32_t x = 70; x < 600; ++x) {
+                uint16_t v;
+                std::memcpy(&v, &bytes[(size_t(y) * 2400 + x) * 8], 2);
+                best = std::max(best, half(v));
+            }
+        std::printf("text peak red %g at headroom %g\n", double(best), double(headroom));
+    }
+    return shot.write(path, false) ? 0 : 1;
+}
+
 PrLayoutDecorationStyle decorationOf(const Harness& h, PrLayoutNode node) {
     if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) return prLayoutDecorationStyleDefault();
     const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, node));
@@ -3192,6 +3229,101 @@ void promptDrawsEmphasisAsTyped() {
     h.enter();
     h.enter();
     CHECK(!h.active().transcript.empty() && h.active().transcript.back().text == kItalicSentence);
+}
+
+// The caret stands at the same height after a span's hidden closing marker as after plain text (the marker's leaf has no
+// height of its own: Glenn, 2026-12-03, the caret sat lower after an italic word).
+void promptCaretStaysOnTheLineAfterASpan() {
+    const auto drawn = [&](const char* text) {
+        Harness h({AIInfo{"alex", "m1"}}, true);
+        h.frame();
+        h.frame();
+        h.type(text);
+        h.frame();
+        h.frame();
+        const auto cell = prLayoutNodeNextSibling(h.tree, h.view.prompt);
+        CHECK(cell != kPrLayoutNodeNone);
+        return h.bounds(cell);
+    };
+    const auto plain = drawn("Where as here it is before italic. italic");
+    for (const char* text : {"Where as here it is before italic. *italic*", "Where as here it is before italic. _italic_",
+                             "Where as here it is before italic. **italic**", "Where as here it is before italic. ***italic***"}) {
+        const auto spanned = drawn(text);
+        if (!near(spanned.top, plain.top) || !near(spanned.bottom, plain.bottom))
+            std::fprintf(stderr, "  [%s] caret %g..%g, plain %g..%g\n", text, double(spanned.top), double(spanned.bottom),
+                         double(plain.top), double(plain.bottom));
+        CHECK(near(spanned.top, plain.top) && near(spanned.bottom, plain.bottom));
+    }
+}
+
+// The ink a text leaf is drawn in: the nearest ancestor's color that sets one, then the leaf's own highlights over it.
+PrColor16 leafInk(const Harness& h, PrLayoutNode leaf) {
+    for (auto n = prLayoutNodeParent(h.tree, leaf); n != kPrLayoutNodeNone; n = prLayoutNodeParent(h.tree, n)) {
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+        const auto color = prLayoutColorStyleRecord(h.tree, record.groups[PrLayoutGroup_Color]).color;
+        if (color.a != 0) return color;
+    }
+    return PrColor16{};
+}
+
+// Glenn, 2026-12-03, on 1.0.13: the prompt held "... We stand *here* now what is next." and the whole line drew in one
+// light grey. Every character outside a span's own markers is drawn in the prompt's normal ink (no highlight over it,
+// the same leaf ink as the same sentence with no Markdown), whichever way the span is written, wherever it lies, and
+// whether the text was typed or set.
+void promptEmphasisLeavesTheRestInTheNormalInk() {
+    Harness h;
+    // A display with headroom: the prompt's text is drawn past SDR white (prompt_style.text_peak) on it.
+    h.display.headroom = h.display.potentialHeadroom = 4;
+    CHECK(h.look.prompt.textPeak > 1);
+    h.frame();
+    h.frame();
+    const std::string plain = "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.";
+    const auto normal = [&](const std::string& text, bool typed) {
+        h.model.set_draft(0, "");
+        h.frame();
+        if (typed) h.type(text.c_str());
+        else h.model.set_draft(0, text);
+        h.frame();
+        h.frame();
+        CHECK(h.active().draft == text);
+        return promptPaint(h);
+    };
+    const auto base = normal(plain, true);
+    CHECK(base.highlights.empty());
+    const auto inkOf = [&](const Harness& hh) {
+        std::vector<PrColor16> inks;
+        textNodes(hh.tree, hh.view.prompt, [&](PrLayoutNode leaf) {
+            const auto face = leafFace(hh, leaf);
+            if (!outOfSight(face)) inks.push_back(leafInk(hh, leaf));
+        });
+        return inks;
+    };
+    const auto normalInk = inkOf(h).front();
+    const std::vector<std::string> forms = {
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand *here* now what is next.",
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand _here_ now what is next.",
+        "*This* is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.",
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is *next.*",
+        "This is a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next. *here*",
+        "This is a very good step. I think having this *solid* foundation,\nand then we can go. OK. We stand here now what is next.",
+        "This is *a very good step. I think having this solid foundation, and then we can go. OK. We stand here now what is next.",
+        "This is **strong** and ***both*** then plain words to the end of the line.",
+    };
+    for (const bool typed : {true, false}) {
+        for (const auto& text : forms) {
+            if (typed && text.find('\n') != std::string::npos) continue;     // Enter sends: a line break is set, not typed
+            const auto p = normal(text, typed);
+            // Highlights: only the span's own markers may be dimmed; nothing else on the line is in any other ink.
+            for (const auto& x : p.highlights) {
+                const auto shown = p.text.substr(x.start, x.end - x.start);
+                const bool marker = shown.find_first_not_of("*_`\\") == std::string::npos;
+                if (!marker || x.color.a == 0) std::fprintf(stderr, "  [%s] in a highlight of %s\n", shown.c_str(), text.c_str());
+                CHECK(marker && x.color.a != 0 && x.background.a == 0);
+            }
+            for (const auto& ink : inkOf(h))
+                CHECK(std::memcmp(&ink, &normalInk, sizeof ink) == 0);
+        }
+    }
 }
 
 // What the person's bubble draws once sent, the prompt draws while it is typed: emphasis both ways and strong emphasis
@@ -12654,10 +12786,14 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2]);
     if (argc == 4 && std::string(argv[1]) == "--prompt-markdown-shot") return promptMarkdownShot(argv[2], std::atoi(argv[3]));
+    if (argc == 4 && std::string(argv[1]) == "--draft-shot") return draftShot(argv[2], argv[3]);
+    if (argc == 5 && std::string(argv[1]) == "--draft-shot") return draftShot(argv[2], argv[3], std::strtof(argv[4], nullptr));
     if (argc == 2 && std::string(argv[1]) == "--prompt-markdown-cost") return promptMarkdownCost();
     if (argc == 2 && std::string(argv[1]) == "--prompt-markdown") {
         promptShowsMarkdownAsTyped();
         promptDrawsEmphasisAsTyped();
+        promptEmphasisLeavesTheRestInTheNormalInk();
+        promptCaretStaysOnTheLineAfterASpan();
         promptFacesMatchTheBubble();
         promptHidesOnlyWhatTheBubbleParses();
         promptCodeDoesNotJump();
