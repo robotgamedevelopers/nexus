@@ -1,5 +1,5 @@
-# The link's own libraries for iOS and iPadOS (included from cmake/ios.cmake): what the desktop build takes from the
-# machine (the system's ssh) the iOS build compiles itself, each pinned exactly, checked by its SHA-256 and compiled
+# The link's own libraries for iOS and iPadOS (included from cmake/ios.cmake), and for Android (cmake/android.cmake):
+# what the desktop build takes from the machine (the system's ssh) these builds compile themselves, each pinned exactly, checked by its SHA-256 and compiled
 # from its own sources unmodified. mosh's Instruction message is nexus's own code on every platform (cmake/mosh.cmake).
 #
 # - OpenSSL 3.5.10 (Apache-2.0, the 3.5 long-term-support line), libcrypto alone: the crypto under libssh2, and the
@@ -18,9 +18,18 @@
 include(ExternalProject)
 include(FetchContent)
 
-# OpenSSL builds with its own Configure (Perl) and make, for the device or the simulator, at the app's oldest iOS.
+# OpenSSL builds with its own Configure (Perl) and make: for an iOS device or the simulator at the app's oldest iOS, or
+# for Android arm64 at the app's oldest API, with the NDK's clang (OpenSSL's NOTES-ANDROID.md: ANDROID_NDK_ROOT, and the
+# NDK's tools first on PATH).
 set(nexus_openssl_prefix ${CMAKE_BINARY_DIR}/_deps/nexus_openssl-install)
-if(NEXUS_IOS_SIMULATOR)
+set(nexus_openssl_env)
+if(NEXUS_ANDROID)
+    set(nexus_openssl_target android-arm64)
+    set(nexus_openssl_min -D__ANDROID_API__=${ANDROID_PLATFORM_LEVEL})
+    cmake_path(GET CMAKE_C_COMPILER PARENT_PATH nexus_ndk_bin)
+    set(nexus_openssl_env ${CMAKE_COMMAND} -E env "ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK}"
+        "PATH=${nexus_ndk_bin}:$ENV{PATH}")
+elseif(NEXUS_IOS_SIMULATOR)
     set(nexus_openssl_target iossimulator-arm64-xcrun)
     set(nexus_openssl_min -mios-simulator-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
 else()
@@ -35,10 +44,10 @@ ExternalProject_Add(nexus_openssl
     PREFIX ${CMAKE_BINARY_DIR}/_deps/nexus_openssl
     INSTALL_DIR ${nexus_openssl_prefix}
     BUILD_IN_SOURCE TRUE
-    CONFIGURE_COMMAND perl ./Configure ${nexus_openssl_target} ${nexus_openssl_min} no-shared no-apps no-tests
+    CONFIGURE_COMMAND ${nexus_openssl_env} perl ./Configure ${nexus_openssl_target} ${nexus_openssl_min} no-shared no-apps no-tests
         no-docs no-ui-console no-engine no-dso no-module no-legacy --prefix=<INSTALL_DIR> --libdir=lib
-    BUILD_COMMAND make -j${nexus_openssl_jobs} build_libs
-    INSTALL_COMMAND make install_dev
+    BUILD_COMMAND ${nexus_openssl_env} make -j${nexus_openssl_jobs} build_libs
+    INSTALL_COMMAND ${nexus_openssl_env} make install_dev
     BUILD_BYPRODUCTS ${nexus_openssl_prefix}/lib/libcrypto.a
     LOG_CONFIGURE TRUE LOG_BUILD TRUE LOG_INSTALL TRUE LOG_OUTPUT_ON_FAILURE TRUE)
 file(MAKE_DIRECTORY ${nexus_openssl_prefix}/include)
@@ -66,11 +75,15 @@ add_library(nexus_libssh2 STATIC
     ${nexus_libssh2_src}/poly1305.c ${nexus_libssh2_src}/publickey.c ${nexus_libssh2_src}/scp.c
     ${nexus_libssh2_src}/session.c ${nexus_libssh2_src}/sftp.c ${nexus_libssh2_src}/transport.c
     ${nexus_libssh2_src}/userauth.c ${nexus_libssh2_src}/userauth_kbd_packet.c ${nexus_libssh2_src}/version.c)
-# What libssh2's own configure finds on iOS (its libssh2_config_cmake.h.in), stated rather than probed: the SDK has
-# each of these.
+# What libssh2's own configure finds on iOS and Android (its libssh2_config_cmake.h.in), stated rather than probed:
+# the SDK and the NDK have each of these, but for memset_s, which bionic lacks (libssh2 then clears memory through a
+# volatile function pointer, its own fallback).
 target_compile_definitions(nexus_libssh2 PRIVATE LIBSSH2_OPENSSL HAVE_UNISTD_H HAVE_INTTYPES_H HAVE_SYS_SELECT_H
     HAVE_SYS_UIO_H HAVE_SYS_SOCKET_H HAVE_SYS_IOCTL_H HAVE_SYS_TIME_H HAVE_SYS_UN_H HAVE_ARPA_INET_H HAVE_NETINET_IN_H
-    HAVE_GETTIMEOFDAY HAVE_STRTOLL HAVE_SNPRINTF HAVE_MEMSET_S HAVE_POLL HAVE_SELECT HAVE_O_NONBLOCK)
+    HAVE_GETTIMEOFDAY HAVE_STRTOLL HAVE_SNPRINTF HAVE_POLL HAVE_SELECT HAVE_O_NONBLOCK)
+if(NOT NEXUS_ANDROID)
+    target_compile_definitions(nexus_libssh2 PRIVATE HAVE_MEMSET_S)
+endif()
 target_include_directories(nexus_libssh2 SYSTEM PUBLIC "${nexus_libssh2_SOURCE_DIR}/include")
 target_compile_options(nexus_libssh2 PRIVATE -w)
 target_link_libraries(nexus_libssh2 PUBLIC nexus_libcrypto)
