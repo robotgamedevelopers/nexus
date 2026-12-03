@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -751,6 +751,44 @@
    :cells (
      ("lock-trace-real-view" "done" "t-lock-trace-real-view")
      ))
+  ; iPhone and iPad behind the macOS window, from the audit of 2026-12-03 (ports behave like the macOS window): each row
+  ; one gap, with its screenshot in the audit's PARITY.md.
+  (:id "ios-parity" :type :roadmap :title "iPhone and iPad: what the macOS window has that they lack"
+   :rows (
+     ("ios-header-strip" "iPhone header: the tab strip shrinks and scrolls beside the clock, the selection revealed, so the clock never draws over a tab and the frame is never wider than the window (audit 2026-12-03: the clock over Linus and Margaret; a sideways scroll bar)")
+     ("ios-modal-touch-exit" "Every modal that Escape closes can be closed by touch on iPhone and iPad (a tap outside the card), so /help is never a trap without a hardware keyboard")
+     ("ios-sounds" "The window's sound cues on iOS: hold, send, nudge and cancel fire on the press, as the locked prompts-and-sending rules say; ui_audio linked into the app with an audio session that respects the silent switch")
+     ("ios-composers-kept" "Held bubbles and drafts survive a quit, a crash and the system ending the app on iOS: composers.txt and kept-drafts.txt wired in main_ios.cpp as in main.cpp")
+     ("ios-touch-queue-keys" "Touch forms of the full send, force full send, newline, clear (Command-Delete), stop, hide mode and the model and effort pickers, once the owner rules on them; the hardware keyboard keeps the Mac's chords")
+     ("ios-code-block-narrow" "Code blocks at phone widths keep their indent: no wrap to column 0 and no blank lines from wrapped indentation (a block scrolls sideways or wraps with a hanging indent)")
+     ("ios-attachments" "Pasted images and files from iPhone and iPad: an upload over the in-app ssh (nexus-receive behind nexus-ios-gate), each image its own rounded bubble as on macOS")
+     ("ios-notifications" "The \"needs you\" notification on iPhone and iPad, through the system's notification centre")
+     ("ios-link-line" "The iOS link's failure line is one short plain line, and names the post-quantum exchange only when that step failed")
+     ("ios-account-dialog-overflow" "A long email stays inside the account dialog's box on iPad and iPhone")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("ios-header-strip" "done" "t-ios-header-strip")
+     ("ios-modal-touch-exit" "done" "t-ios-modal-touch-exit")
+     ("ios-sounds" "done" "t-ios-sounds")
+     ("ios-composers-kept" "done" "t-ios-composers-kept")
+     ("ios-touch-queue-keys" "done" "t-ios-touch-queue-keys")
+     ("ios-code-block-narrow" "done" "t-ios-code-block-narrow")
+     ("ios-attachments" "done" "t-ios-attachments")
+     ("ios-notifications" "done" "t-ios-notifications")
+     ("ios-link-line" "done" "t-ios-link-line")
+     ("ios-account-dialog-overflow" "done" "t-ios-account-dialog-overflow")
+     ))
+  (:id "t-ios-header-strip" :type :task :title "iPhone header: the tab strip shrinks and scrolls beside the clock, the selection revealed, so the clock never draws over a tab and the frame is never wider than the window (audit 2026-12-03: the clock over Linus and Margaret; a sideways scroll bar)" :state :todo)
+  (:id "t-ios-modal-touch-exit" :type :task :title "Every modal that Escape closes can be closed by touch on iPhone and iPad (a tap outside the card), so /help is never a trap without a hardware keyboard" :state :todo)
+  (:id "t-ios-sounds" :type :task :title "The window's sound cues on iOS: hold, send, nudge and cancel fire on the press, as the locked prompts-and-sending rules say; ui_audio linked into the app with an audio session that respects the silent switch" :state :todo)
+  (:id "t-ios-composers-kept" :type :task :title "Held bubbles and drafts survive a quit, a crash and the system ending the app on iOS: composers.txt and kept-drafts.txt wired in main_ios.cpp as in main.cpp" :state :todo)
+  (:id "t-ios-touch-queue-keys" :type :task :title "Touch forms of the full send, force full send, newline, clear (Command-Delete), stop, hide mode and the model and effort pickers, once the owner rules on them; the hardware keyboard keeps the Mac's chords" :state :todo)
+  (:id "t-ios-code-block-narrow" :type :task :title "Code blocks at phone widths keep their indent: no wrap to column 0 and no blank lines from wrapped indentation (a block scrolls sideways or wraps with a hanging indent)" :state :todo)
+  (:id "t-ios-attachments" :type :task :title "Pasted images and files from iPhone and iPad: an upload over the in-app ssh (nexus-receive behind nexus-ios-gate), each image its own rounded bubble as on macOS" :state :todo)
+  (:id "t-ios-notifications" :type :task :title "The \"needs you\" notification on iPhone and iPad, through the system's notification centre" :state :todo)
+  (:id "t-ios-link-line" :type :task :title "The iOS link's failure line is one short plain line, and names the post-quantum exchange only when that step failed" :state :todo)
+  (:id "t-ios-account-dialog-overflow" :type :task :title "A long email stays inside the account dialog's box on iPad and iPhone" :state :todo)
   (:id "lessons-from-pi" :type :roadmap :title "Lessons from pi, bottom up"
    :rows (
      ("pi-protocol" "1. Driver protocol additions: steer (taken in after the current turn's tool calls, before the next model call) and follow-up (taken in only when the run would otherwise end) as their own kinds beside send; an explicit settled event, since the end of one model run is not done while retries, compaction or queued messages can follow; the full queue sent on each change; each driver says in hello which native features its harness has, so a harness's own features keep working and the server offers only what the driver can do. TLA+ model and fake driver first")
