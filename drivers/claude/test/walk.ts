@@ -119,6 +119,8 @@ class WalkHost implements Host {
     hold = false;
     /** The bus events' own random numbers (event). */
     bus = new Rng(0);
+    /** Paid extra usage's own random numbers (event). */
+    extra = new Rng(0);
 
     write(line: string): void {
         const m = JSON.parse(line) as DriverMessage;
@@ -412,8 +414,11 @@ async function event(rng: Rng, host: WalkHost, driver: Driver, last: { turn: num
             }
         });
     }
+    // A refusal: an API key. (Until 2026-12-03 half of these were paid extra usage, a refusal then; the draw stays, so
+    // every other event keeps the walk its seed had, the faulty walks' seeds among them.)
     add(rng.chance(20) ? 1 : 0, () => {
-        q.emit(rng.chance(50) ? rateLimit(s, { isUsingOverage: true }) : init(s, 'apiKeyHelper'));
+        rng.chance(50);
+        q.emit(init(s, 'apiKeyHelper'));
     });
     add(rng.chance(15) ? 1 : 0, () => {
         if (q.start.resume !== undefined && rng.chance(60)) {
@@ -436,6 +441,13 @@ async function event(rng: Rng, host: WalkHost, driver: Driver, last: { turn: num
         answerMail(driver, host, host.mail.splice(b.below(host.mail.length), 1));
         await settle();
     }
+    // Paid extra usage at any time, from a stream of its own as well: no refusal, the turn goes on, and the driver's one
+    // notice of it is no step of the model's (test/trace.ts).
+    if (!host.exited && host.extra.chance(5)) {
+        const now = host.query;
+        now.emit(rateLimit(now.session, { isUsingOverage: true }));
+        await settle();
+    }
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -453,6 +465,7 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     const rng = new Rng(seed);
     const bus = new Rng(seed + 1000003);
+    const extra = new Rng(seed + 2000003);
     const traces: Trace[] = [];
     const ids = { n: 0 };
     let step = 0;
@@ -462,6 +475,7 @@ async function main(argv: readonly string[]): Promise<number> {
         const host = new WalkHost();
         host.hold = rng.chance(30);
         host.bus = bus;
+        host.extra = extra;
         const resume = rng.chance(40) ? `resumed-${String(lives)}` : undefined;
         const driver = new Driver(host, {
             account: 'walk', cwd: '/walk', settingSources: [], ...(resume === undefined ? {} : { resume }),
