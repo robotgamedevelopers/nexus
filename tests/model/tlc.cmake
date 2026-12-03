@@ -31,7 +31,8 @@
 #   STRIPWALK   optional, in place of WALK: strip_walk; it is run first and writes AIStripTraceData.tla into WORK,
 #               with SEED, STEPS and AIS (2 or 3), and FAULTY one of forget, wait
 #   GLIDEWALK   optional, in place of WALK: glide_walk; it is run first and writes GlideTraceData.tla into WORK, with
-#               SEED and STEPS, and FAULTY keyup for the scroller that loses an arrow's release
+#               SEED and STEPS, and FAULTY keyup for the scroller that loses an arrow's release, or pan-end for the
+#               one that leaves a finger's band standing past an end
 #   LOGINPREPWALK optional: login_preparation_trace, writes LoginPreparationTraceData.tla; FAULTY ack or browser
 #   MENUWALK    optional, in place of WALK: account_menu_walk; it is run first and writes AccountMenuTraceData.tla
 #               into WORK, with SEED and STEPS, and FAULTY sideways for the gesture that keeps the menu on a sideways move
@@ -538,10 +539,10 @@ elseif(DEFINED MENUWALK AND NOT "${MENUWALK}" STREQUAL "")
     endif()
 elseif(DEFINED GLIDEWALK AND NOT "${GLIDEWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
-    if(FAULTY STREQUAL "keyup")
-        list(APPEND walk_args --faulty-keyup)
+    if(FAULTY STREQUAL "keyup" OR FAULTY STREQUAL "pan-end")
+        list(APPEND walk_args --faulty-${FAULTY})
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not keyup")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not keyup or pan-end")
     endif()
     execute_process(COMMAND "${GLIDEWALK}" ${walk_args} "${WORK}/GlideTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)

@@ -141,6 +141,9 @@ struct Board {
     virtual bool loadFailed() const { return false; }
     virtual void hidden() = 0;                  // the sprint tab does not show this round
     virtual void setScrollStyle(const UiScroll&) {}
+    // A finger's pan scrolls the page as Safari's does on an iPad (scroll_glide.h pan): a touch screen's window, whose
+    // Prax ui context asks for touch pans (prUiSetTouchPans), says so. Elsewhere a phased scroll is a trackpad's.
+    virtual void setTouchPans(bool) {}
     virtual void setBackgroundUpdates(bool) {}
     virtual void setRetrySeconds(double) {}     // how long after a failed load it tries again (ui_style)
     virtual void setTextScale(float k) = 0;     // the page's zoom, at the text scale k
@@ -848,6 +851,13 @@ struct View {
     // The phone's list of AIs: its scroll under the finger, and its viewport and content from the last layout (their
     // heights give the scroll's range; the viewport's bounds which presses it takes).
     FingerScroll menuScroll;
+    // The list drew this frame: a finger's drag over the window is the list's own (FingerScroll, by its pointer), so
+    // the iOS window asks Prax for no touch pans (main_ios.cpp). Cleared before each frame's build.
+    bool menuShown = false;
+    // On a touch screen (phone or tablet, any OS), whether a finger's drag pans this frame: everywhere (the transcript,
+    // the Dashboard, the pickers, help), never selecting text (ChatSelection), except over the phone's list of AIs,
+    // which a finger scrolls itself. The platform's window code hands it to Prax (prUiSetTouchPans) after each layout.
+    bool touchPans() const { return !menuShown; }
     PrLayoutNode menuViewport = kPrLayoutNodeNone;
     PrLayoutNode menuContent = kPrLayoutNodeNone;
     PrLayoutNode promptMic = kPrLayoutNodeNone;  // the phone prompt's microphone, inside the prompt's box

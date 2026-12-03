@@ -727,13 +727,17 @@ tlc_test(tlc_glide_witness_pad_keeps     WGlidePadKeeps      WGlidePadKeeps.cfg 
 tlc_test(tlc_glide_witness_lost_key_up   WGlideLostKeyUp     WGlideLostKeyUp.cfg     liveness)
 tlc_test(tlc_glide_witness_spring_inside WGlideSpringInside  WGlideSpringInside.cfg  invariant PROPERTY SpringAtEnd)
 tlc_test(tlc_glide_witness_spring_forever WGlideSpringForever WGlideSpringForever.cfg liveness)
-# Its code traces, each a behaviour of Glide.tla; and a scroller that loses the arrow's release, rejected (no step of
-# the spec reaches its next state: a deadlock).
+tlc_test(tlc_glide_witness_no_spring     WGlideNoSpring      WGlideNoSpring.cfg      action    PROPERTY LetGoSprings)
+tlc_test(tlc_glide_witness_stray_band    WGlideStrayBand     WGlideStrayBand.cfg     invariant PROPERTY NoStrayBand)
+# Its code traces, each a behaviour of Glide.tla; and a scroller that loses the arrow's release, and one that leaves a
+# finger's band standing past an end, each rejected (no step of the spec reaches its next state: a deadlock).
 foreach(seed 1 2 3 4 5)
     tlc_test(tlc_glide_trace_seed_${seed} GlideTrace GlideTrace.cfg pass SEED ${seed} STEPS 1000 GLIDEWALK)
 endforeach()
 tlc_test(tlc_glide_trace_faulty_keyup_rejected GlideTrace GlideTrace.cfg deadlock SEED 1 STEPS 1000 GLIDEWALK
          FAULTY keyup)
+tlc_test(tlc_glide_trace_faulty_pan_end_rejected GlideTrace GlideTrace.cfg deadlock SEED 1 STEPS 1000 GLIDEWALK
+         FAULTY pan-end)
 
 # The account menu's one gesture (src/account_menu.h): AccountMenu.tla on two rows, every property.
 tlc_test(tlc_account_menu_spec AccountMenu AccountMenu.cfg pass)

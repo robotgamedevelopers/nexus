@@ -5,6 +5,7 @@ EXTENDS Glide
 MCKeyDeltas == {-3, -2, 2, 3}
 MCWheelDeltas == {-1, 1}
 MCPadDeltas == {-1, 1}
+MCPanDeltas == {-2, 1}
 MCSpots == {0, 3}
 MCDts == {1, 2}
 

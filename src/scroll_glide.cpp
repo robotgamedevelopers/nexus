@@ -97,13 +97,14 @@ double glideSpeed(const Glide& g, double now, const UiScroll& tuning) {
 }
 
 bool GlideScroller::stale(GlidePage& page) const {
-    return busy() && std::fabs(page.top() - applied_) > 1;
+    return (busy() || pan_ != Pan::None) && std::fabs(page.top() - applied_) > 1;
 }
 
 void GlideScroller::drop() {
     glide_ = Glide{};
     held_ = false;
     over_ = 0;
+    pan_ = Pan::None;
 }
 
 void GlideScroller::show(GlidePage& page, double y) {
@@ -179,6 +180,7 @@ bool GlideScroller::keyDown(GlidePage& page, double now, int arrow, int dir, boo
         return false;
     if (stale(page))
         drop();
+    endPan();
     release(now);
     double landed = 0;
     if (through(page, now, dir, apply, &landed) && arrow != 0) {
@@ -202,6 +204,7 @@ void GlideScroller::keyUp(GlidePage& page, double now, int arrow) {
 void GlideScroller::wheel(GlidePage& page, double now, int dir, const std::function<void()>& apply) {
     if (stale(page))
         drop();
+    endPan();
     release(now);
     double landed = 0;
     through(page, now, dir, apply, &landed);
@@ -217,6 +220,7 @@ void GlideScroller::interrupt(GlidePage& page, double now) {
     glide_ = Glide{};
     held_ = false;
     over_ = 0;
+    pan_ = Pan::None;
 }
 
 void GlideScroller::hide(GlidePage& page, double now) {
@@ -233,10 +237,78 @@ void GlideScroller::hide(GlidePage& page, double now) {
     glide_ = Glide{};
     held_ = false;
     over_ = 0;
+    pan_ = Pan::None;
+}
+
+void GlideScroller::endPan() {
+    if (pan_ == Pan::Drag)
+        over_ = 0;
+    pan_ = Pan::None;
+}
+
+void GlideScroller::pan(GlidePage& page, double now, PanPhase phase, double dy) {
+    if (stale(page)) {
+        drop();
+        if (phase != PanPhase::Begin)
+            return;
+    }
+    const double max = std::max(page.max(), 0.0);
+    switch (phase) {
+        case PanPhase::Begin:
+            // Caught where it shows: a motion's place (past an end for a spring), a drag's own, or the page's.
+            if (glide_.kind != GlideKind::Idle)
+                raw_ = glidePosition(glide_, now, tuning);
+            else if (pan_ != Pan::Drag)
+                raw_ = page.top();
+            glide_ = Glide{};
+            held_ = false;
+            pan_ = Pan::Drag;
+            panAt_ = now;
+            show(page, raw_);
+            return;
+        case PanPhase::Drag:
+            if (pan_ != Pan::Drag)
+                return;
+            raw_ += dy;
+            panAt_ = now;
+            show(page, raw_);
+            return;
+        case PanPhase::End:
+            if (pan_ == Pan::Coast) {
+                pan_ = Pan::None;
+            } else if (pan_ == Pan::Drag) {
+                if (raw_ < 0 || raw_ > max) {
+                    // Let go past an end: the spring takes it back, and the coast after is let go.
+                    glide_ = Glide{GlideKind::Spring, raw_, raw_ > max ? max : 0.0, 0, 0, true, 0};
+                    pan_ = Pan::None;
+                } else {
+                    pan_ = Pan::Coast;
+                }
+            }
+            return;
+        case PanPhase::Coast: {
+            if (pan_ != Pan::Coast)
+                return;
+            const double to = raw_ + dy;
+            if (to >= 0 && to <= max) {
+                raw_ = to;
+                panAt_ = now;
+                show(page, raw_);
+                return;
+            }
+            // The coast reaches an end: the spring carries it out at the coast's speed and back.
+            const double end = to > max ? max : 0.0;
+            const double speed = dy / std::max(now - panAt_, 1.0 / 120);
+            glide_ = Glide{GlideKind::Spring, end, end, speed, 0, true, 0};
+            pan_ = Pan::None;
+            show(page, end);
+            return;
+        }
+    }
 }
 
 bool GlideScroller::frame(GlidePage& page, double now) {
-    if (!busy())
+    if (!busy() && pan_ == Pan::None)
         return false;
     if (stale(page)) {
         drop();
