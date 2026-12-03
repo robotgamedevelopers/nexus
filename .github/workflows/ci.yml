@@ -462,6 +462,8 @@ jobs:
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
 
+  # Both window jobs run on the runners labelled nexus-build (vision's, 64 cores), where a build that touches a header
+  # the server and the window share is not held back by other jobs' load as on a 16-core machine (#855).
   # The Linux window (Wayland only, never X11: AGENTS.md "Platform targets"): a Release build with NEXUS_WINDOW=ON over
   # Prax's Wayland and fontconfig backends, in the runner's own build directory (linux-window, warmed by cache-warm.yml),
   # in two jobs at once: this one builds what the window's tier_pr tests run but for the nexus program
@@ -472,7 +474,7 @@ jobs:
   # which tests run the nexus program. The linux job builds and runs everything else on Linux; tests/tiers.txt holds what
   # runs here and what in the nightly.
   linux-window:
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    runs-on: [self-hosted, Linux, X64, nexus-build]
     timeout-minutes: 2
     env:
       CC: clang
@@ -532,7 +534,7 @@ jobs:
   # display and no GPU. Beside linux-window, in the same build directory and configuration; it builds the nexus program
   # alone (tier_pr_build_window_program, cmake/tiers.cmake).
   linux-window-program:
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    runs-on: [self-hosted, Linux, X64, nexus-build]
     timeout-minutes: 2
     env:
       CC: clang
