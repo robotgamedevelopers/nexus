@@ -105,11 +105,12 @@ std::string aiMemoryDir(const std::string& home, const accounts::Registry* regis
 // per account (docs/accounts.md, "Where an AI's memory lives").
 bool takesMemoryDir(const std::string& harness);
 
-// Whether `harness`'s driver takes "--no-memory" (memory off: the harness's own memory turned off too): Claude's.
+// Whether `harness`'s driver takes "--no-memory" (memory off: the harness's own memory turned off too, where it has a
+// switch): every driver that takesMemoryDir, Claude's and the RPC drivers' (drivers/rpc, docs/accounts.md "Memory off").
 bool takesNoMemory(const std::string& harness);
 
-// Whether `harness`'s driver takes "--read-dir <dir>" (an old home granted read only, docs/one-home.md): Claude's. An
-// RPC driver is given none until it takes the flag, so an RPC AI's old homes are not readable to it yet.
+// Whether `harness`'s driver takes "--read-dir <dir>" (an old home granted read only, docs/one-home.md): every driver
+// that takesMemoryDir, Claude's wall and the RPC drivers' (Codex's sandbox profile, the project shell's wall).
 bool takesReadDirs(const std::string& harness);
 
 // `command` (a driver's) with `--memory-dir <dir>` added when `harness` takes it and `dir` is not empty; a value the
@@ -119,8 +120,7 @@ void addMemoryDir(std::vector<std::string>* command, const std::string& harness,
 // The AI name's memory as its driver is told it (docs/one-home.md, "No memory"): with memory on (Registry::memoryOn,
 // on with no registry), addMemoryDir with aiMemoryDir; off, "--no-memory" in place of any --memory-dir, so that no
 // directory is made, given or loaded. Only for a harness that takesMemoryDir; "--no-memory" only for one that
-// takesNoMemory, whose own memory it turns off (the Claude driver). An RPC driver with memory off is given no
-// directory at all until it takes --no-memory.
+// takesNoMemory, whose own memory it turns off.
 void addMemory(std::vector<std::string>* command, const std::string& harness, const std::string& home,
                const accounts::Registry* registry, const std::string& name);
 

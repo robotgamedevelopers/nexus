@@ -100,7 +100,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     """The working directory, resolved, the -c settings of the permission profile the AI's commands run under (its
     filesystem: what it reads, writes and never reaches; and its network), and the environment its shell is given.
     tmp_dir: the AI's own temporary directory, writable and its TMPDIR. git_grant: the driver's GitHub grant
-    (git_grant.GitGrant) whose sockets the AI's git reaches."""
+    (git_grant.GitGrant) whose sockets the AI's git reaches. memory_dir: the AI's own memory (memory.open_memory_dir),
+    read and write; read_dirs: ais.json's readable_dirs, read and never written."""
     workspace = Path(cwd).resolve(strict=True)
     operator = Path.home()
     protected = [
@@ -262,12 +263,18 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     ], shell_env
 
 
+# --no-memory (ais.json's "memory": false, docs/one-home.md "No memory"): Codex's own memories off, neither written
+# from its threads nor read into them (MemoriesToml generate_memories and use_memories, booleans Codex checks: a
+# string there is refused), and the feature itself.
+MEMORY_OFF = ("features.memories=false", "memories.generate_memories=false", "memories.use_memories=false")
+
+
 def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), read_dirs=(), bus_sender=None,
-                 project_socket=None, tmp_dir=None, git_grant=None, admin=False, memory_dir=None):
+                 project_socket=None, tmp_dir=None, git_grant=None, admin=False, memory_dir=None, memory_off=False):
     """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
     its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
-        settings = admin_settings()
+        settings = admin_settings() + (list(MEMORY_OFF) if memory_off else [])
         if project_socket:
             settings.extend(['mcp_servers.nexus.command="/usr/bin/nc"',
                              "mcp_servers.nexus.args=" + json.dumps(["-U", str(project_socket)]),
@@ -296,6 +303,7 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
         MULTI_AGENT,
         "features.skill_mcp_dependency_install=false",
         PROJECT_DOC,
+        *(MEMORY_OFF if memory_off else ()),
     ]
     if shell_env:
         settings.append("shell_environment_policy.set={" + ", ".join(

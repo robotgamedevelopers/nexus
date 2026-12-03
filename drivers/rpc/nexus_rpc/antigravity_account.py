@@ -57,7 +57,8 @@ inheritCustomizations: false
 tools:
   - send_message
 ---
-Do the work you are given with your nexus tools, then report what you found.
+Do the work you are given with your nexus tools, then report what you found. Your project shell starts in the AI's
+work directory, whatever folder you start in: that folder is only the harness's private chat folder.
 """
 
 

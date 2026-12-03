@@ -42,13 +42,13 @@ Some people start a fresh session each time and keep no memory. For them:
   its model.
 - **Skip naming:** a tab called "Claude" or "ChatGPT" is enough.
 
-With memory off, the driver is given no memory directory, and the Claude driver is given `--no-memory` instead (the
-RPC drivers, for Codex, Grok, Antigravity and Muse, do not take `--no-memory` yet, so their harness's own memory
-stays as it is):
+With memory off, the driver is given no memory directory and `--no-memory` instead, on every harness:
 
 - No memory directory is made.
 - Nothing is loaded into the harness.
-- The harness's own memory is turned off (`autoMemoryEnabled: false` for Claude), so nothing is written either.
+- The harness's own memory is turned off where it has a switch, so nothing is written either: `autoMemoryEnabled:
+  false` for Claude, Codex's memories features off, `GROK_MEMORY=0` for Grok; Muse has no memory tool in its session,
+  and Antigravity's switch is owed ([accounts.md](accounts.md), "Memory off").
 
 For a new install, the default is **memory on, with an empty directory**. Claude Code keeps an auto-memory of its own
 even when nobody asks it to. Without a directory of the AI's own, that memory would land in each account's folder,
@@ -105,8 +105,8 @@ Nothing is copied in bulk, and nothing of the AI's is moved or deleted.
 - a non-empty folder to clone into
 - edits to ais.json not yet applied
 
-A limited Claude driver is given each old home with `--read-dir`. The RPC drivers do not take `--read-dir` yet, so an
-AI on Codex, Grok, Antigravity or Muse is given none of its old homes until they do. It may read the old home and never write it. Writing
+A limited driver is given each old home with `--read-dir`, on every harness: Claude's wall, Codex's sandbox profile and
+the project shell's wall (Grok, Antigravity, Muse) read it. It may read the old home and never write it. Writing
 happens only in the home and in temporary folders. Dropping an old home while a turn runs stops that turn. A driver
 never keeps reading a place the server no longer grants (models/OneHome.tla, `NeverWider`).
 
