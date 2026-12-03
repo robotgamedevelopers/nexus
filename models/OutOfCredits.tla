@@ -477,13 +477,12 @@ LiveSpec == Spec /\ \A a \in Accounts : WF_vars(ResultWith(a, "fixed"))
 \* What was kept goes once nothing holds. Time goes on (a stated wait and a reset time each pass), a turn that runs
 \* ends, and the server sends what it kept whenever nothing holds it (Supervisor::tick for a kept wake, the bus's retry
 \* for a message left in its inbox). "stuck": the server that kept it and never sent it.
-WaitLiveSpecWith(mode) ==
-    /\ Init /\ [][NextWith(mode)]_vars
-    /\ WF_vars(waits /\ ~waits' /\ TimeWith(mode))
-    /\ WF_vars(held /\ ~held' /\ TimeWith(mode))
-    /\ WF_vars(open /\ ~open' /\ NextWith(mode))
-    /\ SF_vars(DeliverWith(mode))
-WaitLiveSpec == WaitLiveSpecWith("fixed")
+WaitLiveSpec ==
+    /\ Spec
+    /\ WF_vars(waits /\ ~waits' /\ TimeWith("fixed"))
+    /\ WF_vars(held /\ ~held' /\ TimeWith("fixed"))
+    /\ WF_vars(open /\ ~open' /\ NextWith("fixed"))
+    /\ SF_vars(DeliverWith("fixed"))
 
 \* ---- Properties ----
 
