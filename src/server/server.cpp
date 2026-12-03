@@ -924,9 +924,15 @@ void Server::swapNow() {
         std::fflush(stderr);
         execSwap(swapArgv(binary, paths_.dir, fd, false), &why);
     }
-    // The exec failed: everything it would have carried is this image's again, as it was.
-    std::string ignored;
-    closeOnExec(record.descriptors(), true, &ignored);
+    // The exec failed: everything it would have carried is this image's again, as it was. Each descriptor is made
+    // close-on-exec again on its own, and one that cannot be is said (audit SWAP-23): drivers and services start with
+    // only the descriptors they are given, but nothing about it is silent.
+    for (const int held : record.descriptors()) {
+        std::string restoreWhy;
+        if (!closeOnExec({held}, true, &restoreWhy)) {
+            std::fprintf(stderr, "nexus-server: after the failed swap, %s\n", restoreWhy.c_str());
+        }
+    }
     if (fd >= 0) ::close(fd);
     std::fprintf(stderr, "nexus-server: the swap to build %s failed: %s; this server serves on and drains, and "
         "nothing it runs has ended\n", target.c_str(), why.c_str());
@@ -1282,13 +1288,16 @@ void Server::control(int fd) {
         std::string binary;
         std::string why;
         if (!swapTarget(paths_.dir, paths_.build, hash, &binary, &why, swapRecordVersion(drivers_->swapSessions()))) {
+            const std::string before = swapTarget_;
+            if (askSwap(&swapTarget_, &swapBinary_, hash, std::string())) {
+                std::fprintf(stderr, "nexus-server: the swap to build %s asked before is given up\n", before.c_str());
+            }
             drain_.request(static_cast<std::uint64_t>(nowMs()));
             std::fprintf(stderr, "nexus-server: swap refused: %s; draining instead\n", why.c_str());
             writeAll(fd, "ERROR " + why + "; draining instead\n");
             return;
         }
-        swapTarget_ = hash;
-        swapBinary_ = binary;
+        askSwap(&swapTarget_, &swapBinary_, hash, binary);
         swapDeadline_ = static_cast<std::uint64_t>(nowMs()) + drain_.limit();
         // A drain asked before (by a supervisor, or a handover before this one) is set aside: the swap replaces it, and
         // a swap given up at its deadline drains again (drain_.renew below).

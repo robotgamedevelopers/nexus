@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "parked"))
+ :page (:roadmaps ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "parked"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "install" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "client-lock" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -273,6 +273,23 @@
    :note "Glenn, 2026-11-30: \"Please add all these to roadmap\" (a standing rule: never a macOS privacy prompt). The local server is reached over loopback only, and the embedded Tailscale never touches the LAN, so macOS never asks for Local Network. Safe by construction, with a test that no code path opens a LAN socket.")
   (:id "t-fn-supervisor-reexec" :type :task :title "A supervisor that re-execs itself in place" :state :todo
    :note "Glenn, 2026-11-30: \"Please add all these to roadmap\". Checked 2026-11-30: #468 (install: a swap never ends in a cold start) fixes the handover and install around the server's exec and does not make the supervisor re-exec itself, so this stays open. The supervisor swaps to a new build by exec in the same process, keeping its children, with its TLA+ model.")
+  ; What the 2026-11-30 audit left of the swap's low findings once SWAP-13, -16, -20, -22 and -23 were fixed: each
+  ; checked on main, each real or not yet settled, none small.
+  (:id "swap-lows" :type :roadmap :title "Swap, handover and supervision: low findings the audit left"
+   :rows (
+     ("sw-hash-off-loop" "SWAP-9: `swap <hash>` checks the whole build by its hashes on the server's one loop thread, twice (when asked, and again at the swap point), so a large build stalls the windows, drivers and requests it serves for as long as the hash takes; hash off the loop and take the answer at the next pass")
+     ("sw-back-after-write" "SWAP-11 (a suspicion): a refused swap goes back with --swap-back from points after the image swapped to has opened and replayed the store (a socket answered by another server, a lock held); whether that replay can write anything the build gone back to cannot read is not settled; check it, and refuse before the replay if it can")
+     ("sw-exit-environment" "SWAP-19: a full disk or a failed store ends the server with exit 1, which the supervisor counts as the build crashing, so a good build is rolled back and shunned for a fault of the machine; a distinct exit for a failed store, not counted as a crash, with Supervision.tla's Reap taking it")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("sw-hash-off-loop" "done" "t-sw-hash-off-loop")
+     ("sw-back-after-write" "done" "t-sw-back-after-write")
+     ("sw-exit-environment" "done" "t-sw-exit-environment")
+     ))
+  (:id "t-sw-hash-off-loop" :type :task :title "SWAP-9: hash a swap's target off the server's loop" :state :todo)
+  (:id "t-sw-back-after-write" :type :task :title "SWAP-11: settle whether a swap gone back after the replay can leave a store the old build cannot read" :state :todo)
+  (:id "t-sw-exit-environment" :type :task :title "SWAP-19: a failed store's exit, not counted as the build crashing" :state :todo)
   ; Glenn, 2026-11-30: Windows, iOS, iPad and watch client work is parked until nexus is feature complete on macOS.
   ; The client is macOS only; the server runs on macOS and Linux. Every platform row lives here until then.
   (:id "parked" :type :roadmap :title "Parked until nexus is feature complete on macOS: Windows, iOS, iPad and Apple Watch"
