@@ -281,8 +281,8 @@ voice, `ui.voice` (`listening` and `speaking`, booleans). On a phone the stock `
 - `menu_tabs`: a list of at most 1024 tab indexes (whole numbers from 0 to 1023), the menu's rows in order. An index
   past the last tab is skipped. Absent, every tab is listed in the strip's order. The stock policy sorts by kind in the
   order of `menu_kinds`, each kind in the strip's order, with kinds not listed last.
-- `menu_rows` (not set by the stock policy): rows after the tabs, each running a window command as its keyboard
-  shortcut does. Absent means none. The shape is
+- `menu_rows` (the stock policy sets a New terminal row while `ui.terminals` holds): rows after the tabs, each
+  running a window command as its keyboard shortcut does. Absent means none. The shape is
   `"menu_rows": [{"title": "New terminal", "command": "open_terminal"}]`, and a malformed list is refused with its
   reason:
   - not a list, or more than 8 rows;

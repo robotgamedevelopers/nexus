@@ -18,7 +18,8 @@ phone (`show_tabs` false).
   kind in the strip's order. Tapping a row opens that tab full screen.
 - After the tabs, the policy's own rows (`menu_rows`, at most 8), each running a window command that takes no argument
   exactly as its keyboard shortcut does: for example a "New terminal" row running `open_terminal`, which is what
-  Command-T does. None by default. The shapes and refusals are in [policy.md](policy.md#the-iphones-form).
+  Command-T does; the stock policy adds that row while the server can open a terminal (`ui.terminals`). The shapes
+  and refusals are in [policy.md](policy.md#the-iphones-form).
 - The rows sit centred vertically while they fit. When they do not, the list scrolls under the finger as a
   UIScrollView does (`src/finger_scroll.h`, `FingerScroll`): it follows a drag, a flick carries on and slows with
   UIScrollView's normal deceleration (0.998 of the speed kept each millisecond), and past either end it rubber-bands

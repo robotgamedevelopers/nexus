@@ -744,7 +744,7 @@ def _titles(tabs, config):
 # The list's rows, by tab index: by kind in phone.menu_kinds' order (the dashboard, the AIs, then terminals), each kind
 # in the strip's order; tabs of a kind not listed come last.
 def _menu_tabs(tabs, phone):
-    kinds = phone.get("menu_kinds", ["sprint", "ai", "terminal"])
+    kinds = phone.get("menu_kinds", ["dashboard", "ai", "terminal"])
     rank = {kind: i for i, kind in enumerate(kinds)}
     order = sorted(range(len(tabs)), key = lambda i: (rank.get(tabs[i]["kind"], len(kinds)), i))
     return order
@@ -760,6 +760,9 @@ def _phone(window, state, config):
     window["tab_titles"] = window.get("tab_titles") or _titles(ui.get("tabs", []), config)
     window["voice_names"] = phone.get("voice_names", {})
     window["menu_tabs"] = _menu_tabs(ui.get("tabs", []), phone)
+    # The list's last row opens a terminal on the server (docs/terminals.md) while the window can (ui.terminals).
+    if ui.get("terminals", False):
+        window["menu_rows"] = [{"title": "New terminal", "command": "open_terminal"}]
     if menu:
         window["panels"] = ["menu"]
         return window

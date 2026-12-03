@@ -30,7 +30,7 @@ void check(bool ok, const char* what, int line) {
 const std::string kTabs = R"("tabs":[{"kind":"terminal","label":"zsh","group":"terminals","type":""},)"
                           R"({"kind":"ai","label":"emma","group":"ais","type":""},)"
                           R"({"kind":"ai","label":"rowan","group":"ais","type":""},)"
-                          R"({"kind":"sprint","label":"dashboard","group":"sprint","type":""}])";
+                          R"({"kind":"dashboard","label":"Dashboard","group":"dashboards","type":""}])";
 
 std::string ui(const char* idiom, bool menu) {
     return std::string("{") + kTabs + R"(,"idiom":")" + idiom + R"(","menu":)" + (menu ? "true" : "false") +
@@ -49,7 +49,7 @@ void thePhoneOpensOnTheList() {
     const auto app = window(ui("phone", true));
     CHECK((app.panels == std::vector<Panel>{Panel::Menu}));
     CHECK(!app.surface.showTabs);
-    // An AI's name capitalised, the dashboard by the shipped tab_labels (policy/rules/config.json).
+    // An AI's name capitalised, the dashboard by its own label (tab_labels names no "dashboard" kind).
     CHECK((app.surface.tabTitles == std::vector<std::string>{"zsh", "Emma", "Rowan", "Dashboard"}));
     // The dashboard, the AIs, then terminals.
     CHECK(app.surface.menuTabs.has_value());
@@ -68,6 +68,23 @@ void anAIsTabIsTheTranscriptAndThePrompt() {
 void theListWithNoTabs() {
     const auto app = window(R"({"tabs":[],"idiom":"phone","menu":true,"draft":""})", "empty");
     CHECK((app.panels == std::vector<Panel>{Panel::Menu}));
+}
+
+// While the window can open a terminal on its server (ui.terminals, docs/terminals.md), the list ends with a New
+// terminal row that runs Command-T's command; without it, the list has no row of its own.
+void theListOffersANewTerminal() {
+    std::string with = ui("phone", true);
+    with.insert(with.size() - 1, R"(,"terminals":true)");
+    const auto app = window(with);
+    CHECK(app.surface.menuRows.size() == 1);
+    if (app.surface.menuRows.size() == 1) {
+        CHECK(app.surface.menuRows[0].title == "New terminal");
+        CHECK(app.surface.menuRows[0].command.command == nexus::WindowCommand::OpenTerminal);
+    }
+    CHECK(window(ui("phone", true)).surface.menuRows.empty());
+    std::string off = ui("phone", true);
+    off.insert(off.size() - 1, R"(,"terminals":false)");
+    CHECK(window(off).surface.menuRows.empty());
 }
 
 void theIPadAndTheDesktopKeepTheStrip() {
@@ -89,6 +106,7 @@ int main() {
     thePhoneOpensOnTheList();
     anAIsTabIsTheTranscriptAndThePrompt();
     theListWithNoTabs();
+    theListOffersANewTerminal();
     theIPadAndTheDesktopKeepTheStrip();
     if (failures) {
         std::fprintf(stderr, "%d phone-policy check(s) failed\n", failures);
