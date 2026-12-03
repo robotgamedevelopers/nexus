@@ -117,10 +117,11 @@ FetchContent_Declare(prax
     # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
     # newer than an unchanged header. And two for iOS on top (the fork's nexus-uikit-touch-2, fd8a9cdc): a finger's drag
     # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
-    # bar over the keyboard while nothing is edited. Tested on the iOS 27.2 simulator beside Safari. Prax is not patched
-    # here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd8a9cdcf4297af35a2ee8422a0725a685847341
-    URL_HASH SHA256=048f74f4caf26258eecad3fa8d03776bdc556d050607e57edb3f34f45e33d73b
+    # bar over the keyboard while nothing is edited; and a third (nexus-uikit-touch-3, 84f3f94d): the frame says whether a
+    # hardware keyboard is attached (PrAppFrame::hardwareKeyboard), and while one is no shortcuts bar shows even while
+    # text is edited. Tested on the iOS 27.2 simulator beside Safari. Prax is not patched here: the pin is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/84f3f94d0e2050d12f5387e55393c7640a6e8968
+    URL_HASH SHA256=72f87d822daa740412bc593df4f43dcc245bb1b8fb6dd8750f3fa24296effc3f
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
