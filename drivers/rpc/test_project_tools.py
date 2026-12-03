@@ -205,14 +205,14 @@ class RoomEnvironment(unittest.TestCase):
                 d.mkdir(parents=True)
             (root / "docs-link").symlink_to(docs)
             with mock.patch.dict(os.environ, {"HOME": str(home)}):
-                setup = room_setup([], None, None, path="/usr/bin", write_dirs=[str(cache)],
+                setup = room_setup([], None, None, path="/usr/bin", reserve=lambda: None, write_dirs=[str(cache)],
                                    read_dirs=[str(root / "docs-link")])
                 self.assertEqual(setup["writes"], [cache])
                 self.assertEqual(setup["reads"], [docs])
                 argv, _ = shell_command("/wall", "/root", "/scratch", "ls", setup)
-                self.assertEqual(argv[:8], ["/wall", "--read", str(docs), "--write", "/root", "--write", "/scratch",
-                                            "--write"])
-                self.assertEqual(argv[8], str(cache))
+                self.assertEqual(argv[:3], ["/wall", "--read", str(docs)])
+                self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"][:3],
+                                 ["/root", "/scratch", str(cache)])
                 # The home itself, a protected directory, the account, a keep-out, a relative or missing path: refused.
                 for bad, keep in ((str(home), []), (str(root), []), (str(home / ".ssh"), []), (str(cache), [str(cache)]),
                                   ("cache", []), (str(root / "missing"), [])):
