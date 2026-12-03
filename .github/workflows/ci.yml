@@ -462,14 +462,19 @@ jobs:
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
 
+  # Both window jobs run on the runners labelled nexus-build (vision's, 64 cores), where a build that touches a header
+  # the server and the window share is not held back by other jobs' load as on a 16-core machine (#855).
   # The Linux window (Wayland only, never X11: AGENTS.md "Platform targets"): a Release build with NEXUS_WINDOW=ON over
   # Prax's Wayland and fontconfig backends, in the runner's own build directory (linux-window, warmed by cache-warm.yml),
-  # building only what the window's tier_pr tests run (tier_pr_build_window, cmake/tiers.cmake), then those tests: the
-  # tier_pr tests registered under tests/window, the window's unit tests and its headless screenshot from a state
-  # (window_state_screenshot), drawn on the CPU with the system's fonts through fontconfig, no display and no GPU. The
-  # linux job builds and runs everything else on Linux; tests/tiers.txt holds what runs here and what in the nightly.
+  # in two jobs at once: this one builds what the window's tier_pr tests run but for the nexus program
+  # (tier_pr_build_window, cmake/tiers.cmake) and runs those tests, the window's unit tests; linux-window-program builds
+  # the nexus program (the whole server with the window) and runs the tests that start it, the headless screenshots
+  # from a state. One job that built both went past its 2 minutes for a change to a header the server and the window
+  # share (#832). Every tier_pr test registered under tests/window runs in exactly one of the two: test-targets.txt says
+  # which tests run the nexus program. The linux job builds and runs everything else on Linux; tests/tiers.txt holds what
+  # runs here and what in the nightly.
   linux-window:
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    runs-on: [self-hosted, Linux, X64, nexus-build]
     timeout-minutes: 2
     env:
       CC: clang
@@ -507,19 +512,81 @@ jobs:
           targets: tier_pr_build_window
           # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
           lto: "OFF"
-      # The tier_pr tests under tests/window, by name, through the ctest wrapper (which fails a skipped test and a
-      # selection of none); the screenshot from a state must be among them, or the window's drawing went untested.
+      # The tier_pr tests under tests/window but those that run the nexus program (linux-window-program's), by name,
+      # through the ctest wrapper (which fails a skipped test and a selection of none).
       - name: The window's tier_pr tests
         shell: bash
         run: |
           set -euo pipefail
           names=$(ctest --test-dir "$NEXUS_BUILD/tests/window" -N -L '^tier_pr$' | sed -n 's/^ *Test *#[0-9]*: //p')
-          if ! printf '%s\n' "$names" | grep -qx window_state_screenshot; then
-            echo "::error::window_state_screenshot is not among the window's tier_pr tests in $NEXUS_BUILD: the window was not configured (NEXUS_WINDOW, NEXUS_LINK) or its tier moved"
+          program=$(awk '{ for (i = 2; i <= NF; i++) if ($i == "nexus") print $1 }' "$NEXUS_BUILD/test-targets.txt")
+          mine=$(awk 'NR == FNR { p[$0] = 1; next } $0 != "" && !($0 in p)' <(printf '%s\n' "$program") <(printf '%s\n' "$names"))
+          if [ -z "$mine" ]; then
+            echo "::error::no window tier_pr test in $NEXUS_BUILD but those that run the nexus program: the window was not configured (NEXUS_WINDOW)"
             exit 1
           fi
-          echo "$(printf '%s\n' "$names" | wc -l | tr -d ' ') window tests: $(echo $names)"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -R "^($(printf '%s\n' "$names" | paste -sd'|' -))\$" \
+          echo "$(printf '%s\n' "$mine" | wc -l | tr -d ' ') window tests: $(echo $mine)"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -R "^($(printf '%s\n' "$mine" | paste -sd'|' -))\$" \
+            -j "$TEST_JOBS" --output-on-failure
+
+  # The window's tier_pr tests that start the nexus program (test-targets.txt), the headless screenshots from a state:
+  # window_state_screenshot draws the window from a state on the CPU with the system's fonts through fontconfig, no
+  # display and no GPU. Beside linux-window, in the same build directory and configuration; it builds the nexus program
+  # alone (tier_pr_build_window_program, cmake/tiers.cmake).
+  linux-window-program:
+    runs-on: [self-hosted, Linux, X64, nexus-build]
+    timeout-minutes: 2
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      # What the window's build needs from the machine: Wayland, xkbcommon, libdecor and fontconfig through pkg-config,
+      # a font fontconfig finds for the text the tests set, and what the link builds with (as the linux job), from the
+      # fleet's runner packages; this job installs nothing.
+      - name: The machine's packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          need=()
+          for package in libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libfontconfig-dev pkg-config \
+              fonts-dejavu-core zlib1g-dev libssl-dev lld clang; do
+            dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
+          done
+          if [ ${#need[@]} -gt 0 ]; then
+            echo "::error::$(hostname -s) lacks ${need[*]}: they are fleet runner packages; run nova-fleet runner-packages -- -l $(hostname -s)"
+            exit 1
+          fi
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: linux-window
+      - name: Configure and build
+        uses: ./.github/actions/nexus-build
+        with:
+          config: linux-window
+          dir: ${{ env.NEXUS_BUILD }}
+          targets: tier_pr_build_window_program
+          # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
+          lto: "OFF"
+      # The tier_pr tests under tests/window that run the nexus program, by name, through the ctest wrapper; the
+      # screenshot from a state must be among them, or the window's drawing went untested.
+      - name: The window's tier_pr tests that start the nexus program
+        shell: bash
+        run: |
+          set -euo pipefail
+          names=$(ctest --test-dir "$NEXUS_BUILD/tests/window" -N -L '^tier_pr$' | sed -n 's/^ *Test *#[0-9]*: //p')
+          program=$(awk '{ for (i = 2; i <= NF; i++) if ($i == "nexus") print $1 }' "$NEXUS_BUILD/test-targets.txt")
+          mine=$(awk 'NR == FNR { p[$0] = 1; next } $0 != "" && ($0 in p)' <(printf '%s\n' "$program") <(printf '%s\n' "$names"))
+          if ! printf '%s\n' "$mine" | grep -qx window_state_screenshot; then
+            echo "::error::window_state_screenshot is not among the window's tier_pr tests that run the nexus program in $NEXUS_BUILD: the window was not configured (NEXUS_WINDOW, NEXUS_LINK) or its tier moved"
+            exit 1
+          fi
+          echo "$(printf '%s\n' "$mine" | wc -l | tr -d ' ') window tests: $(echo $mine)"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -R "^($(printf '%s\n' "$mine" | paste -sd'|' -))\$" \
             -j "$TEST_JOBS" --output-on-failure
 
   # Android (cmake/android.cmake, docs/android.md): the client's libraries built for arm64-v8a with the NDK, and every
