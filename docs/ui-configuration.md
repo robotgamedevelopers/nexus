@@ -233,8 +233,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `bubble_max_percent` | `83` |
 | `person_bubble_max_percent` | `66.666667` |
 | `attachment_stamp_size` | `72` (a pending attachment's stamp, a square) |
-| `attachment_stamp_offset` | `14` (how far each stamp lies from the one beneath) |
-| `attachment_stamp_stack` | `4` (how many stamps show in the pile; a count says how many lie beneath) |
+| `attachment_stamp_offset` | `14` (no longer drawn: pending attachments stand in a row, `footer_padding` apart, since 2026-12-03) |
+| `attachment_stamp_stack` | `4` (how many stamps show in the row, the newest; a count says how many more there are) |
 | `column_inset` | `16.8` |
 | `tool_size` | `21.84` |
 | `tool_pitch` | `28.392` |
@@ -540,16 +540,18 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `vault_empty` | `"No stored secrets. Use /secrets set NAME to add one."` |
 
 A paste of 4 KiB of text or more, a clipboard image, a clipboard file, and a
-file dropped on the window each become an attachment: a stamp in one small bubble above the prompt's text, in paste
-order, lying over the one before it like a pile of files (up to `attachment_stamp_stack` show, `attachment_more` counts
-the rest). An image is a postage-stamp thumbnail; any other file is an abstract document glyph; one still loading is a
+file dropped on the window each become an attachment: a stamp in one row above the prompt, in paste order, on the
+prompt's left edge, `footer_padding` from the output card above, from the prompt below and from each other (up to
+`attachment_stamp_stack` show, `attachment_more` counts the rest). An image is a postage-stamp thumbnail that is its own
+bubble, its corners rounded to `transcript_style.radius` (at most a quarter of the stamp), with nothing around it; any other file is an abstract document glyph; one still loading is a
 dotted glyph, drawn at once while its bytes are read, converted and checked off the frame thread; a failed one is a
-warning glyph, with `attachment_failed` (`{reason}` what went wrong) in a line under the bubble. No name and no size is
+warning glyph, with `attachment_failed` (`{reason}` what went wrong) in a line under the row. No name and no size is
 shown. The draft below is never
 touched, so typing goes on during a load. Enter and Command-Enter send the ready attachments, each as a line naming its
 path in the AI's `incoming/` ahead of the text; a loading one is not sent and stays above the now-empty prompt for the
-next message, as does a failed one until removed. Clicking a stamp removes it; so does `ui_keys.remove_attachment` with
-the caret at the start of the prompt and nothing selected (the newest stamp). Nothing is attached while the window is
+next message, as does a failed one until removed. A click on a stamp does nothing; the clear-prompt key
+(`clear_draft_keys`, Command-Delete) removes every one of them with the draft, and `ui_keys.remove_attachment` with
+the caret at the start of the prompt and nothing selected removes the newest. Nothing is attached while the window is
 locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 
 ## The help sheet

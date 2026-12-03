@@ -466,6 +466,8 @@ struct View {
     // image's texture, by the attachment's id; let go when the attachment is.
     struct TrayStamp { bool decided = false, image = false; ImageFacts facts; Picture picture; };
     std::map<std::uint64_t, TrayStamp> trayStamps;
+    // The row of pending attachments above the prompt at the last build (attachmentStrip), or none.
+    PrLayoutNode attachmentTray = kPrLayoutNodeNone;
     // A sending bubble ended: its pictures held by marker (one per line of its text) are let go; those held by the
     // sent path stay.
     void forgetSending(std::size_t tab, const std::string& text);
