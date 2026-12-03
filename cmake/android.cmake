@@ -87,6 +87,14 @@ else()
         "(apt install qemu-user)")
 endif()
 
+# zlib, which mosh's transport compresses with, is the NDK's static libz.a: the test programs are static (above), and the
+# app carries it rather than reaching for the system's.
+set(ZLIB_USE_STATIC_LIBS ON)
+# The link's libraries (OpenSSL's libcrypto, libssh2: iOS's, at iOS's pins), then mosh's transport over them. Made
+# here, not in the deferred function below: they are subdirectories, which deferred code cannot add.
+include(${CMAKE_CURRENT_LIST_DIR}/ios_link.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/mosh.cmake)
+
 function(nexus_android_targets)
     # The window's logic that starts no process: its home and config (client_home.h) and the preferences it keeps
     # (tab_order.h). The same sources as iOS's nexus_ios_logic (cmake/ios.cmake).
@@ -96,6 +104,15 @@ function(nexus_android_targets)
     target_compile_options(nexus_android_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_hitch
         nexus_reply_images nexus_scroll nexus_policy prax::json prax::core_cpp)
+
+    # The link to nexus-server (src/link/client.h): iOS's sources exactly (cmake/ios.cmake nexus_ios_link), the in-app
+    # ssh in place of /usr/bin/ssh, post-quantum key exchange only (docs/ios.md), the device's key a 0600 file.
+    add_library(nexus_android_link STATIC src/link/mosh_link.cpp src/link/bootstrap.cpp src/link/client.cpp
+        src/link/inapp_ssh.cpp)
+    target_include_directories(nexus_android_link PUBLIC src)
+    target_compile_options(nexus_android_link PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_android_link PUBLIC nexus_sync mosh_transport Threads::Threads PRIVATE nexus_libssh2
+        nexus_libcrypto)
     include(${PROJECT_SOURCE_DIR}/tests/android/tests.cmake)
 endfunction()
 cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL nexus_android_targets)
