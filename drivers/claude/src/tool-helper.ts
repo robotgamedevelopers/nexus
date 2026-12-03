@@ -1,7 +1,8 @@
 import {execFile} from 'node:child_process';
 import {basename} from 'node:path';
 
-export interface SessionToolContext {helper: string; store: string}
+// args: what follows the store on the helper's command line (nexus-cairn: the session and the previous store).
+export interface SessionToolContext {helper: string; store: string; args?: string[]}
 
 /** The calls that run a command, and how long the driver waits for each (s): the helper's own limit and a margin. */
 export const kLongCalls: Readonly<Record<string, Readonly<Record<string, number | undefined>> | undefined>> = {

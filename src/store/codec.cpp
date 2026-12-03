@@ -1,7 +1,6 @@
 #include "store/codec.h"
 
 #include <algorithm>
-#include <cstring>
 
 namespace nexus::store {
 
@@ -117,15 +116,6 @@ Bytes Reader::bytes() {
 std::string Reader::str() {
     Bytes b = bytes();
     return std::string(b.begin(), b.end());
-}
-
-void Reader::raw(std::uint8_t* out, std::size_t n) {
-    if (!take(n)) {
-        std::memset(out, 0, n);
-        return;
-    }
-    std::memcpy(out, in_.data() + pos_, n);
-    pos_ += n;
 }
 
 } // namespace nexus::store

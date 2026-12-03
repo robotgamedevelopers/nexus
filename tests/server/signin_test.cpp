@@ -475,7 +475,7 @@ void gate() {
     }
     // The one: taken, answered plainly, its query handed over.
     CHECK(g.take(get("/callback?" + kCallback), &q, &response) == sync::CallbackGate::Verdict::Take);
-    CHECK(q.bytes() == kCallback && holds(response, "200 OK") && holds(response, "Sign-in response received. Return to Nexus."));
+    CHECK(q.bytes() == kCallback && holds(response, "200 OK") && holds(response, "Sign-in response received. Return to nexus."));
     CHECK(!leaks(response) && g.taken());
     // After the one, every request is refused, the same one too.
     sync::SecretValue again;
@@ -721,7 +721,6 @@ void codecs() {
     cb.kind = sync::ActionKind::SignInCallback;
     cb.secret = secret(kCallback);
     sync::Actions up;
-    up.setFormat(sync::kSignInFormat);
     up.add(claim);
     up.add(opened);
     up.add(cb);
@@ -736,7 +735,7 @@ void codecs() {
     cancel.request = 4;
     cancel.text = "w1";
     up.add(cancel);
-    const std::vector<sync::Action> got = sync::Actions::parse(up.init_diff(), sync::kSignInFormat);
+    const std::vector<sync::Action> got = sync::Actions::parse(up.init_diff());
     CHECK(got.size() == 5 && got[3].kind == sync::ActionKind::SignOut && got[3].session == 17 &&
           got[3].account == "logout-profile");
     CHECK(got[4].kind == sync::ActionKind::SignInCancel && got[4].request == 4 && got[4].text == "w1");
@@ -746,66 +745,19 @@ void codecs() {
     CHECK(got[1].kind == sync::ActionKind::SignInOpened && got[2].kind == sync::ActionKind::SignInCallback &&
           got[2].secret.bytes() == kCallback);
     CHECK(holds(sync::describe(got[2]), "sign-in 4") && !leaks(sync::describe(got[2])));
-    // Every link below 5 carries none of them: each goes as a stop naming session 0 and nothing else, which every
-    // server refuses, and the query never leaves; the numbers stay unbroken.
-    for (const std::uint32_t format : {std::uint32_t(2), sync::kSecretsFormat, sync::kTablesFormat}) {
-        sync::Actions older;
-        older.setFormat(format);
-        older.add(cb);
-        older.add(claim);
-        older.add(signOut);
-        older.add(cancel);
-        const std::string wire = older.init_diff();
-        CHECK(!leaks(wire) && !holds(wire, "w1") && !holds(wire, "logout-profile"));
-        const std::vector<sync::Action> back = sync::Actions::parse(wire, format);
-        CHECK(back.size() == 4 && back[3].kind == sync::ActionKind::Stop && back[3].text.empty() && back[3].request == 0 && back[2].kind == sync::ActionKind::Stop && back[2].session == 0 && back[0].kind == sync::ActionKind::Stop && back[0].session == 0 &&
-              back[1].kind == sync::ActionKind::Stop && back[1].session == 0 && back[0].secret.empty() &&
-              back[1].text.empty());
-    }
-    // A server reading a link of 4 takes none of them even if they come: unknown, nothing of them kept.
-    const std::vector<sync::Action> asFour = sync::Actions::parse(up.init_diff(), sync::kTablesFormat);
-    CHECK(asFour.size() == 5);
-    for (const sync::Action& a : asFour) {
-        CHECK(a.kind == sync::ActionKind::Unknown && a.text.empty() && a.request == 0 && a.secret.empty());
-    }
 
-    // The offers, schema's SessionsDiff.signins, on a link of 5 or later: read back whole by this build, the URL's
-    // bytes as they are; a state with none is byte for byte format 4's; and a link of 4 or older carries none (a window
-    // before sign-ins: the server asks it for a paste instead, Hub::signInWindowsChanged).
+    // The offers, schema's SessionsDiff.signins: read back whole by this build, the URL's bytes as they are.
     sync::Sessions s;
-    s.setFormat(sync::kSignInFormat);
     s.setRequests({sync::SecretRequest{7, "a3", "api-key", 0, "nexus", "why"}});
     const std::string before = s.init_diff();
-    sync::Sessions four = s;
-    four.setFormat(sync::kTablesFormat);
-    CHECK(four.init_diff() == before);
     s.setOffers({sync::SignInOffer{1, "a1", "claude", "w1", "studio", secret(kUrl), false, true},
                  sync::SignInOffer{2, "a2", "claude", "", "studio", {}, false}});
     const std::string after = s.init_diff();
     CHECK(after != before && holds(after, kState));     // the URL rides in the holder's state alone
     sync::Sessions back;
-    back.setFormat(sync::kSignInFormat);
     back.apply_string(after);
     CHECK(back == s && back.offers().size() == 2 && back.offers()[0].url.bytes() == kUrl &&
           back.offers()[0].cancelSupported && !back.offers()[1].cancelSupported && back.offers()[1].opener.empty() && back.requests().size() == 1);
-    for (const std::uint32_t format : {std::uint32_t(2), sync::kSecretsFormat, sync::kTablesFormat}) {
-        sync::Sessions toOld = s;
-        toOld.setFormat(format);
-        const std::string wire = toOld.init_diff();
-        CHECK(!leaks(wire) && !holds(wire, "a1") && !holds(wire, "w1"));
-        sync::Sessions read;
-        read.setFormat(format);
-        read.apply_string(wire);
-        CHECK(read.offers().empty());
-        if (format == sync::kTablesFormat) {
-            CHECK(wire == before);
-        }
-    }
-    // A window reading a link of 4 takes no offer even if one comes.
-    sync::Sessions asFourWindow;
-    asFourWindow.setFormat(sync::kTablesFormat);
-    asFourWindow.apply_string(after);
-    CHECK(asFourWindow.offers().empty() && asFourWindow.requests().size() == 1);
     // Offers gone: the next diff says so.
     sync::Sessions gone = s;
     gone.setOffers({});
@@ -814,10 +766,8 @@ void codecs() {
     CHECK(next.offers().empty() && next == gone);
     // Out of order or twice: refused whole.
     sync::Sessions twice;
-    twice.setFormat(sync::kSignInFormat);
     twice.setOffers({sync::SignInOffer{2, "a1", "claude", "", "", {}, false}, sync::SignInOffer{2, "a2", "claude", "", "", {}, false}});
     sync::Sessions reader;
-    reader.setFormat(sync::kSignInFormat);
     bool threw = false;
     try {
         reader.apply_string(twice.init_diff());
@@ -1536,15 +1486,56 @@ void hub_late() {
     CHECK(!leaks(s.transcript(1)));
 }
 
-// An older window (format 3, from before sign-ins) and a newer server: with only such windows linked, an account is
-// asked for by a paste, as before sign-ins; the newer window with an older server is the codecs group's.
+std::size_t occurrences(const std::string& text, const std::string& part) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size())) {
+        ++n;
+    }
+    return n;
+}
+
+// Abandoned sign-ins do not pile up (Hub::noteAccount): an account notice the session's newest entry already says is not
+// written again. Each failure writes "ended without a login" and then the fresh flow's "needs signing in", which the window
+// hides, so two failures in a row leave one of each; another entry in between, and the next failure shows again.
+void hub_notice_once() {
+    store::MemFs fs;
+    Keeper k;
+    Server s(fs, k);
+    const std::string ended = "a1's sign-in ended without a login";
+    const std::string needs = sync::signInNeededNotice("a1");
+    const auto fail = [&](std::uint64_t id) {
+        CHECK(s.hub->state().offers().size() == 1 && s.hub->state().offers()[0].id == id);
+        CHECK(s.act(sync::ActionKind::SignInClaim, id, "w1"));
+        s.hub->signInUrl("a1", id, secret(kUrl));
+        s.hub->signInPrinted("a1", secret(kApiKey));
+        CHECK(s.hub->signIns().stateOf(id) == sync::SignInState::Failed);
+    };
+    const std::size_t needsAtStart = occurrences(s.transcript(1), needs);
+    CHECK(needsAtStart == 1);
+    fail(1);
+    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    const std::size_t entries = s.store.find(1)->transcript.size();
+    // Two identical in a row: the second failure's notice, and its flow's, are not written.
+    fail(2);
+    CHECK(occurrences(s.transcript(1), ended) == 1 && occurrences(s.transcript(1), needs) == 2);
+    CHECK(s.store.find(1)->transcript.size() == entries);
+    // Another entry between: the next failure is written again, then its flow's notice.
+    s.hub->tellAccount("a1", "a1 notice between");
+    fail(3);
+    CHECK(occurrences(s.transcript(1), ended) == 2 && occurrences(s.transcript(1), needs) == 3);
+    CHECK(s.store.find(1)->transcript.size() == entries + 3);
+}
+
+// An older window (format 4, from before sign-ins) and a newer server: with only such windows linked, an account is
+// asked for by a paste, as before sign-ins (AGENTS.md, models/SignIn.tla FallBack). Since 2026-12-01 the server refuses
+// such a window at its Hello (kMinPeer 6), so no link of it ever reaches the hook; the hook is driven directly here.
 void hub_older() {
     // Which windows act on a sign-in is the link's format, the older of the two Hellos' protos, and nothing else
     // (sync::takesSignIn): a window of format 4 (from before sign-ins) with this server does not, one of 5 does.
-    const std::uint32_t older = sync::linkFormat(sync::kTablesFormat, sync::kStateFormat);
+    const std::uint32_t older = sync::linkFormat(4, sync::kStateFormat);
     const std::uint32_t current = sync::linkFormat(sync::kStateFormat, sync::kStateFormat);
     CHECK(!sync::takesSignIn(older) && sync::takesSignIn(current));
-    CHECK(!sync::takesSignIn(sync::linkFormat(sync::kStateFormat, sync::kTablesFormat)));   // an older server's link
+    CHECK(!sync::takesSignIn(sync::linkFormat(sync::kStateFormat, 4)));   // an older server's link
     // Only older windows linked from the start: a1 is asked for by a paste, no flow is minted.
     {
         store::MemFs fs;
@@ -1644,7 +1635,7 @@ void hub_older() {
 // ---------------------------------------------------------------------------------------------------------------------
 // The leak test: one whole sign-in with stray callbacks, an API key, a held login and a restart, and every output
 // searched: the log lines, every session's transcript, the store's files, every state sent (the other window's whole,
-// the claiming window's but for its own URL), the actions' wire in format 2.
+// the claiming window's but for its own URL), and the actions' wire.
 
 void leak() {
     store::MemFs fs;
@@ -1757,10 +1748,10 @@ void paste_desk() {
     // Another window's code: refused, said so; a code for no flow: refused.
     why.clear();
     e = d.code(1, "w2", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another Nexus window"));
+    CHECK(e.codes.empty() && holds(why, "another nexus window"));
     why.clear();
     e = d.code(1, "", secret(kPasted), &why);
-    CHECK(e.codes.empty() && holds(why, "another Nexus window"));
+    CHECK(e.codes.empty() && holds(why, "another nexus window"));
     why.clear();
     e = d.code(9, "w1", secret(kPasted), &why);
     CHECK(e.codes.empty() && holds(why, "No sign-in is waiting"));
@@ -1802,7 +1793,7 @@ void paste_desk() {
     t.codeWanted("g1", 2);
     t.windowGone("w1");
     why.clear();
-    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "another Nexus window"));
+    CHECK(t.code(2, "w1", secret(kPasted), &why).codes.empty() && holds(why, "another nexus window"));
     t.claim(2, "w2", 0);
     CHECK(t.offersFor("w2")[0].codeWanted);
     why.clear();
@@ -1830,20 +1821,7 @@ void paste_opener() {
     o.received({g});
     o.shown();
     CHECK(o.next(sameAlways, nullptr).kind == sync::SignInOpener::Step::Kind::None);
-    // A server from before sign-in by a pasted code sends its private loopback page for the flow: a window on another
-    // machine says the server is too old (opening nothing, binding nothing); one on its machine opens the page.
     const std::string page = "http://127.0.0.1:5000/nexus-signin/" + std::string(64, 'a');
-    sync::SignInOffer old{2, "g1", "antigravity", "w4", "studio", secret(page), false};
-    sync::SignInOpener remote("w4");
-    remote.received({old});
-    s = remote.next(sameNever, nullptr, &account);
-    CHECK(s.kind == sync::SignInOpener::Step::Kind::OldServer && s.account == "g1" && s.url.empty() && !s.gate &&
-          remote.gate() == 0);
-    CHECK(remote.next(sameNever, nullptr, &account).kind == sync::SignInOpener::Step::Kind::None);   // said once
-    sync::SignInOpener near("w4");
-    near.received({old});
-    s = near.next(sameAlways, nullptr, &account);
-    CHECK(s.kind == sync::SignInOpener::Step::Kind::Open && s.url.bytes() == page && !s.gate);
     CHECK(sync::isLocalSignInPage(page) && !sync::isLocalSignInPage(kGoogle) &&
           !sync::isLocalSignInPage("http://127.0.0.1:5000/nexus-signin/" + std::string(63, 'a')));
 }
@@ -1964,9 +1942,8 @@ void paste_codecs() {
     code.session = 9;
     code.secret = secret(kPasted);
     sync::Actions up;
-    up.setFormat(sync::kSignInFormat);
     up.add(code);
-    const std::vector<sync::Action> got = sync::Actions::parse(up.init_diff(), sync::kSignInFormat);
+    const std::vector<sync::Action> got = sync::Actions::parse(up.init_diff());
     CHECK(got.size() == 1 && got[0].kind == sync::ActionKind::SignInCode && got[0].request == 4 &&
           got[0].text == "w1" && got[0].session == 9 && got[0].secret.bytes() == kPasted);
     CHECK(holds(sync::describe(got[0]), "sign-in 4") && !leaksPasted(sync::describe(got[0])));
@@ -1977,29 +1954,15 @@ void paste_codecs() {
     claim.text = "w1";
     claim.pastesCode = true;
     sync::Actions claims;
-    claims.setFormat(sync::kSignInFormat);
     claims.add(claim);
     claim.pastesCode = false;
     claims.add(claim);
-    const std::vector<sync::Action> read = sync::Actions::parse(claims.init_diff(), sync::kSignInFormat);
+    const std::vector<sync::Action> read = sync::Actions::parse(claims.init_diff());
     CHECK(read.size() == 2 && read[0].pastesCode && !read[1].pastesCode);
-    // Never on a link below 5: a stop naming session 0, the code nowhere in the bytes.
-    for (const std::uint32_t format : {std::uint32_t(2), sync::kSecretsFormat, sync::kTablesFormat}) {
-        sync::Actions older;
-        older.setFormat(format);
-        older.add(code);
-        const std::string wire = older.init_diff();
-        CHECK(!leaksPasted(wire));
-        const std::vector<sync::Action> back = sync::Actions::parse(wire, format);
-        CHECK(back.size() == 1 && back[0].kind == sync::ActionKind::Stop && back[0].session == 0 &&
-              back[0].secret.empty());
-    }
     // The offer's code_wanted rides down, for the holder.
     sync::Sessions s;
-    s.setFormat(sync::kSignInFormat);
     s.setOffers({sync::SignInOffer{3, "g1", "antigravity", "w1", "studio", secret(kGoogle), true}});
     sync::Sessions back;
-    back.setFormat(sync::kSignInFormat);
     back.apply_string(s.init_diff());
     CHECK(back == s && back.offers()[0].codeWanted);
 }
@@ -2028,7 +1991,7 @@ void paste_hub() {
     old.session = 2;
     old.account = g.name;
     CHECK(!s.hub->apply(old, &why, "c1") && holds(why, "cannot take") && s.runner.started.empty());
-    CHECK(holds(s.transcript(2), "Update this Nexus window") && s.store.applied("c1") == s.num);
+    CHECK(holds(s.transcript(2), "Update this nexus window") && s.store.applied("c1") == s.num);
     CHECK(s.hub->signIns().flowOf(g.name) && s.hub->signIns().flowOf(g.name)->second == sync::SignInState::Needed);
     sync::Action claim;
     claim.num = ++s.num;
@@ -2070,14 +2033,14 @@ void paste_hub() {
         return s.hub->apply(a, &why, "c1");
     };
     // From another window: refused, a plain line in the tab, nothing handed over; counted all the same.
-    CHECK(!paste("w2", id, kPasted) && holds(why, "another Nexus window") && s.runner.codes.empty());
-    CHECK(holds(s.transcript(2), "another Nexus window") && s.store.applied("c1") == s.num);
+    CHECK(!paste("w2", id, kPasted) && holds(why, "another nexus window") && s.runner.codes.empty());
+    CHECK(holds(s.transcript(2), "another nexus window") && s.store.applied("c1") == s.num);
     // A refusal naming a session not on the code's account (session 1), or none the server holds: no notice there,
     // a log line instead.
     CHECK(s.store.find(1) != nullptr && s.store.find(1)->info.account != g.name);
     const std::string one = s.transcript(1);
     const std::size_t logged = s.events.lines.size();
-    CHECK(!paste("w2", id, kPasted, 1) && holds(why, "another Nexus window") && s.transcript(1) == one);
+    CHECK(!paste("w2", id, kPasted, 1) && holds(why, "another nexus window") && s.transcript(1) == one);
     CHECK(!paste("w2", id, kPasted, 99) && s.runner.codes.empty());
     CHECK(std::count_if(s.events.lines.begin() + static_cast<std::ptrdiff_t>(logged), s.events.lines.end(),
                         [](const std::string& l) { return holds(l, "no notice written"); }) == 2);
@@ -2125,7 +2088,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

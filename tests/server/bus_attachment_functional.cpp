@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -127,7 +128,51 @@ void run(const fs::path& workspace) {
     fs::create_symlink(outside / "absent.txt", workspace / first);
     CHECK(!deliver(workspace, "ai", "124-0"));
     CHECK(fs::is_empty(outside));
-    CHECK(!prepareBusBody(workspace.string(), "ai", "124-2", std::string(kBusAttachmentBytes + 1, 'a'), out, why));
+    // No message is refused for its size (owner, 2026-11-30): a body past the 32 MiB the bus once refused is a file.
+    const std::size_t big = 32 * 1024 * 1024 + 1;
+    CHECK(prepareBusBody(workspace.string(), "ai", "124-2", std::string(big, 'a'), out, why));
+    CHECK(!out.promptBody.empty() && fs::file_size(workspace / out.promptBody) == big);
+}
+// A body staged as it arrived (BusMessage::bodyFile, server/bus_frame.h) is put in place from its file, a buffer at a
+// time: as the AI's attachment, and as the filtered envelope's last field, byte for byte as one held in memory would be.
+void staged(const fs::path& temp) {
+    std::string text;
+    for (std::size_t i = 0; i < 300 * 1024; ++i) text.push_back(static_cast<char>(i * 7 % 251));
+    const auto path = temp / "staged-body";
+    { std::ofstream(path, std::ios::binary) << text; }
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    CHECK(fd >= 0);
+    fs::remove(path);
+    BusMessage msg{"125-0", "writer", "", "a subject", ""};
+    msg.bodyFile = std::make_shared<const BusBodyFile>(fd, text.size());
+    CHECK(msg.bodySize() == text.size());
+
+    const auto workspace = temp / "staged-workspace";
+    fs::create_directory(workspace);
+    BusBody out;
+    std::string why;
+    CHECK(prepareBusBody(workspace.string(), "ai", msg, out, why));
+    CHECK(out.displayBody == "[message.txt (" + std::to_string(text.size()) + " bytes)]");
+    CHECK(!out.promptBody.empty() && readFile(workspace / out.promptBody) == text);
+    const auto first = out.promptBody;
+    CHECK(prepareBusBody(workspace.string(), "ai", msg, out, why) && out.promptBody == first); // a replay: the same file
+    std::string loaded;
+    CHECK(loadBusBody(msg, loaded, why) && loaded == text);
+
+    const auto server = temp / "staged-server";
+    fs::create_directory(server);
+    const int dir = ::open(server.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    CHECK(dir >= 0 && retainFilteredBus(dir, "127.0.0.1:6379", "ai", msg, why));
+    if (dir >= 0) ::close(dir);
+    const auto envelope = server / "bus-filtered" /
+                          sha256Hex(std::string("127.0.0.1:6379") + '\0' + "ai" + '\0' + msg.id) / "envelope.bin";
+    const auto bytes = readFile(envelope);
+    CHECK(bytes.starts_with("NBUS\1"));
+    if (bytes.size() < 5) return;
+    nexus::store::Reader reader({reinterpret_cast<const std::uint8_t*>(bytes.data() + 5), bytes.size() - 5});
+    CHECK(reader.str() == "127.0.0.1:6379" && reader.str() == "ai" && reader.str() == msg.id && reader.str() == msg.from);
+    CHECK(reader.str() == msg.replyTo && reader.str() == msg.subject && reader.str() == text);
+    CHECK(reader.ok() && reader.done());
 }
 } // namespace
 
@@ -139,6 +184,7 @@ int main() {
     fs::create_directory(workspace);
     run(workspace);
     filtered(temp / "server");
+    staged(temp);
     fs::remove_all(temp);
     return failures == 0 ? 0 : 1;
 }

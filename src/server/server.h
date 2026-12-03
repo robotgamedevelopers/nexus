@@ -141,5 +141,7 @@ int status(const Paths& p);
 // history and remote work on the files and the repository directly; reload and restore ask the running server, which
 // decides.
 int config(const Paths& p, const std::vector<std::string>& args);
+// nexus-server home (server/one_home.h): an AI's one home, on this server's machine.
+int home(const Paths& p, const std::vector<std::string>& args);
 
 } // namespace nexus::server

@@ -2,25 +2,25 @@
 
 ## Access to the desktop client
 
-The signed-in operating-system session is sufficient to use Nexus. The desktop client does not add a Touch ID,
+The signed-in operating-system session is sufficient to use nexus. The desktop client does not add a Touch ID,
 password or Windows Hello check. Command-backtick reveals the overlay directly, and `--windowed` opens directly.
 Launching the overlay still shows nothing and takes no focus until its hotkey is pressed.
 
 This is the owner’s 2026-11-26 decision, replacing the earlier mandatory per-client unlock. A live desktop client
 creates no client lock, authenticator, idle-lock timer or session-lock watcher. Sleep, hiding the overlay and idle
-time do not introduce a separate Nexus authentication step. The operating system controls access to its desktop
-session; anyone who can use that session can use Nexus.
+time do not introduce a separate nexus authentication step. The operating system controls access to its desktop
+session; anyone who can use that session can use nexus.
 
 ## Provider accounts
 
-Provider sign-in remains separate. Nexus reuses a saved login and renews it where the provider supports renewal.
+Provider sign-in remains separate. nexus reuses a saved login and renews it where the provider supports renewal.
 An account that needs sign-in still uses the in-app account card and the provider’s browser flow. See
 [accounts](accounts.md) and [secrets](secrets.md) for account selection, cancellation and credential handling.
 Removing the client unlock does not sign an account out or delete its saved login.
 
 ## The server link
 
-The desktop window reaches `nexus-server` through SSH, using the person’s SSH keys and `known_hosts`. The bootstrap
+With the default local server, the desktop window runs the bootstrap on the same machine. On Windows that local server runs in WSL2. When the server is on another machine, SSH authenticates the remote host and login using the person’s SSH configuration. The bootstrap
 hands back a UDP port and session key; mosh then carries the link encrypted and authenticated with that key
 (AES-128-OCB). The session's UDP port is bound on the one address the window sends to (the server's address ssh
 resolves for it, which the bootstrap states as `NEXUS_UDP_ADDRESS`), not on every interface; an address that is not
@@ -42,16 +42,20 @@ lock-screen fixture and is accepted only with `--screenshot`.
 The isolated lock component (`src/client_lock.h`, `src/window_lock.h`), its platform adapters and its model
 (`models/ClientLock.tla`) remain covered by their unit tests and implementation traces. Those tests describe the
 retained component, not a lock enforced by the live desktop client. Release builds still reject the test-only
-stand-in authenticator (`nexus_no_test_authenticator`).
+stand-in authenticator (`nexus_no_test_authenticator`), and `nexus-server builds place` refuses a tree whose program
+(`Nexus.app/Contents/MacOS/Nexus`, `bin/nexus`, `bin/nexus-server`) holds its words, naming `stand-in-authenticator` (the
+words are one list, `cmake/stand_in_markers.cmake`, shared by both checks).
 
 ## GitHub and ssh for an AI
 
 An AI commits in its own home itself. Its `git pull`, `git fetch` and `git push` to any GitHub repository go
 through its driver (`drivers/rpc/nexus_rpc/git_grant.py`): Git's ext transport takes the AI's GitHub URLs to two
-sockets the driver serves, and the driver runs ssh to github.com for each connection, outside the sandbox. The Codex,
-Antigravity, Grok and Muse drivers also serve `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet
-machine in the registry, never this one, or a copy between one and the AI's work directory or tmp, its TMPDIR and `/tmp`, landing at the path given; a
-copy_to makes a missing remote folder) as tools (`broker_tools.py`). All three run on the person's own
+sockets the driver serves, and the driver runs ssh to github.com for each connection, outside the sandbox. Every
+driver also serves a walled AI `nexus_github` (the GitHub CLI) and `nexus_ssh` (a command on a fleet machine in the
+registry, never this one, or a copy between one and the AI's work directory or tmp, its TMPDIR and `/tmp`, landing at the path given; a copy_to makes a missing remote folder) as tools, from one implementation
+(`broker_tools.py`, its tools listed in `broker_tools.json`): the Codex, Antigravity, Grok and Muse drivers in
+process, and the Claude driver by running `broker_tools.py mcp-call` once per call from the build's RPC runtime beside
+it (`drivers/rpc/bin/python`, `drivers/claude/src/broker.ts`). All three run on the person's own
 GitHub login and ssh keys; the AI never reads a key or a token: its sandbox reads `~/.ssh/known_hosts` and
 `~/.ssh/config` but no key in `~/.ssh`, the walled project shell reads nothing of `~/.ssh` (its `ssh`, `scp` and
 `sftp` only name `nexus_ssh`), and `gh` runs only an
@@ -59,5 +63,28 @@ allowlist of commands, subcommands and API endpoints and methods (the work of pu
 releases; never a credential, key, hook, collaborator, secret or setting) and reads no local file but a release's
 files from the AI's home (an `@` argument is a file to gh, so it is refused, except exactly `@me` as the value of
 `--author` or `--assignee`, gh's name for the login). Each call is one `nexus broker:` line in the server
-log. An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
+log.
+
+A `nexus_ssh` run is a job on the machine (`models/SshJob.tla`): the command runs there detached from the ssh
+connection, in a session of its own under `nohup`, and writes its output and then its exit code into
+`~/.nexus-jobs/<job>/` in the remote login's home. The call waits up to its `timeoutSeconds` (default 150, at most 3600)
+and returns the exit code and output when the command finishes in time, or a job ID if it is still running. Use `wait` with that ID to wait again and collect its exit status. The remote job reader takes the last 128 KiB of output. The driver then caps the text shown in a tool result at 64 KiB, including its truncation notice. For a long listing, narrow the command on the remote host or write its result to a file you can retrieve with `copy_from`. Nothing that ends a call (its own seconds, the harness's deadline, a dropped connection, the driver
+stopping) ends the command. A job is removed a day after its exit code was returned, when the next run starts on that
+machine; one whose exit was never returned stays.
+
+An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
+
+### The push guard
+
+The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`
+refuses a push that sends a commit an AI made under a guarded person's address, and each other hook runs the
+repository's own hook of that name. Nexus gives it to every AI by construction, whatever the harness: it is installed
+in one place, `~/.nexus/server/push-guard` (a directory of the server's user that no one else can change, or a link to
+one, holding `git-hooks/`), and the launcher every AI's driver line runs through (`nexus_policy ai-driver`) adds
+`core.hooksPath` naming its `git-hooks` to the driver's environment, after the git settings already there
+(`GIT_CONFIG_COUNT` and its pairs). The Claude driver passes it to Claude's commands; the Codex, Antigravity, Grok and
+Muse drivers give it to the AI's walled shell and to Codex's shell after the GitHub grant's own settings, with the
+guard's directory (its hooks and the programs and rules they run) readable in the wall. With nothing installed there,
+the AI starts as before and the server log says, at each start, that no push guard is installed and where it goes; a
+guard another user owns or could change refuses the start.

@@ -32,10 +32,6 @@ std::string dashboardProblem(const Dashboard& d);
 // with why, when it is malformed or dashboardProblem refuses it.
 bool parseDashboardLine(std::string_view value, Dashboard* out, std::string* why);
 
-// Why `list` is not a list a server sends, or empty when it is: at most kDashboardsMax, each one shown
-// (dashboardProblem), and no name twice.
-std::string dashboardsProblem(const std::vector<Dashboard>& list);
-
 // The address the dashboard page starts at, before the strip holds a tab for each dashboard: the first dashboard of
 // `list` a window can show (dashboardProblem), as its tab would be; empty for none.
 std::string boardAddress(const std::vector<Dashboard>& list);

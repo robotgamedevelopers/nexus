@@ -196,6 +196,11 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 		// The command runs in the first directory it is granted, writable first: the driver's own working directory is the
 		// server's (~/.nexus/server for a service), which no grant may name, so nova-sandbox would refuse every run there.
 		cmd.Dir = grantedDir(cmd.Args)
+		// The root rule (roots.go): a command that acts on /, ~, /Users, /Volumes, /Library, /System or a directory
+		// above the one it runs in is refused before it runs.
+		if why := argvRefusal(runArgv(cmd.Args), runDir(cmd.Dir), runDir(cmd.Dir), homeOf(env), diskRealpath); why != "" {
+			return refuse(errors.New(why))
+		}
 	} else if tool == "fleet" {
 		if err := fleetAllowed(cmd, context); err != nil {
 			return refuse(err)
@@ -208,7 +213,17 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 			return refuse(err)
 		}
 	}
+	// Every time a nova-* command prints is UTC, as the bus's are (Emma, 2026-12-02: nova-go-cache-clean's -0500 beside the
+	// bus's Z made her do the zone arithmetic to line up a delay).
+	// nova-sandbox prints no time, and passes on only the names its --env gives: it gets the environment as before.
 	cmdEnv := commandEnv(env, cmd.Env)
+	if tool != "sandbox" {
+		cmdEnv = append(cmdEnv, "TZ=UTC")
+	}
+	// Its "next:" hints name the nexus_* call, never a nova-* stand-in that refuses (capabilities.NexusHints).
+	hints := &hintFilter{to: out}
+	defer hints.flush()
+	out = hints
 	if tool == "sandbox" {
 		cmdEnv = sandboxEnv(cmdEnv)
 	}

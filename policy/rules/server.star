@@ -1,11 +1,33 @@
 load("server/conversation.star", handle_event = "handle")
 load("server/wall.star", "process_wall")
+load("server/fleet.star", "fleet", "ssh_target")
+load("server/github.star", "github_call", "github_git", "github_release")
+load("server/credentials.star", "credentials")
 
 # The server supplies linked accounts in configuration order and current eligibility.
 def decide(event, context, config):
     if event == "process_wall":
         # What every process this server starts may read and write (server/wall.star, docs/policy.md).
         return process_wall(context, config)
+    if event == "ssh_target":
+        # Where nexus_ssh reaches for a fleet name, from the inventory and the tailnet (server/fleet.star).
+        return ssh_target(context, config)
+    if event == "fleet":
+        # nexus_fleet's read verbs: machines, host, tailnet, rented (server/fleet.star).
+        return fleet(context, config)
+    if event == "github_call":
+        # nexus_github: which gh calls an AI may make, on which repository, and whether each writes (server/github.star).
+        return github_call(context)
+    if event == "github_release":
+        # A release through the repository's own release tool (server/github.star).
+        return github_release(context)
+    if event == "github_git":
+        # What git-connect's clone, fetch or push reaches (server/github.star).
+        return github_git(context)
+    if event == "credentials":
+        # Which GitHub login and ssh key an AI's call runs on, and whether it may run (server/credentials.star,
+        # nexus-config/credentials.json, docs/policy.md "Credentials"); or, with op "show", what each AI is given.
+        return credentials(context)
     if event == "long_turn_seconds":
         # A turn that runs this long wants the person when it ends (an attention mark and a notification); 0: never.
         return config.get("attention", {}).get("long_turn_seconds", 120)
@@ -20,6 +42,10 @@ def decide(event, context, config):
         # (docs/harness-updates.md).
         updates = config.get("harness_updates", {})
         return {"every_seconds": updates.get("every_seconds", 86400), "pins": updates.get("pins", {})}
+    if event == "server_limits":
+        # The server's timers and limits (docs/policy.md, "Server timers and limits"): the keys config.json
+        # "server_limits" names, and only those; the server checks each name and range, and refuses a bad one whole.
+        return config.get("server_limits", {})
     if event == "take_queue":
         # Enter on an empty prompt while the AI works with prompts queued (Glenn, 2026-11-30: "stop what you are doing
         # and read any queued up prompts that you aren't reading yet", and "just to wake up his primary session"): with
@@ -32,6 +58,11 @@ def decide(event, context, config):
         return None
     if event == "model_after_limit":
         return config.get("fable_fallback_model", "opus")
+    if event == "switch_model_after_limit":
+        # Out of Fable on Claude, the session goes on on model_after_limit's model by itself, with a notice and a
+        # notification (Glenn, 2026-12-02: "If you are out of fable on Claude, please automatically switch to opus."
+        # and "(and put up a notification)"). False offers the person the choice instead.
+        return config.get("fable_fallback_auto", True)
     if event == "account_command":
         linked = context["linked"]
         current = context["current"]

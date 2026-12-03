@@ -248,7 +248,7 @@ void signIn() {
     }
 }
 
-// The /account dialog, the /login modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
+// The /account dialog, the /select modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
@@ -260,7 +260,7 @@ void dialogs() {
         }
         {
             Window w(size);
-            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Login));
+            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select));
             w.frames(4);
             CHECK(w.centred("account_modal"));
         }
@@ -289,8 +289,9 @@ void lock() {
     }
 }
 
-// The help sheet (/help): over the whole window, so centred by covering it, edge to edge. Plant: lay it out in the page's
-// column, or beneath the strip.
+// The help popup (/help): a card centred in the whole window, smaller than it, the dim behind it over the whole window
+// edge to edge, the strip included (test_help_overlay.cpp popupOverADimmedWindow). Plant: lay it out in the page's
+// column, or beneath the strip; dim beneath the strip only.
 void help() {
     for (const auto size : kSizes) {
         Window w(size);
@@ -298,7 +299,9 @@ void help() {
         w.frames(4);
         CHECK(w.centred("help"));
         const PrRect b = w.bounds(w.popup("help"));
-        CHECK(b.left <= 0.5f && b.top <= 0.5f && b.right >= size.x - 0.5f && b.bottom >= size.y - 0.5f);
+        CHECK(b.right - b.left < size.x && b.bottom - b.top < size.y);
+        const PrRect dim = w.bounds(w.view.help.layer);
+        CHECK(dim.left <= 0.5f && dim.top <= 0.5f && dim.right >= size.x - 0.5f && dim.bottom >= size.y - 0.5f);
     }
 }
 

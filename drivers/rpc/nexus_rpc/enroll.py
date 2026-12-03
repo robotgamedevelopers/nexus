@@ -603,11 +603,11 @@ class Portal(HTTPServer):
 
 
 PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Sign in to {provider} · Nexus</title>
+<title>Sign in to {provider} · nexus</title>
 <style nonce="{nonce}">:root{{color-scheme:light dark;font:17px Inter,Roboto,system-ui}}
 body{{max-width:32rem;margin:12vh auto;padding:0 1rem}}code{{font-size:1.4em}}input,button{{font:inherit}}
 [hidden]{{display:none}}</style><h1>Sign in to {provider}</h1>
-<p>Nexus account <strong>{account}</strong></p><p id="status" role="status">Waiting for {provider}…</p>
+<p>nexus account <strong>{account}</strong></p><p id="status" role="status">Waiting for {provider}…</p>
 <p id="verify" hidden>Verification code <code id="code"></code></p>
 <p><a id="link" target="_blank" rel="noreferrer noopener" hidden>Open {provider} sign-in</a></p>
 <form id="reply" hidden><label>Authorization code <input id="input" type="password" maxlength="2048"
@@ -639,11 +639,11 @@ async function refresh() {{
   find('code').textContent = s.code;
   find('reply').hidden = !s.input;
   complete = s.phase === 'signed-in' || s.phase === 'failed';
-  status(s.phase === 'signed-in' ? 'Signed in. Return to Nexus.' :
-    s.phase === 'failed' ? 'Sign-in ended. Return to Nexus to try again.' :
+  status(s.phase === 'signed-in' ? 'Signed in. Return to nexus.' :
+    s.phase === 'failed' ? 'Sign-in ended. Return to nexus to try again.' :
     s.phase === 'saving' ? 'Finishing sign-in…' :
     s.url ? 'Complete sign-in with {provider}.' : 'Waiting for {provider}…');
- }} catch {{ complete = true; status('Sign-in closed. Return to Nexus.'); }}
+ }} catch {{ complete = true; status('Sign-in closed. Return to nexus.'); }}
  if (!complete) setTimeout(refresh, 600);
 }}
 find('reply').addEventListener('submit', async e => {{

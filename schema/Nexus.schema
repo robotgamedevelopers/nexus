@@ -112,6 +112,10 @@ table EntryChange
     // A notice that answers the person's own command or act (/info, /usage, a setting, a refusal): hide mode shows it.
     // Absent, as an older server leaves it: an ordinary notice.
     answer bool
+    // An AI entry whose text goes on the AI's text block of the AI entry before it, cut there when a message was taken
+    // into the turn mid-block or at the entry limit: the window draws the two as one text (docs/formats.md). Absent, as
+    // an older server leaves it: an entry of its own.
+    continues bool
 }
 
 // One session of a sessions diff. Unchanged (`changed` false): the state diffed from holds it as it is, and nothing
@@ -149,6 +153,10 @@ table SessionChange
     // label, else its name, resolved by the server (Hub::setCredits); sent only while `out_of_credits`. Absent, as an
     // older server leaves it: the bubble says "Out of credits" alone.
     credits_account  *string
+    // The primary conversation's AI's own name (setup --name, the drivers file's primary-name; docs/accounts.md, "An
+    // AI's name"), which its tab shows; projected for windows only, never stored. Absent, as an older server leaves it
+    // and when the AI gave none: the tab shows its harness's product, "Claude", "ChatGPT", "Gemini", "Grok" or "Muse".
+    primary_name     *string
 }
 
 // An open secret request as every window that can take one receives it (sync/secrets.h): its id, its account, the file

@@ -47,8 +47,20 @@ func how(row port) string {
 	if row.Status == "pending" || row.Nexus == "" {
 		return "not a tool (" + row.Scope + ")"
 	}
-	call, _, _ := strings.Cut(row.Nexus, ";")
-	return strings.TrimSpace(call)
+	// Cut at the first ";" outside parentheses: one inside them is the explanation's own, and a cut there left the line
+	// with an open parenthesis (Emma, 2026-12-02: "inventory: nexus_registry inventory (the fleet's registry").
+	depth := 0
+	for i, c := range row.Nexus {
+		switch {
+		case c == '(':
+			depth++
+		case c == ')' && depth > 0:
+			depth--
+		case c == ';' && depth == 0:
+			return strings.TrimSpace(row.Nexus[:i])
+		}
+	}
+	return strings.TrimSpace(row.Nexus)
 }
 
 // liveManual is how to read a family's manual that is not bundled, from the tool that runs it.
@@ -70,7 +82,7 @@ func family(all []port, tool string) string {
 	return out.String()
 }
 
-const intro = `Nexus tools: every nova-tools and nova-sprint verb, by family, and the nexus_* MCP tool that runs it.
+const intro = `nexus tools: every nova-tools and nova-sprint verb, by family, and the nexus_* MCP tool that runs it.
 Call the tool named with "action" set to the verb and the rest of the command line in "args" where the tool takes them
 (nexus_fleet {"action":"rented"}, nexus_sprint {"action":"take","args":["c1@2"]}, nexus_registry {"args":["machine","list"]}).
 A family's manual: nexus_tools {"action":"help","tool":"<family>"}; one verb's: add "name":"<verb>".
@@ -119,7 +131,7 @@ func help(tool, name string) (string, error) {
 		if manual != "" && !strings.HasSuffix(manual, "\n") {
 			manual += "\n"
 		}
-		return manual + "\nIn Nexus:\n" + family(all, tool), nil
+		return manual + "\nIn nexus:\n" + family(all, tool), nil
 	}
 	if manual, ok := books[tool][name]; ok {
 		return manual, nil

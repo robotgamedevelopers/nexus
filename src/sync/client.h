@@ -67,11 +67,6 @@ bool takePrompt(Model& model, std::size_t i, std::size_t limit, std::string* tex
 // applied has held a session of its AI yet (the window then sends nothing from it; its draft stays).
 SessionId sessionOf(const Model& model, std::size_t i, const Mirror& mirror);
 
-// The AIs whose session a window ensures (ActionKind::Ensure): one per AI tab, in the tabs' order. The server
-// makes a session only for an AI that has none. The window ensures each AI's as its tab is added
-// (applyAIs).
-std::vector<std::string> aisToEnsure(const Model& model);
-
 // A name the window shows as an AI's tab and saves in its tab order: the server's own rule for an AI's name
 // (accounts::isName: 1 to 64 letters, digits, '-', '_' or '.', not starting with '.' or '-'), so no control character,
 // no newline and nothing a label or a line of a saved file cannot hold.

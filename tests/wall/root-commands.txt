@@ -1,0 +1,75 @@
+# The root rule's shared corpus (docs/policy.md, "No command acts on a root"): every port of the rule answers every
+# case, the Claude driver's hook (drivers/claude/src/roots.ts), project_shell (drivers/rpc/nexus_rpc/roots.py) and
+# nexus_sandbox (tools/nova/roots.go), and each harness refuses a case it does not answer.
+#
+# A row is `<verdict> <cwd> <command>`, the fields split on the first two tabs. verdict is refuse or allow. cwd is
+# where the command starts: AI is the AI's own directory, /home/person/NexusWorkspaces/ai, SUB a directory two
+# levels inside it, AI/work/bench; anything else is an absolute path. HOME is /home/person. No path is looked up on
+# disk: each case resolves by its spelling alone (`..`, `~`, $HOME, the /System/Volumes/Data firmlink).
+refuse	AI	find / -name tla2tools.jar -maxdepth 5
+refuse	AI	find / -name x
+refuse	AI	find ~
+refuse	AI	find ~ -name '*.jar'
+refuse	AI	find $HOME -type f
+refuse	AI	find ${HOME}/ -type f
+refuse	SUB	find ../../../.. -name x
+refuse	SUB	find ../../.. -name x
+refuse	AI	cd / && find .
+refuse	AI	cd /; ls
+refuse	AI	cd
+refuse	AI	cd ~ && ls
+refuse	AI	ls /
+refuse	AI	ls -la /
+refuse	AI	ls -R /
+refuse	AI	du -sh /
+refuse	AI	stat /
+refuse	AI	chmod -R 755 /
+refuse	AI	rm -rf /
+refuse	AI	tar czf /tmp/all.tgz /
+refuse	AI	rsync -a / /tmp/copy
+refuse	AI	cp -R / /tmp/copy
+refuse	AI	ls /*
+refuse	AI	ls /Users
+refuse	AI	ls /Users/*/Music
+refuse	AI	ls /Volumes
+refuse	AI	ls /Volumes/
+refuse	AI	find /Library -name x
+refuse	AI	ls /System
+refuse	AI	ls /System/Volumes/Data
+refuse	AI	find /System/Volumes/Data/home/person -name x
+refuse	AI	ls ~/
+refuse	AI	ls /home/person
+refuse	AI	ls /home/person/NexusWorkspaces
+refuse	AI	ls ..
+refuse	AI	ls ../..
+refuse	AI	mdfind tla2tools.jar
+refuse	AI	mdfind -onlyin . x
+refuse	AI	echo start; find / -name x 2>/dev/null | head -2
+refuse	AI	go test ./... && find / -name tla2tools.jar -maxdepth 5 2>/dev/null | head -2
+refuse	AI	(cd / && ls)
+refuse	AI	tar --directory=/ -cf /tmp/x.tar .
+refuse	AI	ls /./
+refuse	AI	ls //
+refuse	AI	ls /tmp/../
+refuse	/	ls
+refuse	/home/person	git status
+allow	AI	ls
+allow	AI	find . -name '*.go'
+allow	SUB	find ../.. -name x
+allow	SUB	ls ..
+allow	AI	ls /usr/bin
+allow	AI	ls /opt/homebrew/share
+allow	AI	cat /etc/hosts
+allow	AI	ls /tmp
+allow	AI	cd /tmp && ls
+allow	AI	git commit -m "fix / and ~ in the docs"
+allow	AI	grep -rn "/Users" .
+allow	AI	sed -e 's/a/b/' file
+allow	AI	awk -F/ '{print $1}' file
+allow	AI	echo done > /dev/null
+allow	AI	command -v java
+allow	AI	ls /opt/homebrew/opt/openjdk/libexec
+allow	AI	cat <<'EOF' > notes.txt
+allow	AI	go build -o /tmp/bin/x ./cmd/x
+allow	AI	ls ~/NexusWorkspaces/ai
+allow	AI	ls /home/person/NexusWorkspaces/ai/work

@@ -61,6 +61,30 @@ function autoMemory(o: WallOptions, dir: string): unknown {
     return typeof s === 'object' ? s.autoMemoryDirectory : undefined;
 }
 
+// No memory (docs/one-home.md): with --no-memory Claude's auto-memory is off, no directory is given, and the wall
+// opens none; --no-memory with --memory-dir is refused, never guessed.
+void test('memory off: no directory, auto-memory off, nothing opened', () => {
+    const { home, cwd } = machine();
+    const ready = prepare(['--account', 'a', '--cwd', cwd, '--limit', 'cwd', '--no-memory'], (p) => existsSync(p),
+        (name) => accountOf(home, name), () => undefined, undefined,
+        { home, platform: process.platform, realpath: (p) => realpathSync(p) });
+    assert.ok(!('refusal' in ready), JSON.stringify(ready));
+    assert.ok(ready.args.noMemory === true && ready.args.memoryDir === undefined);
+    const options = wallOptions(ready.account, home, ready.args.cwd, () => undefined, 1, kPath, { hook: true }, true,
+        [], [], [], undefined);
+    const s = withMemory(options.settings, undefined, true);
+    assert.ok(typeof s === 'object' && s.autoMemoryEnabled === false && s.autoMemoryDirectory === undefined);
+    const made = withMemory(undefined, '/m', true);
+    assert.ok(typeof made === 'object' && made.autoMemoryDirectory === undefined, 'off wins over a directory');
+    assert.equal(existsSync(defaultMemoryDir(home, 'a')), false, 'no memory directory made');
+    assert.throws(() => withMemory('/settings.json', undefined, true));
+    for (const argv of [['--no-memory', '--memory-dir', '/m'], ['--memory-dir', '/m', '--no-memory']]) {
+        const r = parseArguments(['--account', 'a', '--cwd', cwd, ...argv]);
+        assert.ok('error' in r && r.error.includes('--no-memory and --memory-dir'), argv.join(' '));
+    }
+    assert.equal(withMemory(undefined, undefined, false), undefined, 'neither: as before');
+});
+
 // The gap this closes (2026-12-01): an AI woke on another account to an empty memory, because Claude kept it under the
 // account's own state (harness/claude/<account>/projects/<directory>/memory). Now the memory is the AI's: what it
 // wrote on one account is what it reads on the next, from the one directory, limited or not.
@@ -245,7 +269,7 @@ void test('the check refuses a named memory directory that is not there, and mak
         realpath: (p) => p, listDir: () => undefined,
         exists: (p) => p === '/n/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude' || p === '/kept/memory',
         executable: () => undefined, readGrant: () => ({ mode: 0o600, text: '' }),
-        runVersion: () => Promise.resolve({ status: 0 }),
+        runVersion: () => Promise.resolve({ status: 0 }), tools: () => Promise.resolve([]),
     };
     const find = (): Account => accountOf('/Users/person', 'main');
     const run = (memory: string) => checkStart(['--account', 'main', '--cwd', '/work', '--memory-dir', memory, '--check'],

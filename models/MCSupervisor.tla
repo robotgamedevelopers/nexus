@@ -16,6 +16,10 @@ NoRecovering == FALSE
 \* WSupOwedWorkLost.cfg).
 NoKeepsOwedWork == FALSE
 
+\* For the witness of the server's stop of a turn that leaves the AI untold (`LimitStopTells <- NoLimitStopTells`:
+\* WSupLimitStopUntold.cfg).
+NoLimitStopTells == FALSE
+
 \* For the witness of the server's prompt shown as the person's entry (`ShowsSystemPrompt <- YesShowsSystemPrompt`:
 \* WSupResumeAsPerson.cfg).
 YesShowsSystemPrompt == TRUE
@@ -34,6 +38,8 @@ OneLimit == 1
 \* beside SettlesOdd.
 AILive == Settles /\ AbsentEnds
 SettlesEvenAbsentEnds == SettlesEven /\ AbsentEnds
+\* For the witness of a rate limit owed a recovery (`OwesThrottle <- YesOwesThrottle`: WSupThrottleRecovers.cfg).
+YesOwesThrottle == TRUE
 
 \* For the witness of a stale driver never retired (`RetiresStale <- NoRetiresStale`: WSupStaleNeverRetired.cfg).
 NoRetiresStale == FALSE

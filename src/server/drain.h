@@ -32,7 +32,8 @@ constexpr int kDrainExit = 75;
 // Default bound on how long a draining server waits for its work to end before it withdraws the drain (10 minutes).
 constexpr std::uint64_t kDrainMs = 10 * 60 * 1000;
 
-// Environment seam for functional tests to shorten a server's drain deadline (milliseconds).
+// A test seam: shortens a draining server's deadline (milliseconds), read only by the test build (server/test_seams.h)
+// and the handover tests' own fake build; the shipped program never reads it.
 constexpr const char* kDrainLimitVariable = "NEXUS_DRAIN_MS";
 
 // What a server does at a pass of its loop: serve on, exit for the handover, or withdraw the drain.

@@ -1,9 +1,9 @@
 # Formats across versions
 
-A window and `nexus-server` never have to be the same version, and a server reads every store an older one left.
+The window and server negotiate a wire format at connection time. Different build versions can connect when each accepts the other’s format. For example, the current window requires a server that understands format 6 or later. Store compatibility is checked separately when the server opens its data.
 This page is the whole scheme. The code is `src/sync/formats.h` (the numbers, the Hello, the refusals),
 `src/sync/sessions.cpp` and `src/sync/actions.cpp` (what a diff says, the same in every format), `src/sync/codec.h`
-(the codecs: `tables_codec.cpp` for format 4, `legacy_codec.cpp` for 1 to 3), `src/link/bootstrap.h` and
+(the codecs: `tables_codec.cpp` and `tables_actions.cpp`, schema's tables, for every format from 6 on), `src/link/bootstrap.h` and
 `src/server/server.cpp` (the agreement on connect), and `src/store/store.cpp` (the store).
 
 ## The rule
@@ -36,8 +36,20 @@ cannot read what the current one writes is refused as current: `docs/builds.md`,
 | 3 | Format 2, then the open secret requests after the sessions (`docs/secrets.md`): a count, then each request framed by its length (its id, account, what is asked, the asker's session, the asker's AI, the asker's reason). The list is always written (count 0 for none), so a diff cut short before it is refused. Anything after a request's known fields, and after the list, is skipped. The actions up are framed from 3, with the secret dialog's answer (15) and cancel (16). A window of 2 receives no requests, and the server counts it as unable to take one; a secret action, which 2 cannot carry, is written as a stop naming session 0, refused by every server. |
 | 4 | schema's variable tables (`schema/Nexus.schema`): the state is a `SessionsDiff` and the actions an `ActionsDiff`, written and read by the generated code. Every field, enum value and union arm rides under the hash of its name, so rules 1 to 3 hold by construction: a field a reader does not know is skipped, an enum value it does not know reads None, and both are counted (`TableReport.unknown`), which the window logs when the count changes, for the state it receives. The server logs no such count: mosh hands it the actions re-encoded from those it kept, where an unknown field is already gone, and it refuses an unknown action kind with its reason instead. None reads as the plainest thing known: an entry kind as a Notice, an activity as Busy, an action kind as unknown (which the server refuses alone, never the link). It says the same as format 3. |
 | 5 | Format 4's tables with the in-app sign-in added (`docs/secrets.md` "Sign-in"): `SessionsDiff.signins`, the live sign-in flows as each window sees them (`SignInOffer`: its id, account, provider, the claim token of the window holding it or `*` to every other window, the server's host name, and its URL, set only in the holder's state), and the action kinds `SignInClaim`, `SignInOpened` and `SignInCallback`. A format 4 reader reads through all of it (rule 1: the field skipped and counted, the kinds read as unknown and refused alone), but a format 4 window would never act on a flow, so the server must know which windows do: that is why this is a new number rather than an added field. The server reads whether a window acts on flows at all from the window's Hello (the link's format, the older of the two protos) and nothing else; whether a window can take a pasted code, a later addition within format 5, it reads from that window's claim (`Action.pastes_code`, below). It writes `signins` only on a link of 5 or later, takes the three kinds only from one, and while no linked window is of 5 or later it asks for a claude account's login by a paste instead (`docs/secrets.md` "Versions"). The typed `SignOut` action adds an account name and session check on links of format 5 or later. Earlier servers on format 5 count the unfamiliar action as unknown. The hand-written codecs of 1 to 3 carry no sign-in. |
-| 6 | Format 5 without bus message folds: `SessionChange.folds`, the table `Fold` and the action kind `SetFold` are gone (below). No byte is added, and a reader of 5 reads 6 (no folds: every message shows whole), and a reader of 6 reads 5 (the folds skipped and counted, a `SetFold` refused alone as an unknown kind). The number marks where folds left the wire, so a link's format and the builds' `formats` files say whether its ends still speak of folds; a server of 6 states `min_peer` 1 and serves every older window, at that window's format. Every server of 6 was built after the last action kind a window sends (`TakeQueue`), so 6 is also the first format whose server carries out every one (`sync::kActsFormat`): the kinds added within 5 (`SignOut`'s account, `ResolveLimit`, `SignInCancel`, `SignInCode`, `Close`, `View`, `TakeQueue`), which a server of 5 from before them read as unknown, counted and dropped while the window went on as if they took (a closed session, attention marks, a queue taken). A window that names schema's build version in its Hello (`Hello.schema`, below) states `min_peer` 6 (`sync::kOldestServer`), so a server below 6 is refused by the window, and by every server from Hello on (its own check of the window's `min_peer`), in one line that says to update nexus-server. No number moved for that floor or for `Hello.schema`: both read through (rule 5). |
-| 7 | Format 6 with a changed queue sent by what changed: `SessionChange.queue_skip` and `queue_keep` name the run of the queue the window holds that the new queue keeps (its index, from 0, and how many), and `queue` carries only the prompts after it. A prompt taken, prompts added, or both, then cost only the prompts added, and a queue longer than one frame reaches the window over several (below, "A queue in frames"). A reader of 6 would skip the two fields and take `queue` for the whole queue, so this is a new number: the server writes them only on a link of 7 or later, and on an older link a changed queue goes whole as before. Both 0 (absent, as a writer of 6 leaves them) means `queue` is the whole queue, so a reader of 7 reads 6 unchanged; `min_peer` stays 1. |
+| 6 | Format 5 without bus message folds: `SessionChange.folds`, the table `Fold` and the action kind `SetFold` are gone (below). No byte is added, and a reader of 5 reads 6 (no folds: every message shows whole), and a reader of 6 reads 5 (the folds skipped and counted, a `SetFold` refused alone as an unknown kind). The number marks where folds left the wire, so a link's format and the builds' `formats` files say whether its ends still speak of folds; a server of 6 stated `min_peer` 1 and served every older window, at that window's format, until the floor rose to 6 (below, "Formats 1 to 5, retired"). Every server of 6 was built after the last action kind a window sends (`TakeQueue`), so 6 is also the first format whose server carries out every one (`sync::kActsFormat`): the kinds added within 5 (`SignOut`'s account, `ResolveLimit`, `SignInCancel`, `SignInCode`, `Close`, `View`, `TakeQueue`), which a server of 5 from before them read as unknown, counted and dropped while the window went on as if they took (a closed session, attention marks, a queue taken). A window that names schema's build version in its Hello (`Hello.schema`, below) states `min_peer` 6 (`sync::kOldestServer`), so a server below 6 is refused by the window, and by every server from Hello on (its own check of the window's `min_peer`), in one line that says to update nexus-server. No number moved for that floor or for `Hello.schema`: both read through (rule 5). |
+| 7 | Format 6 with a changed queue sent by what changed: `SessionChange.queue_skip` and `queue_keep` name the run of the queue the window holds that the new queue keeps (its index, from 0, and how many), and `queue` carries only the prompts after it. A prompt taken, prompts added, or both, then cost only the prompts added, and a queue longer than one frame reaches the window over several (below, "A queue in frames"). A reader of 6 would skip the two fields and take `queue` for the whole queue, so this is a new number: the server writes them only on a link of 7 or later, and on an older link a changed queue goes whole as before. Both 0 (absent, as a writer of 6 leaves them) means `queue` is the whole queue, so a reader of 7 reads 6 unchanged; `min_peer` stays 6. |
+
+Formats 1 to 5, retired (2026-12-01). A server states `min_peer` 6 (`sync::kMinPeer`, which is `kActsFormat`) and
+refuses a window whose Hello states a format below 6, or that states none (a window from before formats), with one
+line: "This window is too old for nexus-server (it reads state format N, and the server sends 6 or later): update
+nexus." The window shows it as the session's problem and stops asking. Every window of 6 or later already refused a
+server below 6 (`kOldestServer`), so no pair of 6 or later that linked before stops linking. The codecs of 1 to 3
+(`legacy_codec.cpp`), the gates on 3, 4 and 5 in the tables codecs, the wire readers of 4 and 5 (`tests/wire/prev`,
+`tests/wire/main5`) and the fixtures main wrote at 1 and 5 are gone, and `readStateFile` refuses a state file older
+than 6. What stays is what a live server swap needs: a window of one release linked to the server of the next
+(`models/Hello.tla` `SwapLinks`), the read-through between 6 and 7 (`kQueueRunFormat`), and this build against a
+later schema, both ways (`tests/wire/next`). The rows above, and the notes below on what an older link carried, are
+history.
 
 An account switch is a durable Notice whose text includes the destination address and label as they were when
 the switch succeeded. `EntryChange.account_email_end` and `StoreEntry.account_email_end` mark the byte just
@@ -76,8 +88,8 @@ later field goes after them.
   Both are out of `schema/Nexus.schema`. A window of 5 that sends `SetFold` to a server of 6: the kind reads None,
   an unknown action, which the server counts and refuses alone, saying so in its log; the window shows the message
   whole either way. A server of 5 that sends folds to a window of 6: the field is skipped and counted (rule 1),
-  and nothing folds. A fold never reached the store, so no store format changes (`sync_unit`
-  `folds_from_format_5`, against `tests/sync/fixtures/main-5-*`, bytes main wrote at format 5).
+  and nothing folds. A fold never reached the store, so no store format changes. Since 2026-12-01 neither mix links
+  (format 5 is below the floor).
 - A format 1 link carries a Tool entry as an AI entry (the line's text unchanged) and no activity.
 - Absent secret requests (a link of format 2 or older): **none**. A window with none shows no dialog and sends no secret
   action; the server, which knows the link's format, never offers that window a request.
@@ -95,8 +107,8 @@ later field goes after them.
   needed a new number (that server had to know, before any claim, which windows read flows at all). Each mix of
   versions ends in a plain line, never a silent wait for the flow's deadline:
   - An earlier window on this server: its claim of an Antigravity flow reads `pastes_code` false, and the server
-    refuses it with a line in that session ("... signs in with a code pasted into Nexus, which this window cannot
-    take. Update this Nexus window, ..."); the flow stays needed, for an updated window to claim.
+    refuses it with a line in that session ("... signs in with a code pasted into nexus, which this window cannot
+    take. Update this nexus window, ..."); the flow stays needed, for an updated window to claim.
   - This window on an earlier server: that server still offers its private loopback page for an Antigravity flow. A
     window on the server's machine opens it as before; one on another machine opens nothing and says "nexus-server is
     too old to sign in to <account> from another machine", and that a window on the server's machine can press Sign
@@ -104,8 +116,6 @@ later field goes after them.
   - An earlier server would read `SignInCode` as unknown and refuse it alone; the window never sends one there, since
     it asks for a code only when `code_wanted` is set.
 
-  The legacy codecs carry none of it. `nexus_versions_test` `paste` reads this build's bytes with main's format 5
-  reader (`tests/wire/main5`, the schema as it shipped before these fields) and main's bytes with this build's.
 - Absent instance (a server from before instances, or a format 1 link): **none**, empty. The window groups the session
   by its AI alone; the server, which holds the AI's instances, settles an empty instance to the AI's
   default instance (its first) and says so in a notice, so an empty one never decides where a driver runs.
@@ -167,7 +177,7 @@ bytes crafted as many tiny elements load into ten times or more, and those are w
 
 A Hello (`schema/Nexus.schema`) is three numbers: `proto`, the protocol an end speaks (its state format, 6 today);
 `min_peer`, the oldest protocol of the other end it still works with (a window of this build: 6, the first whose server
-carries out all it sends; a server: 1, every window); and `schema`, schema's build version of `schema/Nexus.schema` as
+carries out all it sends; a server: 6, `kMinPeer`, since 2026-12-01; 1 before); and `schema`, schema's build version of `schema/Nexus.schema` as
 that end was built from it (`sync::kSchemaBuild`, the generated `nexuswire::BuildVersion`; absent, 0, from an end
 before it). It travels as lowercase hex of its table bytes, so a later version can add to it like any table.
 
@@ -194,7 +204,7 @@ its cause in the log.
    window refused or the server did (the server's `ERROR` line reaches the window through `nexus-server new`, and
    `sync::refusalIn` takes the sentence out of it). A refusal that says to update nexus-server keeps the window asking,
    so it links by itself once the server is updated; one that says to update the window ends its attempts.
-   `models/Hello.tla` models the decision (`NoSilentDrop`, `NamesOlder`, `NeededOnly`), bound to the code by
+   `models/Hello.tla` models the decision (`NoSilentDrop`, `NamesOlder`, `NeededOnly`, `SwapLinks`), bound to the code by
    `tests/sync/hello_walk.cpp` and `HelloTrace.tla`; `sync_unit_formats` and `disconnected_unit` test it.
 5. Both ends then read and write the state and the actions in `m`.
 
@@ -247,12 +257,17 @@ server's state is.
 - Absent instance: **the AI's default instance**, settled at the server's start with a notice, as above.
 - An interrupted request may append a continuation to the driver record or session snapshot. Tag `0xA3` introduces the original prompt (`str`), the exhausted account names (`u32` count, then each `str`), and a model-limit decision pending (`u8`). No tag means no outstanding continuation. Its transcript effects and turn boundary commit together. An open turn on recovery may already have executed, so the server cuts it. A checkpoint between turns can safely continue.
 - The AI was working when the driver record was committed (a turn open, or background agents its driver reports): tag
-  `0xA6`, no payload, last in a SetDriver change (after `0xA3`'s continuation when there is one) and last in a
+  `0xA6`, no payload, in a SetDriver change (after `0xA3`'s continuation when there is one) and in a
   session's snapshot frame (after `0xA5`). No tag means not working, as in every older record. The server keeps the mark
   as it was while it stops, and the next server sends each marked session `The session was interrupted. Please
   continue` as a system prompt, which no transcript entry shows (Glenn, 2026-11-30), clearing the mark in the
   same step (`models/ResumeInterrupted.tla`). An older reader skips the tag, as it skips any trailing extension, and
   loses nothing before it.
+- A native goal command waiting for Codex, or an open goal command, adds the optional trailing tag `0xA7` to the
+  driver change or snapshot. Its payload is an open-command flag (`u8`), then the count (`u32`) and sorted zero-based
+  positions (`u32`) of marked waiting prompts. While the held queue contains goal commands, tag `0xA8` follows with
+  their count and sorted zero-based positions (all `u32`). Identical neighboring prompts can have different origins.
+  Absent `0xA7`, every prompt is ordinary input. Absent `0xA8`, every held prompt is ordinary input.
 - Absent summary flag: **none owed**. An absent session account means the owner of the harness ID is unknown.
   The server starts a new harness session and provides recent transcript entries on its first send. An explicitly
   empty account identifies the accountless harness. A known account may resume in the same working directory,
@@ -278,12 +293,11 @@ server's state is.
 - It is refused only when its reader byte names a format later than this build reads. The message names the store,
   the record and both formats, and says to run the newer nexus-server. `Store::inspect_readers` (`nexus-server store
   check --for <hash>`, `builds back`, and write-downgrading `builds current`) scans the snapshot's and journal records'
-  reader bytes under the store's shared lock without mutating anything on disk (`models/migration/Migration.tla`).
-- A server layout from before `~/.nexus/server` existed (`~/.nexus/{store,drivers,config,server.log}` and a stale
-  `~/.nexus/server.sock`) moves once into `~/.nexus/server` at startup (`src/server/migration.cpp`), under
-  `~/.nexus/server`'s exclusive `flock`: refusing while an old server answers on `~/.nexus/server.sock` or holds
-  `~/.nexus/store`, refusing rather than overwriting a populated `~/.nexus/server/store` or differing `drivers`/`config`,
-  and recording `.migrating` synced before copying so any kill or crash resumes cleanly without losing or tearing a file.
+  reader bytes under the store's shared lock without mutating anything on disk (`models/rollback/Rollback.tla`).
+- A server layout from before `~/.nexus/server` existed (`~/.nexus/{store,drivers,config,server.log,server.sock}`, or a
+  `~/.nexus/server/.migrating` left by a cut move) is refused at startup, never moved (`server/home.h`
+  `oldLayoutRefusal`): the server exits `1` naming each path found, and says to start nexus 0.2.17 or older once (it
+  moves the layout) or to move those files into `~/.nexus/server` by hand. Releases up to 0.2.17 moved it once.
 
 ### One writer: the store's lock
 
@@ -420,25 +434,22 @@ directory moved or renamed under its server, any of them killed at any point, an
 
 ## The fixtures
 
-Today's main formats are fixed as bytes that main's own code wrote, not as bytes this build claims main would write:
+The store's main format is fixed as bytes that main's own code wrote, not as bytes this build claims main would write:
+`tests/store/fixtures/main_store.h`, from `tests/store/fixtures/main_store_fixture.cpp`, which says how to build it
+against a worktree of main at 50565c6. The state fixtures main wrote at formats 1 and 5 went with those formats
+(2026-12-01); `tests/window/fixtures/busy.state` is at format 7.
 
-- `tests/sync/fixtures/main-state-1.init` and `.grow`, from `tests/sync/fixtures/main_state_fixture.cpp`;
-- `tests/store/fixtures/main_store.h`, from `tests/store/fixtures/main_store_fixture.cpp`.
-
-Each generator says how to build it against a worktree of main at 50565c6. `sync_unit` (`state_format_1_from_main`,
-`state_format_2_reads_later_formats`, `state_files`, `link_formats_agree`), `store_unit_formats`,
-`durable_unit_kinds` and `link_e2e_older_server` check the rules above; `sync_unit` `sessions_instance_appended` and
-`store_unit_instance` check the appended fields both ways. `wire_unit_nexus_sessions`, `wire_unit_nexus_actions` and
-`wire_unit_nexus_hello` check format 4 and the Hello both ways against a later version; `wire_unit_nexus_signin`
-checks format 5 both ways against format 4 as it shipped (`tests/wire/prev/NexusPrev.schema`, frozen): the link of 4
-from the two Hellos, on which no window acts on a sign-in; the flows' field skipped and counted by a format 4 window;
-the sign-in kinds read as None by a format 4 server, and written on a link of 4 as a stop naming session 0; and
-`signin_unit_hub_older` the paste asked for while only such windows are linked; `sync_unit` `hello_min_peer`,
+`sync_unit` (`state_files`, `link_formats_agree`, `hello_min_peer`), `sync_unit_formats` (`wire_version_old_window_refused`:
+formats 0 to 5 refused, in one line naming the window), `link_unit` and `link_e2e_loopback` (a window of no format
+refused on a live server), `store_unit_formats`, `durable_unit_kinds` and `link_e2e_older_server` check the rules
+above; `sync_unit` `sessions_instance_appended` and `store_unit_instance` check the appended fields both ways.
+`wire_unit_nexus_sessions`, `wire_unit_nexus_actions`, `wire_unit_nexus_bus` and `wire_unit_nexus_hello` check this
+build and the Hello both ways against a later version (`tests/wire/next`); `sync_unit`
 `sessions_unknown_kind_is_a_notice`, `sessions_text_not_utf8` and `sessions_growth_across_a_split_character` check
-the refusal, the unknown kind and the text rule; `format4_read_caps` the two caps at their boundaries; and
-`format4_read_fuzz` thousands of damaged diffs (fixed seeds; from format 5 the sessions diffs carry sign-in flows, a
-URL among them, and the actions every kind, a sign-in callback's query among them), each read taken or refused as BadDiff alone, a refused
-one leaving the state as it was, a taken one writing back out the same.
+the unknown kind and the text rule; `format4_read_caps` the two caps at their boundaries; and
+`format4_read_fuzz` thousands of damaged diffs (fixed seeds; the sessions diffs carry sign-in flows, a URL among
+them, and the actions every kind, a sign-in callback's query among them), each read taken or refused as BadDiff
+alone, a refused one leaving the state as it was, a taken one writing back out the same.
 
 ## Moving to schema
 
@@ -450,8 +461,8 @@ compiler is pinned to one exact commit in `cmake/schema.cmake` (its table wire i
 `schema/tables.baseline` refuses an edit that would change what stored bytes mean. CI regenerates the code at the pin
 and fails on any difference (`schema-generated`). `wire_unit_versions` proves the requirement: a later version that adds
 a field, an enum value and a union arm (`tests/wire/next/NexusNext.schema`) and this one read each other's bytes both
-ways. Step 2 is in: the state and the actions are on the tables from format 4 (the hand-written codecs stay for links
-of 1 to 3, so an older end still works), and the Hello replaces the old floors. The store is next; its record and
+ways. Step 2 is in: the state and the actions are on the tables from format 4 (the hand-written codecs of 1 to 3 stayed
+until 2026-12-01, when the floor rose to 6), and the Hello replaces the old floors. The store is next; its record and
 snapshot formats above are unchanged.
 
 A rename is `| was = "<first name>"` (schema's §5): the id stays the hash of the first name, so the bytes do not move
@@ -460,7 +471,7 @@ and every reader, older or newer, reads the renamed field as before. When nexus 
 became `ai_name`, `ais`, `ais_known`, `ais_sent`, `AI` and `AddAI` this way; `schema/tables.baseline` records each
 first name, and `wire_unit_versions` and the fixtures of main's formats read them both ways unchanged.
 
-Encode and decode on the link thread, never the window's frame thread (`tests/sync/wire_bench`, release build, mean of
+Encode and decode on the link thread, never the window's frame thread ([the wire benchmark](../tests/sync/wire_bench.cpp), release build, mean of
 one): a typical frame's diff (one open entry grown by 120 bytes, 404 bytes) 0.023 ms to encode and 0.002 ms to
 decode; a first state of sixteen sessions of sixteen 1 KiB entries (267 KB) 0.18 ms and 0.26 ms; eight 200-byte sends
 up 0.023 ms and 0.003 ms. Format 3 is faster per message (0.001 ms for the typical diff), and every one is far inside
@@ -487,8 +498,7 @@ received credential is still stored before a later explicit sign-out.
 
 ### Session goals
 
-`SessionInfo.goal` and `goal_next_ms` are appended table fields. Empty text means inactive; the deadline is server
-wall-clock milliseconds. Old readers skip them and old writers default to no goal. The store appends optional tag
+`SessionInfo.goal` and `goal_next_ms` are appended table fields. Empty text means inactive. For a [text reminder](goals.md#the-goal-on-the-server), the deadline is in server wall-clock milliseconds. A native goal has a zero deadline even while its objective is active. Old readers skip them and old writers default to no goal. The store appends optional tag
 `0xA4`, a length-prefixed goal string and a uint64 deadline after its existing info extensions, in both framed info
 changes and snapshots. Default inactive goals omit the tail, preserving old bytes. Goal and turn admission commit
 together. Older servers do not execute goals; downgrading and rewriting a session can discard its unknown goal tail.
@@ -535,6 +545,18 @@ Appended within format 5 (`schema/Nexus.schema`, `src/sync/attention.h`, `models
   detail. An older window shows the whole text, sentence and detail. The store writes it in a Notice's tail after
   `account_email_end` (written as 0 when only the detail is set); a store reader from before it reads the email
   offset and counts the rest as skipped.
+
+### An AI text that goes on its block
+
+Appended within format 7 (`schema/Nexus.schema`, `src/server/supervisor.h` `Effect::continues`):
+
+- `EntryChange.continues` (`bool`): an AI entry whose text goes on the AI's text block of the AI entry before it. The
+  server closes the block still growing where a message is taken into the turn (the message stands below the text
+  shown then) and where the text reaches the entry limit; the AI's text after either cut is marked, open and when it
+  closes, so that the window draws the pieces as one text, with nothing cut out of a link, a code span, emphasis or a
+  code block, where nothing it shows stands between them (hide mode hides the message). Absent reads false: an older
+  window draws each piece by itself, as before. The store writes it as one byte, 1, in an AI entry's tail; a store
+  reader from before it counts the byte as skipped.
 
 
 ### A queue in frames

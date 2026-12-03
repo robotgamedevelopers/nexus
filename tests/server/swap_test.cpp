@@ -68,9 +68,15 @@ void testDecisions() {
     CHECK(takesSwap({{std::string(kSwapFormatName), kSwapRecordVersion, kSwapRecordVersion}}));
     CHECK(takesSwap({{std::string(kSwapFormatName), kSwapRecordVersion + 1, kSwapRecordVersion + 1}}));
     CHECK(!takesSwap({{std::string(kSwapFormatName), 0, 0}}));
+    const builds::Formats legacy{{kSwapFormatName, 1, 1}};
+    CHECK(takesSwap(legacy, 1));
+    CHECK(!takesSwap(legacy, 2));
     builds::Formats mine;
     std::string why;
     CHECK(builds::readFormats(builds::thisBuildFormats(), &mine, &why));
+    const auto* format = builds::findFormat(mine, kSwapFormatName);
+    CHECK(format && format->writes == 2 && format->reader == 2);
+    CHECK(takesSwap(mine, 1));
     CHECK(takesSwap(mine));  // this build is swapped to by the next
     // One rule for the preflight and the decoder (swap_format.h readsSwapRecord): this build reads the versions from its
     // oldest to the one it writes, and a target is asked to adopt exactly when, by the same rule, it reads the record
@@ -127,6 +133,18 @@ void testDecisions() {
     CHECK(swapVerdict(true, false, true) == SwapVerdict::Swap);
     CHECK(swapVerdict(true, true, false) == SwapVerdict::Abandon);
     CHECK(swapVerdict(true, true, true) == SwapVerdict::Swap);
+
+    // askSwap: the latest ask decides; a refused one gives up a swap asked before (audit SWAP-16).
+    std::string pendingTarget;
+    std::string pendingBinary;
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h1", "/b1"));
+    CHECK(pendingTarget == "h1" && pendingBinary == "/b1");
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h2", "/b2"));
+    CHECK(pendingTarget == "h2" && pendingBinary == "/b2");
+    CHECK(askSwap(&pendingTarget, &pendingBinary, "h3", ""));
+    CHECK(pendingTarget.empty() && pendingBinary.empty());
+    CHECK(!askSwap(&pendingTarget, &pendingBinary, "h4", ""));
+    CHECK(pendingTarget.empty() && pendingBinary.empty());
 
     // swapArgv.
     CHECK((swapArgv("/s/builds/h/bin/nexus-server", "/s", 7, false) ==
@@ -200,7 +218,25 @@ void testTarget() {
     const std::string good = place(work, serverDir, "good", formats, true);
     const std::string untested = place(work, serverDir, "untested", formats + "# untested\n", false);
     const std::string older = place(work, serverDir, "older", without(formats, kSwapFormatName), true);
-    CHECK(!good.empty() && !untested.empty() && !older.empty());
+    const std::string v1 = place(work, serverDir, "v1", without(formats, kSwapFormatName) +
+        "format server-swap 1 1\n", true);
+    CHECK(!v1.empty());
+    // A build that reads a checked format only up to a version below the reader of what this build writes (audit
+    // SWAP-13): it takes a swap, and still is no target, as `current` refuses it.
+    builds::Formats mine;
+    std::string mineWhy;
+    CHECK(builds::readFormats(formats, &mine, &mineWhy));
+    std::string behindFormats;
+    for (const std::string& name : builds::kCheckedFormats) {
+        const builds::Format* f = builds::findFormat(mine, name);
+        if (behindFormats.empty() && f != nullptr && f->reader >= 1) {
+            behindFormats = without(formats, name) + "format " + name + " " + std::to_string(f->reader - 1) + " " +
+                std::to_string(f->reader - 1) + "\n";
+        }
+    }
+    CHECK(!behindFormats.empty());
+    const std::string behind = place(work, serverDir, "behind", behindFormats, true);
+    CHECK(!good.empty() && !untested.empty() && !older.empty() && !behind.empty());
     CHECK(good != untested && good != older);
 
     std::string binary;
@@ -208,6 +244,11 @@ void testTarget() {
     CHECK(swapTarget(serverDir, "", good, &binary, &why));
     CHECK(binary == serverDir + "/builds/" + good + "/bin/nexus-server");
 
+    CHECK(swapTarget(serverDir, "", v1, &binary, &why, 1));
+    CHECK(swapTargetStill(serverDir, "", v1, binary, &why, 1));
+    // A marked command queued since the request makes the final check refuse this downgrade.
+    CHECK(!swapTargetStill(serverDir, "", v1, binary, &why, 2));
+    CHECK(contains(why, "version 2"));
     binary.clear();
     CHECK(!swapTarget(serverDir, "", "not-a-hash", &binary, &why));
     CHECK(contains(why, "is not a build's hash"));
@@ -218,6 +259,10 @@ void testTarget() {
     CHECK(contains(why, "untested"));
     CHECK(!swapTarget(serverDir, "", older, &binary, &why));
     CHECK(contains(why, "does not take a swap"));
+    binary.clear();
+    CHECK(!swapTarget(serverDir, "", behind, &binary, &why));
+    CHECK(contains(why, "could not read what the current build wrote"));
+    CHECK(binary.empty());
     const std::string absent(good.size(), 'a');
     CHECK(!swapTarget(serverDir, "", absent, &binary, &why));
     CHECK(contains(why, "cannot be swapped to"));

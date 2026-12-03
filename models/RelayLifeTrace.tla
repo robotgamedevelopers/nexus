@@ -88,5 +88,7 @@ Covered == R!Covered
 BackoffOK == R!BackoffOK
 CutOnlyUnacked == R!CutOnlyUnacked
 WaitsBackoff == R!WaitsBackoff
+HeldUntilHello == R!HeldUntilHello
+NoSwallow == R!NoSwallow
 
 =============================================================================

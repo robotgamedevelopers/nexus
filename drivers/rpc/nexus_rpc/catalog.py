@@ -1,4 +1,4 @@
-"""Normalize provider discovery responses into the Nexus keyboard picker catalog."""
+"""Normalize provider discovery responses into the nexus keyboard picker catalog."""
 
 import json
 import os

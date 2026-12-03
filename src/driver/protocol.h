@@ -50,6 +50,7 @@ struct Send {
     std::string prompt;
     // The turn opens for the driver's own `wake` (docs/driver-protocol.md, "Waking the AI"): its prompt is the wake's.
     bool wake = false;
+    bool goalCommand = false;  // the hub explicitly requested a native Codex goal
     bool operator==(const Send&) const = default;
 };
 
@@ -87,6 +88,14 @@ struct ServerInfo {
     std::string sprint{};
     std::string sprintServices{};
     std::string nova{};         // nexus-nova (tools/nova): nexus_fleet, nexus_go_cache_clean, and with sandbox nexus_sandbox
+    std::string source{};       // the running build's source folder (docs/house.md): nexus_source reads it
+    std::string build{};        // the running build's hash, with source
+    std::string version{};      // Nexus's version, with source
+    // With cairn: the session name the notes take in cairnStore when it is the AI's own Cairn store (ais.json "cairns",
+    // "nexus-<id>"), and nexus's per-session store before it, read beside it and copied in on the AI's "import".
+    // Absent: cairnStore is that per-session store, the session "notes", as before. Older drivers skip both.
+    std::string cairnSession{};
+    std::string cairnPrevious{};
     bool operator==(const ServerInfo&) const = default;
 };
 
@@ -106,6 +115,7 @@ struct Steer {
     std::uint64_t turn = 0;
     std::uint64_t id = 0;
     std::string text;
+    bool goalCommand = false;
     bool operator==(const Steer&) const = default;
 };
 
@@ -176,8 +186,15 @@ struct Quota {
     bool operator==(const Quota&) const = default;
 };
 
+// The harness's running child agents and background programs. `labels`, optional (older drivers send none), is each
+// child's own short description as its harness reported it when the child started (a Claude task's description, a
+// Grok sub-agent's description, ...), one line of at most kMaxChildLabel bytes each, at most `count` of them; a
+// child with no label is "" (nexus_bus_status who says unlabelled). The count stays authoritative.
+inline constexpr std::size_t kMaxChildLabel = 480;
+inline constexpr std::size_t kMaxChildLabels = 64;
 struct ChildAgents {
     std::uint32_t count;
+    std::vector<std::string> labels{};
     bool operator==(const ChildAgents&) const = default;
 };
 
@@ -211,7 +228,7 @@ struct Done {
 
 // What kind of error: a broken protocol rule, no usable credential, a --resume id the harness does not know, the
 // harness's own failure, or anything else (also what a code this version does not know reads as).
-enum class ErrorCode { Protocol, NoCredential, SessionNotFound, Harness, UsageLimit, ModelLimit, Other };
+enum class ErrorCode { Protocol, NoCredential, SessionNotFound, Harness, UsageLimit, ModelLimit, RateLimit, Other };
 
 // Something went wrong: what, and what a person does about it. `turn` when it belongs to one. A driver started with
 // `--check` (docs/driver-protocol.md, "Checking that a driver can start") also says what failed: `check` (arguments,
@@ -297,8 +314,24 @@ struct BusSend {
     bool operator==(const BusSend&) const = default;
 };
 
+// What the harness said of its own goal (docs/goals.md, "Per harness"; docs/driver-protocol.md `goal`): "set" with the
+// goal's text, "cleared" (cleared, or met), or "refused" with the harness's own cause. Any time, in a turn or not.
+struct GoalReport {
+    std::string state, text, cause;
+    bool operator==(const GoalReport&) const = default;
+};
+
+// An AI's nexus_rough_edge or nexus_asked (docs/house.md; docs/driver-protocol.md "The house"): `action` is edge,
+// edges, asked or answer, with the strings the AI gave; answered by a bus-result with the same nonce. The turn is as a
+// bus-send's: the session's last turn.
+struct House {
+    std::uint64_t turn = 0;
+    std::string nonce, action, did, happened, expected, often, round, good, comfortable, love;
+    bool operator==(const House&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, Wake, Busy, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, Wake, Busy, GoalReport, Unknown>;
 
 // ---- Encoding and decoding ----
 

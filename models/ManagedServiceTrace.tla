@@ -11,6 +11,7 @@ Take(op) == CASE op = "timer" -> Configure(1, "timer")
               [] op = "due" -> Expire(1, TRUE)
               [] op = "launch" -> Launch(1)
               [] op = "exit" -> Reap(1)
+              [] op = "reuse" -> Reuse
               [] op = "observe" -> UNCHANGED vars
 TraceInit == Init /\ cursor = 1 /\ starts = 0
 TraceNext == IF cursor < Len(Trace) THEN /\ cursor' = cursor + 1 /\ Take(Trace[cursor'].op)

@@ -4,6 +4,8 @@
 #include <utility>
 #include <vector>
 
+#include "command.h"
+#include "launch_paths.h"
 #include "pr/process.h"
 
 namespace nexus {
@@ -17,31 +19,16 @@ public:
         if (launcher) prProcessLauncherDestroy(launcher);
     }
 
-    void start(const std::string& host, std::uint16_t port, bool codexCallback) {
-        if (port < 1024 || host.empty() || host.front() == '-') return;
-        const auto address = "127.0.0.1:" + std::to_string(port);
-        // LocalCommand runs after authentication and successful listener setup. An occupied local
-        // port must fail before the browser receives the one-time path. Only the port enters argv.
-        std::vector<std::string> args{"-T", "-S", "none", "-o", "ControlMaster=no",
-            "-o", "ForkAfterAuthentication=no", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", "ConnectTimeout=8", "-o", "GatewayPorts=no", "-o", "ExitOnForwardFailure=yes", "-o", "PermitLocalCommand=yes",
-            "-o", "LocalCommand=echo ready", "-o", "StdinNull=no", "-o", "RemoteCommand=none",
-            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
-            "-L", address + ":" + address};
-        if (codexCallback) {
-            // The unmodified Codex CLI owns this callback on the server. Its response also serves
-            // the browser's final success page. Bind both localhost families before opening Safari.
-            for (const auto* loopback : {"127.0.0.1", "[::1]"}) {
-                args.emplace_back("-L");
-                args.push_back(std::string(loopback) + ":1455:127.0.0.1:1455");
-            }
-        }
-        args.insert(args.end(), {"--", host, "exec cat >/dev/null"});
-        // The SSH session ends on stdin EOF, including when the client process disappears.
+    void start(const std::string& host, std::uint16_t port, bool codexCallback, const std::string& wsl) {
+        Command command;
+        if (!signInForwardCommand(host, port, codexCallback, wsl, &command)) return;
+        // ssh or wsl.exe by full path only (launch_paths.h): a missing one is said, never looked for on PATH.
+        missing = missingProgram(command.program, isFileHere);
+        if (!missing.empty()) return;
         std::vector<PrStringView> words;
-        for (const auto& arg : args) words.push_back({arg.data(), arg.size()});
+        for (const auto& arg : command.arguments) words.push_back({arg.data(), arg.size()});
         PrProcessDesc desc{};
-        desc.program = {"/usr/bin/ssh", 12};
+        desc.program = {command.program.data(), command.program.size()};
         desc.arguments = words.data();
         desc.argumentCount = static_cast<uint32_t>(words.size());
         desc.streams = PrProcessStreams_Pipes;
@@ -54,6 +41,8 @@ public:
         launcher = prProcessLauncherCreate(PrProcessBackend_Default);
         if (launcher) prProcessLaunch(launcher, &desc, &process);
     }
+
+    std::string problem() const override { return missing; }
 
     State poll() override {
         if (!process || prProcessState(process).exited) return State::Failed;
@@ -71,14 +60,15 @@ private:
     PrProcessLauncher* launcher = nullptr;
     PrProcess* process = nullptr;
     std::string ack;
+    std::string missing;
 };
 
 } // namespace
 
 std::unique_ptr<SignInForward> forwardSignInPage(const std::string& host, std::uint16_t port, bool codexCallback,
-                                                std::function<void()> wake) {
+                                                std::function<void()> wake, const std::string& wsl) {
     auto forward = std::make_unique<SshForward>(std::move(wake));
-    forward->start(host, port, codexCallback);
+    forward->start(host, port, codexCallback, wsl);
     return forward;
 }
 } // namespace nexus

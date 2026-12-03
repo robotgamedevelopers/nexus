@@ -1,5 +1,6 @@
 #include "server/swap_record.h"
 
+#include <algorithm>
 #include <charconv>
 #include <set>
 #include <utility>
@@ -135,6 +136,15 @@ public:
         *out = v == "1";
         return true;
     }
+    // A flag line written only when set (an older build writes none, and one that reads none takes it as 0): read when
+    // the next line is `key`, else false and nothing read.
+    bool flagIfThere(std::string_view key, bool* out) {
+        *out = false;
+        if (!why_.empty() || pos_ >= text_.size()) return why_.empty();
+        const std::string_view rest = text_.substr(pos_);
+        if (!rest.starts_with(std::string(key) + " ")) return true;
+        return flag(key, out);
+    }
     bool fd(std::string_view key, int* out) {
         std::string v;
         if (!get(key, &v)) return false;
@@ -261,7 +271,7 @@ bool getIds(Reader& r, std::string_view key, std::vector<std::uint64_t>* ids) {
     return true;
 }
 
-void putState(Writer& w, const sync::DriverState& d) {
+void putState(Writer& w, const sync::DriverState& d, std::uint32_t version) {
     w.num("next-turn", d.nextTurn);
     w.num("open-turn", d.openTurn);
     w.put("harness-session", d.session);
@@ -274,9 +284,14 @@ void putState(Writer& w, const sync::DriverState& d) {
     w.list("exhausted-account", d.exhaustedAccounts);
     w.flag("model-limit-pending", d.modelLimitPending);
     w.flag("working", d.working);
+    if (version >= 2) {
+        putIds(w, "waiting-goal", d.waitingGoals);
+        w.flag("goal-turn", d.goalTurn);
+        putIds(w, "queued-goal", d.queuedGoals);
+    }
 }
 
-bool getState(Reader& r, sync::DriverState* d) {
+bool getState(Reader& r, sync::DriverState* d, std::uint32_t version) {
     bool hasAccount = false;
     std::string account;
     if (!(r.num("next-turn", &d->nextTurn) && r.num("open-turn", &d->openTurn) &&
@@ -287,13 +302,21 @@ bool getState(Reader& r, sync::DriverState* d) {
     if (!hasAccount && !account.empty()) return r.fail("line " + std::to_string(r.line()) + ": a session account "
         "with has-session-account 0");
     d->sessionAccount = hasAccount ? std::optional<std::string>(std::move(account)) : std::nullopt;
-    return r.str("continuation-prompt", &d->continuationPrompt) &&
-        r.list("exhausted-account", &d->exhaustedAccounts) && r.flag("model-limit-pending", &d->modelLimitPending) &&
-        r.flag("working", &d->working);
+    if (!(r.str("continuation-prompt", &d->continuationPrompt) && r.list("exhausted-account", &d->exhaustedAccounts) &&
+          r.flag("model-limit-pending", &d->modelLimitPending) && r.flag("working", &d->working))) return false;
+    if (version == 1) return true;
+    if (!getIds(r, "waiting-goal", &d->waitingGoals) || !r.flag("goal-turn", &d->goalTurn) ||
+        !getIds(r, "queued-goal", &d->queuedGoals)) return false;
+    for (std::size_t i = 0; i < d->waitingGoals.size(); ++i) {
+        const auto index = d->waitingGoals[i];
+        if (index >= d->waiting.size() || (i && d->waitingGoals[i - 1] >= index))
+            return r.fail("invalid waiting goal position");
+    }
+    return true;
 }
 
-void putSup(Writer& w, const Supervisor::Snapshot& s) {
-    putState(w, s.state);
+void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
+    putState(w, s.state, version);
     w.list("queued", s.queue);
     w.put("phase", phaseName(s.phase));
     w.put("stage", stageName(s.stage));
@@ -334,6 +357,7 @@ void putSup(Writer& w, const Supervisor::Snapshot& s) {
         w.num("written", x.id);
         w.flag("written-follow-up", x.followUp);
         w.put("written-text", x.text);
+        if (version >= 2) w.flag("written-goal", x.goalCommand);
     }
     w.num("reported-turn", s.reported.turn);
     putIds(w, "reported-steer", s.reported.steer);
@@ -349,6 +373,9 @@ void putSup(Writer& w, const Supervisor::Snapshot& s) {
     w.flag("owed", s.owed);
     w.flag("owed-work", s.owedWork);
     w.num("recover-at", s.recoverAt);
+    // Written only when set, so that a record with none reads in a build from before it (version 1 all the same): one
+    // that has it is refused there, and the swap goes back (docs/builds.md, "A swap refused").
+    if (s.continuing) w.flag("continuing", true);
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -375,14 +402,19 @@ bool getStage(Reader& r, Stage* s) {
     return r.bad("stage", v, "a stage");
 }
 
-bool getSup(Reader& r, Supervisor::Snapshot* s) {
+bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
     bool joining = false;
     std::string join;
-    if (!(getState(r, &s->state) && r.list("queued", &s->queue) && getPhase(r, &s->phase) && getStage(r, &s->stage) &&
+    if (!(getState(r, &s->state, version) && r.list("queued", &s->queue) && getPhase(r, &s->phase) && getStage(r, &s->stage) &&
           r.opt("deadline", &s->deadline) && r.str("open-prompt", &s->openPrompt) && r.str("gathered", &s->gathered) &&
           r.small("child-agents", &s->childAgents, 0xffffffffu) && r.flag("harness-busy", &s->harnessBusy) &&
           r.flag("wake-next", &s->wakeNext) && r.flag("joining", &joining) && r.str("join", &join)))
         return false;
+    const auto& goals = s->state.queuedGoals;
+    for (std::size_t i = 0; i < goals.size(); ++i) {
+        if (goals[i] >= s->queue.size() || (i && goals[i - 1] >= goals[i]))
+            return r.fail("invalid queued goal position");
+    }
     if (!joining && !join.empty()) return r.fail("line " + std::to_string(r.line()) + ": a join with joining 0");
     s->joinNext = joining ? std::optional<std::string>(std::move(join)) : std::nullopt;
     if (!(r.flag("finished", &s->finished) && r.small("failed", &s->failed, 0x7fffffff) && r.flag("held", &s->held) &&
@@ -404,6 +436,7 @@ bool getSup(Reader& r, Supervisor::Snapshot* s) {
         Supervisor::Written x;
         if (!(r.num("written", &x.id) && r.flag("written-follow-up", &x.followUp) && r.str("written-text", &x.text)))
             return false;
+        if (version >= 2 && !r.flag("written-goal", &x.goalCommand)) return false;
         s->written.push_back(std::move(x));
     }
     std::vector<std::uint64_t> ever;
@@ -417,7 +450,7 @@ bool getSup(Reader& r, Supervisor::Snapshot* s) {
            r.num("credits-reset-at", &s->creditsShown.resetAt) && r.num("credits-reported", &s->creditsReported) &&
            r.flag("turn-error-recovers", &s->turnErrorRecovers) && r.small("recoveries", &s->recoveries, 0x7fffffff) &&
            r.num("forget-at", &s->forgetAt) && r.flag("owed", &s->owed) && r.flag("owed-work", &s->owedWork) &&
-           r.num("recover-at", &s->recoverAt);
+           r.num("recover-at", &s->recoverAt) && r.flagIfThere("continuing", &s->continuing);
 }
 
 void putProcess(Writer& w, const SwapProcess& p) {
@@ -521,9 +554,18 @@ std::vector<int> SwapRecord::descriptors() const {
     return fds;
 }
 
+std::uint32_t swapRecordVersion(const std::vector<SwapSession>& sessions) {
+    const bool carriesGoals = std::any_of(sessions.begin(), sessions.end(), [](const SwapSession& s) {
+        return s.sup.state.goalTurn || !s.sup.state.waitingGoals.empty() || !s.sup.state.queuedGoals.empty() ||
+            std::any_of(s.sup.written.begin(), s.sup.written.end(), [](const Supervisor::Written& m) { return m.goalCommand; });
+    });
+    return carriesGoals ? 2u : 1u;
+}
+
 std::string encodeSwapRecord(const SwapRecord& record) {
     Writer w;
-    w.num(kHeader, kSwapRecordVersion);
+    const auto version = swapRecordVersion(record.sessions);
+    w.num(kHeader, version);
     w.put("from", record.from);
     w.put("binary", record.binary);
     w.fd("store-lock", record.storeLock);
@@ -531,7 +573,7 @@ std::string encodeSwapRecord(const SwapRecord& record) {
     w.num("sessions", record.sessions.size());
     for (const SwapSession& s : record.sessions) {
         w.num("session", s.id);
-        putSup(w, s.sup);
+        putSup(w, s.sup, version);
         w.flag("process", s.process.has_value());
         if (s.process) putProcess(w, *s.process);
     }
@@ -574,7 +616,7 @@ bool decodeSwapRecord(std::string_view text, SwapRecord* out, std::string* why) 
     for (std::size_t i = 0; ok && i < n; ++i) {
         SwapSession s;
         bool process = false;
-        ok = r.num("session", &s.id) && getSup(r, &s.sup) && r.flag("process", &process);
+        ok = r.num("session", &s.id) && getSup(r, &s.sup, version) && r.flag("process", &process);
         if (ok && process) {
             s.process.emplace();
             ok = getProcess(r, &*s.process);

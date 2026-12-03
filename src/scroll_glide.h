@@ -43,15 +43,11 @@ constexpr double kCoastDecayPerMs = 0.99;
 constexpr double kHoldPixelsPerSecond = 2000;
 // A key down for less than this is a tap: exactly one line. Shorter than macOS's repeat delay so a hold starts at once.
 constexpr double kHoldTapSeconds = 0.08;
-// The spring back from an end: critically damped, at this angular frequency (1/s).
-constexpr double kSpringOmega = 16;
 // How far past an end a key or a notch there aims, to bounce.
 constexpr double kBumpPixels = 24;
-// Apple's rubber-band coefficient.
-constexpr double kRubberBandCoefficient = 0.55;
-// At rest: within kSettlePixels of where it is going, and slower than kSettleSpeed (px/s).
+// At rest: within kSettlePixels of where it is going (ui_scroll settle_pixels; the spring, the rubber band and the
+// settle speed are ui_scroll's alone).
 constexpr double kSettlePixels = 0.5;
-constexpr double kSettleSpeed = 10;
 // The longest a coast or a spring runs before it comes to rest where it is going.
 constexpr double kCoastMaxSeconds = 2;
 constexpr double kSpringMaxSeconds = 1;

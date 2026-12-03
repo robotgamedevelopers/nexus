@@ -1,7 +1,7 @@
-"""The AI's connection to its Nexus tools, kept up for the life of the harness's host (models/ToolLink.tla).
+"""The AI's connection to its nexus tools, kept up for the life of the harness's host (models/ToolLink.tla).
 
 A harness reaches the tools project_tools serves through one stdio MCP server: `/usr/bin/nc -U <socket>`, which the
-harness starts and which joins it to the driver's socket. On 2026-12-01 a Muse AI's every Nexus tool (bus, ssh,
+harness starts and which joins it to the driver's socket. On 2026-12-01 a Muse AI's every nexus tool (bus, ssh,
 GitHub, the shell) answered "MCP stdio connection is closed" for hours, across many turns, until the server was
 restarted. The server's log shows its last call to reach the driver: a nexus_ssh run that ended at broker_tools.run's
 600 s bound (TimeoutError), far past Muse's per-call deadline of 3 minutes; no call of that AI reached the driver
@@ -46,7 +46,7 @@ def stderr(line):
 
 
 class ToolLink:
-    """The driver's view of the harness's connection to the Nexus tools: "up", "reconnecting" (a reconnect asked and
+    """The driver's view of the harness's connection to the nexus tools: "up", "reconnecting" (a reconnect asked and
     not yet answered well) or "down" (given up: the host is replaced at the next turn)."""
 
     def __init__(self, harness, log=stderr):
@@ -77,7 +77,7 @@ class ToolLink:
     def give_up(self, why):
         self.state = "down"
         self.drops.append((self.cause, "down"))
-        self.log(f"nexus-rpc-driver: {self.harness}: the AI's Nexus tools are down ({self.cause}); {why}. The next "
+        self.log(f"nexus-rpc-driver: {self.harness}: the AI's nexus tools are down ({self.cause}); {why}. The next "
                  "turn ends this host and starts a new one with a new connection.")
 
     async def forfeited(self, params):
@@ -95,7 +95,7 @@ class ToolLink:
 
     async def dropped(self, cause):
         """The driver's own side of the connection ended with an error (project_tools.serve)."""
-        self.cause = f"the Nexus side of the connection failed: {cause}"
+        self.cause = f"the nexus side of the connection failed: {cause}"
         if self.state == "down":
             return
         if self.write is None or self.session is None:
@@ -115,10 +115,10 @@ class ToolLink:
             if self.state == "reconnecting":
                 self.state, self.tries = "up", 0
                 self.drops.append((self.cause, "reconnected"))
-                self.unsaid = (f"Nexus: your connection to the Nexus tools dropped ({self.cause}) and Nexus "
+                self.unsaid = (f"nexus: your connection to the nexus tools dropped ({self.cause}) and nexus "
                                "reconnected it; a call that was running when it dropped got no answer, so run it "
                                "again if you still need it.")
-                self.log(f"nexus-rpc-driver: {self.harness}: the AI's Nexus tools are up again "
+                self.log(f"nexus-rpc-driver: {self.harness}: the AI's nexus tools are up again "
                          f"({'restarted' if restarted else 'already up'})")
             return
         error = msg.get("error")
@@ -137,7 +137,7 @@ class ToolLink:
         started (driver.Turn.run). Logged with the cause."""
         if self.state != "down":
             return False
-        self.log(f"nexus-rpc-driver: {self.harness}: starting a new host for this turn: the last one's Nexus tools "
+        self.log(f"nexus-rpc-driver: {self.harness}: starting a new host for this turn: the last one's nexus tools "
                  f"were down ({self.cause})")
         return True
 

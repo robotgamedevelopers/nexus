@@ -143,9 +143,9 @@ void BusRelay::ask(sync::SessionId session, pid_t pid, const std::string& nonce,
         refused.why = "Not sent again: this message's send on the message bus was made once already, and answered "
                       "then.";
     } else if (!run_) {
-        refused.why = "Not sent to " + mail.to + ": this Nexus server cannot send on the message bus.";
+        refused.why = "Not sent to " + mail.to + ": this nexus server cannot send on the message bus.";
     } else if (inbox == inboxes_.end()) {
-        refused.why = "Not sent to " + mail.to + ": " + mail.ai + " has no message bus inbox on this Nexus server, "
+        refused.why = "Not sent to " + mail.to + ": " + mail.ai + " has no message bus inbox on this nexus server, "
                       "and an AI sends on the bus only from its own. Ask for its nova-config row to name the bus.";
     } else if (notes.note && !notes.note()) {
         refused.why = "Not sent to " + mail.to + ": the server could not record the send before making it. Send it "

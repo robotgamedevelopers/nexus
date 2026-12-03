@@ -18,7 +18,7 @@ namespace {
 
 class TestAuthenticator final : public LockAuthenticator {
 public:
-    std::string method() const override { return "the TEST BUILD's authenticator (no real check)"; }
+    std::string method(const UiText&) const override { return "the TEST BUILD's authenticator (no real check)"; }
 
     void request(std::uint64_t attempt, const PrSurface&, LockPost post) override {
         std::string home, why, word;

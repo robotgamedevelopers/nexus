@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "style.h"
+#include "setting_shown.h"
 #include "test_link_port.h"
 
 namespace {
@@ -962,7 +963,7 @@ void goalCancellationWaitsForServer() {
     const auto tab = w.model.tab(w.model.active()).id;
     CHECK(w.view.goal(tab) == "keep going");
     w.view.cancelGoal();
-    CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "/goal off");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "/goal clear");
     CHECK(w.link.sent.back().session == 37 && w.view.goal(tab) == "keep going");
     session->info.goal.clear(); publish();
     CHECK(w.view.goal(tab).empty());
@@ -1155,6 +1156,7 @@ void attentionReportsViewsAndNotifies() {
     publish();
     CHECK(posted.size() == 1 && posted[0].session == 12 && posted[0].title == "Bo has a question" &&
           posted[0].body == "Which fix should I land?");
+    CHECK(posted[0].sound && posted[0].whenActive);     // the shipped ui_flags: today's sound, shown while active
     // A mark on the session in view posts nothing (the server would not set one; a state in flight may).
     adaMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Finished, 7, ""};
     publish();
@@ -1183,80 +1185,307 @@ void attentionReportsViewsAndNotifies() {
     CHECK(views().back() == 0);
 }
 
-// An empty Enter that interrupts a working AI (view->takeQueue) sounds the nudge, a sound of its own (sounds.nudge;
-// Glenn, 2026-12-01: "a new sound, slightly louder that is more appropriate for sort of nudging a busy AI"), and the
-// prompt the take opens the next turn with makes no send blip after it. A prompt sent as ever still blips, and a take
-// the server applies without opening a turn (nothing was queued by then) leaves the next prompt its blip.
-void emptyEnterInterruptNudgesInPlaceOfTheSendBlip() {
-    Window w("ada");
-    auto& sounds = w.view.windowApp.surface;
-    sounds.sendChirp = Chirp{520, 690, 65, 0.045f};
-    sounds.nudgeChirp = Chirp{660, 990, 220, 0.053f, false, 2};
+// The notification's sound and whether it shows while nexus is active are the profile's (ui_flags notification_sound,
+// notification_when_active), carried with each post. Plant: drop either assignment in stepAttention.
+void notificationFlagsAreCarried() {
+    for (const bool on : {false, true}) {
+        Window w("ada");
+        w.view.windowApp.surface.flags.notification_sound = on;
+        w.view.windowApp.surface.flags.notification_when_active = !on;
+        std::vector<FrameHost::Notice> posted;
+        w.host.attending = [] { return true; };
+        w.host.notify = [&](const FrameHost::Notice& n) { posted.push_back(n); };
+        sync::AttentionMark boMark{sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 5, "Old?"};
+        auto publish = [&] {
+            auto ada = std::make_shared<sync::SessionView>();
+            ada->id = 11;
+            ada->info.aiName = "ada";
+            auto bo = std::make_shared<sync::SessionView>();
+            bo->id = 12;
+            bo->info.aiName = "bo";
+            bo->attention = boMark;
+            w.link.state.phase = sync::LinkPhase::Connected;
+            w.link.state.sessions = sync::Sessions({ada, bo});
+            w.link.state.sessions.setAIs({{"ada"}, {"bo"}});
+            w.link.state.sessions.setViewing(11);
+            w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+            w.link.changed = true;
+            w.host.pollBackground();
+        };
+        publish();
+        w.host.stepAttention(1000);
+        boMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 6, "New?"};
+        publish();
+        CHECK(posted.size() == 1);
+        if (!posted.empty()) CHECK(posted[0].sound == on && posted[0].whenActive == !on);
+    }
+}
+
+// One sound per person action, by which sound it is (Glenn, 2026-12-02: "I'm hearing sort of a double sound when i send
+// a queued bubble"; "Both, as feedback"). A queued bubble the turn's end takes by itself makes the send blip once, when
+// its prompt shows. One an empty Enter takes (view->takeQueue) sounded the nudge as the view planned it (test_input.cpp
+// emptyEnterWhileWorkingTakesTheQueue), so its merged prompt makes no blip: one queued prompt, three merged into one
+// bubble, and a server state that comes over several polls (the take applied before its entry lands) alike. Plant:
+// drop the takes_ mark in FrameHost::pollLink, and the blip comes after the nudge.
+struct SoundWindow {
+    Window w{"ada"};
     std::vector<std::string> played;
-    w.view.playChirp = [&](const Chirp& cue) {
-        played.push_back(&cue == &sounds.nudgeChirp ? "nudge" : &cue == &sounds.sendChirp ? "send" : "other");
-    };
     std::size_t persons = 0;
-    const auto publish = [&](std::uint64_t next) {
+    std::vector<std::string> queue;
+
+    SoundWindow() {
+        auto& sounds = w.view.windowApp.surface;
+        sounds.sendChirp = Chirp{520, 690, 65, 0.045f};
+        sounds.nudgeChirp = Chirp{660, 990, 220, 0.053f, false, 2};
+        w.view.playChirp = [this](const Chirp& cue) {
+            auto& s = w.view.windowApp.surface;
+            played.push_back(&cue == &s.nudgeChirp ? "nudge" : &cue == &s.sendChirp ? "send" : "other");
+        };
+        publish(1);
+        CHECK(w.model.tab_count() != 0 && w.model.tab(w.model.active()).name == "ada");
+        played.clear();
+    }
+
+    // The server's state as the link hands it to the window: ada's session, `persons` sent entries, the queue.
+    void publish(std::uint64_t next) {
         auto session = std::make_shared<sync::SessionView>();
         session->id = 7;
         session->info.aiName = "ada";
+        session->activity = sync::Activity::Working;
         for (std::size_t i = 0; i < persons; ++i)
             session->entries.push_back(std::make_shared<const sync::SessionEntry>(
                 sync::SessionEntry{EntryKind::Person, "p" + std::to_string(i)}));
+        session->queue = queue;
         w.link.state.phase = sync::LinkPhase::Connected;
         w.link.state.sessions = sync::Sessions({session});
         w.link.state.sessions.setAIs({sync::ServerAI{"ada"}});
         w.link.state.sessions.setNextAction(next);
         w.link.changed = true;
         w.host.pollLink();
+    }
+    std::uint64_t applied() const { return w.link.sent.size() + 1; }
+};
+
+void queuedBubbleSentByTheEmptyEnterSoundsOneSend() {
+    for (const std::size_t queued : {std::size_t{1}, std::size_t{3}}) {
+        // In one state: the take applied, the queue gone and the merged prompt shown together (a driver that steers).
+        SoundWindow s;
+        s.persons = 1;
+        s.publish(s.applied());
+        s.played.clear();
+        s.queue.assign(queued, "q");
+        s.publish(s.applied());
+        CHECK(s.played.empty());                    // queueing is no send
+        s.w.view.takeQueue();
+        CHECK(!s.w.link.sent.empty() && s.w.link.sent.back().kind == sync::ActionKind::TakeQueue &&
+              s.w.link.sent.back().session == 7);
+        s.queue.clear();
+        s.persons = 2;                              // the queued prompts, merged: one bubble
+        s.publish(s.applied());
+        std::printf("take of %zu queued, one state: played %zu:", queued, s.played.size());
+        for (const auto& p : s.played) std::printf(" %s", p.c_str());
+        std::printf("\n");
+        CHECK(s.played.empty());                    // the take's one sound was the nudge
+
+        // Over several polls: the take applied first (a driver that does not steer stops the turn, and the prompt
+        // goes at its end), then the queue leaves, then the merged prompt lands.
+        SoundWindow t;
+        t.queue.assign(queued, "q");
+        t.publish(t.applied());
+        t.w.view.takeQueue();
+        const std::uint64_t take = t.w.link.sent.size();
+        t.publish(take);                            // not applied yet
+        t.publish(take + 1);                        // applied: the turn stopping
+        t.queue.clear();
+        t.publish(take + 1);
+        t.persons = 1;
+        t.publish(take + 1);
+        t.publish(take + 1);                        // the same state again
+        std::printf("take of %zu queued, several polls: played %zu:", queued, t.played.size());
+        for (const auto& p : t.played) std::printf(" %s", p.c_str());
+        std::printf("\n");
+        CHECK(t.played.empty());
+        // The next prompt the person sends blipped on the press (view.cpp, before submit; Glenn, 2026-12-02: "every
+        // effect and sound should be triggered *immediately*"): its entry showing from the server is silent.
+        t.w.model.set_draft(t.w.model.active(), "next");
+        t.w.view.submit(t.w.model.active(), false);
+        t.persons = 2;
+        t.publish(t.applied());
+        CHECK(t.played.empty());
+    }
+}
+
+void queuedBubbleSentAtTheTurnsEndSoundsOneSend() {
+    // No Enter: the turn ends and the server takes the queued prompt itself, in one state.
+    SoundWindow s;
+    s.queue = {"q1"};
+    s.publish(s.applied());
+    s.queue.clear();
+    s.persons = 1;
+    s.publish(s.applied());
+    CHECK((s.played == std::vector<std::string>{"send"}));
+    // and the next queued prompt at the next turn's end, over several polls (the queue first, then the entry).
+    s.played.clear();
+    s.queue = {"q2"};
+    s.publish(s.applied());
+    s.queue.clear();
+    s.publish(s.applied());
+    s.persons = 2;
+    s.publish(s.applied());
+    s.publish(s.applied());
+    CHECK((s.played == std::vector<std::string>{"send"}));
+    // An empty Enter's take sent just before the turn's end took the queue itself: the prompt that shows is the take's
+    // (its nudge sounded), and the person's next prompt blips as ever.
+    s.played.clear();
+    s.queue = {"q3"};
+    s.publish(s.applied());
+    s.w.view.takeQueue();
+    const std::uint64_t take = s.w.link.sent.size();
+    s.queue.clear();
+    s.persons = 3;
+    s.publish(take);                                // the turn's end took it before the take arrived
+    s.publish(take + 1);                            // the take, applied, found nothing
+    s.persons = 4;
+    s.publish(take + 1);                            // the next prompt to show blips as ever
+    CHECK((s.played == std::vector<std::string>{"send"}));
+}
+
+// The account caption follows the press, not the server (Glenn, 2026-12-02: every visual change driven by input happens
+// on the input event): a switch, by the account menu or by /select <account>, shows the new account at once, in the
+// caption and as the /select card's current row; the server's refusal puts the old one back the moment it answers, and
+// its acceptance keeps the new one. Plant: read session->info.account in accountCaption (not shownAccount); the caption
+// waits for the server and the first check after the switch fails.
+void accountSwitchShowsOnThePress() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 41;
+    chat->info = {"chat", "claude", "first", "", ""};
+    auto publish = [&](const std::string& account) {
+        auto current = std::make_shared<sync::SessionView>(*chat);
+        current->info.account = account;
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({current});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}, {"second", "Second", false}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
     };
-    publish(w.link.sent.size() + 1);
-    CHECK(w.model.tab_count() != 0 && w.model.tab(w.model.active()).name == "ada");
-    played.clear();
-    // A prompt sent as ever shows: the send blip.
-    persons = 1;
-    publish(w.link.sent.size() + 1);
-    CHECK((played == std::vector<std::string>{"send"}));
-    // The scanner (View::scanners, as the round keeps it while ada works): a send does not flash it.
-    const auto tab = w.model.tab(w.model.active()).id;
-    w.view.time = 5;
-    w.view.scanners[tab].started = 1;
-    w.view.scanners[tab].spans = {{0, 3}};
-    CHECK(w.view.scanners[tab].nudged == -100);
-    // The empty Enter's take-queue: the nudge at once, and the take sent for ada's session.
-    played.clear();
-    w.view.takeQueue();
-    CHECK(!w.link.sent.empty() && w.link.sent.back().kind == sync::ActionKind::TakeQueue &&
-          w.link.sent.back().session == 7);
-    CHECK((played == std::vector<std::string>{"nudge"}));
-    const std::uint64_t take = w.link.sent.size();
-    // and flashes ada's scanner now, its sweep from the left (the round draws it: scanner_glow.h ScannerNudge).
-    CHECK(w.view.scanners[tab].nudged == 5 && w.view.scanners[tab].spans.empty() && w.view.scanners[tab].started == 1);
-    // A state from before the server applied the take changes nothing; the one it opened the next turn in, with the
-    // queued prompts as its prompt, makes no blip after the nudge.
-    publish(take);
-    persons = 2;
-    publish(take + 1);
-    CHECK((played == std::vector<std::string>{"nudge"}));
-    // The next prompt sent blips again.
-    persons = 3;
-    publish(take + 1);
-    CHECK((played == std::vector<std::string>{"nudge", "send"}));
-    CHECK(w.view.scanners[tab].nudged == 5);      // the send moved nothing of the scanner's
-    // A take the server applied without a turn to open (its queue gone by then) keeps no mark for a later prompt.
-    played.clear();
-    w.view.takeQueue();
-    const std::uint64_t idle = w.link.sent.size();
-    publish(idle + 1);
-    persons = 4;
-    publish(idle + 1);
-    CHECK((played == std::vector<std::string>{"nudge", "send"}));
+    const auto currentRow = [&] {
+        for (const auto& row : w.view.accountLoginRows()) if (row.current) return row.account;
+        return std::string();
+    };
+    publish("first");
+    CHECK(w.view.accountCaption() == "Account · First");
+    w.view.switchAccount("second");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount && w.link.sent.back().text == "second");
+    CHECK(w.view.accountCaption() == "Account · Second");       // on the press, before any state
+    CHECK(currentRow() == "second");
+    publish("first");                                           // the server answered and refused: back
+    CHECK(w.view.accountCaption() == "Account · First" && currentRow() == "first");
+    w.view.selectAccount("second");                             // /select second: signed in, so a switch at once
+    CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount);
+    CHECK(w.view.accountCaption() == "Account · Second");
+    publish("second");                                          // applied: it stays
+    CHECK(w.view.accountCaption() == "Account · Second" && currentRow() == "second");
+    // A relative command names no account ahead of the server: the caption keeps the server's until it answers.
+    w.view.accountCommand("next");
+    CHECK(w.view.accountCaption() == "Account · Second");
+}
+
+// The model and effort the window shows follow the press of /model and /effort (sessionCapabilities: the ui's "model"
+// and "effort" the picker and the policy read), when the session's catalog lists the choice; the server's refusal puts
+// its own back the moment it answers. A name the catalog does not list (a family the server resolves, a typo) waits
+// for the server. Plant: drop the settingSelections_ override in sessionCapabilities; the model waits for the server.
+void modelShowsOnThePress() {
+    Window w("chat");
+    w.view.windowApp.surface.promptCommand = true;  // the policy marks /model and /effort as the window's commands
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 43;
+    chat->info = {"chat", "claude", "first", "opus", "high"};
+    chat->info.catalog = R"({"models":{"opus":["low","high"],"sonnet":["medium","high"]},"order":["opus","sonnet"]})";
+    auto publish = [&](const std::string& model, const std::string& effort) {
+        auto current = std::make_shared<sync::SessionView>(*chat);
+        current->info.model = model;
+        current->info.effort = effort;
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({current});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    const auto shown = [&] {
+        std::string model, effort, catalog;
+        w.view.sessionCapabilities(model, effort, catalog);
+        return model + " " + effort;
+    };
+    const auto send = [&](const std::string& text) {
+        w.model.set_draft(w.model.active(), text);
+        w.view.submit(w.model.active(), false);
+    };
+    publish("opus", "high");
+    CHECK(shown() == "opus high");
+    send("/model sonnet");
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "/model sonnet");
+    CHECK(shown() == "sonnet high");                            // on the press
+    publish("opus", "high");                                    // refused: back
+    CHECK(shown() == "opus high");
+    send("/model sonnet medium");
+    CHECK(shown() == "sonnet medium");
+    publish("sonnet", "medium");                                // applied: it stays
+    CHECK(shown() == "sonnet medium");
+    send("/effort high");
+    CHECK(shown() == "sonnet high");
+    publish("sonnet", "high");
+    send("/effort max");                                        // not listed for sonnet: the server answers it
+    CHECK(shown() == "sonnet high");
+    send("/model son");                                         // a family the server may resolve: waits for it
+    CHECK(shown() == "sonnet high");
+    // The pure rule (setting_shown.h): only what the catalog lists, effort checked against the model shown.
+    CHECK(!settingShown(chat->info.catalog, "opus", "/model"));
+    CHECK(!settingShown(chat->info.catalog, "opus", "/model opus high extra"));
+    CHECK(!settingShown("", "opus", "/model opus"));
+    CHECK(!settingShown(chat->info.catalog, "opus", "/model opus medium"));
+    CHECK(settingShown(chat->info.catalog, "opus", "/effort low")->effort == "low");
+    CHECK(!settingShown(chat->info.catalog, "sonnet", "/effort low"));
+}
+
+// The sign-in card's Enter shows that sign-in started on the press (a progress notice in the words /select's sign-in
+// uses), not when the server opens the flow; and like every notice it ends on the person's next action. Plant: end the
+// notice in activateSignIn instead of writing it; the first check after the press fails.
+void signInShowsOnThePress() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 45;
+    chat->info = {"chat", "codex", "personal", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.loopback = true;    // the window is on the server's machine: it can open the sign-in page
+    w.link.state.sessions = sync::Sessions({chat});
+    w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+    w.link.state.sessions.setNextAction(1);
+    w.link.changed = true;
+    w.host.pollLink();
+    const auto owner = w.model.tab(w.model.active()).id;
+    CHECK(w.view.signInFeedback(owner).empty());
+    w.link.sent.clear();
+    CHECK(w.view.activateSignIn());
+    CHECK(w.link.sent.size() == 1 && w.link.sent.back().kind == sync::ActionKind::SignInClaim);
+    CHECK(w.view.signInFeedback(owner) == "Signing in to Personal…");
+    PrAppEvent e{};
+    e.kind = PrAppEventKind_KeyDown;
+    e.keyboard.key = PrAppKey('H');
+    w.host.event(e);
+    CHECK(w.view.signInFeedback(owner).empty());                // never sticks
 }
 
 int main() {
-    emptyEnterInterruptNudgesInPlaceOfTheSendBlip();
+    accountSwitchShowsOnThePress();
+    modelShowsOnThePress();
+    signInShowsOnThePress();
+    queuedBubbleSentByTheEmptyEnterSoundsOneSend();
+    queuedBubbleSentAtTheTurnsEndSoundsOneSend();
     attentionReportsViewsAndNotifies();
+    notificationFlagsAreCarried();
     dismissedAIRemainsLocal();
     lockedHostDropsInput();
     cutActionsAreShown();

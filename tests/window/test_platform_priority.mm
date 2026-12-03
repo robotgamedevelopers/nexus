@@ -244,6 +244,22 @@ int main() {
         if (unobstructed.bottom != 0 || nexus::displayNotch({}).bottom != 0) return 7;
         [window close];
         if (const int failed = focusHandBack()) return failed;
+        // The overlay's panel as Prax makes it (borderless, non-activating), never shown here: prepareOverlayPanel
+        // turns off AppKit's order in and order out animation (the zoom and fade that drew the panel after a hide and
+        // before a show's frame, 2026-11-30) and its restoration.
+        auto* panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered
+            defer:YES];
+        panel.releasedWhenClosed = NO;
+        if (panel.animationBehavior == NSWindowAnimationBehaviorNone) return 30;   // the default animates
+        const PrSurface overlay{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)panel.contentView};
+        nexus::prepareOverlayPanel(overlay);
+        if (panel.animationBehavior != NSWindowAnimationBehaviorNone) return 31;
+        if (panel.restorable) return 32;
+        if (panel.isVisible) return 33;   // it changes nothing on screen
+        nexus::prepareOverlayPanel({});   // no surface: nothing
+        [panel close];
     }
-    std::puts("foreground scheduling, notch coordinate conversion and the focus hand-back passed");
+    std::puts("foreground scheduling, notch coordinate conversion, the focus hand-back and the overlay panel's "
+              "animation passed");
 }

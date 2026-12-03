@@ -81,7 +81,9 @@ def _command(state):
         text = state["text"].strip()[len(cmd):].strip()
         if not text:
             return [{"op": "goal"}]
-        return [{"op": "goal", "text": "" if text in ["off", "clear"] else text}]
+        # "/goal clear" (Glenn, 2026-12-02: "don't duplicate /goal off/clear -- /goal clear"). "off" is no longer a form
+        # anyone is shown; it still clears, unlisted, for a window from before that sends it for Command-Delete.
+        return [{"op": "goal", "text": "" if text in ["clear", "off"] else text}]
     if cmd in ["/clear", "/compact"]:
         if len(words) == 1:
             return [{"op": "clear_context" if cmd == "/clear" else "compact_context"}]
@@ -167,7 +169,8 @@ def handle(event, state, config):
             text = text.replace("{harness}", harness).replace("{cause}", _text(state.get("cause", "")))
             return text[:1].upper() + text[1:]
         if kind == "goal_stopped":
-            return config.get("goal_stopped_text", "Goal stopped.")
+            # Silent by default: the gold goal bar going away is the signal (Glenn, 2026-12-02: "superfluous noise").
+            return config.get("goal_stopped_text", "")
         if kind == "goal_status":
             return (config.get("goal_status_heading", "**Active goal** · every five minutes") + "\n\n" + _text(state["goal"])) if state.get("goal") else config.get("goal_empty_text", "No active goal. Use `/goal <text>` to send now and repeat every five minutes.")
         fail("Unknown notice kind: " + kind)

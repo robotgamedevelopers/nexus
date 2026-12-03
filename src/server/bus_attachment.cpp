@@ -16,6 +16,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 namespace nexus::server {
 namespace {
@@ -60,18 +61,51 @@ bool privateNode(int fd, bool directory, std::string& why) {
     return false;
 }
 
-bool sameFile(int fd, std::string_view body, std::string& why) {
+// What is written: bytes in memory, then the bytes of a staged body's file (BusMessage::bodyFile), read a buffer at a
+// time, so that a body of any size is never all in memory.
+struct Source {
+    std::string_view head;
+    const BusBodyFile* file = nullptr;
+    std::uint64_t size() const { return head.size() + (file ? file->size : 0); }
+    // Up to n bytes from offset, or -1 (errno set) if the file is shorter than it says.
+    ssize_t read(std::uint64_t offset, char* out, std::size_t n) const {
+        if (offset < head.size()) {
+            const auto take = std::min<std::uint64_t>(n, head.size() - offset);
+            std::memcpy(out, head.data() + offset, take);
+            return static_cast<ssize_t>(take);
+        }
+        const std::uint64_t at = offset - head.size();
+        const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(n, size() - offset));
+        for (;;) {
+            const auto got = ::pread(file->fd, out, want, static_cast<off_t>(at));
+            if (got < 0 && errno == EINTR) continue;
+            if (got == 0 && want > 0) errno = EIO;
+            return got > 0 || want == 0 ? got : -1;
+        }
+    }
+};
+
+constexpr std::size_t kCopyBuffer = 64 * 1024;
+
+bool sameFile(int fd, const Source& body, std::string& why) {
     struct stat st{};
     if (::fstat(fd, &st) != 0) return problem("inspect the existing file", why);
-    if (S_ISREG(st.st_mode) && st.st_size >= 0 && static_cast<std::uintmax_t>(st.st_size) == body.size()) {
-        std::array<char, 16384> buffer;
-        std::size_t offset = 0;
+    if (S_ISREG(st.st_mode) && st.st_size >= 0 && static_cast<std::uint64_t>(st.st_size) == body.size()) {
+        std::vector<char> mine(kCopyBuffer), theirs(kCopyBuffer);
+        std::uint64_t offset = 0;
         while (offset < body.size()) {
-            const auto n = ::read(fd, buffer.data(), std::min(buffer.size(), body.size() - offset));
+            const auto n = ::read(fd, mine.data(), static_cast<std::size_t>(std::min<std::uint64_t>(kCopyBuffer, body.size() - offset)));
             if (n < 0 && errno == EINTR) continue;
             if (n < 0) return problem("read the existing file", why);
-            if (n == 0 || std::memcmp(buffer.data(), body.data() + offset, static_cast<std::size_t>(n)) != 0) break;
-            offset += static_cast<std::size_t>(n);
+            if (n == 0) break;
+            std::size_t have = 0;
+            while (have < static_cast<std::size_t>(n)) {
+                const auto got = body.read(offset + have, theirs.data() + have, static_cast<std::size_t>(n) - have);
+                if (got < 0) return problem("read the staged message body", why);
+                have += static_cast<std::size_t>(got);
+            }
+            if (std::memcmp(mine.data(), theirs.data(), have) != 0) break;
+            offset += have;
         }
         if (offset == body.size()) return true;
     }
@@ -79,7 +113,7 @@ bool sameFile(int fd, std::string_view body, std::string& why) {
     return false;
 }
 
-bool putBody(int dir, const char* name, std::string_view body, bool privateMail, std::string& why) {
+bool putBody(int dir, const char* name, const Source& body, bool privateMail, std::string& why) {
     // Hold one writer per receipt, including when reclaiming a partial write from a previous process.
     if (::flock(dir, LOCK_EX | LOCK_NB) != 0) return problem("lock the incoming folder", why);
     if (::unlinkat(dir, kPartial, 0) != 0 && errno != ENOENT) return problem("clear the partial file", why);
@@ -90,12 +124,18 @@ bool putBody(int dir, const char* name, std::string_view body, bool privateMail,
     const Fd out(::openat(dir, kPartial, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (out.fd < 0) return problem("create the partial file", why);
     if (privateMail && !privateNode(out.fd, false, why)) return false;
-    std::size_t written = 0;
-    while (written < body.size()) {
-        const auto n = ::write(out.fd, body.data() + written, body.size() - written);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return problem("write the partial file", why);
-        written += static_cast<std::size_t>(n);
+    std::vector<char> buffer(kCopyBuffer);
+    for (std::uint64_t offset = 0; offset < body.size();) {
+        const auto got = body.read(offset, buffer.data(), buffer.size());
+        if (got < 0) return problem("read the staged message body", why);
+        std::size_t written = 0;
+        while (written < static_cast<std::size_t>(got)) {
+            const auto n = ::write(out.fd, buffer.data() + written, static_cast<std::size_t>(got) - written);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return problem("write the partial file", why);
+            written += static_cast<std::size_t>(n);
+        }
+        offset += written;
     }
     if (!syncToDisk(out.fd)) return problem("sync the file", why);
     // linkat publishes complete bytes and refuses to overwrite a file the AI may have added.
@@ -106,17 +146,14 @@ bool putBody(int dir, const char* name, std::string_view body, bool privateMail,
 
 } // namespace
 
-bool prepareBusBody(const std::string& workspace, const std::string& recipient, const std::string& messageId,
-                    const std::string& body, BusBody& result, std::string& why) {
+namespace {
+bool prepare(const std::string& workspace, const std::string& recipient, const std::string& messageId,
+             const Source& body, BusBody& result, std::string& why) {
     result = {};
     why.clear();
-    if (body.size() <= kBusInlineBytes) {
-        result = {body, body};
+    if (!body.file && body.size() <= kBusInlineBytes) {
+        result = {std::string(body.head), std::string(body.head)};
         return true;
-    }
-    if (body.size() > kBusAttachmentBytes) {
-        why = "The message exceeds the 32 MiB attachment limit. Split it into smaller messages.";
-        return false;
     }
     const std::filesystem::path path(workspace);
     if (!path.is_absolute() || workspace.find('\0') != std::string::npos) {
@@ -149,6 +186,36 @@ bool prepareBusBody(const std::string& workspace, const std::string& recipient, 
     result = {"[message.txt (" + std::to_string(body.size()) + " bytes)]", "incoming/" + folder + '/' + kName};
     return true;
 }
+} // namespace
+
+bool prepareBusBody(const std::string& workspace, const std::string& recipient, const BusMessage& message,
+                    BusBody& result, std::string& why) {
+    return prepare(workspace, recipient, message.id, Source{message.body, message.bodyFile.get()}, result, why);
+}
+
+bool prepareBusBody(const std::string& workspace, const std::string& recipient, const std::string& messageId,
+                    const std::string& body, BusBody& result, std::string& why) {
+    return prepare(workspace, recipient, messageId, Source{body}, result, why);
+}
+
+bool loadBusBody(const BusMessage& message, std::string& body, std::string& why) {
+    why.clear();
+    if (!message.bodyFile) {
+        body = message.body;
+        return true;
+    }
+    const Source source{{}, message.bodyFile.get()};
+    body.assign(static_cast<std::size_t>(source.size()), '\0');
+    for (std::uint64_t offset = 0; offset < source.size();) {
+        const auto got = source.read(offset, body.data() + offset, static_cast<std::size_t>(source.size() - offset));
+        if (got < 0) {
+            body.clear();
+            return problem("read the staged message body", why);
+        }
+        offset += static_cast<std::uint64_t>(got);
+    }
+    return true;
+}
 
 namespace {
 std::string retainedKey(const std::string& address, const std::string& recipient, const std::string& id) {
@@ -175,11 +242,11 @@ bool retainFilteredBus(int serverDirFd, const std::string& address, const std::s
     if (!privateNode(dest.fd, true, why)) return false;
 
     // NBUS v1 is the complete decoded delivery. Each field has a little-endian u32 byte length,
-    // so embedded newlines and NULs round-trip without interpretation.
+    // so embedded newlines and NULs round-trip without interpretation. The body is last: a staged one is copied
+    // from its file after the fields before it, a buffer at a time.
     store::Writer record;
     constexpr std::array<std::uint8_t, 5> tag{'N', 'B', 'U', 'S', 1};
-    const std::array fields{&address, &recipient, &message.id, &message.from,
-                            &message.replyTo, &message.subject, &message.body};
+    const std::array fields{&address, &recipient, &message.id, &message.from, &message.replyTo, &message.subject};
     record.out().reserve(message.body.size() + message.subject.size() + 512);
     record.raw(tag);
     for (const auto* field : fields) {
@@ -189,8 +256,16 @@ bool retainFilteredBus(int serverDirFd, const std::string& address, const std::s
         }
         record.str(*field);
     }
+    // A u32 length: 4 GiB, eight times the most a field of the bus's Redis holds (512 MiB), so never reached by mail.
+    if (message.bodySize() > std::numeric_limits<std::uint32_t>::max()) {
+        why = "The message body exceeds the retained envelope format's 4 GiB field.";
+        return false;
+    }
+    record.u32(static_cast<std::uint32_t>(message.bodySize()));
+    if (!message.bodyFile) record.raw({reinterpret_cast<const std::uint8_t*>(message.body.data()), message.body.size()});
     const auto& bytes = record.out();
-    if (!putBody(dest.fd, "envelope.bin", {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, true, why)) return false;
+    const Source source{{reinterpret_cast<const char*>(bytes.data()), bytes.size()}, message.bodyFile.get()};
+    if (!putBody(dest.fd, "envelope.bin", source, true, why)) return false;
     // This includes replay after publishing a file but before completing the original directory syncs.
     if (!syncToDisk(dest.fd) || !syncToDisk(mail.fd) || !syncToDisk(serverDirFd))
         return problem("sync the private retained mail directories", why);

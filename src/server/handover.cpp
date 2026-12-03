@@ -2,7 +2,7 @@
 // (models/handover/Handover.tla).
 
 #include "server/handover.h"
-#include "server/migration.h"
+#include "server/home.h"
 #include "server/supervise_state.h"
 #include "server/swap.h"
 
@@ -147,7 +147,7 @@ public:
 
     bool takesSwap(const std::string& hash) override {
         builds::Manifest m;
-        return builds::checkBuild(serverDir_ + "/builds", hash, &m).is_ok() && nexus::server::takesSwap(m.formats);
+        return builds::checkBuild(serverDir_ + "/builds", hash, &m).is_ok() && nexus::server::takesSwap(m.formats, kSwapRecordOldest);
     }
 
 private:
@@ -1162,6 +1162,7 @@ struct Handover::Run {
                                 outcome = ss;
                                 next = Step::Unlock;
                             } else {
+                                r.out.push_back(kInterruptStoppedWork);
                                 next = Step::WStart;
                             }
                             break;
@@ -1221,7 +1222,15 @@ struct Handover::Run {
                                 next = Step::Unlock;
                                 break;
                             } else if (sr == SwapReply::Closed) {
-                                asked = false;  // it is going or gone: the next probe says which
+                                // No answer: it is going or gone, or it took the swap and its answer was lost (a
+                                // server busy past the socket's timeout answers after this stopped reading; the
+                                // studio's rollback, 2026-12-02, its loop held by its bus hooks' rehooks). The swap
+                                // may be under way, as Handover.tla DrainStep has it once asked, so the process asked
+                                // is watched as a swap's: while it runs, a socket away is its exec, and nothing is
+                                // started beside it; gone, the next probe says so. Before, the gap read as a server
+                                // gone, and install ended the job's supervisor and with it the swapped server.
+                                swapPid = seen.pid;
+                                asked = false;
                                 drainAsked = true;
                             }
                         }
@@ -1768,16 +1777,11 @@ int command(const std::string& serverDir, const std::vector<std::string>& given,
             while (sdir.size() > 1 && sdir.back() == '/') {
                 sdir.pop_back();
             }
-            ServerSeen liveSeen;
-            const bool newServerServing = server->probe(&liveSeen).is_ok() && liveSeen.serving;
-            if (sdir == top + "/server" && !newServerServing) {
-                migration::Options mopts;
-                mopts.old_server_live = [&] { return migration::probeOldServerSocket(top + "/server.sock"); };
-                migration::Report rep;
-                const Status ms = migration::migrateOldLayout(*fs, top, sdir, mopts, &rep);
-                if (!ms.is_ok()) {
-                    r.err.push_back(ms.message());
-                    r.exit = rep.conflict ? kExitRefused : (ms.code() == Status::Code::Busy ? kExitBusy : kExitFailed);
+            // The layout from before ~/.nexus/server is refused, never moved (server/home.h oldLayoutRefusal).
+            if (sdir == top + "/server") {
+                if (const std::string old = oldLayoutRefusal(top, sdir); !old.empty()) {
+                    r.err.push_back(old);
+                    r.exit = kExitRefused;
                     return r.exit;
                 }
             }

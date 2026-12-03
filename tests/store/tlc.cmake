@@ -24,6 +24,44 @@ foreach(v WORK MODELS MODULE CFG EXPECT)
     endif()
 endforeach()
 
+# The walks on real files place builds sealed (mode 555), as the store does, and remove them when they finish; one cut
+# short leaves them. WORK is made writable after each walk and before it is emptied, so nothing in the build tree is
+# left that cannot be deleted (tlc_unsealed.cmake): a CI runner's next checkout empties the whole tree.
+function(unseal dir)
+    if(EXISTS "${dir}")
+        execute_process(COMMAND chmod -R u+w "${dir}" RESULT_VARIABLE rc ERROR_VARIABLE err)
+        if(NOT rc EQUAL 0)
+            message(FATAL_ERROR "tlc.cmake: chmod -R u+w ${dir} failed (${rc}): ${err}")
+        endif()
+    endif()
+endfunction()
+
+unseal("${WORK}")
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}/tmp")
+file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.cfg")
+file(COPY ${specs} DESTINATION "${WORK}")
+get_filename_component(cfg_name "${CFG}" NAME)
+
+if(DEFINED WALK AND NOT "${WALK}" STREQUAL "")
+    string(REPLACE "," ";" walk_args "${WALK_ARGS}")
+    if(NOT DEFINED WALK_OUT OR "${WALK_OUT}" STREQUAL "")
+        set(WALK_OUT JournalTraceData.tla)
+    endif()
+    execute_process(COMMAND "${WALK}" ${walk_args} "${WORK}/${WALK_OUT}"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
+    unseal("${WORK}")
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "${WALK} failed (${walk_rc}): ${walk_out}")
+    endif()
+endif()
+
+# STOP_AFTER_WALK (tests/store/tlc_unsealed.cmake): the walk step alone, with no TLC run.
+if(STOP_AFTER_WALK)
+    return()
+endif()
+
 if("$ENV{TLA2TOOLS_JAR}" STREQUAL "")
     message(FATAL_ERROR
         "TLA2TOOLS_JAR is not set. Set it to the path of tla2tools.jar (the TLA+ tools, github.com/tlaplus/tlaplus "
@@ -39,25 +77,6 @@ else()
     find_program(java java)
     if(NOT java)
         message(FATAL_ERROR "No java on PATH. Put a Java 11 or newer on PATH, or set JAVA to its path.")
-    endif()
-endif()
-
-file(REMOVE_RECURSE "${WORK}")
-file(MAKE_DIRECTORY "${WORK}/tmp")
-file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.cfg")
-file(COPY ${specs} DESTINATION "${WORK}")
-get_filename_component(cfg_name "${CFG}" NAME)
-
-if(DEFINED WALK AND NOT "${WALK}" STREQUAL "")
-    string(REPLACE "," ";" walk_args "${WALK_ARGS}")
-    if(NOT DEFINED WALK_OUT OR "${WALK_OUT}" STREQUAL "")
-        set(WALK_OUT JournalTraceData.tla)
-    endif()
-    execute_process(COMMAND "${WALK}" ${walk_args} "${WORK}/${WALK_OUT}"
-        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
-    message("${walk_out}")
-    if(NOT walk_rc EQUAL 0)
-        message(FATAL_ERROR "${WALK} failed (${walk_rc}): ${walk_out}")
     endif()
 endif()
 

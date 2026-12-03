@@ -1,4 +1,4 @@
-"""Drive Nexus's service lifecycle with a temporary server, home and fixture children."""
+"""Drive nexus's service lifecycle with a temporary server, home and fixture children."""
 import contextlib
 import fcntl
 import json

@@ -70,12 +70,19 @@ constexpr std::uint64_t kPollMs = 50;
 //   session login|background
 //   driver <session> <pid>
 //   service <name> <pid>
+//   retired <session> <pid>
 //   OK
+// A `retired` line names a driver this server adopted through a swap, of the build before, and retired at its idle
+// point (Supervisor::retireStale): ended at a quiet point by the server's own rule, its work cut by nothing, its next
+// prompt starting a driver of this build. The confirm takes it as carried through the swap (models/Install.tla
+// Confirm, witness retired-lost; the studio, 2026-12-02: aurora's idle driver read as lost, the install rolled back).
+// A server with none writes no such line, so the answer reads as it did before.
 struct Processes {
     pid_t pid = 0;
     std::string session;                     // "login": the login session (its keychain readable); else "background"
     std::map<std::uint64_t, pid_t> drivers;  // session id -> driver process
     std::map<std::string, pid_t> services;   // service name -> its helper's process
+    std::map<std::uint64_t, pid_t> retired;  // session id -> its adopted driver, retired at idle by this server
     bool operator==(const Processes&) const = default;
 };
 std::string formatProcesses(const Processes& p);
@@ -178,6 +185,8 @@ enum class Fault {
     KeepUnreader,    // the job's supervisor of another build is kept to start the target (the code before 2026-11-30)
     NoCanary,        // the confirm's word taken: no canary (the code before 2026-12-01)
     CanaryAdopted,   // the canary asks the drivers the server runs, which after a swap are the adopted, old ones
+    RetiredLost,     // the confirm reads an adopted driver retired at idle as one that did not go on (before 2026-12-02)
+    RollbackRestart, // a swap back ends the job's supervisor of another build than the target (before 2026-12-02)
 };
 
 struct Options {
@@ -201,6 +210,9 @@ struct Options {
     // `install --force`: the target is kept even when the canary finds an AI it stops, saying which.
     bool force = false;
     Fault fault = Fault::None;
+    // The handover's server port as installPlaced runs it, wrapped beneath install's own (the functional test's: a
+    // server whose loop is held past the socket's timeout at a swap, as the studio's was on 2026-12-02). Unset, as is.
+    std::function<std::unique_ptr<handover::ServerPort>(std::unique_ptr<handover::ServerPort>)> wrap_server;
 };
 
 struct Result {
@@ -225,6 +237,8 @@ struct Before {
     bool canaryRan = false;      // the canary ran on the build before
     std::vector<AIReady> ready;  // and each AI's readiness on it
     std::string canaryWhy;       // why it could not run, else empty
+    // The sessions whose adopted driver the target retired at idle after the swap (the confirm's `retired` lines).
+    std::vector<std::uint64_t> retiredAtIdle;
 };
 
 class Engine {

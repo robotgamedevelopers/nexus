@@ -6,10 +6,10 @@ build-backend = "setuptools.build_meta"
 name = "nexus-rpc-drivers"
 version = "0.1.0"
 requires-python = ">=3.11"
-description = "Nexus drivers for Codex, Antigravity, Grok and Muse"
+description = "nexus drivers for Codex, Antigravity, Grok and Muse"
 
 [tool.setuptools]
 packages = ["nexus_rpc"]
 
 [tool.setuptools.package-data]
-nexus_rpc = ["ai-setup.txt", "git-connect"]
+nexus_rpc = ["ai-setup.txt", "file-access-rule.txt", "git-connect", "broker_tools.json"]

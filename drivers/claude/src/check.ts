@@ -167,7 +167,7 @@ function checkAccount(args: Arguments, sys: CheckSystem, findAccount: (name: str
             'start the driver from nexus-server, which names its own broker', { path: verified.helper, errno: codeOf(e) });
     }
     const path = `${found.dir}/${kVerifiedGrantFile}`;
-    const signIn = `sign in to ${args.account} in Nexus with its configured email`;
+    const signIn = `sign in to ${args.account} in nexus with its configured email`;
     let grant;
     try {
         grant = sys.readGrant(path);

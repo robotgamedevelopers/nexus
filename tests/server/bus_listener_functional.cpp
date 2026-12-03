@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <chrono>
 #include <climits>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -238,6 +240,8 @@ void exercise(const fs::path& executable) {
         exitSeen.insert(pid);
         return true;
     });
+    std::vector<std::string> claims;
+    listeners.setClaimed([&](const std::string& inbox) { claims.push_back(inbox); });
     writeFile(home.root / "reader.wire", "1730800000000-1\tsender\t1730800000000-0\ttopic\\tname\tfirst\\nsecond\\r\\\\end\n");
     listeners.configure({{"reader", "127.0.0.1:6379"}});
 
@@ -264,6 +268,9 @@ void exercise(const fs::path& executable) {
     int first = 0, second = 0, third = 0, extra = 0;
     require((launches >> first >> second >> third) && !(launches >> extra) && first != second && second != third,
             "deferred delivery restarted the hook instead of retaining its socket");
+    // Each hook started claims the name once (its HOOK OK), and is said once: the AI's rehook runs on it (BusInbox,
+    // SprintDesk::rehook), as its new bus session leaves the sprint hook it made on the one before stale.
+    require(claims == std::vector<std::string>(3, "reader"), "a started hook's claim of its name was not said once per hook");
     // A refused message ends the hook by design: BusInbox reports why. The exit itself is not a fault to log.
     require(std::none_of(reports.begin(), reports.end(), [](const std::string& r) {
                 return r.find("hook exited") != std::string::npos; }),
@@ -303,14 +310,32 @@ void exercise(const fs::path& executable) {
     require(offers == admittedAt && WIFEXITED(strangerStatus) && WEXITSTATUS(strangerStatus) != 0 &&
             WEXITSTATUS(strangerStatus) < 126, "unrelated process delivered on another inbox socket");
 
-    // A large bus message goes to the attachment receiver; the narrower driver JSON-line limit does not apply.
-    const std::string largeBody(1024 * 1024 + 1, 'a');
+    // A large bus message goes to the attachment receiver; the narrower driver JSON-line limit does not apply, and no
+    // message is refused for its size (owner, 2026-11-30): this one is past the 32 MiB the bus once refused.
+    // Its body is staged as it arrives, never all in memory: the message holds it as a file already unlinked from the
+    // staging directory, so that directory shows nothing.
+    const std::string largeBody(33 * 1024 * 1024 + 1, 'a');
     writeFile(home.root / "replacement.wire", "1730800000001-1\tsender\t-\tanother\t" + largeBody + "\n");
+    const auto staging = home.root / "staging";
+    fs::create_directory(staging);
+    const int stagingFd = ::open(staging.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    require(stagingFd >= 0, "could not open the staging directory");
+    listeners.setStagingDir(stagingFd);
     listeners.configure({{"replacement", "127.0.0.1:6379"}});
     bool offered = false;
     const auto replacement = [&](const std::string& inbox, const BusMessage& message) {
         require(inbox == "replacement" && message.replyTo.empty(), "wrong recipient or absent reply reference");
-        require(message.body == largeBody, "large bus message body changed in transport");
+        require(message.body.empty() && message.bodyFile && message.bodySize() == largeBody.size(),
+                "a large bus message body was held in memory, not staged");
+        std::string read(64 * 1024, '\0');
+        for (std::uint64_t at = 0; at < largeBody.size();) {
+            const auto n = ::pread(message.bodyFile->fd, read.data(), read.size(), static_cast<off_t>(at));
+            require(n > 0 && std::string_view(read.data(), static_cast<std::size_t>(n)) ==
+                                 std::string_view(largeBody).substr(at, static_cast<std::size_t>(n)),
+                    "large bus message body changed in transport");
+            at += static_cast<std::uint64_t>(n);
+        }
+        require(fs::is_empty(staging), "a staged body shows in the staging directory");
         offered = true;
         return BusAccept::Admit;
     };

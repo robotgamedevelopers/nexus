@@ -28,11 +28,8 @@ namespace nexus::server {
 
 namespace {
 
-// How long a process ended by stop() has between SIGTERM and SIGKILL, a helper to say its line, and a replay to be
-// answered. Guesses, not measurements: each is many times what the step takes on loopback.
-constexpr std::uint64_t kKillGraceMs = 2000;
-constexpr std::uint64_t kHelperMs = 2000;
-constexpr std::uint64_t kReplayMs = 5000;
+// The grace between SIGTERM and SIGKILL, the helper's wait to say its line and a replay's wait for an answer are the
+// policy's (policy/limits.h signin_kill_grace_ms, signin_helper_ms, signin_replay_ms), members of the runner.
 // The program's terminal: wide enough that no line it prints (a URL is about 600 bytes) is wrapped.
 constexpr unsigned short kColumns = 4000;
 constexpr unsigned short kRows = 50;
@@ -260,7 +257,7 @@ std::vector<std::string> SignInRunner::sweep() {
             if (group > 1) {
                 ::kill(-group, SIGTERM);
                 // Ended once the lock comes free: every holder has gone. A grace, then SIGKILL.
-                const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kKillGraceMs);
+                const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(killGraceMs_);
                 while (::flock(lock, LOCK_EX | LOCK_NB) != 0 && std::chrono::steady_clock::now() < until) {
                     ::usleep(20000);
                 }
@@ -522,7 +519,7 @@ void SignInRunner::stop(const std::string& account) {
         return;
     }
     ::kill(-it->second.pid, SIGTERM);   // its group (POSIX_SPAWN_SETSID: numbered by its pid)
-    it->second.killAt = now() + kKillGraceMs;
+    it->second.killAt = now() + killGraceMs_;
 }
 
 // A connection to the replay's next address family, on loopback and the flow's own port alone; false when none is left
@@ -587,7 +584,7 @@ void SignInRunner::replay(std::uint64_t id, const std::string& account, const sy
     r.out = "GET " + target.path + "?" + query.bytes() + " HTTP/1.1\r\nHost: " +
         (target.host.empty() ? std::string("localhost") : target.host) + ":" + std::to_string(target.port) +
         "\r\nConnection: close\r\n\r\n";
-    r.until = now() + kReplayMs;
+    r.until = now() + replayMs_;
     replays_.push_back(std::move(r));
 }
 
@@ -742,7 +739,7 @@ void SignInRunner::reap(const std::string& account, Proc& p, bool reported, std:
             }
             if (provider == "codex" && status && WIFEXITED(st)) {
                 switch (WEXITSTATUS(st)) {
-                    case 11: reason = "The browser email differs from the selected Nexus account."; break;
+                    case 11: reason = "The browser email differs from the selected nexus account."; break;
                     case 12: reason = "Choose the paid Personal workspace for this ChatGPT account."; break;
                     case 14: reason = "Codex could not confirm the selected workspace identity."; break;
                     case 15: reason = "The Personal workspace reports the Free plan. This slot requires a paid ChatGPT subscription."; break;
@@ -781,7 +778,7 @@ void SignInRunner::acceptHelper() {
             return;
         }
         nonblocking(fd);
-        helpers_.push_back(Helper{fd, std::string(), now() + kHelperMs});
+        helpers_.push_back(Helper{fd, std::string(), now() + helperMs_});
     }
 }
 

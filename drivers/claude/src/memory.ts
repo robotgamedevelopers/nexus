@@ -150,8 +150,17 @@ export function openMemoryDir(dir: string, home: string, make = true, fs: Memory
 /**
  * The flag settings Claude starts with, `settings` (the wall's, or none), with `dir` as its auto-memory directory:
  * flag settings come before every settings file, so only a machine's managed policy could put the memory elsewhere.
+ * With memory `off` (--no-memory: ais.json's "memory": false, docs/one-home.md "No memory"), Claude's auto-memory is
+ * turned off instead: it neither reads nor writes one, and no directory is made or opened in the wall.
  */
-export function withMemory(settings: Settings | string | undefined, dir: string | undefined): Settings | string | undefined {
+export function withMemory(settings: Settings | string | undefined, dir: string | undefined, off = false):
+    Settings | string | undefined {
+    if (off) {
+        if (typeof settings === 'string') {
+            throw new Error('the flag settings are a file, so the AI\'s memory cannot be turned off with them');
+        }
+        return { ...(settings ?? {}), autoMemoryEnabled: false };
+    }
     if (dir === undefined) {
         return settings;
     }

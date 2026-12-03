@@ -1,8 +1,8 @@
 // End-to-end multi-process functional tests across all 5 takeover layers (label `functional`):
-//   1. e2e_migration_handover_drain: live old server on ~/.nexus/server.sock refuses supervise without halting ->
-//      old server stops -> supervise migrates ~/.nexus -> ~/.nexus/server once and serves Build 1 (3/3) with migrated
-//      session intact -> open turn drained without loss into Build 2 (5/3) -> compatible format-5 write -> downgrade
-//      back to Build 1 (3/3) -> intentional stop honored across supervisor restarts.
+//   1. e2e_old_layout_refused_handover_drain: an old ~/.nexus layout refuses supervise and handover without moving
+//      or starting anything -> moved by hand, supervise serves Build 1 (3/3) with the old session intact -> open turn
+//      drained without loss into Build 2 (5/3) -> compatible format-5 write -> downgrade back to Build 1 (3/3) ->
+//      intentional stop honored across supervisor restarts.
 //   2. e2e_post_start_crash_format5_compat_rollback: Build 1 (3/3) -> handover to Build 3a (5/5, crashes after
 //      SERVING before writing format 5) -> supervise inspects disk store via Builds::rollbackTo, rolls back to
 //      Build 1 cleanly, shuns Build 3a, and serves Build 1.
@@ -288,7 +288,7 @@ void killIfRunning(pid_t pid) {
     }
 }
 
-void testE2eMigrationHandoverDrain(const std::string& fakeBin, const fs::path& base) {
+void testE2eOldLayoutRefusedHandoverDrain(const std::string& fakeBin, const fs::path& base) {
     const fs::path home = base / "home";
     const fs::path top = home / ".nexus";
     const fs::path sdir = top / "server";
@@ -324,47 +324,21 @@ void testE2eMigrationHandoverDrain(const std::string& fakeBin, const fs::path& b
         CHECK(b.makeCurrent(b1, r) == builds::kExitOk);
     }
 
-    // 2. Start a live simulated pre-StoreLock server on ~/.nexus/server.sock!
-    const std::string oldSock = (top / "server.sock").string();
-    ::unlink(oldSock.c_str());
-    const int oldListen = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    CHECK(oldListen >= 0);
-    sockaddr_un oldAddr{};
-    oldAddr.sun_family = AF_UNIX;
-    std::memcpy(oldAddr.sun_path, oldSock.data(), oldSock.size());
-    CHECK(::bind(oldListen, reinterpret_cast<const sockaddr*>(&oldAddr), sizeof oldAddr) == 0);
-    CHECK(::listen(oldListen, 4) == 0);
-    bool stopOldThread = false;
-    std::thread oldSrvThread([&]() {
-        while (!stopOldThread) {
-            pollfd pfd{oldListen, POLLIN, 0};
-            if (::poll(&pfd, 1, 25) > 0 && (pfd.revents & POLLIN)) {
-                const int cfd = ::accept(oldListen, nullptr, nullptr);
-                if (cfd >= 0) {
-                    std::string line;
-                    if (readLine(cfd, &line)) {
-                        sendAll(cfd, "SERVING\n");
-                    }
-                    ::close(cfd);
-                }
-            }
-        }
-    });
-
-    // `supervise` MUST refuse cleanly (exit 1) without migrating ~/.nexus or halting supervise/state!
+    // 2. `supervise` and `handover` refuse the old layout (exit 3) without moving ~/.nexus, starting a server or
+    //    writing supervise/state: it is no longer migrated (server/home.h oldLayoutRefusal).
     const pid_t refusedSup = spawnProc((sdir / "current/bin/nexus-server").string(),
                                        {"supervise", "--dir", sdir.string()}, home.string());
-    const int refusedCode = waitProc(refusedSup);
-    CHECK(refusedCode == supervision::kExitFailed);
-    CHECK(fs::exists(top / "store"));
-    CHECK(!fs::exists(sdir / "supervise/state"));
+    CHECK(waitProc(refusedSup) == supervision::kExitRefused);
+    const pid_t refusedHo = spawnProc((sdir / "current/bin/nexus-server").string(),
+                                      {"handover", b2, "--dir", sdir.string()}, home.string());
+    CHECK(waitProc(refusedHo) == handover::kExitRefused);
+    CHECK(fs::exists(top / "store") && fs::exists(top / "drivers"));
+    CHECK(!fs::exists(sdir / "store") && !fs::exists(sdir / "drivers"));
+    CHECK(!fs::exists(sdir / "supervise/state") && !fs::exists(sdir / "server.sock"));
 
-    // 3. Stop the old server -> start `supervise` -> migrates once and serves b1 with migrated entry intact!
-    stopOldThread = true;
-    oldSrvThread.join();
-    ::close(oldListen);
-    ::unlink(oldSock.c_str());
-
+    // 3. Moved by hand as the refusal says -> `supervise` serves b1 with the old session intact.
+    fs::rename(top / "store", sdir / "store");
+    fs::rename(top / "drivers", sdir / "drivers");
     pid_t supPid = spawnProc((sdir / "current/bin/nexus-server").string(),
                              {"supervise", "--dir", sdir.string()}, home.string());
     struct Guard {
@@ -374,20 +348,11 @@ void testE2eMigrationHandoverDrain(const std::string& fakeBin, const fs::path& b
 
     const std::string sock = (sdir / "server.sock").string();
     CHECK(waitServingHash(sock, b1));
-    CHECK(!fs::exists(top / "store"));
-    CHECK(!fs::exists(top / "drivers"));
-    CHECK(fs::exists(sdir / "drivers"));
 
     std::string reply;
     CHECK(askSocket(sock, "entries", &reply) && reply == "1");
 
-    // 4. Open turn on b1, plant a stray `~/.nexus/server.log` to prove `handover` skips `migrateOldLayout` when a
-    //    new-layout server is already serving on `sdir/server.sock` (no false `sdir/store` Busy failure!), start
-    //    `handover <b2>` concurrently, and complete turn -> drained with 0 lost entries!
-    {
-        const std::string strayLog = "stray-top-log\n";
-        CHECK(pfs->write_new((top / "server.log").string(), store::Bytes(strayLog.begin(), strayLog.end())).is_ok());
-    }
+    // 4. Open turn on b1, start `handover <b2>` concurrently, and complete turn -> drained with 0 lost entries!
     CHECK(askSocket(sock, "turn open", &reply) && reply == "OK");
     const pid_t hoPid = spawnProc((sdir / "current/bin/nexus-server").string(),
                                   {"handover", b2, "--dir", sdir.string()}, home.string());
@@ -549,8 +514,8 @@ int main(int argc, char** argv) {
     } cleanup{base};
 
     try {
-        if (tc == "e2e_migration_handover_drain") {
-            testE2eMigrationHandoverDrain(fakeBin, base);
+        if (tc == "e2e_old_layout_refused_handover_drain") {
+            testE2eOldLayoutRefusedHandoverDrain(fakeBin, base);
         } else if (tc == "e2e_post_start_crash_format5_compat_rollback") {
             testE2ePostStartCrashFormat5CompatRollback(fakeBin, base);
         } else if (tc == "e2e_breaking_format5_refuses_rollback_and_halts") {

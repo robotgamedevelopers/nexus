@@ -81,6 +81,11 @@ public:
     LinkPort* port = nullptr;
     sync::SecretPrompt prompt;
     LinkSignIn* signIn = nullptr;       // its code ask, when it has one, shows first
+    const UiText* words = nullptr;      // the profile's words (ui_text vault_*, sign_in_code_*); unset: the shipped ones
+    const UiText& text() const {
+        static const UiText shipped;
+        return words != nullptr ? *words : shipped;
+    }
 
     struct Binding {
         sync::SessionId session{};
@@ -120,6 +125,11 @@ private:
 class LinkSignIn {
 public:
     LinkPort* port = nullptr;
+    const UiText* words = nullptr;      // the profile's words (ui_text sign_in_*); unset: the shipped ones
+    const UiText& text() const {
+        static const UiText shipped;
+        return words != nullptr ? *words : shipped;
+    }
     sync::SignInOpener opener;          // its claim token, random per launch (connect)
     std::string serverArg;              // where the window reaches the server (--server)
     std::string local;                  // this machine's host name, for sync::sameMachine
@@ -220,6 +230,13 @@ inline bool isModifierKey(PrAppKey key) {
            key == PrAppKey_CapsLock || key == PrAppKey_Fn;
 }
 
+// A key on its way to a focused text field (the prompt, the find bar, a dialog's field, a native tab's text area),
+// read as mac mode has it on a PC keyboard (edit_keys.h editKey, ui_flags.mac_mode): passed on as it came (false),
+// pushed to `ui` with the modifiers its key position means, or dropped (true). Window shortcuts, and in the prompt the
+// ui_keys it captures itself, always pass as they came, so they route as on macOS. FrameHost::event's last step, and
+// what a test that pushes keys straight to the tree runs first, as the window does.
+bool editKeyTaken(const View& view, PrUi* ui, const PrAppEvent& e);
+
 inline constexpr size_t kMaxAttachmentBytes = 32 * 1024 * 1024;
 inline constexpr size_t kMaxAttachmentsHeld = 4 * kMaxAttachmentBytes;
 // The attachment reads that run at once (FrameHost::loadAttachment); the rest wait their turn, in paste order.
@@ -298,6 +315,12 @@ struct FrameHost {
     // the host cannot key a draft: tab_order.h KeptChange, keptServer).
     sync::AIStrip strip;
     const KeptDraftsStore* keptStore = nullptr;
+    // Every AI tab's held message and draft, kept across launches (tab_order.h ComposerKeeper): given back as each AI's
+    // tab arrives, and each change saved in `composerStore` for this window's server, `host` (with `keep`, and unless
+    // its file did not read or the host cannot key an entry).
+    ComposerKeeper composers;
+    const ComposerStore* composerStore = nullptr;
+    void keepComposers();
     // A tab chosen by the person (view.h selected): the saved selection no longer waits for the AIs.
     void personSelected();
 
@@ -307,6 +330,9 @@ struct FrameHost {
     // The server runs on this machine and is reached with no ssh (main.cpp: no server named): an upload runs
     // nexus-receive here too.
     bool localServer = false;
+    // Windows: the wsl.exe the link runs its relay through (main.cpp). An upload runs nexus-receive inside WSL2 through
+    // it, as the link reaches the server (command.h receiveCommand); empty elsewhere.
+    std::string wsl;
     sync::Mirror mirror;
     sync::LinkPhase phase = sync::LinkPhase::Connecting;
     std::uint64_t heardMsAgo = 0;
@@ -330,7 +356,7 @@ struct FrameHost {
     // An event before the window's tree sees it: true if the host took it. The sprint tab's page takes the events it is
     // routed. Text typed or pasted into the prompt past its room (view.h promptRoom: kPromptBytes less the draft, plus
     // the selection it replaces) is cut to fit and pushed to `ui` in one event in its place, the transcript saying how
-    // much was left out (View::cut).
+    // much was left out (View::cut). A key for a focused text field goes on as mac mode has it (editKeyTaken).
     bool event(const PrAppEvent& e);
     // The input the "Disconnected" card lets past while it holds the tab that shows (view.h disconnectedHolds): the tab
     // strip's presses and the gestures begun there, and the keys bound to choosing a tab, Command-T, Command-W and
@@ -366,10 +392,13 @@ struct FrameHost {
     // Attention (sync/attention.h, docs/ui-configuration.md "Attention"). `attending`: the person can see this window
     // now (shown, with the keyboard; unset: always), so its selected AI tab's session is the one it views, which it
     // reports to the server (ActionKind::View) and the server clears. A "needs you" mark the person is not looking at
-    // posts a notification through `notify` (on macOS the system's, main.cpp); a mark read anywhere withdraws it.
+    // posts a notification through `notify` (on macOS and Windows the system's, main.cpp); a mark read anywhere
+    // withdraws it.
     struct Notice {
         sync::SessionId session = 0;
         std::string ai, title, body;
+        bool sound = true;          // ui_flags.notification_sound
+        bool whenActive = true;     // ui_flags.notification_when_active
     };
     std::function<bool()> attending;
     std::function<void(const Notice&)> notify;
@@ -403,6 +432,8 @@ struct FrameHost {
     LoginTrace loginTrace(sync::SessionId session) const;
 
 private:
+    // event's routing, before a key for a focused text field is read for mac mode.
+    bool route(const PrAppEvent& e);
     // Actions the link lost before the server acknowledged them (LinkState::cut): a message among them goes back to its
     // tab as a pending message, and the problem line says what happened. Never silent.
     void showCut(const std::vector<std::uint64_t>& cut);
@@ -444,10 +475,48 @@ private:
     sync::AttentionNotifier notifier_;
     bool attentionChanged_ = true;          // a new state since the notifications were last worked out
     sync::SessionId attended_ = 0;
-    std::map<sync::SessionId, std::uint64_t> accountSelections_; // wait for the exact server result
-    // Take-queues sent (view->takeQueue), by session, with the action's number: the prompt each opens the next turn
-    // with makes no send blip, the nudge having sounded for it.
-    std::map<sync::SessionId, std::uint64_t> nudges_;
+    // A switch (or a sign-out) sent and waiting for the exact server result: its action, and for a switch to a named
+    // account that account, which the window shows as the session's from the press until the server answers (Glenn,
+    // 2026-12-02: every visual change driven by input happens on the input event). A refusal leaves the server's
+    // account, which shows again the moment the action is answered.
+    struct AccountSelection {
+        std::uint64_t action = 0;
+        std::string target;     // empty: nothing to show ahead of the server (a relative command, a sign-out)
+    };
+    std::map<sync::SessionId, AccountSelection> accountSelections_;
+    // The account the window shows for `session`: the one a switch in flight goes to, else the server's.
+    const std::string& shownAccount(const sync::SessionView& session) const;
+    // /model and /effort sent and not yet answered: what the window shows for the session's model and effort from the
+    // press (sessionCapabilities) until the server's state takes the action, applied or refused (pollLink).
+    struct SettingSelection {
+        std::uint64_t action = 0;
+        std::string model, effort;  // empty: the server's
+    };
+    std::map<sync::SessionId, SettingSelection> settingSelections_;
+    void noteSetting(sync::SessionId session, const std::string& text, std::uint64_t action);
+    // Sessions an empty Enter's take-queue was sent for: the next person's prompt that shows in each is the take's,
+    // which sounded the nudge, and makes no send blip (pollLink). A prompt the person sends drops the mark.
+    std::set<sync::SessionId> takes_;
+    // Queued prompts whose send blip already played on the press (submit): their prompt shows later, silently.
+    std::map<sync::SessionId, int> blipped_;
+    // Input shows at once, on the press, never after the server's round trip (Glenn, 2026-12-02: "everything driven by
+    // the user from input, must have immediate change (visuals, sounds...)"), never grey ahead of the server (Glenn,
+    // 2026-11-30: grey means stopped; GreyCursor.tla). The model of both is models/PressedLook.tla. Until the server's
+    // state answers:
+    // A `/goal <text>` pressed (submit), by session: the goal it shows from the press (View::goal), its action's
+    // number and the session's transcript length at the press. It gives way to the server's goal once the server holds
+    // this one, and goes (the server's goal, or none, shows) once the server applied it and refused it (an answer in
+    // the transcript after the press) or left the AI not at work without it.
+    struct PressedGoal { std::string text; std::uint64_t action, total; };
+    std::map<sync::SessionId, PressedGoal> pressedGoals_;
+    void settlePressed();       // drops what the server's state has answered (pollLink)
+    // The cursor a tab shows: the server's (sync::cursorOf), save that a send pressed and not yet applied shows the AI at
+    // work over the server's idle (PressedLook.tla Shown). Nothing pressed ever shows idle (GreyFromServerIdle).
+    CursorState cursorShown(std::size_t tabId) const;
+    // Whether submit would refuse a send of `text` from tab `i` before anything reaches the link (View::sendRefused).
+    bool sendRefused(std::size_t i, const std::string& text) const;
+    // Whether an Enter in the active tab would go to sign-in rather than send (activateSignIn's answer, without acting).
+    bool signInTakesEnter() const;
     struct LimitSelection { uint64_t request, action; };
     std::map<sync::SessionId, LimitSelection> limitSelections_;
     LimitOffer currentLimit() const;
@@ -457,7 +526,7 @@ private:
     sync::SignInNotices signInFeedback_;     // each session's sign-in notice, each with an end (sync/sign_in_notices.h)
     bool signInRunning(sync::SessionId session) const;
     std::map<std::string, PendingClaim> pendingClaims_; // until the offer changes or this link ends
-    // /login after preparation: the selected session/account waiting for verified enrollment.
+    // /select (or the sign-in card) after preparation: the selected session/account waiting for verified enrollment.
     struct PendingLogin {
         std::string account;
         std::optional<std::string> switchFrom;

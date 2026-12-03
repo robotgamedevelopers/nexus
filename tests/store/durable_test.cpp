@@ -637,7 +637,7 @@ void test_bus_history() {
         CHECK(ada && ada->first == 0 && ada->entries.size() == 6);
         CHECK(di && di->first == 0 && di->entries.size() == 2);
         if (!ada || ada->entries.size() != 6 || !di || di->entries.size() != 2) return;
-        const auto busKind = window.format() >= kTablesFormat ? EntryKind::Bus : EntryKind::Notice;
+        const auto busKind = EntryKind::Bus;
         CHECK(*ada->entries[0] == *entry(EntryKind::Person, human));
         CHECK(*ada->entries[1] == *entry(busKind, ""));
         CHECK(*ada->entries[2] == *entry(EntryKind::AI, "AI reply"));
@@ -646,17 +646,13 @@ void test_bus_history() {
         CHECK(*ada->entries[5] == *entry(EntryKind::Notice, "notice"));
         CHECK(*di->entries[0] == *entry(busKind, ""));
         CHECK(*di->entries[1] == *entry(busKind, grantedNow ? otherAllowed : ""));
-        if (window.format() >= kTablesFormat) {
-            std::vector<std::string> adaSenders, diSenders;
-            if (grantedNow) {
-                adaSenders = {"bo", "cy"};
-                diSenders = {"eve"};
-            }
-            CHECK(ada->busSenders == adaSenders);
-            CHECK(di->busSenders == diSenders);
-        } else {
-            CHECK(!ada->busSenders && !di->busSenders);
+        std::vector<std::string> adaSenders, diSenders;
+        if (grantedNow) {
+            adaSenders = {"bo", "cy"};
+            diSenders = {"eve"};
         }
+        CHECK(ada->busSenders == adaSenders);
+        CHECK(di->busSenders == diSenders);
     };
     for (std::uint32_t format = kMinPeer; format <= kStateFormat; ++format) {
         Sessions window, previous;
@@ -730,12 +726,25 @@ void test_native_bus() {
         CHECK(hub.busStatus(3, "show codex-agents").find("nexus_bus_send") != std::string::npos);
         CHECK(hub.busStatus(3, "show agents") == hub.busStatus(3, "show codex-agents"));
         CHECK(hub.busStatus(3, "show codex-wake").find("Waiting 0") != std::string::npos);
+        // Written into the open turn and held by the driver (Emma, 2026-12-02: Antigravity's sub-agents ran, and
+        // pending said "Waiting 0" for 59 minutes): counted, with the oldest one's age; a person's prompt is not.
+        const std::string mail = recipient->busPrompts.begin()->second;
+        const auto held = hub.busStatus(3, "pending", {{mail, 18 * 60 * 1000 + 5000}, {"private human prompt", 1}});
+        CHECK(held.starts_with("Waiting 1 (1 in driver, oldest 18m)\n"));
+        CHECK(held.find("Review  (held in the driver, 18m)") != std::string::npos);
+        CHECK(held.find("private human prompt") == std::string::npos);
+        CHECK(hub.busStatus(3, "pending", {{mail, std::nullopt}}).starts_with("Waiting 1 (1 in driver)\n"));
+        CHECK(hub.busStatus(3, "pending", {{mail, 2 * 3600 * 1000 + 5 * 60 * 1000}}).starts_with(
+            "Waiting 1 (1 in driver, oldest 2h 5m)\n"));
+        CHECK(hub.busStatus(3, "show codex-wake", {{mail, 40000}}).find("Waiting 1 (1 in driver, oldest 40s)") !=
+              std::string::npos);
         auto queued = recipient->driver;
         queued.waiting = {recipient->busPrompts.begin()->second, "private human prompt"};
         CHECK(ds.commit(3, {SessionChange{nullptr, {}, queued}}, "", 0, &why));
         const auto pending = hub.busStatus(3, "pending");
         CHECK(pending.find(receipt) != std::string::npos && pending.find("Review") != std::string::npos);
         CHECK(pending.find("private human prompt") == std::string::npos);
+        CHECK(hub.busStatus(3, "pending", {{mail, 60000}}).starts_with("Waiting 2 (1 in driver, oldest 1m)\n"));
         CHECK(hub.busStatus(2, "pending").find(receipt) == std::string::npos);
         CHECK(hub.busStatus(9999, "pending").empty());
         CHECK(hub.state().init_diff().find("Please check.") != std::string::npos);
@@ -752,6 +761,126 @@ void test_native_bus() {
     CHECK(!hub.sendBus(3, replyNonce, "ada", "Re", "Finished.", receipt, why).empty());
     CHECK(ds.find(2) && ds.find(2)->busPrompts.size() == 1);
     CHECK(ds.find(1) && ds.find(1)->busPrompts.empty());
+}
+
+// What a Nexus AI sees of its friends (nexus_bus_status who; Glenn, 2026-12-02: "Visibility is good and will help
+// friends work together."): each AI's state, the pips its window draws, what each child works on (labelled by its
+// harness, or unlabelled, as from an older driver's count alone), and with a name, that friend in full. Time is the
+// hub's clock, an argument here.
+void test_friend_status() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, "opus", "high"}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> queue(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    for (const auto* name : {"ada", "bo", "cy"}) registry.ais.push_back({name, {}, {}, {}});
+    registry.ais[0].admin = true, registry.ais[0].limit = false;
+    std::string why;
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    std::uint64_t now = 1'796'000'000'000;   // 2026-11-30T00:53:20Z
+    hub.goalsWith([&] { return now; });
+    hub.useAccounts(registry, nullptr);
+    CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+    CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+    const SessionId ada = 1, bo = 2;
+    const auto has = [](const std::string& text, const std::string& part) {
+        if (text.find(part) != std::string::npos) return true;
+        std::fprintf(stderr, "no \"%s\" in:\n%s\n", part.c_str(), text.c_str());
+        return false;
+    };
+    // ada works with a tool in flight and two children: one its harness labelled, one it did not.
+    CHECK(hub.commit(ada, {SessionChange{entry(EntryKind::Tool, "Bash: make test"), {}}}, &why));
+    CHECK(hub.setActivity(ada, Activity::Working, 3));
+    hub.setChildren(ada, 2, {"Review the parser fix"});
+    now += 5'000;
+    auto who = hub.busStatus(bo, "who");
+    CHECK(who.starts_with("As of 2026-11-30T00:53:25Z\n"));
+    CHECK(has(who, "\nada\tworking\tpips 3\tfor 5s\nada\tchild\tReview the parser fix\nada\tchild\tunlabelled\n"));
+    CHECK(has(who, "\nbo\tidle\tpips 0\tfor 5s\n"));
+    // Offline last, with why and when it was last online: cy never started.
+    CHECK(who.ends_with("\ncy\toffline\tnever started\tnot online since this server started 2026-11-30T00:53:20Z"));
+    // The short form leaves the detail out.
+    CHECK(who.find("\tgoal\t") == std::string::npos);
+    // An older driver sends its count alone: every child unlabelled. The last child gone, no child line.
+    hub.setChildren(ada, 1, {});
+    CHECK(has(hub.busStatus(bo, "who"), "\nada\tchild\tunlabelled\nbo\t"));
+    hub.setChildren(ada, 0, {});
+    CHECK(hub.busStatus(bo, "who").find("\tchild\t") == std::string::npos);
+    // In full: goal, model and effort, account and credits, the tool and how long it runs, messages waiting, restarts
+    // today, what it says of itself, its seat.
+    hub.noteRestart(ada);
+    hub.noteRestart(ada);
+    auto full = hub.busStatus(bo, "who ada");
+    CHECK(has(full, "\nada\tworking\tpips 3\tfor 5s\n"));
+    CHECK(has(full, "\nada\tgoal\tnone\n"));
+    CHECK(has(full, "\nada\tmodel\topus\teffort high\n"));
+    CHECK(has(full, "\nada\taccount\tnone\tcredits not known\n"));
+    CHECK(has(full, "\nada\ttool\tBash\tfor 5s\n"));
+    CHECK(full.find("make test") == std::string::npos);     // the tool's name, never its arguments
+    CHECK(has(full, "\nada\twaiting\t0 messages from other AIs\n"));
+    CHECK(has(full, "\nada\trestarts today\t2\n"));
+    CHECK(has(full, "\nada\tsays\tnothing\tnot said if taking new work\n"));
+    CHECK(has(full, "\nada\tseat\tadmin"));
+    CHECK(full.find("\nbo\t") == std::string::npos);
+    // The restarts are today's: the next day has none.
+    now += 86'400'000;
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\trestarts today\t0\n"));
+    // What an AI says of itself, which its friends read; one line, cut to 200 bytes.
+    CHECK(has(hub.busStatus(ada, "status text Fixing\tthe CI"), "Fixing the CI"));
+    CHECK(has(hub.busStatus(ada, "status busy"), "busy for new work"));
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\tsays\tFixing the CI\tbusy for new work\n"));
+    CHECK(hub.busStatus(ada, "status text " + std::string(300, 'x')).find(std::string(201, 'x')) == std::string::npos);
+    CHECK(has(hub.busStatus(ada, "status clear"), "nothing said"));
+    CHECK(hub.busStatus(ada, "status maybe").empty());
+    // The messages bo sent ada, with their stages; one ada answered is answered, which proves it was delivered.
+    const std::string sent = hub.sendBus(bo, std::string(32, 'a'), "ada", "Review", "Please check.", {}, why);
+    CHECK(!sent.empty());
+    auto stages = hub.busStatus(bo, "who ada");
+    CHECK(has(stages, "\nada\tfrom you\t" + sent + "\tsent 2026-12-01T00:53:25Z; "));
+    CHECK(stages.find("answered") == std::string::npos);
+    CHECK(has(hub.busStatus(bo, "who ada"), "not yet in a turn"));
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\twaiting\t"));
+    now += 60'000;
+    const std::string reply = hub.sendBus(ada, std::string(32, 'b'), "bo", "Re", "Done.", sent, why);
+    CHECK(!reply.empty());
+    CHECK(has(hub.busStatus(bo, "who ada"), sent + "\tsent 2026-12-01T00:53:25Z; answered by " + reply +
+              " sent 2026-12-01T00:54:25Z"));
+    // Only the sender sees its messages' stages.
+    CHECK(hub.busStatus(ada, "who bo").find(sent) == std::string::npos);
+    // A name that is no AI here.
+    CHECK(has(hub.busStatus(bo, "who zed"), "No AI named zed"));
+    // Down: offline, since when, and last online then; online first, so bo comes before it. who live and who offline
+    // each give one half (Glenn, 2026-12-02: "who is online, who is offline").
+    CHECK(hub.setActivity(ada, Activity::Down, 0));
+    const std::string downAt = busSentLine(now).substr(6);
+    now += 2'000;
+    who = hub.busStatus(bo, "who");
+    CHECK(has(who, "\nada\toffline\tdriver down since " + downAt + "\tlast online " + downAt + "\n"));
+    CHECK(who.find("\nbo\tidle") < who.find("\nada\toffline") && who.find("\nada\toffline") < who.find("\ncy\toffline"));
+    const auto live = hub.busStatus(bo, "who live");
+    CHECK(has(live, "\nbo\tidle") && live.find("\nada\t") == std::string::npos && live.find("\ncy\t") == std::string::npos);
+    const auto offline = hub.busStatus(bo, "who offline");
+    CHECK(has(offline, "\nada\toffline") && has(offline, "\ncy\toffline") && offline.find("\nbo\t") == std::string::npos);
+    // Out of credits is offline too; then nothing is online.
+    CHECK(hub.setCredits(bo, Credits{true, 0, {}}));
+    CHECK(has(hub.busStatus(bo, "who"), "\nbo\toffline\tout of credits, back "));
+    CHECK(has(hub.busStatus(bo, "who live"), "No nexus AI is online."));
+    CHECK(hub.setCredits(bo, Credits{}));
+    CHECK(hub.setActivity(ada, Activity::Idle, 0));
+    CHECK(has(hub.busStatus(bo, "who"), "\nada\tidle\tpips 0\tfor 0s\n"));
+    // The one place a friend's state is read: friends() says what who says.
+    const auto friends = hub.friends();
+    CHECK(friends.size() == 3 && friends[0].name == "ada" && friends[0].state == "idle" && friends[0].offline.empty() &&
+          friends[2].state == "configured" && friends[2].offline == "never started" && !friends[2].lastOnlineMs);
 }
 
 // Every delivered message's header says when it was sent, not only that it arrived (Emma, 2026-12-01: hours-old
@@ -789,6 +918,126 @@ void test_bus_sent_time() {
     CHECK(busSentLine(0) == "Sent: at a time not known");
     CHECK(busInboxPrompt("cy", "x", "", "", "Hi.") ==
           "Message from cy on the message bus (id x)\nSent: at a time not known\n\nHi.");
+}
+
+// A Nexus AI's message to an AI that cannot take it now is held, durably, and goes on by itself once it can, oldest
+// first; its sender is told QUEUED and why, never an error, and can ask where it is by its id (Emma, 2026-12-01: a send
+// to a signed-out AI failed and was dropped, one to a busy AI was an error though it queued; Stella: a receipt said
+// accepted and nothing about the driver; models/BusMail.tla NoLoss, ReceiptTrue, StatusTrue).
+void test_native_bus_held() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", name == "bo" ? "w" : "", {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string& prompt, std::string&) override {
+            given.push_back(prompt);
+            return {};
+        }
+        bool busHeld(SessionId) const override { return credits; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+        std::vector<SessionChange> queue(SessionId, const std::string& text) override { return {SessionChange{nullptr, text}}; }
+        std::vector<std::string> given;
+        bool credits = false;
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    registry.accounts.push_back({"w", "driver"});
+    registry.ais.push_back({"ada", {}, {}, {}});
+    registry.ais.push_back({"bo", {"w"}, "w", {}});
+    std::uint64_t clock = 1764590587123;
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    std::string why, first, second;
+    SessionId bo = 0;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        hub.goalsWith([&] { return clock; });
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        // bo's account is signed out: held, with a receipt that says so, and nothing given to its driver.
+        first = hub.sendBus(1, std::string(32, 'a'), "bo", "Plan", "Stop the build.", {}, why);
+        CHECK(!first.empty() && why.empty());
+        bo = ds.nextId() - 1;
+        CHECK(ds.find(bo) && ds.find(bo)->info.aiName == "bo" && ds.find(bo)->busPrompts.size() == 1);
+        CHECK(driver.given.empty());
+        const auto queued = hub.busDelivery(1, first);
+        CHECK(queued.starts_with("QUEUED since 2025-12-01T12:03:07Z: nexus holds it.") &&
+              has(queued, "bo's account w is signed out"));
+        // A retry of the same send is the same message, held once.
+        CHECK(hub.sendBus(1, std::string(32, 'a'), "bo", "Plan", "Stop the build.", {}, why) == first);
+        CHECK(ds.find(bo)->busPrompts.size() == 1);
+        clock += 1000;
+        second = hub.sendBus(1, std::string(32, 'b'), "bo", "Plan", "Start it again.", {}, why);
+        CHECK(!second.empty() && why.empty() && driver.given.empty());
+        CHECK(hub.busStatus(1, "delivery " + second).starts_with("QUEUED since 2025-12-01T12:03:08Z"));
+        // Another AI's id, or one never sent, says so.
+        CHECK(hub.busDelivery(bo, first).empty());
+        CHECK(hub.busStatus(1, "delivery nx-1-" + std::string(32, 'c')) ==
+              "No message with that id was sent from this conversation's AI.");
+        CHECK(!hub.deliverHeld() && driver.given.empty());
+    }
+    // A restart keeps them held: the entry and the held receipt were durable.
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        hub.goalsWith([&] { return clock; });
+        CHECK(hub.busDelivery(1, first).starts_with("QUEUED since 2025-12-01T12:03:07Z"));
+        CHECK(!hub.deliverHeld() && driver.given.empty());
+        // Out of credits after it signs in: still held, saying why.
+        hub.reportSignedIn("w", true);
+        driver.credits = true;
+        CHECK(!hub.deliverHeld() && driver.given.empty());
+        CHECK(has(hub.busDelivery(1, first), "out of credits until its reset time"));
+        driver.credits = false;
+        clock += 1000;
+        // It can take them now: both go, oldest first, each once.
+        CHECK(hub.deliverHeld());
+        CHECK(driver.given.size() == 2 && has(driver.given[0], "(id " + first + ")") &&
+              has(driver.given[1], "(id " + second + ")"));
+        CHECK(!hub.deliverHeld() && driver.given.size() == 2);
+        CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn.");
+        clock += 1000;
+        hub.busWakeFailed(bo, {driver.given[0]});
+        CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn. "
+              "WAKE FAILED at 2025-12-01T12:03:10Z: bo's driver could not be started for it; nexus starts it again for "
+              "what waits.");
+        clock += 1000;
+        hub.busWritten(bo, "2 messages from other AIs waited for you.\n\n[1 of 2]\n" + driver.given[0] + "\n\n[2 of 2]\n" +
+                           driver.given[1]);
+        CHECK(hub.busDelivery(1, first) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        CHECK(hub.busDelivery(1, second) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        // The sender asks by the status query; an id it did not send is answered so, in words.
+        CHECK(hub.busStatus(1, "delivery " + second) == hub.busDelivery(1, second));
+        CHECK(hub.busStatus(1, "delivery nx-1-" + std::string(32, 'f')) ==
+              "No message with that id was sent from this conversation's AI.");
+        CHECK(hub.busStatus(bo, "delivery " + second) == "No message with that id was sent from this conversation's AI.");
+        // A resend after all that is still the one message.
+        CHECK(hub.sendBus(1, std::string(32, 'a'), "bo", "Plan", "Stop the build.", {}, why) == first);
+        CHECK(driver.given.size() == 2 && ds.find(bo)->busPrompts.size() == 2);
+
+        // The person's prompts queued ahead: held behind them, not an error, and given once they are taken.
+        CHECK(hub.apply(act(2, ActionKind::Queue, bo, "later"), &why, "w"));
+        CHECK(ds.find(bo)->queue.size() == 1);
+        const auto third = hub.sendBus(1, std::string(32, 'd'), "bo", "Plan", "And then this.", {}, why);
+        CHECK(!third.empty() && why.empty() && driver.given.size() == 2);
+        CHECK(has(hub.busDelivery(1, third), "bo has prompts the person queued ahead of it"));
+        CHECK(ds.commit(bo, {takeQueued()}, "", 0, &why));
+        CHECK(hub.deliverHeld() && driver.given.size() == 3 && has(driver.given[2], "(id " + third + ")"));
+    }
+    // After a restart the state stays, and a time from before it is said to be not known.
+    fs.crash(fs.plan_all(false));
+    server::DurableStore ds;
+    CHECK(openOn(fs, ds));
+    Hub hub(ds, Limits{}, &driver);
+    hub.useAccounts(registry, nullptr);
+    CHECK(hub.busDelivery(1, first) == "DELIVERED at a time not known (before the server last started): bo was given it "
+          "in a turn.");
 }
 
 // A native send to a name that is not an AI of this Nexus (docs/accounts.md "AIs outside Nexus"): one in the sending
@@ -832,17 +1081,17 @@ void test_native_bus_outside() {
         CHECK(relay.to == "outside" && relay.replyTo == "1730800000000-0");
         relay = {};
         CHECK(hub.sendBus(1, nonce, "outside", "Re", "Yes.", "nx-2-" + std::string(32, 'a'), why, &relay).empty());
-        CHECK(has(why, "Reply to an AI outside Nexus with the message bus id") && relay.to.empty());
+        CHECK(has(why, "Reply to an AI outside nexus with the message bus id") && relay.to.empty());
         // In neither list: refused, with why and what to do.
         CHECK(hub.sendBus(1, nonce, "stranger", "Hello", "Hi.", {}, why, &relay).empty());
-        CHECK(has(why, "stranger is not an AI of this Nexus and not in your message bus roster") &&
+        CHECK(has(why, "stranger is not an AI of this nexus and not in your message bus roster") &&
               has(why, "nexus_bus_status who") && relay.to.empty());
         // nexus/<name> is the Nexus AI <name>, delivered here; nexus/ before a name that is not one is refused.
         const auto receipt = hub.sendBus(1, nonce, "nexus/bo", "Hello", "Hi bo.", {}, why, &relay);
         CHECK(receipt == "nx-1-" + nonce && why.empty() && relay.to.empty());
         CHECK(ds.find(2) && ds.find(2)->info.aiName == "bo" && ds.find(2)->busPrompts.size() == 1);
         CHECK(hub.sendBus(1, std::string(32, 'd'), "nexus/outside", "Hello", "Hi.", {}, why, &relay).empty());
-        CHECK(has(why, "No Nexus AI here is named outside") && relay.to.empty());
+        CHECK(has(why, "No nexus AI here is named outside") && relay.to.empty());
         CHECK(hub.sendBus(1, std::string(32, 'd'), "nexus/ada", "Hello", "Hi.", {}, why, &relay).empty());
         CHECK(has(why, "Choose another AI"));
         for (const auto* slashed : {"a/b", "nexus/", "nexus/a/b", "/bo", "outside/"}) {
@@ -857,7 +1106,7 @@ void test_native_bus_outside() {
         CHECK(hub.sendBus(1, std::string(32, 'f'), "outside", "Hello", "Hi.", {}, why, nullptr).empty());
         CHECK(has(why, "cannot send on the message bus"));
         // who names the AIs outside Nexus that ada can reach.
-        CHECK(has(hub.busStatus(1, "who"), "outside\toutside Nexus"));
+        CHECK(has(hub.busStatus(1, "who"), "outside\toutside nexus"));
         // The relay's note: none, then written, then read.
         CHECK(!hub.busRelayNoted(1, nonce));
         CHECK(hub.noteBusRelay(1, nonce, &why));
@@ -993,8 +1242,8 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"batch", test_batch}, {"batch_flush", test_batch_flush}, {"take", test_take},
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect},
-                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time},
-                         {"native_bus_outside", test_native_bus_outside},
+                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held},
+                         {"native_bus_outside", test_native_bus_outside}, {"friend_status", test_friend_status},
                          {"close", test_close}, {"close_batch", test_close_batch}};
 
 } // namespace

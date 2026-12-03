@@ -65,6 +65,38 @@ class Accounts(unittest.TestCase):
                 self.assertIn(json.dumps(str(Path(tmp).resolve() / store)) + '="none"', profile)
             self.assertIn('"/srv/s"="none"', profile)
 
+    def test_readable_dirs_are_read_and_writable_dirs_written(self):
+        # ais.json's readable_dirs reach Codex's profile as reads (the Nexus parity audit, 2026-11-30).
+        with mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True):
+            cache, docs = self.root / "cache", self.root / "docs"
+            cache.mkdir()
+            docs.mkdir()
+            command = chat_command("/codex", self.home, str(self.cwd), limited=True, write_dirs=[str(cache)],
+                                   read_dirs=[str(docs), str(cache)])
+            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+            self.assertIn(json.dumps(str(docs)) + '="read"', profile)
+            self.assertIn(json.dumps(str(cache)) + '="write"', profile)
+            (self.operator / ".ssh").mkdir()
+            with self.assertRaises(ValueError):
+                chat_command("/codex", self.home, str(self.cwd), limited=True, read_dirs=[str(self.operator / ".ssh")])
+
+    def test_codex_git_runs_the_push_guard_the_launcher_gave(self):
+        # nexus_policy push_guard gives the driver core.hooksPath; Codex's shell gets it after its own git settings,
+        # and its profile reads the guard.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
+                mock.patch.dict(os.environ, {"HOME": tmp, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                                             "GIT_CONFIG_VALUE_0": "/guard/git-hooks"}):
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            command = chat_command("/codex", Path(tmp) / "acct", str(cwd), limited=True)
+            profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
+            self.assertIn('"/guard"="read"', profile)
+            env = next(c for c in command if c.startswith("shell_environment_policy.set="))
+            self.assertIn('GIT_CONFIG_GLOBAL="/dev/null"', env)
+            self.assertIn('GIT_CONFIG_COUNT="1"', env)
+            self.assertIn('GIT_CONFIG_KEY_0="core.hooksPath"', env)
+            self.assertIn('GIT_CONFIG_VALUE_0="/guard/git-hooks"', env)
+
     def test_an_ai_not_limited_reads_the_process_wall_not_the_disk(self):
         # 2026-11-30: a command walking the home directory put up macOS's Music and Photos prompts, charged to
         # nexus-server. Codex's profile named ":root" read for every AI not limited; now the wall's reads only.
@@ -111,16 +143,36 @@ class Accounts(unittest.TestCase):
         self.assertIn('sandbox_mode="danger-full-access"', settings)
         self.assertFalse(any(s.startswith("default_permissions") or s.startswith("permissions.") for s in settings))
 
+    def test_every_codex_ai_has_sub_agents_with_the_served_tools(self):
+        # Codex AIs ran sub-agents while the config said features.multi_agent=false (a v2 model's tools come from its
+        # catalog entry): the config now says what runs, for every Codex AI and every model, the admin included.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
+                mock.patch.dict(os.environ, {"HOME": tmp}):
+            cwd = Path(tmp) / "work"
+            cwd.mkdir()
+            for name, kwargs in (("limited", {"limited": True}), ("unlimited", {}),
+                                 ("served tools", {"project_socket": Path(tmp) / "mcp"}), ("admin", {"admin": True})):
+                with self.subTest(name):
+                    command = chat_command("/codex", Path(tmp) / "acct", str(cwd), **kwargs)
+                    features = [c for c in command if c.startswith("features.multi_agent")]
+                    self.assertEqual(features, ["features.multi_agent=true"])
+        # A sub-agent has the parent's MCP servers: Codex 0.167.2's sub-agent called project_shell on the nexus server
+        # the parent was given, and it completed.
+        recorded = json.loads((Path(__file__).parent / "fixtures/codex-0.167.2-subagent-after-turn.json").read_text())
+        calls = [p["item"] for m, p in recorded["messages"] if m == "item/completed"
+                 and p["item"].get("type") == "mcpToolCall" and p["threadId"] != recorded["session"]]
+        self.assertEqual([(c["server"], c["tool"], c["status"]) for c in calls], [("nexus", "project_shell", "completed")])
+
     def test_every_listed_nexus_tool_is_approved(self):
         # approval_policy never refuses an unapproved MCP tool: Stella's nexus_sprint and nexus_registry calls were
         # refused with "MCP tool call requires approval" on Studio, 2026-11-29.
         from nexus_rpc.project_tools import TOOL as SHELL, listed_tools
         listed = {tool["name"] for tool in listed_tools(
-            shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
+            health=True, shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
             vault=("/v",), cairn=("/c",), roadmap="/m", nova="/n", sandbox="/w", query_bus=object(),
-            native_send=object())} | {tool["name"] for tool in listed_tools(sender="a")}
+            native_send=object(), ask_secret=object())} | {tool["name"] for tool in listed_tools(sender="a")}
         listed.discard(SHELL["name"])
-        for name in ("nexus_sprint", "nexus_registry", "nexus_fleet", "nexus_github", "nexus_ssh"):
+        for name in ("nexus_sprint", "nexus_registry", "nexus_fleet", "nexus_github", "nexus_ssh", "nexus_ask_secret"):
             self.assertIn(name, listed)
         with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
                 mock.patch.dict(os.environ, {"HOME": tmp}):
@@ -302,7 +354,8 @@ class Accounts(unittest.TestCase):
         self.addCleanup(listener.close)
         tmp = self.root / "tmp"
         tmp.mkdir()
-        # The person's ssh host files are read; a private key and the GitHub login never are.
+        # No ~/.ssh file is read, host files or a key, nor the GitHub login; the shared temporary directories are
+        # neither written nor read, the AI's own is (owner's sweep, 2026-11-30).
         ssh, gh = self.operator / ".ssh", self.operator / ".config/gh"
         ssh.mkdir()
         gh.mkdir(parents=True)
@@ -312,14 +365,79 @@ class Accounts(unittest.TestCase):
             opts = chat_command(BINARY, self.home, self.cwd, limited=limited, tmp_dir=str(tmp))[3:]
             env = process_env("codex", self.home)
             for script, success in (("touch .git/index.lock && rm .git/index.lock", True),
-                                    ("touch .git/hooks/pre-commit", False), ("mktemp", True),
+                                    ("touch .git/hooks/pre-commit", False), (f"TMPDIR={tmp} mktemp", True),
+                                    ("touch /private/tmp/nexus-shared-probe", False),
                                     (f"/usr/bin/nc -U {stray} </dev/null", False),
-                                    (f"cat {ssh / 'known_hosts'} {ssh / 'config'}", True),
+                                    (f"cat {ssh / 'known_hosts'}", False), (f"cat {ssh / 'config'}", False),
                                     (f"cat {ssh / 'id_ed25519'}", False), (f"cat {gh / 'hosts.yml'}", False)):
                 with self.subTest(limited=limited, script=script):
                     res = subprocess.run([BINARY, "sandbox", *opts, "-P", PROFILE, "--", "/bin/sh", "-c", script],
                                          cwd=self.cwd, env=env, capture_output=True, timeout=20)
                     self.assertEqual(res.returncode == 0, success, res.stderr)
+
+    @unittest.skipUnless(BINARY and sys.platform == "darwin", "requires native Codex on macOS")
+    def test_real_sandbox_runs_the_system_perl_tools_and_reads_nothing_more(self):
+        # Stella, 2026-12-02: `/usr/bin/shasum -a 256 <file in the workspace>` exited 134, dyld naming libperl.dylib
+        # "(blocked by sandbox)": a limited AI's profile reads :minimal, which holds /usr/bin/perl but not the system
+        # perl runtime it links and loads (/System/Library/Perl). That runtime is read and never written; a sibling
+        # of the workspace and the home directory stay unread.
+        (self.home / ".codex").mkdir()
+        (self.cwd / "report.md").write_text("plateau\n")
+        sibling = self.root / "other"
+        sibling.write_text("x\n")
+        secret = self.operator / "Documents" / "note"
+        secret.parent.mkdir()
+        secret.write_text("x\n")
+        patch = mock.patch("nexus_rpc.codex_account.user_temp_dir", return_value=None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        wall = mock.patch.dict(os.environ, {"NEXUS_WALL_READ": str(self.cwd)})
+        wall.start()
+        self.addCleanup(wall.stop)
+        for limited in (False, True):
+            opts = chat_command(BINARY, self.home, self.cwd, limited=limited)[3:]
+            env = process_env("codex", self.home)
+            for script, success in (("/usr/bin/shasum -a 256 report.md", True),
+                                    ("/usr/bin/perl -MDigest::SHA=sha256_hex -e 'print sha256_hex(1)'", True),
+                                    (f"/usr/bin/shasum -a 256 {sibling}", False),
+                                    (f"/usr/bin/shasum -a 256 {secret}", False),
+                                    ("touch /System/Library/Perl/x", False)):
+                with self.subTest(limited=limited, script=script):
+                    res = subprocess.run([BINARY, "sandbox", *opts, "-P", PROFILE, "--", "/bin/sh", "-c", script],
+                                         cwd=self.cwd, env=env, capture_output=True, timeout=20)
+                    self.assertEqual(res.returncode == 0, success, res.stderr)
+                    self.assertNotIn(b"libperl", res.stderr)
+
+    @unittest.skipUnless(BINARY and sys.platform == "darwin", "requires native Codex on macOS")
+    def test_real_sandbox_writes_the_ais_own_memory_and_no_other(self):
+        # Johnny, 2026-12-02: memory notes could not be updated from the AI's shell ("Operation not permitted"). The
+        # AI's own memory directory (--memory-dir) is written, the more specific entry winning over ~/.nexus's none;
+        # another AI's memory, the directory above it and the account's harness state stay unreached.
+        from nexus_rpc.memory import open_memory_dir
+        (self.home / ".codex").mkdir()
+        ais = self.operator / ".nexus/server/ais"
+        mine = open_memory_dir(str(ais / "stella/memory"), str(self.operator))
+        theirs = ais / "emma/memory"
+        theirs.mkdir(parents=True)
+        (theirs / "MEMORY.md").write_text("emma's\n")
+        patch = mock.patch("nexus_rpc.codex_account.user_temp_dir", return_value=None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for limited in (False, True):
+            for memory, writes in ((mine, True), (None, False)):
+                opts = chat_command(BINARY, self.home, self.cwd, limited=limited, memory_dir=memory)[3:]
+                env = process_env("codex", self.home)
+                cases = ((f"printf 'note\\n' > {mine}/MEMORY.md && mkdir -p {mine}/t && cat {mine}/MEMORY.md", writes),
+                         (f"echo x > {theirs}/MEMORY.md", False), (f"cat {theirs}/MEMORY.md", False),
+                         (f"echo x > {ais}/stella/beside", False), (f"echo x > {self.home}/note", False),
+                         (f"ls {ais}", False))
+                for script, success in cases:
+                    with self.subTest(limited=limited, memory=bool(memory), script=script):
+                        res = subprocess.run([BINARY, "sandbox", *opts, "-P", PROFILE, "--", "/bin/sh", "-c", script],
+                                             cwd=self.cwd, env=env, capture_output=True, timeout=20)
+                        self.assertEqual(res.returncode == 0, success, res.stderr)
+        self.assertEqual((theirs / "MEMORY.md").read_text(), "emma's\n")
+        self.assertFalse((ais / "stella/beside").exists())
 
     @unittest.skipUnless(BINARY and sys.platform == "darwin", "requires native Codex on macOS")
     def test_real_app_server_selects_profile_for_new_and_resumed_threads(self):

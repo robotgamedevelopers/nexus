@@ -10,7 +10,7 @@ Two kinds of store are moved, each with its own section:
 1. **The fleet store**: nova-secrets' git store on the control node (`nova_seal_store`), with its copies pushed to
    every machine (`nova_secrets_store`, by `nova-fleet secrets-refresh`) and the server login's own seat, which
    `nexus_secrets exec` reads.
-2. **The Nexus vaults**: one store per AI and account slot, `<server dir>/vault/<AI>/<SLOT>/`, each with its own owner
+2. **The nexus vaults**: one store per AI and account slot, `<server dir>/vault/<AI>/<SLOT>/`, each with its own owner
    key and recovery key beside it (`docs/secrets.md`, "/secrets"). Each slot is moved on its own.
 
 The tool is `nova-secrets rekey` (`nexus-secrets rekey` in the vault build), documented in nova-tools
@@ -33,7 +33,7 @@ tool's.
   machine's come from Homebrew: read `age-keygen --version` and the first line of `sops --version` there (join's
   receipt prints both as `age=<v> sops=<v>`). A machine with an older sops cannot open a post-quantum file.
 - **The tools.** A nova-tools release with `rekey` and the mixed-recipient refusal, installed on the control node and
-  every machine (`nova-fleet install`), and a Nexus build with the same `tools/secrets` change, staged and running.
+  every machine (`nova-fleet install`), and a nexus build with the same `tools/secrets` change, staged and running.
   An older nova-secrets on a machine still opens post-quantum files with `exec` (sops does the work), but only a new
   one refuses to write a mixed file.
 - **Quiet.** No `set`, `grant`, `seat add` or vault write while a store is moved: pause the sprint, and stop
@@ -164,7 +164,7 @@ ssh <machine> 'nova-secrets exec --only <a name the seat holds> -- true && echo 
 ```
 
 On the control node, a grant still works through the rewritten pins (`nova-fleet up` step 6, or one
-`nova-secrets grant <name> --to <seat> --pins "$P"`), and `nexus_secrets exec` in Nexus runs one command.
+`nova-secrets grant <name> --to <seat> --pins "$P"`), and `nexus_secrets exec` in nexus runs one command.
 
 ### 1.9 Retire the classic keys
 
@@ -180,7 +180,7 @@ the old recovery key's copies. Until then they are the rollback. Then rotate at 
   on each machine already swapped, put `<seat>.classic.key` back as `<seat>.key` (a play run). The classic keys and
   the old recovery key still open everything the backup holds.
 
-## 2. The Nexus vaults
+## 2. The nexus vaults
 
 Each slot `D=<server dir>/vault/<AI>/<SLOT>` keeps its store, keys and pins under `D/.config/nova-secrets/` (below,
 `C`): `store/`, `owner.key`, `recovery.key`, `pins/`. Both keys are on the server, so a slot is moved there without
@@ -236,6 +236,6 @@ After a working day with every slot verified, delete `owner.classic.key`, `recov
 
 1. Before either store (versions, tools, quiet).
 2. The fleet store, 1.1 to 1.8.
-3. The Nexus vaults, slot by slot.
+3. The nexus vaults, slot by slot.
 4. The fleet's 1.9 and the vaults' clean-up, after a working day.
 5. The value rotations chosen in "What this does not fix".

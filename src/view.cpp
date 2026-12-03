@@ -3,10 +3,15 @@
 #include "view.h"
 
 #include <algorithm>
+#include <condition_variable>
+#include <thread>
+#include <mutex>
 #include <cmath>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -22,6 +27,7 @@
 #include "pr/compress_select.h"
 #include "pr/kit_input.h"
 #include "pr/kit_menu.h"
+#include "pr/font.h"
 #include "pr/kit_text.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
@@ -36,6 +42,7 @@
 #include "credits_bubble.h"
 #include "scanner_glow.h"
 #include "style.h"
+#include "reply_orphan.h"
 
 namespace nexus {
 
@@ -159,9 +166,30 @@ std::string compactToolLabel(std::string_view format, std::string_view detail) {
 constexpr PrKitTextRole kSelectedTabRole = PrKitTextRole_MonoStrong;
 constexpr PrKitTextRole kTabRole = PrKitTextRole_MonoNum;
 constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
-// The text of a menu item in the kit's dialogs (the /account and /login rows), and the room kept either side of a dialog
+// The text of a menu item in the kit's dialogs (the /account and /select rows), and the room kept either side of a dialog
 // whose rows are cut to fit (accountDialog).
 constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
+
+// The AI's text an item of the transcript draws as one (TranscriptItems): the text of its first entry `entry`, then of
+// each AI entry after it among its `count`, each of which goes on the block before it (Entry::continues: the server cut
+// the block where a message was taken into the turn, or at the entry limit); then `growing`, the AI's text still
+// growing, when it goes on too. Joined as they came, with nothing between, so that a link, a code span or emphasis the
+// cut fell inside draws whole. `starts`, when given, gets where each entry's text starts in it, the growing text's under
+// the transcript's size.
+std::string joinedReply(const Tab& tab, std::size_t entry, std::size_t count, const std::string* growing,
+                        std::vector<std::pair<std::size_t, std::size_t>>* starts = nullptr) {
+    std::string text;
+    for (std::size_t j = entry; j < entry + count && j < tab.transcript.size(); ++j) {
+        if (tab.transcript[j].kind != EntryKind::AI) continue;     // hidden between them (hide mode)
+        if (starts) starts->push_back({j, text.size()});
+        text += tab.transcript[j].text;
+    }
+    if (growing) {
+        if (starts) starts->push_back({tab.transcript.size(), text.size()});
+        text += *growing;
+    }
+    return text;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Records for what no kit part draws: the window's frame and background, the transcript's scroller and column, the chat
@@ -206,7 +234,7 @@ enum class Part : unsigned char {
     SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
 };
 
-// The window's own scroll containers (the transcript, the goal bubble, the help sheet) show no scrollbars, as before Prax
+// The window's own scroll containers (the transcript, the help sheet) show no scrollbars, as before Prax
 // drew them (its pin of 2026-11-30, d02474bf): they stay scrollable by the wheel, the keys and the trackpad.
 constexpr PrLayoutScrollbarWidth kNoScrollbars = PrLayoutScrollbarWidth_None;
 
@@ -322,8 +350,9 @@ struct BoxRecipe {
                 break;
             case Part::AssistantMessage:
                 // Everything from the AI starts on one left edge, the column's, where a command block's box starts: no
-                // margin or inset of its own (docs/policy.md, "One left edge, one right edge").
-                box.display = PrLayoutDisplay_Block;
+                // margin or inset of its own (docs/policy.md, "One left edge, one right edge"). A flow root keeps the
+                // first line's negative margin inside the bubble.
+                box.display = PrLayoutDisplay_FlowRoot;
                 box.width = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
                 break;
             case Part::Conversation:
@@ -475,15 +504,6 @@ struct BoxRecipe {
     }
 };
 
-// An OKLCH colour (cursor.h Oklch) in sRGB for the layout, clamped into the gamut.
-PrColor oklchColor(Oklch c) {
-    const double in[3] = {c.l, c.c, c.h};
-    double out[3] = {};
-    prColorConvert(PrColorSpace_Oklch, PrColorSpace_Srgb, in, out);
-    auto channel = [](double v) { return float(std::clamp(v, 0.0, 1.0)); };
-    return PrColor{channel(out[0]), channel(out[1]), channel(out[2]), 1};
-}
-
 struct DecorationRecipe {
     static constexpr PrLayoutGroup kKind = PrLayoutGroup_Decoration;
     Part part;
@@ -547,21 +567,21 @@ struct DecorationRecipe {
             case Part::CreditsBubble: {
                 // The notice bubble's shape in dark red, outlined a point wide in a brighter red inside its own rounded
                 // edge (credits_bubble.h; Glenn, 2026-11-30).
-                d.background = prColor16FromColor(oklchColor(kCreditsFill));
+                d.background = prColor16FromColor(rgb(look.colors.credits_fill));
                 radius(d, look.transcriptStyle.radius * k);
                 d.outlineStyle = PrDrawBorderStyle_Solid;
-                d.outlineColor = prColor16FromColor(oklchColor(kCreditsOutline));
-                d.outlineWidth = prLayoutUnitFromPx(kCreditsOutlinePoints * k);
+                d.outlineColor = prColor16FromColor(rgb(look.colors.credits_outline));
+                d.outlineWidth = prLayoutUnitFromPx(look.ui.credits_outline_width * k);
                 d.outlineOffset = -d.outlineWidth;
                 break;
             }
             case Part::SwitchBubble: {
                 // The account-switch bubble: the same shape in light blue, outlined in a lighter blue (credits_bubble.h).
-                d.background = prColor16FromColor(oklchColor(kSwitchFill));
+                d.background = prColor16FromColor(rgb(look.colors.switch_fill));
                 radius(d, look.transcriptStyle.radius * k);
                 d.outlineStyle = PrDrawBorderStyle_Solid;
-                d.outlineColor = prColor16FromColor(oklchColor(kSwitchOutline));
-                d.outlineWidth = prLayoutUnitFromPx(kCreditsOutlinePoints * k);
+                d.outlineColor = prColor16FromColor(rgb(look.colors.switch_outline));
+                d.outlineWidth = prLayoutUnitFromPx(look.ui.credits_outline_width * k);
                 d.outlineOffset = -d.outlineWidth;
                 break;
             }
@@ -852,11 +872,12 @@ constexpr PrKitTone kPersonTone = PrKitTone_AxisW;
 constexpr PrKitTone kNoticeTone = PrKitTone_AxisY;
 constexpr PrKitTone kStatusTone = PrKitTone_AxisZ;
 
-void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
-    const auto& view = *static_cast<View*>(context);
+// The dashed outline of the held bubble, not yet sent (pending_outline_width, its dashes marching).
+void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list) {
     const auto& look = *view.look;
+    const auto& settings = look.transcriptStyle;
     const float scale = look.ui.scale(look.textSteps);
-    const float width = look.transcriptStyle.pendingOutlineWidth * scale;
+    const float width = settings.pendingOutlineWidth * scale;
     const float inset = width * 0.5f;
     if (size.x <= width || size.y <= width || width <= 0) return;
     const float pattern[] = {look.ui.pending_dash_length * width, look.ui.pending_dash_gap * width};
@@ -871,6 +892,11 @@ void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
     prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
         std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
 }
+
+void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
+    paintBubbleOutline(*static_cast<View*>(context), size, list);
+}
+
 
 // The Lost cursor (cursor.h CursorLook::Outline): the idle cell's size and place, hollow, a kLostOutlinePoints stroke
 // in the prompt's grey (the idle cell's fill), with the caret's corner radius, steady. Never filled, so it is never
@@ -910,24 +936,6 @@ struct Builder {
 
     PrLayoutNode element(PrLayoutNode parent, Part p, PrUiFlags flags = 0, PrUiKey key = 0) {
         return prUiElement(ui, parent, key, style(ui, look, p), flags);
-    }
-
-    PrLayoutNode personBubble(PrLayoutNode row, Part part) {
-        const auto bubble = element(row, part);
-#if NEXUS_PROCESSES  // Desktop clients, including windowed mode.
-        const PrLayoutCalcNode cap[] = {
-            prLayoutCalcOperation(PrLayoutCalcOp_Min, 2),
-            prLayoutCalcLeaf(PrLayoutCalcLeaf_Percent, look.ui.person_bubble_max_percent),
-            prLayoutCalcLeaf(PrLayoutCalcLeaf_Px, view.extent.x * look.ui.desktop_person_viewport_percent / 100),
-        };
-        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
-        auto& group = record.groups[PrLayoutGroup_Box];
-        auto box = prLayoutBoxStyleRecord(tree, group);
-        box.maxWidth = prLayoutLengthIntern(tree, cap, 3);
-        group = prLayoutBoxStyleIntern(tree, &box);
-        prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
-#endif
-        return bubble;
     }
 
     PrLayoutNode label(PrLayoutNode parent, std::string_view text, PrKitTextStyle s) {
@@ -976,30 +984,29 @@ struct Builder {
         return capture ? prUiKeyCaptured(ui, node, key, modifiers) : prUiKeyPressed(ui, node, key, modifiers);
     }
 
-    // Off macOS Command is Alt (style.h), and Prax's text area takes select-all, copy, cut, undo and redo on Super or
-    // Control only, reading Alt as a word step (pr/text_edit_command.h, prTextEditCommandFromKey). So in the prompt
-    // Command-A, the copy and cut keys (ui_keys), Command-Z and Command-Shift-Z are captured and handed to the area as
-    // the same keys with Control in place of Command, which it reads, in their place in the order of events (the next
-    // frame takes them). Paste is nexus's own (view.paste), and so are the copy and cut of a selection that holds a
-    // quote (`quoteSelected`, above).
-    void commandEditsAsControl(PrLayoutNode box, bool quoteSelected) {
-        if (pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
+    // Off macOS Command is Alt (style.h), and Prax's text area reads the Mac's Command as Super (pr/text_edit_command.h,
+    // prTextEditCommandFromKey). Every other editing key reaches the area as mac mode has it (FrameHost::editKeyTaken,
+    // edit_keys.h), but the copy and cut keys (ui_keys) are the prompt's own captures and pass as they came: so here,
+    // when they hold Command and the selection holds no quote (`quoteSelected`, above), they are captured and handed to
+    // the area as the same keys with Super in place of Command, which it reads, in their place in the order of events
+    // (the next frame takes them). Paste is nexus's own (view.paste). With mac mode off the keys are Control's
+    // (window.star _ui_keys), which the area reads as they come.
+    void commandCopyAsSuper(PrLayoutNode box, bool quoteSelected) {
+        if (quoteSelected || pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
                 prUiTextEditIsComposing(ui, view.prompt)) return;
         const auto& keys = view.windowApp.surface.keys;
-        const std::string_view chords[] = {"Command+A", quoteSelected ? std::string_view{} : std::string_view{keys.copy},
-            quoteSelected ? std::string_view{} : std::string_view{keys.cut}, "Command+Z", "Command+Shift+Z"};
-        for (const std::string_view chord : chords) {
+        for (const std::string_view chord : {std::string_view(keys.copy), std::string_view(keys.cut)}) {
             PrAppKey key{};
             PrAppModifierFlags modifiers{};
             if (chord.empty() || !uiChord(chord, key, modifiers) || (modifiers & style::kCommand) == 0) continue;
             if (!prUiKeyCaptured(ui, box, key, modifiers)) continue;
-            const auto control = PrAppModifierFlags((modifiers & ~style::kCommand) | PrAppModifierFlag_Control);
+            const auto super = PrAppModifierFlags((modifiers & ~style::kCommand) | PrAppModifierFlag_Super);
             const PrAppEventKind kinds[] = {PrAppEventKind(PrAppEventKind_KeyDown), PrAppEventKind(PrAppEventKind_KeyUp)};
             for (const PrAppEventKind kind : kinds) {
                 PrAppEvent e{};
                 e.kind = kind;
                 e.time = view.time;
-                e.modifiers = control;
+                e.modifiers = super;
                 e.keyboard.key = key;
                 prUiPushEvent(ui, kPrUiViewportMain, &e);
             }
@@ -1110,12 +1117,9 @@ struct Builder {
             // The choice went as its command; the draft the person had typed before the key comes back.
             if (!kept.empty() && model.tab(active).draft.empty())
                 model.set_draft(active, kept);
-        } else if (action == "open_slot_login" && view.accounts.dialog == AccountMenuView::Dialog::Select) {
-            openAccountDialog(view, AccountMenuView::Dialog::SelectLogin);
         } else if (action.starts_with("login:") && view.accounts.slotPicker()) {
-            auto& choose = view.accounts.dialog == AccountMenuView::Dialog::Login ? view.loginAccount : view.selectAccount;
             view.accounts.dialog = AccountMenuView::Dialog::None;
-            if (choose) choose(action.substr(6));
+            if (view.selectAccount) view.selectAccount(action.substr(6));
         } else if (action.starts_with("switch:") && view.switchAccount) {
             view.switchAccount(action.substr(7));
         } else if (view.accountAction) {
@@ -1130,6 +1134,34 @@ struct Builder {
         decoration.background = prColor16FromColor(faded(rgb(0), look.messageCard.backdropOpacity));
         group = prLayoutDecorationStyleIntern(tree, &decoration);
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // The look of every card that takes all input, whole window or its tab (Glenn, 2026-12-02: "Please do a pulsing
+    // orange thick outline, like the cursor OK?" / "This indicates full modal."; "or that should have the same
+    // treatment?" / "(modal including tabs)"): a solid outline, transcript_style.modal_outline_width points, inside the
+    // card's edge so its size does not change, in the prompt caret's lamp (promptLamp: its colour and its pulse, so the two
+    // breathe together). Reduced motion holds it lit. 0 wide draws none.
+    void modalOutline(PrLayoutNode card) {
+        if (card == kPrLayoutNodeNone || look.transcriptStyle.modalOutlineWidth <= 0) return;
+        // Its own, slower breath (Glenn, 2026-12-02: "make the nexus help thick outline pulse MUCH slower" / "maybe
+        // 5X"): the caret's pulse, transcript_style.modal_pulse_slowdown times longer.
+        const bool animate = idleAnimation(view.lastInput);
+        view.energyAnimating |= animate;
+        PipPulse pulse = pipPulse();
+        pulse.seconds *= std::max(1.0f, look.transcriptStyle.modalPulseSlowdown);
+        const auto level = uint8_t(std::lround((animate ? pulse.opposite(view.time) : 1.0) * 255));
+        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
+        const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, card));
+        auto& group = record.groups[PrLayoutGroup_Decoration];
+        auto decoration = prLayoutDecorationStyleRecord(tree, group);
+        decoration.outlineStyle = PrDrawBorderStyle_Solid;
+        decoration.outlineColor = prColor16FromColor(lamp.body);
+        decoration.outlineWidth = prLayoutUnitFromPx(look.transcriptStyle.modalOutlineWidth * k());
+        decoration.outlineOffset = -decoration.outlineWidth;
+        group = prLayoutDecorationStyleIntern(tree, &decoration);
+        prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
+        view.modalOutlineDrawn = {look.transcriptStyle.modalOutlineWidth * k(), lamp.body, level};
     }
 
     // Prax places an embedded dialog immediately after its input-blocking cover in the overlay.
@@ -1175,6 +1207,7 @@ struct Builder {
             group = prLayoutBoxStyleIntern(tree, &box);
             prLayoutTreeFrameSetStyle(tree, card, prLayoutStyleIntern(tree, &record));
         }
+        modalOutline(card);     // modal: the account picker's modal card, or the signed-out selector (modal within its tab)
         view.accountMenu = card;
         element(card, Part::SelectorBackground);
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
@@ -1290,7 +1323,6 @@ struct Builder {
                 ++it;
                 continue;
             }
-            prTextureSourceRelease(it->second.picture.source);
             it = view.trayStamps.erase(it);
         }
         const auto list = view.attachments->of(tabId);
@@ -1341,12 +1373,18 @@ struct Builder {
                     std::string why;
                     held.image = a->bytes && checkImage(*a->bytes, &held.facts, &why) && held.facts.width != 0 && held.facts.height != 0;
                 }
-                if (held.image && openPicture(held.picture, *a->bytes)) {
+                // An image's thumbnail once its picture has loaded, off the frame thread (PictureLoads); the dotted
+                // glyph until then, as while its bytes load.
+                const PictureState shown = held.image ? openPicture(held.picture, a->bytes) : PictureState::Failed;
+                if (shown == PictureState::Ready) {
                     PrKitImageStyle image{.fit = PrKitImageFit_Cover};
                     image.place.width = image.place.height = prKitPx(size);
                     image.place.flex = PrKitFlex_Fixed;
-                    prKitImage(kit, stamp, {.key = prHashString(sv("attachment-image"), a->id), .image = held.picture.source}, image);
+                    prKitImage(kit, stamp, {.key = prHashString(sv("attachment-image"), a->id), .image = held.picture->source}, image);
                     glyph = PrStudioIconKind_None;
+                } else if (shown == PictureState::Loading) {
+                    glyph = PrStudioIconKind_More;
+                    tone = PrKitTone_Faint;
                 }
             }
             if (glyph != PrStudioIconKind_None)
@@ -1576,18 +1614,22 @@ struct Builder {
         return {view.extent.x, std::max(0.0f, view.extent.y - view.headerHeight)};
     }
 
+    // The selection shows on the click or the key, whatever the tab (Glenn, 2026-12-02: every visual change driven by
+    // input happens on the input event; nothing blocks input). A dashboard tab is selected at once and its page
+    // prepares its latest local frame behind it: until that is ready the pane shows the last frame the page recorded,
+    // never a blank one (Board::show), and the preparation ends in build once the board has it.
     void select(std::size_t index) {
         if (index >= model.tab_count()) return;
         const auto& tab = model.tab(index);
         if (view.board && tab.kind == TabKind::Dashboard && model.active() != index) {
             if (view.pendingBoardId != tab.id) view.board->prepare(boardExtent());
             view.pendingBoardId = tab.id;
-            if (!view.board->prepared()) { prUiRequestFrame(ui); return; }
-        } else if (view.board && tab.kind == TabKind::Dashboard) {
-            view.board->home();
+            if (!view.board->prepared()) prUiRequestFrame(ui);
+        } else {
+            if (view.pendingBoardId && view.board) view.board->cancelPreparation();
+            view.pendingBoardId.reset();
+            if (view.board && tab.kind == TabKind::Dashboard) view.board->home();
         }
-        if (view.pendingBoardId && view.board) view.board->cancelPreparation();
-        view.pendingBoardId.reset();
         model.select_tab(index);
     }
 
@@ -2046,6 +2088,17 @@ struct Builder {
             const Entry& e = entries[i];
             if (hiddenEntry(e, hide))
                 continue;
+            // An AI text that goes on the AI's block before it (Entry::continues), with nothing shown between, is that
+            // item's: the two draw as one text (joinedReply), wherever the server cut the block (2026-11-30: a reply's
+            // link drew as `[name` and `](file:///...)` two paragraphs apart, a message from another AI hidden between).
+            if (e.kind == EntryKind::AI && e.continues && !items.first.empty() &&
+                    entries[items.first.back()].kind == EntryKind::AI) {
+                items.lines.back() += uint32_t(std::count(e.text.begin(), e.text.end(), '\n'));
+                items.chars.back() += uint32_t(e.text.size());
+                items.count.back() = uint32_t(i + 1 - items.first.back());
+                items.height.back() = 0;    // it grew: laid out again before its height is known
+                continue;
+            }
             // AI text after AI text with only hidden entries between reads as one reply (hide mode only: with every
             // entry shown, the transcript stands as it always has).
             const bool continues = hide && e.kind == EntryKind::AI && !items.first.empty() &&
@@ -2145,12 +2198,7 @@ struct Builder {
         // Characters of the body face are about half its size wide.
         const float perChar = 0.5f * look.ui.body_size * s;
         const float maxPercent = kind == EntryKind::Person ? look.ui.person_bubble_max_percent : look.ui.bubble_max_percent;
-        float maxWidth = items.width * maxPercent / 100;
-#if NEXUS_PROCESSES
-        if (kind == EntryKind::Person)
-            maxWidth = std::min(maxWidth, view.extent.x * look.ui.desktop_person_viewport_percent / 100);
-#endif
-        const float width = std::max(maxWidth - 2 * look.ui.bubble_padding_x * s, 1.0f);
+        const float width = std::max(items.width * maxPercent / 100 - 2 * look.ui.bubble_padding_x * s, 1.0f);
         const float pad = 2 * look.ui.bubble_padding_y * s;
         const float rows = float(items.lines[i]) + std::floor(float(items.chars[i]) * perChar / width);
         return rows * look.ui.line_pitch * s + pad + gap;
@@ -2221,6 +2269,9 @@ struct Builder {
             spacer(column, prHashMixKeys(base | 1, 1), below - gapAfter(items, end - 1));
     }
 
+    // This round, the AI's text still growing goes on the block of the last item, which draws it (declareItem).
+    bool growingJoins = false;
+
     void spacer(PrLayoutNode column, PrUiKey key, float height) {
         PrLayoutNode node = element(column, Part::Spacer, 0, key);
         PrKitPlace place{};
@@ -2285,47 +2336,50 @@ struct Builder {
             auto appearance = textStyle(PrKitTextRole_BodySmall, tone);
             appearance.wrap = PrKitWrap_Wrap;
             view.selection.paragraph(label(parent, text, appearance),
-                prColor16FromColor(faded(rgb(look.prompt.selection), 0.65f)));
+                prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)));
         };
-        const std::string named = paragraph.alt.empty() ? paragraph.image : paragraph.alt + " (" + paragraph.image + ")";
+        const auto& words = look.words;
+        const std::string named = paragraph.alt.empty() ? paragraph.image :
+            uiFormat(words.image_named, {{"alt", paragraph.alt}, {"path", paragraph.image}});
         if (index >= ReplyImages::kMaxPerMessage) {
             if (index == ReplyImages::kMaxPerMessage)
-                line("[More images not shown: one reply shows at most " +
-                    std::to_string(ReplyImages::kMaxPerMessage) + ".]", kNoticeTone);
+                line(uiFormat(words.image_more, {{"count", std::to_string(ReplyImages::kMaxPerMessage)}}), kNoticeTone);
             return;
         }
         const std::uint64_t session = view.sessionOf ? view.sessionOf(tab) : 0;
         if (session == 0) {
-            line("[Image not shown: " + named + ": this tab has no session yet.]", kNoticeTone);
+            line(uiFormat(words.image_no_session, {{"image", named}}), kNoticeTone);
             return;
         }
         const ImageRef ref{session, paragraph.image};
         const ImageSlot& slot = view.images.want(ref, view.imageFrame);
         if (slot.state == ImageState::Wanted || slot.state == ImageState::Fetching) {
-            line("[Image " + named + ": asking the server for it.]", kStatusTone);
+            line(uiFormat(words.image_waiting, {{"image", named}}), kStatusTone);
             return;
         }
         if (slot.state == ImageState::Refused) {
-            line("[Image not shown: " + named + ": " + slot.why + ".]", kNoticeTone);
+            line(uiFormat(words.image_not_shown, {{"image", named}, {"reason", slot.why}}), kNoticeTone);
             return;
         }
-        if (!picture(parent, view.pictures[ref], *slot.bytes, slot.facts,
+        auto& held = view.pictures[ref];
+        if (!picture(parent, held, slot.bytes, slot.facts,
                 prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start, replyRoom(tab)))
-            line("[Image not shown: " + named + ": " + view.pictures[ref].error + ".]", kNoticeTone);
+            line(uiFormat(words.image_not_shown, {{"image", named}, {"reason", pictureError(held)}}), kNoticeTone);
     }
 
-    // A picture's texture, made from `bytes` the first time; false, with the picture's error, if it did not decode.
-    bool openPicture(View::Picture& picture, const std::string& bytes) {
-        if (picture.source == nullptr && picture.error.empty()) {
-            const PrImageCodecSet* codecs = replyImageCodecs();
-            const PrTextureSource* source = nullptr;
-            const PrStatus status = codecs ? prImageTextureSourceOpenBytes(
-                {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()}, codecs,
-                nullptr, PrImageTextureColor_Srgb, &source) : PrStatus_NotSupported;
-            if (status == PrStatus_Ok && source != nullptr) picture.source = source;
-            else picture.error = "it did not decode (" + [&] { const auto n = prStatusName(status); return std::string(n.data, n.size); }() + ")";
-        }
-        return picture.source != nullptr;
+    enum class PictureState { Loading, Ready, Failed };
+
+    // A picture of `bytes`, its load (PictureLoads: open, decode, upload, all off the frame thread) started the first
+    // time; Loading until it ends, then Ready or Failed (pictureError says why).
+    PictureState openPicture(View::Picture& picture, const std::shared_ptr<const std::string>& bytes) {
+        if (!picture) picture = view.pictureLoads.want(bytes, prKitTextures(kit));
+        if (!picture) return PictureState::Failed;
+        if (!picture->done) return PictureState::Loading;
+        return picture->source != nullptr ? PictureState::Ready : PictureState::Failed;
+    }
+
+    std::string pictureError(const View::Picture& picture) const {
+        return uiFormat(look.words.image_undecodable, {{"status", picture ? picture->error : std::string()}});
     }
 
     // An image's size, its ratio kept: as wide as `room` (the width its message has) where the image has the pixels
@@ -2343,23 +2397,169 @@ struct Builder {
         return {std::max(w, 1.f), std::max(h, 1.f)};
     }
 
+    // The width an AI reply's prose wraps at: reply_measure characters (about half an em each), never wider than the
+    // reply's share of the column (reply_width) less `indent` (a list item's gutter, a quote's bar): the measure narrows
+    // a long line, it never widens a reply past two thirds. Tables, images, tools, notices and code blocks keep reply_width.
+    // The column is read off the last layout; before there is one (its width is zero) it is the window's prompt share.
+    float replyMeasureWidth(const Tab* tab, float indent = 0) {
+        const float em = kit->theme.types[PrKitTextRole_Body].size;
+        const float wanted = std::max(1.f, look.transcriptStyle.replyMeasure) * 0.5f * em;
+        float column = tab ? itemsOf(*tab).width : 0;
+        if (column < 1) column = view.extent.x * look.prompt.width / 100.f;
+        const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
+        const float room = std::max(1.f, (column - panelPadding) * look.transcriptStyle.replyWidth / 100.f - indent);
+        return std::min(wanted, room);
+    }
+
+    // From a reply's left edge to a paragraph's text: a list item's indent and marker gutter, a quote's bar and gap.
+    float proseIndent(const ChatParagraph& paragraph, bool quoted) {
+        float indent = quoted ? quoteLook().indent : 0;
+        if (paragraph.depth) {
+            const float em = kit->theme.types[PrKitTextRole_Body].size;
+            indent += em * (look.ui.list_column_em * (paragraph.ancestorColumns + paragraph.markerColumns) +
+                paragraph.depth * look.transcriptStyle.listGap);
+        }
+        return indent;
+    }
+
+    // An AI reply's paragraphs and bullets wrap at the measure (replyMeasureWidth).
+    void placeReplyMeasure(PrLayoutNode text, const Tab* tab, float indent = 0) {
+        const float width = replyMeasureWidth(tab, indent);
+        prKitPlace(kit, text, {
+            .width = prKitPx(width),
+            .minWidth = prKitPx(width),
+            .maxWidth = prKitPx(width),
+            .flex = PrKitFlex_Fixed,
+        });
+    }
+
     // The width an AI's reply has for an image: its share of the column, as its text wraps at (tableWholeWordColumns).
     float replyRoom(const Tab& tab) {
         const float panelPadding = look.transcriptStyle.conversationPanel ? leftEdgeInset(look, k()) + look.ui.bubble_padding_x * k() : 0;
         return (itemsOf(tab).width - panelPadding) * look.transcriptStyle.replyWidth / 100;
     }
 
-    // The width inside a person's bubble at its widest (personBubble's cap, less its padding either side): an image as
-    // wide as that fills the bubble's text width whatever the text.
+    // The width inside a person's bubble at its widest (Part::PersonBubble's max-width, less its padding either side):
+    // an image as wide as that fills the bubble's text width whatever the text.
     float personRoom(const Tab& tab) {
         float entry = itemsOf(tab).width;
         if (look.transcriptStyle.conversationPanel)
             entry -= leftEdgeInset(look, k()) + caretInset(look.prompt, -look.prompt.caretOffsetY, k());
-        float widest = entry * look.ui.person_bubble_max_percent / 100;
-#if NEXUS_PROCESSES
-        widest = std::min(widest, view.extent.x * look.ui.desktop_person_viewport_percent / 100);
-#endif
-        return widest - 2 * look.ui.bubble_padding_x * k();
+        return entry * look.ui.person_bubble_max_percent / 100 - 2 * look.ui.bubble_padding_x * k();
+    }
+
+    // The border-box max-width of a sent bubble, balanced over all its lines at once: the one width that balances all
+    // its paragraphs best (Glenn, 2026-12-02: "what width balances all paras best", "the most aesthetically pleasing
+    // wrap", "considering all lines", "Just balance the text out nicely. the end!"). It applies when some
+    // paragraph (the text between line feeds) wraps and none wraps to more than four lines. Zero keeps today's cap: no
+    // paragraph wraps, one wraps to five or more, a quote (its bar indents the text), or a word already wider than the
+    // cap (that wrap still splits inside the word). The face is the one the bubble draws. Measured once
+    // per text, face and room (View::balancedWidths): a round that draws the bubble again makes no text layout.
+    float balancedSentMaxWidth(const Tab& tab, std::string_view text) {
+        if (text.empty() || text.starts_with('>') || text.find("\n>") != std::string_view::npos) return 0;
+        const float pad = look.ui.bubble_padding_x * k();
+        const float innerCap = personRoom(tab);
+        if (innerCap <= 1) return 0;
+        const auto role = look.transcriptStyle.personBold ? PrKitTextRole_Strong : PrKitTextRole_Body;
+        PrTextFont* font = kit->fonts[role];
+        if (!font) return 0;
+        std::string key;
+        key.reserve(text.size() + 32);
+        const auto face = prTextFontStyle(font);
+        key.append(reinterpret_cast<const char*>(&font), sizeof font);
+        key.append(reinterpret_cast<const char*>(&face.size), sizeof face.size);
+        key.append(reinterpret_cast<const char*>(&face.weight), sizeof face.weight);
+        key.append(reinterpret_cast<const char*>(&innerCap), sizeof innerCap);
+        key.append(reinterpret_cast<const char*>(&pad), sizeof pad);
+        key.append(text);
+        if (const auto found = view.balancedWidths.find(key); found != view.balancedWidths.end()) return found->second;
+        const float width = measureBalancedWidth(text, font, innerCap, pad);
+        if (view.balancedWidths.size() >= 512) view.balancedWidths.clear();
+        view.balancedWidths.emplace(std::move(key), width);
+        return width;
+    }
+
+    float measureBalancedWidth(std::string_view text, PrTextFont* font, float innerCap, float pad) {
+        if (!view.windowShaper && !fallbackTabShaper)
+            fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+        auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+        if (!shaper) return 0;
+        if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+        const auto linesAt = [&](float width) {
+            const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width};
+            prTextLayoutSet(tabLayout.get(), &desc);
+            ++view.typesetLayouts;
+            return prTextLayoutLineCount(tabLayout.get());
+        };
+        // The line count first, and each paragraph's from the same layout: a bubble with no paragraph that wraps, or
+        // one that wraps to five lines and more, is settled by one layout.
+        const uint32_t lines = linesAt(innerCap);
+        uint32_t most = 0, run = 0;
+        for (uint32_t i = 0; i < lines; ++i) {
+            const auto end = prTextLayoutLine(tabLayout.get(), i).end;
+            most = std::max(most, ++run);
+            if (end == 0 || end >= text.size() || text[end - 1] == '\n') run = 0;
+        }
+        if (most < 2 || most > 4) return 0;
+        float longest = 0;
+        for (size_t i = 0; i < text.size();) {
+            size_t j = i;
+            while (j < text.size() && text[j] != ' ' && text[j] != '\n' && text[j] != '\t') ++j;
+            if (j > i) {
+                const PrTextLayoutDesc desc{.text = sv(text.substr(i, j - i)), .font = font, .shaper = shaper};
+                prTextLayoutSet(tabLayout.get(), &desc);
+                ++view.typesetLayouts;
+                longest = std::max(longest, prTextLayoutExtent(tabLayout.get()).x);
+            }
+            i = j < text.size() ? j + 1 : j;
+        }
+        if (longest > innerCap + 0.5f) return 0;
+        // The wraps the text can take at one width, widest first: a wrap changes only when the width drops below its
+        // widest line, so each step sets the text half a pixel under the last wrap's widest line, down to half the cap
+        // or a word that would split. A narrower width may give a paragraph more lines: that is fine when the whole
+        // reads better (Glenn, 2026-12-02: "Just balance the text out nicely. the end!"). Each wrap is costed at its
+        // own width (its widest line), over every line of every paragraph that wraps: the room each line leaves as a
+        // share of that width, squared, the last line's three times over, since a short tail is what looks worst. A
+        // line more is a term more, so a narrower wrap wins only when it is more even. One-line paragraphs cost nothing.
+        // The cheapest wins; a tie goes to the wider, the fewer lines.
+        float best = innerCap, bestCost = std::numeric_limits<float>::max();
+        float width = innerCap;
+        const float narrowest = std::max(longest - 0.5f, innerCap / 2);
+        for (int step = 0; step < 64 && width >= narrowest; ++step) {
+            const uint32_t count = linesAt(width);
+            float widest = 0;
+            for (uint32_t i = 0; i < count; ++i) widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            if (!(widest > 0)) break;
+            float cost = 0;
+            for (uint32_t i = 0, first = 0; i < count; ++i) {
+                const auto line = prTextLayoutLine(tabLayout.get(), i);
+                const bool last = line.end == 0 || line.end >= text.size() || text[line.end - 1] == '\n';
+                if (!last) continue;
+                if (i > first)
+                    for (uint32_t j = first; j <= i; ++j) {
+                        const float room = (widest - prTextLayoutLine(tabLayout.get(), j).width) / widest;
+                        cost += room * room * (j == i ? 3 : 1);
+                    }
+                first = i + 1;
+            }
+            if (cost < bestCost) { bestCost = cost; best = widest; }
+            width = std::min(width, widest) - 0.5f;
+        }
+        // A pixel to spare, so the line the measure fitted fits the layout too (goalFitted).
+        const float inner = std::min(innerCap, std::ceil(best) + 1.f);
+        if (inner >= innerCap - 0.5f) return 0;
+        return inner + 2 * pad;
+    }
+
+    void balanceSentBubble(PrLayoutNode bubble, const Tab& tab, std::string_view text) {
+        const float maxWidth = balancedSentMaxWidth(tab, text);
+        if (!(maxWidth > 0)) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
+        auto& group = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, group);
+        box.maxWidth = px(maxWidth);
+        group = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
     }
 
     // The one gap between an image and what stands next to it in a message, text or another image: a paragraph's gap,
@@ -2367,16 +2567,25 @@ struct Builder {
     // 2026-12-01: "make it so there is a clear vertical spacing between the image and the text below it").
     float imageGap() const { return look.ui.line_pitch * k(); }
 
-    bool picture(PrLayoutNode parent, View::Picture& picture, const std::string& bytes, const ImageFacts& facts,
-                 std::uint64_t key, PrKitAlign align, float room) {
-        if (!openPicture(picture, bytes)) return false;
+    // The picture at its size (pictureSize), or while it loads a box of that size, so that nothing moves when it comes;
+    // false if it did not load.
+    bool picture(PrLayoutNode parent, View::Picture& picture, const std::shared_ptr<const std::string>& bytes,
+                 const ImageFacts& facts, std::uint64_t key, PrKitAlign align, float room) {
+        const PictureState state = openPicture(picture, bytes);
+        if (state == PictureState::Failed) return false;
         const auto [w, h] = pictureSize(facts, room);
+        PrKitPlace place{};
+        place.width = prKitPx(w);
+        place.height = prKitPx(h);
+        place.maxWidth = prKitPercent(100);
+        place.flex = PrKitFlex_Fixed;
+        if (state == PictureState::Loading) {
+            prKitBox(kit, parent, {.key = key}, {.place = place});
+            return true;
+        }
         PrKitImageStyle style{.fit = PrKitImageFit_Contain, .alignX = align};
-        style.place.width = prKitPx(w);
-        style.place.height = prKitPx(h);
-        style.place.maxWidth = prKitPercent(100);
-        style.place.flex = PrKitFlex_Fixed;
-        prKitImage(kit, parent, {.key = key, .image = picture.source}, style);
+        style.place = place;
+        prKitImage(kit, parent, {.key = key, .image = picture->source}, style);
         return true;
     }
 
@@ -2411,7 +2620,7 @@ struct Builder {
             if (it != view.sentPictures.end()) {
                 if (pictures == kPrLayoutNodeNone)
                     pictures = prKitBox(kit, bubble, {}, {.align = PrKitAlign_Start, .gap = imageGap()});
-                if (picture(pictures, it->second.picture, *it->second.bytes, it->second.facts,
+                if (picture(pictures, it->second.picture, it->second.bytes, it->second.facts,
                         prHashMixKeys(std::hash<std::string>{}(key[i]), tab.id), PrKitAlign_Start, room)) continue;
             }
             if (!first) rest += '\n';
@@ -2479,7 +2688,89 @@ struct Builder {
         prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
     }
 
-    // The quoted text's face: the regular weight, never the person's bold. Apart from quoteLook so that a round with no
+    // A face of `family` like `like` (its size and locale) at `weight`, italic or upright, made once (View::madeFaces).
+    // Italic is the family's own italic face where the font set has one, else the slant Prax gives every italic role
+    // (PrFontStyleFlag_SynthesizeStyle): the same match a reply's emphasis (PrKitTextRole_BodyItalic) gets.
+    PrTextFont* madeFace(const PrTextFont* like, const PrFontFamily* family, float weight, bool italic, float size = 0) {
+        auto face = prTextFontStyle(like);
+        if (size > 0) face.size = size;
+        face.weight = weight;
+        // Cast: the slopes are an unnamed enum, which MSVC warns of narrowing to PrFontSlope (C4244).
+        face.slope = static_cast<PrFontSlope>(italic ? PrFontSlope_Italic : PrFontSlope_Normal);
+        std::erase_if(view.madeFaces, [&](const View::MadeFace& f) { return prTextFontSet(f.font.get()) != kit->theme.fonts; });
+        for (const auto& f : view.madeFaces) {
+            const auto have = prTextFontStyle(f.font.get());
+            if (f.family == family && have.size == face.size && have.weight == face.weight && have.slope == face.slope)
+                return f.font.get();
+        }
+        const PrTextFontDesc desc{.set = kit->theme.fonts, .families = family, .familyCount = 1, .style = face,
+            .locale = prTextFontLocale(like)};
+        view.madeFaces.push_back({family, {prTextFontCreate(&desc), prTextFontRelease}});
+        return view.madeFaces.back().font.get();
+    }
+
+    // Sets `node`'s font to the UI family's at `weight`, italic or upright (madeFace).
+    void setFace(PrLayoutNode node, float weight, bool italic) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        auto& group = record.groups[PrLayoutGroup_Font];
+        auto font = prLayoutFontStyleRecord(tree, group);
+        if (!font.font) return;
+        font.font = madeFace(font.font, &kit->theme.ui, weight, italic);
+        group = prLayoutFontStyleIntern(tree, &font);
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    // A span's markers out of sight in the prompt (kPromptHidden): still characters of its text, so the caret, a
+    // selection and the bytes sent keep them, but set so small they take no room on the line (a hundredth of a point)
+    // and no part of its height (no line height of their own), and drawn in no ink.
+    void hiddenLook(PrLayoutNode box) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, box));
+        auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
+        if (!font.font) return;
+        font.font = madeFace(font.font, &kit->theme.ui, look.ui.normal_weight, false, 0.01f);
+        font.lineHeight = prLayoutLineHeightPx(0);
+        record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
+        auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+        colors.color = PrColor16{};
+        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+        prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &record));
+    }
+
+    // Inline code's look, in a bubble and in the prompt alike: the monospace family a little larger than the Mono role
+    // (transcript_style.code_size_offset) at its own line height (ui_style code_line_height), padded at its sides, on
+    // the code fill with round corners when transcript_style.code_background is on. Call on a span of the Mono role.
+    void inlineCodeLook(PrLayoutNode span) {
+        const auto& style = look.transcriptStyle;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
+        auto& fontGroup = record.groups[PrLayoutGroup_Font];
+        auto font = prLayoutFontStyleRecord(tree, fontGroup);
+        if (!font.font) return;
+        auto face = prTextFontStyle(font.font);
+        face.size += style.codeSizeOffset * k();
+        if (!view.inlineFont || prTextFontStyle(view.inlineFont.get()).size != face.size ||
+                prTextFontSet(view.inlineFont.get()) != kit->theme.fonts) {
+            const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.mono,
+                .familyCount = 1, .style = face, .locale = prTextFontLocale(font.font)};
+            view.inlineFont.reset(prTextFontCreate(&desc));
+        }
+        font.font = view.inlineFont.get();
+        font.lineHeight = prLayoutLineHeightPx(face.size * look.ui.code_line_height);
+        fontGroup = prLayoutFontStyleIntern(tree, &font);
+        auto& boxGroup = record.groups[PrLayoutGroup_Box];
+        auto box = prLayoutBoxStyleRecord(tree, boxGroup);
+        padding(box, 0, style.codePadding * k(), 0, style.codePadding * k());
+        boxGroup = prLayoutBoxStyleIntern(tree, &box);
+        if (style.codeBackground) {
+            auto& group = record.groups[PrLayoutGroup_Decoration];
+            auto decoration = prLayoutDecorationStyleRecord(tree, group);
+            decoration.background = prColor16FromColor(rgb(style.codeFill));
+            radius(decoration, style.codeRadius * k());
+            group = prLayoutDecorationStyleIntern(tree, &decoration);
+        }
+        prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+    }
+
+    // The quoted text's face: the regular weight, the same as the person's own text. Apart from quoteLook so that a round with no
     // quote does not read the quote style (a policy that has not loaded yet would be cached as the default).
     static PrKitTextRole quoteRole() { return PrKitTextRole_Body; }
 
@@ -2510,6 +2801,27 @@ struct Builder {
         group = prLayoutDecorationStyleIntern(tree, &decoration);
         prLayoutTreeFrameSetStyle(tree, bar, prLayoutStyleIntern(tree, &record));
         return row;
+    }
+
+    // The space between a quote and the text, image or table above or below it in a message, the prompt's and every
+    // bubble's alike: the space a person's bubble leaves above a quote that starts it (bubble_padding_y), so a quote
+    // stands in the same space on every side, never a paragraph's whole blank line (Glenn, 2026-12-01: "This is too
+    // much vertical space", and "Can you also have the same spacing, in the prompt window, under the quote. When I
+    // double click to paste.").
+    float quoteGap() const { return look.ui.bubble_padding_y * k(); }
+
+    // A quote's row in a message's paragraphs (Part::Paragraphs, one line_pitch apart) takes back the part of that gap
+    // past quoteGap on the side where something stands next to it (`above`, `below`). Inside the quote its paragraphs
+    // keep their own gap.
+    void quoteMargins(PrLayoutNode row, bool above, bool below) {
+        const float back = std::min(0.f, quoteGap() - look.ui.line_pitch * k());
+        if (back == 0 || (!above && !below)) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
+        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        if (above) box.margin[PrRectSide_Top] = px(back);
+        if (below) box.margin[PrRectSide_Bottom] = px(back);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
     }
 
     // Which of a table's columns wrap at spaces alone, so that no word breaks inside itself. Each column as wide as its
@@ -2652,9 +2964,7 @@ struct Builder {
         // "If you auto switch to another account, show it to me").
         if (!switchLine(e).empty()) return false;
         return !hideModeKeeps(look.transcriptStyle, e, hide) || (e.kind == EntryKind::Tool && (!look.transcriptStyle.showTools ||
-                    e.text.starts_with("Agent:") || e.text.starts_with("SendMessage:") ||
-                    e.text.starts_with("mcp__nexus__nexus_bus_send:") ||
-                    e.text.starts_with("nexus_bus_send:"))) ||
+                    look.transcriptStyle.hidesTool(e.text))) ||
                (e.kind == EntryKind::Notice && !look.transcriptStyle.showsNotice(e.text));
     }
 
@@ -2757,6 +3067,7 @@ struct Builder {
         const auto& query = bar.matches.query();
         field.text = sv(query);
         const auto edit = prKitTextField(kit, row, field, PrKitFieldStyle{});
+        view.textFields.push_back(edit);
         prKitPlace(kit, edit, {.width = prKitPercent(40), .flex = PrKitFlex_Fixed});
         bar.field = edit;
         if (bar.focus) {
@@ -2810,6 +3121,252 @@ struct Builder {
         if (view.prompt) prUiSetFocus(ui, view.prompt);
     }
 
+
+    // Advance of `text` in `font`, with no wrap. menuTextWidth is unchanged; this is the reply measure.
+    float shapedAdvance(std::string_view text, PrTextFont* font) {
+        if (text.empty()) return 0;
+        const float fallback = float(text.size()) * kit->theme.types[PrKitTextRole_Body].size * 0.6f;
+        if (!view.windowShaper && !fallbackTabShaper)
+            fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+        auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+        if (!shaper || !font) return fallback;
+        if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+        const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper};
+        prTextLayoutSet(tabLayout.get(), &desc);
+        ++view.typesetLayouts;
+        return prTextLayoutExtent(tabLayout.get()).x;
+    }
+
+    // The advance of a piece of a line in `font`. A layout's extent leaves out the white space that ends its text, which
+    // is right for the line's last piece, but a piece the line goes on past (the words before an inline code chip) takes
+    // that space on the line: then its width is measured with a letter after it, less the letter.
+    float pieceAdvance(std::string_view text, PrTextFont* font, bool lineGoesOn) {
+        if (!lineGoesOn || text.empty() || (text.back() != ' ' && text.back() != '\t')) return shapedAdvance(text, font);
+        std::string held(text);
+        held += 'x';
+        return shapedAdvance(held, font) - shapedAdvance("x", font);
+    }
+
+    // A stretch of a paragraph's drawn text, [begin, end), in the face it is drawn in.
+    // `inset` is the width the piece's box adds around its text: an inline code chip's padding on both sides, which the
+    // layout counts on the line and the advance of its text alone does not.
+    struct OrphanPiece {
+        std::size_t begin;
+        std::size_t end;
+        PrTextFont* font;
+        float inset = 0;
+    };
+
+    // A piece of a paragraph shaped once, on one line, with a letter after it (orphanCaretSpan).
+    struct OrphanCarets {
+        std::unique_ptr<PrTextLayout, decltype(&prTextLayoutDestroy)> layout{nullptr, prTextLayoutDestroy};
+        std::string text;
+        bool made = false;
+    };
+
+    // The advance of bytes [from, to) of a piece's `text` in `font`: the distance between the carets at those bytes of
+    // the piece shaped once on one line (`carets`, made at the first ask), as the layout sets the words of a line in one
+    // shaping. The piece is shaped with a letter after it, so the caret at its end is that letter's left edge and a
+    // stretch that ends in white space keeps it, as pieceAdvance measures it. None when the piece cannot be shaped, an
+    // end is inside a character, or the carets run right to left: then the caller shapes the stretch alone.
+    std::optional<float> orphanCaretSpan(OrphanCarets& carets, std::string_view text, PrTextFont* font,
+                                         std::size_t from, std::size_t to) {
+        if (!carets.made) {
+            carets.made = true;
+            if (!view.windowShaper && !fallbackTabShaper)
+                fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+            auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+            if (shaper && font && !text.empty()) {
+                carets.text.assign(text);
+                carets.text += 'x';
+                carets.layout.reset(prTextLayoutCreate());
+                const PrTextLayoutDesc desc{.text = sv(carets.text), .font = font, .shaper = shaper};
+                prTextLayoutSet(carets.layout.get(), &desc);
+                ++view.typesetLayouts;
+                if (prTextLayoutLineCount(carets.layout.get()) != 1) carets.layout.reset();
+            }
+        }
+        if (!carets.layout || from > to || to >= carets.text.size()) return std::nullopt;
+        const auto inside = [&](std::size_t at) { return (static_cast<unsigned char>(carets.text[at]) & 0xC0) == 0x80; };
+        if (inside(from) || inside(to)) return std::nullopt;
+        const float left = prTextLayoutCaret(carets.layout.get(), uint32_t(from)).x;
+        const float right = prTextLayoutCaret(carets.layout.get(), uint32_t(to)).x;
+        if (!(right >= left)) return std::nullopt;
+        return right - left;
+    }
+
+    // The byte to break `drawn` at so its last line is not one short word alone (replyOrphanBreak), wrapped at `width`
+    // with each piece in its own face; npos keeps the greedy wrap. Kept by the text, its faces and the width
+    // (View::orphanBreaks, emptied past 512 as toolLinks is): the shaping runs once for a paragraph at a width, and a
+    // round that draws it again only looks it up (Rowan's review, 2026-12-02: "no flicker, ever", nothing per round).
+    std::size_t orphanBreak(std::string_view drawn, const std::vector<OrphanPiece>& pieces, float width) {
+        if (!(width >= 1) || drawn.empty() || pieces.empty()) return std::string_view::npos;
+        std::string key;
+        key.reserve(drawn.size() + sizeof width + pieces.size() * (2 * sizeof(std::size_t) + sizeof(void*) + 8));
+        const auto put = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof value); };
+        put(width);
+        put(pieces.size());
+        for (const auto& piece : pieces) {
+            put(piece.begin);
+            put(piece.end);
+            put(piece.font);
+            put(piece.inset);
+            if (piece.font) {
+                const auto face = prTextFontStyle(piece.font);
+                put(face.size);
+                put(face.weight);
+            }
+        }
+        key.append(drawn);
+        if (const auto found = view.orphanBreaks.find(key); found != view.orphanBreaks.end()) return found->second;
+        // Each piece is shaped once and a stretch of it measures as the distance between the carets at its ends
+        // (orphanCaretSpan): the greedy count asks for the advance of each line's first words again and again, and
+        // shaping every such slice afresh made the replies in sight cost a window's first frame 3 to 5 ms on the studio
+        // and over 10 ms on x86 Linux, where the first frame keeps 4 ms (docs/frame-budget.md).
+        std::vector<OrphanCarets> carets(pieces.size());
+        const std::size_t at = replyOrphanBreak(drawn, width, [&](std::string_view slice) {
+            const char* base = drawn.data();
+            if (slice.data() < base || slice.data() + slice.size() > base + drawn.size())
+                return shapedAdvance(slice, pieces.front().font);
+            const std::size_t from = std::size_t(slice.data() - base);
+            const std::size_t to = from + slice.size();
+            float advance = 0;
+            for (std::size_t p = 0; p < pieces.size(); ++p) {
+                const auto& piece = pieces[p];
+                if (piece.end <= from || piece.begin >= to) continue;
+                const std::size_t a = std::max(piece.begin, from);
+                const std::size_t b = std::min(piece.end, to);
+                const auto span = orphanCaretSpan(carets[p], drawn.substr(piece.begin, piece.end - piece.begin), piece.font,
+                                                  a - piece.begin, b - piece.begin);
+                advance += (span ? *span : pieceAdvance(std::string_view(base + a, b - a), piece.font, b < to)) + piece.inset;
+            }
+            return advance;
+        });
+        if (view.orphanBreaks.size() >= 512) view.orphanBreaks.clear();
+        view.orphanBreaks.emplace(std::move(key), at);
+        return at;
+    }
+
+    PrTextFont* replyRunFont(PrKitTextRole role, bool inlineCode, bool emphasized) {
+        PrTextFont* font = kit->fonts[role];
+        if (!font) return nullptr;
+        if (inlineCode) {
+            auto face = prTextFontStyle(font);
+            face.size += look.transcriptStyle.codeSizeOffset * k();
+            if (!view.inlineFont || prTextFontStyle(view.inlineFont.get()).size != face.size ||
+                    prTextFontSet(view.inlineFont.get()) != kit->theme.fonts) {
+                const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.mono,
+                    .familyCount = 1, .style = face, .locale = prTextFontLocale(font)};
+                view.inlineFont.reset(prTextFontCreate(&desc));
+            }
+            return view.inlineFont.get();
+        }
+        if (emphasized)
+            return madeFace(font, &kit->theme.ui, kit->theme.types[PrKitTextRole_Strong].weight, true);
+        return font;
+    }
+
+    void makeInline(PrLayoutNode node) {
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+        record.groups[PrLayoutGroup_Box] = prLayoutStyleDefault().groups[PrLayoutGroup_Box];
+        prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+    }
+
+    void forceLineBreak(PrLayoutNode paragraph) {
+        auto breakStyle = prLayoutStyleDefault();
+        prLayoutTreeFrameLineBreak(tree, paragraph, 0, prLayoutStyleIntern(tree, &breakStyle));
+    }
+
+    // `text` in two inline halves. Byte `at` starts the second, so the space before it stays on the first.
+    PrLayoutNode brokenPlain(PrLayoutNode parent, std::string_view text, PrKitTextStyle appearance, std::size_t at) {
+        auto wrapping = appearance;
+        wrapping.wrap = PrKitWrap_Wrap;
+        const auto node = prKitText(kit, parent, {}, wrapping);
+        auto piece = [&](std::string_view part) {
+            if (part.empty()) return;
+            const auto span = prKitText(kit, node, {}, wrapping);
+            makeInline(span);
+            prLayoutTreeFrameText(tree, span, 0, sv(part));
+        };
+        piece(text.substr(0, at));
+        forceLineBreak(node);
+        piece(text.substr(at));
+        return node;
+    }
+
+    // The band above an AI reply's first line. A line box keeps half of (line height - ascent - descent)
+    // above the face's content area, floored to a target pixel, which is where layoutTextExtent puts that area.
+    float firstLineClearance(PrKitTextRole role, float lineHeightPx) const {
+        float ratio = prLayoutTreeTargetPixelRatio(tree);
+        if (!(ratio > 0.f)) ratio = 1.f;
+        PrTextFont* font = kit->fonts[role];
+        const float size = font ? prTextFontStyle(font).size : kit->theme.types[role].size;
+        float ascentPx = size * 0.8f;
+        float descentPx = size * 0.2f;
+        if (font) {
+            const uint32_t first = prTextFontFirst(font);
+            if (first != kPrTextMatchNone) {
+                const PrFontMetrics metrics = prFontMetrics(prTextFontMatchedFont(font, first));
+                ascentPx = metrics.ascent * size;
+                descentPx = metrics.descent * size;
+            }
+        }
+        auto roundToTarget = [&](float px) {
+            const double snapped = std::round(double(px) * double(ratio)) / double(ratio);
+            return prLayoutUnitFromPxFloorDouble(snapped);
+        };
+        const PrLayoutUnit content = roundToTarget(ascentPx) + roundToTarget(descentPx);
+        const PrLayoutUnit height = prLayoutUnitFromPx(lineHeightPx);
+        if (height.raw <= content.raw) return 0.f;
+        PrLayoutUnit half{(height.raw - content.raw) / 2};
+        const float units = float(kPrLayoutUnitsPerPx) / ratio;
+        const int32_t step = units == std::floor(units) && units >= 1.f ? int32_t(units) : 0;
+        if (step != 0) {
+            int32_t below = half.raw % step;
+            if (below < 0) below += step;
+            half.raw -= below;
+        } else {
+            const double px = prLayoutUnitToPxDouble(half);
+            half = prLayoutUnitFromPxFloorDouble(std::floor(px * double(ratio)) / double(ratio));
+        }
+        return half.raw > 0 ? prLayoutUnitToPx(half) : 0.f;
+    }
+
+    // Takes the first line's half-leading back, so the line's text sits on the bubble's content top.
+    void seatFirstLine(PrLayoutNode block, float band) {
+        if (!(band > 0.f)) return;
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, block));
+        auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        box.margin[PrRectSide_Top] = px(-band);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+        prLayoutTreeFrameSetStyle(tree, block, prLayoutStyleIntern(tree, &record));
+    }
+
+    // The first line of an AI reply. A quote's line pitch replaces the body strut; any other first line is the taller
+    // of its own face and the body strut the paragraph is set on.
+    void seatReply(PrLayoutNode block, const ChatMarkdown& paragraphs) {
+        if (paragraphs.empty() || !paragraphs.front().image.empty() || !paragraphs.front().tableRows.empty()) return;
+        const auto& runs = paragraphs.front().runs;
+        if (runs.empty()) return;
+        // The bar as raw UTF-8, as chat_markdown.cpp writes it: a universal-character-name in a narrow literal is
+        // mapped through the code page by MSVC (C4566 at /W4 /WX, 1252 has no bar).
+        const bool quoted = runs.front().text.starts_with("│ ");
+        PrKitTextRole role = PrKitTextRole_Body;
+        for (const auto& run : runs) {
+            if (run.decoration || run.text.empty()) continue;
+            role = run.role;
+            break;
+        }
+        const auto& bodyType = kit->theme.types[PrKitTextRole_Body];
+        const float lineHeight = quoted ? bodyType.size * look.ui.quote_line_pitch : kit->theme.types[role].lineHeight;
+        float band = firstLineClearance(quoted ? PrKitTextRole_Body : role, lineHeight);
+        if (!quoted) {
+            const float strut = firstLineClearance(PrKitTextRole_Body, bodyType.lineHeight);
+            if (strut > band) band = strut;
+        }
+        seatFirstLine(block, band);
+    }
+
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
             const View::GlyphTrail* trail = nullptr, const Tab* tab = nullptr, size_t entryIndex = SIZE_MAX) {
         const bool cost = (speaker == EntryKind::AI || speaker == EntryKind::Notice) && isCostReport(source);
@@ -2843,14 +3400,51 @@ struct Builder {
             if (gain != 1 || sourceInk) ink(node, sourceInk.value_or(style.personInk), false, gain);
             return node;
         };
+        // An AI's reply drawn as one plain label (no Markdown in it) wraps at the measure as its paragraphs do.
+        const auto proseMeasure = [&](PrLayoutNode node) {
+            if (speaker == EntryKind::AI) placeReplyMeasure(node, tab);
+            return node;
+        };
+        // A forced break splits one label into two leaves. Light each from where it sits in the source.
+        const auto lightBroken = [&](PrLayoutNode node) {
+            if (trail) {
+                size_t at = 0;
+                textNodes(tree, node, [&](auto leaf) {
+                    glyphLight(leaf, at, *trail, look.transcriptStyle.ink);
+                    at += prLayoutNodeText(tree, leaf).size;
+                });
+            }
+            if (gain != 1 || sourceInk) ink(node, sourceInk.value_or(style.personInk), false, gain);
+            return node;
+        };
+        // The reply still streaming (the open entry, after the transcript) keeps the greedy wrap on its last paragraph:
+        // a break there would move a word down and back up as each word arrives. The paragraph takes its break once,
+        // when the next one starts or the reply closes.
+        const bool growing = tab != nullptr && entryIndex == tab->transcript.size();
+        const auto plainAiBreak = [&](std::string_view text) {
+            if (speaker != EntryKind::AI || growing) return std::string_view::npos;
+            const auto role = static_cast<PrKitTextRole>(bold ? PrKitTextRole_Strong : PrKitTextRole_Body);
+            return orphanBreak(text, {OrphanPiece{0, text.size(), kit->fonts[role]}}, replyMeasureWidth(tab));
+        };
         size_t part = 0;
         const auto select = [&](PrLayoutNode p) {
             std::optional<ChatSelection::Block> id;
             if (speaker == EntryKind::AI && entryIndex != SIZE_MAX) id = ChatSelection::Block{entryIndex, part++};
             view.selection.paragraph(p, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)), id);
         };
+        // An AI's reply with no Markdown in it is one label at the measure, broken before its last line's orphan, its
+        // first line seated on the bubble's top.
+        const auto plainReply = [&] {
+            const auto at = plainAiBreak(source);
+            const auto node = at != std::string_view::npos ?
+                lightBroken(proseMeasure(brokenPlain(parent, source, body, at))) :
+                plainLabel(proseMeasure(label(parent, source, body)));
+            if (speaker == EntryKind::AI && !usage)
+                seatFirstLine(node, firstLineClearance(PrKitTextRole_Body, kit->theme.types[PrKitTextRole_Body].lineHeight));
+            select(node);
+        };
         if (!look.transcriptStyle.markdown) {
-            select(plainLabel(label(parent, source, body)));
+            plainReply();
             return;
         }
         constexpr std::string_view usageTitle = "**Usage**\n";
@@ -2897,7 +3491,7 @@ struct Builder {
         const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&
                 paragraphs.front().runs.front().role == PrKitTextRole_Body && paragraphs.front().runs.front().text == source) {
-            select(plainLabel(label(parent, source, body)));
+            plainReply();
             return;
         }
         // Desktop tables share the reply column. Mobile (iOS, the build with no processes) keeps its edge-to-edge table
@@ -2965,6 +3559,7 @@ struct Builder {
                 select(markdownTable(column, paragraph, tab));
                 continue;
             }
+            const bool proseStarts = !prose;
             if (!prose) prose = element(element(column, Part::AssistantMessage), Part::Paragraphs);
             const bool quoted = isQuote(i);
             if (quoted != (quote != kPrLayoutNodeNone)) {
@@ -2972,6 +3567,11 @@ struct Builder {
                 quote = kPrLayoutNodeNone;
                 if (quoted) {
                     const auto bar = quoteBar(prose);
+                    // One quote gap from what stands above it and below it, not a paragraph's (quoteGap).
+                    std::size_t next = i + 1;
+                    while (next < paragraphs.size() && isQuote(next)) ++next;
+                    quoteMargins(bar, i > 0 && !proseStarts, next < paragraphs.size() &&
+                        !(wideTables && (!paragraphs[next].image.empty() || !paragraphs[next].tableRows.empty())));
                     if (quoteStyle().marks) {
                         const auto mark = punctuation(bar, "“");
                         prKitPlace(kit, mark, {.flex = PrKitFlex_Fixed, .align = PrKitAlign_Start});
@@ -3007,72 +3607,95 @@ struct Builder {
             const auto text = prKitText(kit, row, {}, body);
             if (quoted) quoteLinePitch(text);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
+            std::size_t orphanAt = std::string_view::npos;
+            if (speaker == EntryKind::AI && !paragraph.codeBlock && !(growing && i + 1 == paragraphs.size())) {
+                std::string drawn;
+                std::vector<OrphanPiece> pieces;
+                for (const auto& run : paragraph.runs) {
+                    std::string_view content = run.text;
+                    if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
+                        content.remove_prefix(quoteMark.size());
+                    if (content.empty()) continue;
+                    const auto role = quoted ? quoteRole() :
+                        bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
+                    const bool emphasized = !quoted && (run.emphasized || (bold && run.role == PrKitTextRole_BodyItalic));
+                    const std::size_t begin = drawn.size();
+                    drawn.append(content);
+                    // A code chip's padding is on the line too (inlineCodeLook): left out, the count fits more on a line
+                    // than the layout does, its lines run ahead of the drawn ones, and the break lands mid-line.
+                    pieces.push_back(OrphanPiece{begin, drawn.size(),
+                        replyRunFont(static_cast<PrKitTextRole>(role), run.inlineCode && !quoted, emphasized),
+                        run.inlineCode && !quoted ? 2.f * look.transcriptStyle.codePadding * k() : 0.f});
+                }
+                // The text wraps at the measure (placeReplyMeasure below), so the break is found at that width.
+                orphanAt = orphanBreak(drawn, pieces, replyMeasureWidth(tab, proseIndent(paragraph, quoted)));
+            }
+            std::size_t drawnAt = 0;
             for (const auto& run : paragraph.runs) {
                 std::string_view content = run.text;
                 if (quoted && &run == &paragraph.runs.front() && content.starts_with(quoteMark))
                     content.remove_prefix(quoteMark.size());
                 if (content.empty()) continue;
-                // A quote's text is the prompt's quote (quoteLook): the regular weight, the person's bubble and the AI's
-                // alike (Glenn, 2026-11-30: "Please do not do quoted text in bold when i double click in my prompt
-                // window, nor in my bubble after i go enter"), all of it in the muted ink.
-                const auto role = quoted ? quoteRole() :
-                    bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
-                auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
-                // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
-                runStyle.wrap = PrKitWrap_Wrap;
-                const auto span = prKitText(kit, text, {}, runStyle);
-                const auto ordinary = run.inlineCode ? style.codeInk.value_or(plain) : plain;
-                const auto color = speaker == EntryKind::Bus ? style.busInk :
-                    run.href.empty() ? ordinary : style.linkInk.value_or(look.tabs.selectedFill);
-                ink(span, color, true, gain);
-                if (quoted) {
-                    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
-                    auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
-                    colors.color = quoteLook().text;
-                    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
-                    prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
-                    quoteLinePitch(span);
-                }
-                if (run.inlineCode && !quoted) {
-                    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
-                    auto& fontGroup = record.groups[PrLayoutGroup_Font];
-                    auto font = prLayoutFontStyleRecord(tree, fontGroup);
-                    auto face = prTextFontStyle(font.font);
-                    face.size += style.codeSizeOffset * k();
-                    if (!view.inlineFont || prTextFontStyle(view.inlineFont.get()).size != face.size ||
-                            prTextFontSet(view.inlineFont.get()) != kit->theme.fonts) {
-                        const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.mono,
-                            .familyCount = 1, .style = face, .locale = prTextFontLocale(font.font)};
-                        view.inlineFont.reset(prTextFontCreate(&desc));
+                const auto emit = [&](std::string_view piece) {
+                    if (piece.empty()) return;
+                    // A quote's text is the prompt's quote (quoteLook): the regular weight, the person's bubble and the AI's
+                    // alike (Glenn, 2026-11-30: "Please do not do quoted text in bold when i double click in my prompt
+                    // window, nor in my bubble after i go enter"), all of it in the muted ink.
+                    const auto role = quoted ? quoteRole() :
+                        bold && run.role == PrKitTextRole_Body ? PrKitTextRole_Strong : run.role;
+                    auto runStyle = textStyle(static_cast<PrKitTextRole>(role), tone);
+                    // Keep Markdown in the paragraph's line flow. The kit's default monospace role is nonwrapping.
+                    runStyle.wrap = PrKitWrap_Wrap;
+                    const auto span = prKitText(kit, text, {}, runStyle);
+                    const auto ordinary = run.inlineCode ? style.codeInk.value_or(plain) : plain;
+                    const auto color = speaker == EntryKind::Bus ? style.busInk :
+                        run.href.empty() ? ordinary : style.linkInk.value_or(look.tabs.selectedFill);
+                    ink(span, color, true, gain);
+                    if (quoted) {
+                        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
+                        auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+                        colors.color = quoteLook().text;
+                        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+                        prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+                        quoteLinePitch(span);
                     }
-                    font.font = view.inlineFont.get();
-                    font.lineHeight = prLayoutLineHeightPx(face.size * look.ui.code_line_height);
-                    fontGroup = prLayoutFontStyleIntern(tree, &font);
-                    auto& boxGroup = record.groups[PrLayoutGroup_Box];
-                    auto box = prLayoutBoxStyleRecord(tree, boxGroup);
-                    padding(box, 0, style.codePadding * k(), 0, style.codePadding * k());
-                    boxGroup = prLayoutBoxStyleIntern(tree, &box);
-                    if (style.codeBackground) {
-                        auto& group = record.groups[PrLayoutGroup_Decoration];
-                        auto decoration = prLayoutDecorationStyleRecord(tree, group);
-                        decoration.background = prColor16FromColor(rgb(style.codeFill));
-                        radius(decoration, style.codeRadius * k());
-                        group = prLayoutDecorationStyleIntern(tree, &decoration);
+                    if (run.inlineCode && !quoted) inlineCodeLook(span);
+                    // Emphasis keeps the weight of the text around it: italic at that weight, as
+                    // the prompt draws it while it is typed (promptStyledBuffer); strong emphasis is bold italic everywhere.
+                    else if (!quoted && (run.emphasized || (bold && run.role == PrKitTextRole_BodyItalic)))
+                        setFace(span, kit->theme.types[PrKitTextRole_Strong].weight, true);
+                    const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(piece));
+                    if (trail) {
+                        const auto offset = source.find(piece, sourceOffset);
+                        if (offset != source.npos) {
+                            if (!quoted) glyphLight(leaf, offset, *trail, color);
+                            sourceOffset = offset + piece.size();
+                        }
                     }
-                    prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+                    if (!run.href.empty()) view.selection.link(leaf, run.href);
+                };
+                const std::size_t start = drawnAt;
+                const bool split = orphanAt != std::string_view::npos && orphanAt >= start &&
+                    orphanAt < start + content.size();
+                if (split && orphanAt > start) {
+                    emit(content.substr(0, orphanAt - start));
+                    forceLineBreak(text);
+                    emit(content.substr(orphanAt - start));
+                } else if (split) {
+                    forceLineBreak(text);
+                    emit(content);
+                } else {
+                    emit(content);
                 }
-                const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(content));
-                if (trail) {
-                    const auto offset = source.find(content, sourceOffset);
-                    if (offset != source.npos) {
-                        if (!quoted) glyphLight(leaf, offset, *trail, color);
-                        sourceOffset = offset + content.size();
-                    }
-                }
-                if (!run.href.empty()) view.selection.link(leaf, run.href);
+                drawnAt += content.size();
             }
+
             if (quoted && !isQuote(i + 1) && quoteStyle().marks) punctuation(text, "”");
-            if (paragraph.depth) {
+            // A code block keeps the reply's whole width, as before the measure: its lines are never wrapped by the
+            // prose measure (Rowan's review of the measure, 2026-12-02).
+            if (speaker == EntryKind::AI && !paragraph.codeBlock)
+                placeReplyMeasure(text, tab, proseIndent(paragraph, quoted));
+            else if (paragraph.depth) {
                 PrKitPlace content{};
                 content.minWidth = prKitPx(0);
                 content.flex = PrKitFlex_Fill;
@@ -3082,6 +3705,8 @@ struct Builder {
             // the gutter's, outside the selection, so a double-click, a drag and a copy all leave them out.
             select(text);
         }
+        if (speaker == EntryKind::AI && !usage)
+            seatReply(column, paragraphs);
     }
 
     void switchLabel(PrLayoutNode bubble, const Entry& entry) {
@@ -3137,12 +3762,12 @@ struct Builder {
                     continues(items, i) ? Part::ContinuedReply : Part::ReplyRow, 0, key);
                 const std::string_view switched = switchLine(e);
                 PrLayoutNode bubble = e.kind == EntryKind::AI ? element(entry, Part::AssistantMessage) :
-                    e.kind == EntryKind::Person ? personBubble(entry, Part::PersonBubble) :
+                    e.kind == EntryKind::Person ? element(entry, Part::PersonBubble) :
                     element(entry, switched.empty() ? Part::CaptionBubble : Part::SwitchBubble);
                 if (!switched.empty()) {
                     // The account switch: one line, "Switched to <email>", bold white in the blue bubble (Glenn,
                     // 2026-11-30: "light blue, bold white text", "Switched to <account email>").
-                    ink(label(bubble, switched, textStyle(PrKitTextRole_Strong, kChatTone)), 0xffffffu);
+                    ink(label(bubble, switched, textStyle(PrKitTextRole_Strong, kChatTone)), look.colors.switch_ink);
                 } else if (e.kind == EntryKind::Notice && e.accountEmailEnd) {
                     switchLabel(bubble, e);
                 } else if (e.kind == EntryKind::Notice && e.detailStart) {
@@ -3162,14 +3787,38 @@ struct Builder {
                             view.energyAnimating |= gain > 1;
                         }
                     }
+                    // The AI's text with what goes on its block (joinedReply): the entries of the item, and the text still
+                    // growing when it goes on too and this is the last item (growingJoins).
+                    const bool withGrowing = e.kind == EntryKind::AI && growingJoins && i + 1 == items.first.size();
+                    const bool joined = e.kind == EntryKind::AI && (items.count[i] > 1 || withGrowing);
+                    std::vector<std::pair<std::size_t, std::size_t>> starts;
+                    std::string whole = joined ? joinedReply(tab, items.first[i], items.count[i],
+                        withGrowing ? view.growing(tab.id) : nullptr, &starts) : std::string();
+                    // A link still arriving at the growing end waits (chatShownWhileGrowing); what closed before stays.
+                    if (withGrowing) whole.resize(std::max(chatShownWhileGrowing(whole), starts.back().second));
+                    // The light of the text that just arrived (View::replyTrail), by its bytes in its entry, or in the
+                    // growing text: placed where that starts in the joined text.
                     const auto& reply = view.replyTrail;
-                    const bool justClosed = e.kind == EntryKind::AI && reply.tab == tab.id &&
-                        reply.generation == tab.transcriptGeneration && items.first[i] == reply.entry && !reply.ranges.empty();
+                    const View::GlyphTrail* trail = nullptr;
+                    View::GlyphTrail shifted;
+                    if (e.kind == EntryKind::AI && reply.tab == tab.id && reply.generation == tab.transcriptGeneration &&
+                            !reply.ranges.empty()) {
+                        if (!joined && items.first[i] == reply.entry) trail = &reply;
+                        for (const auto& [entry, at] : starts) {
+                            if (entry != reply.entry) continue;
+                            shifted = reply;
+                            for (auto& range : shifted.ranges) { range.start += at; range.end += at; }
+                            trail = &shifted;
+                        }
+                    }
                     const auto compact = e.kind == EntryKind::Person ? view.attachmentLabels.find({tab.id, e.text}) : view.attachmentLabels.end();
                     const std::string& label = compact == view.attachmentLabels.end() ? e.text : compact->second;
-                    const std::string text = e.kind == EntryKind::Person ? sentPictures(bubble, tab, e.text, label) : label;
+                    const std::string text = e.kind == EntryKind::Person ? sentPictures(bubble, tab, e.text, label) :
+                        joined ? whole : label;
+                    if (e.kind == EntryKind::Person && text == label)
+                        balanceSentBubble(bubble, tab, text);
                     if (e.kind != EntryKind::Person || !text.empty())
-                        message(bubble, text, e.kind, gain, justClosed ? &reply : nullptr, &tab, items.first[i]);
+                        message(bubble, text, e.kind, gain, trail, &tab, items.first[i]);
                 }
                 return entry;
             }
@@ -3292,6 +3941,7 @@ struct Builder {
         PrLayoutNode scroller = element(window, Part::Transcript, PrUiFlag_Scrollable);
         PrLayoutNode column = element(scroller, look.transcriptStyle.conversationPanel ? Part::PanelColumn : Part::Column);
         bool flushTop = false;
+        transcriptFlush_ = false;
         if (look.transcriptStyle.conversationPanel) {
             // Prax repeats the round when either height changes. Moving the gap inside the scrolling
             // column on overflow keeps the threshold stable and lets history reach the divider.
@@ -3299,6 +3949,7 @@ struct Builder {
             prUiExtent(ui, column, PrUiAxisFlag_Y, &content);
             prUiExtent(ui, scroller, PrUiAxisFlag_Y, &viewport);
             flushTop = content.y > viewport.y;
+            transcriptFlush_ = flushTop;
             if (flushTop) {
                 prLayoutTreeFrameSetStyle(tree, scroller, style(ui, look, Part::Transcript, true));
                 prLayoutTreeFrameSetStyle(tree, column, style(ui, look, Part::PanelColumn, true));
@@ -3419,11 +4070,10 @@ struct Builder {
                 }
             }
         }
-        declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
-        lightMatches(tab, items);
-        // The AI's text still growing (the open entry), after the transcript, a label a paragraph: only its last
-        // paragraph is set again as it grows. It joins the transcript, closed, when its block ends.
-        if (growing != nullptr && !growing->empty()) {
+        // The AI's text still growing (the open entry): its light set before the items are declared, since the last
+        // item draws it when it goes on that item's block (growingJoins).
+        const bool grows = growing != nullptr && !growing->empty();
+        if (grows) {
             if (reply.entry != tab.transcript.size() || growing->size() < reply.bytes) {
                 reply.entry = tab.transcript.size();
                 reply.bytes = 0;
@@ -3433,11 +4083,27 @@ struct Builder {
                 lightNewText(reply, *growing, reply.bytes, growing->size());
                 reply.bytes = growing->size();
             }
+        }
+        // Growing text that goes on the AI's block before it (Entry::continues), with nothing shown between, draws in
+        // that block's item, as one text with it: a link cut by the server reads whole while it still grows, and
+        // nothing moves when it closes and joins that item as its entry.
+        growingJoins = grows && view.growingContinues && view.growingContinues(tab.id) && !items.first.empty() &&
+            items.entries == tab.transcript.size() && tab.transcript[items.first.back()].kind == EntryKind::AI;
+        declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
+        lightMatches(tab, items);
+        const bool drawnInItem = growingJoins && !items.declared.empty() &&
+            items.declared.back().first + 1 == items.first.size();
+        growingJoins = false;
+        // Otherwise after the transcript, a label a paragraph: only its last paragraph is set again as it grows. It
+        // joins the transcript, closed, when its block ends.
+        const std::size_t shownGrowing = grows ? chatShownWhileGrowing(*growing) : 0;
+        if (shownGrowing != 0 && !drawnInItem) {
             // In hide mode, growing under the AI's last text with only hidden entries between, it reads on as one reply.
             const bool continued = view.hideMode && !items.first.empty() &&
                 tab.transcript[items.first.back()].kind == EntryKind::AI;
             message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
-                *growing, EntryKind::AI, 1, &reply, &tab, tab.transcript.size());
+                std::string_view(*growing).substr(0, shownGrowing), EntryKind::AI, 1, &reply, &tab,
+                tab.transcript.size());
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -3465,11 +4131,12 @@ struct Builder {
         if (const auto credits = view.outOfCredits ? view.outOfCredits(tab.id) : std::nullopt) {
             const auto bubble = element(element(column, Part::ReplyRow), Part::CreditsBubble);
             auto line = [&](std::string_view text, PrKitTextRole role) {
-                ink(label(bubble, text, textStyle(role, kChatTone)), 0xffffffu);
+                ink(label(bubble, text, textStyle(role, kChatTone)), look.colors.credits_ink);
             };
-            line(kOutOfCredits, PrKitTextRole_Strong);
+            line(look.words.credits_out, PrKitTextRole_Strong);
             if (!credits->account.empty()) line(credits->account, PrKitTextRole_Body);
-            const std::string resets = resetsAtLine(credits->resetAt);
+            const std::string resets = resetsAtLine(credits->resetAt, look.words.credits_resets_at,
+                                                    view.windowApp.surface.clockNames);
             if (!resets.empty()) line(resets, PrKitTextRole_Body);
         }
         // The state cursor, on its own line under the last text: the busy one breathes, so frames go on while it shows.
@@ -3604,12 +4271,15 @@ struct Builder {
             const auto& settings = look.transcriptStyle;
             const float gain = std::clamp(prUiDisplay(ui).headroom, 1.0f, settings.scannerPeak);
             // The sweep's time: seconds since this AI began working (View::scanners), whichever tab showed meanwhile, or
-            // since the last nudge, which restarts it from the left; the nudge's flash over it fades out (ScannerNudge).
+            // since the restart after the last nudge, which starts it again from the left. From the nudge to the restart
+            // the strip is the nudge's: its flash fading to dark, then dark (ScannerNudge). Reduced motion draws neither
+            // and restarts the sweep at the nudge, as it always did.
             const double until = busy ? view.time : scanner.changed;
-            const double running = until - ScannerNudge::origin(scanner.started, scanner.nudged, until);
-            const ScannerNudge nudge{settings.scannerNudgePeak, settings.scannerNudgeSeconds};
-            const double sinceNudge = reduced ? -1 : view.time - scanner.nudged;
-            view.breathing |= nudge.left(sinceNudge) > 0;
+            const ScannerNudge nudge = scannerNudge(reduced);
+            const double sinceNudge = view.time - scanner.nudged;
+            const bool nudging = scanner.nudged <= view.time && nudge.holds(sinceNudge);
+            const double running = std::max(0.0, until - nudge.origin(scanner.started, scanner.nudged, until));
+            view.breathing |= nudging;
             const double cycle = reduced ? 0.25 : running / settings.scannerSeconds;
             const double phase = cycle - std::floor(cycle);
             // Bound layout work for large fleets. The overflow label preserves the exact count.
@@ -3668,7 +4338,7 @@ struct Builder {
                     ? (reduced ? 1.0 : pipPulse().light(running)) * std::exp(-0.5 * distance * distance)
                     : lights.empty() ? std::exp(-0.5 * distance * distance) : lights[i];
                 const auto steps = static_cast<int16_t>(look.textSteps);
-                const auto level = uint8_t(std::lround(nudge.over(light, sinceNudge) * 255));
+                const auto level = uint8_t(std::lround((nudging ? nudge.light(sinceNudge) : light) * 255));
                 const auto lit = uint8_t(std::lround(activity * 255));
                 const auto peak = uint16_t(std::lround(gain * 64));
                 const auto record = pr::uiStyle(ui, look, BoxRecipe{Part::ScannerSegment, steps},
@@ -3692,20 +4362,9 @@ struct Builder {
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
-        const auto pendingBubble = [&](const std::string& text) {
-            const auto row = element(column, Part::Entry);
-            const auto bubble = personBubble(row, Part::PendingBubble);
-            const auto& settings = look.transcriptStyle;
-            const bool animate = idleAnimation(view.lastInput);
-            const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
-            const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
-            view.energyAnimating |= animate && settings.pendingTextPulse > 0;
-            message(bubble, text, EntryKind::Person, gain);
-
-            if (settings.pendingOutlineWidth <= 0) return;
-            const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
-            view.energyAnimating |= moving;
-            view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
+        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline); `revision` is what
+        // its drawing depends on beyond the bubble's size.
+        const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
             auto box = prLayoutBoxStyleDefault();
             box.position = PrLayoutPosition_Absolute;
             box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
@@ -3719,24 +4378,64 @@ struct Builder {
             PrLayoutContent content{};
             content.kind = PrLayoutContentKind_Painter;
             content.painter.context = &view;
-            content.painter.paint = paintPendingOutline;
-            content.revision = prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
-                prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k())));
+            content.painter.paint = paint;
+            content.revision = revision;
             prLayoutTreeFrameSetContent(tree, border, &content);
         };
+        const auto pendingBubble = [&](const std::string& text) {
+            const auto row = element(column, Part::Entry);
+            const auto bubble = element(row, Part::PendingBubble);
+            const auto& settings = look.transcriptStyle;
+            const bool animate = idleAnimation(view.lastInput);
+            const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
+            const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
+            view.energyAnimating |= animate && settings.pendingTextPulse > 0;
+            balanceSentBubble(bubble, tab, text);
+            message(bubble, text, EntryKind::Person, gain);
+
+            if (settings.pendingOutlineWidth <= 0) return;
+            const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
+            view.energyAnimating |= moving;
+            view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
+            outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
+                prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
+        };
+        // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
+        // 2026-12-02: "an extra state was invented for the bubble").
         for (const auto& text : tab.queue) {
             const auto compact = view.attachmentLabels.find({tab.id, text});
-            const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
-            const auto left = sentPictures(bubble, tab, text, compact == view.attachmentLabels.end() ? text : compact->second);
+            const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
+            const auto bubble = element(element(column, Part::Entry), Part::PersonBubble);
+            const auto left = sentPictures(bubble, tab, text, shown);
+            if (left == shown) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         for (const auto& sendingBubble : view.outgoing) {
             if (sendingBubble.tab != tab.id) continue;
-            const auto bubble = personBubble(element(column, Part::Entry), Part::PersonBubble);
+            const auto bubble = element(element(column, Part::Entry), Part::PersonBubble);
             const auto left = sentPictures(bubble, tab, sendingBubble.text, sendingBubble.text);
+            if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
             if (!left.empty()) message(bubble, left, EntryKind::Person);
         }
         if (!tab.held.empty()) pendingBubble(tab.held);
+    }
+
+    // While the prompt shows a quote, its area is as tall as its text at the last layout, up to kPromptMaxLines of the
+    // prompt's lines: the quote's closer lines (quote_line_pitch) and its gaps (quoteGap) are not whole rows, and the
+    // kit's area is a whole number of them (promptRows), which would hide the line typed under the quote or leave part
+    // of an empty one. The area's padding and borders are the kit's (oneLineArea).
+    void quoteAreaHeight(PrLayoutNode area) {
+        if (view.promptShown.quotes.empty() || view.prompt == kPrLayoutNodeNone) return;
+        const PrLayoutNode text = prLayoutNodeFirstChild(tree, view.prompt);
+        if (text == kPrLayoutNodeNone) return;
+        const PrLayoutRect box = prLayoutNodeBounds(tree, text, PrLayoutCoordinates_Layout);
+        const float pitch = look.ui.line_pitch * k();
+        const float height = std::clamp(prLayoutUnitToPx(box.bottom - box.top), pitch, look.prompt.maxLines * pitch);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, area));
+        auto geometry = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+        geometry.height = px(height + oneLineArea(k(), look.ui.line_pitch) - pitch);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &geometry);
+        prLayoutTreeFrameSetStyle(tree, area, prLayoutStyleIntern(tree, &record));
     }
 
     // The kit's text area has a fixed number of rows; the prompt grows with its text up to kPromptMaxLines, so the rows
@@ -3769,11 +4468,11 @@ struct Builder {
             if (words >> extra || (action != "names" && (name.empty() || name.size() > 128 ||
                 name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") != name.npos ||
                 (name.front() >= '0' && name.front() <= '9')))) {
-                view.problem = "Use /secrets, /secrets NAME or /secrets set NAME.";
+                view.problem = look.words.secrets_usage;
                 return;
             }
             if (view.secrets && view.secrets->openVault(action, name)) model.set_draft(active, {});
-            else view.problem = "Select a connected AI account to open its vault.";
+            else view.problem = look.words.secrets_needs_account;
             return;
         }
         const bool logout = tab.draft == "/logout";
@@ -3781,14 +4480,27 @@ struct Builder {
         policy::MessagePlan plan;
         std::string why;
         const std::string aiName(tab.displayName());
+        // Whether the AI works, for the keys, is the server's (View::serverCursor), never what a press shows ahead of it.
+        const auto& served = view.serverCursor ? view.serverCursor : view.cursor;
+        const CursorState now = served ? served(tab.id) : CursorState::None;
         policy::MessageState state{tab.draft, aiName, tab.model, tab.queue.size(),
-            view.cursor && (view.cursor(tab.id) == CursorState::Busy || view.cursor(tab.id) == CursorState::Working ||
-                view.cursor(tab.id) == CursorState::CreditsCheck), {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
+            now == CursorState::Busy || now == CursorState::Working || now == CursorState::CreditsCheck,
+            {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
         state.held = !tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id));
         if (!policy::messagePlan(*view.application, {}, true, key, state, plan, why) ||
                 (plan.text && plan.text->size() > kPromptBytes)) {
             view.problem = uiFormat(look.words.prompt_failure, {{"reason", why.empty() ? look.words.prompt_limit : why}});
             return;
+        }
+        if (plan.nudge && model.tab(active).kind == TabKind::AI) {
+            // The nudge, as feedback for an empty Enter while the AI works (window.star prompt_key): a sound of its own
+            // that says "hey, look at this!" to the busy AI (sounds.nudge; Glenn, 2026-12-01), and the scanner flashes,
+            // its sweep from the left; every press again. Alone it sends nothing; with the take that may follow it,
+            // it is the take's one sound (the merged prompt makes no send blip: FrameHost::pollLink).
+            if (plan.delivery != policy::Delivery::Release) model.set_draft(active, {});
+            view.chirp(view.windowApp.surface.nudgeChirp);
+            view.nudgeScanner(model.tab(active).id);
+            view.problem.clear();
         }
         if (plan.delivery == policy::Delivery::Help) {
             // The sheet over the whole window (help_sheet.h); the typed /help ran, so it leaves the draft.
@@ -3834,8 +4546,7 @@ struct Builder {
             model.set_draft(active, {});    // the command itself is no draft to keep
             view.problem.clear();
             if (view.restartClient) view.restartClient();
-            else view.problem = "/restart is not supported here yet: quit Nexus and start it again. The server and "
-                "the AIs keep running either way.";
+            else view.problem = look.words.restart_unsupported;
             return;
         }
         if (plan.delivery == policy::Delivery::Stop) {
@@ -3843,14 +4554,14 @@ struct Builder {
                 model.set_draft(active, {});
                 view.stop();
             } else {
-                view.problem = "Select an AI conversation to stop its current turn.";
+                view.problem = look.words.stop_needs_ai;
             }
             return;
         }
         if (plan.delivery == policy::Delivery::TakeQueue) {
-            // An empty Enter while the AI works with prompts queued: the server stops the turn and opens the next with
-            // every queued prompt (src/sync/hub.cpp takeQueueAction); it decides again, and does nothing if the queue
-            // is gone by then.
+            // An empty Enter while the AI works with prompts queued: the server hands the AI every queued prompt as one
+            // message (src/sync/hub.cpp takeQueueAction); it decides again, and does nothing if the queue is gone by
+            // then. Its sound and flash are the nudge's, above.
             if (model.tab(active).kind == TabKind::AI && view.takeQueue) {
                 model.set_draft(active, {});
                 view.takeQueue();
@@ -3865,14 +4576,14 @@ struct Builder {
                 view.closeSession();
                 view.problem.clear();
             } else {
-                view.problem = "Select an AI conversation connected to its server to close its session.";
+                view.problem = look.words.close_needs_ai;
             }
             return;
         }
         if (plan.delivery == policy::Delivery::Quit) {
             model.set_draft(active, {});
             if (view.quit) view.quit();
-            else view.problem = "This window cannot quit itself.";
+            else view.problem = look.words.quit_unsupported;
             return;
         }
         if (plan.delivery == policy::Delivery::Quiet || plan.delivery == policy::Delivery::Loud) {
@@ -3896,7 +4607,14 @@ struct Builder {
         if (plan.delivery == policy::Delivery::Release) {
             model.hold_draft(active); // Command+Enter puts the current draft last.
             const auto draft = tab.draft;
-            if (!tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id))) {
+            const bool sending = !tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id));
+            // The send blip first, on the press itself, before the send's work (Glenn, 2026-12-02: "it should
+            // immediately correspond (as with all sound effects) to the input event" / "play it *first*"); only for a
+            // send that goes: a refusal here is local and instant, so it is decided before the sound (sendRefused).
+            if (!plan.nudge && sending &&      // a full send's one sound is the nudge, played above
+                    !(view.sendRefused && view.sendRefused(active, tab.held)))
+                view.chirp(view.windowApp.surface.sendChirp);
+            if (sending) {
                 model.set_draft(active, tab.held);
                 if (view.submit) view.submit(active, true);
                 else model.send(active);
@@ -3907,12 +4625,24 @@ struct Builder {
                 }
             }
             model.set_draft(active, draft);
+            // The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
+            // send the queue + interrupt (one step)"): the take follows the queue action on the link, in order.
+            if (plan.interrupt && view.takeQueue) view.takeQueue();
             return;
         }
         if (plan.delivery != policy::Delivery::None) {
             const auto sentAt = tab.transcript.size();
             const auto sent = tab.draft;
             const bool queue = plan.delivery == policy::Delivery::Queue;
+            // The send blip first, on the press, never when the server shows the prompt (Glenn, 2026-12-02: "every
+            // effect and sound should be triggered *immediately* not after any action that is done..."). `/goal <text>`
+            // is a send like any other (its text goes to the AI), so it blips too; no other command does. A send this
+            // window refuses (sendRefused: local, instant) makes no sound: the refusal is decided first.
+            if ((plan.delivery == policy::Delivery::Send || queue) && model.tab(active).kind == TabKind::AI &&
+                    ((!sent.empty() && (sent.front() != '/' || !View::goalSetText(sent).empty())) ||
+                     (view.attachments && view.attachments->readyIn(tab.id))) &&
+                    !(view.sendRefused && view.sendRefused(active, sent)))
+                view.chirp(view.windowApp.surface.sendChirp);
             if (view.submit)
                 view.submit(active, queue);
             else if (queue)
@@ -3962,7 +4692,30 @@ struct Builder {
         if (model.tab_count() == 0) return view.time;
         const auto found = view.scanners.find(model.tab(model.active()).id);
         return found == view.scanners.end() ? view.time
-            : view.time - ScannerNudge::origin(found->second.started, found->second.nudged, view.time);
+            : view.time - scannerNudge(!idleAnimation(view.lastInput)).origin(found->second.started, found->second.nudged, view.time);
+    }
+
+    // The nudge's flash, dark and restart as the profile sets them (transcript_style scanner_nudge_*); with reduced
+    // motion, none: the sweep restarts at the nudge.
+    ScannerNudge scannerNudge(bool reduced) const {
+        const auto& settings = look.transcriptStyle;
+        if (reduced) return ScannerNudge{settings.scannerNudgePeak, 0, 0};
+        return ScannerNudge{settings.scannerNudgePeak, settings.scannerNudgeSeconds, settings.scannerNudgeDarkSeconds};
+    }
+
+    // The prompt caret's lamp this frame (promptCaret): the one source of the caret's orange, its light and its pulse.
+    // The goal's outline is drawn in it too (goalOverlay), so the two always match. Reduced motion holds it lit.
+    struct PromptLamp {
+        ScannerLamp lamp;
+        uint8_t level;
+    };
+    PromptLamp promptLamp() {
+        const bool animate = idleAnimation(view.lastInput);
+        view.energyAnimating |= animate;
+        const double light = animate ? pipPulse().opposite(scannerClock()) : 1.0;
+        const auto level = uint8_t(std::lround(light * 255));
+        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
+        return {scannerLamp(look, level, peak, 255, look.prompt.caretInk), level};
     }
 
     PrColor promptPulse(bool visible, double amplitude) {
@@ -4031,13 +4784,8 @@ struct Builder {
         // A one-pip scanner lamp in the caret's orange (Glenn, 2026-11-30: "make the prompt orange equivalent to a one
         // pip knight rider bar (but have it out of phase, thanks!)"): the scanner's lamp (scannerLamp, lampGlow), its
         // light the one-pip pulse half a cycle from the blue pip's on the same clock (PipPulse::opposite,
-        // scannerClock), at the scanner's peak; reduced motion holds it lit, as it holds the blue pip.
-        const bool animate = idleAnimation(view.lastInput);
-        view.energyAnimating |= animate;
-        const double light = animate ? pipPulse().opposite(scannerClock()) : 1.0;
-        const auto level = uint8_t(std::lround(light * 255));
-        const auto peak = uint16_t(std::lround(std::clamp(prUiDisplay(ui).headroom, 1.0f, look.transcriptStyle.scannerPeak) * 64));
-        const auto lamp = scannerLamp(look, level, peak, 255, look.prompt.caretInk);
+        // scannerClock), at the scanner's peak; reduced motion holds it lit, as it holds the blue pip (promptLamp).
+        const auto [lamp, level] = promptLamp();
         const auto glowed = lampGlow(look, lamp, level, 255, drawnWidth, k());
         auto decoration = prLayoutDecorationStyleDefault();
         decoration.background = prColor16FromColor(lamp.core);
@@ -4056,7 +4804,7 @@ struct Builder {
     }
 
     // The text leaves of the prompt's edit in order, each with where its text starts in all of it (a prompt with a quote
-    // has a leaf for each style run, promptQuoteBuffer), and all their text as one.
+    // has a leaf for each style run, promptStyledBuffer), and all their text as one.
     struct PromptLeaves {
         struct Part { PrLayoutNode node; uint32_t base; uint32_t size; };
         std::vector<Part> parts;
@@ -4074,36 +4822,137 @@ struct Builder {
         return leaves;
     }
 
-    // While the prompt holds a quote, its text lives in a buffer of the view's own whose style runs mark each quote's
-    // lines (style 1, the regular weight), so the quote takes the weight quoteLook gives it and the text typed around it
-    // keeps the prompt's. The buffer follows what shows (a change of the shown text replaces it); with no quote there is
-    // none, and the area edits the value.
-    void promptQuoteBuffer(PrKitTextArea& area) {
+    // The prompt's styles (its PrKitTextAreaStyle table, by PrTextEditStyle): its own text, a quote's lines, and the
+    // faces of the person's Markdown as the bubble draws them (Glenn, 2026-12-01: "the idea is that markdown renders as
+    // it's typed").
+    enum PromptStyle : PrTextEditStyle {
+        kPromptText, kPromptQuote, kPromptEmphasis, kPromptStrong, kPromptStrongEmphasis, kPromptCode, kPromptHidden,
+        kPromptStyles
+    };
+    static PrTextEditStyle promptStyleOf(const ChatSourceRun& run) {
+        if (run.inlineCode) return kPromptCode;
+        if (run.role == PrKitTextRole_BodyItalic) return kPromptEmphasis;
+        if (run.role == PrKitTextRole_Strong) return run.emphasized ? kPromptStrongEmphasis : kPromptStrong;
+        return kPromptText;
+    }
+
+    // While the prompt holds a quote or Markdown that sets a face, its text lives in a buffer of the view's own whose
+    // style runs mark each quote's lines (kPromptQuote, the regular weight, so the quote takes the weight quoteLook gives
+    // it) and each run of emphasis, strong text and inline code by the bubble's parse (chatSourceRuns), a quote's
+    // lines over any Markdown in them. Their markers stay characters of the text, hidden (kPromptHidden) or, while
+    // the person edits there, dimmed by promptMarkdown, so the caret and the selection step over every character
+    // sent. The buffer follows what shows (a change of the shown
+    // text replaces it); with none of them there is none, and the area edits the value. While an input method composes,
+    // the form and the runs stay as they are: its marked text is in the edit, not yet in what shows.
+    // The style runs the prompt's buffer holds for `text` as it shows (PromptStyle, starts in order, the first at 0),
+    // or none when nothing in it takes a face or a quote's style.
+    // The prompt's Markdown as the bubble parses it (chatSourceRuns) and its inline spans (chatInlineSpans), parsed
+    // again only when the text changes: a caret move or a selection reads what is kept (View::promptParses counts).
+    void promptParse(std::string_view text) {
+        if (text == view.promptMarkdownText && view.promptParsed) return;
+        view.promptMarkdownText = text;
+        view.promptRuns = chatSourceRuns(text, true);
+        view.promptSpans = chatInlineSpans(view.promptRuns, text);
+        view.promptParsed = true;
+        ++view.promptParses;
+    }
+
+    static constexpr size_t kPromptStyledSpans = 64;
+    std::vector<PrTextEditStyleRun> promptStyleRuns(std::string_view text) {
         const auto& shown = view.promptShown;
-        if (shown.quotes.empty() || shown.text != std::string_view(area.text.data, area.text.size)) {
+        const bool quotes = !shown.quotes.empty() && shown.text == text;
+        bool faces = false;
+        if (look.transcriptStyle.markdown) {
+            promptParse(text);
+            faces = !view.promptSpans.empty();
+        }
+        if (!quotes && !faces) return {};
+        std::vector<PrTextEditStyle> at(text.size(), kPromptText);
+        view.promptStyledTo = 0;
+        if (faces) {
+            // The first kPromptStyledSpans spans take their faces; any after them show as typed, their markers dimmed
+            // and code on its fill (promptMarkdown), as before this rendering. Each face is a text leaf of its own,
+            // and the edit's line lookups walk every leaf, so a frame's cost grows with the square of their number:
+            // measured (`--prompt-markdown-cost`), 75 spans cost 0.6 ms a frame and 1.3 ms a caret move, 1,500 spans
+            // (a 32 KiB draft full of them) 310 ms and 940 ms; bounded, that draft costs 7.7 ms and 24 ms (6.9 ms and
+            // 5.7 ms with no faces at all, the highlights' share). A message has a handful.
+            const auto spans = std::min(view.promptSpans.size(), kPromptStyledSpans);
+            if (spans) view.promptStyledTo = view.promptSpans[spans - 1].to;
+            for (const auto& run : view.promptRuns) {
+                if (run.start >= view.promptStyledTo) break;
+                std::fill(at.begin() + std::ptrdiff_t(std::min(run.start, at.size())),
+                          at.begin() + std::ptrdiff_t(std::min(run.end, at.size())), promptStyleOf(run));
+            }
+            // A span's markers are out of sight unless the person is editing there (Glenn, 2026-12-01: "I thought you
+            // would just remove or hide the extra characters and just render the markdown" and "yes, the markers
+            // coming back when I edited there is what I had in mind"): while the prompt has the focus and its caret
+            // is in the span or on either edge of it, or a selection overlaps it, they show, dimmed (promptMarkdown).
+            // The edge the caret stands on because the person just typed the closing marker is the exception: the
+            // span renders as the marker completes it, until the caret moves.
+            const bool focused = view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
+            const auto selection = focused ? prUiTextEditSelection(ui, view.prompt) : PrUiTextSelection{};
+            const size_t from = std::min(selection.anchor, selection.caret), to = std::max(selection.anchor, selection.caret);
+            for (size_t s = 0; s < spans; ++s) {
+                const auto& span = view.promptSpans[s];
+                bool editing = false;
+                if (focused) {
+                    if (from != to) editing = from < span.to && to > span.from;
+                    else editing = selection.caret >= span.from && selection.caret <= span.to &&
+                        !(view.promptSettled && *view.promptSettled == selection.caret &&
+                          (selection.caret == span.from || selection.caret == span.to));
+                }
+                if (editing) continue;
+                for (const auto& [markFrom, markTo] : span.markers)
+                    std::fill(at.begin() + std::ptrdiff_t(std::min(markFrom, at.size())),
+                              at.begin() + std::ptrdiff_t(std::min(markTo, at.size())), PrTextEditStyle(kPromptHidden));
+            }
+        }
+        if (quotes)
+            for (const auto& q : shown.quotes)
+                if (q.lineTo > q.lineFrom)
+                    std::fill(at.begin() + std::ptrdiff_t(std::min(q.lineFrom, at.size())),
+                              at.begin() + std::ptrdiff_t(std::min(q.lineTo, at.size())), PrTextEditStyle(kPromptQuote));
+        std::vector<PrTextEditStyleRun> want;
+        for (size_t i = 0; i < at.size(); ++i)
+            if (i == 0 || at[i] != at[i - 1]) want.push_back({uint32_t(i), at[i]});
+        if (want.size() == 1 && want[0].style == kPromptText) want.clear();
+        // A quote alone still takes the buffer (its lines' style), as it always did.
+        if (want.empty() && quotes) want.push_back({0, kPromptText});
+        return want;
+    }
+
+    // The runs the prompt's buffer holds now, none with no buffer.
+    std::vector<PrTextEditStyleRun> promptHeldRuns() const {
+        if (!view.promptBuffer) return {};
+        const auto* have = prTextEditBufferStyleRuns(view.promptBuffer.get());
+        return {have, have + prTextEditBufferStyleRunCount(view.promptBuffer.get())};
+    }
+    static bool sameRuns(const std::vector<PrTextEditStyleRun>& a, const std::vector<PrTextEditStyleRun>& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const PrTextEditStyleRun& x, const PrTextEditStyleRun& y) {
+            return x.start == y.start && x.style == y.style;
+        });
+    }
+
+    void promptStyledBuffer(PrKitTextArea& area) {
+        const std::string_view text(area.text.data, area.text.size);
+        if (view.prompt != kPrLayoutNodeNone && prUiTextEditIsComposing(ui, view.prompt)) {
+            if (view.promptBuffer) area.buffer = view.promptBuffer.get();
+            return;
+        }
+        auto want = promptStyleRuns(text);
+        if (want.empty()) {
             view.promptBuffer.reset();
             return;
         }
+        if (want.size() == 1 && want[0].style == kPromptText) want.clear();
         if (!view.promptBuffer) {
             view.promptBuffer.reset(prTextEditBufferCreate(area.text));
             view.promptBufferMade = view.time;
         }
         auto* buffer = view.promptBuffer.get();
         const auto held = prTextEditBufferText(buffer);
-        if (std::string_view(held.data, held.size) != shown.text) prTextEditBufferSetText(buffer, area.text);
-        std::vector<PrTextEditStyleRun> want{{0, 0}};
-        for (const auto& q : shown.quotes) {
-            if (q.lineTo <= q.lineFrom) continue;
-            if (q.lineFrom == 0) want.clear();
-            want.push_back({uint32_t(q.lineFrom), 1});
-            if (q.lineTo < shown.text.size()) want.push_back({uint32_t(q.lineTo), 0});
-        }
-        if (want.size() == 1 && want[0].style == 0) want.clear();
-        const auto* have = prTextEditBufferStyleRuns(buffer);
-        const auto count = prTextEditBufferStyleRunCount(buffer);
-        bool same = count == want.size();
-        for (uint32_t i = 0; same && i < count; ++i) same = have[i].start == want[i].start && have[i].style == want[i].style;
-        if (!same) {
+        if (std::string_view(held.data, held.size) != text) prTextEditBufferSetText(buffer, area.text);
+        if (!sameRuns(promptHeldRuns(), want)) {
             prTextEditBufferSetStyle(buffer, 0, prTextEditBufferSize(buffer), 0);
             for (size_t i = 0; i < want.size(); ++i)
                 if (want[i].style != 0)
@@ -4112,6 +4961,35 @@ struct Builder {
             prUiRequestFrame(ui);
         }
         area.buffer = buffer;
+    }
+
+    // A round whose text, caret or selection asks for other style runs than the buffer holds (a paste, a key no other
+    // round follows, a caret moving into or out of a span, which shows or hides its markers): one more round in this
+    // frame, so that no frame shows the text in the faces or with the markers it had before.
+    // The frame runs another round when a node read this round lays out at another extent (prUiExtent): a point of
+    // a fresh key, in no flow and drawing nothing, is read before its first layout.
+    void promptRestyleRound(PrLayoutNode box, std::string_view text) {
+        auto want = promptStyleRuns(text);
+        if (want.size() == 1 && want[0].style == kPromptText && view.promptBuffer) want.clear();
+        if (sameRuns(want, promptHeldRuns()) && (want.empty() == !view.promptBuffer)) return;
+        promptAnotherRound(box);
+    }
+
+    // One more round in this frame, whatever the layout: a point of a fresh key in `box`, read before its first layout.
+    void promptAnotherRound(PrLayoutNode box) {
+        auto place = prLayoutBoxStyleDefault();
+        place.position = PrLayoutPosition_Absolute;
+        place.width = px(1);
+        place.height = px(1);
+        auto hit = prLayoutColorStyleDefault();
+        hit.pointerEvents = PrLayoutPointerEvents_None;
+        auto record = prLayoutStyleDefault();
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &place);
+        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+        const auto point = prLayoutTreeFrameElement(tree, box, prHashString(sv("prompt-restyle"), ++view.promptRestyles),
+                                                    prLayoutStyleIntern(tree, &record));
+        PrVec2 extent{};
+        (void)prUiExtent(ui, point, PrUiAxisFlag_Both, &extent);
     }
 
     // Each quote in the prompt rendered as a quote (prompt_quotes.h; Glenn, 2026-11-30): a bar down its left, in the
@@ -4182,14 +5060,15 @@ struct Builder {
 
     // The prompt's Markdown as the person's bubble will read it once it is sent: the bubble's parse (parseChatMarkdown,
     // placed in the text by chatSourceRuns) and the bubble's inks. Its links show in the link ink
-    // (transcript_style.link_ink), its inline code on the code fill in the code ink, and the markup the bubble does
-    // not show (emphasis's `*` and `_`, code's backticks, a heading's `#`, a list's marker, a quote's `>`, a fence)
-    // dimmed, never hidden: the text is the text sent. A marker that does not pair yet is text, and stays as it is.
-    // Only highlights: their colors change no layout, and the text, the caret, the selection, an input method's
-    // composition and the undo history stay the edit's. The faces (bold, italic, monospace, a heading's size) stay
-    // the prompt's own: a face is a style run of a text edit buffer the caller owns (PrKitTextArea.buffer), which the
-    // prompt's value-form edit does not have. A press in the prompt places the caret, so a link there opens nothing.
-    // The text is parsed again only when it changes, as the area shows it (with any marked text in it).
+    // (transcript_style.link_ink) with their source in sight, its inline code in the code ink, and the markers of a span
+    // being edited (the caret in it or on its edge, or a selection over it) dimmed; every other span's markers are
+    // hidden by its style run (promptStyleRuns), and stay characters of the text sent. A marker that does not pair yet
+    // is text, and stays as it is. Here only highlights: their colors change no layout, and the text, the caret, the
+    // selection and an input method's composition stay the edit's. The faces (emphasis's italic, strong, inline code's
+    // monospace on the code fill, a hidden marker) are the style runs of the prompt's own buffer (promptStyledBuffer);
+    // while an input method composes before the buffer is made, inline code takes the code fill here. Headings, lists,
+    // code blocks, rules and tables are not drawn in the prompt: their markers show dimmed. A press in the prompt
+    // places the caret, so a link there opens nothing. The text is parsed again only when it changes (promptParse).
     void promptMarkdown(PrLayoutNode edit, PrColor selectionFill) {
         const auto& style = look.transcriptStyle;
         if (model.tab(model.active()).draft.empty()) return;
@@ -4202,10 +5081,7 @@ struct Builder {
         const auto& quoted = view.promptShown;
         const bool quotes = showsPrompt(shown, quoted.text) && !quoted.quotes.empty();
         if (!style.markdown && !quotes) return;
-        if (style.markdown && shown != view.promptMarkdownText) {
-            view.promptMarkdownText = shown;
-            view.promptRuns = chatSourceRuns(shown, true);
-        }
+        if (style.markdown) promptParse(shown);
         std::vector<PrLayoutHighlight> highlights;
         const auto add = [&](size_t start, size_t end, PrColor16 color, PrColor16 background = {}) {
             PrLayoutHighlight h{};
@@ -4234,7 +5110,7 @@ struct Builder {
                 if (!run.href.empty()) add(run.start, run.end, link);
                 else if (run.inlineCode)
                     add(run.start, run.end, style.codeInk ? prColor16FromColor(rgb(*style.codeInk)) : PrColor16{},
-                        style.codeBackground ? prColor16FromColor(rgb(style.codeFill)) : PrColor16{});
+                        style.codeBackground && (!view.promptBuffer || run.start >= view.promptStyledTo) ?prColor16FromColor(rgb(style.codeFill)) : PrColor16{});
             }
             markupBetween(at, shown.size());
         }
@@ -4276,44 +5152,166 @@ struct Builder {
         }
     }
 
-    // `composing`: an input method was composing in the prompt before this round's events (read in build).
-    void goalBubble(PrLayoutNode footer) {
-        if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) return;
-        const auto active = model.active();
-        const auto goal = view.goal ? view.goal(model.tab(active).id) : std::string();
-        if (!goal.empty()) {
-            const auto row = element(footer, Part::Entry, 0, prHashString(sv("active-goal"), 0));
-            PrKitPlace place{};
-            place.margin.bottom = look.transcriptStyle.goalGap * k();
-            prKitPlace(kit, row, place);
-            const auto bubble = element(row, Part::PendingBubble);
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, bubble));
-            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
-            box.maxWidth = prLayoutLengthPercent(look.ui.bubble_max_percent);
-            auto decoration = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
-            const auto orange = prColor16FromColor(promptPulse(true, 1.0));
-            for (int side = 0; side < PrRectSide_Count; ++side) {
-                box.border[side] = prLayoutUnitFromPx(look.transcriptStyle.goalOutlineWidth * k());
-                decoration.borderStyle[side] = PrDrawBorderStyle_Solid;
-                decoration.borderColor[side] = orange;
-            }
-            box.maxHeight = px(std::max(look.transcriptStyle.goalMinHeight,
-                view.extent.y * look.transcriptStyle.goalMaxHeightPercent / 100));
-            box.overflowY = PrLayoutOverflow_Scroll;
-            box.scrollbarWidth = kNoScrollbars;
+    // The active goal (Glenn, 2026-12-02: "It should be a visual outline, of ONLY THE GOAL TEXT", "nothing but the text
+    // of the goal!!!!", "put the goal TOP center", "inside the output window.", "give it spacing if we're close to the
+    // line", "bold.", "white.", "outline is the glowing prompt color. (orange)." and "it can be at most 1/3rd of the
+    // display."): the goal's text alone, bold in goal_ink, inside an outline of the prompt caret's lamp (promptLamp: its
+    // orange, pulse, glow and HDR) that hugs the text at goal_padding, on goal_fill (the panel's fill when unset), centred
+    // across the output area (the transcript's scroller) and footer_padding below its top edge, the distance the panel
+    // keeps from the line under the tabs. It is fixed over the area: it takes no layout space, the transcript scrolls
+    // under it and it is drawn after it; it takes no pointer, so what is under it still scrolls and selects. At most
+    // goal_max_width_fraction of the area wide (the text wraps inside) and goal_max_height_fraction of it high (past that
+    // the last line that fits ends with "…"; `/goal` still answers the whole text). It shows while the server's state
+    // holds a goal for the tab's session (View::goal), in hide mode too, and only in that tab.
+    void goalOverlay() {
+        if (view.transcript == kPrLayoutNodeNone || !view.goal || !model.tab_count() ||
+                model.tab(model.active()).kind != TabKind::AI) return;
+        const auto goal = view.goal(model.tab(model.active()).id);
+        if (goal.empty()) return;
+        // The area's extent at the last layout: reading it runs the frame another round when it changes, so the goal
+        // follows the area within the frame. Before the area's first layout there is none, and the next round has it.
+        PrVec2 extent{};
+        if (!prUiExtent(ui, view.transcript, PrUiAxisFlag_Both, &extent) || extent.x <= 0 || extent.y <= 0) return;
+        const auto area = prLayoutRectToPx(prLayoutNodeBounds(tree, view.transcript, PrLayoutCoordinates_Viewport));
+        const auto& s = look.transcriptStyle;
+        const float scale = k();
+        const float edge = s.goalOutlineWidth * scale, pad = s.goalPadding * scale;
+        const float maxWidth = extent.x * s.goalMaxWidthFraction, maxHeight = extent.y * s.goalMaxHeightFraction;
+        const float size = kit->theme.types[PrKitTextRole_Body].size;
+        const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
+        PrTextFont* font = helpFont(size, look.ui.bold_weight);
+        const float textWidth = std::max(1.f, maxWidth - 2 * (edge + pad));
+        const int lines = std::max(1, int(std::floor((maxHeight - 2 * (edge + pad)) / lineHeight)));
+        float widest = textWidth;
+        const std::string shown = goalFitted(goal, font, textWidth, lines, lineHeight, widest);
+
+        const auto styled = [&](const PrLayoutBoxStyle& box, const PrLayoutFlexStyle& flex,
+                                const PrLayoutDecorationStyle& decoration, bool hit) {
+            auto record = prLayoutStyleDefault();
             record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
             record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
-            prLayoutTreeFrameSetStyle(tree, bubble, prLayoutStyleIntern(tree, &record));
-            // The goal already owns a padded, bounded card. Nested caption bubbles would apply the
-            // warning width limit again and needlessly clip its text with wider platform fonts.
-            label(bubble, look.transcriptStyle.goalLabel, textStyle(PrKitTextRole_Meta, kStatusTone));
-            label(bubble, goal, textStyle(PrKitTextRole_Body, kPersonTone));
+            if (!hit) {
+                auto colors = prLayoutColorStyleDefault();
+                colors.pointerEvents = PrLayoutPointerEvents_None;
+                record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+            }
+            if (box.zIndexed) {
+                // Over the transcript's bubbles (level 1), at the popups' level (2), and declared before them, so a popup, the
+                // Disconnected card and the help sheet (100) still stand over it.
+                auto effect = prLayoutEffectStyleDefault();
+                effect.zIndex = 2;
+                record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(tree, &effect);
+            }
+            return prLayoutStyleIntern(tree, &record);
+        };
+        // The layer: the area's width, fixed at its top, centring the goal across it.
+        auto box = prLayoutBoxStyleDefault();
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.display = PrLayoutDisplay_Flex;
+        box.position = PrLayoutPosition_Fixed;
+        box.zIndexed = 1;
+        box.inset[PrRectSide_Left] = px(area.left);
+        // The panel's top at rest is footer_padding under the line; overflowing, it meets the line (transcript, flushTop).
+        // The goal keeps one place whichever: footer_padding under the panel's top at rest, so it never jumps as the
+        // transcript grows past the area.
+        const float rest = transcriptFlush_ ? area.top + look.ui.output_border_width + look.ui.footer_padding * scale : area.top;
+        box.inset[PrRectSide_Top] = px(rest + look.ui.footer_padding * scale);
+        box.inset[PrRectSide_Right] = box.inset[PrRectSide_Bottom] = prLayoutLengthAuto();
+        box.width = px(extent.x);
+        auto flex = prLayoutFlexStyleDefault();
+        flex.direction = PrLayoutFlexDirection_Row;
+        flex.justifyContent = PrLayoutAlignment_Center;
+        flex.alignItems = PrLayoutAlignment_FlexStart;
+        const PrLayoutNode parent = popupParent_ != kPrLayoutNodeNone ? popupParent_ : prLayoutTreeRoot(tree);
+        const auto layer = prUiElement(ui, parent, prHashString(sv("active-goal"), 0),
+            styled(box, flex, prLayoutDecorationStyleDefault(), false), 0);
+        // The outline round the text, in the caret's lamp and glow.
+        const auto [lamp, level] = promptLamp();
+        const auto glowed = lampGlow(look, lamp, level, 255, edge, scale);
+        box = prLayoutBoxStyleDefault();
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.display = PrLayoutDisplay_Block;
+        box.minWidth = px(0);
+        // As wide as its widest line, so the outline hugs the text even where it wraps (a wrapped block alone would take
+        // the whole width it may have); a pixel to spare, so the line the measure fitted fits the layout too.
+        box.width = px(std::min(maxWidth, std::ceil(widest) + 1 + 2 * (edge + pad)));
+        box.maxWidth = px(maxWidth);
+        box.maxHeight = px(maxHeight);
+        box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;
+        padding(box, pad, pad, pad, pad);
+        auto decoration = prLayoutDecorationStyleDefault();
+        decoration.background = prColor16FromColor(rgb(s.goalFill.value_or(
+            s.conversationPanel ? s.panelFill.value_or(look.tabs.fill) : look.colors.background)));
+        for (int side = 0; side < PrRectSide_Count; ++side) {
+            box.border[side] = prLayoutUnitFromPx(edge);
+            decoration.borderStyle[side] = PrDrawBorderStyle_Solid;
+            decoration.borderColor[side] = prColor16FromColor(lamp.body);
         }
+        radius(decoration, look.prompt.radius * scale);
+        PrLayoutShadow shadows[2]{};
+        decoration.shadows = prLayoutShadowIntern(tree, shadows, glowShadows(shadows, lamp.body, glowed.strength, glowed.reach));
+        flex = prLayoutFlexStyleDefault();
+        flex.shrink = 1;
+        view.goalBox = prUiElement(ui, layer, 0, styled(box, flex, decoration, false), 0);
+        // The text: bold, goal_ink, the prompt's size and line height, centred line by line.
+        auto appearance = textStyle(PrKitTextRole_Body, kChatTone, PrKitTextAlign_Center);
+        appearance.wrap = PrKitWrap_Wrap;
+        const auto text = label(view.goalBox, shown, appearance);
+        auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, text));
+        auto face = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
+        face.font = font;
+        face.letterSpacing = 0;
+        face.lineHeight = prLayoutLineHeightPx(lineHeight);
+        record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &face);
+        auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+        colors.color = prColor16FromColor(rgb(s.goalInk));
+        record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+        prLayoutTreeFrameSetStyle(tree, text, prLayoutStyleIntern(tree, &record));
     }
 
+    // `goal` as the goal's box shows it: whole when it wraps to at most `lines` lines `width` px wide in `font`, else the
+    // longest start of it that, ended with "…", does. `widest` is the advance of its widest line.
+    std::string goalFitted(const std::string& goal, PrTextFont* font, float width, int lines, float lineHeight,
+                           float& widest) {
+        if (!view.windowShaper && !fallbackTabShaper)
+            fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+        auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+        if (!shaper || !font) return goal;
+        if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+        const auto fits = [&](std::string_view text) {
+            const PrTextLayoutDesc desc{.text = sv(text), .font = font, .shaper = shaper, .width = width,
+                .lineHeight = lineHeight};
+            prTextLayoutSet(tabLayout.get(), &desc);
+            return prTextLayoutLineCount(tabLayout.get()) <= uint32_t(lines);
+        };
+        const auto measured = [&](std::string shown) {
+            fits(shown);
+            widest = 0;
+            for (uint32_t i = 0; i < prTextLayoutLineCount(tabLayout.get()); ++i)
+                widest = std::max(widest, prTextLayoutLine(tabLayout.get(), i).width);
+            return shown;
+        };
+        if (fits(goal)) return measured(goal);
+        const auto cut = [&](size_t at) {
+            std::string out = goal.substr(0, at);
+            while (!out.empty() && (out.back() == ' ' || out.back() == '\n' || out.back() == '\t')) out.pop_back();
+            return out + "…";
+        };
+        std::vector<size_t> starts;     // where each character after the first begins
+        for (size_t i = 1; i < goal.size(); ++i)
+            if ((static_cast<unsigned char>(goal[i]) & 0xC0) != 0x80) starts.push_back(i);
+        size_t lo = 0, hi = starts.size();     // the answer is in starts[lo, hi), or none fits
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (fits(cut(starts[mid]))) lo = mid + 1; else hi = mid;
+        }
+        return measured(lo == 0 ? std::string("…") : cut(starts[lo - 1]));
+    }
+
+    // `composing`: an input method was composing in the prompt before this round's events (read in build).
     void prompt(PrLayoutNode footer, bool composing) {
         const auto active = model.active();
-        goalBubble(footer);
         // The prompt's rounded box, holding the plus and the text area: the kit has no rounded text area and no slot
         // for an icon inside one (frameless). Enter sends and Command-Enter queues, captured on the box, so the area
         // never sees them; every other Enter (Shift-Enter among them) goes to the area, which breaks the line (pr/ui.h).
@@ -4329,8 +5327,11 @@ struct Builder {
             if (!list.empty() && at.anchor == 0 && at.caret == 0 && uiKey(box, view.windowApp.surface.keys.remove_attachment))
                 view.removeAttachment(list.back()->id);
         }
-        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit);
-        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue);
+        // Each is one press: a held key's repeats are captured and dropped, so holding Enter sends, takes the queue or
+        // nudges once (Glenn, 2026-12-02: "it should correspond to a press, not a hold of enter").
+        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit) && !prUiKeyRepeated(ui);
+        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue) && !prUiKeyRepeated(ui);
+        const bool forceSend = !pickerInput && uiKey(box, view.windowApp.surface.keys.force_send) && !prUiKeyRepeated(ui);
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
         // and hands it on in one event.
         if (!pickerInput && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
@@ -4349,7 +5350,9 @@ struct Builder {
                 const auto& keys = view.windowApp.surface.keys;
                 const bool copy = uiKey(box, keys.copy);
                 const bool cut = !copy && uiKey(box, keys.cut);
-                if ((copy || cut) && view.copy(shown.draftText(model.tab(active).draft, from, to)) && cut) {
+                const bool copied = (copy || cut) && view.copy(shown.draftText(model.tab(active).draft, from, to));
+                if (copied) view.chirp(view.windowApp.surface.copyChirp);     // once, on the press (copyFrom)
+                if (copied && cut) {
                     std::string left = shown.text;
                     left.erase(std::min(from, left.size()), to - from);
                     auto edited = editPrompt(model.tab(active).draft, shown, left, from);
@@ -4358,18 +5361,28 @@ struct Builder {
                 }
             }
         }
-        if constexpr (style::kCommand != PrAppModifierFlag_Super) commandEditsAsControl(box, quoteSelected);
+        if constexpr (style::kCommand != PrAppModifierFlag_Super) commandCopyAsSuper(box, quoteSelected);
         view.promptRows = promptRows();
 
         PrKitTextArea area{};
         area.key = prHashString(PrStringView{"prompt", 6}, 0);
         area.text = sv(promptShownOf(view, model.tab(active).draft).text);
-        const PrKitTextAreaStyle promptText[2] = {
+        const PrKitTextAreaStyle promptText[kPromptStyles] = {
             {PrKitTextRole(look.prompt.bold ? PrKitTextRole_Strong : PrKitTextRole_Body), PrKitTone_Secondary},
-            {quoteRole(), PrKitTone_Secondary}};      // style 1: a quote's text (quoteLook)
+            {quoteRole(), PrKitTone_Secondary},                     // kPromptQuote: a quote's text (quoteLook)
+            {PrKitTextRole_BodyItalic, PrKitTone_Secondary},        // the faces of the person's Markdown (PromptStyle)
+            {PrKitTextRole_Strong, PrKitTone_Secondary},
+            {PrKitTextRole_Strong, PrKitTone_Secondary},
+            {PrKitTextRole_Mono, PrKitTone_Secondary},
+            {PrKitTextRole_Body, PrKitTone_Secondary}};      // kPromptHidden: a span's markers out of sight
         area.styles = promptText;
-        area.styleCount = 2;
-        promptQuoteBuffer(area);
+        area.styleCount = kPromptStyles;
+        const bool hadBuffer = view.promptBuffer != nullptr;
+        promptStyledBuffer(area);
+        // The edit takes the caller's buffer or the value afresh, so a change of form (a closing marker typed, or the
+        // last one taken away) keeps the selection it had, on the same tab.
+        const bool formChanged = hadBuffer != (view.promptBuffer != nullptr) && view.promptStyledTab == model.tab(active).id;
+        view.promptStyledTab = model.tab(active).id;
         area.rows = view.promptRows;
         area.disabled = pickerInput;
         auto& highlight = kit->theme.palette.textSelection;
@@ -4379,51 +5392,49 @@ struct Builder {
         highlight = faded(promptPulse(selected.anchor != selected.caret, look.ui.selection_pulse_amplitude), look.ui.selection_opacity);
         const auto selectionFill = highlight;
         PrLayoutNode edit = prKitTextArea(kit, box, area, PrKitFieldStyle{});
+        view.textFields.push_back(edit);
         highlight = savedHighlight;
+        if (formChanged && focused && !prUiTextEditIsComposing(ui, edit)) {
+            const auto end = uint32_t(area.text.size);
+            prUiTextEditSetSelection(ui, edit, PrUiTextSelection{std::min(selected.anchor, end), std::min(selected.caret, end)});
+        }
         PrKitPlace fill{};
         fill.flex = PrKitFlex_Fill;
         prKitPlace(kit, edit, fill);
         frameless(edit);
+        quoteAreaHeight(edit);
         // The area's value (its first child) is read off the last layout, so a round that builds the area for the
         // first time (a switch from the Dashboard, which has no prompt, or a tab chosen before the frame) finds none.
         // It reads the area's extent then, which the round's layout changes, so the frame runs another round and
-        // shows the value bold and inked.
+        // shows the value in its weight and inked.
         const auto value = prLayoutNodeFirstChild(tree, edit);
         if (value == kPrLayoutNodeNone) {
             PrVec2 extent{};
             (void)prUiExtent(ui, edit, PrUiAxisFlag_Both, &extent);
         }
-        // The prompt's own weight on the text, and not on a quote's (style 1 of the buffer: the regular weight).
-        const auto boldFace = [&](PrLayoutNode node, bool bold) {
-            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
-            auto& group = record.groups[PrLayoutGroup_Font];
-            auto font = prLayoutFontStyleRecord(tree, group);
-            if (font.font) {
-                if (bold) {
-                    auto face = prTextFontStyle(font.font);
-                    face.weight = look.ui.bold_weight;
-                    if (!view.promptFont || prTextFontStyle(view.promptFont.get()).size != face.size ||
-                            prTextFontSet(view.promptFont.get()) != kit->theme.fonts) {
-                        const PrTextFontDesc desc{.set = kit->theme.fonts, .families = &kit->theme.ui,
-                            .familyCount = 1, .style = face, .locale = prTextFontLocale(font.font)};
-                        view.promptFont.reset(prTextFontCreate(&desc));
-                    }
-                    font.font = view.promptFont.get();
-                }
-                group = prLayoutFontStyleIntern(tree, &font);
-                prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
-            }
+        // The prompt's own weight on the text, and not on a quote's (kPromptQuote: the regular weight). Emphasis keeps
+        // the weight around it, so it is italic at that weight, as the person's bubble draws it.
+        const auto promptFace = [&](PrLayoutNode node, PrTextEditStyle style) {
+            if (style == kPromptQuote) return;
+            const bool italic = style == kPromptEmphasis || style == kPromptStrongEmphasis;
+            const bool strong = style == kPromptStrong || style == kPromptStrongEmphasis;
+            if (look.prompt.bold) setFace(node, look.ui.bold_weight, italic);
+            else if (italic) setFace(node, strong ? kit->theme.types[PrKitTextRole_Strong].weight : look.ui.normal_weight, true);
         };
         if (value != kPrLayoutNodeNone) {
             if (view.promptBuffer && prTextEditBufferStyleRunCount(view.promptBuffer.get()) != 0) {
                 // A style's box takes the area's way with line feeds, spaces and wrapping (the kit's own collapses them),
-                // and the prompt's weight in style 0, the regular weight in style 1.
+                // and its face (promptFace; inline code the bubble's look, inlineCodeLook).
                 const auto outer = prLayoutFontStyleRecord(tree,
                     prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, value)).groups[PrLayoutGroup_Font]);
                 uint32_t offset = 0;
+                std::vector<uint32_t> starts;
+                std::vector<PrLayoutNode> walked;
                 textNodes(tree, edit, [&](PrLayoutNode leaf) {
                     const auto box = prLayoutNodeParent(tree, leaf);
                     const auto size = uint32_t(prLayoutNodeText(tree, leaf).size);
+                    starts.push_back(offset);
+                    walked.push_back(leaf);
                     if (prLayoutTreeFrameOrder(tree, box) == kPrLayoutFrameNotCreated) { offset += size; return; }
                     auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, box));
                     auto font = prLayoutFontStyleRecord(tree, record.groups[PrLayoutGroup_Font]);
@@ -4433,7 +5444,8 @@ struct Builder {
                     font.lineHeight = outer.lineHeight;
                     record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &font);
                     prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &record));
-                    const bool quoteText = prTextEditBufferStyleAt(view.promptBuffer.get(), offset) != 0;
+                    const auto styleHere = prTextEditBufferStyleAt(view.promptBuffer.get(), offset);
+                    const bool quoteText = styleHere == kPromptQuote;
                     if (quoteText) {
                         // The quote's lines are a block of their own, indented by the bar and its gap, so the bar
                         // stands on the prompt's one left edge (the caret's) and every line of the text, wrapped
@@ -4442,15 +5454,44 @@ struct Builder {
                         auto geometry = prLayoutBoxStyleRecord(tree, frame.groups[PrLayoutGroup_Box]);
                         geometry.display = PrLayoutDisplay_InlineBlock;
                         geometry.margin[PrRectSide_Left] = px(quoteLook().indent);
+                        // One quote gap from the text above it, if any, and from the line below it, where the typing
+                        // goes on, as the bubble it is sent in shows (quoteGap); a quote right under another has the
+                        // one gap the other leaves under it.
+                        const auto& quotes = view.promptShown.quotes;
+                        const bool underQuote = std::any_of(quotes.begin(), quotes.end(),
+                            [&](const PromptQuote& q) { return q.lineTo + 1 == offset; });
+                        if (offset > 0 && !underQuote) geometry.margin[PrRectSide_Top] = px(quoteGap());
+                        geometry.margin[PrRectSide_Bottom] = px(quoteGap());
                         frame.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &geometry);
                         prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &frame));
                     }
-                    boldFace(box, look.prompt.bold && !quoteText);
+                    if (styleHere == kPromptCode) inlineCodeLook(box);
+                    else if (styleHere == kPromptHidden) hiddenLook(box);
+                    else promptFace(box, styleHere);
                     if (quoteText) quoteLinePitch(box);
                     offset += size;
                 });
+                // The leaves walked are the last layout's. Where they are not yet one for each style run (the buffer was
+                // made or its runs changed this round), the edit's new boxes are styled only in a round after the
+                // layout that makes them: reading the extents of the leaves going away makes the frame run it, so the
+                // frame that shows a run shows it in its face (no flicker when a closing marker is typed). A quote's
+                // buffer is the exception in the frame that made it: the prompt grows a frame after its quote comes.
+                const auto* runs = prTextEditBufferStyleRuns(view.promptBuffer.get());
+                bool laid = starts.size() == prTextEditBufferStyleRunCount(view.promptBuffer.get());
+                for (size_t i = 0; laid && i < starts.size(); ++i) laid = starts[i] == runs[i].start;
+                // Reading the leaves alone is not enough: a leaf going away whose extent the new runs leave as it was (a
+                // paste that wraps, so the old leaf and its successor both fill the line, as with DejaVu Sans on Linux)
+                // asks for no other round, and the frame showed the markers of a span the paste completed in sight
+                // until the next frame. So the round is asked for outright too (promptAnotherRound).
+                if (!laid && !(view.promptBufferMade == view.time && !view.promptShown.quotes.empty())) {
+                    for (const auto leaf : walked) {
+                        PrVec2 extent{};
+                        (void)prUiExtent(ui, leaf, PrUiAxisFlag_Both, &extent);
+                    }
+                    promptAnotherRound(box);
+                }
             } else if (look.prompt.bold) {
-                boldFace(value, true);
+                promptFace(value, kPromptText);
             }
         }
         // A quote's boxes are styled off the last layout (above), so a round that makes them is followed by one that
@@ -4502,6 +5543,7 @@ struct Builder {
                 prUiTextEditSetSelection(ui, edit, PrUiTextSelection{caret, caret});
             view.promptAnchorBefore = view.promptCaretBefore = caret;
             edited = true;
+            view.promptSettled = caret;
         }
         // The caret and the ends of a selection step over a quote as over one character, and a selection holds a
         // quote whole or not at all: an end a move left inside one goes to its far side (snapPromptOffset).
@@ -4514,7 +5556,10 @@ struct Builder {
                 prUiTextEditSetSelection(ui, edit, PrUiTextSelection{anchor, caret});
             view.promptAnchorBefore = anchor;
             view.promptCaretBefore = caret;
+            if (view.promptSettled && (anchor != caret || caret != *view.promptSettled)) view.promptSettled.reset();
         }
+        // The faces and the markers in sight follow this round's edit and caret in the same frame (promptRestyleRound).
+        if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) promptRestyleRound(box, promptShownOf(view, model.tab(active).draft).text);
         if (value != kPrLayoutNodeNone)
             ink(value, look.prompt.ink, false, std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.textPeak));
         promptMarkdown(edit, selectionFill);
@@ -4535,6 +5580,8 @@ struct Builder {
                 promptKey(active, "Enter");
             if (queue)
                 promptKey(active, "Command+Enter");
+            if (forceSend)
+                promptKey(active, "Command+Shift+Enter");
         }
         // An AI's draft comes back with the caret at its end.
         if (pickerInput) {
@@ -4578,7 +5625,10 @@ struct Builder {
         dialog.title = sv(title);
         const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
-        if (body != kPrLayoutNodeNone) popupShown("secret", prLayoutNodeParent(tree, body));
+        if (body != kPrLayoutNodeNone) {
+            popupShown("secret", prLayoutNodeParent(tree, body));
+            modalOutline(prLayoutNodeParent(tree, body));
+        }
         if (body == kPrLayoutNodeNone) {
             // The person closed it (Escape, the close button, a press outside): the request is cancelled.
             view.secretField = kPrLayoutNodeNone;
@@ -4593,13 +5643,14 @@ struct Builder {
             if (asking->page == VaultPage::Names && !asking->names.empty()) {
                 auto& selected = view.vaultSelection;
                 const auto count = asking->names.size();
-                if (uiKey(body, "Up")) selected = (selected + count - 1) % count;
-                if (uiKey(body, "Down")) selected = (selected + 1) % count;
+                const auto& keys = view.windowApp.surface.keys;
+                if (uiKey(body, keys.previous)) selected = (selected + count - 1) % count;
+                if (uiKey(body, keys.next)) selected = (selected + 1) % count;
                 for (std::size_t i = 0; i < count; ++i) {
                     const auto& name = asking->names[i];
                     const auto button = prKitButton(kit, body, {.key=prHashString(sv(name), asking->id), .text=sv(name)}, {});
                     if (i == selected) prUiSetFocus(ui, button);
-                    if (prKitActivated(kit, button) || (selected == i && uiKey(body, "Enter"))) {
+                    if (prKitActivated(kit, button) || (selected == i && uiKey(body, keys.confirm))) {
                         const auto picked = name;
                         view.secrets->openVault("show", picked);
                         break;
@@ -4628,6 +5679,7 @@ struct Builder {
         field.inputKind = PrAppTextInputKind_Password;
         const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{});
         view.secretField = edit;
+        view.textFields.push_back(edit);
         if (prUiFocus(ui) != edit) {
             prUiSetFocus(ui, edit);
         }
@@ -4657,8 +5709,14 @@ struct Builder {
                 (view.serverChoice && view.serverChoice->asking())) return;
         std::vector<Shortcut> pressed;
         for (const auto& binding : view.windowApp.shortcuts) {
+            // The account commands typed in the prompt are bound over the card's keys (client/window.star: a Nexus
+            // command runs signed out too), so they fire with the card up; dropping them here left /select <email>
+            // with no key at all while the card showed (Glenn, 2026-12-02: "/select glenn@spacegame.dev" did nothing).
+            // Help opens over the card too: the card is a new person's first screen (the cold runs, 2026-12-02); once
+            // open, the sheet takes every key (FrameHost::route), so the card's Escape and Enter wait under it.
             if (view.selectorVisible() && binding.command != WindowCommand::SelectTab &&
-                    binding.command != WindowCommand::AccountAction && binding.command != WindowCommand::AccountPicker)
+                    binding.command != WindowCommand::AccountAction && binding.command != WindowCommand::AccountPicker &&
+                    binding.command != WindowCommand::AccountMenu && binding.command != WindowCommand::Help)
                 continue;
             if (view.secrets && view.secrets->showing()) continue;
             const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers);
@@ -4680,6 +5738,7 @@ struct Builder {
 
     bool pickerInput = false;
     PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
+    bool transcriptFlush_ = false;   // this round's panel meets the line under the tabs (transcript, flushTop)
 
     // The lock screen (View::lockScreen): one centred card with the lock's title and message, and nothing else of the
     // window. The nodes the rounds keep for the window's other parts are cleared, so nothing (the host's routing of
@@ -4715,6 +5774,7 @@ struct Builder {
         const auto card = prKitButton(kit, popupLayer(false), {.key = prHashString(sv("lock-screen"), 0)}, {});
         popupShown("lock", card);
         prLayoutTreeFrameSetStyle(tree, card, style(ui, look, Part::MessageCard));
+        modalOutline(card);
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         label(card, view.lockScreen->title, large);
@@ -4832,8 +5892,9 @@ struct Builder {
         }
     }
 
-    // The /account, /login and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
-    // signed-in accounts, the current one checked, and look.words.sign_in_another; /login all linked accounts; /logout asks to confirm, naming the email. Closing one changes nothing.
+    // The /account, /select and /logout dialogs (openAccountDialog): Prax's dialog, over the AI's page. /account lists the
+    // signed-in accounts, the current one checked, and look.words.sign_in_another; /select all linked accounts, signed in
+    // or not; /logout asks to confirm, naming the email. Closing one changes nothing.
     void accountDialog(PrLayoutNode window) {
         auto& menu = view.accounts;
         using Dialog = AccountMenuView::Dialog;
@@ -4860,8 +5921,10 @@ struct Builder {
             prKitModal(kit, window, {.key = dialog.key}, typedDialogStyle().modal) :
             prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
-        if (body != kPrLayoutNodeNone)
+        if (body != kPrLayoutNodeNone) {
             popupShown(menu.slotPicker() ? "account_modal" : "account_dialog", menu.slotPicker() ? body : prLayoutNodeParent(tree, body));
+            if (!menu.slotPicker()) modalOutline(prLayoutNodeParent(tree, body));   // the slot picker's card is outlined in accountSelector
+        }
         if (body == kPrLayoutNodeNone) {
             if (!fresh) {
                 menu.dialog = Dialog::None;
@@ -4892,11 +5955,10 @@ struct Builder {
             const auto count = menu.dialogRows.size();
             if (count) menu.loginHighlighted = std::min(menu.loginHighlighted, count - 1);
             std::vector<AccountItem> items{{menu.dialog == Dialog::Select ? look.words.account_title : view.windowApp.signInHeading, "", false}};
-            if (!count) items.push_back({menu.dialog == Dialog::SelectLogin ? look.words.no_signed_out_accounts : look.words.no_linked_accounts, "", false});
+            if (!count) items.push_back({look.words.no_linked_accounts, "", false});
             for (std::size_t i = 0; i < count; ++i) {
                 const auto& row = menu.dialogRows[i];
-                items.push_back({row.signIn ? look.words.sign_in_another : row.text,
-                                 row.signIn ? "open_slot_login" : "login:" + row.account, i == menu.loginHighlighted});
+                items.push_back({row.text, "login:" + row.account, i == menu.loginHighlighted});
             }
             accountSelector(body, items, true);
             return;
@@ -4926,7 +5988,7 @@ struct Builder {
         if (!chosen) return;
         menu.dialog = Dialog::None;
         if (chosen->signIn) {
-            openAccountDialog(view, Dialog::Login);
+            openAccountDialog(view, Dialog::Select);
         } else if (!chosen->current && view.switchAccount) {
             if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
             view.switchAccount(chosen->account);
@@ -4938,11 +6000,10 @@ struct Builder {
             lockScreen(parent);
             return;
         }
+        // A dashboard tab selected on its press (select) has its page's latest local frame prepared behind it: once
+        // the board has it the preparation ends. The selection never waits for it.
         if (view.pendingBoardId && view.board) {
             if (view.board->prepared()) {
-                for (std::size_t i = 0; i < model.tab_count(); ++i) {
-                    if (model.tab(i).id == *view.pendingBoardId) { model.select_tab(i); break; }
-                }
                 view.board->cancelPreparation();
                 view.pendingBoardId.reset();
             } else prUiRequestFrame(ui);
@@ -5027,7 +6088,8 @@ struct Builder {
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {
-            view.help.layer = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+            view.help.layer = view.help.card = view.help.scroller = view.help.content = kPrLayoutNodeNone;
+            view.help.dimDrawn = 0;
             helpBannerWarm(window);
         }
     }
@@ -5055,7 +6117,10 @@ struct Builder {
         dialog.title = sv(look.words.server_title);
         const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
         dimDialogBackdrop(body);
-        if (body != kPrLayoutNodeNone) popupShown("server", prLayoutNodeParent(tree, body));
+        if (body != kPrLayoutNodeNone) {
+            popupShown("server", prLayoutNodeParent(tree, body));
+            modalOutline(prLayoutNodeParent(tree, body));
+        }
         if (body == kPrLayoutNodeNone) {
             if (!fresh) choice->cancel();
             view.serverShown = false;
@@ -5071,6 +6136,7 @@ struct Builder {
         field.text = sv(typed);
         field.inputKind = PrAppTextInputKind_Email;   // a keyboard with @, and no capitals put in
         const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{});
+        view.textFields.push_back(edit);
         if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
         PrStringView changed{};
         if (prKitTextChanged(kit, edit, &changed)) choice->type(std::string_view(changed.data, changed.size));
@@ -5137,9 +6203,9 @@ struct Builder {
                 prJsonWriterEndArray(w);
             }
         }
-        // What /login, /switch and /select take after them, as the /login card shows it: Tab completes it (window.star).
+        // What /select takes after it, as the /select card shows it: Tab completes it (window.star).
         if (active && active->kind == TabKind::AI && view.accountLoginRows) {
-            const auto rows = view.accountLoginRows(false);
+            const auto rows = view.accountLoginRows();
             if (!rows.empty()) {
                 prJsonWriterKey(w, sv("login_accounts"));
                 prJsonWriterBeginArray(w);
@@ -5151,7 +6217,7 @@ struct Builder {
         prJsonWriterBool(w, view.selection.hasAI());
         prJsonWriterKey(w, sv("find_open"));
         prJsonWriterBool(w, active && view.find.open && view.find.tab == active->id);
-        field("draft", active ? active->draft : std::string_view{});
+        // The draft goes to WindowApplication::update on its own (ui.draft there), so a plain keystroke re-runs no rules.
         prJsonWriterKey(w, sv("logout"));
         prJsonWriterBool(w, active && active->draft == "/logout");
         if (active && active->kind == TabKind::AI && view.sessionCapabilities) {
@@ -5221,7 +6287,8 @@ struct Builder {
                 !view.status.empty(), model.active(), model.tab_count(), active ? active->group : std::string(),
                 std::move(account),
                 view.accountPicker.has_value(),
-                active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active));
+                active && active->kind == TabKind::AI && view.limitOffer ? view.limitOffer() : LimitOffer{}, policyUiState(active),
+                nullptr, active ? &active->draft : nullptr);
         };
         describe();
         if (view.tabGroupGeneration != view.windowApp.layoutGeneration) {
@@ -5346,11 +6413,6 @@ struct Builder {
                 break;
             case WindowCommand::AccountPicker:
                 if (view.pickerCommand) view.pickerCommand(key.type);
-                if (key.type == "open" && model.tab_count() && model.tab(model.active()).draft == "/login") {
-                    if (view.accountPicker) model.set_draft(model.active(), {});
-                    else view.problem = look.words.connect_configured_account;
-                    pickerInput = true;
-                }
                 break;
             case WindowCommand::AccountCommand:
                 if (view.accountCommand) view.accountCommand(key.type);
@@ -5358,18 +6420,17 @@ struct Builder {
             case WindowCommand::AccountMenu: {
                 using Dialog = AccountMenuView::Dialog;
                 pickerInput = true;
-                if ((key.type == "select" || key.type == "login") && model.tab_count()) {
+                if (key.type == "select" && model.tab_count()) {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    // /switch is /select by another name (Glenn, 2026-11-30: "switching did not work").
-                    if (key.type == "select" && command != "/select" && command != "/switch") break;
-                    if (!address.empty() && (key.type == "select" || command == "/login")) {
-                        // /switch <account> switches to it; /login <account> starts its sign-in, the one the /login
-                        // card's row starts (FrameHost::startLogin), and the card shows it as the one signing in.
-                        auto& act = key.type == "select" ? view.selectAccount : view.loginAccount;
-                        if (input >> extra) { view.problem = "Use " + command + " followed by one account email."; break; }
-                        const auto rows = view.accountLoginRows ? view.accountLoginRows(false) : std::vector<AccountMenuRow>{};
+                    if (command != "/select") break;
+                    if (!address.empty()) {
+                        // /select <account> switches to it, signing in to it first when it is signed out, the same as
+                        // the /select card's row (FrameHost::startLogin), and the card shows it as the one signing in.
+                        auto& act = view.selectAccount;
+                        if (input >> extra) { view.problem = uiFormat(look.words.select_usage, {{"command", command}}); break; }
+                        const auto rows = view.accountLoginRows ? view.accountLoginRows() : std::vector<AccountMenuRow>{};
                         const auto match = accountNamed(rows, address);
                         if (!match || !act) {
                             // Nothing is sent and the draft stays: the problem names the accounts there are.
@@ -5382,7 +6443,7 @@ struct Builder {
                         break;
                     }
                 }
-                const auto dialog = key.type == "select" ? Dialog::Select : key.type == "login" ? Dialog::Login : key.type == "logout" ? Dialog::Logout : Dialog::Account;
+                const auto dialog = key.type == "select" ? Dialog::Select : key.type == "logout" ? Dialog::Logout : Dialog::Account;
                 if (openAccountDialog(view, dialog) && model.tab_count()) model.set_draft(model.active(), {});
                 break;
             }
@@ -5539,6 +6600,7 @@ struct Builder {
     // for the wire format (View::refusal, sync/formats.h) is the same card with its line in place of the label.
     void disconnectedCard() {
         const auto card = element(popupLayer(true), Part::MessageCard);
+        modalOutline(card);     // modal within its tab
         auto large = textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center);
         large.wrap = PrKitWrap_Wrap;
         const bool refused = !view.refusal.empty();
@@ -5632,9 +6694,33 @@ struct Builder {
     void planHelpSheet() {
         auto& help = view.help;
         const float scale = k();
+        const bool bannerLoaded = helpBannerSource(view, prKitTextures(kit)) != nullptr;
         if (help.plannedGeneration == help.sheetGeneration && help.plannedExtent.x == view.extent.x &&
-                help.plannedExtent.y == view.extent.y && help.plannedK == scale)
+                help.plannedExtent.y == view.extent.y && help.plannedK == scale && help.plannedBanner == bannerLoaded)
             return;
+        const auto& s = help.sheet.layout;
+        // The whole sheet fits the window when it can (at 2560x1440 Sound and Window had fallen below the fold): while
+        // the plan is taller than the window the type shrinks to fit, never below min_scale of the reference type (the
+        // text scale included); past that the sheet scrolls.
+        const float floor =
+            std::min(1.0f, s.minScale / std::max(0.01f, helpType(s, view.extent, scale).scale * scale));
+        float fit = 1;
+        for (int step = 0; step < 4; ++step) {
+            planHelpAt(scale * fit);
+            // The card stands a margin in from the window's top and bottom.
+            const float room = view.extent.y - 2 * help.plan.margin;
+            if (help.plan.height <= room + 0.5f || fit <= floor + 0.001f) break;
+            fit = std::max(floor, fit * (room / help.plan.height) * 0.995f);
+        }
+        help.plannedExtent = view.extent;
+        help.plannedK = scale;
+        help.plannedBanner = bannerLoaded;
+        help.plannedGeneration = help.sheetGeneration;
+    }
+
+    // Measure the sheet and plan it at one text scale (planHelpSheet chooses the scale).
+    void planHelpAt(float scale) {
+        auto& help = view.help;
         const auto& s = help.sheet.layout;
         const HelpType type = helpType(s, view.extent, scale);
         const float em = type.em;
@@ -5666,16 +6752,36 @@ struct Builder {
             const float title = helpWidth(help.sheet.sections[i].title, type.section, s.sectionWeight);
             measured.textWidth[i] = std::max(measured.textWidth[i], title - measured.keyWidth[i] - s.keyGap * em);
         }
+        // Each group's own key column and widest description (its heading spans its column too).
+        for (const auto& section : help.sheet.sections) {
+            measured.groupKeyWidth.emplace_back();
+            measured.groupTextWidth.emplace_back();
+            for (const auto& group : section.groups) {
+                float texts = 0, pills = 0;
+                std::vector<float> cells;
+                for (const auto& row : group.rows) {
+                    float cell = 0;
+                    for (std::size_t i = 0; i < row.keys.size(); ++i) {
+                        const float pill = helpWidth(row.keys[i], type.key, s.keyWeight) + 2 * s.pillPaddingX * em;
+                        pills = std::max(pills, pill);
+                        cell += pill + (i > 0 ? s.pillGap * em : 0);
+                    }
+                    cells.push_back(cell);
+                    texts = std::max(texts, helpWidth(row.text, type.text, s.textWeight));
+                }
+                const float keys = std::max(helpKeyColumn(std::move(cells)), pills);
+                const float heading = helpWidth(group.title, type.heading, s.headingWeight);
+                measured.groupKeyWidth.back().push_back(keys);
+                measured.groupTextWidth.back().push_back(std::max(texts, heading - keys - s.keyGap * em));
+            }
+        }
         if (help.sheet.banner)
-            if (const PrTextureSource* banner = helpBannerSource(view)) {
+            if (const PrTextureSource* banner = helpBannerSource(view, prKitTextures(kit))) {
                 const auto extent = prTextureSourceDesc(banner)->extent;
                 measured.banner = PrVec2{float(extent.x), float(extent.y)};
             }
         help.measured = measured;
         help.plan = planHelp(help.sheet, measured, view.extent, scale);
-        help.plannedExtent = view.extent;
-        help.plannedK = scale;
-        help.plannedGeneration = help.sheetGeneration;
     }
 
     // One key, drawn as the transcript draws code: its text on the key fill, in a rounded box.
@@ -5753,14 +6859,17 @@ struct Builder {
             flex.direction = PrLayoutFlexDirection_Column;
             flex.shrink = 0;
         });
-        const auto head = helpBox(box, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
-            b.margin[PrRectSide_Bottom] = px(s.sectionGap * em);
-            b.border[PrRectSide_Bottom] = prLayoutUnitFromPx(1);
-            d.borderStyle[PrRectSide_Bottom] = PrDrawBorderStyle_Solid;
-            d.borderColor[PrRectSide_Bottom] = prColor16FromColor(c.rule);
-            flex.direction = PrLayoutFlexDirection_Column;
-        });
-        helpLabel(head, section.title, plan.type.section, s.sectionWeight, c.section, true);
+        // A section with no title has no heading and no rule (the shipped sheet's one section).
+        if (!section.title.empty()) {
+            const auto head = helpBox(box, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+                b.margin[PrRectSide_Bottom] = px(s.sectionGap * em);
+                b.border[PrRectSide_Bottom] = prLayoutUnitFromPx(1);
+                d.borderStyle[PrRectSide_Bottom] = PrDrawBorderStyle_Solid;
+                d.borderColor[PrRectSide_Bottom] = prColor16FromColor(c.rule);
+                flex.direction = PrLayoutFlexDirection_Column;
+            });
+            helpLabel(head, section.title, plan.type.section, s.sectionWeight, c.section, true);
+        }
         const auto row = helpBox(box, [&](PrLayoutBoxStyle&, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             flex.direction = PrLayoutFlexDirection_Row;
             flex.alignItems = PrLayoutAlignment_FlexStart;
@@ -5775,7 +6884,10 @@ struct Builder {
                 flex.shrink = 0;
             });
             for (std::size_t g = 0; g < section.groups.size(); ++g)
-                if (g < where.size() && where[g] == column) helpGroup(col, section.groups[g], plan.keyColumn[index]);
+                if (g < where.size() && where[g] == column) {
+                    const auto& groups = index < plan.groupKeyColumn.size() ? plan.groupKeyColumn[index] : std::vector<float>{};
+                    helpGroup(col, section.groups[g], g < groups.size() ? groups[g] : plan.keyColumn[index]);
+                }
         }
     }
 
@@ -5807,7 +6919,7 @@ struct Builder {
     // sheet's own colour and no box shows, then the fades over its edges, the colour coming in from each side. The image
     // keeps its ratio at the plan's height and starts at the box's left: a box narrower than it crops its right.
     PrLayoutNode helpBanner(PrLayoutNode parent, const HelpBannerPlan& b, PrColor background) {
-        const PrTextureSource* source = view.help.banner.get();
+        const PrTextureSource* source = helpBannerSource(view, prKitTextures(kit));
         const PrColor16 solid = prColor16FromColor(background);
         PrColor16 clear = solid;
         clear.a = prFloat16FromFloat(0.0f);
@@ -5851,7 +6963,7 @@ struct Builder {
     // that the texture is made and on the device before the sheet first opens; the sheet then opens whole, banner and
     // all, in its first frame.
     void helpBannerWarm(PrLayoutNode window) {
-        const PrTextureSource* source = helpBannerSource(view);
+        const PrTextureSource* source = helpBannerSource(view, prKitTextures(kit));
         if (source == nullptr) return;
         auto image = prLayoutBackgroundLayerDefault();
         image.kind = PrLayoutImageKind_Image;
@@ -5884,6 +6996,9 @@ struct Builder {
         const auto& c = sheet.colors;
         const auto& plan = help.plan;
         const float em = plan.type.em;
+        // The whole window, the strip included, darkened by help.dim behind the card (Glenn, 2026-12-02: "it does 50%
+        // darken the rest of the app", "so greys out everything, even tabs"). It takes no input of its own: while the
+        // popup is open every input is helpInput's.
         const auto layer = helpBox(window, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
             b.position = PrLayoutPosition_Fixed;
             b.inset[PrRectSide_Left] = px(0);
@@ -5893,32 +7008,46 @@ struct Builder {
             b.height = px(view.extent.y);
             b.overflowX = b.overflowY = PrLayoutOverflow_Hidden;
             flex.direction = PrLayoutFlexDirection_Column;
-            d.background = prColor16FromColor(c.background);
+            flex.alignItems = PrLayoutAlignment_Center;
+            flex.justifyContent = PrLayoutAlignment_Center;
+            d.background = prColor16FromColor(faded(rgb(0), help.dimDrawn = sheet.dim));
         }, 100);
         help.layer = layer;
-        popupShown("help", layer);
-        const auto scroller = helpBox(layer, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+        // The popup: a card in the window's middle, as wide and tall as what it holds, the margin inside it and the
+        // same again around it; taller than the window allows, it scrolls inside (Glenn, 2026-12-02: "Maybe just fit
+        // it in as a popup over the overlay?"). The popups' corner (message_card.radius).
+        const float cardWidth = std::min(plan.width + 2 * plan.margin, view.extent.x - 2 * plan.margin);
+        const auto card = helpBox(layer, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle& d) {
+            b.width = px(std::max(1.0f, cardWidth));
+            b.maxHeight = px(std::max(1.0f, view.extent.y - 2 * plan.margin));
+            b.overflowX = b.overflowY = PrLayoutOverflow_Hidden;
+            flex.direction = PrLayoutFlexDirection_Column;
+            flex.shrink = 0;
+            d.background = prColor16FromColor(c.background);
+            radius(d, look.messageCard.radius * k());
+        });
+        modalOutline(card);     // full modal: the caret's thick pulsing outline
+        help.card = card;
+        popupShown("help", card);
+        const auto scroller = helpBox(card, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             b.width = prLayoutLengthPercent(100);
-            b.height = prLayoutLengthPercent(100);
             b.minHeight = px(0);
             b.overflowX = PrLayoutOverflow_Hidden;
             b.overflowY = PrLayoutOverflow_Scroll;
             b.scrollbarWidth = kNoScrollbars;
             flex.direction = PrLayoutFlexDirection_Column;
+            flex.shrink = 1;
         });
         help.scroller = scroller;
-        // Centred down a window it fits in; from the margin in one it overflows.
-        const float body = plan.height - 2 * plan.margin;
-        const float top = body < view.extent.y - 2 * plan.margin ? std::floor((view.extent.y - body) / 2) : plan.margin;
         const auto content = helpBox(scroller, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
-            b.width = px(plan.width);
-            b.margin[PrRectSide_Left] = px(plan.left);
-            padding(b, top, 0, plan.margin, 0);
+            b.position = PrLayoutPosition_Relative;     // the version line's corner
+            b.width = px(std::max(1.0f, cardWidth));
+            padding(b, plan.margin, plan.margin, plan.margin, plan.margin);
             flex.direction = PrLayoutFlexDirection_Column;
             flex.shrink = 0;
         });
         help.content = content;
-        const bool banner = plan.banner.shown && view.help.banner;
+        const bool banner = plan.banner.shown && helpBannerSource(view, prKitTextures(kit)) != nullptr;
         const auto header = helpBox(content, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
             b.position = PrLayoutPosition_Relative;
             if (banner) b.margin[PrRectSide_Bottom] = px(s.bannerGap * em);
@@ -5961,6 +7090,21 @@ struct Builder {
             flex.rowGap = px(2 * s.groupGap * em);
         });
         for (std::size_t i = 0; i < sheet.sections.size(); ++i) helpSection(sections, i);
+        if (!sheet.version.empty()) {
+            // The running version (help.version_format; Glenn, 2026-12-03: "Can you please put the version in the
+            // help"): small, in the text colour, in the bottom margin's right corner. Out of the flow, so no row moves.
+            const float size = plan.type.text * 0.8f;
+            const float line = size * s.lineHeight;
+            const auto corner = helpBox(content, [&](PrLayoutBoxStyle& b, PrLayoutFlexStyle& flex, PrLayoutDecorationStyle&) {
+                b.position = PrLayoutPosition_Absolute;
+                b.inset[PrRectSide_Right] = px(plan.margin);
+                b.inset[PrRectSide_Bottom] = px(std::max(0.0f, (plan.margin - line) / 2));
+                b.inset[PrRectSide_Left] = b.inset[PrRectSide_Top] = prLayoutLengthAuto();
+                flex.direction = PrLayoutFlexDirection_Row;
+                flex.shrink = 0;
+            });
+            helpLabel(corner, sheet.version, size, s.textWeight, c.text, false);
+        }
         // A scroll asked for before the sheet had a layout (a screenshot's), once it has one.
         if (help.scrollTo) {
             PrLayoutScrollInfo info{};
@@ -5979,6 +7123,7 @@ struct Builder {
         view.disconnectedCard = kPrLayoutNodeNone;
         view.popups.clear();
         view.conversation = kPrLayoutNodeNone;
+        view.goalBox = kPrLayoutNodeNone;
         view.controls.clear();
         updateApplication(); // A shortcut or the strip may have selected another tab this round.
         const auto& panels = view.windowApp.panels;
@@ -6023,7 +7168,7 @@ struct Builder {
                 case Panel::Find: findBar(window); break;
                 case Panel::Terminal: terminal(window, model.tab(model.active())); break;
                 case Panel::Spacer: prKitPlace(kit, prKitBox(kit, window, {}, {}), {.flex = PrKitFlex_Fill}); break;
-                case Panel::Transcript: transcript(window); break;
+                case Panel::Transcript: transcript(window); goalOverlay(); break;
                 case Panel::Prompt: {
                     // Files dropped on the window become attachments above the prompt (View::dropFiles).
                     if (view.dropFiles && !pickerInput) (void)prUiIsDropTarget(ui, window, kPrUiPayloadKindSystem);
@@ -6041,7 +7186,8 @@ struct Builder {
                     if (type != view.windowApp.types.end()) {
                         auto draw = view.nativeTabs.find(type->second.native);
                         if (draw != view.nativeTabs.end()) {
-                            draw->second(kit, window, model, asking == nullptr);
+                            const PrLayoutNode field = draw->second(kit, window, model, asking == nullptr);
+                            if (field != kPrLayoutNodeNone) view.textFields.push_back(field);
                             break;
                         }
                     }
@@ -6050,7 +7196,7 @@ struct Builder {
                     break;
                 }
                 case Panel::TextArea:
-                    drawTabTextArea(kit, window, model, asking == nullptr);
+                    view.textFields.push_back(drawTabTextArea(kit, window, model, asking == nullptr));
                     break;
                 case Panel::Label:
                     caption(element(window, Part::ReplyRow), view.windowApp.label, textStyle(PrKitTextRole_Body, kChatTone));
@@ -6089,10 +7235,6 @@ struct Builder {
                     break;
             }
         }
-        if (std::find(panels.begin(), panels.end(), Panel::Prompt) == panels.end() && model.tab_count() &&
-                model.tab(model.active()).kind == TabKind::AI && view.goal &&
-                !view.goal(model.tab(model.active()).id).empty())
-            goalBubble(element(window, Part::Footer));
         if (!view.extensionProblem.empty() && model.tab_count() && model.tab(model.active()).kind == TabKind::Extension)
             caption(element(window, Part::ReplyRow), view.extensionProblem, textStyle(PrKitTextRole_BodySmall, kNoticeTone));
         // A refusal shows before any tab exists too: a window refused at launch has never heard a tab list.
@@ -6201,30 +7343,51 @@ PrKitTheme windowTheme(PrFontSet* fonts, bool overlay, int steps, float opacity,
     return theme;
 }
 
+namespace {
+
+// The styles as the policy gives them, at what this screen asks for. The prompt and the column take the share of the
+// prompt width this screen takes (View::columnScale). On iOS and iPadOS the AI's replies and the person's messages take
+// the column's whole width (View::fullWidthMessages); a desktop keeps the policy's two thirds (reply_width,
+// person_bubble_max_percent).
+PromptStyle askedPromptOf(const View& view) {
+    PromptStyle prompt = view.windowApp.surface.prompt;
+    prompt.width *= view.columnScale;
+    return prompt;
+}
+TranscriptStyle askedTranscriptOf(const View& view) {
+    TranscriptStyle transcript = view.windowApp.transcriptStyle;
+    if (view.fullWidthMessages) transcript.replyWidth = 100;
+    return transcript;
+}
+UiMetrics askedUiOf(const View& view) {
+    UiMetrics ui = view.windowApp.surface.ui;
+    if (view.fullWidthMessages) ui.person_bubble_max_percent = 100;
+    return ui;
+}
+
+} // namespace
+
 bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
     Look& look = *view.look;
     const auto& surface = view.windowApp.surface;
     if (view.board) {
         view.board->setScrollStyle(surface.scroll);
         view.board->setBackgroundUpdates(surface.flags.dashboard_background_updates);
+        view.board->setRetrySeconds(surface.ui.dashboard_retry_seconds);
     }
-    const bool uiChanged = look.ui != surface.ui || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
-    const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != surface.ui;
+    const UiMetrics askedMetrics = askedUiOf(view);
+    const bool uiChanged = look.ui != askedMetrics || look.colors != surface.colors || look.words != surface.words || look.fonts != surface.fonts || look.flags != surface.flags;
+    const bool scaleChanged = look.textSteps != view.askedTextSteps || look.ui != askedMetrics;
     const bool opacityChanged = look.overlay && look.overlayOpacity != view.windowApp.overlayOpacity;
-    // The prompt as the policy gives it, at the share of its width this screen takes (View::columnScale).
-    PromptStyle askedPrompt = view.windowApp.surface.prompt;
-    askedPrompt.width *= view.columnScale;
-    // The transcript as the policy gives it, with the replies at the column's full width where the view asks for it
-    // (View::fullWidthReplies).
-    TranscriptStyle askedTranscript = view.windowApp.transcriptStyle;
-    if (view.fullWidthReplies) askedTranscript.replyWidth = 100;
+    const PromptStyle askedPrompt = askedPromptOf(view);
+    const TranscriptStyle askedTranscript = askedTranscriptOf(view);
     const bool cardChanged = look.messageCard != view.windowApp.messageCard || look.tabs != view.windowApp.surface.tabs || look.prompt != askedPrompt;
     const bool transcriptChanged = look.transcriptStyle != askedTranscript;
     if (!scaleChanged && !opacityChanged && !cardChanged && !transcriptChanged && !uiChanged) return false;
     if (scaleChanged || cardChanged) view.tabWidths.clear();
     if (opacityChanged || cardChanged || transcriptChanged || uiChanged) {
         if (uiChanged || transcriptChanged) view.items.clear();
-        look.ui = surface.ui;
+        look.ui = askedMetrics;
         look.colors = surface.colors;
         look.words = surface.words;
         if (look.fonts != surface.fonts) { view.clockFont.reset(); view.connectingFont.reset(); }
@@ -6232,6 +7395,7 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
         look.flags = surface.flags;
         if (look.transcriptStyle.showNotices != askedTranscript.showNotices ||
             look.transcriptStyle.hiddenNoticeFragments != askedTranscript.hiddenNoticeFragments ||
+            look.transcriptStyle.hiddenToolPrefixes != askedTranscript.hiddenToolPrefixes ||
             look.transcriptStyle.hideModeKinds != askedTranscript.hideModeKinds ||
             look.transcriptStyle.hideModeNoticeFragments != askedTranscript.hideModeNoticeFragments ||
             look.transcriptStyle.showTools != askedTranscript.showTools ||
@@ -6328,9 +7492,9 @@ PrStringView cutText(PrStringView text, std::size_t room) {
 }
 
 bool windowWantsFrame(const View& view) {
-    return view.look->ui != view.windowApp.surface.ui || view.look->colors != view.windowApp.surface.colors ||
+    return view.look->ui != askedUiOf(view) || view.look->colors != view.windowApp.surface.colors ||
            view.look->words != view.windowApp.surface.words || view.look->fonts != view.windowApp.surface.fonts ||
-           view.look->prompt != view.windowApp.surface.prompt || view.look->tabs != view.windowApp.surface.tabs || view.look->transcriptStyle != view.windowApp.transcriptStyle ||
+           view.look->prompt != askedPromptOf(view) || view.look->tabs != view.windowApp.surface.tabs || view.look->transcriptStyle != askedTranscriptOf(view) ||
            view.look->messageCard != view.windowApp.messageCard || view.look->textSteps != view.askedTextSteps ||
            (view.look->overlay && view.look->overlayOpacity != view.windowApp.overlayOpacity) || view.breathing || view.energyAnimating || view.cutComing;
 }
@@ -6342,6 +7506,29 @@ std::vector<std::string> selectedReplyParts(View& view, size_t entry) {
     if (entry < tab.transcript.size() && tab.transcript[entry].kind == EntryKind::AI)
         source = &tab.transcript[entry].text;
     else if (entry == tab.transcript.size() && view.growing) source = view.growing(tab.id);
+    std::string shownGrowing;     // the growing text as drawn: a link still arriving at its end waits
+    if (entry == tab.transcript.size() && source) {
+        shownGrowing = source->substr(0, chatShownWhileGrowing(*source));
+        source = &shownGrowing;
+    }
+    // An item that draws more than its first entry (joinedReply): the text it draws, so the parts are its parts.
+    std::string joined;
+    const auto& all = view.hideMode ? view.hiddenItems : view.items;
+    if (entry < tab.transcript.size() && source && tab.id < all.size()) {
+        const TranscriptItems& items = all[tab.id];
+        const auto at = std::lower_bound(items.first.begin(), items.first.end(), std::uint32_t(entry));
+        if (at != items.first.end() && *at == entry && items.generation == tab.transcriptGeneration) {
+            const auto i = std::size_t(at - items.first.begin());
+            const std::string* growing = view.growing ? view.growing(tab.id) : nullptr;
+            const bool withGrowing = growing && !growing->empty() && view.growingContinues &&
+                view.growingContinues(tab.id) && i + 1 == items.first.size() && items.entries == tab.transcript.size();
+            if (items.count[i] > 1 || withGrowing) {
+                joined = joinedReply(tab, entry, items.count[i], withGrowing ? growing : nullptr);
+                if (withGrowing) joined.resize(std::max(chatShownWhileGrowing(joined), joined.size() - growing->size()));
+                source = &joined;
+            }
+        }
+    }
     if (!source || source->empty()) return {};
     if (!view.look->transcriptStyle.markdown) return {*source};
     std::vector<std::string> result;
@@ -6476,13 +7663,9 @@ bool openAccountDialog(View& view, AccountMenuView::Dialog dialog) {
                 view.look->words.connect_choose_account;
             return false;
         }
-        menu.dialogRows = *rows;
-    } else if (dialog == Dialog::Login || dialog == Dialog::SelectLogin) {
-        if (!view.accountLoginRows) {
-            view.problem = view.look->words.connect_sign_in;
-            return false;
-        }
-        menu.dialogRows = view.accountLoginRows(dialog == Dialog::SelectLogin);
+        // /select lists every linked account, signed in or not (the /login card folded in: Glenn, 2026-12-02, "They
+        // both need to the same thing exactly"); /account the signed-in ones and the row that opens /select.
+        menu.dialogRows = dialog == Dialog::Select && view.accountLoginRows ? view.accountLoginRows() : *rows;
     } else if (dialog == Dialog::Logout) {
         if (!view.logoutTarget || !view.logoutTarget(menu.logoutAccount, menu.logoutShown, menu.logoutNext)) {
             if (view.problem.empty()) view.problem = view.look->words.connect_sign_out;
@@ -6565,7 +7748,7 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                     view.model->tab(view.model->active()).id == menu.tab) {
                 const auto& row = rows[*step.chosen];
                 if (row.signIn) {
-                    openAccountDialog(view, AccountMenuView::Dialog::SelectLogin);
+                    openAccountDialog(view, AccountMenuView::Dialog::Select);
                 } else if (!row.current && view.switchAccount) {
                     if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
                     view.switchAccount(row.account);
@@ -6590,16 +7773,13 @@ bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {
 extern const unsigned char kHelpBanner[];
 extern const std::size_t kHelpBannerSize;
 
-const PrTextureSource* helpBannerSource(View& view) {
-    if (!view.help.bannerTried) {
-        view.help.bannerTried = true;
-        const PrImageCodecSet* codecs = replyImageCodecs();
-        const PrTextureSource* source = nullptr;
-        if (codecs != nullptr && prImageTextureSourceOpenBytes({kHelpBanner, kHelpBannerSize}, codecs, nullptr,
-                PrImageTextureColor_Srgb, &source) == PrStatus_Ok)
-            view.help.banner.reset(source);
+const PrTextureSource* helpBannerSource(View& view, PrTextureCache* textures) {
+    if (!view.help.banner) {
+        static const auto bytes = std::make_shared<const std::string>(reinterpret_cast<const char*>(kHelpBanner),
+            kHelpBannerSize);
+        view.help.banner = view.pictureLoads.want(bytes, textures);
     }
-    return view.help.banner.get();
+    return view.help.banner && view.help.banner->done ? view.help.banner->source : nullptr;
 }
 
 bool openHelp(View& view) {
@@ -6607,7 +7787,8 @@ bool openHelp(View& view) {
     std::string why;
     HelpSheet sheet;
     if (!view.application || !helpSheetOf(*view.application, sheet, why)) {
-        view.problem = "/help: " + (why.empty() ? std::string("the client policy gives no help sheet") : why);
+        const auto& words = view.windowApp.surface.words;
+        view.problem = uiFormat(words.help_failed, {{"reason", why.empty() ? words.help_missing : why}});
         return false;
     }
     view.help.sheet = std::move(sheet);
@@ -6647,7 +7828,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
     const auto& plan = view.help.plan;
     const float line = plan.type.line(std::max(plan.type.text, plan.type.key), view.help.sheet.layout) +
                        view.help.sheet.layout.rowGap * plan.type.em;
-    float page = view.extent.y * 0.9f;
+    float page = view.extent.y * view.windowApp.surface.ui.scroll_page_fraction;
     if (ui != nullptr && view.help.scroller != kPrLayoutNodeNone && prLayoutNodeIsValid(prUiTree(ui), view.help.scroller)) {
         PrLayoutScrollInfo info{};
         if (prLayoutNodeScrollInfo(prUiTree(ui), view.help.scroller, &info))
@@ -6662,10 +7843,9 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
         const bool dismiss = uiChord(view.windowApp.surface.keys.dismiss.empty() ? std::string_view("Escape")
                                          : std::string_view(view.windowApp.surface.keys.dismiss), dismissKey, dismissModifiers) &&
                              key == dismissKey && modifiers == dismissModifiers;
-        bool helpKey = false;
-        for (const auto& binding : view.windowApp.shortcuts)
-            helpKey = helpKey || (binding.command == WindowCommand::Help && binding.key == key && binding.modifiers == modifiers);
-        if (dismiss || helpKey) {
+        // Only Escape closes it (Glenn, 2026-12-02: "fully model. nothing until you esc."): the help key, any other key
+        // and any click do nothing but scroll it.
+        if (dismiss) {
             closeHelp(view);
             if (ui != nullptr) prUiRequestFrame(ui);
             return true;
@@ -6691,6 +7871,8 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e) {
 }
 
 void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
+    view.textFields.clear();
+    view.pictureLoads.poll();   // the pictures loaded off the frame thread since the last round, taken in
     Builder b{view, kit, kit->ui, kit->tree, *view.look, *view.model, {}};
     b.build(parent);
 }
@@ -6700,25 +7882,21 @@ void buildWindow(View& view, PrKit* kit, PrLayoutNode parent) {
 namespace nexus {
 
 void View::dropImage(const ImageRef& ref) {
-    const auto it = pictures.find(ref);
-    if (it == pictures.end()) return;
-    prTextureSourceRelease(it->second.source);
-    pictures.erase(it);
+    pictures.erase(ref);
 }
 
 void View::keepSentPicture(std::size_t tab, std::string path, std::shared_ptr<const std::string> bytes) {
     SentPicture sent;
     std::string why;
     if (!bytes || !checkImage(*bytes, &sent.facts, &why) || sent.facts.width == 0 || sent.facts.height == 0) return;
+    // The paste's own picture, held from here, so that its load is the one the bubble draws whenever it first draws it.
+    sent.picture = pictureLoads.held(bytes);
     sent.bytes = std::move(bytes);
     sent.order = ++sentPictureCount;
-    auto& slot = sentPictures[{tab, std::move(path)}];
-    prTextureSourceRelease(slot.picture.source);
-    slot = std::move(sent);
+    sentPictures[{tab, std::move(path)}] = std::move(sent);
     while (sentPictures.size() > kMaxSentPictures) {
         auto oldest = std::min_element(sentPictures.begin(), sentPictures.end(),
             [](const auto& a, const auto& b) { return a.second.order < b.second.order; });
-        prTextureSourceRelease(oldest->second.picture.source);
         sentPictures.erase(oldest);
     }
 }
@@ -6727,19 +7905,122 @@ void View::forgetSending(std::size_t tab, const std::string& text) {
     for (std::size_t start = 0; start <= text.size();) {
         auto end = text.find('\n', start);
         if (end == std::string::npos) end = text.size();
-        const auto it = sentPictures.find({tab, text.substr(start, end - start)});
-        if (it != sentPictures.end()) {
-            prTextureSourceRelease(it->second.picture.source);
-            sentPictures.erase(it);
-        }
+        sentPictures.erase({tab, text.substr(start, end - start)});
         start = end + 1;
     }
 }
 
 View::~View() {
-    for (auto& [ref, picture] : pictures) prTextureSourceRelease(picture.source);
-    for (auto& [key, sent] : sentPictures) prTextureSourceRelease(sent.picture.source);
-    for (auto& [id, stamp] : trayStamps) prTextureSourceRelease(stamp.picture.source);
+    // The loads realize in the window's texture cache: none may still run once the pictures go.
+    pictureLoads.finish();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PictureLoads
+
+struct PictureLoads::Inbox {
+    std::mutex lock;
+    std::condition_variable idle;
+    std::vector<Done> done;
+    std::size_t running = 0;
+};
+
+PictureLoads::PictureLoads() : inbox_(std::make_shared<Inbox>()) {}
+
+PictureLoads::~PictureLoads() {
+    finish();
+    std::lock_guard<std::mutex> hold(inbox_->lock);
+    for (auto& d : inbox_->done) prTextureSourceRelease(d.source);
+    inbox_->done.clear();
+}
+
+PictureLoads::Handle PictureLoads::want(const std::shared_ptr<const std::string>& bytes, PrTextureCache* textures) {
+    if (!bytes) return nullptr;
+    if (const auto it = held_.find(bytes.get()); it != held_.end()) {
+        if (auto held = it->second.lock()) return held;
+        held_.erase(it);
+    }
+    auto picture = std::make_shared<Picture>();
+    picture->bytes = bytes;
+    picture->id = ++started_;
+    held_[bytes.get()] = picture;
+    loading_[picture->id] = picture;
+    // Counted from here until the job is let go, run or not (a test's runner may drop it unrun), so that finish()
+    // waits for every load that may still touch the cache.
+    struct Ticket {
+        std::shared_ptr<Inbox> inbox;
+        explicit Ticket(std::shared_ptr<Inbox> in) : inbox(std::move(in)) {
+            std::lock_guard<std::mutex> hold(inbox->lock);
+            ++inbox->running;
+        }
+        ~Ticket() {
+            {
+                std::lock_guard<std::mutex> hold(inbox->lock);
+                --inbox->running;
+            }
+            inbox->idle.notify_all();
+        }
+    };
+    // Off the frame thread: the source opened (its header read, its bytes copied) and realized in the cache, which with
+    // no task pool decodes the image and puts it on the device inside this ask, on this thread. The ask is the one a
+    // layout's image makes at any size (layout_paint.cpp imageBrush: Encoded, with levels where it minifies; full detail
+    // here, so the texture serves every size the picture is drawn at).
+    auto job = [inbox = inbox_, ticket = std::make_shared<Ticket>(inbox_), bytes, textures, id = picture->id, wake = wake] {
+        Done done{id, nullptr, {}};
+        const PrImageCodecSet* codecs = replyImageCodecs();
+        const PrStatus status = codecs ? prImageTextureSourceOpenBytes(
+            {reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size()}, codecs, nullptr, PrImageTextureColor_Srgb,
+            &done.source) : PrStatus_NotSupported;
+        if (status != PrStatus_Ok || done.source == nullptr) {
+            const auto name = prStatusName(status);
+            done.error.assign(name.data, name.size);
+            prTextureSourceRelease(done.source);
+            done.source = nullptr;
+        } else if (textures != nullptr) {
+            PrTextureRegion region{};
+            prTextureCacheRealize(textures, done.source, prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &region);
+        }
+        {
+            std::lock_guard<std::mutex> hold(inbox->lock);
+            inbox->done.push_back(std::move(done));
+        }
+        if (wake) wake();
+    };
+    if (runner) runner(std::move(job));
+    else std::thread(std::move(job)).detach();
+    return picture;
+}
+
+PictureLoads::Handle PictureLoads::held(const std::shared_ptr<const std::string>& bytes) const {
+    if (!bytes) return nullptr;
+    const auto it = held_.find(bytes.get());
+    return it != held_.end() ? it->second.lock() : nullptr;
+}
+
+void PictureLoads::poll() {
+    std::vector<Done> done;
+    {
+        std::lock_guard<std::mutex> hold(inbox_->lock);
+        if (inbox_->done.empty()) return;
+        done.swap(inbox_->done);
+    }
+    for (auto& d : done) {
+        const auto it = loading_.find(d.id);
+        auto picture = it != loading_.end() ? it->second.lock() : nullptr;
+        if (it != loading_.end()) loading_.erase(it);
+        if (!picture) {
+            prTextureSourceRelease(d.source);     // nothing holds it any more
+            continue;
+        }
+        picture->done = true;
+        picture->source = d.source;
+        picture->error = std::move(d.error);
+    }
+}
+
+void PictureLoads::finish() {
+    std::unique_lock<std::mutex> hold(inbox_->lock);
+    inbox_->idle.wait(hold, [&] { return inbox_->running == 0; });
 }
 
 } // namespace nexus

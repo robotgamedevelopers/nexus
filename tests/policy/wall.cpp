@@ -56,8 +56,13 @@ int main() {
     check(wall.write == write, "write is the work root, each AI's directory and the temporary directories only",
         text(wall.write));
 
-    std::vector<std::string> read = {"/usr", "/bin", "/sbin", "/System", "/Library", "/Applications",
-        "/opt/homebrew", "/opt/local", "/private/etc", home + "/.nexus/server/builds/0123abcd"};
+    // The system roots are an allow-list, the model's (MCSystemRoots in models/MCProcessWall.tla): never /System,
+    // /Library or /Applications whole.
+    std::vector<std::string> read = {"/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local", "/System/Library",
+        "/System/Cryptexes", "/System/Volumes/Preboot/Cryptexes", "/System/iOSSupport", "/System/DriverKit",
+        "/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java",
+        "/Library/Preferences/com.apple.dt.Xcode.plist", "/private/etc", "/private/var/select",
+        "/private/var/db/timezone", "/dev", home + "/.nexus/server/builds/0123abcd"};
     read.insert(read.end(), write.begin(), write.end());
     check(wall.read == read, "read is the system roots, this build and what is written only", text(wall.read));
     check(wall.harness == std::vector<std::string>{home + "/.nexus/server/harness"},
@@ -73,6 +78,13 @@ int main() {
     }
     check(!covers(wall.read, "/Volumes/nova"), "read leaves out the rest of the volume", "/Volumes/nova");
     check(!covers(wall.read, "/Users"), "read leaves out /Users", "/Users");
+    // Nor the places a walk from / reached on 2026-11-30 before macOS put up its prompts: the data volume (every home
+    // directory by firmlink), the machine's own /Library state, network volumes.
+    for (const char* place : {"/", "/System", "/System/Volumes/Data", "/System/Volumes/Data/Users",
+             "/System/Volumes/Data/home",
+             "/Library", "/Library/Bluetooth", "/Library/Application Support/com.apple.TCC", "/Volumes", "/Applications"}) {
+        check(!covers(wall.read, place), "read leaves out", place);
+    }
 
     // A driver started limited to its directory gets its own directory and the temporary ones to write, never another
     // AI's directory or the work root above them; its configured directories as far as the wall grants them.
@@ -97,10 +109,65 @@ int main() {
     check(limited.deny == std::vector<std::string>{home + "/NexusWorkspaces/emma/k"},
         "a limited driver's keep-outs are denied, even inside its own directory", text(limited.deny));
     check(limitedWall(wall, {"driver", "--cwd", emma}, context.temp).deny.empty(),
-        "a driver that is not limited has nothing denied");
-    check(limitedWall(wall, {"driver", "--cwd", emma}, context.temp).write == wall.write &&
-        limitedWall(wall, {"driver", "--cwd", emma, "--no-sandbox"}, context.temp).read == wall.read,
-        "a driver that is not limited gets the whole wall");
+        "a driver with no keep-out has nothing denied");
+    // Every driver but one whose AI is configured admin, limited or not (owner, 2026-11-30: writes are "the AI's own
+    // work dir plus tmp, for every AI"): its own directory and the temporary ones, never another AI's or the work root.
+    // One configured admin (--no-sandbox, ais.json "admin"; any AI may be) keeps the server's whole wall.
+    const std::vector<std::string> temps = {"/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T",
+        "/private/var/folders/ab/cd", "/tmp", "/private/tmp"};
+    const std::vector<std::string> ais = {home + "/NexusWorkspaces/rowan", emma, "/Volumes/nova/ai/stella",
+        "/Volumes/nova/ai/johnny", "/Volumes/nova/ai/aurora"};
+    for (const std::string& self : ais) {
+        const ProcessWall admin = limitedWall(wall, {"driver", "--cwd", self, "--no-sandbox"}, context.temp);
+        check(admin.write == wall.write && admin.read == wall.read, "an AI configured admin keeps the whole wall", self);
+        for (const std::vector<std::string>& extra : {std::vector<std::string>{}, {"--limit", "cwd"}}) {
+            std::vector<std::string> argv = {"driver", "--cwd", self};
+            argv.insert(argv.end(), extra.begin(), extra.end());
+            const ProcessWall own = limitedWall(wall, argv, context.temp);
+            std::vector<std::string> want;
+            if (covers(wall.write, self)) want.push_back(self);
+            want.insert(want.end(), temps.begin(), temps.end());
+            check(own.write == want, "a driver writes its own directory and the temporary ones only", self + " " + text(own.write));
+            for (const std::string& other : ais) {
+                if (other == self) continue;
+                check(!covers(own.write, other) && !covers(own.write, other + "/x"), "a driver never writes another AI's directory",
+                    self + " -> " + other);
+                check(!covers(own.read, other), "a driver never reads another AI's directory", self + " -> " + other);
+            }
+            check(!covers(own.write, home + "/NexusWorkspaces/x") && !covers(own.write, home + "/rowan-working"),
+                "a driver never writes the work root or the rest of the home directory", self);
+        }
+    }
+    // Each AI but the admin gets a temporary directory of its own, never a shared one (owner's security sweep,
+    // 2026-11-30: tmp in every wall is a per-AI tmp, never /tmp, /private/tmp or the whole TMPDIR parent; a stale
+    // scratchpad there held the person's keys, readable by every AI). The server passes only that one as `temp`.
+    const std::string tmpRoot = "/private/var/folders/ab/cd/T";
+    std::vector<std::string> owns;
+    for (const std::string& self : ais) {
+        const std::string own = aiTemp(tmpRoot, self);
+        check(own.rfind(tmpRoot + "/nexus-ai-", 0) == 0, "an AI's temporary directory is its own, inside TMPDIR", own);
+        check(aiTemp(tmpRoot + "/", self) == own, "the same AI gets the same temporary directory", own);
+        for (const std::string& seen : owns) check(seen != own, "two AIs never share a temporary directory", own);
+        owns.push_back(own);
+        const ProcessWall walled = limitedWall(wall, {"driver", "--cwd", self}, {own});
+        std::vector<std::string> want;
+        if (covers(wall.write, self)) want.push_back(self);
+        want.push_back(own);
+        check(walled.write == want, "a driver writes its own directory and its own temporary one only",
+            self + " " + text(walled.write));
+        for (const std::string& shared : {std::string("/tmp"), std::string("/private/tmp"), tmpRoot,
+                 std::string("/private/var/folders/ab/cd"), std::string("/var/folders/ab/cd/T"), std::string("/tmp/x"),
+                 tmpRoot + "/x"}) {
+            check(!covers(walled.write, shared), "a driver never writes a shared temporary directory", self + " " + shared);
+            check(!covers(walled.read, shared), "a driver never reads a shared temporary directory", self + " " + shared);
+        }
+        for (const std::string& seen : owns)
+            if (seen != own) check(!covers(walled.write, seen) && !covers(walled.read, seen),
+                "a driver never reaches another AI's temporary directory", self + " -> " + seen);
+    }
+    check(aiTemp("relative", ais[0]).empty() && aiTemp(tmpRoot, "relative").empty() && aiTemp("", ais[0]).empty(),
+        "no temporary directory from a path that is not absolute");
+
     check(limitedWall(wall, {"driver", "--limit", "cwd", "--cwd", home + "/Music"}, context.temp).write ==
         std::vector<std::string>{"/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T", "/private/var/folders/ab/cd",
         "/tmp", "/private/tmp"}, "a limited directory outside the wall is not made writable");

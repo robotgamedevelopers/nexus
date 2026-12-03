@@ -1,4 +1,4 @@
-// The account menu that drops from an AI's tab, and the rows of the /account, /login and /logout dialogs (docs/accounts.md,
+// The account menu that drops from an AI's tab, and the rows of the /account, /select and /logout dialogs (docs/accounts.md,
 // "Switching accounts"). Pure logic: the rows from the server's roster, the menu's place under the tab's highlight, and
 // the one gesture that opens it and chooses from it. No Prax, no clock, no window: the view draws what this lays out,
 // and the frame host feeds it the pointer (frame_host.cpp routeAccountMenu). models/AccountMenu.tla is the gesture's
@@ -29,7 +29,7 @@
 
 namespace nexus {
 
-// The text of the menu's and the /account dialog's last row, which runs /login.
+// The text of the menu's and the /account dialog's last row, which opens the /select card.
 inline constexpr std::string_view kSignInAnotherRow = "Log in to a new account\xE2\x80\xA6";
 
 // One row: an account the AI can switch to at once (signed in), or the row that signs in another.
@@ -53,7 +53,7 @@ inline bool pickable(const sync::AccountChoice& a) {
 }
 
 // The menu's and the /account dialog's rows: the AI's signed-in accounts in the server's order, the current one marked,
-// then the row that signs in another account (/login). An account that needs signing in is not here: /login lists it.
+// then the row that signs in another account (/select). An account that needs signing in is not here: /select lists it.
 inline std::vector<AccountMenuRow> accountMenuRows(const sync::ServerAI& roster, const std::string& current) {
     std::vector<AccountMenuRow> rows;
     for (const auto& a : roster.accounts) {
@@ -64,16 +64,17 @@ inline std::vector<AccountMenuRow> accountMenuRows(const sync::ServerAI& roster,
     return rows;
 }
 
-// The /login card shows every linked account in server order, including saved logins that can be switched to.
-inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster, bool onlySignedOut = false) {
+// The /select card shows every linked account in server order, signed in or not, the current one marked: picking one
+// switches to it, signing in to it first when it is signed out (Glenn, 2026-12-02: one command, not /login and /select).
+inline std::vector<AccountMenuRow> accountLoginRows(const sync::ServerAI& roster, const std::string& current = {}) {
     std::vector<AccountMenuRow> rows;
     for (const auto& a : roster.accounts) {
-        if (pickable(a) && (!onlySignedOut || a.needsSignIn)) rows.push_back({a.name, accountShownAs(a), false, false});
+        if (pickable(a)) rows.push_back({a.name, accountShownAs(a), !current.empty() && a.name == current, false});
     }
     return rows;
 }
 
-// The account a person typed after /login, /switch or /select: a row whose shown text (its email, else its label, else
+// The account a person typed after /select: a row whose shown text (its email, else its label, else
 // its name) is `typed` in any case, or whose name on the server is `typed`. None unless exactly one account matches.
 inline std::optional<std::string> accountNamed(const std::vector<AccountMenuRow>& rows, std::string_view typed) {
     const auto lower = [](std::string_view s) {
@@ -117,7 +118,7 @@ struct AccountMenuStyle {
     float radius = 10;              // the menu's corners
     float maxWidthEm = 22;          // the widest the menu grows, in the tab label's em
     float tabMoveThreshold = 12;    // points sideways from the press past which the press is the tab's move
-    float dialogTextEm = 16;        // the widest a row's text is in the /account and /login dialogs, in their text's em
+    float dialogTextEm = 16;        // the widest a row's text is in the /account and /select dialogs, in their text's em
     unsigned fill = 0x2a2a2a, ink = 0xffffff, hoverFill = 0x86c5ff, markInk = 0x86c5ff;
     float hoverOpacity = 0.5f;
     std::string mark = "\xE2\x9C\x93";   // shown before the current account

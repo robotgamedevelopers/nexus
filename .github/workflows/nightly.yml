@@ -611,32 +611,32 @@ jobs:
             targets: >-
               model_test overlay_test nexus_terminal_watch_tests sync_test redial_test secrets_test signin_test
               store_test durable_test driver_protocol_test supervisor_test server_pass_test wire_test
-              nexus_versions_test builds_test handover_test supervision_test migration_test takeover_test
+              nexus_versions_test builds_test handover_test supervision_test takeover_test
           # The walks in four quarters (every fourth walk each): together they take over two minutes on the image's 3 cores.
           - part: walks
             half: 1
             targets: >-
               overlay_walk watch_walk trace_walk strip_walk link_walk reconnect_walk relay_walk secrets_walk signin_walk
               journal_walk store_lock_walk supervisor_walk pass_walk builds_walk handover_walk supervision_walk
-              migration_walk takeover_walk steering_walk
+              rollback_walk takeover_walk steering_walk
           - part: walks
             half: 2
             targets: >-
               overlay_walk watch_walk trace_walk strip_walk link_walk reconnect_walk relay_walk secrets_walk signin_walk
               journal_walk store_lock_walk supervisor_walk pass_walk builds_walk handover_walk supervision_walk
-              migration_walk takeover_walk steering_walk
+              rollback_walk takeover_walk steering_walk
           - part: walks
             half: 3
             targets: >-
               overlay_walk watch_walk trace_walk strip_walk link_walk reconnect_walk relay_walk secrets_walk signin_walk
               journal_walk store_lock_walk supervisor_walk pass_walk builds_walk handover_walk supervision_walk
-              migration_walk takeover_walk steering_walk
+              rollback_walk takeover_walk steering_walk
           - part: walks
             half: 4
             targets: >-
               overlay_walk watch_walk trace_walk strip_walk link_walk reconnect_walk relay_walk secrets_walk signin_walk
               journal_walk store_lock_walk supervisor_walk pass_walk builds_walk handover_walk supervision_walk
-              migration_walk takeover_walk steering_walk
+              rollback_walk takeover_walk steering_walk
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -678,12 +678,11 @@ jobs:
             build/tests/server/builds_test \
             build/tests/server/handover_test \
             build/tests/server/supervision_test \
-            build/tests/server/migration_test \
             build/tests/server/takeover_test \
             build/tests/wire/wire_test \
             build/tests/wire/nexus_versions_test \
             | xargs -P "$TEST_JOBS" -I{} sh -c 'out="units/$(basename "$1").out"; "$1" >"$out" 2>&1 || { echo "::error::unit failed: $1"; cat "$out"; exit 1; }' _ {}
-          echo "19 unit programs passed"
+          echo "18 unit programs passed"
       - name: Trace walks under the sanitizers
         if: matrix.part == 'walks'
         shell: bash
@@ -842,16 +841,16 @@ jobs:
           for fault_seed in no-sup-lock:1 no-handover-lock:1 drain-stops:1 stop-restarts:1 no-post-start-rollback:1 ping-pong-rollback:2 no-halt-bound:2 in-memory-state:1 serve-untested:1; do
             walk build/tests/server/supervision_walk "${fault_seed#*:}" 120 --fault "${fault_seed%%:*}"
           done
-          for seed in 1 2 3 4; do
-            walk build/tests/server/migration_walk "$seed" 100
+          for seed in 1 2 3; do
+            walk build/tests/server/rollback_walk "$seed" 100
           done
-          for fault_seed in no-lock:1 ignore-live-old:1 clobber-new:1 no-sync:3 no-plan:3 leave-old:3 blind-back:1 multihop:1 refuse-unknown-change:1; do
-            walk build/tests/server/migration_walk "${fault_seed#*:}" 100 --fault "${fault_seed%%:*}"
+          for fault in blind-back multihop refuse-unknown-change; do
+            walk build/tests/server/rollback_walk 1 100 --fault "$fault"
           done
           for seed in 1 2 3 4; do
             walk build/tests/server/takeover_walk "$seed" 40
           done
-          for fault in ignore-live-old skip-migration serve-untested no-handover-lock blind-rollback drain-cuts-turn stop-restarts drain-stops version-only-rollback spin-on-format-refusal blame-build-for-live-old; do
+          for fault in serve-untested no-handover-lock blind-rollback drain-cuts-turn stop-restarts drain-stops version-only-rollback spin-on-format-refusal; do
             walk build/tests/server/takeover_walk 1 40 --fault "$fault"
           done
           flush_walks
@@ -1105,6 +1104,86 @@ jobs:
       - name: Stop this job's sshd
         if: always()
         run: bash .github/ssh-localhost.sh --stop "$RUNNER_TEMP/ssh-localhost"
+
+  # The Linux path of docs/setup.md as a newcomer's AI follows it (Glenn, 2026-12-02: "Let's get nexus building on linux
+  # and windows"): nexus is never shipped built, so the page is the product's install. A fresh ubuntu:24.04 container
+  # (rootless podman on the runner), nothing cached, the page's own step 1 and 2 commands read out of it and run as a
+  # person with sudo, then setup (no systemd in a container: --no-login-item, the page's fallback) and SERVING
+  # (.github/from-source-linux.sh says each step). The build is the page's own (Release, no NEXUS_* options), so its
+  # unit tests, which setup runs, keep their own per-test caps; this job adds no limit of its own. Nightly only, never
+  # per pull request.
+  linux-from-source:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' linux-from-source '))
+    runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: docs/setup.md, Linux, on a fresh Ubuntu 24.04
+        run: bash .github/from-source-linux.sh .
+
+  # The window's build of docs/windows.md (section 2) as a newcomer's AI runs it, on a fleet Windows runner (captain's
+  # Windows side): a fresh clone of this commit into a new directory, nothing cached (Prax and its downloads fetched as
+  # the page's build fetches them), the page's own configure and build (`-A x64`, `--config Release`, NEXUS_LTO left on
+  # as for a build to keep) and its unit tests (`ctest -C Release -L unit`). The server's side of Windows is the Linux
+  # build inside WSL2, which linux-from-source follows on Ubuntu. Rust is the machine's (D:\nexus-ci, the pinned toolchain
+  # windows-build installs; the page's rustup-init, once per machine). Nightly only, never per pull request; the parked
+  # Windows jobs (docs/ci-tiers.md) stay parked.
+  windows-from-source:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-from-source '))
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 7200
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The machine's Rust, and a new directory
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'D:\nexus-ci'
+          $toolchain = '1.98.1-x86_64-pc-windows-msvc'
+          $rustup = "$root\cargo\bin\rustup.exe"
+          if (-not (Test-Path $rustup)) { throw "no rustup at $rustup on $env:COMPUTERNAME: the windows-build action installs it (run ci.yml's windows job once)" }
+          $env:RUSTUP_HOME = "$root\rustup"
+          $env:CARGO_HOME = "$root\cargo"
+          & $rustup run $toolchain cargo --version
+          if ($LASTEXITCODE -ne 0) { throw "Rust $toolchain is not installed under $root (the windows-build action installs it)" }
+          "$root\cargo\bin" >> $env:GITHUB_PATH
+          "RUSTUP_HOME=$root\rustup" >> $env:GITHUB_ENV
+          "CARGO_HOME=$root\cargo" >> $env:GITHUB_ENV
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          # A short path, as the page asks (Windows' path-length limit), new each run.
+          $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
+          $src = "$root\$runner\from-source"
+          if (Test-Path $src) { Remove-Item -Recurse -Force $src }
+          New-Item -ItemType Directory -Force -Path (Split-Path $src) | Out-Null
+          "SRC=$src" >> $env:GITHUB_ENV
+      - name: Clone (the page's git clone, of this commit)
+        run: |
+          git clone --quiet $env:GITHUB_WORKSPACE $env:SRC
+          if ($LASTEXITCODE -ne 0) { throw "git clone exited $LASTEXITCODE" }
+          git -C $env:SRC rev-parse --short HEAD
+      - name: docs/windows.md, 2. Build the window
+        working-directory: ${{ env.SRC }}
+        run: |
+          # The page's configure, and NEXUS_TLC_UNCAPPED=ON as every nightly configure has (no test TIMEOUT).
+          cmake -S . -B build -A x64 -DNEXUS_TLC_UNCAPPED=ON
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          if (-not (Test-Path build\Release\nexus.exe)) { throw "no build\Release\nexus.exe" }
+      - name: docs/windows.md, the unit tests
+        working-directory: ${{ env.SRC }}
+        run: |
+          & "$env:GITHUB_WORKSPACE\.github\ctest.ps1" --test-dir build -C Release -L unit --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+      - name: Remove the directory
+        if: always()
+        run: if (Test-Path $env:SRC) { Remove-Item -Recurse -Force $env:SRC }
 
   # The agents soak (tests/link/agents_soak.cpp, label soak): the real nexus-server, five AIs on the soak driver and a
   # headless window, driven through 45 minutes of prompts, queues, empty Enters, Command-Escapes, late sub-agents,
@@ -1427,10 +1506,10 @@ jobs:
           targets: >-
             model_test overlay_test nexus_terminal_watch_tests sync_test redial_test secrets_test signin_test
             store_test durable_test driver_protocol_test supervisor_test server_pass_test wire_test
-            nexus_versions_test builds_test handover_test supervision_test migration_test takeover_test
+            nexus_versions_test builds_test handover_test supervision_test takeover_test
             overlay_walk watch_walk trace_walk strip_walk link_walk reconnect_walk relay_walk secrets_walk signin_walk
             journal_walk store_lock_walk supervisor_walk pass_walk builds_walk handover_walk supervision_walk
-            migration_walk takeover_walk steering_walk
+            rollback_walk takeover_walk steering_walk
       # The parts below run the programs by their paths under build/.
       - name: build/ is this runner's build directory
         run: ln -sfn "$NEXUS_BUILD" build
@@ -1472,14 +1551,13 @@ jobs:
           # the driver supervisor: every group
           unit build/tests/server/supervisor_test
           unit build/tests/server/server_pass_test
-          # placement: every group (the manifest, the hash, the evidence, the formats rule, the names, prune's choice)
+          # placement: every group (the manifest, the hash, the evidence, the formats rule, the disk's formats, the names,
+          # prune's choice)
           unit build/tests/server/builds_test
           # handover: every group (drain, state, handover, rollback, MemFs crash sweep, refusals)
           unit build/tests/server/handover_test
           # supervision: every group (state, units, lifecycle, post-start rollback, dual-fail shunning, MemFs crashes)
           unit build/tests/server/supervision_test
-          # layer 5 migration and store format against rollback
-          unit build/tests/server/migration_test
           # layer 6 end-to-end takeover composition seams
           unit build/tests/server/takeover_test
           # the formats as schema's tables: every table read back, and two versions reading each other both ways, in
@@ -1651,18 +1729,18 @@ jobs:
           for fault_seed in no-sup-lock:1 no-handover-lock:1 drain-stops:1 stop-restarts:1 no-post-start-rollback:1 ping-pong-rollback:2 no-halt-bound:2 in-memory-state:1 serve-untested:1; do
             walk build/tests/server/supervision_walk "${fault_seed#*:}" 350 --fault "${fault_seed%%:*}"
           done
-          # layer 5 migration's walks on real files and their faults
-          for seed in 1 2 3 4; do
-            walk build/tests/server/migration_walk "$seed" 300
+          # the store format against rollback: its walks on real files and their faults
+          for seed in 1 2 3; do
+            walk build/tests/server/rollback_walk "$seed" 300
           done
-          for fault_seed in no-lock:1 ignore-live-old:1 clobber-new:1 no-sync:3 no-plan:3 leave-old:3 blind-back:1 multihop:1 refuse-unknown-change:1; do
-            walk build/tests/server/migration_walk "${fault_seed#*:}" 300 --fault "${fault_seed%%:*}"
+          for fault in blind-back multihop refuse-unknown-change; do
+            walk build/tests/server/rollback_walk 1 300 --fault "$fault"
           done
-          # layer 6 end-to-end takeover walks across all five layers and their eleven faults
+          # layer 6 end-to-end takeover walks across all five layers and their eight faults
           for seed in 1 2 3 4; do
             walk build/tests/server/takeover_walk "$seed" 120
           done
-          for fault in ignore-live-old skip-migration serve-untested no-handover-lock blind-rollback drain-cuts-turn stop-restarts drain-stops version-only-rollback spin-on-format-refusal blame-build-for-live-old; do
+          for fault in serve-untested no-handover-lock blind-rollback drain-cuts-turn stop-restarts drain-stops version-only-rollback spin-on-format-refusal; do
             walk build/tests/server/takeover_walk 1 120 --fault "$fault"
           done
           while [ "$running" -gt 0 ]; do
@@ -1677,7 +1755,7 @@ jobs:
   # The Python tests that need a vendor's own CLI on a real Mac (.github/python-vendor-tests.txt: codex, which the fleet
   # Mac has). Those that need agy, grok or Muse run nowhere: no CI machine carries them
   # (.github/python-no-runner-tests.txt). The Mac tests that need no CLI run on every pull request (ci.yml python-macos),
-  # and server-policy runs every other Python test. No test here needs a key
+  # and server-policy and server-policy-rpc run every other Python test. No test here needs a key
   # or a sign-in. .github/python-tests.py fails on any skip, so a CLI missing from the runner fails this job by name.
   python-native:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' python-native '))

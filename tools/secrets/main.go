@@ -181,7 +181,7 @@ func main() {
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "popup" {
 		if err := popup(os.Args[2:], os.Stdin, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, "Nexus could not complete the vault request.")
+			fmt.Fprintln(os.Stderr, "nexus could not complete the vault request.")
 			os.Exit(1)
 		}
 		return

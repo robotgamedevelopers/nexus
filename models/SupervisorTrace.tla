@@ -134,6 +134,8 @@ StartsOnSetting == L!StartsOnSetting
 NoSendWithoutCredential == L!NoSendWithoutCredential
 StopForOpen == L!StopForOpen
 StopEndsWhatRuns == L!StopEndsWhatRuns
+ServerStopTold == L!ServerStopTold
+PersonStopNotResumed == L!PersonStopNotResumed
 NoLatchedStop == L!NoLatchedStop
 TakesAtTurnEnd == L!TakesAtTurnEnd
 WrittenWithSetting == L!WrittenWithSetting
@@ -163,6 +165,7 @@ OneResumeAtATime == L!OneResumeAtATime
 MarkOnlyWhenStopped == L!MarkOnlyWhenStopped
 RedOnlyAfterRepeats == L!RedOnlyAfterRepeats
 RecoveryOnlyForWork == L!RecoveryOnlyForWork
+NoRecoveryForThrottle == L!NoRecoveryForThrottle
 NoSystemPromptAsPerson == L!NoSystemPromptAsPerson
 StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
 

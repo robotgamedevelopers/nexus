@@ -195,7 +195,7 @@ std::string sprintWakeRequest(const BusMessage& message) {
 
 std::string sprintTaken(std::string_view ai, const BusMessage& message, const CommandResult& wake, int seconds) {
     const auto notTaken = [&](const std::string& why) {
-        return message.body + "\n\nNexus could not take this deal for you (" + why +
+        return message.body + "\n\nnexus could not take this deal for you (" + why +
                "); take it with nexus_sprint, as it says.";
     };
     switch (wake.end) {
@@ -237,10 +237,10 @@ std::string sprintTaken(std::string_view ai, const BusMessage& message, const Co
         const std::string receipt = "TAKEN " + std::string(cardOf(ref)) + " ";
         if (std::ranges::any_of(lines, [&](std::string_view l) { return l.starts_with(receipt); })) continue;
         if (std::ranges::find(lines, line) != lines.end())
-            notes += "\n\nNexus could not take " + ref + " for you: nova-sprint's wake had no time left for its take, so "
+            notes += "\n\nnexus could not take " + ref + " for you: nova-sprint's wake had no time left for its take, so "
                      "its line above is as the sprint wrote it. Take it as it says.";
         else
-            notes += "\n\nNexus could not take " + ref + " for you: nova-sprint's answer is in its place above. The deal "
+            notes += "\n\nnexus could not take " + ref + " for you: nova-sprint's answer is in its place above. The deal "
                      "as the sprint wrote it:\n" + std::string(line);
     }
     return *shown + notes;
@@ -330,6 +330,27 @@ std::uint64_t SprintDesk::nags(const std::string& ai) const {
 std::string SprintDesk::taking(const std::string& ai) const {
     const auto take = takes_.find(ai);
     return take == takes_.end() ? std::string() : take->second.id;
+}
+
+void SprintDesk::rehook(const std::string& ai) {
+    std::erase_if(rehooks_, [](const auto& running) { return running.wait_for(0ms) == std::future_status::ready; });
+    if (helper_.empty() || !run_) return;
+    // As the wake runs it: no environment; the server's own mode of the helper, which no driver runs for an AI.
+    const nexus::Command command{"/usr/bin/env", {"-i", helper_, "rehook", ai, services_}, "nexus-sprint rehook " + ai};
+    std::function<CommandResult()> job = [run = run_, report = report_, command, ai] {
+        CommandResult result = run(command, kRehookSeconds, "");
+        if (report) {
+            const std::string said = firstLine(result.out.empty() ? withoutStarted(result.err) : result.out, 200);
+            report(ai + ": its bus hook claimed the name again, so nexus-sprint rehook ran, which " + ended(result) +
+                   (said.empty() ? "" : ": " + said));
+        }
+        return result;
+    };
+    try {
+        rehooks_.push_back(spawn_ ? spawn_(std::move(job)) : std::async(std::launch::async, std::move(job)));
+    } catch (const std::system_error&) {
+        if (report_) report_(ai + ": its bus hook claimed the name again, and nexus-sprint rehook could not be started");
+    }
 }
 
 } // namespace nexus::server

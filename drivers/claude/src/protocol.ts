@@ -51,6 +51,8 @@ export interface ServerInfo {
     vaultContext?: string;
     cairn?: string;
     cairnStore?: string;
+    cairnSession?: string;      // the session name in the AI's own Cairn store (docs/one-home.md), with cairnPrevious,
+    cairnPrevious?: string;     // nexus's per-session store, read beside it and copied in by "import"
     reserve?: string;
     reserveContext?: string;
     sprint?: string;
@@ -85,7 +87,7 @@ export type Decoded = { message: ServerMessage } | { error: string; turn?: numbe
 
 export type Billing = 'subscription' | 'api-key' | 'none';
 export type Outcome = 'ok' | 'stopped' | 'error';
-export type ErrorCode = 'protocol' | 'no-credential' | 'session-not-found' | 'harness' | 'usage-limit' | 'model-limit' | 'other';
+export type ErrorCode = 'protocol' | 'no-credential' | 'session-not-found' | 'harness' | 'rate-limit' | 'usage-limit' | 'model-limit' | 'other';
 
 export interface Usage {
     input_tokens?: number;
@@ -117,9 +119,11 @@ export type DriverMessage =
     | { kind: 'session'; id: string }
     | { kind: 'text'; turn: number; delta: string }
     | { kind: 'quota'; minutes: number; used_percent: number; model?: string }
-    | { kind: 'child-agents'; count: number }
+    | { kind: 'child-agents'; count: number; labels?: string[] }
     // The harness is doing work of its own, or will wake the AI, with no Nexus turn open (an older server skips it).
     | { kind: 'busy'; busy: boolean }
+    // What Claude said of its own goal (docs/goals.md, "Per harness"): set, cleared (or met), or refused with its words.
+    | { kind: 'goal'; state: 'set' | 'cleared' | 'refused'; text?: string; cause?: string }
     | { kind: 'wake'; prompt: string }
     | { kind: 'text-end'; turn: number }
     | { kind: 'tool'; turn: number; name: string; summary: string }
@@ -320,6 +324,10 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 if (typeof cairn !== 'string' || !cairn.startsWith('/') || typeof cairnStore !== 'string' || !cairnStore.startsWith('/'))
                     return field('has an invalid Cairn configuration');
             }
+            const cairnSession = member(value, 'cairnSession'), cairnPrevious = member(value, 'cairnPrevious');
+            if ((cairnSession !== undefined && (typeof cairnSession !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/u.test(cairnSession) || cairn === undefined))
+                || (cairnPrevious !== undefined && (typeof cairnPrevious !== 'string' || !cairnPrevious.startsWith('/') || cairnSession === undefined)))
+                return field('has an invalid Cairn session');
             const toolkit = member(value, 'toolkit'), sandbox = member(value, 'sandbox'), toolPrincipal = member(value, 'toolPrincipal');
             const nova = member(value, 'nova');
             if ([toolkit, sandbox, nova].some(path => path !== undefined && (typeof path !== 'string' || !path.startsWith('/'))))
@@ -343,7 +351,9 @@ export function decodeServerLine(bytes: Uint8Array): Decoded {
                 ...(typeof reserve === 'string' && typeof reserveContext === 'string' ? {reserve, reserveContext} : {}),
                 ...(typeof fleetConfig === 'string' && typeof fleetStore === 'string' ? {fleetConfig, fleetStore, ...(typeof fleetScope === 'string' ? {fleetScope} : {})} : {}),
                 ...(typeof vault === 'string' && typeof vaultContext === 'string' ? {vault, vaultContext} : {}),
-                ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore} : {}), ...(roadmap ? {roadmap} : {}) } };
+                ...(typeof cairn === 'string' && typeof cairnStore === 'string' ? {cairn, cairnStore,
+                    ...(typeof cairnSession === 'string' ? {cairnSession} : {}),
+                    ...(typeof cairnPrevious === 'string' ? {cairnPrevious} : {})} : {}), ...(roadmap ? {roadmap} : {}) } };
         }
         case 'bus-result': {
             const nonce = member(value, 'nonce'), receipt = member(value, 'receipt'), error = member(value, 'error');

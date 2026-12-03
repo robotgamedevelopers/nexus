@@ -28,6 +28,9 @@ void test('the server\'s messages', () => {
     assert.deepEqual(decode('{"kind":"server","features":["secrets","later"]}'),
         { message: { kind: 'server', features: ['secrets', 'later'] } });
     assert.deepEqual(decode('{"kind":"server","features":[]}'), { message: { kind: 'server', features: [] } });
+    // The AI's own Cairn store (docs/one-home.md): its session name and nexus's previous store come with the helper.
+    assert.deepEqual(decode('{"kind":"server","features":[],"cairn":"/h","cairnStore":"/home/cairns","cairnSession":"nexus-4","cairnPrevious":"/s/4"}'),
+        { message: { kind: 'server', features: [], cairn: '/h', cairnStore: '/home/cairns', cairnSession: 'nexus-4', cairnPrevious: '/s/4' } });
     assert.deepEqual(decode('{"kind":"secret","ask":4,"outcome":"stored"}'),
         { message: { kind: 'secret', ask: 4, outcome: 'stored' } });
     assert.deepEqual(decode('{"kind":"secret","ask":4,"outcome":"stored","reason":null}'),
@@ -56,6 +59,9 @@ void test('refusals, each with its cause and the turn when it is readable', () =
         ['{"kind":"server","features":null}', /no "features"/],
         ['{"kind":"server","features":"secrets"}', /not an array of strings/],
         ['{"kind":"server","features":["secrets",1]}', /not an array of strings/],
+        ['{"kind":"server","features":[],"cairnSession":"nexus-1"}', /Cairn session/],
+        ['{"kind":"server","features":[],"cairn":"/c","cairnStore":"/s","cairnSession":"../x"}', /Cairn session/],
+        ['{"kind":"server","features":[],"cairn":"/c","cairnStore":"/s","cairnSession":"n","cairnPrevious":"rel"}', /Cairn session/],
         ['{"kind":"secret","outcome":"stored"}', /no "ask"/],
         ['{"kind":"secret","ask":0,"outcome":"stored"}', /"ask"/],
         ['{"kind":"secret","ask":1.5,"outcome":"stored"}', /"ask"/],

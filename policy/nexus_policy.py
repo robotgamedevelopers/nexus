@@ -1,4 +1,4 @@
-"""Nexus's server-side driver_start policy hook. Run with python -I -m nexus_policy."""
+"""nexus's server-side driver_start policy hook. Run with python -I -m nexus_policy."""
 import argparse
 import errno
 import json
@@ -18,12 +18,20 @@ import starlark
 
 MAX_SOURCE = 64 * 1024
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-PRIMARY_CONTEXT = "You are chatting with the user in Nexus. Help with the requests they make in this conversation."
+PRIMARY_CONTEXT = "You are chatting with the user in nexus. Help with the requests they make in this conversation."
+# The project's AGENTS.md, appended to every AI's startup context by the launcher (project_agents), between these two
+# lines. Every harness takes the startup context once per conversation, so the block reaches each AI once.
+PROJECT_AGENTS_BEGIN = "<<< nexus: the project's AGENTS.md >>>"
+PROJECT_AGENTS_END = "<<< nexus: end of the project's AGENTS.md >>>"
+# The most of AGENTS.md given whole, and the room a startup context keeps for what the launcher and driver add after it.
+MAX_PROJECT_AGENTS = 128 * 1024
+MAX_STARTUP_CONTEXT = 256 * 1024
+STARTUP_MARGIN = 8 * 1024
 
 
 def exec_with_context(program, arguments, flag, instructions):
     if any(arg.partition("=")[0] in ("--primary-context-fd", "--startup-context-fd") for arg in arguments):
-        raise ValueError("the Nexus launcher supplies the startup descriptor")
+        raise ValueError("the nexus launcher supplies the startup descriptor")
     # Inside Nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on the PATH.
     nova_steer.steer_environment(os.environ)
     instructions = instructions.rstrip("\n") + "\n\n" + nova_steer.instructions()
@@ -32,6 +40,83 @@ def exec_with_context(program, arguments, flag, instructions):
         descriptor.seek(0)
         os.set_inheritable(descriptor.fileno(), True)
         os.execv(program, [program, *arguments, flag, str(descriptor.fileno())])
+
+
+def project_agents(project, room):
+    """The block that gives the AI the AGENTS.md of its project directory, or "" when there is none. The directory is
+    the AI's own, so the file is opened where it is, never through a link, and must be a regular file with one link;
+    one that cannot be given whole (past MAX_PROJECT_AGENTS or the `room` left in the context) is named, never cut."""
+    if not project:
+        return ""
+    path = os.path.join(project, "AGENTS.md")
+    try:
+        directory = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return ""
+    try:
+        try:
+            fd = os.open("AGENTS.md", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+        except FileNotFoundError:
+            return ""
+        except OSError as error:
+            why = os.strerror(error.errno) if error.errno else str(error)
+            note = f"{path} was not read ({why}): it must be a regular file, not a link."
+            return f"\n\n{PROJECT_AGENTS_BEGIN}\n{note}\n{PROJECT_AGENTS_END}\n"
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            os.close(fd)
+            note = f"{path} was not read: it must be a regular file with one link."
+        else:
+            with open(fd, "rb") as stream:
+                data = stream.read(MAX_PROJECT_AGENTS + 1)
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+            block = (f"\n\n{PROJECT_AGENTS_BEGIN}\nThe project's rules, from {path}:\n\n{text}\n"
+                     f"{PROJECT_AGENTS_END}\n") if text is not None else ""
+            if text is None:
+                note = f"{path} was not read: it is not UTF-8 text."
+            elif len(data) > MAX_PROJECT_AGENTS or len(block.encode()) > room:
+                note = (f"{path} is too large to give here whole ({info.st_size} bytes): read it there, with your "
+                        "file tools, before working in the project.")
+            else:
+                return block
+    finally:
+        os.close(directory)
+    return f"\n\n{PROJECT_AGENTS_BEGIN}\n{note}\n{PROJECT_AGENTS_END}\n"
+
+# The push guard (docs/security.md, "The push guard"): git hooks that refuse a push sending a commit an AI made under a
+# guarded person's address. Installed in one well-known place, a directory or a link to one holding git-hooks/, and given
+# to every AI's driver by this launcher, whatever its harness, so no AI is left without it.
+PUSH_GUARD = ".nexus/server/push-guard"
+
+
+def push_guard(environ, home=None):
+    """Add core.hooksPath = the push guard's git-hooks to `environ`, after the git settings it already carries
+    (GIT_CONFIG_COUNT and its pairs), as with-push-guard did for Claude alone. Returns the hooks directory, or None,
+    with one line in the server's log, when no guard is installed. A guard another user owns or could change is
+    refused."""
+    place = Path(home or Path.home()) / PUSH_GUARD
+    try:
+        root = place.resolve(strict=True)
+    except FileNotFoundError:
+        print(f"nexus_policy: no push guard is installed at {place} (a directory, or a link to one, holding "
+              "git-hooks/): this AI's git runs without it", file=sys.stderr)
+        return None
+    hooks = root / "git-hooks"
+    for path in (root, hooks):
+        info = os.stat(path)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError(f"the push guard {path} must be a directory of this user's that no one else can change")
+    count = environ.get("GIT_CONFIG_COUNT", "0")
+    if not re.fullmatch(r"[0-9]{1,4}", count):
+        raise ValueError(f"GIT_CONFIG_COUNT is not a number: {count[:40]}")
+    i = int(count)
+    environ[f"GIT_CONFIG_KEY_{i}"] = "core.hooksPath"
+    environ[f"GIT_CONFIG_VALUE_{i}"] = str(hooks)
+    environ["GIT_CONFIG_COUNT"] = str(i + 1)
+    return hooks
 
 
 def publish_ai_info(identity, cwd, model, effort):
@@ -162,7 +247,7 @@ def cli():
     # "friend-driver": this command's name before the friend names became AI, which an older drivers file still
     # names (src/server/driver_table.h kOldAIDriver). The word stays here only.
     launch = commands.add_parser("ai-driver", aliases=["friend-driver"],
-                                 help="start a Nexus driver with its AI's standing instructions")
+                                 help="start a nexus driver with its AI's standing instructions")
     launch.add_argument("profile", type=Path)
     launch.add_argument("ai")
     launch.add_argument("harness")
@@ -246,11 +331,10 @@ def cli():
                            and option("--project-root") and option("--project-root") == option("--cwd"))
             if identity["bus_owner"] == "nexus-server" and (args.harness in ("claude", "codex") or project_bus):
                 extra.extend(["--bus-sender", args.ai + "@" + identity["bus_listener"]])
-            if not admin and identity["readable_dirs"]:
-                if args.harness != "claude":
-                    raise ValueError("this harness does not implement read-only directory grants")
-                for path in identity["readable_dirs"]:
-                    extra.extend(["--read-dir", path])
+            # Every harness takes readable_dirs, as it takes writable_dirs: Claude's wall, Codex's sandbox profile, and
+            # the project shell's wall for every other harness (drivers/rpc project_tools.extra_dirs).
+            for path in ([] if admin else identity["readable_dirs"]):
+                extra.extend(["--read-dir", path])
             # Every sandboxed AI whose home is a GitHub repository gets that repository through its driver
             # (git_grant): the driver runs ssh to it outside the sandbox, so no key or token is in the AI's reach.
             # github_ssh_alias is the AI's own login when it has one (an ssh alias whose key is its own); without
@@ -266,8 +350,15 @@ def cli():
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])
                 elif identity["github_ssh_alias"]:
                     extra.extend(["--git-alias", alias])
+            # Every AI's git gets the push guard, whatever its harness (push_guard).
+            push_guard(os.environ)
             if not checking:
                 publish_ai_info(identity, option("--cwd"), defaults.get("model", ""), defaults.get("effort", ""))
+            # The project's AGENTS.md for every harness, once per session: it rides the startup context, which each
+            # driver gives its harness once (docs/policy.md, "The project's AGENTS.md").
+            room = (MAX_STARTUP_CONTEXT - STARTUP_MARGIN - len(instructions.encode())
+                    - len(nova_steer.instructions().encode()))
+            instructions = instructions.rstrip("\n") + project_agents(option("--project-root") or option("--cwd"), room)
             step = "arguments"
             exec_with_context(args.program, [*args.arguments, *extra], "--startup-context-fd", instructions)
         if args.command == "check":
@@ -283,7 +374,7 @@ def cli():
                     for item in ("--" + key, value)]
         os.execv(args.node, [args.node, args.entry, *defaults, *args.arguments])
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-        cause = "Nexus driver policy: " + " ".join(str(error).splitlines())[:500]
+        cause = "nexus driver policy: " + " ".join(str(error).splitlines())[:500]
         if args.command in ("driver", "ai-driver", "primary-driver"):
             harness = getattr(args, "harness", "claude")
             # A stand-in hello, so that the error after it is read: this launcher runs nothing, so it keeps to any

@@ -85,7 +85,7 @@ bool enrollsByHelper(std::string_view provider) {
 }
 
 bool usesLocalSignInPage(std::string_view provider) {
-    return provider == "codex" || provider == "grok" || provider == "muse";
+    return provider == "codex" || provider == "grok" || provider == "muse" || provider == "mock";
 }
 
 bool signsInByPastedCode(std::string_view provider) {
@@ -487,6 +487,10 @@ void SignInDesk::end(const std::string& account, SignInState state, SignInEffect
     out.changed = true;
 }
 
+std::string signInNeededNotice(const std::string& account) {
+    return account + " needs signing in: show nexus's window (its hotkey) to sign in in the browser";
+}
+
 SignInEffects SignInDesk::need(std::uint64_t id, const std::string& account, const std::string& provider) {
     SignInEffects out;
     if (live(account)) {
@@ -494,8 +498,7 @@ SignInEffects SignInDesk::need(std::uint64_t id, const std::string& account, con
     }
     flows_[account] = Flow{id, account, provider, SignInState::Needed, {}, {}, {}, 0, false, false, false};
     out.log.push_back(line(id, account, "needed"));
-    out.notes.push_back({account, account + " needs signing in: show nexus's window (its hotkey) to sign in in the "
-                         "browser"});
+    out.notes.push_back({account, signInNeededNotice(account)});
     out.changed = true;
     return out;
 }
@@ -510,7 +513,7 @@ SignInEffects SignInDesk::claim(std::uint64_t id, const std::string& opener, std
     if (f->state == SignInState::Needed) {
         f->state = SignInState::Started;
         f->opener = opener;
-        f->due = now + kSignInDeadlineMs;
+        f->due = now + deadlineMs_;
         out.start.push_back({f->id, f->account});
         out.log.push_back(line(f->id, f->account, "started"));
         out.changed = true;
@@ -630,7 +633,7 @@ SignInEffects SignInDesk::code(std::uint64_t id, const std::string& opener, cons
     if (f == nullptr || !signInRunning(f->state) || !signsInByPastedCode(f->provider)) {
         why = "No sign-in is waiting for a code. Start the sign-in again from the account's tab.";
     } else if ((opener.empty() || f->opener != opener) && !codeFault_) {
-        why = "This sign-in was started in another Nexus window. Paste the code there, or start again here.";
+        why = "This sign-in was started in another nexus window. Paste the code there, or start again here.";
     } else if (f->sent) {
         why = "A code was already sent for this sign-in. Wait for it to finish, or start again when it ends.";
     } else if (!f->asked) {
@@ -858,21 +861,6 @@ SignInOpener::Step SignInOpener::next(bool (*same)(const SignInOffer&, const voi
         // A pasted-code flow needs no gate wherever the window runs: its redirect goes to the vendor's own page
         // (models/SignInPaste.tla Open).
         const bool gate = !signsInByPastedCode(o.provider) && (same == nullptr || !same(o, context));
-        // A server from before the pasted code serves its private page on its own loopback for such a flow: opened as
-        // before from a window on its machine (no gate: the page needs none), and from any other the window says the
-        // server is too old, rather than leave the person waiting for the flow's deadline.
-        if (signsInByPastedCode(o.provider) && isLocalSignInPage(o.url.bytes())) {
-            opened_.insert(o.id);
-            step.id = o.id;
-            step.account = o.account;
-            if (same != nullptr && same(o, context)) {
-                step.kind = Step::Kind::Open;
-                step.url = o.url;
-            } else {
-                step.kind = Step::Kind::OldServer;
-            }
-            return step;
-        }
         if (gate && usesLocalSignInPage(o.provider)) {
             continue;
         }
@@ -1036,7 +1024,7 @@ CallbackGate::Verdict CallbackGate::take(std::string_view bytes, SecretValue* qu
     }
     taken_ = true;
     *query = SecretValue(rawQuery);
-    *response = answer(code ? "Sign-in response received. Return to Nexus.\n" :
+    *response = answer(code ? "Sign-in response received. Return to nexus.\n" :
                               "sign-in was not finished, you can close this tab\n");
     return Verdict::Take;
 }

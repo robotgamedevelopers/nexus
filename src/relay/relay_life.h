@@ -18,7 +18,9 @@
 // it the link's client id, are gone, and a new relay is a new link, as a new launch of the window is. They are never
 // written again (the server may have applied one whose acknowledgement was lost: written again under the new link's
 // client id, it would be applied twice). Each is cut: in LinkState::cut at the next poll, exactly once, for the window
-// to show. Actions not yet written wait for the next relay, in order, after its Hello. At the window's exit (stop)
+// to show. Actions not yet written wait for the next relay, in order, after its Hello: nothing but the window's Hello
+// is written to a relay before its own Hello is read and found this build's, so a relay that is missing or of another
+// build takes no action with it (no sign-in step, no secret), and its end cuts nothing. At the window's exit (stop)
 // nothing more is written and no relay starts; what was not acknowledged is what a window that quits leaves, as on
 // macOS and Linux.
 
@@ -68,10 +70,11 @@ public:
     // A relay was started (or its start failed: the port then reports ended at once). False, changing nothing, unless
     // mayStart.
     bool started(LifeMs now);
-    // True while there are bytes to write to the live relay.
+    // True while there are bytes to write to the live relay: the window's Hello at once; actions and history requests
+    // only once the relay's Hello is read and found this build's (Running). The port asks again after every feed.
     bool wantsWrite() const;
-    // The next bytes for the live relay, its Hello first; false with nothing to write. An action's bytes count as
-    // written once taken: the port writes them, or the relay has ended.
+    // The next bytes for the live relay, its Hello first, then nothing until Running; false with nothing to write. An
+    // action's bytes count as written once taken: the port writes them, or the relay has ended.
     bool take(std::string* bytes);
     // Bytes the live relay wrote. False, with why, once they are not the relay protocol: the port ends that relay.
     bool feed(const char* data, std::size_t size, std::string* why);

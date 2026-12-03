@@ -1,17 +1,16 @@
 // takeover_walk: end-to-end trace walk of all five takeover layers operating together on real POSIX files and OS locks
-// (`migrateOldLayout` + `Builds` + `Handover` + `SupervisorLoop` + `Store`), checked against
+// (`Builds` + `Handover` + `SupervisorLoop` + `Store`), checked against
 // `models/takeover/TakeoverTrace.tla`.
 //
 // Usage:
 //   takeover_walk <seed> <steps>
-//     [--fault <ignore-live-old|skip-migration|serve-untested|no-handover-lock|blind-rollback|drain-cuts-turn|
-//               stop-restarts|drain-stops|version-only-rollback|spin-on-format-refusal|blame-build-for-live-old>]
+//     [--fault <serve-untested|no-handover-lock|blind-rollback|drain-cuts-turn|stop-restarts|drain-stops|
+//               version-only-rollback|spin-on-format-refusal>]
 //     <out.tla>
 
 #include "server/builds.h"
 #include "server/drain.h"
 #include "server/handover.h"
-#include "server/migration.h"
 #include "server/supervise_state.h"
 #include "server/supervision.h"
 #include "store/codec.h"
@@ -50,8 +49,6 @@ struct Killed {};
 
 enum class WalkFault {
     None,
-    IgnoreLiveOld,
-    SkipMigration,
     ServeUntested,
     NoHandoverLock,
     BlindRollback,
@@ -60,7 +57,6 @@ enum class WalkFault {
     DrainStops,
     VersionOnlyRollback,
     SpinOnFormatRefusal,
-    BlameBuildForLiveOld,
 };
 
 std::uint64_t gRng = 0;
@@ -220,17 +216,8 @@ struct LiveServer {
         storeFs.reset();
     }
 
-    bool startBuild(int id, const std::string& serverDir, const std::string& topDir, bool oldLive,
-                    const std::set<int>& startupBroken, WalkFault fault, std::string* why) {
+    bool startBuild(int id, const std::string& serverDir, const std::set<int>& startupBroken, std::string* why) {
         closeStore();
-        const bool hasOldFiles = oldLive || fs::exists(fs::path(topDir) / "store") ||
-                                 fs::exists(fs::path(topDir) / "drivers") || fs::exists(fs::path(topDir) / "config");
-        if (hasOldFiles && fault != WalkFault::SkipMigration) {
-            if (why) {
-                *why = "unmigrated old layout remains in " + topDir;
-            }
-            return false;
-        }
         if (startupBroken.count(id) > 0) {
             if (why) {
                 *why = "build " + std::to_string(id) + " failed startup check";
@@ -351,8 +338,6 @@ class WalkServerPort final : public handover::ServerPort {
 public:
     LiveServer& srv;
     std::string serverDir;
-    std::string topDir;
-    bool& oldLive;
     bool& supLocked;
     std::string& supPcRef;
     const std::map<std::string, int>& idByHash;
@@ -360,13 +345,11 @@ public:
     const std::set<int>& startupBroken;
     WalkFault fault;
 
-    WalkServerPort(LiveServer& s, std::string sdir, std::string tdir, bool& ol, bool& sl, std::string& spc,
+    WalkServerPort(LiveServer& s, std::string sdir, bool& sl, std::string& spc,
                    const std::map<std::string, int>& toId, const std::map<int, std::string>& toHash,
                    const std::set<int>& sb, WalkFault f)
         : srv(s),
           serverDir(std::move(sdir)),
-          topDir(std::move(tdir)),
-          oldLive(ol),
           supLocked(sl),
           supPcRef(spc),
           idByHash(toId),
@@ -424,7 +407,7 @@ public:
                                    std::string* why) override {
         const auto it = idByHash.find(expectedBuild);
         const int id = (it == idByHash.end()) ? 0 : it->second;
-        if (!srv.startBuild(id, serverDir, topDir, oldLive, startupBroken, fault, why)) {
+        if (!srv.startBuild(id, serverDir, startupBroken, why)) {
             return handover::StartReply::Failed;
         }
         return handover::StartReply::Waiting;
@@ -474,20 +457,16 @@ class WalkChildPort final : public supervision::ChildPort {
 public:
     LiveServer& srv;
     std::string serverDir;
-    std::string topDir;
-    bool& oldLive;
     const std::map<std::string, int>& idByHash;
     const std::map<int, std::string>& hashById;
     const std::set<int>& startupBroken;
     WalkFault fault;
 
-    WalkChildPort(LiveServer& s, std::string sdir, std::string tdir, bool& ol,
+    WalkChildPort(LiveServer& s, std::string sdir,
                   const std::map<std::string, int>& toId, const std::map<int, std::string>& toHash,
                   const std::set<int>& sb, WalkFault f)
         : srv(s),
           serverDir(std::move(sdir)),
-          topDir(std::move(tdir)),
-          oldLive(ol),
           idByHash(toId),
           hashById(toHash),
           startupBroken(sb),
@@ -514,7 +493,7 @@ public:
         const auto it = idByHash.find(expectedBuild);
         const int id = (it == idByHash.end()) ? 0 : it->second;
         std::string why;
-        if (!srv.startBuild(id, serverDir, topDir, oldLive, startupBroken, fault, &why)) {
+        if (!srv.startBuild(id, serverDir, startupBroken, &why)) {
             srv.state = "exited";
             srv.b = id;
             srv.turn = false;
@@ -559,8 +538,6 @@ struct TraceRow {
     std::string op;
     int b = 0;
     int arg = 0;
-    std::string oldLayout;
-    bool migrated = false;
     std::set<int> placed;
     std::set<int> tested;
     int cur = 0;
@@ -672,11 +649,7 @@ int main(int argc, char** argv) {
             die("expected --fault");
         }
         faultName = argv[4];
-        if (faultName == "ignore-live-old") {
-            fault = WalkFault::IgnoreLiveOld;
-        } else if (faultName == "skip-migration") {
-            fault = WalkFault::SkipMigration;
-        } else if (faultName == "serve-untested") {
+        if (faultName == "serve-untested") {
             fault = WalkFault::ServeUntested;
         } else if (faultName == "no-handover-lock") {
             fault = WalkFault::NoHandoverLock;
@@ -692,8 +665,6 @@ int main(int argc, char** argv) {
             fault = WalkFault::VersionOnlyRollback;
         } else if (faultName == "spin-on-format-refusal") {
             fault = WalkFault::SpinOnFormatRefusal;
-        } else if (faultName == "blame-build-for-live-old") {
-            fault = WalkFault::BlameBuildForLiveOld;
         } else {
             die("unknown fault: " + faultName);
         }
@@ -755,7 +726,6 @@ int main(int argc, char** argv) {
     }
 
     // Configure scenario constants by seed / fault.
-    std::string initOldLayout = "none";
     std::set<int> initPlaced = {1};
     std::set<int> initTested = {1};
     int initCur = 1;
@@ -767,27 +737,12 @@ int main(int argc, char** argv) {
 
     if (fault != WalkFault::None) {
         switch (fault) {
-        case WalkFault::IgnoreLiveOld:
-        case WalkFault::BlameBuildForLiveOld:
-            initOldLayout = "live";
-            initPlaced = {1};
-            initTested = {1};
-            initCur = 1;
-            break;
-        case WalkFault::SkipMigration:
-            initOldLayout = "cold";
-            initPlaced = {1};
-            initTested = {1};
-            initCur = 1;
-            break;
         case WalkFault::ServeUntested:
-            initOldLayout = "none";
             initPlaced = {1};
             initTested = {1};
             initCur = 1;
             break;
         case WalkFault::NoHandoverLock:
-            initOldLayout = "none";
             initPlaced = {1, 2};
             initTested = {1, 2};
             initCur = 1;
@@ -795,7 +750,6 @@ int main(int argc, char** argv) {
             break;
         case WalkFault::BlindRollback:
         case WalkFault::SpinOnFormatRefusal:
-            initOldLayout = "none";
             initPlaced = {1, 3};
             initTested = {1, 3};
             initCur = 1;
@@ -803,7 +757,6 @@ int main(int argc, char** argv) {
             format5Writers = {3};
             break;
         case WalkFault::VersionOnlyRollback:
-            initOldLayout = "none";
             initPlaced = {1, 3};
             initTested = {1, 3};
             initCur = 1;
@@ -812,13 +765,11 @@ int main(int argc, char** argv) {
             break;
         case WalkFault::DrainCutsTurn:
         case WalkFault::DrainStops:
-            initOldLayout = "none";
             initPlaced = {1, 2};
             initTested = {1, 2};
             initCur = 1;
             break;
         case WalkFault::StopRestarts:
-            initOldLayout = "none";
             initPlaced = {1};
             initTested = {1};
             initCur = 1;
@@ -828,9 +779,9 @@ int main(int argc, char** argv) {
         }
     } else {
         // 4 rich cross-layer seeds:
-        //   seed 1: live old layout -> stop -> migrate -> place 2 (5/3) & 3 (startup-broken) -> supervise -> handover
+        //   seed 1: no current yet -> place 2 (5/3) & 3 (startup-broken) -> first current -> supervise -> handover
         //           with open turn -> format-5 compat write -> handover to 3 (startup rollback) -> user stop -> resume
-        //   seed 2: cold old layout -> supervise auto-migrates -> handover to 2 (late-broken) -> cut mid-handover ->
+        //   seed 2: supervise -> handover to 2 (late-broken) -> cut mid-handover ->
         //           resume -> post-start crashes -> rollback to 1 -> supervisor death & recovery
         //   seed 3: 1 (3/3) -> handover to 3 (5/5, late-broken, BEFORE writing format 5) -> post-start crashes roll
         //           back cleanly to 1 via Builds::rollbackTo -> handover to 2 (5/3) -> format-5 compat write ->
@@ -839,28 +790,24 @@ int main(int argc, char** argv) {
         //           Builds::rollbackTo refuses 1 -> supervisor shuns 1 without spinning and halts cleanly (exit 78)
         const std::uint64_t kind = (seed - 1) % 4;
         if (kind == 0) {
-            initOldLayout = "live";
             initPlaced = {1};
             initTested = {1};
             initCur = 0;
             startupBroken = {3};
             format5Writers = {2};
         } else if (kind == 1) {
-            initOldLayout = "cold";
             initPlaced = {1, 2};
             initTested = {1, 2};
             initCur = 1;
             lateBroken = {2};
             format5Writers = {2};
         } else if (kind == 2) {
-            initOldLayout = "none";
             initPlaced = {1, 2, 3};
             initTested = {1, 2, 3};
             initCur = 1;
             lateBroken = {3};
             format5Writers = {2};
         } else {
-            initOldLayout = "none";
             initPlaced = {1, 3};
             initTested = {1, 3};
             initCur = 1;
@@ -870,32 +817,6 @@ int main(int argc, char** argv) {
     }
 
     std::unique_ptr<store::Fs> obsFs = store::make_posix_fs();
-    bool oldLive = (initOldLayout == "live");
-    bool migrated = (initOldLayout == "none");
-
-    // Populate old ~/.nexus layout if requested (before touching serverDir/store!).
-    if (initOldLayout != "none") {
-        std::unique_ptr<store::Store> oldSt;
-        if (!store::Store::open(*obsFs, (topDir / "store").string(), {}, oldSt).is_ok()) {
-            die("cannot create initial old store");
-        }
-        store::Change mk;
-        mk.kind = store::Change::Kind::SetInfo;
-        mk.info.ai_name = "legacy-ai";
-        mk.info.harness = "claude";
-        store::Change app;
-        app.kind = store::Change::Kind::Append;
-        app.entry = store::Entry{1, "migrated-entry", true};
-        const store::Change batch[] = {mk, app};
-        if (!oldSt->commit(oldSt->next_session(), batch).is_ok()) {
-            die("cannot seed initial old store");
-        }
-        oldSt.reset();
-        const std::string drv = "{\"drivers\":[]}\n";
-        if (!obsFs->write_new((topDir / "drivers").string(), store::Bytes(drv.begin(), drv.end())).is_ok()) {
-            die("cannot seed old drivers");
-        }
-    }
 
     fs::create_directories(serverDir);
     fs::permissions(serverDir, fs::perms(0700));
@@ -953,11 +874,6 @@ int main(int argc, char** argv) {
         row.op = op;
         row.b = b;
         row.arg = arg;
-
-        const bool hasOldFiles = fs::exists(topDir / "store") || fs::exists(topDir / "drivers") ||
-                                 fs::exists(topDir / "config");
-        row.oldLayout = oldLive ? "live" : (hasOldFiles ? "cold" : "none");
-        row.migrated = migrated;
 
         // Read placed & tested & active directly from `<serverDir>/builds` on disk without observer fsyncs.
         for (int id = 1; id <= 3; ++id) {
@@ -1094,26 +1010,6 @@ int main(int argc, char** argv) {
         }
     };
 
-    auto doOldStop = [&]() {
-        oldLive = false;
-        snapshot("old_stop");
-    };
-
-    auto doMigrate = [&]() {
-        migration::Options mopts;
-        if (fault == WalkFault::IgnoreLiveOld) {
-            mopts.old_server_live = [] { return false; };
-        } else {
-            mopts.old_server_live = [&] { return oldLive; };
-        }
-        const store::Status ms = migration::migrateOldLayout(*obsFs, topDir.string(), serverDir.string(), mopts);
-        if (ms.is_ok()) {
-            migrated = true;
-            diskStoreDirty = true;
-        }
-        snapshot("migrate");
-    };
-
     auto doPlace = [&](int id, bool isTested) {
         builds::Builds bld(serverDir.string(), {});
         builds::Result br;
@@ -1148,44 +1044,11 @@ int main(int argc, char** argv) {
         supPlacement.reset();
         supFs.reset();
         supPc = "idle";
-        if (oldLive) {
-            if (fault == WalkFault::BlameBuildForLiveOld) {
-                supervision::SuperviseState st;
-                (void)supervision::loadEffectiveState(*obsFs, (serverDir / "supervise").string(), &st);
-                st.build = hashById[trace.back().cur];
-                st.crashes = maxRestarts;
-                st.halted = true;
-                (void)obsFs->private_dir((serverDir / "supervise").string());
-                (void)supervision::writeStateFile(*obsFs, (serverDir / "supervise").string(), st);
-                snapshot("sup_start");
-                return true;
-            }
-            if (fault == WalkFault::IgnoreLiveOld) {
-                migration::Options mopts;
-                mopts.old_server_live = [] { return false; };
-                if (migration::migrateOldLayout(*obsFs, topDir.string(), serverDir.string(), mopts).is_ok()) {
-                    migrated = true;
-                    diskStoreDirty = true;
-                }
-            } else {
-                // Clean refusal before touching supervise/state.
-                snapshot("sup_start");
-                return false;
-            }
-        } else if (trace.back().oldLayout == "cold" && fault != WalkFault::SkipMigration) {
-            migration::Options mopts;
-            mopts.old_server_live = [] { return false; };
-            if (!migration::migrateOldLayout(*obsFs, topDir.string(), serverDir.string(), mopts).is_ok()) {
-                die("supervise cold migration failed");
-            }
-            migrated = true;
-            diskStoreDirty = true;
-        }
 
         supFs = store::make_posix_fs();
         supPlacement = std::make_unique<WalkPlacement>(serverDir.string(), fault);
         supGate = std::make_unique<WalkHandoverGate>(*supFs, serverDir.string(), hoLocked);
-        supChild = std::make_unique<WalkChildPort>(liveSrv, serverDir.string(), topDir.string(), oldLive, idByHash,
+        supChild = std::make_unique<WalkChildPort>(liveSrv, serverDir.string(), idByHash,
                                                    hashById, startupBroken, fault);
 
         supervision::Options opts;
@@ -1297,7 +1160,7 @@ int main(int argc, char** argv) {
         hoFs.reset();
         hoFs = store::make_posix_fs();
         hoPlacement = std::make_unique<WalkPlacement>(serverDir.string(), fault);
-        hoServer = std::make_unique<WalkServerPort>(liveSrv, serverDir.string(), topDir.string(), oldLive, supLocked,
+        hoServer = std::make_unique<WalkServerPort>(liveSrv, serverDir.string(), supLocked,
                                                     supPc, idByHash, hashById, startupBroken, fault);
 
         handover::Options opts;
@@ -1350,7 +1213,7 @@ int main(int argc, char** argv) {
         hoFs.reset();
         hoFs = store::make_posix_fs();
         hoPlacement = std::make_unique<WalkPlacement>(serverDir.string(), fault);
-        hoServer = std::make_unique<WalkServerPort>(liveSrv, serverDir.string(), topDir.string(), oldLive, supLocked,
+        hoServer = std::make_unique<WalkServerPort>(liveSrv, serverDir.string(), supLocked,
                                                     supPc, idByHash, hashById, startupBroken, fault);
 
         handover::Options opts;
@@ -1494,16 +1357,6 @@ int main(int argc, char** argv) {
     // leaves the spec cleanly.
     if (fault != WalkFault::None) {
         switch (fault) {
-        case WalkFault::IgnoreLiveOld:
-            doMigrate();
-            break;
-        case WalkFault::BlameBuildForLiveOld:
-            startSupervisor();
-            break;
-        case WalkFault::SkipMigration:
-            startSupervisor();
-            stepSupCheck();
-            break;
         case WalkFault::ServeUntested:
             doPlace(2, false);
             startHandoverTo(2);
@@ -1597,15 +1450,6 @@ int main(int argc, char** argv) {
             const TraceRow cur = trace.back();
             std::vector<std::function<void()>> enabled;
 
-            if (cur.oldLayout == "live") {
-                enabled.push_back(doOldStop);
-                if (below(3) == 0) {
-                    enabled.push_back(doMigrate);
-                }
-            } else if (cur.oldLayout == "cold" && cur.srvState == "down") {
-                enabled.push_back(doMigrate);
-            }
-
             for (int b = 1; b <= 3; ++b) {
                 if (cur.placed.count(b) == 0) {
                     enabled.push_back([&, b]() { doPlace(b, true); });
@@ -1641,8 +1485,7 @@ int main(int argc, char** argv) {
             }
 
             // Start new handover when settled on a running/current build.
-            if (cur.hlock == "none" && cur.hstage == "none" && cur.cur != 0 && cur.oldLayout == "none" &&
-                cur.srvState != "exited") {
+            if (cur.hlock == "none" && cur.hstage == "none" && cur.cur != 0 && cur.srvState != "exited") {
                 for (int t : cur.tested) {
                     if (t == cur.cur) {
                         continue;
@@ -1685,7 +1528,7 @@ int main(int argc, char** argv) {
 
             // Supervisor actions.
             if (!cur.supLock && cur.cur != 0 && !cur.sstopped &&
-                (!cur.shalted || cur.sbuild != cur.cur || cur.explicitPick == cur.cur) && cur.oldLayout != "live") {
+                (!cur.shalted || cur.sbuild != cur.cur || cur.explicitPick == cur.cur)) {
                 enabled.push_back([&]() { (void)startSupervisor(); });
             }
             if (cur.supLock) {
@@ -1736,7 +1579,6 @@ int main(int argc, char** argv) {
     tla << "TInitPlaced == " << tlaIntSet(initPlaced) << "\n";
     tla << "TInitTested == " << tlaIntSet(initTested) << "\n";
     tla << "TInitCur == " << initCur << "\n";
-    tla << "TInitOldLayout == \"" << initOldLayout << "\"\n";
     tla << "TStartupBroken == " << tlaIntSet(startupBroken) << "\n";
     tla << "TLateBroken == " << tlaIntSet(lateBroken) << "\n";
     tla << "TFormat5Writers == " << tlaIntSet(format5Writers) << "\n";
@@ -1746,7 +1588,6 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < trace.size(); ++i) {
         const TraceRow& r = trace[i];
         tla << "  [op |-> \"" << r.op << "\", b |-> " << r.b << ", arg |-> " << r.arg
-            << ", oldLayout |-> \"" << r.oldLayout << "\", migrated |-> " << tlaBool(r.migrated)
             << ", placed |-> " << tlaIntSet(r.placed) << ", tested |-> " << tlaIntSet(r.tested)
             << ", cur |-> " << r.cur << ", prev |-> " << r.prev
             << ", hlock |-> \"" << r.hlock << "\""

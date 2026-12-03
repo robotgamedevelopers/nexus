@@ -21,7 +21,15 @@
 //
 //   credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | --faulty-stays | --faulty-sent |
 //                                          --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale |
-//                                          --faulty-blind | --faulty-reset]
+//                                          --faulty-blind | --faulty-reset | --faulty-modelout |
+//                                          --faulty-modelkept]
+//
+// And the model limit (Glenn, 2026-12-02): Fable's own limit on the Claude account, reported as the driver now reports
+// it (a model-limit error, or a usage-limit error while its own reading shows Fable alone used up, which the
+// supervisor takes as Fable's), the interrupted work held for a choice of model, the server's switch to Opus
+// (Hub::switchModelAfterLimit, as Drivers calls it once the hold is committed; sometimes not called, as with a policy
+// that says no), and the person's /model or /effort. --faulty-modelout plants the driver before the fix, which read
+// "Switch to another model to continue" as the account's usage limit; --faulty-modelkept a /model that kept the hold.
 //
 // Writes OutOfCreditsTraceData.tla: one record per step, the state after it. Each --faulty mode plants one of the bugs
 // OutOfCredits.tla's witnesses reproduce (a bubble per limit; the limit told in the transcript while out; the bubble
@@ -76,8 +84,9 @@ struct Rng {
 // comes.
 std::uint64_t gWall = 1796090000ull * 1000;
 
-Config config(const std::string& account, bool automatic) {
+Config config(const std::string& account, bool automatic, const std::string& model) {
     Config c;
+    c.model = model;            // the session's model, as Drivers gives it (setOptions)
     c.name = "ada";
     c.command = {"drv"};
     c.cwd = "/w";
@@ -130,7 +139,7 @@ struct Layer : sync::Responder {
 
 int main(int argc, char** argv) {
     bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
-    bool staleFault = false, blind = false, resetFault = false;
+    bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -143,12 +152,14 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-stale") == 0) staleFault = true;
         else if (std::strcmp(argv[i], "--faulty-blind") == 0) blind = true;
         else if (std::strcmp(argv[i], "--faulty-reset") == 0) resetFault = true;
+        else if (std::strcmp(argv[i], "--faulty-modelout") == 0) modelOutFault = true;
+        else if (std::strcmp(argv[i], "--faulty-modelkept") == 0) modelKeptFault = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
         std::fprintf(stderr, "usage: credits_walk <seed> <steps> <out.tla> [--faulty-stack | --faulty-said | "
             "--faulty-stays | --faulty-sent | --faulty-lost | --faulty-switch | --faulty-red | --faulty-stale | "
-            "--faulty-blind | --faulty-reset]\n");
+            "--faulty-blind | --faulty-reset | --faulty-modelout | --faulty-modelkept]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(args[0], nullptr, 10);
@@ -162,6 +173,7 @@ int main(int argc, char** argv) {
     Output o;
     std::string account = "first";
     bool automatic = false;
+    std::string model = "fable";       // the session's model (OutOfCredits' model)
     // The hub, over a store that outlives it: a restart makes it again, knowing nothing of any account's credits.
     sync::MemoryStore store;
     Layer layer;
@@ -176,6 +188,11 @@ int main(int argc, char** argv) {
             ensure.kind = sync::ActionKind::Ensure;
             ensure.aiName = "ada";
             if (!hub->apply(ensure, &why)) fail("ensure: " + why);
+            sync::Action fable;
+            fable.kind = sync::ActionKind::SetModel;
+            fable.session = store.ids().front();
+            fable.text = "fable";
+            if (!hub->apply(fable, &why)) fail("the first model: " + why);
         }
         // first is a verified Claude subscription, whose usage is looked up at a switch; second is a Grok one, which
         // has no lookup and shows only what its own turns said.
@@ -194,7 +211,7 @@ int main(int argc, char** argv) {
     };
     makeHub();
     std::optional<Supervisor> sup;
-    sup.emplace(config(account, automatic), sync::DriverState{}, now, &o);
+    sup.emplace(config(account, automatic, model), sync::DriverState{}, now, &o);
     // The lookups the walk, as the server, has in flight.
     std::set<std::string> inFlight;
     int asks = 0, refusedStarts = 0, reused = 0, resultsOut = 0, resultsHave = 0, resultsNone = 0, lateResults = 0,
@@ -205,8 +222,20 @@ int main(int argc, char** argv) {
         Supervisor::Snapshot snap = sup->snapshot();
         plant(snap);
         sup.reset();
-        sup.emplace(Supervisor::adopt(config(account, automatic), std::move(snap)));
+        sup.emplace(Supervisor::adopt(config(account, automatic, model), std::move(snap)));
     };
+    // A model limit's hold as the store has it: the supervisor's durable state committed when it changes, as Drivers
+    // commits it, so that the hub reads the hold the supervisor put on (Hub::set, Hub::switchModelAfterLimit).
+    const auto commitHold = [&] {
+        const sync::StoredSession* stored = store.find(sid);
+        if (stored->driver.modelLimitPending == sup->state().modelLimitPending) return;
+        if (!store.commit(sid, {sync::SessionChange{nullptr, {}, sup->state()}}, std::string(), 0, nullptr))
+            fail("the store did not take the supervisor's state");
+    };
+    // The times a model limit marked the account out of credits (OutOfCredits' modelOut).
+    unsigned modelOut = 0;
+    int modelLimits = 0, fableReadings = 0, autoSwitches = 0, modelChoices = 0, effortsHeld = 0, heldRestarts = 0,
+        heldStops = 0;
     // The newest reset time the harness gave since the account ran out (Unix seconds, 0: none): OutOfCredits' given.
     std::uint64_t givenAt = 0;
 
@@ -232,6 +261,7 @@ int main(int argc, char** argv) {
     // After each step, as the server's pass does: the supervisor's activity and credits to the hub, and the lookups
     // the hub handed over started, or answered at once as ones that could not start.
     const auto pass = [&] {
+        commitHold();
         hub->setActivity(sid, sup->shownActivity(), 0);
         hub->setCredits(sid, sup->credits());
         for (const std::string& name : hub->takeUsageAsked()) {
@@ -310,12 +340,14 @@ int main(int argc, char** argv) {
     const auto record = [&] {
         std::ostringstream r;
         r << "[credits |-> \"" << (sup->credits().out ? "out" : "have") << "\", held |-> " << flag(sup->creditsHeld())
-          << ", open |-> " << flag(running()) << ", errored |-> " << flag(sup->turnErrored() && !sup->limitErrored())
+          << ", open |-> " << flag(running()) << ", errored |-> "
+          << flag((sup->turnErrored() && !sup->limitErrored()) || sup->state().modelLimitPending)
           << ", bubbles |-> "
           << bubbles << ", said |-> " << told << ", sent |-> " << sent << ", reset |-> \""
           << resetName(sup->credits().resetAt) << "\", given |-> \"" << resetName(givenAt) << "\", account |-> \""
           << account << "\", outOn |-> \"" << outOn() << "\", blockedOn |-> \"" << blockedOn() << "\", look |-> \""
-          << look() << "\"" << hubRecord() << "]";
+          << look() << "\"" << hubRecord() << ", model |-> \"" << model << "\", pending |-> "
+          << flag(sup->state().modelLimitPending) << ", modelOut |-> " << modelOut << "]";
         return r.str();
     };
     // The hub told the driver layer the session's account (a person's switch, or the rotation): the supervisor takes
@@ -327,6 +359,10 @@ int main(int argc, char** argv) {
         const Supervisor::Snapshot before = sup->snapshot();
         account = info.account;
         automatic = info.autoAccount;
+        model = info.model;
+        // As Drivers::syncSlot gives them: the model and effort, a model choice the hub committed, then the account.
+        take(sup->setOptions(info.model, info.effort, now), wasOut);
+        sup->acceptModelChoice(store.find(sid)->driver);
         take(sup->setAccount(account, now, automatic), wasOut);
         // --faulty-switch: Supervisor::setAccount before the fix, which kept the old account's credits, the limit's
         // hold on starting and its red.
@@ -354,6 +390,8 @@ int main(int argc, char** argv) {
         const auto& s = sup->state();
         return s.openTurn == 0 && s.waiting.empty() && sup->phase() != Phase::Starting;
     };
+    // At rest with no work held by a model limit: a prompt or a switch of account would wait behind the hold.
+    const auto free = [&] { return idle() && !sup->state().modelLimitPending; };
 
     pass();
     std::vector<std::string> trace{record()};
@@ -363,10 +401,10 @@ int main(int argc, char** argv) {
         ++now;
         const std::uint64_t open = sup->state().openTurn;
         const bool wasOut = sup->credits().out;
-        switch (rng.below(16)) {
+        switch (rng.below(20)) {
             case 0: case 1:
                 // A prompt to an AI at rest opens a turn: its driver starts and says hello at once.
-                if (idle()) {
+                if (free()) {
                     take(sup->prompt("p" + std::to_string(k % 10), now), wasOut);
                     settle();
                 }
@@ -419,7 +457,7 @@ int main(int argc, char** argv) {
                 // A turn the person did not type: the harness's wake to an idle driver, or a prompt of the server's
                 // (a bus message, a goal reminder: Drivers passes person false). --faulty-sent: the server before the
                 // hold, which took the server's prompt as the person's.
-                if (idle()) {
+                if (free()) {
                     const bool heldBefore = sup->creditsHeld();
                     heldTries += heldBefore;
                     if (sup->phase() == Phase::Idle && rng.below(2) == 0) {
@@ -441,10 +479,10 @@ int main(int argc, char** argv) {
                 }
                 break;
             case 9: case 10: case 11:
-                // The session's account changes while nothing runs. The person's switch (/select, the arrows: pinned),
+                // The session's account changes while nothing runs. The person's switch (/select, the picker: pinned),
                 // the person's choice of Auto (the first signed-in account, which may be the one it is on), or the
                 // server's rotation of a session in Auto, which never goes to an account known to be out.
-                if (idle()) {
+                if (free()) {
                     const std::size_t kind = rng.below(6);
                     const bool otherOut = hub->creditChecks().known(other()).verdict == sync::CreditVerdict::Out;
                     const bool freshOut = hub->creditChecks().fresh(other(), gWall) && otherOut;
@@ -529,16 +567,103 @@ int main(int argc, char** argv) {
                 if (!resetFault) hub->creditsTick();
                 break;
             }
+            case 16: case 17: case 18:
+                // Fable's own limit on the Claude account, its other models' credits left (Glenn, 2026-12-02).
+                if (open != 0 && model == "fable" && account == "first") {
+                    if (modelOutFault) {
+                        // The driver before the fix: "You're out of usage credits. Switch to another model to
+                        // continue." read as the account's usage limit, with no reading of Fable's window.
+                        take(sup->message(Error{"out of usage credits", "wait", open, ErrorCode::UsageLimit}, now),
+                             wasOut);
+                        if (sup->phase() == Phase::Ending) take(sup->exited("exited with status 0", now), wasOut);
+                        else take(sup->message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, now), wasOut);
+                        take(sup->rotationExhausted(), wasOut);
+                        if (!wasOut) givenAt = 0;
+                        modelOut += sup->credits().out;
+                        bubbles = sup->credits().out ? 1 : 0;
+                        break;
+                    }
+                    if (rng.below(2) == 0) {
+                        // The driver's own reading: Fable's week used up, the account's week and short window not.
+                        take(sup->message(Quota{10080, 40, ""}, now), wasOut);
+                        take(sup->message(Quota{300, 10, ""}, now), wasOut);
+                        take(sup->message(Quota{10080, 100, "Fable"}, now), wasOut);
+                        take(sup->message(Error{"out of usage credits", "switch", open, ErrorCode::UsageLimit}, now),
+                             wasOut);
+                        ++fableReadings;
+                    } else {
+                        take(sup->message(Error{"out of usage credits", "switch", open, ErrorCode::ModelLimit}, now),
+                             wasOut);
+                    }
+                    if (sup->phase() == Phase::Ending) take(sup->exited("exited with status 0", now), wasOut);
+                    else take(sup->message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, now), wasOut);
+                    if (!sup->state().modelLimitPending) fail("a Fable limit did not hold the work for a model");
+                    ++modelLimits;
+                    commitHold();
+                    // Drivers, once the hold is committed: the policy's switch, or (as with a policy that says no)
+                    // none, and the choice stays the person's.
+                    if (rng.below(3) != 0) {
+                        // The hold is a state of its own (OutOfCredits' ModelLimit), then the server's switch
+                        // (AutoSwitch) is the next step.
+                        pass();
+                        trace.push_back(record());
+                        if (hub->switchModelAfterLimit(sid).empty()) fail("the server did not switch to Opus");
+                        ++autoSwitches;
+                        configure(wasOut);
+                        settle();
+                    }
+                }
+                break;
+            case 19:
+                // The person's /model to the other model, or /effort alone, while nothing runs.
+                if (idle()) {
+                    const bool heldBefore = sup->state().modelLimitPending;
+                    std::string why;
+                    if (rng.below(4) == 0) {
+                        sync::Action effort;
+                        effort.kind = sync::ActionKind::SetEffort;
+                        effort.session = sid;
+                        effort.text = rng.below(2) == 0 ? "high" : "medium";
+                        if (!hub->apply(effort, &why) && why.find("not changed") == std::string::npos)
+                            fail("/effort: " + why);
+                        configure(wasOut);
+                        effortsHeld += heldBefore && sup->state().modelLimitPending;
+                        if (heldBefore && !sup->state().modelLimitPending) fail("/effort ended a model limit's hold");
+                    } else if (modelKeptFault && heldBefore) {
+                        // The server before the fix kept the hold: the model changed under it.
+                        sync::SessionInfo info = store.find(sid)->info;
+                        info.model = model == "fable" ? "opus" : "fable";
+                        if (!store.commit(sid, {sync::infoChange(info)}, std::string(), 0, nullptr))
+                            fail("the store did not take the model");
+                        model = info.model;
+                        take(sup->setOptions(info.model, info.effort, now), wasOut);
+                    } else {
+                        sync::Action pick;
+                        pick.kind = sync::ActionKind::SetModel;
+                        pick.session = sid;
+                        pick.text = model == "fable" ? "opus" : "fable";
+                        if (!hub->apply(pick, &why)) fail("/model: " + why);
+                        configure(wasOut);
+                        modelChoices += heldBefore;
+                    }
+                    settle();
+                }
+                break;
             default:
                 if (open != 0) {
                     take(sup->stop(now), wasOut);
                     take(sup->message(Done{open, Outcome::Stopped, std::nullopt, std::nullopt}, now), wasOut);
+                } else if (idle() && sup->state().modelLimitPending && rng.below(3) == 0) {
+                    // The person stops the work a model limit holds.
+                    take(sup->stop(now), wasOut);
+                    ++heldStops;
                 } else if (idle() && rng.below(3) == 0) {
+                    heldRestarts += sup->state().modelLimitPending;
                     const sync::DriverState durable = sup->state();
                     sup.reset();
                     makeHub();
                     inFlight.clear();
-                    sup.emplace(config(account, automatic), durable, now, &o);
+                    sup.emplace(config(account, automatic, model), durable, now, &o);
                     settle();
                     bubbles = sup->credits().out ? 1 : 0;
                     ++restarts;
@@ -550,6 +675,8 @@ int main(int argc, char** argv) {
         trace.push_back(record());
         // A faulty walk stops once its bug shows: the counters stay within the spec's small bounds.
         const bool faulty = stack || said || stays || sentFault || lost || switchFault;
+        if (modelOutFault && modelOut > 0) break;
+        if (modelKeptFault && sup->state().modelLimitPending && model != "fable") break;
         if (faulty && (bubbles > 1 || told > 0 || sent > 0 || (bubbles > 0) != sup->credits().out ||
                        (sup->credits().out && (resetName(sup->credits().resetAt) != std::string(resetName(givenAt)) ||
                                                sup->credits().account != account)))) break;
@@ -564,7 +691,8 @@ int main(int argc, char** argv) {
         << (stack ? ", faulty-stack" : "") << (said ? ", faulty-said" : "") << (stays ? ", faulty-stays" : "")
         << (sentFault ? ", faulty-sent" : "") << (lost ? ", faulty-lost" : "")
         << (switchFault ? ", faulty-switch" : "") << (staleFault ? ", faulty-stale" : "")
-        << (blind ? ", faulty-blind" : "") << (resetFault ? ", faulty-reset" : "") << ".\n";
+        << (blind ? ", faulty-blind" : "") << (resetFault ? ", faulty-reset" : "")
+        << (modelOutFault ? ", faulty-modelout" : "") << (modelKeptFault ? ", faulty-modelkept" : "") << ".\n";
     out << "EXTENDS TLC\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
@@ -579,7 +707,18 @@ int main(int argc, char** argv) {
         "its bubble past the reuse time\n", personSwitches, reused, rotations,
         rotationsRefused, asks, refusedStarts, resultsOut, resultsHave, resultsNone, lateResults, painted, usages,
         knownResets, aged, keptPastReuse);
-    if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault) &&
+    std::printf("credits_walk: the model limit: %d Fable limits (%d by the driver's own reading), %d switched to Opus "
+        "by the server, %d by the person's /model, %d efforts that kept the hold, %d restarts and %d stops while held\n",
+        modelLimits, fableReadings, autoSwitches, modelChoices, effortsHeld, heldRestarts, heldStops);
+    const bool anyFault = stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind ||
+        resetFault || modelOutFault || modelKeptFault;
+    if (!anyFault && steps >= 500 && (modelLimits == 0 || fableReadings == 0 || autoSwitches == 0 ||
+            modelChoices == 0 || heldStops == 0)) {
+        std::fprintf(stderr, "credits_walk: the walk reached too little of the model limit\n");
+        return 1;
+    }
+    if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault ||
+          modelOutFault || modelKeptFault) &&
             steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
             resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
             knownResets == 0 || aged == 0 || keptPastReuse == 0)) {
@@ -588,7 +727,8 @@ int main(int argc, char** argv) {
     }
     // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset
     // time come checks too little: say so loudly.
-    if (!(stack || said || stays || sentFault || lost || switchFault) && steps >= 500 && (limits == 0 ||
+    if (!(stack || said || stays || sentFault || lost || switchFault || modelOutFault || modelKeptFault) &&
+            steps >= 500 && (limits == 0 ||
             outLimits == 0 || answers == 0 || restarts == 0 || heldTries == 0 || resets == 0 || kept == 0 ||
             switchesOut == 0 || blocked == 0)) {
         std::fprintf(stderr, "credits_walk: the walk reached too little (limits %d, while out %d, kept %d, answered "

@@ -30,9 +30,8 @@
 (* value.                                                                  *)
 (*                                                                         *)
 (* A second request for an account that has one open or held is refused   *)
-(* ("busy"). A request asked when no connected window can take one (none   *)
-(* connected, or only windows of a version before secret requests) is      *)
-(* refused ("no-client"). A server restart drops every open request with   *)
+(* ("busy"). A request asked when no window is connected is refused        *)
+(* ("no-client"). A server restart drops every open request with   *)
 (* no answer (its asker is gone with it), and loses every held value: the  *)
 (* one way a value that arrived is not stored unsaid (lost, and            *)
 (* docs/secrets.md says so). An account whose login is retired (it now     *)
@@ -54,7 +53,6 @@ EXTENDS Integers, FiniteSets
 
 CONSTANTS
     Clients,     \* the windows that may connect
-    OldClients,  \* those of a version before secret requests: never offered one
     Accounts,    \* the accounts a secret can be for
     Askers,      \* who may ask (an AI through its driver, the server's own sign-in)
     Values,      \* the secrets a person may type: opaque tokens
@@ -63,7 +61,7 @@ CONSTANTS
     MaxRestarts, \* how many times the server restarts in a behaviour
     MaxFailures  \* how many times the disk starts failing in a behaviour
 
-ASSUME OldClients \subseteq Clients /\ BadValues \subseteq Values /\ MaxRequests >= 1 /\ MaxRestarts >= 0 /\
+ASSUME BadValues \subseteq Values /\ MaxRequests >= 1 /\ MaxRestarts >= 0 /\
        MaxFailures >= 0
 
 VARIABLES
@@ -106,8 +104,7 @@ States == {"unused", "open", "holding", "stored", "refused", "expired", "dropped
 Reasons == {"none", "busy", "no-client", "cancelled", "timeout", "malformed"}
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
 
-Capable(c) == c \notin OldClients
-Takers == {c \in Clients : conn[c] /\ Capable(c)}
+Takers == {c \in Clients : conn[c]}
 OpenIds == {r \in Ids : req[r].st = "open"}
 HoldingIds == {r \in Ids : req[r].st = "holding"}
 \* What every window receives about the open requests: never a value.
@@ -178,7 +175,7 @@ Ask(a, acct) == AskWith(Busy, NoTaker, a, acct)
 \* view; otherwise it closes, and the oldest request in the view it has not answered opens in its place.
 \* V(c) is what the window receives (Pub); D(c, ids) the dialog it shows after, given the ids it received.
 SyncWith(V(_), D(_, _), c) ==
-    /\ conn[c] /\ Capable(c)
+    /\ conn[c]
     /\ LET v == V(c)
            d == D(c, {p.id : p \in v})
        IN /\ <<v, d>> # <<view[c], dialog[c]>>

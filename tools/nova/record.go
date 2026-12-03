@@ -111,3 +111,40 @@ func (f *startedFilter) flush() error {
 	f.head = nil
 	return err
 }
+
+// hintFilter passes the command's output on a line at a time, each with its nova-* hints as nexus_* calls
+// (capabilities.NexusHints), so a long play still streams line by line; flush passes on a last line with no newline.
+// A line longer than hintLine goes on as it is.
+type hintFilter struct {
+	to   io.Writer
+	line []byte
+}
+
+const hintLine = 64 << 10
+
+func (f *hintFilter) Write(p []byte) (int, error) {
+	f.line = append(f.line, p...)
+	for {
+		i := bytes.IndexByte(f.line, '\n')
+		if i < 0 {
+			break
+		}
+		if _, err := f.to.Write(capabilities.NexusHints(f.line[:i+1])); err != nil {
+			return len(p), err
+		}
+		f.line = f.line[i+1:]
+	}
+	if len(f.line) > hintLine {
+		_, err := f.to.Write(f.line)
+		f.line = nil
+		return len(p), err
+	}
+	return len(p), nil
+}
+
+func (f *hintFilter) flush() {
+	if len(f.line) > 0 {
+		_, _ = f.to.Write(capabilities.NexusHints(f.line))
+		f.line = nil
+	}
+}

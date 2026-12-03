@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // The record of the services the server runs, as services.json holds it: the sprint-run row is the one read.
@@ -246,7 +248,7 @@ func TestHookInFirstIsTheAIsToMake(t *testing.T) {
 		}
 		out := string(r.Output)
 		fix := `nexus_sprint {"action":"hook","args":["--role","` + c.role + `"]}`
-		for _, s := range []string{refusal, "Nexus did not hook you in", fix} {
+		for _, s := range []string{refusal, "nexus did not hook you in", fix} {
 			if !strings.Contains(out, s) {
 				t.Fatalf("%s as %s: output lacks %q:\n%s", c.verb, c.role, s, out)
 			}
@@ -460,7 +462,7 @@ func TestACoordinatorsVerbNeverHooksTheCallerInAsAWorker(t *testing.T) {
 	// A help that does not say who the verb is for hooks no one in either: the refusal and the AI's own fix.
 	f := &fake{answers: []result{asWorker, {Output: []byte("SPRINT REFUSED help: no verb hold\n"), Code: 1}}}
 	if r, _ := callWith(t, f, "stella", `{"action":"hold","args":["x"]}`); len(f.calls) != 2 || ranVerb(f, "hook") ||
-		!strings.HasPrefix(string(r.Output), string(asWorker.Output)) || !strings.Contains(string(r.Output), "Nexus did not hook you in") {
+		!strings.HasPrefix(string(r.Output), string(asWorker.Output)) || !strings.Contains(string(r.Output), "nexus did not hook you in") {
 		t.Fatalf("no who: %d runs, %q", len(f.calls), r.Output)
 	}
 }
@@ -540,5 +542,48 @@ func TestTheSecretsExecLineGoesToTheLogNotTheAI(t *testing.T) {
 	}
 	if log.String() != "SECRETS EXEC STARTING as=studio keys=3 cmd=nova-sprint\n" {
 		t.Fatalf("log %q", log.String())
+	}
+}
+
+// capOutput holds nova-sprint's output to the drivers' shared cap on every nexus_* result (64 KiB, the notice included),
+// cut between characters, with the drivers' notice word for word: so the driver passes it unchanged and the notice
+// carries nova-sprint's own full size.
+func TestOutputIsHeldToTheDriversSharedCap(t *testing.T) {
+	if kMaxOutput != 65536 {
+		t.Fatalf("kMaxOutput = %d, want the drivers' 65536", kMaxOutput)
+	}
+	for _, n := range []int{0, 10, kMaxOutput} {
+		in := bytes.Repeat([]byte("q"), n)
+		if got := capOutput(in); !bytes.Equal(got, in) {
+			t.Fatalf("output of %d bytes was changed", n)
+		}
+	}
+	got := capOutput(bytes.Repeat([]byte("a"), 1<<20))
+	notice := "\n\n[Result truncated: the full result is 1048576 bytes; only its start is shown, 64 KiB with this note. " +
+		`Name one record: action show with args [<name>]; for the queue, action queue with args ["--state", <state>] ` +
+		`or ["--json"] (nova-sprint help show, help queue).]`
+	if want := strings.Repeat("a", kMaxOutput-len(notice)) + notice; string(got) != want {
+		t.Fatalf("got %d bytes ending %q, want the exact notice", len(got), got[max(0, len(got)-300):])
+	}
+	for _, ch := range []string{"é", "€", "😀"} {
+		for shift := range 4 {
+			in := []byte(strings.Repeat("x", shift) + strings.Repeat(ch, kMaxOutput))
+			out := capOutput(in)
+			if len(out) > kMaxOutput || !utf8.Valid(out) || !bytes.Contains(out, []byte(fmt.Sprintf("full result is %d bytes", len(in)))) {
+				t.Fatalf("%s shift %d: %d bytes, valid %v", ch, shift, len(out), utf8.Valid(out))
+			}
+		}
+	}
+	// The drivers hold the same words (a change to one is a change to all three).
+	for _, f := range []string{"../../drivers/claude/src/result-cap.ts", "../../drivers/rpc/nexus_rpc/result_cap.py"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range strings.Fields(kNarrowing) {
+			if !strings.Contains(strings.ReplaceAll(string(b), `\"`, `"`), w) {
+				t.Fatalf("%s lacks %q of the sprint hint", f, w)
+			}
+		}
 	}
 }

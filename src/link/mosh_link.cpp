@@ -62,10 +62,9 @@ static sync::Sessions inFormat(sync::Sessions state, std::uint32_t format) {
     return state;
 }
 
-// The actions up, in the link's format too: framed from format 3, schema's tables from 4 (sync/actions.h).
-static sync::Actions actionsIn(std::uint64_t next, std::uint32_t format, bool trackClose = false) {
+// The actions up, as schema's tables (sync/actions.h).
+static sync::Actions actionsFrom(std::uint64_t next, bool trackClose = false) {
     sync::Actions actions(next);
-    actions.setFormat(format);
     if (trackClose) {
         actions.trackClose();
     }
@@ -84,7 +83,7 @@ struct ServerSession::Impl {
     bool stopping = false;
     Impl(const sync::Sessions& state, std::uint64_t applied, std::uint64_t next, std::uint32_t f,
          const std::string& address)
-        : format(f), initialMine(inFormat(sync::Sessions(), f)), initialRemote(actionsIn(next, f, true)),
+        : format(f), initialMine(inFormat(sync::Sessions(), f)), initialRemote(actionsFrom(next, true)),
           transport(initialMine, initialRemote, address.empty() ? nullptr : address.c_str(), nullptr),
           applier(applied), pacer(initialMine) {
         pacer.target(inFormat(state, format));
@@ -168,7 +167,7 @@ std::vector<sync::Action> ServerSession::take(std::string* problem) {
     // re-encoded from the actions it kept, where an unknown field is already gone and an unknown kind is Unknown,
     // which the hub counts and refuses with its reason (Hub::apply). What a later end sends that this build does not
     // know is counted and logged on the window's end only, for the state it receives.
-    const bool parsed = guarded([&] { actions = sync::Actions::parse(diff, impl_->format); }, problem);
+    const bool parsed = guarded([&] { actions = sync::Actions::parse(diff); }, problem);
     sync::wipeBytes(diff);  // it may hold a secret answer's value
     if (!parsed)
         return fresh;
@@ -242,7 +241,7 @@ struct ClientSession::Impl {
     std::uint64_t lastStateAt = 0;
     Impl(const std::string& key, const std::string& ip, const std::string& port, std::uint64_t next,
          std::uint32_t format)
-        : initialMine(actionsIn(next, format)), initialRemote(inFormat(sync::Sessions(), format)),
+        : initialMine(actionsFrom(next)), initialRemote(inFormat(sync::Sessions(), format)),
           transport(initialMine, initialRemote, key.c_str(), ip.c_str(), port.c_str()) {}
 };
 

@@ -6,7 +6,6 @@
 namespace nexus::server {
 
 inline constexpr std::size_t kBusInlineBytes = 4096;
-inline constexpr std::size_t kBusAttachmentBytes = 32 * 1024 * 1024; // same limit as nexus-receive
 
 struct BusBody {
     std::string displayBody; // synced to windows as the body of the sender's bubble
@@ -30,7 +29,15 @@ bool filteredBusRetained(int serverDirFd, const std::string& address, const std:
 
 // workspace is the receiving session's registered directory on this server, never a path from the bus.
 // Successful staging of the same (recipient, messageId) reuses the same durable attachment after a crash.
+// No body is refused for its size: one past kBusInlineBytes is copied into place from memory or from its staged file
+// (BusMessage::bodyFile), a buffer at a time.
+bool prepareBusBody(const std::string& workspace, const std::string& recipient, const BusMessage& message,
+                    BusBody& result, std::string& why);
 bool prepareBusBody(const std::string& workspace, const std::string& recipient, const std::string& messageId,
                     const std::string& body, BusBody& result, std::string& why);
+
+// The whole body in memory: the message's own, or its staged file read back. Only for the sprint's mail, which the
+// server sorts line by line (server/bus_sprint.h) and which is the sprint's own few lines.
+bool loadBusBody(const BusMessage& message, std::string& body, std::string& why);
 
 } // namespace nexus::server

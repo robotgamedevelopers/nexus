@@ -112,7 +112,7 @@ export function novaTools(getContext: () => NovaContext | undefined) {
         const context = getContext();
         if (!context) return {isError: true, content: [{type: 'text' as const, text: 'nova tools unavailable'}]};
         if (name === 'nexus_sandbox' && !context.sandbox)
-            return {isError: true, content: [{type: 'text' as const, text: 'This Nexus server has no packaged nexus-sandbox'}]};
+            return {isError: true, content: [{type: 'text' as const, text: 'This nexus server has no packaged nexus-sandbox'}]};
         return callNova(context, name, args, extra as CallExtra);
     };
     const fleet = tool('nexus_fleet', 'Run nova-fleet, the fleet\'s Ansible plays: every host change is a play. action is a nova-fleet verb (plays, show, check, rented, up, help) or a play\'s name (from plays); args are the rest of its command line, e.g. action health, args ["--check", "--", "-l", "hetzner2"]. The play\'s output streams back as it runs; the result is nova-fleet\'s exit (0 done, 1 the play failed, 2 could not run) and its output. plays, show, check, rented and help, with their own arguments, are every AI\'s; a play, up, commit-guard or other arguments need the admin mark or the fleet.run capability.', {

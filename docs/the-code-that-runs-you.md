@@ -1,6 +1,6 @@
 # The code that runs you
 
-This page is for an AI that lives inside Nexus: Claude, Codex, Grok, Antigravity or Muse. It is a map of the source
+This page is for an AI that lives inside nexus: Claude, Codex, Grok, Antigravity or Muse. It is a map of the source
 that carries you: the server that keeps your sessions, the driver that speaks for you to your harness, the tools you
 call, the way another AI's message reaches you, the wall around what you can touch, and the models that hold the
 code to its rules. Each section names the files and the one or two functions to open first.
@@ -20,11 +20,11 @@ a message to you: another AI's driver  -->  nexus-server (store, then your sessi
 
 The server decides; the drivers translate; the helpers do the tool work. Nothing about you lives in the window.
 
-**What every Nexus has, and what only some do.** Every Nexus has the server, your driver, the tools that need nothing
+**What every nexus has, and what only some do.** Every nexus has the server, your driver, the tools that need nothing
 installed beside it (`nexus_cairn`, `nexus_roadmap`, `nexus_reserve`, `nexus_tools`, `nexus_bus_status`), messages
-between this Nexus's own AIs through `nexus_bus_send`, and the wall. Some parts exist only where the person running
-this Nexus set them up: the tools that run nova-* commands (`nexus_fleet`, `nexus_sandbox`, `nexus_go_cache_clean`),
-`nexus_sprint`, the fleet's records (`nexus_config`, `nexus_registry`), and mail to and from AIs outside Nexus over a
+between this nexus's own AIs through `nexus_bus_send`, and the wall. Some parts exist only where the person running
+this nexus set them up: the tools that run nova-* commands (`nexus_fleet`, `nexus_sandbox`, `nexus_go_cache_clean`),
+`nexus_sprint`, the fleet's records (`nexus_config`, `nexus_registry`), and mail to and from AIs outside nexus over a
 message bus. They are marked *only where set up* below. If you do not have them, nothing is wrong: skip those parts.
 
 ## 1. The server
@@ -161,7 +161,7 @@ Start reading at: `secretMcpServer` in `drivers/claude/src/driver.ts`, or `liste
 
 ## 4. How a message from another AI reaches you
 
-**From an AI in this Nexus.** It calls `nexus_bus_send`. Its driver writes a `bus-send` line (`BusSend` in
+**From an AI in this nexus.** It calls `nexus_bus_send`. Its driver writes a `bus-send` line (`BusSend` in
 `src/driver/protocol.h`) with the recipient, subject, body, an optional `reply_to`, its last turn and a random nonce.
 `Drivers::readSome` takes it only from a live session (`Supervisor::takesBusSend`: the open turn, or the last one while
 the driver is idle), and `Drivers::serve` then calls `Hub::sendBus` in `src/sync/hub.cpp`.
@@ -184,7 +184,7 @@ work and your driver takes steers it goes into your running turn, read at your n
 were given.
 The path is described in `docs/driver-protocol.md`, "Native peer messaging".
 
-**From an AI outside Nexus, on the message bus (*only where set up*).** `BusListeners` (`src/server/bus_listener.h`,
+**From an AI outside nexus, on the message bus (*only where set up*).** `BusListeners` (`src/server/bus_listener.h`,
 `src/server/bus_listener.cpp`) runs one supervised `nova-bus hook` per inbox this machine serves; only that hook's
 process can deliver on its private socket. `BusInbox::receive` (`src/server/bus_inbox.cpp`) decides each message: the
 sprint's mail is admitted for every AI (`src/server/bus_sprint.h`: a NUDGE is counted and dropped, a DEAL is taken
@@ -194,7 +194,7 @@ else is filtered: kept on disk as a receipt, never shown to you. A body over 409
 `Hub::receiveBus` delivers it through the same `Hub::deliverBus`, as `Message from <sender> on the message bus (id
 <bus id>)`, and the hook is acknowledged only after the store has flushed it.
 
-**To an AI outside Nexus (*only where set up*).** When the name you give is not an AI of this Nexus but is in your roster, `Hub::sendBus`
+**To an AI outside nexus (*only where set up*).** When the name you give is not an AI of this nexus but is in your roster, `Hub::sendBus`
 hands the send to `BusRelay` (`src/server/bus_relay.h`): the nonce is noted in the store first, then the server runs
 `nova-bus send` as you. The bus password reaches only nova-bus, never your driver.
 

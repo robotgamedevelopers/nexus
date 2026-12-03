@@ -57,8 +57,8 @@
 #               reap, no-busy; turn_walk.py: ends-unanswered, interrupt-kills, tool-survives; child_agents_walk.py:
 #               zero-on-success, blind)
 #   SECWALK     optional, in place of WALK: tests/sync's secrets_walk; it is run first and writes
-#               SecretsTraceData.tla into WORK, with SEED and STEPS, FORMAT (3, 4 or 5, the windows' and actions'
-#               format; 3 unless given), and FAULTY one of store-late, echo, driver, driver-echo
+#               SecretsTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of store-late, echo, driver, driver-echo,
+#               retire-silent
 #   SIGNWALK    optional, in place of WALK: tests/sync's signin_walk; it is run first and writes
 #               SignInTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of claim, callback, stray
 #   PASTEWALK   optional, in place of WALK: tests/sync's signin_paste_walk; it is run first and writes
@@ -71,17 +71,22 @@
 #               RelayLifeTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of resend, early-end, ack-delivered
 #   OVERLAYWALK optional, in place of WALK: tests/model's overlay_walk program; it is run first and writes
 #               OverlayTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of hide-unkeyed, hotkey-hides,
-#               strand
+#               strand, switch-kept
 #   LOCKWALK    optional, in place of WALK: tests/model's lock_walk program; it is run first and writes
 #               ClientLockTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of stale, draw, idle
 #   TSWALK      optional, in place of WALK: the Tailscale shim's lifecycle module (src/tailscale/lifecycle), whose walk
 #               (./walk) runs under GO, offline, with the local toolchain (the module needs no other); it is run
 #               first and writes TailscaleTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of ready, url,
 #               close, table, down, stale, sticky
-#   GO          with TSWALK or SPRINTWALK: a go command, 1.21 or newer (SPRINTWALK: 1.23)
+#   GO          with TSWALK or SPRINTWALK: a go command, 1.21 or newer (SPRINTWALK: 1.23); with CONFIGWALK, the one
+#               tools/config builds with
 #   SPRINTWALK  optional, in place of WALK: tools/sprint, whose walk (walk_test.go TestTraceWalk) runs under GO, offline;
 #               it is run first and writes SprintHookTraceData.tla into WORK, with SEED and STEPS, and FAULTY autohook
-#               for the helper before 2026-12-01, which hooked the AI in on its own
+#               for the helper before 2026-12-01, which hooked the AI in on its own, or norehook for the server
+#               before 2026-12-01, which lost the AI's own hook with every new bus hook
+#   CONFIGWALK  optional, in place of WALK: the config helper's module (tools/config), whose store walk (journalWalk,
+#               local_walk_test.go: TestJournalWalk) runs under GO as a test, offline, with the local toolchain; it is
+#               run first and writes ConfigJournalTraceData.tla into WORK, with SEED and STEPS
 #   READYWALK   optional, in place of WALK: tests/model's readiness_walk; it is run first and writes
 #               AIReadinessTraceData.tla into WORK, with SEED and STEPS, and FAULTY stale for the book that takes a
 #               verdict whatever generation its check started at, or timed for the book whose every recheck reaches
@@ -297,8 +302,8 @@ elseif(DEFINED SPRINTWALK AND NOT "${SPRINTWALK}" STREQUAL "")
         message(FATAL_ERROR "No go on PATH or in ~/sdk/bin when this build was configured. nexus_sprint's trace checks "
             "run its walk (tools/sprint walk_test.go) with Go 1.23 or newer: install it, configure again.")
     endif()
-    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "" AND NOT FAULTY STREQUAL "autohook")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not autohook")
+    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "" AND NOT FAULTY MATCHES "^(autohook|norehook)$")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not autohook or norehook")
     endif()
     # The module has no dependency: nothing is fetched, and the local Go builds it, with the user's own build cache.
     execute_process(
@@ -336,6 +341,26 @@ elseif(DEFINED TSWALK AND NOT "${TSWALK}" STREQUAL "")
     message("${walk_out}")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "the Tailscale lifecycle's walk failed (${walk_rc}): ${walk_out}")
+    endif()
+elseif(DEFINED CONFIGWALK AND NOT "${CONFIGWALK}" STREQUAL "")
+    if(NOT DEFINED GO OR "${GO}" STREQUAL "" OR GO MATCHES "NOTFOUND$")
+        message(FATAL_ERROR "No go on PATH or in ~/sdk/bin when this build was configured. The config store's trace "
+            "checks run its walk with the Go tools/config builds with (the fleet's sdk/bin has one): install it, "
+            "configure again.")
+    endif()
+    # The module's one dependency is the repository's own (tools/capabilities, a replace): nothing is fetched.
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E env GOTOOLCHAIN=local GOPROXY=off GOWORK=off GOENV=off GOFLAGS=-mod=mod
+            "NEXUS_CONFIG_TRACE=${WORK}/ConfigJournalTraceData.tla" "NEXUS_CONFIG_TRACE_SEED=${SEED}"
+            "NEXUS_CONFIG_TRACE_STEPS=${STEPS}" "${GO}" test -count=1 -run "^TestJournalWalk$" .
+        WORKING_DIRECTORY "${CONFIGWALK}"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "the config store's walk failed (${walk_rc}): ${walk_out}")
+    endif()
+    if(NOT EXISTS "${WORK}/ConfigJournalTraceData.tla")
+        message(FATAL_ERROR "the config store's walk wrote no ConfigJournalTraceData.tla into ${WORK}")
     endif()
 elseif(DEFINED CREDITWALK)
     execute_process(COMMAND "${CREDITWALK}" --credit-handoff "${CREDITMODE}" "${WORK}/CreditHandoffData.tla"
@@ -389,9 +414,6 @@ elseif(DEFINED SECWALK AND NOT "${SECWALK}" STREQUAL "")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
         message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not store-late, echo, driver, driver-echo or retire-silent")
-    endif()
-    if(DEFINED FORMAT AND NOT FORMAT STREQUAL "")
-        list(APPEND walk_args "--format" "${FORMAT}")
     endif()
     execute_process(COMMAND "${SECWALK}" ${walk_args} "${WORK}/SecretsTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
@@ -539,10 +561,11 @@ elseif(DEFINED LINKWALK AND NOT "${LINKWALK}" STREQUAL "")
     endif()
 elseif(DEFINED OVERLAYWALK AND NOT "${OVERLAYWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
-    if(FAULTY STREQUAL "hide-unkeyed" OR FAULTY STREQUAL "hotkey-hides" OR FAULTY STREQUAL "strand")
+    if(FAULTY STREQUAL "hide-unkeyed" OR FAULTY STREQUAL "hotkey-hides" OR FAULTY STREQUAL "strand" OR
+            FAULTY STREQUAL "switch-kept")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not hide-unkeyed, hotkey-hides or strand")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not hide-unkeyed, hotkey-hides, strand or switch-kept")
     endif()
     execute_process(COMMAND "${OVERLAYWALK}" ${walk_args} "${WORK}/OverlayTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)

@@ -8,7 +8,7 @@
 // test says (the spawn holds it). No process, socket, file or clock.
 //
 //   bus_sprint_test           runs every group
-//   bus_sprint_test <group>   runs one: admit sort takeref request taken desk
+//   bus_sprint_test <group>   runs one: admit sort takeref request taken desk rehook
 
 #include <cstdio>
 #include <cstring>
@@ -176,13 +176,13 @@ void testTaken() {
     // One refused: its refusal in its place, then the deal as the sprint wrote it.
     const std::string refused = "REFUSED take c2@1: the card is not in your hand; run: nova-sprint next --as bob";
     shown = sprintTaken("bob", m, exited(0, answer(m, taken1 + "\n" + refused)), 6);
-    CHECK(shown.starts_with(taken1 + "\n" + refused + "\n\nNexus could not take c2@1 for you: nova-sprint's answer is in "
+    CHECK(shown.starts_with(taken1 + "\n" + refused + "\n\nnexus could not take c2@1 for you: nova-sprint's answer is in "
                                                           "its place above."));
     CHECK(shown.ends_with("The deal as the sprint wrote it:\n" + d2));
     CHECK(!contains(shown, "could not take c1@2"));
     // One with no time left in wake: its line as the sprint wrote it, and why.
     shown = sprintTaken("bob", m, exited(0, answer(m, taken1 + "\n" + d2)), 6);
-    CHECK(shown.starts_with(taken1 + "\n" + d2 + "\n\nNexus could not take c2@1 for you: nova-sprint's wake had no "
+    CHECK(shown.starts_with(taken1 + "\n" + d2 + "\n\nnexus could not take c2@1 for you: nova-sprint's wake had no "
                                                      "time left for its take"));
     // Deals for another row are not this AI's to take: nothing is said of them.
     const BusMessage other = mail("6-0", "DEAL", dealLine("c5", "c5@1", "carol"));
@@ -190,7 +190,7 @@ void testTaken() {
     CHECK(shown == other.body);
     // The helper could not take it: the message as it came, and why.
     const auto whole = [&](const std::string& s) {
-        return s.starts_with(m.body + "\n\nNexus could not take this deal for you (") &&
+        return s.starts_with(m.body + "\n\nnexus could not take this deal for you (") &&
                s.ends_with("); take it with nexus_sprint, as it says.");
     };
     shown = sprintTaken("bob", m, exited(0, "something else\n"), 6);
@@ -323,14 +323,14 @@ void testDesk() {
     f.end();
     f.end();
     CHECK(desk.receive("bob", "/w/bob", deal9, &body) == SprintDesk::Step::Show);
-    CHECK(body.starts_with(deal9.body + "\n\nNexus could not take this deal for you (the take did not finish within 6 s"));
+    CHECK(body.starts_with(deal9.body + "\n\nnexus could not take this deal for you (the take did not finish within 6 s"));
     CHECK(contains(f.reports.back(), "which was ended at its deadline"));
 
     // No helper: the deal is shown at once, saying it was not taken.
     Fake none;
     SprintDesk bare = none.desk("");
     CHECK(bare.receive("bob", "/w/bob", deal8, &body) == SprintDesk::Step::Show);
-    CHECK(body.starts_with(deal8.body + "\n\nNexus could not take this deal for you (the sprint helper, nexus-sprint, "
+    CHECK(body.starts_with(deal8.body + "\n\nnexus could not take this deal for you (the sprint helper, nexus-sprint, "
                                         "could not be started)"));
     CHECK(none.commands.empty() && none.held.empty());
     // No thread for the take: the same.
@@ -341,6 +341,47 @@ void testDesk() {
     CHECK(contains(body, "could not be started") && full.taking("bob").empty());
 }
 
+// A new bus hook for an AI (its HOOK OK): the AI's rehook runs off the poll loop, as the server's own mode of the
+// helper, and what it said is logged when it ends (Emma and Stella, 2026-12-01: every server restart unhooked them).
+void testRehook() {
+    Fake f;
+    SprintDesk desk = f.desk();
+    desk.rehook("emma");
+    CHECK(f.held.size() == 1 && f.commands.empty() && f.reports.empty());
+    f.next = exited(0, "REHOOKED emma role=coordinator (its own hook, on the bus hook started again)\n",
+                    "SECRETS EXEC STARTING seat=s keys=1 command=nova-sprint\n");
+    f.end();
+    CHECK(f.commands.size() == 1 && f.commands[0].program == "/usr/bin/env");
+    CHECK((f.commands[0].arguments ==
+           std::vector<std::string>{"-i", "/b/nexus-sprint", "rehook", "emma", "/srv/services.json"}));
+    CHECK(f.inputs[0].empty() && f.deadlines[0] == SprintDesk::kRehookSeconds);
+    CHECK(f.reports.size() == 1 && contains(f.reports[0], "emma: its bus hook claimed the name again") &&
+          contains(f.reports[0], "which exited 0: REHOOKED emma role=coordinator"));
+    // Each claim runs its own rehook; one for another AI runs beside it, and a refusal is said with its status.
+    desk.rehook("emma");
+    desk.rehook("stella");
+    CHECK(f.held.size() == 2);
+    f.next = exited(1, "REHOOK REFUSED emma role=coordinator: SPRINT REFUSED hook: the sprint has a coordinator, rowan\n");
+    f.end();
+    CHECK(contains(f.reports.back(), "emma: its bus hook claimed the name again") &&
+          contains(f.reports.back(), "which exited 1: REHOOK REFUSED emma"));
+    f.next = exited(0, "REHOOK NONE stella: unhooked (role worker kept, no session)\n");
+    f.end();
+    CHECK(contains(f.reports.back(), "stella:") && contains(f.reports.back(), "REHOOK NONE stella"));
+    CHECK(f.commands.size() == 3 && f.commands[2].arguments[3] == "stella");
+
+    // No helper: nothing is run. No thread: said, and nothing is run.
+    Fake none;
+    SprintDesk bare = none.desk("");
+    bare.rehook("emma");
+    CHECK(none.held.empty() && none.commands.empty() && none.reports.empty());
+    Fake busy;
+    busy.failSpawn = true;
+    SprintDesk full = busy.desk();
+    full.rehook("emma");
+    CHECK(busy.commands.empty() && busy.reports.size() == 1 && contains(busy.reports[0], "could not be started"));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -349,7 +390,8 @@ int main(int argc, char** argv) {
         void (*run)();
     };
     const Group groups[] = {{"admit", testAdmit}, {"sort", testSort}, {"takeref", testTakeRef},
-                            {"request", testRequest}, {"taken", testTaken}, {"desk", testDesk}};
+                            {"request", testRequest}, {"taken", testTaken}, {"desk", testDesk},
+                            {"rehook", testRehook}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

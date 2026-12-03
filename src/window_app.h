@@ -89,6 +89,7 @@ struct AccountSurface {
     UiFonts fonts;
     UiScroll scroll;
     std::string clockText;
+    UiClockNames clockNames;    // the profile's clock names (clock: weekdays, months, am, pm), for dates the window words
     Chirp copyChirp{1600, 480, 32, 0.04f};
     Chirp tabChirp, confirmChirp, openChirp, closeChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
     Chirp nudgeChirp;   // an empty Enter that interrupts a working AI to read its queue (frame_host.cpp takeQueue)
@@ -99,6 +100,11 @@ struct AccountSurface {
     PromptStyle prompt;
     AccountMenuStyle accountMenu;   // the menu under an AI's tab (account_menu.h), from the policy's account_menu
     bool showTabs = true, reorderTabs = true, promptCommand = false;
+    // draft_commands_only: the answer reads the draft (ui.draft) only when its first character is "/" or whitespace;
+    // for any other draft it reads only that the draft is not empty. The window then asks again for a keystroke that
+    // changes such a draft only when the draft starts or stops being one (WindowApplication::update), so typing plain
+    // text never waits on the rules (Glenn, 2026-12-02: "every effect and sound should be triggered *immediately*").
+    bool draftCommandsOnly = false;
 };
 
 struct MessageCardStyle {
@@ -131,10 +137,18 @@ struct TranscriptStyle {
     float radius = style::kBubbleRadius;
     float pendingOutlineWidth = 3, sentOutlineWidth = 0, pendingDashSeconds = 2;
     float pendingTextPulse = 0.10f, pendingTextSeconds = 2.8f;
+    // The outline of every card that takes all input, the whole window's or its tab's (View modalOutline): this wide
+    // (modal_outline_width points before text scaling; 0 draws none), in the prompt caret's colour and pulse.
+    float modalOutlineWidth = 3;
+    float modalPulseSlowdown = 5;   // the modal outline breathes this many times slower than the caret
     bool idleAnimations = true;
     float batteryAnimationIdleSeconds = 0;
-    std::string goalLabel;
-    float goalOutlineWidth = 4, goalGap = 8, goalMaxHeightPercent = 25, goalMinHeight = 100;
+    // The active goal over the output area (Builder::goalOverlay): only its text, bold, in goal_ink, inside an outline in
+    // the prompt caret's lamp, padded by goal_padding, on goal_fill (the panel's fill when unset), at most
+    // goal_max_width_fraction of the area's width and goal_max_height_fraction of its height.
+    float goalOutlineWidth = 4, goalPadding = 8, goalMaxWidthFraction = 1.f / 3, goalMaxHeightFraction = 1.f / 3;
+    unsigned goalInk = 0xffffff;
+    std::optional<unsigned> goalFill;
     float captionPaddingX = style::kBubblePadX / 2, captionPaddingY = style::kToolGap, toolGap = style::kToolGap;
     bool toolChevron = false;
     float toolChevronSize = 16, toolChevronGap = 8;
@@ -167,12 +181,21 @@ struct TranscriptStyle {
         return false;
     }
     bool showTools = true;
+    // Tool lines the transcript always leaves out, by the start of their text (hidden_tool_prefixes): sub-agent and bus
+    // traffic, which the person reads as the replies and bus messages it makes.
+    std::vector<std::string> hiddenToolPrefixes{"Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"};
+    bool hidesTool(std::string_view text) const {
+        for (const auto& prefix : hiddenToolPrefixes)
+            if (text.starts_with(prefix)) return true;
+        return false;
+    }
     std::map<std::string, std::string, std::less<>> toolPrompts, toolPreviews;
     std::map<std::string, unsigned, std::less<>> toolInks;
     bool personBold = false;
     float glyphPeak = 1, glyphSeconds = 0.4f, glyphStagger = 0.055f;
     float personFlashPeak = 1, personFlashSeconds = 0.45f;
     float replyWidth = 100.0f / 1.5f;
+    float replyMeasure = 160.f; // characters; AI reply paragraphs and bullets share this line (reply_measure)
     std::optional<unsigned> scannerInk;
     float highlightEnergy = 2.5f, highlightSeconds = 4, flashSeconds = 0.22f;
     MotionCurve scannerCurve{{0, 0}, {0.5, 1}, {1, 0}};
@@ -180,7 +203,9 @@ struct TranscriptStyle {
     float scannerPause = 0.1f, scannerEase = 1.f / 30, scannerFade = 0.17f;
     float scannerGap = 0.15f * style::kU;
     float scannerSeconds = 1.5f, scannerPeak = 3, scannerPulseFloor = 0.12f;
-    float scannerNudgePeak = 1, scannerNudgeSeconds = 1.2f;     // the nudge's flash (scanner_glow.h ScannerNudge)
+    // The nudge's flash, its fade to dark, and the dark before the sweep restarts (scanner_glow.h ScannerNudge). The dark
+    // is the nudge sound's length: sounds.nudge duration_ms, 220 ms shipped.
+    float scannerNudgePeak = 1, scannerNudgeSeconds = 0.3f, scannerNudgeDarkSeconds = 0.055f;
     float scannerCountHold = 0.25f;     // a change of the agents working shows once it has held this long (ScannerCount)
     float listItemGapLines = 0.5f;
     float listGap = 0.4f; // em between a list marker and its text
@@ -188,6 +213,12 @@ struct TranscriptStyle {
     bool conversationPanel = true;
     bool operator==(const TranscriptStyle&) const = default;
 };
+
+// Pixel width of `chars` body-face characters. Those characters are about half the body size wide (view.cpp heightOf).
+inline float replyMeasurePx(float chars, float bodySize, float scale) {
+    const float n = chars < 1.f ? 1.f : chars;
+    return n * 0.5f * bodySize * scale;
+}
 
 // A transcript_style object, as the window policy gives it (docs/policy.md): false, with the reason, when malformed.
 bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why);
@@ -219,7 +250,12 @@ class WindowApplication {
 public:
     void update(policy::Host& host, const char* tab, const std::string& type, bool promptOpen, bool hasStatus,
                 std::size_t activeTab, std::size_t tabCount, const std::string& group = {}, SignInAccount account = {},
-                bool pickerOpen = false, LimitOffer offer = {}, const std::string& ui = "{}");
+                bool pickerOpen = false, LimitOffer offer = {}, const std::string& ui = "{}",
+                const char* platform = nullptr,    // the keyboard's platform; null: this build's (style.h)
+                // The active prompt's draft, put into ui as ui.draft. Given here and not in ui, a draft the last answer
+                // said it does not read (draftCommandsOnly) changes nothing the window asks the rules for: typing a
+                // plain character re-runs no Starlark. Absent: ui is used as given.
+                const std::string* draft = nullptr);
     std::vector<Shortcut> shortcuts;
     std::vector<Panel> panels;
     std::map<std::string, TabType> types;
@@ -243,7 +279,8 @@ public:
     std::string refused;
 
 private:
-    std::string lastContext_;
+    std::string lastContext_;   // the context as the cache sees it: a draft the rules do not read is only its class
+    bool draftCommandsOnly_ = false;    // the last answer used said draft_commands_only
     uint64_t generation_ = 0;
     std::optional<uint64_t> appliedGeneration_;
 };

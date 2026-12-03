@@ -107,8 +107,18 @@ public:
     // within 100 ms; else -1 (only its fds).
     int waitMs() const;
     bool running(const std::string& account) const { return procs_.count(account) != 0; }
+    // The policy's steps (policy/limits.h): the grace between SIGTERM and SIGKILL of a process ended, the helper's wait
+    // to say its line, and a replay's wait for an answer. Each applies from the next one begun.
+    void setTiming(std::uint64_t killGraceMs, std::uint64_t helperMs, std::uint64_t replayMs) {
+        killGraceMs_ = killGraceMs;
+        helperMs_ = helperMs;
+        replayMs_ = replayMs;
+    }
 
 private:
+    std::uint64_t killGraceMs_ = 2000;
+    std::uint64_t helperMs_ = 2000;
+    std::uint64_t replayMs_ = 5000;
     struct Proc {
         std::uint64_t id = 0;
         pid_t pid = -1;

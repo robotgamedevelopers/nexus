@@ -7,7 +7,7 @@
 // family or the address not there), where no browser can reach ::1 either. It feeds each connection's bytes to
 // sync::CallbackGate: any request that is not the one
 // callback (its path, its state) is answered "not found" and changes nothing; the one is answered with a plain page
-// ("Sign-in response received. Return to Nexus."), its query kept for the app thread to take, and the gate closes. Nothing
+// ("Sign-in response received. Return to nexus."), its query kept for the app thread to take, and the gate closes. Nothing
 // it reads is logged or kept past that: the connection's bytes are wiped, and the query lives in the gate until taken.
 //
 // Prax's net (pinned) connects but does not listen, so the sockets are POSIX's, and Winsock's on Windows. The frame

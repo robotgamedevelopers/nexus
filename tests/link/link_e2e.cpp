@@ -8,7 +8,8 @@
 //   link_e2e <nexus-server> <dir> roundtrip <host> <nexus-fake-driver>
 //       the window's own link thread (link/client.h) through ssh <host>: a prompt sent to one AI comes back with
 //       its reply from the AI's driver (the fake, named in <dir>/drivers), one queued to another shows queued;
-//       then the same from a window that states no state format (one from before formats), read in format 1;
+//       then a window that states no state format (one from before formats) is refused in the one line that says to
+//       update nexus, and stops trying;
 //       then the link shuts down and the server ends the session
 //   link_e2e <nexus-server> <dir> outage
 //       through a relay on loopback that the test can cut: prompts sent while the network is down for 8 s arrive once
@@ -301,17 +302,13 @@ int roundtrip(const std::string& binary, const std::string& dir, const std::stri
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n" + reply + reply));
     CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) +
         "\n"));
-    // A window of this build, then one that states no state format, as a window from before formats: the server
-    // answers it in format 1, which carries no activity and no tool line, so it reads the tool line as the AI's
-    // text, as such a window always has.
-    for (const std::uint32_t format : {sync::kStateFormat, std::uint32_t(0)}) {
-        const bool older = format == 0;
+    // A window of this build.
+    {
         Model model(kAIs, {"sprint"});
         sync::Mirror mirror;
         const auto start = Clock::now();
         link::ClientLink::Options options;
         options.bootstrap = server.bootstrap(host);
-        options.bootstrap.stateFormat = format;
         link::ClientLink link(options);
         link::ClientLink::Snapshot s;
         auto pump = [&] {
@@ -331,39 +328,51 @@ int roundtrip(const std::string& binary, const std::string& dir, const std::stri
         if (s.phase == sync::LinkPhase::Failed)
             std::fprintf(stderr, "link_e2e: %s\n", s.problem.c_str());
         CHECK(s.phase == sync::LinkPhase::Connected);
-        std::printf("%s window connected to %s in %.2f s\n", older ? "an older" : "this build's", host.c_str(),
+        std::printf("this build's window connected to %s in %.2f s\n", host.c_str(),
             seconds(start));
         const auto sent = Clock::now();
         for (const sync::Action& a : ensures()) {
             link.send(a);
         }
-        link.send(act(sync::ActionKind::Send, sid("ada"), older ? "hello from an older window" : "hello over mosh"));
-        if (!older) {
-            link.send(act(sync::ActionKind::Queue, sid("bo"), "for later"));
-        }
+        link.send(act(sync::ActionKind::Send, sid("ada"), "hello over mosh"));
+        link.send(act(sync::ActionKind::Queue, sid("bo"), "for later"));
         const std::size_t ada = tabOf(model, "ada");
         const std::size_t bo = tabOf(model, "bo");
-        const std::size_t want = older ? 6 : 3;
+        const std::size_t want = 3;
         CHECK(until([&] { return model.tab(ada).transcript.size() == want && model.tab(bo).queue.size() == 1; }));
         std::printf("round trip in %.3f s\n", seconds(sent));
         const std::vector<Entry>& t = model.tab(ada).transcript;
         CHECK(t.size() == want);
         if (t.size() == want) {
             CHECK(t[want - 3].kind == EntryKind::Person);
-            CHECK(t[want - 3].text == (older ? "hello from an older window" : "hello over mosh"));
+            CHECK(t[want - 3].text == "hello over mosh");
             CHECK(t[want - 2].kind == EntryKind::AI && t[want - 2].text == "hello back");
-            CHECK(t[want - 1].kind == (older ? EntryKind::AI : EntryKind::Tool));
+            CHECK(t[want - 1].kind == EntryKind::Tool);
             CHECK(t[want - 1].text == "Read: a file");
         }
-        // The AI is idle once its turn ends; a window of format 1 hears no activity, and reads idle.
+        // The AI is idle once its turn ends.
         const std::size_t adaId = model.tab(ada).id;
         CHECK(until([&] { const sync::Activity* a = mirror.activity(adaId); return a != nullptr &&
             *a == sync::Activity::Idle; }));
         CHECK(model.tab(bo).queue == std::vector<std::string>{"for later"});
         CHECK(model.tab(bo).transcript.empty());
-        CHECK(until([&] { return s.acknowledged && s.sent == (older ? 4u : 5u); }));
+        CHECK(until([&] { return s.acknowledged && s.sent == 5u; }));
         CHECK(sessionsAsMinted(s.sessions));
-    }   // each link shuts down at the end of its pass
+    }   // the link shuts down at the end of its block
+    // A window from before formats (it states none: format 1, below the server's floor of 6) is refused at once, in
+    // the one plain line that says to update nexus, and stops trying: only a new window can link (2026-12-01).
+    {
+        link::ClientLink::Options options;
+        options.bootstrap = server.bootstrap(host);
+        options.bootstrap.stateFormat = 0;
+        link::ClientLink link(options);
+        link::ClientLink::Snapshot s;
+        CHECK(waitFor([&] { link.poll(&s); return s.phase == sync::LinkPhase::Failed && s.refused; },
+            10 + options.bootstrap.timeoutSeconds + kStallSeconds));
+        CHECK(s.problem.find("This window is too old for nexus-server") == 0);
+        CHECK(s.problem.find("update nexus.") != std::string::npos && s.problem.find('\n') == std::string::npos);
+        std::printf("an older window refused: %s\n", s.problem.c_str());
+    }
     // Each session's UDP was bound on the address the window sent to, never on every interface: loopback for
     // localhost.
     std::ifstream logFile(dir + "/server.log");
@@ -373,10 +382,10 @@ int roundtrip(const std::string& binary, const std::string& dir, const std::stri
         for (std::size_t at = log.find(part); at != std::string::npos; at = log.find(part, at + 1)) ++n;
         return n;
     };
-    CHECK(count(" on UDP port ") == 2);
+    CHECK(count(" on UDP port ") == 1);    // the refused window made no session
     CHECK(log.find(" at ::,") == std::string::npos && log.find(" at 0.0.0.0,") == std::string::npos);
     if (host == "localhost")
-        CHECK(count(" at 127.0.0.1, ") == 2);
+        CHECK(count(" at 127.0.0.1, ") == 1);
     std::printf("roundtrip through %s: %s\n", host.c_str(), failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }
@@ -743,14 +752,14 @@ int soak(const std::string& binary, const std::string& dir, int clients, int pro
 
 // `nexus-server serve --dir <dir>` as this test's child, its output to the server's log, so the test can kill it; its
 // HOME is `dir`/home, as the bootstrap's is, never the machine's.
-pid_t startServe(const std::string& binary, const std::string& dir) {
+pid_t startServe(const std::string& binary, const std::string& dir, const std::string& verb = "serve") {
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
     const std::string log = dir + "/server.log";
     posix_spawn_file_actions_addopen(&files, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
     posix_spawn_file_actions_adddup2(&files, 1, 2);
-    std::vector<std::string> args = {binary, "serve", "--dir", dir};
+    std::vector<std::string> args = {binary, verb, "--dir", dir};
     std::vector<char*> argv;
     for (std::string& a : args)
         argv.push_back(a.data());
@@ -1116,7 +1125,7 @@ int secret(const std::string& binary, const std::string& dir, const std::string&
             std::fprintf(stderr, "link_e2e: %s\n", why.c_str());
             return 1;
         }
-        CHECK(connect.format >= sync::kSecretsFormat);
+        CHECK(connect.format >= sync::kMinPeer);
         w.session = std::make_unique<link::ClientSession>(connect.key, "127.0.0.1", connect.port, 1, connect.format);
     }
     std::vector<Window*> ws{&w};
@@ -1834,7 +1843,7 @@ int helperSignIn(const std::string& binary, const std::string& dir, const std::s
             logout.session = w.session->state().sessions().front()->id;
             logout.account = account;
             w.session->add(logout);
-            CHECK(until([&] { return needsSignIn() == true && notice("Signed out of " + account + " in Nexus."); }));
+            CHECK(until([&] { return needsSignIn() == true && notice("Signed out of " + account + " in nexus."); }));
             CHECK(!std::filesystem::exists(grant) && !std::filesystem::exists(receipt));
             CHECK(filesHolding(dir, harness->value).empty());
         }
@@ -2487,6 +2496,43 @@ int olderServer(const std::string& binary, const std::string& dir) {
 
 namespace {
 
+// install_rollback_supervised: the swap back's answer lost, as the studio's was on 2026-12-02 (the server's loop held
+// by its bus hooks' rehooks past the socket's 4 s timeout). Once the rollback has begun, a `swap` asked of the server
+// finds it held (SIGSTOP, to the server this test's supervisor started): the request is in its socket, its answer
+// never read, and the handover sees no answer. The server is let go (SIGCONT) 6 s later, past the next status probe's
+// timeout, so the handover finds its socket away while the process runs; then it takes the swap, as the studio's did.
+struct LostSwapAnswer final : server::handover::ServerPort {
+    std::unique_ptr<server::handover::ServerPort> inner;
+    std::atomic<bool>* rollingBack;
+    pid_t server;
+    std::thread* release;
+    LostSwapAnswer(std::unique_ptr<server::handover::ServerPort> in, std::atomic<bool>* rb, pid_t s, std::thread* rel)
+        : inner(std::move(in)), rollingBack(rb), server(s), release(rel) {}
+    store::Status probe(server::ServerSeen* out) override { return inner->probe(out); }
+    server::handover::DrainReply requestDrain(std::string* why) override { return inner->requestDrain(why); }
+    server::handover::SwapReply requestSwap(const std::string& hash, std::string* why) override {
+        if (!*rollingBack || release->joinable()) return inner->requestSwap(hash, why);
+        ::kill(server, SIGSTOP);
+        const server::handover::SwapReply reply = inner->requestSwap(hash, why);
+        std::fprintf(stderr, "link_e2e: the swap back asked of a held server: %s\n",
+                     reply == server::handover::SwapReply::Closed ? "no answer" : "answered");
+        const pid_t held = server;
+        *release = std::thread([held] {
+            std::this_thread::sleep_for(std::chrono::seconds(6));
+            ::kill(held, SIGCONT);
+        });
+        return reply;
+    }
+    bool starterReads(const std::string& hash, std::string* why) override { return inner->starterReads(hash, why); }
+    bool alive(pid_t p) override { return inner->alive(p); }
+    store::Status stop() override { return inner->stop(); }
+    server::handover::StartReply stepStart(const std::string& b, std::uint64_t e, std::uint64_t l, std::string* why) override {
+        return inner->stepStart(b, e, l, why);
+    }
+    void keepStarted() override { inner->keepStarted(); }
+    void abortStarted() override { inner->abortStarted(); }
+};
+
 // The service manager's job, for the test: this process, whose child the server is. A swap needs no start; a start
 // asked of it is refused and counted, so the run fails if install asks for one. Its supervisor keeps a swapped server,
 // or (keepsSwap false) is one from before the swap.
@@ -2496,6 +2542,10 @@ namespace {
 struct ThisProcessJob final : server::install::Manager {
     int starts = 0;
     bool keepsSwap = true;
+    // install_rollback_supervised: the job's process is a real `nexus-server supervise` of the build before, this
+    // test's child, whose child the server is (as the studio's launch agent's was); whether it keeps a swap is read off
+    // its build, as install reads a real job's.
+    pid_t supervisorPid = 0;
     std::string serves;   // the server directory a start serves, or empty: a start is refused
     std::atomic<pid_t> started{0};
     std::atomic<int> resumed{-1};   // the resume's exit
@@ -2504,6 +2554,9 @@ struct ThisProcessJob final : server::install::Manager {
         if (supervisor.joinable()) supervisor.join();
     }
     std::optional<server::install::Job> find(std::string*) override {
+        if (supervisorPid > 0) {
+            return server::install::Job{"test", "this test's supervisor", true, true, supervisorPid, std::nullopt};
+        }
         server::install::Job j{"test", "this test's process", true, true, ::getpid(), keepsSwap};
         return j;
     }
@@ -2616,8 +2669,14 @@ bool handoverFree(const std::string& dir) {
 // passes. The server before ends with 75 (a handover's stop), nothing says it swapped, and the person's entries in the
 // transcript are still only the one prompt. Before the fix --interrupt asked a swap, and the swap rested on the running
 // build reading the target (the studio, 2026-11-30: it could not, refused, and a supervisor of that build halted).
+//
+// `idle` (install_swap_idle; the studio, 2026-12-02): bo's driver is running and idle at the swap, as aurora's was
+// (her account at its usage limit), while ada's turn is open. The build swapped to retires bo's adopted driver at
+// once, at its idle point (Supervisor::retireStale), as it must; the confirm takes that driver as carried through
+// (the server's `processes` names it retired at idle), and the install keeps the swap. Before the fix the confirm
+// read bo's driver as one that "did not go on through the swap" and rolled the install back.
 int installSwap(const std::string& binary, const std::string& dir, const std::string& fake, bool stale,
-                bool interrupt = false) {
+                bool interrupt = false, bool idle = false, bool rollback = false) {
     Server stopper(binary, dir);
     CHECK(::mkdir(dir.c_str(), 0700) == 0);
     CHECK(::mkdir((dir + "/home").c_str(), 0700) == 0);
@@ -2654,8 +2713,16 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
         "send\nrecord-send " + sent + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + firstHalf + "\"\nawait-file " +
-        goOn + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
-    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) + "\n"));
+        goOn + "\nstream " + std::string(longTurn ? "100" : "150") + " \"" + secondHalf + "\"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
+        // bo's prompt (idle): answered at once, the driver left running and idle.
+        "prompt hi\nstream 0 \"hello \"\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"));
+    std::string boLine;
+    if (idle) {
+        std::filesystem::create_directories(dir + "/work-bo");
+        boLine = "ai bo fake " + dir + "/work-bo\n";
+    }
+    CHECK(writeFile(dir + "/drivers", "driver fake " + fake + " --script " + dir + "/ada.script\nai ada fake " + aiDir(dir) + "\n" +
+                                          boLine));
     const std::string services = dir + "/services.json";
     CHECK(writeFile(services,
         "{\"version\": 1, \"services\": [{\"name\": \"board\", \"owner\": \"nexus-server\", \"enabled\": true, "
@@ -2666,11 +2733,22 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     // config says (docs/builds.md, retire-at-idle).
     CHECK(writeFile(dir + "/config", "retire-at-idle fake\n"));
 
-    const pid_t pid = startServe(dir + "/current/bin/nexus-server", dir);
-    CHECK(pid > 0);
+    // rollback: a real supervisor of the first build, as the service manager's job runs one, starts the server as its
+    // child; otherwise the server is this test's child.
+    const pid_t supervisor = rollback ? startServe(dir + "/current/bin/nexus-server", dir, "supervise") : 0;
+    const pid_t served = rollback ? 0 : startServe(dir + "/current/bin/nexus-server", dir);
+    CHECK(rollback ? supervisor > 0 : served > 0);
     CHECK(waitFor([&] { return answering(dir); }, kStallSeconds));
     if (failures != 0) return 1;
     std::unique_ptr<server::install::Control> control = server::install::makeControl(dir);
+    pid_t pid = served;
+    if (rollback) {
+        server::ServerSeen first;
+        CHECK(control->status(&first).is_ok() && first.serving && first.pid > 0);
+        pid = first.pid;
+        CHECK(server::install::makeOs()->parent(pid) == supervisor);
+        if (failures != 0) return 1;
+    }
 
     // The window's own link thread, as the app runs it: the swap ends its link session with the old image (a link is
     // not carried across the exec), and it reconnects to the same process by itself, as after any takeover.
@@ -2706,6 +2784,23 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         return 1;
     }
     for (const sync::Action& a : ensures()) link.send(a);
+    auto boText = [&] {
+        std::string out;
+        if (const sync::SessionView* v = s.sessions.find(sid("bo"))) {
+            for (const sync::EntryRef& e : v->entries)
+                if (e->kind == EntryKind::AI) out += e->text;
+        }
+        return out;
+    };
+    auto boIdle = [&] {
+        const sync::SessionView* v = s.sessions.find(sid("bo"));
+        return v != nullptr && v->activity == sync::Activity::Idle;
+    };
+    if (idle) {
+        // bo answers one prompt, and its driver stays, idle, as aurora's did on the studio.
+        link.send(act(sync::ActionKind::Send, sid("bo"), "hi"));
+        CHECK(until([&] { return boText() == "hello " && boIdle(); }));
+    }
     link.send(act(sync::ActionKind::Send, sid("ada"), "go"));
     // The turn open, a few words in.
     CHECK(until([&] { return adaText().find("w3 ") != std::string::npos; }));
@@ -2715,8 +2810,10 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     std::string why;
     CHECK(control->processes(&before, &known, &why));
     CHECK(before.pid == pid && before.drivers.count(sid("ada")) == 1 && before.services.count("board") == 1);
+    CHECK(before.drivers.count(sid("bo")) == (idle ? 1u : 0u));
     if (failures != 0) return 1;
     const pid_t driver = before.drivers.at(sid("ada"));
+    const pid_t boDriver = idle ? before.drivers.at(sid("bo")) : 0;
     const pid_t board = before.services.at("board");
 
     // The supervisor from before the swap (stale), on a thread of its own while the install runs and after.
@@ -2754,6 +2851,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     ::setenv("HOME", (dir + "/home").c_str(), 1);
     ThisProcessJob job;
     job.keepsSwap = !stale;
+    job.supervisorPid = supervisor;
     if (interrupt) job.serves = dir;
     // The server before is this process's child: reaped when it ends, with its status.
     std::atomic<int> beforeExit{-1};
@@ -2764,6 +2862,8 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     });
     server::install::Result result;
     std::atomic<bool> installed{false};
+    std::atomic<bool> rollingBack{false};
+    std::thread released;   // lets the held server go (rollback)
     int rc = -1;
     std::thread installer([&] {
         // The server is this test's child: the session it must run in is this test's (no login session under ssh
@@ -2771,6 +2871,25 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         server::install::Options options;
         options.session = server::install::thisSession();
         options.interrupt = interrupt;
+        // NEXUS_E2E_PLANT=retired-lost plants the confirm before 2026-12-02 (install.h Fault::RetiredLost), so a run
+        // by hand shows install_swap_idle red without the fix: the swap rolled back over bo's retired driver.
+        if (const char* plant = std::getenv("NEXUS_E2E_PLANT"); plant != nullptr && std::string(plant) == "retired-lost") {
+            options.fault = server::install::Fault::RetiredLost;
+        }
+        // install_rollback_supervised forces the rollback the studio's install took on 2026-12-02 the same way: the
+        // confirm before #704 reads bo's driver, retired at idle by the target, as lost.
+        if (rollback) {
+            options.fault = server::install::Fault::RetiredLost;
+            options.hook = [&rollingBack](const std::string& event) {
+                std::fprintf(stderr, "link_e2e: install: %s\n", event.c_str());
+                std::fflush(stderr);
+                if (event == "rollback") rollingBack = true;
+            };
+            options.wrap_server = [&](std::unique_ptr<server::handover::ServerPort> inner)
+                -> std::unique_ptr<server::handover::ServerPort> {
+                return std::make_unique<LostSwapAnswer>(std::move(inner), &rollingBack, pid, &released);
+            };
+        }
         rc = server::install::installPlaced(dir, dir + "/home", hashB, job, result, options);
         installed = true;
     });
@@ -2779,6 +2898,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     installer.join();
+    if (released.joinable()) released.join();
     // Swapped, its turn still open: `nexus-server stale` names the adopted driver and why it is kept.
     if (!interrupt && rc == server::install::kExitOk &&
         readFile(dir + "/server.log").find("swapped from " + hashA) != std::string::npos) {
@@ -2820,6 +2940,49 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
         return failures == 0 ? 0 : 1;
     }
     reaper.join();
+    if (rollback) {
+        // Rolled back by a swap: the same server process serves the first build again, under the same supervisor,
+        // which was never ended; the job was never asked to start anything; ada's turn, open through both swaps, goes
+        // on to its done with every word, sent once, and nothing in the log says a turn was cut.
+        watching = false;
+        staleSupervisor.join();
+        const bool supervisorAlive = ::kill(supervisor, 0) == 0;
+        std::printf("install exit %d, the job asked to start %d times, its supervisor %s\n", rc, job.starts,
+                    supervisorAlive ? "still running" : "ended");
+        CHECK(rc == server::install::kExitRolledBack);
+        CHECK(job.starts == 0);
+        CHECK(supervisorAlive);
+        CHECK(rollingBack);
+        bool saidRolledBack = false;
+        for (const std::string& line : result.out) saidRolledBack = saidRolledBack || line.find("rolled back to " + hashA) == 0;
+        CHECK(saidRolledBack);
+        server::ServerSeen seen;
+        CHECK(control->status(&seen).is_ok() && seen.serving && seen.build == hashA && seen.pid == pid);
+        server::install::Processes after;
+        CHECK(control->processes(&after, &known, &why));
+        CHECK(after.pid == pid && after.drivers.count(sid("ada")) == 1 && after.drivers.at(sid("ada")) == driver);
+        CHECK(after.services.count("board") == 1 && after.services.at("board") == board);
+        CHECK(until([&] {
+            const sync::SessionView* v = adaView();
+            return v != nullptr && adaText().find(lastWord) != std::string::npos && v->activity == sync::Activity::Idle;
+        }));
+        CHECK(adaText() == words);
+        CHECK(::kill(pid, 0) == 0 && ::kill(supervisor, 0) == 0);
+        const std::string sentText = readFile(sent);
+        CHECK(count(sentText, "send ") == 1 && count(sentText, "\ngo\n") == 1);
+        const std::string log = readFile(dir + "/server.log");
+        CHECK(log.find("swapped from " + hashA) != std::string::npos && log.find("swapped from " + hashB) != std::string::npos);
+        CHECK(log.find("turn cut short") == std::string::npos);
+        // The supervisor this test started ends with its server: stopped, then waited for (only that process).
+        (void)runCommand(Command{binary, {"stop", "--dir", dir}, "stop"}, 30);
+        int status = 0;
+        if (!waitFor([&] { return ::waitpid(supervisor, &status, WNOHANG) == supervisor; }, kStallSeconds)) {
+            ::kill(supervisor, SIGKILL);
+            (void)::waitpid(supervisor, &status, 0);
+        }
+        std::printf("install_rollback_supervised: %s\n", failures == 0 ? "ok" : "FAILED");
+        return failures == 0 ? 0 : 1;
+    }
     if (stale) {
         // Not swapped: drained, the turn outlasted the drain, deferred; the same process serves the first build.
         CHECK(rc == server::install::kExitDeferred);
@@ -2857,6 +3020,7 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     }
     watching = false;
     staleSupervisor.join();
+    std::printf("install exit %d, the job asked to start %d times\n", rc, job.starts);
     CHECK(rc == server::install::kExitOk);
     CHECK(job.starts == 0);
     bool saidSwapped = false;
@@ -2872,10 +3036,28 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     CHECK(after.drivers.count(sid("ada")) == 1 && after.drivers.at(sid("ada")) == driver);
     CHECK(after.services.count("board") == 1 && after.services.at("board") == board);
     CHECK(::kill(driver, 0) == 0 && ::kill(board, 0) == 0);
+    if (idle) {
+        // bo's adopted driver, idle at the swap, was retired at once by the build swapped to: the server says so, the
+        // install says so, and nothing was rolled back.
+        CHECK(after.drivers.count(sid("bo")) == 0);
+        CHECK(after.retired.count(sid("bo")) == 1 && after.retired.at(sid("bo")) == boDriver);
+        bool saidRetired = false;
+        for (const std::string& line : result.out) {
+            saidRetired = saidRetired || (line.find("1 idle driver of the build before retired at idle") != std::string::npos &&
+                                          line.find("session " + std::to_string(sid("bo"))) != std::string::npos);
+        }
+        CHECK(saidRetired);
+        const std::string boRetired = "driver " + std::to_string(boDriver) + " retired at idle: it runs build " + hashA +
+                                      ", the server " + hashB;
+        CHECK(readFile(dir + "/server.log").find(boRetired) != std::string::npos);
+        CHECK(readFile(dir + "/server.log").find("swapped from " + hashB) == std::string::npos);   // never rolled back
+        CHECK(waitFor([&] { return ::kill(boDriver, 0) != 0; }, kStallSeconds));
+    }
 
     // The turn was open at the swap, and goes on after it: every word, then its done (idle).
     const std::string log = readFile(dir + "/server.log");
-    const std::size_t swapped = log.find("swapped from " + hashA + ": 1 driver, 1 service adopted");
+    const std::size_t swapped =
+        log.find("swapped from " + hashA + ": " + std::string(idle ? "2 drivers" : "1 driver") + ", 1 service adopted");
     CHECK(swapped != std::string::npos);
     const std::string atSwap = adaText();
     std::printf("ada's turn when the install ended: %zu bytes shown\n", atSwap.size());
@@ -2894,7 +3076,8 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     const std::string finalLog = readFile(dir + "/server.log");
     if (swapped != std::string::npos) {
         // The driver echoes each line it reads into this log: the prompt's send, once, before the swap.
-        CHECK(count(finalLog.substr(0, swapped), "fake driver read: {\"kind\":\"send\"") == 1);
+        // (and bo's, idle, before it)
+        CHECK(count(finalLog.substr(0, swapped), "fake driver read: {\"kind\":\"send\"") == (idle ? 2u : 1u));
         const std::string afterSwap = finalLog.substr(swapped);
         CHECK(count(afterSwap, "fake driver read:") == 0);
         CHECK(afterSwap.find("interrupted") == std::string::npos && afterSwap.find("continue") == std::string::npos);
@@ -2956,10 +3139,22 @@ int installSwap(const std::string& binary, const std::string& dir, const std::st
     }
     CHECK((personsAfter == std::vector<std::string>{"go", "again"}));
     CHECK(noticesAfter == 0);
+    if (idle) {
+        // bo's next prompt starts a fresh driver of the second build, and nothing was shown for the retirement.
+        if (const sync::SessionView* v = s.sessions.find(sid("bo"))) {
+            for (const sync::EntryRef& e : v->entries) CHECK(e->kind != EntryKind::Notice);
+        }
+        link.send(act(sync::ActionKind::Send, sid("bo"), "hi"));
+        CHECK(until([&] { return boText() == "hello hello " && boIdle(); }));
+        server::install::Processes boFresh;
+        CHECK(control->processes(&boFresh, &known, &why));
+        CHECK(boFresh.drivers.count(sid("bo")) == 1 && boFresh.drivers.at(sid("bo")) != boDriver);
+        CHECK(readFile(dir + "/server.log").find("turn cut short") == std::string::npos);
+    }
     std::printf("ada's driver %d retired at idle; the fresh driver %d runs %s\n", static_cast<int>(driver),
                 fresh.drivers.count(sid("ada")) == 1 ? static_cast<int>(fresh.drivers.at(sid("ada"))) : -1, hashB.c_str());
 
-    std::printf("install_swap: %s\n", failures == 0 ? "ok" : "FAILED");
+    std::printf("%s: %s\n", idle ? "install_swap_idle" : "install_swap", failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;   // the link shuts down, then the Server stops the swapped server
 }
 
@@ -3008,6 +3203,12 @@ int main(int argc, char** argv) {
     if (argc == 5 && std::strcmp(argv[3], "install_swap") == 0) {
         return installSwap(argv[1], argv[2], argv[4], false);
     }
+    if (argc == 5 && std::strcmp(argv[3], "install_swap_idle") == 0) {
+        return installSwap(argv[1], argv[2], argv[4], false, false, true);
+    }
+    if (argc == 5 && std::strcmp(argv[3], "install_rollback_supervised") == 0) {
+        return installSwap(argv[1], argv[2], argv[4], false, false, true, true);
+    }
     if (argc == 5 && std::strcmp(argv[3], "install_stale_supervisor") == 0) {
         return installSwap(argv[1], argv[2], argv[4], true);
     }
@@ -3018,7 +3219,8 @@ int main(int argc, char** argv) {
                          "soak <clients> <prompts> | restart | older_server | flush <nexus-fake-driver> |\n"
                          "       secret <nexus-fake-driver> | AIs <nexus-fake-driver> | "
                          "signin <fake claude> [leaky] | helper-signin <python> <fixture> <provider> <fake vendor> | verified-claude <fake claude> | account-switch <fake claude> <fake driver> | takeover |\n"
-                         "       install_swap <nexus-fake-driver> | install_stale_supervisor <nexus-fake-driver> |\n"
+                         "       install_swap <nexus-fake-driver> | install_swap_idle <nexus-fake-driver> |\n"
+                         "       install_stale_supervisor <nexus-fake-driver> | install_rollback_supervised <nexus-fake-driver> |\n"
                          "       install_interrupt <nexus-fake-driver>\n"
                          "       link_e2e <nexus-server> stop <dir>...\n");
     return 2;

@@ -116,6 +116,46 @@ int fixture(const fs::path& dir, const std::string& mode, const char* arg) {
     return 0;
 }
 
+// A process group of the test's own (its leader sleeps), standing for a group the lease marker names: the service's own
+// from an earlier run, or a stranger's that took the same number after that one had ended.
+class Group {
+public:
+    Group() {
+        pid_ = ::fork();
+        require(pid_ >= 0, "could not fork a process group");
+        if (pid_ == 0) {
+            ::setpgid(0, 0);
+            ::sleep(15);  // a bounded lifetime even if the test breaks
+            ::_exit(0);
+        }
+        ::setpgid(pid_, pid_);
+    }
+    ~Group() { stop(); }
+    Group(const Group&) = delete;
+    Group& operator=(const Group&) = delete;
+    pid_t pid() const { return pid_; }
+    void stop() {
+        if (pid_ <= 0) return;
+        ::kill(pid_, SIGKILL);
+        while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
+        pid_ = -1;
+    }
+private:
+    pid_t pid_ = -1;
+};
+
+// Writes the service's lease marker as a helper killed before it could clear it would leave it.
+void markLease(const fs::path& dir, const std::string& marker) {
+    const auto lock = dir / "service-leases" / "fixture.lock";
+    fs::create_directories(lock.parent_path());
+    fs::permissions(lock.parent_path(), fs::perms::owner_all);
+    const int fd = ::open(lock.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    require(fd >= 0, "could not write the lease marker");
+    const bool wrote = ::write(fd, marker.data(), marker.size()) == static_cast<ssize_t>(marker.size());
+    ::close(fd);
+    require(wrote, "could not write the lease marker");
+}
+
 ManagedService spec(const std::string& self, const fs::path& dir, const std::string& mode) {
     ManagedService service;
     service.name = "fixture";
@@ -194,6 +234,11 @@ void scheduled(const std::string& self, const char* tracePath = nullptr) {
         return fixtureStopped(temp.path) && services.status().find(" waiting\n") != std::string::npos;
     }), "supervisor did not collect the completed service");
     sample("exit");
+    // The number the marker names is taken by a stranger's group, as after a helper killed before it cleared the
+    // marker and its group ended (audit SWAP-20): it is not the service's, and the next run starts as due.
+    Group stranger;
+    markLease(temp.path, std::to_string(stranger.pid()) + ":1");
+    sample("reuse");
     fs::remove(temp.path / "release");
     for (int i = 0; i < 8; ++i) pump(services, 69999);
     sample("observe");
@@ -210,6 +255,31 @@ void scheduled(const std::string& self, const char* tracePath = nullptr) {
         trace.close();
         require(!trace.fail(), "could not write trace file");
     }
+}
+
+// The service's own group from an earlier run, still present under its lease marker (audit SWAP-20): the service is
+// wedged, never started beside it, and says so in its status; once the group has ended, a reload starts it at once.
+void wedged(const std::string& self) {
+    Temp temp;
+    Group earlier;
+    markLease(temp.path, std::to_string(earlier.pid()));
+    ServiceProcesses services(self, temp.leasePath());
+    constexpr std::uint64_t now = 10000;
+    const auto service = spec(self, temp.path, "holding");
+    services.configure({service}, now);
+    require(eventually([&] { services.tick(now); return services.status() == "service fixture wedged\n"; }),
+            "a service behind its earlier group was not shown wedged");
+    for (int i = 0; i < 10; ++i) pump(services, now);
+    require(starts(temp.path) == 0 && services.status() == "service fixture wedged\n",
+            "a wedged service started beside its earlier group");
+    earlier.stop();
+    services.configure({service}, now);
+    require(eventually([&] { services.tick(now); return starts(temp.path) == 1; }),
+            "a reload did not start the service once its earlier group had ended");
+    require(eventually([&] { services.tick(now); return services.status() == "service fixture running\n"; }),
+            "the service started after its wedge was not shown running");
+    std::ofstream(temp.path / "release") << "done\n";
+    services.stop();
 }
 
 void scheduledHandoff(const std::string& self) {
@@ -317,6 +387,7 @@ int main(int argc, char** argv) {
         scheduled(self);
         scheduledHandoff(self);
         abruptExit(self);
+        wedged(self);
     } catch (const std::exception& error) {
         std::cerr << "service_process_functional: " << error.what() << '\n';
         return 1;
