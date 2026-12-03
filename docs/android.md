@@ -138,6 +138,18 @@ rate and ratio), its first frame (size and safe area), and whenever it cannot dr
 
 **What the tablet showed** (Samsung SM-X940, Mali-G1-Ultra, Android 16, 2026-12-03), and where each gap closed:
 
+**Sound.** The window's cues (hold, send, nudge, cancel and the rest of the `sounds` profile) take the path every
+client shares (`src/ui_sounds.h`): `main_android.cpp` attaches its View to `UiSounds`, and the voice
+(`src/ui_audio.cpp`) plays through Prax's AAudio output (`src/ui_audio_prax.cpp`, the fork's `android-audio` in the
+pin). Its stream is a sonification's (`AAUDIO_USAGE_ASSISTANCE_SONIFICATION`, `AAUDIO_CONTENT_TYPE_SONIFICATION`),
+shared at low latency, so a cue mixes with what other apps play and follows the ringer's volume and silent mode, as a
+keyboard's clicks do; when headphones come or go, Prax opens the stream again on the new device. The app asks for no
+permission: playback needs none. `libnexus.so` must hold the voice over AAudio after every link
+(`cmake/ui_audio_packaged.cmake`, `build_unit_ui_audio_packaged_android`), and `tools/android-apk.sh` reads the library
+back out of the signed APK and fails unless it holds the voice and links `libaaudio.so`. On the device, Prax's log
+tag `prax` says each stream it opens (`audio: AAudio stream open on device ...`), and `adb shell dumpsys
+media.audio_flinger` lists it while it plays.
+
 - Prax's Vulkan backend required `vertexPipelineStoresAndAtomics`, which this Mali lacks, so the window could not draw:
   the fork's `vulkan-vertex-stores-optional`, in the pin.
 - After the app went to the background and back, the window stayed black (Studio kept its swap chain over the destroyed
@@ -147,6 +159,8 @@ rate and ratio), its first frame (size and safe area), and whenever it cannot dr
 - The header drew its own clock beside the status bar's: none on Android (`DeviceFacts::systemShowsClock`).
 - The tablet took the phone's form: the form factor (above).
 - The soft keyboard never came up, and a finger's drag selected text: the keyboard and the finger's drag (above).
+- The window played no sound: Prax had no Android output, and the app never attached its View to the voice. Sound
+  (above).
 
 ## Tests
 
@@ -159,6 +173,9 @@ own arithmetic (its Android backend's `androidFrameInsets`, compiled from the pi
 in, with the input method over the taskbar, a cutout on one side and a hardware keyboard's room. `android_keys_unit` runs
 the input method's edits (`src/android_ime.h`) and the key codes they press through Prax's own Android key table
 (`android_input.cpp`, compiled from the pinned source) to nexus's queue and editing keys. `android_soft_keyboard_unit` runs when the soft keyboard comes up: only for a tap on the prompt.
+`android_sounds_unit` runs the app's sounds: the View attached to the shared path as `main_android.cpp` attaches it,
+and the hold, send, nudge and cancel reaching a fake voice on their press through Android's key codes, none while
+locked.
 `android_touch_pan_unit` runs
 a finger's taps, drags, flicks, coasts caught and cancels through `src/touch_pan.h`. The app
 itself is a shared library over Android's own loader, which qemu's user mode has not: it is built there and run on a

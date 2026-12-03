@@ -133,11 +133,16 @@ FetchContent_Declare(prax
     # (PrFontSystemBackend_Android, the default there), the system's fonts as /system/etc/fonts.xml lists them;
     # vulkan-vertex-stores-optional, so a GPU without vertexPipelineStoresAndAtomics (the SM-X940's Mali-G1-Ultra) still
     # draws; and studio-surface-change, a new swap chain when the window's surface changes (an Android app's resume).
+    # Then the Android app's sound (the fork's nexus-android, 51e5bfd2: aa58bc07 merged with android-audio, 7bbe5317,
+    # from ccc5fbb7, a branch of its own offered to Prax): android-audio, lib/audio's AAudio backend
+    # (PrAudioOutputBackend_AAudio), a sonification's stream (AAUDIO_USAGE_ASSISTANCE_SONIFICATION), shared at low
+    # latency, which mixes with other apps and follows the ringer and silent mode, and opens again on the new device
+    # when headphones come or go; the window's voice plays through it (src/ui_audio_prax.cpp).
     # rowan/hardware-keyboard's iOS pin (the fork's nexus-uikit-touch-3, 84f3f94d: prUiSetTouchPans and
     # PrAppFrame::hardwareKeyboard, which main_ios.cpp calls) is not in this one: the two merge with no conflict, and
     # the pin moves to that merge before both land. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/aa58bc073ee1b1e287fc89c67225cb22155c125b
-    URL_HASH SHA256=0d1253480a6dd06a5e21e8b95006f2bb22d80fca26b5d525d42c93e3a64c61c6
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/51e5bfd25916717ec3c7b949aafa25854587816c
+    URL_HASH SHA256=5640862cd86f7c251885bb1fd20ea9f983e305f1688c71a1c4ce469bbe301071
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)

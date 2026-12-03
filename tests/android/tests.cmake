@@ -96,6 +96,34 @@ target_link_libraries(android_touch_pan_unit PRIVATE nexus_touch_pan)
 add_test(NAME android_touch_pan_unit COMMAND android_touch_pan_unit)
 set_tests_properties(android_touch_pan_unit PROPERTIES LABELS "unit;android" TIMEOUT 30)
 
+# android_sounds_unit: the app's sounds (tests/android/sounds_unit.cpp): the window's View attached to the shared path
+# (src/ui_sounds.h) as main_android.cpp attaches it, and the hold, send, nudge and cancel of AGENTS.md ("Prompts and
+# sending") reaching the voice on their press through Android's own keys (Prax's androidKeyOf, compiled from the
+# pinned source); none while locked. The voice is the test's fake sink, in place of src/ui_audio.cpp. With the app's
+# window only, whose view it builds.
+if(TARGET nexus_android_frame)
+    add_executable(android_sounds_unit ${PROJECT_SOURCE_DIR}/tests/android/sounds_unit.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui_sounds.cpp)
+    target_compile_options(android_sounds_unit PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(android_sounds_unit PRIVATE nexus_android_frame nexus_android_view nexus_android_prax_input
+        nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue)
+    # A static program (cmake/android.cmake) over the app's libraries, which name Android's shared libraries (android,
+    # log, aaudio): the NDK has no static archive of them. Nothing this test reaches calls into them (the link drops
+    # unreached sections, and a call left unresolved fails it), so an empty archive of each name, made here in the
+    # build directory, stands where the linker looks.
+    set(android_static_names ${CMAKE_BINARY_DIR}/tests/android/static_names)
+    file(WRITE ${android_static_names}/empty.c "typedef int nexus_android_static_name;\n")
+    foreach(name android log aaudio)
+        add_library(android_static_${name} STATIC ${android_static_names}/empty.c)
+        set_target_properties(android_static_${name} PROPERTIES OUTPUT_NAME ${name}
+            ARCHIVE_OUTPUT_DIRECTORY ${android_static_names})
+        add_dependencies(android_sounds_unit android_static_${name})
+    endforeach()
+    target_link_directories(android_sounds_unit PRIVATE ${android_static_names})
+    add_test(NAME android_sounds_unit COMMAND android_sounds_unit)
+    set_tests_properties(android_sounds_unit PROPERTIES LABELS "unit;android" TIMEOUT 60)
+endif()
+
 # android_soft_keyboard_unit: when the soft keyboard comes up (src/soft_keyboard.h): only a tap on the prompt brings
 # it, with no hardware keyboard; never the app starting or coming back, nor a tab switch focusing the prompt.
 add_executable(android_soft_keyboard_unit ${PROJECT_SOURCE_DIR}/tests/android/soft_keyboard_unit.cpp)

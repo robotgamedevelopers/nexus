@@ -79,6 +79,7 @@
 #include "style.h"
 #include "tab_order.h"
 #include "touch_pan.h"
+#include "ui_sounds.h"
 #include "url_opener.h"
 #include "view.h"
 #include "window_app.h"
@@ -391,6 +392,7 @@ bool ownDirectory(const std::string& dir, std::string* why) {
 struct App {
     Model* model = nullptr;
     View view;
+    UiSounds sounds;    // the window's sounds, the path every client shares (ui_sounds.h)
     FrameTrace frameTrace;
     Look look;
     PrFontSet* fonts = nullptr;
@@ -762,6 +764,10 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
     a.host.model = &model;
     a.host.view = &a.view;
     a.host.hitch = &a.hitch;
+    // Every `sounds` cue through the voice, as on the desktop and iOS (ui_sounds.h), over Prax's AAudio output
+    // (ui_audio_prax.cpp); quiet while locked (View::chirp). A window that shows a state file plays them too, at the
+    // default, loud: it keeps no choices.
+    a.sounds.attach(a.view, [&a] { return a.host.soundScope(); });
     if (!args.state.empty()) {
         sync::Sessions held;
         std::string why;
@@ -796,6 +802,7 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
             };
             a.link = std::make_unique<link::ClientPort>(std::move(options));
             a.host.connect(a.link.get(), serverHost);
+            if (!a.home.empty()) a.sounds.keep(a.home, serverHost);    // each conversation's /quiet, for this server
         };
         a.linked = true;
         a.home = home;
