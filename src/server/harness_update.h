@@ -206,8 +206,9 @@ std::string programOf(const std::string& harness, const std::map<std::string, st
                       const std::string& configClaude, const std::function<std::string(const std::string&)>& which);
 
 // Whether the drivers can be held to the version before during an update: every `driver` and `primary-driver` line of
-// the harness names `program` as a word, which Drivers::pinPrograms replaces with its real file (a line that finds its
-// program itself, as the Claude driver did before it took --claude, cannot be held, and the update waits).
+// the harness names `program` as a word, which Drivers::pinPrograms replaces with its real file; or, for claude, names no
+// --claude at all (a drivers file from before setup wrote it), where Drivers::resolve adds `--claude <real file>` at each
+// start while the update runs. A line that finds its own program otherwise cannot be held, and the update waits.
 bool pinHolds(const std::string& harness, const std::string& program,
               const std::map<std::string, std::vector<std::string>>& drivers,
               const std::map<std::string, std::vector<std::string>>& primaryDrivers);
