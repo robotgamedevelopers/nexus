@@ -1747,7 +1747,7 @@ tlc_test(tlc_driver_end_witness_whole_tree DriverEnd witnesses/WDriverEndWholeTr
 tlc_test(tlc_driver_end_witness_first_sight DriverEnd witnesses/WDriverEndFirstSight.cfg invariant PROPERTY NoGhost)
 foreach(seed 1 2 3 4 5 6)
     tlc_test(tlc_driver_end_trace_seed_${seed} DriverEndTrace DriverEndTrace.cfg pass
-             SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED ${seed} STEPS 300)
+             SIMPLEWALK driver_end_walk DATA DriverEndTraceData SEED ${seed} STEPS 1000)
 endforeach()
 # Seed 1 is the first whose faulty walk leaves the model (every fault).
 foreach(fault group quiet whole first-sight)
