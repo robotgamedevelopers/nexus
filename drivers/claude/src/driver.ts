@@ -514,6 +514,9 @@ export class Driver {
     // The tool calls whose input named its own description (a Bash call's `description`): a shell task's label only
     // then, since Claude Code otherwise labels it with the command itself, which friends never read (who).
     private readonly explicit = new Set<string>();
+    // And the descriptions those calls named, for a background task the SDK's level reports before its task_started
+    // (background_tasks_changed carries no tool_use_id): a shell's label then only when its call named those words.
+    private readonly explicitWords = new Set<string>();
     private finished: string[] = [];             // the agents that ended since the last turn or wake, with results
     private commands = 0;                        // and how many of those are background commands, not agents
     // Claude has results it will give the AI: a background task ended (not stopped) and no request has begun since.
@@ -1632,8 +1635,10 @@ export class Driver {
                         this.foreground.delete(id);
                         this.children.set(id, t.run_id);
                         this.described.set(id, (agent ? 'a' : 'c') + oneLine(t.description));
-                        // An agent's description is its own label; a shell keeps the one its start gave, if any (who).
-                        if (agent) this.labels.set(id, oneLine(t.description));
+                        // An agent's description is its own label; a shell's only where a call named those words, else
+                        // the one its start gave, if any (who).
+                        const words = oneLine(t.description);
+                        if (agent || this.explicitWords.has(words)) this.labels.set(id, words);
                         if (t.parent_task_id) this.nested.add(id); else this.background.add(id);
                     }
                 }
@@ -1730,6 +1735,8 @@ export class Driver {
                 && typeof input.description === 'string' && input.description.trim() !== '') {
                 this.explicit.add(b.id);
                 if (this.explicit.size > 256) this.explicit.delete(this.explicit.values().next().value ?? '');
+                this.explicitWords.add(oneLine(input.description));
+                if (this.explicitWords.size > 256) this.explicitWords.delete(this.explicitWords.values().next().value ?? '');
             }
         }
         const t = this.current();
