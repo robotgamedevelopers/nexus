@@ -1086,6 +1086,19 @@ add_test(NAME build_unit_doc_paths_detects COMMAND ${CMAKE_COMMAND} "-DROOT=${PR
     -DDOC=tests/build/doc_paths_planted.md -P "${PROJECT_SOURCE_DIR}/tests/build/doc_paths_check.cmake")
 set_tests_properties(build_unit_doc_paths_detects PROPERTIES LABELS unit TIMEOUT 30
     PASS_REGULAR_EXPRESSION "doc_paths:MISSING src/server/no_such_file\\.cpp\n")
+# The server deploy (tools/nexus-deploy-main) copies the claude driver's non-compiled files by the list in
+# drivers/claude/package.json and holds no list of its own (tests/build/deploy_driver_files_check.cmake). Reversed
+# cases: a package.json list naming a file that is not there (a rename left behind), and a fixed name in the script.
+add_test(NAME build_unit_deploy_driver_files COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+    "-DWORK=${CMAKE_BINARY_DIR}/deploy_driver_files" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_driver_files_check.cmake")
+set_tests_properties(build_unit_deploy_driver_files PROPERTIES LABELS unit TIMEOUT 30)
+foreach(plant renamed hardcoded)
+    add_test(NAME build_unit_deploy_driver_files_detects_${plant} COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/deploy_driver_files_${plant}" -DPLANT=${plant}
+        -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_driver_files_check.cmake")
+    set_tests_properties(build_unit_deploy_driver_files_detects_${plant} PROPERTIES LABELS unit TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "deploy_files:FAIL")
+endforeach()
 
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a
 # simulator or a device, where a test is a program the simulator runner starts (tests/ios). NEXUS_POLICY_TOOL_TESTS
