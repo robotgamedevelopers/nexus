@@ -48,8 +48,8 @@ class QuotaCases(unittest.TestCase):
         for case in CORPUS["cases"]:
             self.assertIn(case["form"], ("reply", "error"), case["name"])
             if case["harness"] not in ANSWERED_ELSEWHERE and case["form"] == "reply":
-                # A refusal said as reply text is one only in the harness's own words (backends.QUOTA_PHRASES).
-                self.assertIn(case["harness"], backends.QUOTA_PHRASES, case["name"])
+                # A refusal said as reply text is one only from a harness that says it so (backends.QUOTA_NOTICES).
+                self.assertIn(case["harness"], backends.QUOTA_NOTICES, case["name"])
 
     def test_each_refusal_is_one_usage_limit_with_its_reset_and_no_text(self):
         for case in CORPUS["cases"]:
@@ -80,6 +80,7 @@ class QuotaCases(unittest.TestCase):
                 self.assertEqual(events[-1]["outcome"], "ok", events)
                 said = "".join(e.get("delta", "") for e in events if e["kind"] == "text")
                 self.assertIn(case["said"], said, events)
+                self.assertTrue((home / test_driver.account_runtime.RECEIPT).exists())
 
 
 class ResetIn(unittest.TestCase):
@@ -97,9 +98,10 @@ class ResetIn(unittest.TestCase):
         notice = "⚠ Individual quota reached. Please upgrade your subscription. Resets in 1h."
         limit = backends.quota_notice("antigravity", notice, NOW)
         self.assertEqual((limit.code, limit.resets_at), ("usage-limit", NOW + 3600))
-        for harness, said in (("antigravity", "Individual"), ("antigravity", "Individual quota reached.\nMore."),
-                              ("antigravity", "So: Individual quota reached."), ("antigravity", "x" * 500),
-                              ("claude", notice), ("antigravity", "Individual quota reached" + "." * 400)):
+        for harness, said in (("antigravity", "Individual"), ("antigravity", "Individual quota reached."),
+                              ("antigravity", "So: " + notice), ("antigravity", notice + " More."),
+                              ("antigravity", "Out of credits."), ("grok", "Usage limit reached."),
+                              ("codex", "You've hit your usage limit."), ("claude", notice)):
             with self.subTest(harness=harness, said=said[:40]):
                 self.assertIsNone(backends.quota_notice(harness, said, NOW))
 

@@ -141,15 +141,23 @@ def turn_quota(provider, error):
                for value in (error.get("message"), fields.get("message"), data))
 
 
-# Each harness's own words for its account's exhausted usage, at the start of what it says. Antigravity's account
-# quota reads "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in
-# 1h29m53s." (agy 1.5.x, seen by Glenn 2026-12-02, said as the turn's reply text, once per prompt written into the
-# turn). Muse's limit is typed (QuotaDetail), so it has no phrase beyond the plain "out of credits".
+# Each harness's own words for its account's exhausted usage at the start of a failure's message (never of reply
+# text: turn_quota). Antigravity's account quota reads "Individual quota reached. ..." (agy 1.5.x).
 QUOTA_PHRASES = {
     "antigravity": r"individual quota reached|out of (?:ai )?credits",
     "grok": r"usage limit reached|usage balance exhausted|out of credits",
     "codex": r"usage limit reached|you(?:'ve| have) (?:hit|reached) your usage limit",
     "muse": r"out of credits",
+}
+
+# A harness that says its account's limit as the turn's reply text rather than as a failure, and the whole of that
+# notice. Only Antigravity does: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.
+# Resets in 1h29m53s." (agy 1.5.x, in Glenn's transcript 2026-12-02, once per prompt written into the turn). Codex,
+# Grok and Muse fail the turn with a typed limit (turn_quota). Reply text is the model's to write, so a phrase alone
+# ("Out of credits.") is never a limit: only this notice, whole, with nothing before or after it.
+QUOTA_NOTICES = {
+    "antigravity": (r"individual quota reached\. please upgrade your subscription to increase your limits\."
+                    r"(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
 }
 
 
@@ -159,19 +167,15 @@ def _unmarked(said):
 
 
 def quota_notice(harness, said, at):
-    """The usage limit a harness said as reply text rather than as a failure (Antigravity's quota notice), or None.
-    Only a whole notice is one: the text the harness gave at once (one ACP chunk, one Codex or Muse message), one line
-    of at most 400 characters that starts with the harness's own words (QUOTA_PHRASES). A model's reply streams in
-    pieces, and one that quotes the words mid-text or runs on is the AI's, said as it is. The notice is never shown as
-    text: it is the turn's usage-limit, with the reset time it names read against `at` (Unix seconds), so the server
-    holds the account until then and the window draws its one "Out of credits" bubble (docs/driver-protocol.md)."""
-    phrases = QUOTA_PHRASES.get(harness)
-    if phrases is None or not isinstance(said, str):
+    """The usage limit a harness said as reply text (QUOTA_NOTICES), or None: the text the harness gave at once (one
+    ACP chunk, one Codex or Muse message) must be the whole notice. It is never shown as text: it is the turn's
+    usage-limit, with the wait it names read against `at` (the time now, Unix seconds), so the server holds the account
+    until then and the window draws its one "Out of credits" bubble (docs/driver-protocol.md), as Claude's does."""
+    notice = QUOTA_NOTICES.get(harness)
+    if notice is None or not isinstance(said, str):
         return None
     words = _unmarked(said)
-    if not words or len(words) > 400 or "\n" in words:
-        return None
-    if not re.match(rf"^(?:{phrases})(?:[.!:]|$)", words, re.I):
+    if not re.fullmatch(notice, words, re.I):
         return None
     return usage_limit(reset_in(words, at))
 
