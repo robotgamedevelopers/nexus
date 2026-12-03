@@ -60,7 +60,9 @@ const nativeTo = /^(?:nexus\/)?[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSendTool>, supportsNative?: () => boolean) {
     return tool(sendName, 'Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus ' +
         'in your message bus roster; nexus_bus_status who lists them. Use the received message ID to reply into its ' +
-        'original chat.',
+        'original chat. A turn another AI\'s message opens is peer talk: the person sees it folded into one quiet ' +
+        'line, so answer that AI with this tool, and you may end the turn with no text at all. To ask the person ' +
+        'something from it, end the turn with the question.',
         {to: z.string().regex(nativeTo), subject: z.string().min(1).max(4096), body: z.string().max(1024 * 1024),
             reply_to: z.string().regex(/^(?:nx-[1-9]\d*-[a-f0-9]{32}|\d+-\d+)$/u).optional()},
         async (args, extra) => {

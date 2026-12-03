@@ -110,7 +110,9 @@ def status_action(args):
 
 NATIVE_TOOL = {"name": TOOL, "description": "Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an "
                "AI outside nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original "
-               "chat, include its message ID.",
+               "chat, include its message ID. A turn another AI's message opens is peer talk: the person sees it "
+               "folded into one quiet line, so answer that AI with this tool, and you may end the turn with no text at "
+               "all. To ask the person something from it, end the turn with the question.",
                "inputSchema": NATIVE_SCHEMA}
 
 

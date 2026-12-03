@@ -151,6 +151,11 @@ function(nexus_ios_targets)
     target_compile_options(nexus_ios PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios PRIVATE nexus_ios_frame nexus_ios_view nexus_ios_link prax::studio_app prax::app_select
         prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit")
+    # The app icon (docs/icon/ios, Stella's, made from docs/icon/nexus-1024.png without alpha), at the bundle's top level
+    # where cmake/ios_info.plist.in's CFBundleIcons names it.
+    file(GLOB nexus_ios_icons "${PROJECT_SOURCE_DIR}/docs/icon/ios/AppIcon*@*.png")
+    target_sources(nexus_ios PRIVATE ${nexus_ios_icons})
+    set_source_files_properties(${nexus_ios_icons} PROPERTIES MACOSX_PACKAGE_LOCATION "")
     set_target_properties(nexus_ios PROPERTIES
         OUTPUT_NAME nexus
         MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/cmake/ios_info.plist.in

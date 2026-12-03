@@ -104,7 +104,8 @@
   (:id "t-fa-jobs-visible" :type :task :title "Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned" :state :todo)
   (:id "t-fa-return-screen" :type :task :title "After an interruption, one quiet summary: what you left running, who needs a reply, which" :state :todo)
   (:id "t-fa-on-duty" :type :task :title "Available is separate from on duty: an AI can say it is off duty and know which work is safely" :state :todo)
-  (:id "t-fa-quiet-peer" :type :task :title "Routine peer-to-peer bus turns do not fill the person's chat (Emma)" :state :todo)
+  (:id "t-fa-quiet-peer" :type :task :title "Routine peer-to-peer bus turns do not fill the person's chat (Emma)" :state :done
+   :evidence ("models/PeerTalk.tla PersonTurnNeverPeer, JoinedIsPerson, Surfaces, PeerFolded, FoldKeepsShown, witnesses keeps, busmarks, foldall: tlc_peer_talk, tlc_peer_talk_witness_*" "tests/server/peer_talk_walk.cpp, models/PeerTalkTrace.tla: tlc_peer_talk_trace_seed_*, tlc_peer_talk_trace_faulty_keeps_rejected" "tests/server/supervisor_test.cpp testPeerTalk: supervisor_unit_peer_talk" "tests/store/durable_test.cpp test_peer_reconnect: durable_unit_peer_reconnect" "tests/window/test_input.cpp peerTalkFoldsToOneQuietLine: window_functional_peer_talk" "docs/peer-talk.md"))
   (:id "t-fa-spill" :type :task :title "A tool output too large for the turn is readable inside the AI's own wall (Emma)" :state :todo)
   (:id "t-fa-one-home" :type :task :title "One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's" :state :todo)
   (:id "t-fa-subagent-cwd" :type :task :title "A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny)" :state :todo)

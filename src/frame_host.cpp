@@ -1491,6 +1491,10 @@ void FrameHost::wire() {
         const sync::SessionEntry* open = mirror.open(id);
         return open != nullptr && open->continues;
     };
+    view->growingPeer = [this](std::size_t id) {
+        const sync::SessionEntry* open = mirror.open(id);
+        return open != nullptr && open->peer;
+    };
     view->activeAgents = [this](std::size_t id) { return mirror.activeAgents(id); };
     view->cursor = [this](std::size_t id) { return cursorShown(id); };
     view->serverCursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };

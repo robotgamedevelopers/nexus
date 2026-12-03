@@ -61,6 +61,7 @@ table EntryChange
     field detail_start id=0x432e562ffcfc6443 kind=8
     field answer id=0x67cf8608037190df kind=1
     field continues id=0x355eeba08229bf55 kind=1
+    field peer id=0xdff7710dd73b9849 kind=1
 
 table Friend name=AI
     field name id=0xc4bcadba8e631b86 kind=17 type=string
@@ -159,6 +160,7 @@ table StoreEntry
     field account_email_end id=0xb2ac393f2277c4d1 kind=8
     field detail_start id=0x432e562ffcfc6443 kind=8
     field answer id=0x67cf8608037190df kind=1
+    field peer id=0xdff7710dd73b9849 kind=1
 
 table StoreSession
     field id id=0x08b72e07b55c3ac0 kind=9
@@ -325,4 +327,7 @@ union Change
 - no compatibility-affecting edits; the wire absorbs the rest
 
 ### 2026-12-01 (UTC) — EntryChange.continues: an AI text that goes on its block
+- no compatibility-affecting edits; the wire absorbs the rest
+
+### 2026-12-01 (UTC) — EntryChange and StoreEntry: peer (peer talk folds into one quiet line)
 - no compatibility-affecting edits; the wire absorbs the rest

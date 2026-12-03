@@ -3275,6 +3275,104 @@ void testSteerPlace() {
     }
 }
 
+// ---- peer talk: a turn another AI's message opens is marked, a turn the person opens never is (docs/peer-talk.md;
+// models/PeerTalk.tla PersonNeverPeer, JoinedIsPerson) ----
+
+std::vector<bool> peers(const Output& o) {
+    std::vector<bool> p;
+    for (const Effect& e : o.effects) p.push_back(e.peer);
+    return p;
+}
+
+void testPeerTalk() {
+    {
+        // Another AI's message opens the turn: its Prompt says so, and the AI's text and tool lines in it are peer talk.
+        Supervisor s = make();
+        Output o = s.prompt("Message from stella", kStart, false, false, true);
+        CHECK(whats(o) == std::vector<What>{What::Prompt} && o.effects[0].peer);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        CHECK(s.phase() == Phase::Working && s.peerTurn());
+        s.message(Text{1, "Noted"}, kStart + 2);
+        CHECK(s.gathered() == "Noted");     // growing, and folded as it grows (Hub::setOpen's peer)
+        o = s.message(driver::Tool{1, "nexus_bus_send", "to stella"}, kStart + 3);
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Tool}) && (peers(o) == std::vector<bool>{true, true}));
+        // The person writes into it: the reply so far stays peer talk, the person's entry and all after it do not.
+        s.message(Text{1, "More"}, kStart + 4);
+        o = s.steer("what are you two doing?", kStart + 5);
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}) && (peers(o) == std::vector<bool>{true, false}));
+        CHECK(!s.peerTurn());
+        s.message(Text{1, "Telling"}, kStart + 6);
+        o = s.message(TextEnd{1}, kStart + 7);
+        CHECK(whats(o) == std::vector<What>{What::Reply} && !o.effects[0].peer);
+    }
+    {
+        // The person's turn: another AI's message steered into it is not peer talk, nor is anything of the turn.
+        Supervisor s = steered({"steer", "settled"});
+        Output o = s.bus("Message from emma", kStart + 2);
+        CHECK(whats(o) == std::vector<What>{What::Prompt} && !o.effects[0].peer && !s.peerTurn());
+        s.message(Text{1, "Hello"}, kStart + 3);
+        o = s.message(TextEnd{1}, kStart + 4);
+        CHECK(whats(o) == std::vector<What>{What::Reply} && !o.effects[0].peer);
+    }
+    {
+        // Another AI's message waits behind the person's turn (a driver that takes no steer): the person's turn stays
+        // the person's, and the message's own turn after it is peer talk; a goal reminder's turn after that is not.
+        Supervisor s = steered({});
+        Output o = s.bus("Message from emma", kStart + 2);
+        CHECK(o.effects.back().what == What::Prompt && o.effects.back().peer && !s.peerTurn());
+        s.prompt("goal: keep going", kStart + 2, false);
+        o = s.message(Text{1, "Mine"}, kStart + 3);
+        o = s.message(TextEnd{1}, kStart + 4);
+        CHECK(!o.effects[0].peer);
+        s.message(doneOf(1), kStart + 5);
+        CHECK(s.state().openTurn == 2 && s.peerTurn());
+        s.message(Text{2, "Peer"}, kStart + 6);
+        o = s.message(doneOf(2), kStart + 7);
+        CHECK(o.effects[0].what == What::Reply && o.effects[0].peer);
+        CHECK(s.state().openTurn == 3 && !s.peerTurn());
+        o = s.message(Text{3, "Goal"}, kStart + 8);
+        o = s.message(TextEnd{3}, kStart + 9);
+        CHECK(!o.effects[0].peer);
+    }
+    {
+        // A failure or a stop in a peer turn is never peer talk: what went wrong always shows.
+        Supervisor s = make();
+        s.prompt("Message from stella", kStart, false, false, true);
+        s.message(Hello{1, "h", {}}, kStart + 1);
+        s.message(Text{1, "Half"}, kStart + 2);
+        const Output o = s.message(doneOf(1, Outcome::Stopped), kStart + 3);
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Stopped}) && (peers(o) == std::vector<bool>{true, false}));
+    }
+    {
+        // The person's queue taken into a peer turn (an empty Enter) makes it the person's from there.
+        Supervisor s = make();
+        s.prompt("Message from stella", kStart, false, false, true);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        s.message(Text{1, "Peer"}, kStart + 2);
+        s.queued("q1", kStart + 2);
+        Output o = s.takeQueue("\n\n", kStart + 3);
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}) && (peers(o) == std::vector<bool>{true, false}));
+        CHECK(!s.peerTurn());
+    }
+    {
+        // Another AI's message written into a peer turn and never taken in waits again at the done, and the turn it
+        // opens is peer talk too; the person's, given back the same way, opens the person's.
+        Supervisor s = make();
+        s.prompt("Message from stella", kStart, false, false, true);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        s.bus("Message from emma", kStart + 2);
+        s.steer("and me", kStart + 2);
+        s.message(driver::Queue{1, {1, 2}, {}}, kStart + 3);   // both still in the harness's queue when a stop settles
+        s.stop(kStart + 4);
+        s.message(Settled{1, true}, kStart + 5);
+        s.message(doneOf(1, Outcome::Stopped), kStart + 6);
+        CHECK(s.state().openTurn == 2 && s.openPrompt() == "Message from emma" && s.peerTurn());
+        s.message(Settled{2, false}, kStart + 7);
+        s.message(doneOf(2), kStart + 8);
+        CHECK(s.state().openTurn == 3 && s.openPrompt() == "and me" && !s.peerTurn());
+    }
+}
+
 // ---- an empty Enter never ends the AI's sub-agents (Glenn, 2026-11-30; models/TakeQueue.tla KeepsAgents) ----
 
 void testTakeQueueKeepsAgents() {
@@ -3674,6 +3772,7 @@ const Group kGroups[] = {
     {"take_queue", testTakeQueue},
     {"take_queue_keeps_agents", testTakeQueueKeepsAgents},
     {"steer_place", testSteerPlace},
+    {"peer_talk", testPeerTalk},
     {"shutdown", testShutdown},
     {"restart", testRestart},
     {"interrupted", testInterrupted},

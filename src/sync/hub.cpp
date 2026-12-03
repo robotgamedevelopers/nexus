@@ -585,7 +585,9 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
     if (action == "show agents" || action == "show codex-agents")
         return "nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another "
                "nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID "
-               "when replying.";
+               "when replying. A turn another AI's message opens is peer talk: the person sees it folded into one "
+               "quiet line, so answer that AI with nexus_bus_send, and you may end the turn with no text at all. To "
+               "ask the person something from it, end the turn with the question.";
     if (action.starts_with("status ")) {
         auto& [note, taking] = notes_[source->info.aiName];
         const std::string what = action.substr(7);
@@ -1127,7 +1129,9 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     // every word of the reply shown when it was taken in (models/SteerPlace.tla Placed).
     auto at = changes.begin();
     while (at != changes.end() && at->entry && at->entry->kind == EntryKind::AI) ++at;
-    at = changes.insert(at, SessionChange{entry(EntryKind::Bus, label + "\n" + displayBody), prompt});
+    auto bus = std::make_shared<SessionEntry>(SessionEntry{EntryKind::Bus, label + "\n" + displayBody, true});
+    bus->peer = responder_->busPeer();     // peer talk, where it opens a turn or goes into one (models/PeerTalk.tla)
+    at = changes.insert(at, SessionChange{std::move(bus), prompt});
     if (!notes.empty()) {
         std::string shown;
         for (const auto& note : notes) shown += (shown.empty() ? "" : "\n\n") + note;
@@ -1963,7 +1967,7 @@ std::uint64_t Hub::longTurnMs() const {
     return std::uint64_t(policy::longTurnSeconds(application_, bundlePath_())) * 1000;
 }
 
-bool Hub::setOpen(SessionId id, const std::string& text, bool continues) {
+bool Hub::setOpen(SessionId id, const std::string& text, bool continues, bool peer) {
     if (store_.find(id) == nullptr || text.size() > limits_.text) {
         return false;
     }
@@ -1973,10 +1977,13 @@ bool Hub::setOpen(SessionId id, const std::string& text, bool continues) {
             return false;
         }
         open_.erase(it);
-    } else if (it != open_.end() && it->second->text == text && it->second->continues == continues) {
+    } else if (it != open_.end() && it->second->text == text && it->second->continues == continues &&
+               it->second->peer == peer) {
         return false;
     } else {
-        open_[id] = std::make_shared<const SessionEntry>(SessionEntry{EntryKind::AI, text, false, 0, 0, false, continues});
+        auto open = std::make_shared<SessionEntry>(SessionEntry{EntryKind::AI, text, false, 0, 0, false, continues});
+        open->peer = peer;  // peer talk grows folded from its first word: never drawn whole, then folded
+        open_[id] = std::move(open);
     }
     refresh(id);
     return true;

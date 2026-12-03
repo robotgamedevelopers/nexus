@@ -36,6 +36,7 @@
 #include "offscreen.h"
 #include "view.h"
 #include "bus_line.h"
+#include "peer_talk.h"
 #include "credits_bubble.h"
 #ifdef NEXUS_TAKE_QUEUE_SHOT
 #include "policy/host.h"
@@ -1536,6 +1537,141 @@ void switchRunIsOneBubble() {
         CHECK(shows("c@example.test") && !shows("d@example.test") && shows("e@example.test"));
         CHECK(h.findText(h.window(), "do it") != kPrLayoutNodeNone && h.findText(h.window(), "done") != kPrLayoutNodeNone);
     }
+}
+
+// Peer talk (docs/peer-talk.md): in hide mode a run of what the server marked peer talk (another AI's message that opened
+// a turn, and the AI's text and tool lines in it) is one quiet line, "3 messages with Stella and Emma", never the full
+// exchange between the person's own messages; the line's Show draws it whole, Hide folds it again; with hide mode off
+// everything shows as before; a turn the person started is never folded; the AI's text that ends a peer turn with a
+// question shows whole under the line once the turn is over; peer text still growing is never drawn whole first.
+// Plant: drop the fold in itemsOf (view.cpp); the exchange shows whole and no line stands.
+void peerTalkFoldsToOneQuietLine() {
+    const auto peer = [](EntryKind kind, std::string text) {
+        Entry e{kind, std::move(text)};
+        e.peer = true;
+        return e;
+    };
+    const auto contains = [](Harness& h, const std::string& part) {
+        std::vector<std::string> texts;
+        textsUnder(h, h.window(), texts);
+        for (const auto& t : texts) if (t.find(part) != std::string::npos) return true;
+        return false;
+    };
+    const auto click = [](Harness& h, const std::string& words) {
+        const auto node = h.findText(h.window(), words);
+        CHECK(node != kPrLayoutNodeNone);
+        if (node == kPrLayoutNodeNone) return;
+        h.pointer(PrAppEventKind_PointerDown, h.centre(node));
+        h.pointer(PrAppEventKind_PointerUp, h.centre(node));
+        for (int i = 0; i < 3; ++i) h.frame();
+    };
+    const auto table = [&](Model& model) {
+        model.append(0, Entry{EntryKind::Person, "hello"});
+        model.append(0, Entry{EntryKind::AI, "Hi there."});
+        model.append(0, peer(EntryKind::Bus, "stella\nCan you check the ring test?"));
+        model.append(0, peer(EntryKind::AI, "Noted, checking."));
+        model.append(0, peer(EntryKind::Tool, "nexus_bus_send: to stella"));
+        model.append(0, peer(EntryKind::Bus, "nexus/emma\nAlso the queue."));
+        model.append(0, peer(EntryKind::AI, "Done with both."));
+    };
+    {
+        Harness h;
+        h.view.hideMode = true;
+        table(h.model);
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(contains(h, "Hi there.") && contains(h, "hello"));
+        CHECK(contains(h, "3 messages with Stella and Emma"));
+        CHECK(!contains(h, "Noted, checking.") && !contains(h, "Done with both.") && !contains(h, "ring test"));
+        // Show: the run whole, its messages among it; Hide: one line again.
+        click(h, h.look.words.peer_talk_show);
+        CHECK(contains(h, "Noted, checking.") && contains(h, "Done with both.") && contains(h, "ring test"));
+        CHECK(contains(h, "3 messages with Stella and Emma") && contains(h, "Hi there."));
+        click(h, h.look.words.peer_talk_hide);
+        CHECK(!contains(h, "Noted, checking.") && contains(h, "3 messages with Stella and Emma"));
+        // The person writes: their message and the reply to it show, and a new run after it is a line of its own.
+        h.model.append(0, Entry{EntryKind::Person, "what are you two doing?"});
+        h.model.append(0, Entry{EntryKind::AI, "Fixing the ring test."});
+        h.model.append(0, peer(EntryKind::Bus, "johnny\nthanks"));
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(contains(h, "what are you two doing?") && contains(h, "Fixing the ring test."));
+        CHECK(contains(h, "1 message with Johnny") && contains(h, "3 messages with Stella and Emma"));
+    }
+    {
+        // Hide mode off: every entry as before, and no line.
+        Harness h;
+        h.view.hideMode = false;
+        table(h.model);
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(contains(h, "Noted, checking.") && contains(h, "Done with both.") && contains(h, "ring test"));
+        CHECK(!contains(h, "3 messages with"));
+    }
+    {
+        // A turn the person started is never folded: another AI's message steered into it is not peer talk.
+        Harness h;
+        h.view.hideMode = true;
+        h.model.append(0, Entry{EntryKind::Person, "fix it"});
+        h.model.append(0, Entry{EntryKind::Bus, "stella\nI can help"});
+        h.model.append(0, Entry{EntryKind::AI, "Working on it with Stella."});
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(contains(h, "Working on it with Stella.") && !contains(h, "message with"));
+    }
+    {
+        // A question that ends a peer turn shows whole under the line once the turn is over, not while it runs.
+        Harness h;
+        h.view.hideMode = true;
+        CursorState cursor = CursorState::Busy;
+        h.view.cursor = [&](std::size_t) { return cursor; };
+        h.model.append(0, peer(EntryKind::Bus, "stella\nShall we merge?"));
+        h.model.append(0, peer(EntryKind::AI, "Should I merge Stella's branch now?"));
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(contains(h, "1 message with Stella") && !contains(h, "Should I merge"));
+        cursor = CursorState::Idle;
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(contains(h, "1 message with Stella") && contains(h, "Should I merge Stella's branch now?"));
+    }
+    {
+        // Peer text still growing is folded from its first word; the person's reply growing shows as ever.
+        Harness h;
+        h.view.hideMode = true;
+        std::string live = "Streaming to Stella";
+        bool growingPeer = true;
+        h.view.growing = [&](std::size_t) { return &live; };
+        h.view.growingPeer = [&](std::size_t) { return growingPeer; };
+        h.model.append(0, peer(EntryKind::Bus, "stella\nping"));
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(!contains(h, "Streaming to Stella") && contains(h, "1 message with Stella"));
+        growingPeer = false;
+        for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(contains(h, "Streaming to Stella"));
+    }
+}
+
+// The window's words for a run (src/peer_talk.h): names without nexus's prefix, joined; messages both ways counted; a
+// question that ends a turn and one that does not.
+void peerRunWords() {
+    CHECK(peerName("nexus/stella") == "Stella" && peerName("emma") == "Emma" && peerName("") == "");
+    CHECK(peerNames({"Stella"}, " and ") == "Stella");
+    CHECK(peerNames({"Stella", "Emma"}, " and ") == "Stella and Emma");
+    CHECK(peerNames({"Stella", "Emma", "Johnny"}, " and ") == "Stella, Emma and Johnny");
+    std::vector<Entry> t;
+    const auto add = [&](EntryKind kind, std::string text, bool isPeer) {
+        Entry e{kind, std::move(text)};
+        e.peer = isPeer;
+        t.push_back(std::move(e));
+    };
+    add(EntryKind::Bus, "nexus/stella\nhi", true);
+    add(EntryKind::AI, "Which one, Stella?", true);       // a question to Stella, mid-turn: a tool follows
+    add(EntryKind::Tool, "nexus_bus_send: to stella", true);
+    add(EntryKind::AI, "Glenn, may I deploy?", true);     // ends the turn: another message follows
+    add(EntryKind::Bus, "stella\nagain", true);
+    add(EntryKind::AI, "Fine?", true);                    // the last entry: ends the turn only when not busy
+    PeerRun run = peerRun(t, 0, t.size(), false, false);
+    CHECK(run.messages == 3 && run.names == std::vector<std::string>{"Stella"});
+    CHECK((run.asks == std::vector<std::size_t>{3, 5}));
+    run = peerRun(t, 0, t.size(), true, false);
+    CHECK((run.asks == std::vector<std::size_t>{3}));
+    run = peerRun(t, 0, t.size(), false, true);
+    CHECK((run.asks == std::vector<std::size_t>{3}));
 }
 
 void copyMarkdownConversation() {
@@ -11620,6 +11756,11 @@ int main(int argc, char** argv) {
         aReplyCutByATakenMessageDrawsWhole();
         markupCutByATakenMessageDrawsWhole();
         aLinkCompletingLateDoesNotJump();
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--peer") {
+        peerTalkFoldsToOneQuietLine();
+        peerRunWords();
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--hide") {

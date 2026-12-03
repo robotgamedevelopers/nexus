@@ -39,6 +39,7 @@
 #include "pr/unicode_grapheme.h"
 
 #include "bus_line.h"
+#include "peer_talk.h"
 #include "credits_bubble.h"
 #include "scanner_glow.h"
 #include "style.h"
@@ -232,6 +233,7 @@ enum class Part : unsigned char {
     ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it (hide mode)
     CreditsBubble,      // "Out of credits": a CaptionBubble's place and shape, dark red with a thin red outline
     SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
+    PeerLine,           // a run of peer talk folded: its quiet line and the button beside it, on the one left edge
 };
 
 // The window's own scroll containers (the transcript, the help sheet) show no scrollbars, as before Prax
@@ -347,6 +349,11 @@ struct BoxRecipe {
                 box.margin[PrRectSide_Right] = prLayoutLengthAuto();
                 if (part == Part::Column) padding(box, look.ui.column_inset * k, 0, 0, 0);
                 if (flushTop) padding(box, look.ui.footer_padding * k, 0, 0, 0);
+                break;
+            case Part::PeerLine:
+                // Peer talk folded (docs/peer-talk.md): on the one left edge, as the AI's text is.
+                box.display = PrLayoutDisplay_Flex;
+                box.width = prLayoutLengthPercent(look.transcriptStyle.replyWidth);
                 break;
             case Part::AssistantMessage:
                 // Everything from the AI starts on one left edge, the column's, where a command block's box starts: no
@@ -651,6 +658,11 @@ struct FlexRecipe {
             case Part::ContinuedReply:
                 flex.direction = PrLayoutFlexDirection_Column;
                 flex.alignItems = PrLayoutAlignment_FlexStart;
+                break;
+            case Part::PeerLine:
+                flex.direction = PrLayoutFlexDirection_Row;
+                flex.alignItems = PrLayoutAlignment_Center;
+                flex.columnGap = px(look.ui.line_pitch * k * 0.5f);
                 break;
             case Part::Entry:
                 flex.direction = PrLayoutFlexDirection_Column;
@@ -2084,14 +2096,42 @@ struct Builder {
             other[tab.id].steps == look.textSteps && items.steps == look.textSteps ? &other[tab.id] : nullptr;
         const float shorter = (look.ui.entry_gap - look.ui.line_pitch) * k();   // a paragraph's gap, not an entry's
         const std::vector<Entry>& entries = tab.transcript;
+        const bool folds = hide && look.transcriptStyle.hideModeFoldsPeerTalk;
         for (std::size_t i = items.entries; i < entries.size(); ++i) {
             const Entry& e = entries[i];
-            if (hiddenEntry(e, hide))
+            // Peer talk, in hide mode, is one quiet line a run: another AI's message, the AI's text and tool lines in
+            // the turn it opened, joined by the next of it with only hidden entries between (docs/peer-talk.md). Shown
+            // whole (View::openPeer), its entries stand under the line as with hide mode off.
+            if (folds && e.peer) {
+                if (items.runItem == TranscriptItems::kNoRun) {
+                    items.first.push_back(uint32_t(i));
+                    items.lines.push_back(1);
+                    items.chars.push_back(0);
+                    items.count.push_back(1);
+                    items.height.push_back(0);
+                    items.continues.push_back(0);
+                    items.peer.push_back(1);
+                    items.runItem = items.first.size() - 1;
+                    items.runOpen = view.openPeer.contains({tab.id, i});
+                } else {
+                    // The run's span grows (TranscriptItems::count is a quiet line's span), and its words with it.
+                    items.count[items.runItem] = uint32_t(i - items.first[items.runItem] + 1);
+                    items.height[items.runItem] = 0;
+                }
+                items.runLast = i;
+                if (!items.runOpen || hiddenEntry(e, false))
+                    continue;
+            } else if (hiddenEntry(e, hide)) {
                 continue;
+            } else {
+                items.runItem = TranscriptItems::kNoRun;    // an entry that shows ends the run above it
+            }
+            const bool lastIsLine = !items.peer.empty() && items.peer.back() != 0;
             // An AI text that goes on the AI's block before it (Entry::continues), with nothing shown between, is that
             // item's: the two draw as one text (joinedReply), wherever the server cut the block (2026-11-30: a reply's
             // link drew as `[name` and `](file:///...)` two paragraphs apart, a message from another AI hidden between).
-            if (e.kind == EntryKind::AI && e.continues && !items.first.empty() &&
+            // Never a peer talk quiet line's: that item is the line, not the block.
+            if (e.kind == EntryKind::AI && e.continues && !items.first.empty() && !lastIsLine &&
                     entries[items.first.back()].kind == EntryKind::AI) {
                 items.lines.back() += uint32_t(std::count(e.text.begin(), e.text.end(), '\n'));
                 items.chars.back() += uint32_t(e.text.size());
@@ -2101,7 +2141,7 @@ struct Builder {
             }
             // AI text after AI text with only hidden entries between reads as one reply (hide mode only: with every
             // entry shown, the transcript stands as it always has).
-            const bool continues = hide && e.kind == EntryKind::AI && !items.first.empty() &&
+            const bool continues = hide && e.kind == EntryKind::AI && !items.first.empty() && !lastIsLine &&
                 entries[items.first.back()].kind == EntryKind::AI;
             if (continues && items.height.back() > 0)
                 items.height.back() = std::max(items.height.back() - shorter, 0.0f);
@@ -2109,7 +2149,7 @@ struct Builder {
             for (char c : e.text)
                 lines += c == '\n' ? 1 : 0;
             const bool joins = e.kind == EntryKind::Tool && i != 0 && entries[i - 1].kind == EntryKind::Tool &&
-                !items.first.empty() && items.first.back() + items.count.back() == i;
+                !items.first.empty() && !lastIsLine && items.first.back() + items.count.back() == i;
             if (joins) {
                 items.lines.back() += 1;
                 items.chars.back() += uint32_t(e.text.size());
@@ -2121,7 +2161,8 @@ struct Builder {
             if (known != nullptr && e.kind != EntryKind::Tool) {
                 const auto at = std::lower_bound(known->first.begin(), known->first.end(), uint32_t(i));
                 const auto j = std::size_t(at - known->first.begin());
-                if (at != known->first.end() && *at == i && known->count[j] == 1 && known->height[j] > 0) {
+                if (at != known->first.end() && *at == i && known->count[j] == 1 && known->height[j] > 0 &&
+                        (j >= known->peer.size() || known->peer[j] == 0)) {
                     // Its height there with an entry's gap after it, however the other mode spaced what follows.
                     const bool shortened = j + 1 < known->continues.size() && known->continues[j + 1];
                     height = known->height[j] + (shortened ? shorter : 0);
@@ -2132,7 +2173,7 @@ struct Builder {
             // replaces the previous one, not stacking like this?"). A switch with something after it (a prompt, the
             // AI's work) stays where it happened: "if I actually type some stuff and engage with the AI and the AI
             // works then yes, sure stick it in the history."
-            if (!switchLine(e).empty() && !items.first.empty() && items.count.back() == 1 &&
+            if (!switchLine(e).empty() && !items.first.empty() && items.count.back() == 1 && !lastIsLine &&
                     !switchLine(entries[items.first.back()]).empty()) {
                 items.first.pop_back();
                 items.lines.pop_back();
@@ -2140,6 +2181,7 @@ struct Builder {
                 items.count.pop_back();
                 items.height.pop_back();
                 items.continues.pop_back();
+                items.peer.pop_back();
                 std::erase_if(items.declared, [&](const auto& d) { return d.first >= items.first.size(); });
             }
             items.first.push_back(uint32_t(i));
@@ -2148,9 +2190,29 @@ struct Builder {
             items.count.push_back(1);
             items.height.push_back(height);
             items.continues.push_back(std::uint8_t(continues));
+            items.peer.push_back(0);
         }
         items.entries = entries.size();
         return items;
+    }
+
+    // A run of peer talk shown whole or folded again (View::openPeer): hide mode's items are laid out again from its
+    // quiet line on, and the items above it keep their heights, so the view does not move.
+    void togglePeer(const Tab& tab, std::size_t first) {
+        const std::pair<std::size_t, std::size_t> key{tab.id, first};
+        if (!view.openPeer.erase(key)) view.openPeer.insert(key);
+        if (view.hiddenItems.size() <= tab.id) return;
+        TranscriptItems& items = view.hiddenItems[tab.id];
+        std::size_t j = 0;
+        while (j < items.first.size() && !(items.first[j] == first && j < items.peer.size() && items.peer[j])) ++j;
+        if (j == items.first.size()) return;
+        for (auto* v : {&items.first, &items.lines, &items.chars, &items.count}) v->resize(j);
+        items.height.resize(j);
+        items.continues.resize(j);
+        items.peer.resize(j);
+        std::erase_if(items.declared, [&](const auto& d) { return d.first >= j; });
+        items.entries = first;
+        items.runItem = TranscriptItems::kNoRun;
     }
 
     // The heights of the items the last round declared, from the last layout, with the gap after each; and the
@@ -2190,6 +2252,8 @@ struct Builder {
             return items.height[i];
         const float s = k();
         const float gap = gapAfter(items, i);
+        if (i < items.peer.size() && items.peer[i])   // a quiet line: one line of meta text and its button
+            return look.ui.tool_pitch * s + 2 * look.transcriptStyle.captionPaddingY * s + gap;
         const EntryKind kind = tab.transcript[items.first[i]].kind;
         if (kind == EntryKind::Tool) {   // a work group shows at most workLines() lines
             const float lines = float(std::min(items.count[i], workLines()));
@@ -3733,9 +3797,45 @@ struct Builder {
     }
 
     // One item, keyed by its tab and place, so that it keeps its node and its set text as the items in sight change.
+    // Peer talk folded (docs/peer-talk.md; src/peer_talk.h): one quiet line in the bus ink, "3 messages with Stella and
+    // Emma", and beside it ui_text.peer_talk_show, or peer_talk_hide while the run shows whole under it. Under the line,
+    // whole, the AI's text that ends its turn with a question: the person is the one it asks. The line quotes on a
+    // double-click as any text does; the button changes nothing but this run's fold, after this round's layout.
+    PrLayoutNode peerLine(PrLayoutNode column, const Tab& tab, const TranscriptItems& items, std::size_t i, PrUiKey key) {
+        const std::size_t first = items.first[i];
+        const bool open = view.openPeer.contains({tab.id, first});
+        const CursorState cursor = view.cursor ? view.cursor(tab.id) : CursorState::None;
+        const bool busy = cursor == CursorState::Busy || cursor == CursorState::Working;
+        const bool growingPeer = view.growingPeer && view.growingPeer(tab.id);
+        const PeerRun run = peerRun(tab.transcript, first, first + items.count[i], busy, growingPeer);
+        const std::string names = peerNames(run.names, look.words.peer_talk_and);
+        const std::string words = run.messages == 0 || names.empty() ? look.words.peer_talk_none :
+            uiFormat(run.messages == 1 ? look.words.peer_talk_one : look.words.peer_talk_many,
+                     {{"count", std::to_string(run.messages)}, {"names", names}});
+        const auto row = element(column, Part::ReplyRow, 0, key);
+        const auto line = element(row, Part::PeerLine);
+        const auto said = label(line, words, textStyle(PrKitTextRole_Meta, kChatTone));
+        ink(said, look.transcriptStyle.busInk);
+        view.selection.paragraph(said, prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity)));
+        const auto toggle = prKitButton(kit, line, {.key = prHashMixKeys(key, 1),
+            .text = sv(open ? look.words.peer_talk_hide : look.words.peer_talk_show)},
+            {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
+        // A second click of a double-click changes nothing: one press opens or folds, never both in two frames.
+        if (prKitActivated(kit, toggle) && prUiPressCount(ui, 0) <= 1) {
+            view.peerToggle = std::pair<std::size_t, std::size_t>{tab.id, first};
+            prUiRequestFrame(ui);
+        }
+        if (!open)
+            for (const std::size_t a : run.asks)
+                message(element(row, Part::AssistantMessage), tab.transcript[a].text, EntryKind::AI, 1, nullptr, &tab, a);
+        return row;
+    }
+
     PrLayoutNode declareItem(PrLayoutNode column, const Tab& tab, const TranscriptItems& items, std::size_t i,
             uint64_t base) {
         const PrUiKey key = prHashMixKeys(base | 2, items.first[i]);
+        if (i < items.peer.size() && items.peer[i])
+            return peerLine(column, tab, items, i, prHashMixKeys(base | 3, items.first[i]));
         const Entry& e = tab.transcript[items.first[i]];
         switch (e.kind) {
             case EntryKind::Bus: {
@@ -3984,6 +4084,9 @@ struct Builder {
         // one compact line, cut at the column's edge, and tool lines in a row stand together, close.
         // Only the items in sight are declared, with a screen's height either side, and spacers for the rest
         // (TranscriptItems): a round's cost does not grow with the transcript.
+        // A quiet line's button was pressed last round (peerLine): its run folds or opens before this round's items.
+        if (const auto toggle = std::exchange(view.peerToggle, std::nullopt); toggle && toggle->first == tab.id)
+            togglePeer(tab, toggle->second);
         TranscriptItems& items = itemsOf(tab);
         measure(items, switched);
         items.column = column;
@@ -4088,7 +4191,8 @@ struct Builder {
         // that block's item, as one text with it: a link cut by the server reads whole while it still grows, and
         // nothing moves when it closes and joins that item as its entry.
         growingJoins = grows && view.growingContinues && view.growingContinues(tab.id) && !items.first.empty() &&
-            items.entries == tab.transcript.size() && tab.transcript[items.first.back()].kind == EntryKind::AI;
+            items.entries == tab.transcript.size() && tab.transcript[items.first.back()].kind == EntryKind::AI &&
+            (items.peer.empty() || items.peer.back() == 0);     // never into a peer talk quiet line
         declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
         lightMatches(tab, items);
         const bool drawnInItem = growingJoins && !items.declared.empty() &&
@@ -4099,11 +4203,17 @@ struct Builder {
         const std::size_t shownGrowing = grows ? chatShownWhileGrowing(*growing) : 0;
         if (shownGrowing != 0 && !drawnInItem) {
             // In hide mode, growing under the AI's last text with only hidden entries between, it reads on as one reply.
-            const bool continued = view.hideMode && !items.first.empty() &&
+            const bool lastIsLine = !items.peer.empty() && items.peer.back() != 0;
+            const bool continued = view.hideMode && !items.first.empty() && !lastIsLine &&
                 tab.transcript[items.first.back()].kind == EntryKind::AI;
-            message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
-                std::string_view(*growing).substr(0, shownGrowing), EntryKind::AI, 1, &reply, &tab,
-                tab.transcript.size());
+            // Peer talk growing is folded with its run from its first word (docs/peer-talk.md): drawn only where its run
+            // shows whole, never whole first and folded after.
+            const bool folded = view.hideMode && look.transcriptStyle.hideModeFoldsPeerTalk && view.growingPeer &&
+                view.growingPeer(tab.id) && !(lastIsLine && view.openPeer.contains({tab.id, items.first.back()}));
+            if (!folded)
+                message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
+                    std::string_view(*growing).substr(0, shownGrowing), EntryKind::AI, 1, &reply, &tab,
+                    tab.transcript.size());
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
