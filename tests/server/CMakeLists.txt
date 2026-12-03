@@ -148,7 +148,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
+              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -473,6 +473,10 @@ tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg
 # its reversed witness: a mark of the open turn alone, which drops the recovery.
 tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost.cfg action
          PROPERTY OwedWorkSurvives)
+# A turn's rate limit or overload owes no recovery: nexus retries nothing on top of the harness (Supervisor.tla
+# NoRecoveryForThrottle), and its reversed witness: the code before 2026-11-30, which recovered it.
+tlc_test(tlc_supervisor_witness_throttle_recovers WSupThrottleRecovers WSupThrottleRecovers.cfg action
+         PROPERTY NoRecoveryForThrottle)
 # A system prompt (the server's "please continue", as a wake) never shows as the person's entry (Supervisor.tla
 # NoSystemPromptAsPerson; Glenn, 2026-11-30), and its reversed witness: the code before, which showed it.
 tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAsPerson.cfg invariant

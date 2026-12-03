@@ -165,6 +165,7 @@ OneResumeAtATime == L!OneResumeAtATime
 MarkOnlyWhenStopped == L!MarkOnlyWhenStopped
 RedOnlyAfterRepeats == L!RedOnlyAfterRepeats
 RecoveryOnlyForWork == L!RecoveryOnlyForWork
+NoRecoveryForThrottle == L!NoRecoveryForThrottle
 NoSystemPromptAsPerson == L!NoSystemPromptAsPerson
 StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
 

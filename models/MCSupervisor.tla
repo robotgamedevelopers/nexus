@@ -38,6 +38,8 @@ OneLimit == 1
 \* beside SettlesOdd.
 AILive == Settles /\ AbsentEnds
 SettlesEvenAbsentEnds == SettlesEven /\ AbsentEnds
+\* For the witness of a rate limit owed a recovery (`OwesThrottle <- YesOwesThrottle`: WSupThrottleRecovers.cfg).
+YesOwesThrottle == TRUE
 
 \* For the witness of a stale driver never retired (`RetiresStale <- NoRetiresStale`: WSupStaleNeverRetired.cfg).
 NoRetiresStale == FALSE

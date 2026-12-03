@@ -2493,6 +2493,30 @@ void testRecover() {
 // the next server must know from the durable state that the AI was working and tell it to go on, once; an AI that
 // failed while idle is told nothing. Before the fix the failure cleared the working mark, the owed recovery went with
 // the server, and the AI sat grey with its work dropped (Glenn, 2026-11-30: "AIs should not go red cursor overnight").
+// A rate limit or an overload is retried by the harness itself, as its provider asks: nexus owes it no recovery and
+// sends nothing on top. The AI shows down until the person's next prompt (the owner, 2026-11-30: "without attempting
+// to circumvent any limits or try to put any additional load onto anthropic's services"; Supervisor.tla
+// NoRecoveryForThrottle).
+void testThrottleNotRecovered() {
+    Supervisor s = recovering();
+    const std::uint64_t open = s.state().openTurn;
+    s.message(Error{"Claude reported a rate limit (rate_limit: Too many requests)", "wait", open, ErrorCode::RateLimit},
+        kStart + 2);
+    Output o = s.message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(s.phase() == Phase::Idle && s.turnErrored() && !s.owed() && !s.recoveryDue());
+    CHECK(s.activity() == sync::Activity::Down);
+    o = s.tick(kStart + 100'000);
+    CHECK(o.effects.empty() && o.commands.empty() && !s.owed() && s.state().openTurn == 0);
+    o = s.prompt("try again", kStart + 100'001);
+    CHECK(sends(o, open + 1, "try again") && s.activity() == sync::Activity::Busy);
+    // The last error of the turn decides: a harness failure after the rate limit is owed its recovery.
+    Supervisor h = recovering();
+    const std::uint64_t t = h.state().openTurn;
+    h.message(Error{"too many requests", "wait", t, ErrorCode::RateLimit}, kStart + 2);
+    harnessFails(h, kStart + 3);
+    CHECK(h.owed());
+}
+
 void testRecoverAcrossRestart() {
     const std::string resume = kInterruptedPrompt;
 
@@ -3619,6 +3643,7 @@ const Group kGroups[] = {
     {"system_prompts", testSystemPrompts},
     {"server_stops", testServerStops},
     {"recover_restart", testRecoverAcrossRestart},
+    {"throttle_not_recovered", testThrottleNotRecovered},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},

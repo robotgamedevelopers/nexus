@@ -597,6 +597,7 @@ std::string_view errorCodeName(ErrorCode code) {
         case ErrorCode::Harness: return "harness";
         case ErrorCode::UsageLimit: return "usage-limit";
         case ErrorCode::ModelLimit: return "model-limit";
+        case ErrorCode::RateLimit: return "rate-limit";
         case ErrorCode::Other: break;
     }
     return "other";
@@ -778,7 +779,7 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
             m.turn = turn;
         const std::string code = f.str("code", false);
         for (ErrorCode c : {ErrorCode::Protocol, ErrorCode::NoCredential, ErrorCode::SessionNotFound,
-                 ErrorCode::Harness, ErrorCode::UsageLimit, ErrorCode::ModelLimit})
+                 ErrorCode::Harness, ErrorCode::UsageLimit, ErrorCode::ModelLimit, ErrorCode::RateLimit})
             if (code == errorCodeName(c))
                 m.code = c;
         m.resetsAt = f.integer("resets_at", false, 1, kMaxInteger);

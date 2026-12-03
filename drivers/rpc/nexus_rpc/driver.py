@@ -19,7 +19,8 @@ from pathlib import Path
 
 from . import secret_tool
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
-from .backends import BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, turn_quota, usage_limit
+from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
+                       turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
 from .codex_goal import goal_request
 
@@ -93,6 +94,7 @@ def error(code, cause, *, account=None, fix=None, **fields):
         "protocol": "Check the nexus driver protocol.",
         "no-credential": sign_in_fix(account),
         "usage-limit": "Wait for the included usage to reset or select another signed-in account.",
+        "rate-limit": "Send the prompt again once the provider has recovered; nexus does not retry it.",
         "session-not-found": "The next prompt uses a new harness session.",
     }
     emit(
@@ -297,6 +299,8 @@ class Rpc:
                         code = "turn-ended"
                     elif quota_provider and turn_quota(quota_provider, err):
                         raise usage_limit(quota_reset(quota_provider, err))
+                    elif quota_provider and turn_throttle(err):
+                        raise rate_limit(quota_provider)
                     else:
                         code = "harness"
                     raise Failure(refused(method, err), code, revoked=code == "no-credential")
