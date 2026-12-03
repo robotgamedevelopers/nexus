@@ -485,11 +485,25 @@ LiveSpec == Spec /\ \A a \in Accounts : WF_vars(ResultWith(a, "fixed"))
 \* What was kept goes once nothing holds. Time goes on (a stated wait and a reset time each pass), a turn that runs
 \* ends, and the server sends what it kept whenever nothing holds it (Supervisor::tick for a kept wake, the bus's retry
 \* for a message left in its inbox). "stuck": the server that kept it and never sent it.
+\* Time going on, written out as the one TimeWith step that passes the stated wait, or the reset time, alone (cheap
+\* for TLC to find enabled, as a TimeWith of every subset is not). Unwatch changes nothing here: open with no bubble
+\* drawn already watches nothing (WatchingTurnShows).
+WaitPasses ==
+    /\ waits /\ waits' = FALSE
+    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, due>>
+    /\ UNCHANGED hubVars
+    /\ UNCHANGED modelVars
+ResetPasses ==
+    /\ held /\ held' = FALSE /\ reset' = "past" /\ given' = IF given = reset THEN "past" ELSE given
+    /\ UNCHANGED <<credits, open, errored, bubbles, said, sent, account, outOn, blockedOn, waits, due>>
+    /\ UNCHANGED hubVars
+    /\ UNCHANGED modelVars
+
 WaitLiveSpec ==
     /\ Spec
-    /\ WF_vars(TimeWith("fixed") /\ waits /\ ~waits')
-    /\ WF_vars(TimeWith("fixed") /\ held /\ ~held')
-    /\ WF_vars(NextWith("fixed") /\ open /\ ~open')
+    /\ WF_vars(WaitPasses)
+    /\ WF_vars(ResetPasses)
+    /\ WF_vars(Error)
     /\ SF_vars(DeliverWith("fixed") \/ Queue)
 
 \* ---- Properties ----

@@ -5,9 +5,9 @@ EXTENDS OutOfCredits
 
 BrokenSpec ==
     /\ Init /\ [][NextWith("stuck")]_vars
-    /\ WF_vars(TimeWith("stuck") /\ waits /\ ~waits')
-    /\ WF_vars(TimeWith("stuck") /\ held /\ ~held')
-    /\ WF_vars(NextWith("stuck") /\ open /\ ~open')
+    /\ WF_vars(WaitPasses)
+    /\ WF_vars(ResetPasses)
+    /\ WF_vars(Error)
     /\ SF_vars(DeliverWith("stuck"))
 BrokenStuck == HeldDeliversAfterWait
 =============================================================================
