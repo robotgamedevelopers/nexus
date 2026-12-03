@@ -972,9 +972,10 @@ class Protocol(unittest.TestCase):
                         self.assertTrue((home / account_runtime.RECEIPT).exists())
 
     def test_out_of_credits_resets_at_only_as_the_harness_said(self):
-        # Glenn, 2026-11-30: "if you can show something nice as well in the bubble like "Resets at <date and time>"".
-        # Codex says when a used-up window resets; no other harness the driver runs says it, so their usage limit
-        # carries no reset time, and none is ever made up.
+        # Glenn, 2026-11-30: "if you can show something nice as well in the bubble like "Resets at <date and time>"",
+        # and 2026-12-01: "Aurora is out of credits. I'd love to see when she resets!" A usage limit carries the reset
+        # time its harness said: in the failure itself (Muse's quota.resetsAtMs), in the usage the turn read (Codex's
+        # rate-limit windows, Muse's usage windows, Grok's billing period), and none is ever made up.
         limits = {"method": "account/rateLimits/updated", "params": {"rateLimits": {
             "primary": {"windowDurationMins": 300, "usedPercent": 100, "resetsAt": 1796090400},
             "secondary": {"windowDurationMins": 10080, "usedPercent": 64, "resetsAt": 1796500000}}}}
@@ -989,15 +990,98 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(reply[-1]["outcome"], "error")
                 self.assertEqual(reply[-2]["code"], "usage-limit", reply)
                 self.assertEqual(reply[-2].get("resets_at"), resets, reply)
-        for provider, detail in (("grok", {"kind": "usage_pool_exhausted"}),
-                                 ("antigravity", {"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}),
-                                 ("muse", {"quota": {"limitKind": "tierLimit"}})):
-            with self.subTest(provider=provider), self.driver(provider) as (p, home):
+        muse_said = {"quota": {"limitKind": "tierLimit", "resetsAtMs": 1796090400123}}
+        for provider, detail, resets in (
+                ("grok", {"kind": "usage_pool_exhausted"}, None),
+                ("antigravity", {"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}, None),
+                ("muse", {"quota": {"limitKind": "tierLimit"}}, None),
+                ("muse", muse_said, 1796090400),
+                ("muse", {"quota": {"limitKind": "tierLimit", "resetsAtMs": "soon"}}, None),
+                ("muse", {"quota": {"limitKind": "tierLimit", "resetsAtMs": -5}}, None)):
+            with self.subTest(provider=provider, detail=detail), self.driver(provider) as (p, home):
                 error = {"code": -32000, "data": detail}
                 (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": error}}))
                 reply = self.reply(p, 1)
                 self.assertEqual(reply[-2]["code"], "usage-limit", reply)
-                self.assertNotIn("resets_at", reply[-2])
+                self.assertEqual(reply[-2].get("resets_at"), resets, reply)
+        # Muse's failure as the turn's end says it too (TurnError.quota).
+        with self.driver("muse") as (p, home):
+            ended = {"method": "turn/completed", "params": {"sessionId": "provider-session", "turnId": "t",
+                                                            "terminal": "failed", "error": muse_said}}
+            (home / "prompt-errors.json").write_text(json.dumps({"events": [ended],
+                                                                  "response": {"result": {"turnId": "t"}}}))
+            reply = self.reply(p, 1)
+            self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+            self.assertEqual(reply[-2].get("resets_at"), 1796090400, reply)
+
+    def test_out_of_credits_reset_from_the_usage_the_turn_read(self):
+        # Muse's usage at the turn's start (usage/refresh) with its weekly window used up; Grok's billing at the
+        # session's start with the period used up: the window's reset, or the period's end, is the reset time.
+        weekly = {"usage": {"window": {"usedPercent": 40, "windowDurationMins": 300, "resetsAtMs": 1796000000000},
+                            "weekly": {"usedPercent": 112, "resetsAtMs": 1796090400000}}}
+        grok = {"subscription_tier": "SuperGrok", "on_demand_enabled": False,
+                "config": {"creditUsagePercent": 100, "currentPeriod": {"start": "2026-11-30T00:00:00Z",
+                                                                         "end": "2026-12-07T00:00:00Z"}}}
+        for provider, answers, detail, resets in (
+                ("muse", {"usage/refresh": weekly}, {"quota": {"limitKind": "tierLimit"}}, 1796090400),
+                ("grok", {"_x.ai/billing": grok}, {"kind": "usage_pool_exhausted"}, 1796601600)):
+            with self.subTest(provider=provider), self.driver(provider) as (p, home):
+                (home / "usage-answers.json").write_text(json.dumps(answers))
+                (home / "prompt-errors.json").write_text(json.dumps({"response": {"error": {"code": -32000,
+                                                                                             "data": detail}}}))
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+                self.assertEqual(reply[-2].get("resets_at"), resets, reply)
+
+    def test_out_of_credits_queries_the_usage_read_once(self):
+        # Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)". A limit whose
+        # failure and turn gave no reset time asks the harness's usage read once; the next limit, still out, asks
+        # nothing; a turn answered with no error lets the next limit ask once again. Antigravity has no such read.
+        used_up = {
+            "muse": ("usage/read", {"usage/refresh": {"usage": {"weekly": {"usedPercent": 50}}},
+                                    "usage/read": {"usage": {"weekly": {"usedPercent": 100,
+                                                                        "resetsAtMs": 1796090400000}}}},
+                     {"quota": {"limitKind": "tierLimit"}}),
+            "codex": ("account/rateLimits/read", {"account/rateLimits/read": {"rateLimits": {
+                "primary": {"windowDurationMins": 300, "usedPercent": 100, "resetsAt": 1796090400}}}},
+                {"codexErrorInfo": "usageLimitExceeded"}),
+            "grok": ("_x.ai/billing", None, {"kind": "usage_pool_exhausted"}),
+            "antigravity": (None, None, {"reason": "QUOTA_EXHAUSTED", "message": "Out of credits."}),
+        }
+        for provider, (method, answers, detail) in used_up.items():
+            with self.subTest(provider=provider), self.driver(provider) as (p, home):
+                fault = json.dumps({"response": {"error": {"code": -32000, "data": detail}}})
+
+                def asked():
+                    log = home / "methods.log"
+                    return log.read_text().split().count(method) if method and log.exists() else 0
+
+                if answers:
+                    (home / "usage-answers.json").write_text(json.dumps(answers))
+                (home / "prompt-errors.json").write_text(fault)
+                before = asked()
+                reply = self.reply(p, 1)
+                self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+                first = asked()
+                if provider == "antigravity":
+                    self.assertNotIn("resets_at", reply[-2])
+                    continue
+                # Codex's rate limits and Grok's billing are read at every turn's start (Muse's usage came with
+                # usage/refresh); the query is one more read, made only when no reset time was known. Codex's start
+                # read already said it, so Codex queries nothing; Grok's billing period is not used up, so it says none.
+                start, query = {"muse": (0, 1), "codex": (1, 0), "grok": (1, 1)}[provider]
+                self.assertEqual(first - before, start + query, (home / "methods.log").read_text())
+                self.assertEqual(reply[-2].get("resets_at"), None if provider == "grok" else 1796090400, reply)
+                reply = self.reply(p, 2)
+                self.assertEqual(reply[-2]["code"], "usage-limit", reply)
+                second = asked()
+                self.assertEqual(second - first, start, "the second limit, still out, queried again")
+                (home / "prompt-errors.json").unlink()
+                self.assertEqual(self.reply(p, 3)[-1]["outcome"], "ok")
+                third = asked()
+                (home / "prompt-errors.json").write_text(fault)
+                self.reply(p, 4)
+                self.assertEqual(asked() - third, start + query, "a limit after credits came back asked nothing")
 
     def test_acp_transcript_and_success_message_cannot_request_rotation(self):
         for provider in ("antigravity", "grok"):

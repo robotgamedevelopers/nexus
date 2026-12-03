@@ -117,3 +117,10 @@ concurrency and global limits. Muse reports a tier limit on the failed turn.
 Antigravity can report exhausted credits explicitly. Its generic quota code also
 covers individual models, so nexus needs the account-credit diagnostic before
 requesting rotation. The driver keeps the enrollment receipt in all these cases.
+
+A `usage-limit` carries `resets_at` only as the harness said it: Muse's failure
+(`quota.resetsAtMs`), else the usage the turn read (Codex's used-up rate-limit
+window, Muse's used-up usage window, Grok's used-up billing period's end), else one
+query of the harness's usage read (`backends.RESET_QUERIES`), made once while the
+account is out. Antigravity reports no quota over ACP, so its limit carries none
+(docs/driver-protocol.md, `usage-limit`).

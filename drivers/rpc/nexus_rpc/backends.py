@@ -18,14 +18,35 @@ from pathlib import Path
 
 
 class Failure(Exception):
-    def __init__(self, message, code="harness", *, revoked=False):
+    def __init__(self, message, code="harness", *, revoked=False, resets_at=None):
         super().__init__(message)
         self.code = code
         self.revoked = revoked
+        self.resets_at = resets_at  # a usage limit's reset, Unix seconds, when the provider's failure said it
 
 
-def usage_limit():
-    return Failure("The provider reports that this account has exhausted its included usage.", "usage-limit")
+def usage_limit(resets_at=None):
+    return Failure("The provider reports that this account has exhausted its included usage.", "usage-limit",
+                   resets_at=resets_at)
+
+
+def _ms_reset(value):
+    """A reset time a harness gives in epoch milliseconds (Muse's resetsAtMs), as Unix seconds; None for anything else."""
+    if type(value) is int and 0 < value <= 2**53 * 1000:
+        return value // 1000
+    return None
+
+
+def quota_reset(provider, error):
+    """When an exhausted quota resets, as the provider's own turn failure says it, Unix seconds; None when it does not.
+    Muse's TurnError (and an RPC error's data) carries QuotaDetail {limitKind, resetsAtMs} (the strings of Muse's MSP
+    schema in the deployed binary: TurnError kind, message, retryable, quota; QuotaDetail limitKind, resetsAtMs).
+    Codex, Grok and Antigravity give no reset time in a failure: theirs comes from the usage the driver reads."""
+    if provider != "muse" or not isinstance(error, dict):
+        return None
+    data = error.get("data", error)
+    quota = data.get("quota") if isinstance(data, dict) else None
+    return _ms_reset(quota.get("resetsAtMs")) if isinstance(quota, dict) else None
 
 
 def grok_quota_kind(fields):
@@ -321,6 +342,8 @@ def grok_quota(turn, billing):
     days = (end - start) / 86400
     minutes = 10080 if 6.5 <= days <= 7.5 else 43200 if 27.5 <= days <= 31.5 else round(days * 1440)
     turn.quota(minutes, used)
+    # The period used up resets when it ends: that is when the credits come back. Nothing else is read as a reset.
+    turn.resets_at = int(end) if used >= 100 and 0 < end <= 2**53 else None
 
 
 def codex_quota(turn, limits):
@@ -1067,14 +1090,47 @@ MUSE_APPROVAL = "promptUnmatched"
 
 
 def muse_quota(turn, usage):
+    """Muse's SubscriptionUsage {window, weekly, tier, observedAtMs}: the window {usedPercent, windowDurationMins,
+    resetsAtMs} and the weekly one {usedPercent, resetsAtMs}, usedPercent over 100 when over quota. A window used up says
+    when it resets: the latest of them is when the credits come back (as codex_quota reads Codex's)."""
     if not isinstance(usage, dict):
         return
+    resets = None
     window = usage.get("window")
     if isinstance(window, dict):
         turn.quota(window.get("windowDurationMins"), window.get("usedPercent"))
     weekly = usage.get("weekly")
     if isinstance(weekly, dict):
         turn.quota(10080, weekly.get("usedPercent"))
+    for row in (window, weekly):
+        if isinstance(row, dict):
+            used, at = row.get("usedPercent"), _ms_reset(row.get("resetsAtMs"))
+            if type(used) in (int, float) and used >= 100 and at is not None and (resets is None or at > resets):
+                resets = at
+    turn.resets_at = resets
+
+
+# One query of the harness's own usage read, for a usage limit whose failure gave no reset time (Turn.ask_reset;
+# Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). Each reads what the
+# driver already reads elsewhere: Muse's usage cache (usage/read, no credential mint), Codex's rate-limit windows
+# (account/rateLimits/read, as nexus_rpc.usage does), Grok's billing (_x.ai/billing, as the turn's start does).
+# Antigravity's ACP reports no quota at all, so it has none.
+async def muse_reset_query(rpc, turn):
+    snapshot = await rpc.call("usage/read", {}, optional=True)
+    muse_quota(turn, snapshot.get("usage") if isinstance(snapshot, dict) else None)
+
+
+async def codex_reset_query(rpc, turn):
+    snapshot = await rpc.call("account/rateLimits/read", {})
+    if isinstance(snapshot, dict):
+        codex_quota(turn, (snapshot.get("rateLimitsByLimitId") or {}).get("codex") or snapshot.get("rateLimits"))
+
+
+async def grok_reset_query(rpc, turn):
+    grok_quota(turn, await rpc.call("_x.ai/billing", {}))
+
+
+RESET_QUERIES = {"muse": muse_reset_query, "codex": codex_reset_query, "grok": grok_reset_query}
 
 
 async def muse(rpc, turn):
@@ -1147,7 +1203,7 @@ async def muse_turn(rpc, turn, tid):
         if method == "turn/completed" and params["turnId"] == tid:
             await turn.steered_end(rpc)
             if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
-                raise usage_limit()
+                raise usage_limit(quota_reset("muse", params.get("error")))
             if params["terminal"] != "completed":
                 raise Failure("Muse did not complete the turn.")
             return

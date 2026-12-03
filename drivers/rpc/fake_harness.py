@@ -440,6 +440,11 @@ for line in sys.stdin:
             held, pending = pending, []
             steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
             refuse = prompt == "steer-refuse"
+    # A test's answers to the usage reads (usage/read, usage/refresh, account/rateLimits/read, _x.ai/billing): each
+    # method's fields replace those above.
+    answers = home / "usage-answers.json"
+    if answers.exists() and m in json.loads(answers.read_text()):
+        result = {**result, **json.loads(answers.read_text())[m]}
     print(json.dumps({"id": msg["id"], "result": result}), flush=True)
     for method, params in pending:
         event(method, **params)
