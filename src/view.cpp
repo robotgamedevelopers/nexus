@@ -3061,7 +3061,8 @@ struct Builder {
     // Inline code's look, in a bubble and in the prompt alike: the monospace family a little larger than the Mono role
     // (transcript_style.code_size_offset) at its own line height (ui_style code_line_height), padded at its sides, on
     // the code fill with round corners when transcript_style.code_background is on. Call on a span of the Mono role.
-    void inlineCodeLook(PrLayoutNode span) {
+    // `chip` off: the face alone, no padding and no fill (a /info value, sessionInfo).
+    void inlineCodeLook(PrLayoutNode span, bool chip = true) {
         const auto& style = look.transcriptStyle;
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, span));
         auto& fontGroup = record.groups[PrLayoutGroup_Font];
@@ -3078,6 +3079,10 @@ struct Builder {
         font.font = view.inlineFont.get();
         font.lineHeight = prLayoutLineHeightPx(face.size * look.ui.code_line_height);
         fontGroup = prLayoutFontStyleIntern(tree, &font);
+        if (!chip) {
+            prLayoutTreeFrameSetStyle(tree, span, prLayoutStyleIntern(tree, &record));
+            return;
+        }
         auto& boxGroup = record.groups[PrLayoutGroup_Box];
         auto box = prLayoutBoxStyleRecord(tree, boxGroup);
         padding(box, 0, style.codePadding * k(), 0, style.codePadding * k());
@@ -3932,6 +3937,102 @@ struct Builder {
         seatFirstLine(block, band);
     }
 
+    // The /info answer as a card (Glenn, 2026-12-03: "The /info page feels poorly laid out"): each section's title in
+    // the strong face with a small gap under it, then its rows as a borderless two-column table, every label in one
+    // column in the muted ink and every value at the same left edge in the notice's ink, rows evenly and tightly spaced;
+    // a section of values alone (the working directories) is a column of them. Code (the model, a path) is drawn in
+    // the monospace face with no chip; plain words in the body face. The card is as wide as its content.
+    void sessionInfo(PrLayoutNode parent, const std::vector<ChatInfoSection>& sections, PrKitTone tone) {
+        const auto& style = look.transcriptStyle;
+        const float pitch = look.ui.line_pitch * k();
+        const float em = kit->theme.types[PrKitTextRole_Body].size;
+        const auto selection = prColor16FromColor(faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity));
+        const auto muted = prColor16FromColor(faded(rgb(style.noticeInk), look.ui.prompt_markup_opacity));
+        const float rowGap = style.listItemGapLines * pitch;
+        view.sessionInfoLabels.clear();
+        view.sessionInfoValues.clear();
+        const auto card = prKitBox(kit, parent, {}, {.align = PrKitAlign_Start});
+        const auto margin = [&](PrLayoutNode node, float top) {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            box.margin[PrRectSide_Top] = px(top);
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+        };
+        // A value: its Markdown inline text, code in the monospace face, a link in the link ink.
+        const auto value = [&](PrLayoutNode cell, const std::string& source) {
+            auto body = textStyle(PrKitTextRole_Body, tone);
+            body.wrap = PrKitWrap_Wrap;
+            const auto text = prKitText(kit, cell, {}, body);
+            for (const auto& paragraph : parseChatMarkdown(source, true)) {
+                for (const auto& run : paragraph.runs) {
+                    if (run.text.empty()) continue;
+                    auto runStyle = textStyle(run.inlineCode ? PrKitTextRole_Mono : PrKitTextRole_Body, tone);
+                    runStyle.wrap = PrKitWrap_Wrap;
+                    const auto span = prKitText(kit, text, {}, runStyle);
+                    ink(span, run.href.empty() ? style.noticeInk : style.linkInk.value_or(look.tabs.selectedFill), true);
+                    if (run.inlineCode) inlineCodeLook(span, false);
+                    const auto leaf = prLayoutTreeFrameText(tree, span, 0, sv(run.text));
+                    if (!run.href.empty()) view.selection.link(leaf, run.href);
+                }
+            }
+            view.selection.paragraph(text, selection);
+            view.sessionInfoValues.push_back(text);
+            return text;
+        };
+        for (size_t s = 0; s < sections.size(); ++s) {
+            const auto& section = sections[s];
+            const auto title = label(card, section.title, textStyle(PrKitTextRole_Strong, tone));
+            ink(title, style.noticeInk);
+            view.selection.paragraph(title, selection);
+            // A section stands a line below the one above it, its rows close under its title.
+            if (s) margin(title, pitch);
+            const bool labelled = std::any_of(section.rows.begin(), section.rows.end(),
+                [](const auto& row) { return !row.label.empty(); });
+            if (!labelled) {
+                for (size_t r = 0; r < section.rows.size(); ++r)
+                    margin(value(card, section.rows[r].value), r ? rowGap : style.headingGapLines * pitch);
+                continue;
+            }
+            auto tableStyle = prLayoutStyleDefault();
+            auto box = prLayoutBoxStyleDefault();
+            box.display = PrLayoutDisplay_Table;
+            box.margin[PrRectSide_Top] = px(style.headingGapLines * pitch);
+            tableStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            auto flex = prLayoutFlexStyleDefault();
+            flex.alignSelf = PrLayoutAlignment_Start;
+            tableStyle.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(tree, &flex);
+            auto tracks = prLayoutTableStyleDefault();
+            tracks.tableLayout = PrLayoutTableLayout_Auto;
+            tableStyle.groups[PrLayoutGroup_Table] = prLayoutTableStyleIntern(tree, &tracks);
+            const auto table = prLayoutTreeFrameElement(tree, card, 0, prLayoutStyleIntern(tree, &tableStyle));
+            auto rowStyle = prLayoutStyleDefault();
+            box = prLayoutBoxStyleDefault();
+            box.display = PrLayoutDisplay_TableRow;
+            rowStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            const auto rowIndex = prLayoutStyleIntern(tree, &rowStyle);
+            for (size_t r = 0; r < section.rows.size(); ++r) {
+                const auto row = prLayoutTreeFrameElement(tree, table, 0, rowIndex);
+                const auto cell = [&](bool name) {
+                    auto cellStyle = prLayoutStyleDefault();
+                    auto cellBox = prLayoutBoxStyleDefault();
+                    cellBox.display = PrLayoutDisplay_TableCell;
+                    padding(cellBox, r ? rowGap : 0, name ? em : 0, 0, 0);
+                    cellStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &cellBox);
+                    return prLayoutTreeFrameElement(tree, row, 0, prLayoutStyleIntern(tree, &cellStyle));
+                };
+                const auto name = label(cell(true), section.rows[r].label, textStyle(PrKitTextRole_Body, tone));
+                auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, name));
+                auto colors = prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]);
+                colors.color = muted;
+                record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &colors);
+                prLayoutTreeFrameSetStyle(tree, name, prLayoutStyleIntern(tree, &record));
+                view.sessionInfoLabels.push_back(name);
+                value(cell(false), section.rows[r].value);
+            }
+        }
+    }
+
     // With `piece`, only that piece of a long entry (EntryPiece, piecesOf): its paragraphs, and of a paragraph cut
     // between pieces only its own lines or rows, each as the whole entry sets it.
     void message(PrLayoutNode parent, std::string_view source, EntryKind speaker, double gain = 1,
@@ -4055,6 +4156,13 @@ struct Builder {
                 return;
             }
         }
+        if (speaker == EntryKind::Notice && source.starts_with("**Session info**")) {
+            const auto sections = chatSessionInfo(source);
+            if (!sections.empty()) {
+                sessionInfo(parent, sections, tone);
+                return;
+            }
+        }
         const auto report = cost ? costReportBlocks(source) : ChatMarkdown{};
         const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&
@@ -4119,6 +4227,22 @@ struct Builder {
                 else if (speaker == EntryKind::AI && tab != nullptr) ++images;
             }
         }
+        // A block's distance from the block above it in the prose column (chatGapAbove): the column puts a paragraph's
+        // blank line (Part::Paragraphs, line_pitch) between every two; after a heading, and from a paragraph into the list
+        // it leads into, the block takes back the part of that line past its own gap.
+        // `block` is what the paragraph put in the column: none for a list's next item, in the list already there.
+        const auto spaceAbove = [&](size_t i, PrLayoutNode block) {
+            if (usage || i == firstParagraph || block == kPrLayoutNodeNone || isQuote(i) || isQuote(i - 1)) return;
+            const auto gap = chatGapAbove(paragraphs, i);
+            const float lines = gap == ChatGap::AfterHeading ? look.transcriptStyle.headingGapLines :
+                gap == ChatGap::LeadIn ? look.transcriptStyle.leadGapLines : 1.f;
+            if (lines >= 1) return;
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, block));
+            auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            box.margin[PrRectSide_Top] = px(-(1 - lines) * look.ui.line_pitch * k());
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+            prLayoutTreeFrameSetStyle(tree, block, prLayoutStyleIntern(tree, &record));
+        };
         for (size_t i = firstParagraph; i < endParagraph; ++i) {
             const auto& paragraph = paragraphs[i];
             // The part of the paragraph the piece holds: bytes of its drawn runs, or rows of a table.
@@ -4144,6 +4268,7 @@ struct Builder {
             }
             const bool proseStarts = !prose;
             if (!prose) prose = element(element(column, Part::AssistantMessage), Part::Paragraphs);
+            PrLayoutNode block = kPrLayoutNodeNone;
             const bool quoted = isQuote(i);
             if (quoted != (quote != kPrLayoutNodeNone)) {
                 list = kPrLayoutNodeNone;
@@ -4167,7 +4292,10 @@ struct Builder {
             const auto container = quoted ? quote : prose;
             if (!paragraph.tableRows.empty()) {
                 list = kPrLayoutNodeNone;
-                if (auto table = markdownTable(container, paragraph, tab, sliceFrom, sliceTo)) select(table);
+                if (auto table = markdownTable(container, paragraph, tab, sliceFrom, sliceTo)) {
+                    select(table);
+                    spaceAbove(i, table);
+                }
                 continue;
             }
             const auto em = kit->theme.types[PrKitTextRole_Body].size;
@@ -4177,7 +4305,7 @@ struct Builder {
                 layout.padding.left = em * (look.ui.list_column_em * paragraph.ancestorColumns +
                     (paragraph.depth - 1) * look.transcriptStyle.listGap);
                 if (list == kPrLayoutNodeNone)
-                    list = prKitBox(kit, container, {}, {.gap = look.ui.line_pitch * k() * look.transcriptStyle.listItemGapLines});
+                    block = list = prKitBox(kit, container, {}, {.gap = look.ui.line_pitch * k() * look.transcriptStyle.listItemGapLines});
                 row = prKitBox(kit, list, {}, layout);
                 const auto marker = plainLabel(label(row, paragraph.marker, body));
                 PrKitPlace gutter{};
@@ -4188,6 +4316,7 @@ struct Builder {
                 list = kPrLayoutNodeNone;
             }
             const auto text = prKitText(kit, row, {}, body);
+            if (row == container) block = text;
             if (quoted) quoteLinePitch(text);
             const auto plain = sourceInk.value_or(tone == kPersonTone ? style.personInk : style.ink);
             // A code block cut between pieces ends this one at the line feed before the cut, which the next piece's
@@ -4310,6 +4439,7 @@ struct Builder {
             // A list item's selectable text is its own: the marker (•, 1., 10., a task box) and the space after it are
             // the gutter's, outside the selection, so a double-click, a drag and a copy all leave them out.
             select(text);
+            spaceAbove(i, block);
         }
         if (speaker == EntryKind::AI && !usage && (!entryPiece || entryPiece->index == 0))
             seatReply(column, paragraphs);
@@ -8110,6 +8240,8 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
             look.transcriptStyle.showTools != askedTranscript.showTools ||
             look.transcriptStyle.codeSizeOffset != askedTranscript.codeSizeOffset ||
             look.transcriptStyle.listItemGapLines != askedTranscript.listItemGapLines ||
+            look.transcriptStyle.headingGapLines != askedTranscript.headingGapLines ||
+            look.transcriptStyle.leadGapLines != askedTranscript.leadGapLines ||
             look.transcriptStyle.listGap != askedTranscript.listGap ||
             look.transcriptStyle.replyWidth != askedTranscript.replyWidth ||
             look.prompt.width != askedPrompt.width)

@@ -210,7 +210,13 @@ struct TranscriptStyle {
     // is the nudge sound's length: sounds.nudge duration_ms, 220 ms shipped.
     float scannerNudgePeak = 1, scannerNudgeSeconds = 0.3f, scannerNudgeDarkSeconds = 0.055f;
     float scannerCountHold = 0.25f;     // a change of the agents working shows once it has held this long (ScannerCount)
-    float listItemGapLines = 0.5f;
+    // Markdown's spacing in line pitches (Glenn, 2026-12-03: "I dislike the big spaces between the headings and the
+    // bulleted lists", "they don't feel \"connected\""): a heading sits this close to what follows it, well under the
+    // paragraph's blank line above it; a paragraph leads into the list right after it at lead_gap_lines; list items
+    // stand list_item_gap_lines apart.
+    float listItemGapLines = 0.25f;
+    float headingGapLines = 0.3f;
+    float leadGapLines = 0.5f;
     float listGap = 0.4f; // em between a list marker and its text
     bool markdown = true;
     bool conversationPanel = true;
