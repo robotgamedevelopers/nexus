@@ -534,6 +534,9 @@ struct Rig {
         o.wall = [this] { return wall; };
         o.machine = "box";
         o.host = &host;
+        // The server's directory, which is there while the server runs: the notes make their own directory in it and
+        // never a missing parent (NoteStore::open).
+        std::filesystem::create_directories(root);
         o.notesDir = (root / "notes").string();
         o.wakesFromOthers = [this](const std::string& ai) { return !noWakes.contains(ai); };
         o.runFiles = [this](std::function<void()> work) { heldFiles.push_back(std::move(work)); };
