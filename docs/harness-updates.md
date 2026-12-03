@@ -17,7 +17,11 @@ harnesses automatically)."
   background work running. While the install runs, every start of that harness's driver runs the version that was
   installed before (the drivers line's program is pinned to its real file), never the version being tried. A harness
   whose drivers line does not name its program cannot be held that way, and its update waits (the server log says so
-  once): the Claude driver names it from PR #596 on.
+  once). The Claude driver's line names it from PR #596 on; a drivers file written before that has Claude lines that
+  name none, and they are held all the same: while a Claude update runs, each start of such a line is given
+  `--claude <the real file>` by the server (`Drivers::resolve`), as setup writes it now, so no install needs a hand edit
+  of its drivers file for Claude to update itself. Claude lines that name different claudes from each other, and
+  any other harness's line that names no program, still wait.
 - **The AIs checked before and after.** Before the install and after it, the server runs every AI's no-provider check
   on that harness (each driver's `--check` with its tools step, the install canary of PR #588). An AI that was ready
   before and is not after sends the harness back to the version before, at once: its links flipped back, or the copy

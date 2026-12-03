@@ -636,7 +636,13 @@ bool pinHolds(const std::string& harness, const std::string& program,
         const auto line = table->find(harness);
         if (line == table->end()) continue;
         any = true;
-        if (std::find(line->second.begin(), line->second.end(), program) == line->second.end()) return false;
+        const std::vector<std::string>& w = line->second;
+        if (std::find(w.begin(), w.end(), program) != w.end()) continue;
+        // A Claude line that names no --claude at all (a drivers file from before setup wrote it) finds its own claude;
+        // Drivers::resolve names the pinned file for it at each start, so it is held as a line that names it. A line
+        // that names another --claude is not.
+        if (harness == "claude" && std::find(w.begin(), w.end(), "--claude") == w.end()) continue;
+        return false;
     }
     return any && !program.empty();
 }

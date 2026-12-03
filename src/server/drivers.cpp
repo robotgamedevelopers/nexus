@@ -536,16 +536,33 @@ bool Drivers::listed(sync::SessionId id) const {
 ResolvedDriver Drivers::resolve(sync::SessionId id) const {
     ResolvedDriver r = resolveUnpinned(id);
     if (!pins_.empty()) {
+        bool named = false;
         for (std::string& word : r.command) {
-            if (const auto pin = pins_.find(word); pin != pins_.end()) word = pin->second;
+            if (const auto pin = pins_.find(word); pin != pins_.end()) {
+                word = pin->second;
+                named = true;
+            }
+        }
+        // A Claude driver line from before setup wrote --claude names no program, and its driver finds its own claude
+        // (drivers/claude/src/claude.ts claudeToRun): during an update, which would then run the version being tried.
+        // The start names the pinned file, as a line written now does, so that no live install's Claude update waits
+        // for a hand edit of its drivers file (harness_update.h pinHolds).
+        if (!named && pinHarness_ == "claude" && pins_.size() == 1 && r.problem.empty() && !r.command.empty() &&
+                std::find(r.command.begin(), r.command.end(), "--claude") == r.command.end()) {
+            const sync::StoredSession* stored = store_.find(id);
+            if (stored != nullptr && stored->info.harness == "claude") {
+                r.command.push_back("--claude");
+                r.command.push_back(pins_.begin()->second);
+            }
         }
     }
     return r;
 }
 
-void Drivers::pinPrograms(std::map<std::string, std::string> pins) {
-    if (pins == pins_) return;
+void Drivers::pinPrograms(std::map<std::string, std::string> pins, std::string harness) {
+    if (pins == pins_ && harness == pinHarness_) return;
     pins_ = std::move(pins);
+    pinHarness_ = std::move(harness);
     // Every session's next start is told the command it runs now; a driver alive keeps its own (Supervisor::configure).
     std::vector<sync::SessionId> ids;
     for (const auto& [id, slot] : slots_) ids.push_back(id);

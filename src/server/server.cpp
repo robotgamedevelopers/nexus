@@ -2249,7 +2249,7 @@ void Server::serveUpdates(Millis now) {
                 saveUpdates();
                 continue;
             }
-            drivers_->pinPrograms({{program, std::string(real)}});
+            drivers_->pinPrograms({{program, std::string(real)}}, h);
             std::fprintf(stderr, "nexus-server: harness %s: %s at a moment no AI on it works; its drivers start %s "
                 "meanwhile\n", h.c_str(), step->kind == harness::StepKind::Recover ? "going back after a stop in the "
                 "middle of an update" : ("updating from " + b->installed + (step->target.empty() ? std::string() :

@@ -586,8 +586,21 @@ void testProgram() {
     // The pin holds only where every line of the harness names the program; a line that finds its own cannot be held.
     CHECK(pinHolds("claude", "/x/claude", drivers, primary));
     CHECK(pinHolds("grok", "/y/grok", drivers, primary));
+    // A Claude line from before setup wrote --claude names none: Drivers::resolve names the pinned file at each start
+    // while the update runs, so it is held (a live install's Claude update no longer waits for a hand edit)...
     primary["claude"] = {"node", "/d/claude.js"};
+    CHECK(pinHolds("claude", "/x/claude", drivers, primary));
+    // ...but a Claude line that names another claude is not, and neither is a line of any other harness that names no
+    // program.
+    primary["claude"] = {"node", "/d/claude.js", "--claude", "/other/claude"};
     CHECK(!pinHolds("claude", "/x/claude", drivers, primary));
+    primary.erase("claude");
+    drivers["claude"] = {"node", "/d/claude.js"};
+    CHECK(pinHolds("claude", "/x/claude", drivers, primary));
+    drivers["claude"] = {"node", "/d/claude.js", "--claude", "/x/claude"};
+    primary["grok"] = {"python3", "/d/rpc.py"};
+    CHECK(!pinHolds("grok", "/y/grok", drivers, primary));
+    primary["grok"] = {"python3", "/d/rpc.py", "--binary", "/y/grok"};
     CHECK(!pinHolds("codex", "/usr/local/bin/codex", drivers, primary));
     CHECK(!pinHolds("muse", "/m/muse", drivers, primary));
 }
