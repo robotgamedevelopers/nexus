@@ -24,7 +24,8 @@ cmake --build build-ios -j "$(sysctl -n hw.ncpu)"
 ```
 
 The build also fetches and compiles what the desktop takes from the machine, each a pinned release checked by its
-SHA-256 (`cmake/ios_link.cmake`): mbedTLS and libssh2.
+SHA-256 (`cmake/ios_link.cmake`): OpenSSL 3.5's libcrypto (Apache-2.0) and libssh2 (BSD-3-Clause), the latter pinned
+to an upstream commit until a libssh2 release has post-quantum key exchange.
 
 The app is `build-ios*/nexus.app`, signed ad hoc as the simulator requires. The simulator build's tests run on a
 simulator device through Prax's runner (ctest's emulator), which boots an available iOS device unless
@@ -38,7 +39,8 @@ state file, as `nexus --screenshot --state FILE` draws it on the desktop.
 
 The app reaches nexus-server as the desktop window does: over ssh it runs `nexus-server new` on the server's machine, then
 keeps mosh's session to the port and key that prints (`src/link/client.h`). An iOS app cannot run `/usr/bin/ssh`, so the
-ssh is inside the app (`src/link/inapp_ssh.h`, libssh2 over mbedTLS); everything after it is the desktop's code.
+ssh is inside the app (`src/link/inapp_ssh.h`, libssh2 over OpenSSL's libcrypto); everything after it is the desktop's
+code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh config.
 
 - **Which server.** The client config's `server user@host` (`Library/Application Support/.nexus/client/config` in the
   app's container), or `--server user@host` at launch. The user is part of it: the device has no ssh config to take one
@@ -55,6 +57,12 @@ ssh is inside the app (`src/link/inapp_ssh.h`, libssh2 over mbedTLS); everything
 
 - **The server's host key** is trusted on first use and kept in `known_hosts` in the client home; a different key later is
   refused, with what to do.
+- **Post-quantum key exchange.** The app offers `mlkem768x25519-sha256` (ML-KEM-768 with X25519) and no other key
+  exchange, so a server whose sshd does not allow it is refused at the handshake, with the reason in the link's line;
+  it never falls back to a classical exchange. OpenSSH 9.9 and later allow it by default, and an sshd may be set to
+  allow only the hybrids (`KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com`). The other
+  hybrid, `sntrup761x25519-sha512@openssh.com`, is not in libssh2. The host keys asked for are ECDSA first, as before,
+  so a host key already kept is the one shown again.
 - **What it runs there.** `nexus-server new`, unless the client config's `server-command <words>` (or
   `--server-command <words>` at launch) names another command, as on the desktop: words split at spaces and tabs, with no
   quoting (`src/link/bootstrap.h` serverCommandWords), such as the mock's `/usr/bin/env HOME=<home> <nexus-server> new
