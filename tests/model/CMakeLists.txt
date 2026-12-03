@@ -269,6 +269,12 @@ add_dependencies(model_checks reply_images_test)
 # wake's (drivers/rpc/wake_walk.py), or PYSCRIPT's (turn_walk.py or child_agents_walk.py, writing DATA), and
 # FAULTY one of its faults. Called from tests/driver.
 find_program(NEXUS_PYTHON3 python3)
+# The TLC server client's planted cases (tlc_server.py: its request and answer framing; no socket, no JVM). Where the
+# checks run (NEXUS_SERVER_PARTS, as tlc_test below); a missing python3 fails the test by name.
+if(NEXUS_SERVER_PARTS)
+    add_test(NAME tlc_server_unit COMMAND ${NEXUS_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tlc_server.py --selftest)
+    set_tests_properties(tlc_server_unit PROPERTIES LABELS unit TIMEOUT 30)
+endif()
 find_program(NEXUS_NODE node)
 find_program(NEXUS_GO_LOCAL go HINTS "$ENV{HOME}/sdk/bin")
 function(tlc_test name module cfg expect)

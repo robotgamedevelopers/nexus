@@ -247,10 +247,16 @@ jobs:
           zstd -q -dc --long=28 "$RUNNER_TEMP/model-programs/model-programs.tar.zst" | tar -C build -xf -
           bash .github/build-tests.sh --pack "$RUNNER_TEMP/shard-check.tar" build -L '^model$' -R "$MODEL_TESTS"
       # One TLC worker per core of the job's share: ctest -j is the share, and a check counts its workers, no more than
-      # the share, as its slots (PROCESSORS, nexus_tlc_processors in CMakeLists.txt).
+      # the share, as its slots (PROCESSORS, nexus_tlc_processors in CMakeLists.txt). The light checks (two workers or
+      # fewer: every witness and trace check) run in long-lived JVMs, one a ctest slot, and not a JVM each
+      # (tests/model/TlcServer.java, tests/model/tlc-run.cmake); the servers end with the step, and a slot that ended
+      # early is named.
       - name: Models and trace checks
         shell: bash
         run: |
           set -euo pipefail
           select=(-L '^model$' -R "$MODEL_TESTS")
+          export NEXUS_TLC_SERVER="$RUNNER_TEMP/tlc-server"
+          python3 tests/model/tlc_server.py start "$NEXUS_TLC_SERVER" "$TEST_JOBS" "$TLA2TOOLS_JAR" java
+          trap 'python3 tests/model/tlc_server.py stop "$NEXUS_TLC_SERVER"' EXIT
           bash .github/ctest.sh --test-dir build "${select[@]}" -j "$TEST_JOBS" --output-on-failure

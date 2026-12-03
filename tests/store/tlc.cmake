@@ -90,11 +90,8 @@ if(CAP GREATER 0)
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/../model/tlc-workers.cmake")
 
-execute_process(
-    COMMAND "${java}" ${tlc_jvm} "-Djava.io.tmpdir=${WORK}/tmp" -cp "${jar}" tlc2.TLC
-            -workers ${tlc_workers} -metadir "${WORK}/meta" -config "${cfg_name}" "${MODULE}.tla"
-    WORKING_DIRECTORY "${WORK}"
-    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out ${cap_arg})
+set(tlc_args -workers ${tlc_workers} -metadir "${WORK}/meta" -config "${cfg_name}" "${MODULE}.tla")
+include("${CMAKE_CURRENT_LIST_DIR}/../model/tlc-run.cmake")
 file(WRITE "${WORK}/tlc.log" "${out}")
 
 string(REGEX MATCH "generated, [0-9,]+ distinct states found" states "${out}")

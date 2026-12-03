@@ -759,16 +759,13 @@ if(CAP GREATER 0)
     set(cap_arg TIMEOUT ${CAP})
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/tlc-workers.cmake")
-set(jvm ${tlc_jvm})
 set(flags -workers ${tlc_workers} -metadir "${WORK}/meta" -config "${cfg_name}")
 if(NOCHECK_DEADLOCK)
     list(APPEND flags -deadlock)
 endif()
 
-execute_process(
-    COMMAND "${java}" ${jvm} "-Djava.io.tmpdir=${WORK}/tmp" -cp "${jar}" tlc2.TLC ${flags} "${MODULE}.tla"
-    WORKING_DIRECTORY "${WORK}"
-    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out ${cap_arg})
+set(tlc_args ${flags} "${MODULE}.tla")
+include("${CMAKE_CURRENT_LIST_DIR}/tlc-run.cmake")
 file(WRITE "${WORK}/tlc.log" "${out}")
 
 string(REGEX MATCH "generated, [0-9,]+ distinct states found" states "${out}")
