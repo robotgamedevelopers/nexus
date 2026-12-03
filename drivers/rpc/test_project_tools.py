@@ -473,6 +473,104 @@ class AntigravityGrantsInTheWall(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((mine / ".system_generated/steps/7/output.txt").read_text(), "overflow\n")
 
 
+def _not_in_tmp():
+    """A temporary tree outside /tmp, which the wall writes: on macOS the login's own temporary directory."""
+    from nexus_rpc.codex_account import user_temp_dir
+    return tempfile.TemporaryDirectory(dir=user_temp_dir())
+
+
+class OwnMemoryInTheWall(unittest.IsolatedAsyncioTestCase):
+    async def test_the_shell_writes_its_own_memory_and_no_other_ais_or_the_rest_of_nexus(self):
+        # Johnny, 2026-12-02: memory notes could not be updated from the project shell ("Operation not permitted").
+        # The AI's own memory directory (--memory-dir) is written; another AI's, its parent, the harness's own state
+        # beside the sign-in and the home directory are not.
+        import asyncio
+        from nexus_rpc.memory import open_memory_dir
+        from nexus_rpc.project_tools import shell, with_memory
+
+        wall = _wall()
+        with _not_in_tmp() as tmp:
+            home = Path(tmp).resolve() / "home"
+            ais = home / ".nexus/server/ais"
+            theirs = ais / "emma/memory"
+            theirs.mkdir(parents=True)
+            (theirs / "MEMORY.md").write_text("emma's\n")
+            harness = home / ".nexus/server/harness/grok/grok-main/.grok/memory-v2"
+            harness.mkdir(parents=True)
+            root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            mine = open_memory_dir(str(ais / "johnny/memory"), str(home))
+            self.assertTrue(mine.is_dir())
+            setup = with_memory({"path": SYSTEM_PATH, "reads": [], "env": {}}, mine)
+            ok = await asyncio.wait_for(shell(wall, root, scratch, f"printf 'note\\n' > {mine}/MEMORY.md && "
+                                              f"mkdir -p {mine}/topics && mv {mine}/MEMORY.md {mine}/topics/a.md && "
+                                              f"cat {mine}/topics/a.md", setup), 60)
+            self.assertFalse(ok["isError"], ok)
+            self.assertEqual((mine / "topics/a.md").read_text(), "note\n")
+            for command in (f"echo x > {theirs}/MEMORY.md", f"cat {theirs}/MEMORY.md", f"ls {ais}",
+                            f"echo x > {ais}/johnny/beside", f"echo x > {harness}/note", f"echo x > {home}/note",
+                            f"ln -s {theirs}/MEMORY.md {mine}/link && cat {mine}/link"):
+                with self.subTest(command=command):
+                    refused = await asyncio.wait_for(shell(wall, root, scratch, command, setup), 60)
+                    self.assertTrue(refused["isError"], refused)
+                    self.assertIn("Operation not permitted", refused["content"][0]["text"])
+            self.assertEqual((theirs / "MEMORY.md").read_text(), "emma's\n")
+            for path in (ais / "johnny/beside", harness / "note", home / "note"):
+                self.assertFalse(path.exists(), path)
+            # Without the grant (the build before), the same write is refused.
+            before = await asyncio.wait_for(shell(wall, root, scratch, f"echo x > {mine}/MEMORY.md",
+                                                  {"path": SYSTEM_PATH, "reads": [], "env": {}}), 60)
+            self.assertTrue(before["isError"], before)
+
+
+class OwnMemoryDirectory(unittest.TestCase):
+    def test_nexus_own_place_is_made_and_anything_else_must_exist_and_stay_off_the_floors(self):
+        from nexus_rpc.memory import MemoryRefused, open_memory_dir
+        with _not_in_tmp() as tmp:
+            home = Path(tmp).resolve() / "home"
+            home.mkdir()
+            own = home / ".nexus/server/ais/johnny/memory"
+            self.assertEqual(open_memory_dir(str(own), str(home), make=False), own)
+            self.assertFalse(own.exists())     # a check makes nothing
+            self.assertEqual(open_memory_dir(str(own), str(home)), own)
+            self.assertEqual(own.stat().st_mode & 0o777, 0o700)
+            named = Path(tmp).resolve() / "johnny-memory"
+            with self.assertRaisesRegex(MemoryRefused, "does not exist"):
+                open_memory_dir(str(named), str(home))
+            named.mkdir()
+            self.assertEqual(open_memory_dir(str(named), str(home)), named)
+            (home / ".ssh").mkdir()
+            (home / ".nexus/server/harness/grok").mkdir(parents=True)
+            for bad in ("/", str(home), str(home.parent), str(home / ".ssh"), str(home / ".nexus/server/harness/grok"),
+                        str(home / ".nexus/server/ais/johnny"), "relative/memory"):
+                with self.subTest(bad=bad), self.assertRaises(MemoryRefused):
+                    open_memory_dir(bad, str(home))
+            # A link out of the floors is refused by where it leads.
+            link = Path(tmp).resolve() / "link"
+            link.symlink_to(home / ".ssh")
+            with self.assertRaisesRegex(MemoryRefused, "~/.ssh"):
+                open_memory_dir(str(link), str(home))
+            with self.assertRaisesRegex(MemoryRefused, "kept-out"):
+                open_memory_dir(str(named), str(home), keep_out=[str(Path(tmp).resolve())])
+
+    def test_the_driver_takes_memory_dir_and_gives_it_to_the_shell_and_codex(self):
+        import inspect
+        from nexus_rpc import driver
+        run, main = inspect.getsource(driver.Turn.run), inspect.getsource(driver.main)
+        self.assertIn('memory=getattr(self, "memory_dir", None) if project else None', run)
+        self.assertIn('options["memory_dir"] = self.memory_dir', run)
+        self.assertIn('parser.add_argument("--memory-dir")', main)
+        self.assertIn("open_memory_dir(args.memory_dir, make=not args.check, keep_out=args.keep_out)", main)
+
+    def test_with_memory_adds_the_one_directory_to_the_writes(self):
+        from nexus_rpc.project_tools import with_memory
+        setup = {"path": "/usr/bin", "reads": [], "env": {}, "writes": [Path("/g")]}
+        self.assertIs(with_memory(setup, None), setup)
+        argv, _ = shell_command("/wall", "/root", "/scratch", "true", with_memory(setup, Path("/m")))
+        self.assertEqual(argv[argv.index("/g") + 1:argv.index("/g") + 3], ["--write", "/m"])
+
+
 class SshStandIns(unittest.TestCase):
     def test_ssh_scp_and_sftp_name_nexus_ssh_and_never_run_ssh(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -254,6 +254,16 @@ def conversation_setup(setup, account, conversation):
     return {**setup, "reads": [*setup["reads"], *reads]}
 
 
+def with_memory(setup, memory):
+    """`setup` with the AI's own memory directory written by its shell (Johnny, 2026-12-02: memory notes could not be
+    updated from the project shell, "Operation not permitted"). `memory` is the directory the server named with
+    --memory-dir, checked and resolved by the driver (memory.open_memory_dir): that one directory, never another AI's,
+    never the rest of ~/.nexus or the harness's own state beside its sign-in. None: nothing added."""
+    if not memory:
+        return setup
+    return {**setup, "writes": [*setup.get("writes", []), Path(memory)]}
+
+
 def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir):
     """The shell's PATH, its read grants and its extra environment, worked out once per driver."""
     path = path or login_path()
@@ -587,9 +597,10 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, banner=SESSION_BANNER):
+async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, query_bus=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, banner=SESSION_BANNER, memory=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
-    of its own harness data (antigravity_grants). `banner`: when a result carries the wall's line (WallBanner)."""
+    of its own harness data (antigravity_grants). `banner`: when a result carries the wall's line (WallBanner).
+    `memory`: the AI's own memory directory (memory.open_memory_dir), which its shell writes (with_memory)."""
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -607,6 +618,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, native_send=None, q
         # helper directory, which every URL names (git_grant.GitGrant._helper), is read and never written.
         reads = [*setup["reads"], *([git_grant.helper] if git_grant.helper else [])]
         setup = {**setup, "reads": reads, "writes": [git_grant.directory], "env": {**git_grant.env, **setup["env"]}}
+    if setup and not admin:
+        setup = with_memory(setup, memory)
     # The account room is read-only to the vendor. Only its trusted driver writes the MCP configuration.
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)

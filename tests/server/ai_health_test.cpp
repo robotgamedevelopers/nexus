@@ -265,7 +265,8 @@ void subjects() {
     for (const auto& a : argv) joined += a + " ";
     CHECK(has(joined, "--cwd /Volumes/data/ai/juno --limit cwd --check"));
     CHECK(has(joined, "--account grok-main"));
-    CHECK(!has(joined, "--memory-dir"));    // Grok keeps its memory its own way (docs/accounts.md)
+    // Grok keeps its own memory its own way too, and its shell writes the AI's memory directory (Johnny, 2026-12-02).
+    CHECK(has(joined, "--memory-dir /Users/me/.nexus/server/ais/juno/memory "));
     // A Claude AI's check takes its memory directory as a start does: nexus's own place for it, or ais.json's.
     std::string rowanArgs;
     for (const auto& a : health::probeArgv(s[1])) rowanArgs += a + " ";

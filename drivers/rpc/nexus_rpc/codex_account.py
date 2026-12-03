@@ -78,7 +78,8 @@ def admin_settings():
     return ['sandbox_mode="danger-full-access"', 'approval_policy="never"']
 
 
-def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), tmp_dir=None, git_grant=None):
+def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(), tmp_dir=None, git_grant=None,
+                        memory_dir=None):
     """The working directory, resolved, the -c settings of the permission profile the AI's commands run under (its
     filesystem: what it reads, writes and never reaches; and its network), and the environment its shell is given.
     tmp_dir: the AI's own temporary directory, writable and its TMPDIR. git_grant: the driver's GitHub grant
@@ -182,6 +183,11 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             if (git / part).exists():
                 access[str(git / part)] = "read"
     access.update({str(path): "none" for path in sorted(resolved)})
+    if memory_dir:
+        # The AI's own memory directory (memory.open_memory_dir, which refused it on a floor or a keep-out): written,
+        # the more specific entry winning over ~/.nexus's none (Johnny, 2026-12-02: memory notes could not be updated
+        # from the AI's shell). That one directory, never another AI's or the rest of ~/.nexus.
+        access[str(Path(memory_dir).resolve(strict=True))] = "write"
     if git_grant:
         access[str(git_grant.directory)] = "read"
         if git_grant.helper:
@@ -222,7 +228,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
 
 
 def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=(), bus_sender=None, project_socket=None,
-                 tmp_dir=None, git_grant=None, admin=False):
+                 tmp_dir=None, git_grant=None, admin=False, memory_dir=None):
     """The app server under the named permission profile. tmp_dir: the AI's own temporary directory, writable and
     its TMPDIR. git_grant: the driver's GitHub grant (git_grant.GitGrant) whose sockets the AI's git reaches."""
     if admin:
@@ -234,7 +240,8 @@ def chat_command(binary, home, cwd, *, keep_out=(), limited=False, write_dirs=()
     if not SUPPORTS_LIMIT:
         raise ValueError("The Codex permission profile requires a verified macOS sandbox.")
     workspace, profile, shell_env = permission_settings(home, cwd, keep_out=keep_out, limited=limited,
-                                                        write_dirs=write_dirs, tmp_dir=tmp_dir, git_grant=git_grant)
+                                                        write_dirs=write_dirs, tmp_dir=tmp_dir, git_grant=git_grant,
+                                                        memory_dir=memory_dir)
     operator = Path.home()
     # A fresh private CODEX_HOME has no trusted projects. Pin that decision for
     # each ancestor too, so a checkout cannot introduce an MCP server or hook.
