@@ -354,6 +354,9 @@ class Accounts(unittest.TestCase):
         self.addCleanup(listener.close)
         tmp = self.root / "tmp"
         tmp.mkdir()
+        # A probe that lands (the wall failing) leaves nothing behind in the shared directories.
+        for landed in (Path("/private/tmp/nexus-shared-probe"), Path(f"{user_temp_dir()}/nexus-login-tmp-probe")):
+            self.addCleanup(landed.unlink, missing_ok=True)
         # No ~/.ssh file is read, host files or a key, nor the GitHub login; the shared temporary directories are
         # neither written nor read, the AI's own is (owner's sweep, 2026-11-30).
         ssh, gh = self.operator / ".ssh", self.operator / ".config/gh"
@@ -364,8 +367,12 @@ class Accounts(unittest.TestCase):
         for limited in (False, True):
             opts = chat_command(BINARY, self.home, self.cwd, limited=limited, tmp_dir=str(tmp))[3:]
             env = process_env("codex", self.home)
+            # macOS 27's mktemp makes its file in the login's own temporary directory (confstr) whatever TMPDIR says
+            # (measured on mini-m5 and the studio, 2026-12-03: TMPDIR=<dir> mktemp printed /var/folders/.../T/tmp.*), and
+            # that directory is none here; so the AI's mktemp names its own with -p, and the login's is not written.
             for script, success in (("touch .git/index.lock && rm .git/index.lock", True),
-                                    ("touch .git/hooks/pre-commit", False), (f"TMPDIR={tmp} mktemp", True),
+                                    ("touch .git/hooks/pre-commit", False), (f"mktemp -p {tmp}", True),
+                                    (f"touch {user_temp_dir()}/nexus-login-tmp-probe", False),
                                     ("touch /private/tmp/nexus-shared-probe", False),
                                     (f"/usr/bin/nc -U {stray} </dev/null", False),
                                     (f"cat {ssh / 'known_hosts'}", False), (f"cat {ssh / 'config'}", False),
