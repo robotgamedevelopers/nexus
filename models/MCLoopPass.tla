@@ -35,4 +35,8 @@ Converges == <>[]Settled
 \* For the witness of the recovery's prompt shown as the person's entry (`ShowsResume <- YesShowsResume`:
 \* WLoopResumeAsPerson.cfg).
 YesShowsResume == TRUE
+\* For the witnesses of the return summary: kept owed after it is said (`KeepsOwed <- YesKeepsOwed`:
+\* WLoopSummaryEveryTurn.cfg), and never owed (`OwesOnRestart <- NeverOwes`: WLoopSummaryNever.cfg).
+YesKeepsOwed == TRUE
+NeverOwes == FALSE
 =============================================================================

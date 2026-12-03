@@ -863,7 +863,7 @@ endif()
 
 # One pass of nexus-server's loop (models/LoopPass.tla): tick, hold, apply, flush, release, state and crashes.
 # Per commit, MCLoopPass.cfg (22,500 distinct states, with Converges) runs in loop-pass-spec (SHARD: 80 s cap, no
-# walk build), and MCLoopPassTwo.cfg (58,851 distinct states), all eleven reversed witnesses, five seeded code walks
+# walk build), and MCLoopPassTwo.cfg (58,851 distinct states), all fourteen reversed witnesses, five seeded code walks
 # and five faulty walks run in loop-pass-rest. Nightly, MCLoopPassWide.cfg (113,337 distinct states) and
 # MCLoopPassThree.cfg (681,678 distinct states).
 tlc_test(tlc_loop_pass_spec MCLoopPass MCLoopPass.cfg pass WORKERS 4 SHARD)
@@ -895,6 +895,11 @@ tlc_test(tlc_loop_pass_witness_out_before_flush     WLoopOutBeforeFlush     WLoo
          PROPERTY NoOutBeforeFlush)
 tlc_test(tlc_loop_pass_witness_resume_as_person     WLoopResumeAsPerson     WLoopResumeAsPerson.cfg     invariant
          PROPERTY NoSystemPromptAsPerson)
+# The return summary after the server starts again (models/Ledger.tla, docs/coming-back.md): said once, and said.
+tlc_test(tlc_loop_pass_witness_summary_every_turn   WLoopSummaryEveryTurn   WLoopSummaryEveryTurn.cfg   invariant
+         PROPERTY SummaryOncePerReturn)
+tlc_test(tlc_loop_pass_witness_summary_never        WLoopSummaryNever        WLoopSummaryNever.cfg        invariant
+         PROPERTY SummaryAfterReturn)
 
 foreach(seed 1 2 3 4 5)
     tlc_test(tlc_loop_pass_trace_seed_${seed} LoopPassTrace LoopPassTrace.cfg pass PASSWALK SEED ${seed} STEPS 250)
