@@ -46,6 +46,8 @@ std::string kindOf(const DriverMessage& message) {
             return "error";
         } else if constexpr (std::is_same_v<M, BusQuery>) {
             return "bus-query";
+        } else if constexpr (std::is_same_v<M, LedgerQuery>) {
+            return "ledger";
         } else if constexpr (std::is_same_v<M, BusSend>) {
             return "bus-send";
         } else if constexpr (std::is_same_v<M, House>) {
@@ -531,8 +533,8 @@ sync::Activity Supervisor::activity() const {
     if (childAgents_) return sync::Activity::Working;
     // Idle (grey) only when the AI is stopped and waits for input: no turn open or about to open, no child agent, and
     // nothing the harness does or will wake the AI with (models/RpcWake.tla GreyMeansStopped).
-    if (state_.openTurn != 0 || harnessBusy_ || ((!state_.waiting.empty() || !state_.continuationPrompt.empty()) &&
-            !state_.modelLimitPending && config_.here && config_.present) ||
+    if (state_.openTurn != 0 || harnessBusy_ || (deliverable() && !state_.modelLimitPending && config_.here &&
+            config_.present) ||
         phase_ == Phase::Starting || (owed_ && !creditsHeld() && !config_.command.empty() && config_.here &&
                                       config_.present)) {
         return sync::Activity::Busy;
@@ -601,6 +603,17 @@ bool Supervisor::outHeld() const {
 
 bool Supervisor::throttleHeld() const {
     return config_.wallMs && credits_.waits(config_.wallMs());
+}
+
+bool Supervisor::mailHeld() const {
+    return config_.presence && config_.presence() == sync::Duty::Off;
+}
+
+bool Supervisor::deliverable() const {
+    if (!state_.continuationPrompt.empty()) return true;
+    if (!mailHeld()) return !state_.waiting.empty();
+    return std::any_of(state_.waiting.begin(), state_.waiting.end(),
+                       [](const std::string& p) { return !sync::busPrompt(p); });
 }
 
 // models/Supervisor.tla ForgetRecoveries: the window passes with nothing owed and the AI well.
@@ -1169,7 +1182,9 @@ Output Supervisor::followUp(const std::string& text, Millis now) {
 }
 
 Output Supervisor::bus(const std::string& text, Millis now) {
-    if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty()) {
+    // Available or off duty (docs/coming-back.md): never into a turn the AI is in; it waits for the next.
+    const bool onDuty = !config_.presence || config_.presence() == sync::Duty::On;
+    if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty() && onDuty) {
         return into(text, false, now, false);
     }
     return prompt(text, now, false, false, true);
@@ -1290,6 +1305,12 @@ bool Supervisor::wakeable(const std::string& prompt) const {
     return phase_ == Phase::Idle && state_.openTurn == 0 && state_.waiting.empty() &&
         state_.continuationPrompt.empty() && !held_ && !down_ && config_.here && config_.present &&
         encode(sendOf(state_.nextTurn, prompt)).error.empty();
+}
+
+Output Supervisor::presenceSeen(Millis now) {
+    const auto duty = config_.presence ? config_.presence() : sync::Duty::On;
+    if (duty != std::exchange(lastDuty_, duty)) advance(now);
+    return finish();
 }
 
 Output Supervisor::tick(Millis now) {
@@ -1447,7 +1468,7 @@ void Supervisor::close(Millis now) {
 }
 
 void Supervisor::startDriver(Millis now) {
-    if (phase_ != Phase::None || (state_.waiting.empty() && state_.continuationPrompt.empty()) || held_ || down_ || !config_.here || !config_.present) {
+    if (phase_ != Phase::None || !deliverable() || held_ || down_ || !config_.here || !config_.present) {
         return;
     }
     childAgents_ = 0;
@@ -1565,8 +1586,15 @@ void Supervisor::startDriver(Millis now) {
 
 // The oldest waiting prompt, to an idle driver, as the next turn: durable before the line is written.
 void Supervisor::writeNext() {
-    if (phase_ != Phase::Idle || (state_.waiting.empty() && state_.continuationPrompt.empty())) {
+    if (phase_ != Phase::Idle || !deliverable()) {
         return;
+    }
+    // Off duty: other AIs' messages wait here; the oldest prompt that is not one (the person's, a system prompt) goes
+    // ahead of them (models/Ledger.tla NoneWhileOff, PersonAlwaysGoes).
+    if (state_.continuationPrompt.empty() && mailHeld() && sync::busPrompt(state_.waiting.front())) {
+        const auto next = std::find_if(state_.waiting.begin(), state_.waiting.end(),
+                                       [](const std::string& p) { return !sync::busPrompt(p); });
+        std::rotate(state_.waiting.begin(), next, next + 1);
     }
     const std::uint64_t turn = state_.nextTurn;
     bool wake = false;
@@ -1590,6 +1618,7 @@ void Supervisor::writeNext() {
             prefix += "[nexus: Continue the unfinished request below from the point where the provider stopped. "
                 "Use the recorded replies and tool activity as progress. Check the current workspace or external state "
                 "before repeating any operation whose outcome is uncertain. Do not repeat completed work.]\n\n";
+            if (config_.returnSummary) prefix = config_.returnSummary(state_.waiting) + prefix;
         }
         openPrompt_ = state_.continuationPrompt;
         peerTurn_ = false;
@@ -1609,6 +1638,10 @@ void Supervisor::writeNext() {
         if (batchBus() || sync::busPrompt(openPrompt_)) {
             out_.busWritten.push_back(openPrompt_);
         }
+        // After an interruption the turn opens with the return summary, before anything else, listing what is in
+        // flight besides what this turn gives; never on a turn the harness woke itself for, which keeps it for the
+        // next (docs/coming-back.md; models/Ledger.tla).
+        if (!wake && !state_.goalTurn && config_.returnSummary) prefix = config_.returnSummary(state_.waiting) + prefix;
     }
     if (!state_.goalTurn) state_.summary = false;  // A native operation has no model prompt for the summary.
     // What ended with the driver before this one (noteEndedJobs): told once, plainly, ahead of everything else.

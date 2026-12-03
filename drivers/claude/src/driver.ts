@@ -50,7 +50,7 @@ import { brokerTools, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
-import { nativeBusStatus, type BusStatus, busSendTool, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
+import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
 import { isAccountName, kTokenFile } from './account.js';
 import {
@@ -107,6 +107,7 @@ export interface HarnessStart {
     roadmap?: () => string | undefined;
     sendMail?: NativeSend;
     queryBus?: BusStatus;
+    ledger?: LedgerAsk;
     supportsNativeMail?: () => boolean;
     askSecret: (account: string, what: string, why: string) => Promise<string>;
     broker?: () => BrokerContext | undefined;   // nexus_github and nexus_ssh, for a walled AI (broker.ts)
@@ -475,7 +476,7 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
 export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk): McpSdkServerConfigWithInstance {
     return createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
@@ -490,6 +491,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(reserve ? [reserveTool(reserve)] : []),
             ...(cairn ? [cairnTool(cairn)] : []),
             ...(queryBus ? [nativeBusStatus(queryBus)] : []),
+            ...(ledger ? ledgerTools(ledger) : []),
             ...(fleetConfig ? [configTool(fleetConfig)] : []),
             ...(sprint ? [sprintTool(sprint)] : []),
             ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
@@ -507,7 +509,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
  * so what the smoke test lists (test/unit/smoke.test.ts) is what Claude is shown. */
 export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
     return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
-        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker);
+        start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger);
 }
 
 /** The AI's name in a bus grant (ai@address), or undefined with none. */
@@ -571,6 +573,7 @@ export class Driver {
     private plan = '';
     private nativeBus = false;
     private busStatus = false;
+    private ledger = false;
     private reserve: ReserveContext | undefined;
     private cairn: SessionToolContext | undefined;
     private vault: VaultContext | undefined;
@@ -696,12 +699,20 @@ export class Driver {
      * a server that did not echo native-bus. A bus status query (`action`) still needs the open Nexus turn, which the
      * server checks too.
      */
-    private async sendMail(generation: number, args: PeerMessage | BusQueryArgs) {
+    private async sendMail(generation: number, args: PeerMessage | BusQueryArgs | {ledger: LedgerArgs}) {
         if (this.ended || generation !== this.generation)
             return {receipt: '', error: 'Send from a live nexus session; this one has ended.'};
         const nonce = randomUUID().replaceAll('-', '');
-        let msg: ({kind: 'bus-query'; turn: number; nonce: string} & BusQueryArgs) | ({kind: 'bus-send'; turn: number; nonce: string} & PeerMessage);
-        if ('action' in args) {
+        let msg: ({kind: 'bus-query'; turn: number; nonce: string} & BusQueryArgs) | ({kind: 'bus-send'; turn: number; nonce: string} & PeerMessage) |
+            {kind: 'ledger'; turn: number; nonce: string; action: string; id?: string; what?: string; until?: string; how_to_stop?: string; state?: string; note?: string};
+        if ('ledger' in args) {
+            // nexus_own and nexus_duty: taken by the server as a bus-send is (the last turn it sent, not while stopping).
+            if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true)
+                return {receipt: '', error: 'Ask from a live nexus session, after its first prompt and not while it is being stopped.'};
+            if (!this.ledger) return {receipt: '', error: 'This nexus server keeps no ledger: update it.'};
+            const fields = Object.fromEntries(Object.entries(args.ledger).filter(([key, value]) => key !== 'action' && value !== undefined)) as Record<string, string>;
+            msg = {kind: 'ledger' as const, turn: this.lastTurn, nonce, action: args.ledger.action, ...fields};
+        } else if ('action' in args) {
             const t = this.current();
             if (!this.nativeBus || !t || t.stopping)
                 return {receipt: '', error: 'Send from an active turn on a nexus server with native messaging.'};
@@ -838,6 +849,7 @@ export class Driver {
             limited: this.args.limit === 'cwd', ...(this.args.writeDirs ? {writeDirs: this.args.writeDirs} : {}), keepsOut: [...(this.args.keepsOut ?? [])],
             askSecret: (account, what, why) => this.askSecret(generation, account, what, why) };
         start.queryBus = query => this.sendMail(generation, query);
+        start.ledger = ledger => this.sendMail(generation, {ledger});
         start.sendMail = args => this.sendMail(generation, args);
         start.reserve = () => this.reserve;
         start.cairn = () => this.cairn;
@@ -1148,6 +1160,7 @@ export class Driver {
                     this.roadmap = m.roadmap;
                     this.nativeBus = m.features.includes('native-bus');
                     this.busStatus = m.features.includes('bus-status');
+                    this.ledger = m.features.includes('ledger');
                     this.secrets = m.features.includes('secrets');
                     if (this.secrets || this.nativeBus) {
                         this.record('server');

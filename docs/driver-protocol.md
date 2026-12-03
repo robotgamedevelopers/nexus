@@ -215,6 +215,27 @@ session. It answers with `bus-result` carrying the same nonce, a `receipt` on su
 refusal. Retrying the same delivery with the original nonce returns the same receipt. A reply must
 name a receipt held by the replying conversation and address the original sender. nexus delivers it to that sender’s original conversation. The server records the message and receipt together before it confirms delivery. The native path uses the existing driver connection and the nexus store. It requires no Redis instance, listener registration or separately installed hook.
 
+## The ledger and presence (`ledger`)
+
+A server that keeps each AI's ledger and presence (docs/coming-back.md) lists `"ledger"` in its `server`
+features. A driver that sees it, with `native-bus` echoed, offers the AI two tools, `nexus_own` and `nexus_duty`, and writes each call as a
+`ledger` line: `turn` (the last turn the server sent it, as `bus-send`), a random 32-character lowercase hex
+`nonce`, `action` (`declare`, `release` or `list` for `nexus_own`; `duty` for `nexus_duty`) and, each
+only when given, `id`, `what`, `until`, `how_to_stop`, `state` and `note` (strings). The server takes it as it
+takes a `bus-send` (the same turns, the same refusals) and answers at once with `bus-result` carrying the same
+nonce: the answer as `receipt`, or the refusal as `error`, in words. A driver of a server without the feature
+answers the tool itself, saying the server keeps no ledger, and writes nothing.
+
+```
+> {"kind":"server","features":["native-bus","ledger"]}
+< {"kind":"ledger","turn":3,"nonce":"0f3c…","action":"declare","what":"benchmark on macbook","until":"+2h","how_to_stop":"ssh macbook pkill -f bench"}
+> {"kind":"bus-result","nonce":"0f3c…","receipt":"Declared own-1: benchmark on macbook. …"}
+```
+
+The server writes no line of its own for the ledger: the return summary an AI is owed after an interruption goes at
+the head of the next turn's `send` prompt, never on a turn with `wake`, and only in a conversation the AI has
+replied in (docs/coming-back.md).
+
 ## Pasted images
 
 A prompt can name images the person pasted: the window uploads each before it sends the prompt, and the prompt holds

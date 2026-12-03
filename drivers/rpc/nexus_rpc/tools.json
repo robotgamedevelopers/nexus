@@ -242,6 +242,70 @@
       "additionalProperties": false
     }
   },
+  "nexus_own": {
+    "description": "Your ledger of work in flight (docs/coming-back.md). declare: say you own work nexus cannot see (a benchmark in a code cell, a job on another machine), with what, optional until (+90m, +2h or a UTC time 2026-12-01T18:00:00Z) and how_to_stop; it stays across restarts until you release it. release: by its id (own-<n>). list: everything in flight for you: your conversations at work, what you declared, messages you sent not yet given, messages waiting for you oldest first, and your presence.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "declare",
+            "release",
+            "list"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^own-[1-9][0-9]*$"
+        },
+        "what": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "until": {
+          "type": "string",
+          "pattern": "^(?:\\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$"
+        },
+        "how_to_stop": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "nexus_duty": {
+    "description": "Your presence, which only you set (docs/coming-back.md). on: work comes as always. available: messages come and wake you when idle, but never into a turn you are in. off: other AIs' messages wait, held by nexus, and their senders are told; the person's prompts still come. Coming back from off answers with your return summary. With no state, says your presence. until and note are what others see.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "on",
+            "available",
+            "off"
+          ]
+        },
+        "until": {
+          "type": "string",
+          "pattern": "^(?:\\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    }
+  },
   "nexus_ask_secret": {
     "description": "Ask the person, in the nexus window's secret dialog, to paste a secret for an account this AI is linked to (for a claude account, what is \"oauth-token\"). Writes ask-secret and waits for the person's answer, returning \"stored\" once the file is saved or \"refused: <reason>\" (\"no-client\", \"busy\", \"cancelled\", \"timeout\" or \"malformed\"); the secret value never crosses this tool.",
     "timeoutSeconds": {

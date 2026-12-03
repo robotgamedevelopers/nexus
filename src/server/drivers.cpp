@@ -862,6 +862,11 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
         const sync::StoredSession* s = store_.find(id);
         return s == nullptr ? std::string() : summaryOf(name, *s, prompt);
     };
+    // Coming back (docs/coming-back.md): the AI's presence and its return summary, both the hub's.
+    if (hub_) {
+        c.presence = [this, name = c.name] { return hub_->presenceOf(name).duty; };
+        c.returnSummary = [this, id](const std::vector<std::string>& waiting) { return hub_->returnSummary(id, &waiting); };
+    }
     c.continuationContext = [this, id, name = c.name] {
         const sync::StoredSession* s = store_.find(id);
         return s == nullptr ? std::string() :
@@ -895,6 +900,8 @@ void Drivers::setLimits(const policy::ServerLimits& l) {
 
 bool Drivers::start(Millis now) {
     started_ = true;
+    // The server started again: each conversation that had a turn is owed its return summary (docs/coming-back.md).
+    if (hub_) hub_->serverStarted();
     for (sync::SessionId id : store_.ids()) {
         const sync::StoredSession* stored = store_.find(id);
         sync::DriverState state = stored->driver;
@@ -1959,6 +1966,20 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             tell(p, driver::encode(driver::BusResult{query->nonce, result, error}).line, now);
             continue;
         }
+        if (const auto* ask = std::get_if<driver::LedgerQuery>(&*item.message)) {
+            // The AI's nexus_own or nexus_duty, from a live turn, as a bus-send is taken (docs/coming-back.md).
+            std::string why;
+            std::string answer;
+            if (p.nativeBus && hub_ && t.sup.takesBusSend(ask->turn) && ask->nonce.size() == 32 &&
+                    ask->nonce.find_first_not_of("0123456789abcdef") == std::string::npos) {
+                answer = hub_->ledgerAsk(id, sync::Hub::LedgerAsk{ask->action, ask->id, ask->what, ask->until,
+                                                                  ask->howToStop, ask->state, ask->note}, why);
+            } else {
+                why = "Ask from a live nexus session, after its last turn and not while it is being stopped.";
+            }
+            tell(p, driver::encode(driver::BusResult{ask->nonce, answer, answer.empty() ? why : ""}).line, now);
+            continue;
+        }
         if (const auto* send = std::get_if<driver::BusSend>(&*item.message)) {
             if (p.nativeBus && t.sup.takesBusSend(send->turn)) {
                 mail_.push_back({id, p.pid, *send});
@@ -2003,6 +2024,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (p.nativeBus) {
                 info.features.push_back("native-bus");
                 info.features.push_back("bus-status");
+                info.features.push_back("ledger");
             }
             if (!options_.roadmap.empty() && ::access(options_.roadmap.c_str(), X_OK) == 0) info.roadmap = options_.roadmap;
             if (!options_.cairnRoot.empty() && ::access(options_.cairn.c_str(), X_OK) == 0) {
@@ -2181,6 +2203,7 @@ bool Drivers::serve(Millis now, bool* changed) {
             t.proc->brokenTold = true;
             append(out, t.sup.closed(t.proc->broken, now));
         }
+        append(out, t.sup.presenceSeen(now));
         append(out, t.sup.tick(now));
         retireStale(id, t.sup, out, now);
         // A committed checkpoint also requests rotation after a server restart between the quota report and move.

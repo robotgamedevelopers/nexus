@@ -236,6 +236,9 @@ public:
     const Session* session(std::uint64_t id) const;
     std::uint64_t next_session() const { return next_session_; }   // the id the next session made gets
     std::uint64_t applied(const std::string& client) const;  // 0 for a client never seen
+    // Every client whose name starts with `prefix`, and its counter, in name order (sync/ledger.h keeps an AI's
+    // declarations and presence as such names).
+    std::vector<std::pair<std::string, std::uint64_t>> applied_from(const std::string& prefix) const;
     bool failed() const { return failed_; }
     // What the store has to say that is no failure: a compaction refused (its snapshot past what its format holds), so
     // the log is kept and grows. Taken once; empty when there is nothing new.

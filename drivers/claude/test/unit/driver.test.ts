@@ -12,7 +12,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { busSendTool, nativeBusStatus, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
+import { busSendTool, ledgerTools, type LedgerArgs, nativeBusStatus, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
 import {
     Driver, type HarnessStart, kSecretMcpToolName, kSecretToolName, parseArguments, secretMcpServer, toolSummary,
 } from '../../src/driver.js';
@@ -1703,4 +1703,57 @@ void test('nexus_bus_status notify shows the kinds friends push, and turns them 
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
     assert.equal(asked.length, 3);
     assert.ok(status.description.includes('notify'));
+});
+
+void test('nexus_own and nexus_duty ask the server, as the last turn, once it keeps a ledger (docs/coming-back.md)', async () => {
+    // A server that keeps no ledger: refused here, with what to do, and nothing written.
+    const old = await started();
+    old.driver.feed(line({kind: 'server', features: ['native-bus']}));
+    old.driver.feed(line({kind: 'send', turn: 1, prompt: 'start a benchmark'}));
+    await settle();
+    const oldAsk = old.host.harness.start.ledger;
+    assert.ok(oldAsk);
+    assert.match((await oldAsk({action: 'list'})).error, /keeps no ledger/u);
+    assert.ok(!old.host.take().some(m => m.kind === 'ledger'));
+
+    const {host, driver} = await started();
+    driver.feed(line({kind: 'server', features: ['native-bus', 'ledger']}));
+    driver.feed(line({kind: 'send', turn: 1, prompt: 'start a benchmark'}));
+    await settle();
+    const ask = host.harness.start.ledger;
+    assert.ok(ask);
+    host.take();
+    const declared = ask({action: 'declare', what: 'bench on macbook', until: '+2h', how_to_stop: 'pkill bench'});
+    const sent = host.take().find(m => m.kind === 'ledger');
+    assert.ok(sent?.kind === 'ledger');
+    assert.deepEqual(sent, {kind: 'ledger', turn: 1, nonce: sent.nonce, action: 'declare', what: 'bench on macbook',
+        until: '+2h', how_to_stop: 'pkill bench'});
+    driver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 'Declared own-1: bench on macbook.', error: ''}));
+    assert.equal((await declared).receipt, 'Declared own-1: bench on macbook.');
+    void ask({action: 'duty', state: 'off', note: 'reading'});
+    const second = host.take().find(m => m.kind === 'ledger');
+    assert.deepEqual(second, {kind: 'ledger', turn: 1, nonce: second?.kind === 'ledger' ? second.nonce : '', action: 'duty',
+        state: 'off', note: 'reading'});
+});
+
+void test('nexus_own and nexus_duty check their fields before asking', async () => {
+    const asked: LedgerArgs[] = [];
+    const [own, duty] = ledgerTools(args => {
+        asked.push(args);
+        return Promise.resolve({receipt: 'ok', error: ''});
+    });
+    const schema = own.inputSchema as unknown as Record<string, {safeParse(v: unknown): {success: boolean}} | undefined>;
+    for (const good of ['+90m', '+2h', '2026-12-01T18:00:00Z']) assert.ok(schema['until']?.safeParse(good).success, good);
+    for (const bad of ['90m', '+2d', 'tomorrow', '2026-12-01 18:00']) assert.equal(schema['until']?.safeParse(bad).success, false, bad);
+    assert.equal(schema['id']?.safeParse('own-0').success, false);
+    assert.ok((await own.handler({action: 'declare', id: undefined, what: undefined, until: undefined, how_to_stop: undefined}, {})).isError);
+    assert.ok((await own.handler({action: 'release', id: undefined, what: undefined, until: undefined, how_to_stop: undefined}, {})).isError);
+    assert.ok((await own.handler({action: 'list', id: 'own-1', what: undefined, until: undefined, how_to_stop: undefined}, {})).isError);
+    assert.ok((await duty.handler({state: undefined, until: '+1h', note: undefined}, {})).isError);
+    assert.deepEqual(asked, []);
+    const listed = await own.handler({action: 'list', id: undefined, what: undefined, until: undefined, how_to_stop: undefined}, {});
+    assert.deepEqual(listed.content, [{type: 'text', text: 'ok'}]);
+    await duty.handler({state: 'available', until: undefined, note: undefined}, {});
+    assert.deepEqual(asked, [{action: 'list', id: undefined, what: undefined, until: undefined, how_to_stop: undefined},
+        {action: 'duty', state: 'available', until: undefined, note: undefined}]);
 });

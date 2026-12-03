@@ -215,4 +215,8 @@ std::uint64_t DurableStore::applied(const std::string& client) const {
     return store_ == nullptr ? 0 : store_->applied(client);
 }
 
+std::vector<std::pair<std::string, std::uint64_t>> DurableStore::appliedFrom(const std::string& prefix) const {
+    return store_ == nullptr ? std::vector<std::pair<std::string, std::uint64_t>>{} : store_->applied_from(prefix);
+}
+
 } // namespace nexus::server

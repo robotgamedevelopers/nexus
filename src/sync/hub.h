@@ -43,6 +43,7 @@
 #include "sync/actions.h"
 #include "sync/credit_checks.h"
 #include "sync/friend_notes.h"
+#include "sync/ledger.h"
 #include "sync/secrets.h"
 #include "sync/sessions.h"
 
@@ -125,6 +126,8 @@ public:
     virtual bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
                         std::uint64_t num, std::string* why) = 0;
     virtual std::uint64_t applied(const std::string& client) const = 0;   // 0 for a client never seen
+    // Every client whose name starts with `prefix`, and its counter, in name order (sync/ledger.h).
+    virtual std::vector<std::pair<std::string, std::uint64_t>> appliedFrom(const std::string& prefix) const = 0;
     virtual bool failed() const = 0;
 };
 
@@ -147,6 +150,7 @@ public:
     bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
                 std::uint64_t num, std::string* why) override;
     std::uint64_t applied(const std::string& client) const override;
+    std::vector<std::pair<std::string, std::uint64_t>> appliedFrom(const std::string& prefix) const override;
     bool failed() const override { return false; }
 
 private:
@@ -395,6 +399,29 @@ public:
     const FriendNotes& friendNotes() const { return friendNotes_; }
     // Session `id`'s driver was started again to recover it (Supervisor's recoveries): counted for today, in memory.
     void noteRestart(SessionId id);
+
+    // ---- Coming back (sync/ledger.h, docs/coming-back.md, models/Ledger.tla) ----
+    // An AI's nexus_own or nexus_duty, from its session `from` (docs/driver-protocol.md, "The ledger"): action
+    // "declare" (what, until, howToStop), "release" (id) or "list"; or "duty" (state "on", "available", "off" or
+    // empty to ask; until, note). The answer, or empty with why. A declaration and a presence are durable in the store;
+    // only the AI's own release ends a declaration, and only the AI's own call changes its presence.
+    struct LedgerAsk {
+        std::string action, id, what, until, howToStop, state, note;
+    };
+    std::string ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& why);
+    // The presence AI `ai` last set: on duty when it never set one.
+    Presence presenceOf(const std::string& ai) const;
+    // What is in flight for session `id`'s AI, as the server holds it now (nexus_own list, the return summary).
+    // `waiting`, when given, is what waits in session id's driver now, in place of what the store last kept.
+    // The mail held is read from the store first, so the ledger is whole from a server's first moment.
+    LedgerView ledgerView(SessionId id, const std::vector<std::string>* waiting = nullptr);
+    // The return summary owed to session `id`, whose driver is about to be written a turn's prompt
+    // (Supervisor::writeNext): taken (the next asks afresh), with a blank line after it; empty when none is owed, or
+    // when only a gap or an until time owes one and nothing is in flight. `waiting` is what still waits in its driver
+    // once the turn has taken its prompt: the summary lists what is in flight besides what the turn itself gives.
+    std::string returnSummary(SessionId id, const std::vector<std::string>* waiting = nullptr);
+    // The server started (Drivers::start): every open session that has had a turn is owed a return summary.
+    void serverStarted();
     // A Nexus AI's nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"): to another Nexus AI, by its
     // name or as nexus/<name>, delivered here and its receipt returned; to a name outside Nexus in the sending AI's
     // bus roster (setBusSenders), nothing is delivered here, and *relay (when given) is filled for the server to send
@@ -410,7 +437,7 @@ public:
                         std::string& why, BusRelayAsk* relay = nullptr);
     // Where a Nexus AI's message is, by its id, for the AI that sent it (nexus_bus_status "delivery <id>", and the line
     // under a send's receipt; Stella, 2026-12-01: a receipt said accepted, not whether the friend's driver was woken):
-    // one line, "DELIVERED ...", "QUEUED ..." (held by Nexus, or given to the recipient's driver for its next turn)
+    // one line, "DELIVERED ...", "QUEUED ..." (held by nexus, or given to the recipient's driver for its next turn)
     // with "WAKE FAILED ..." when its driver could not be started for it, each with its time. The state is the store's;
     // the time of each change is this server's, and one from before it last started is said to be not known. Empty
     // for an id the AI did not send.
@@ -773,7 +800,7 @@ private:
     bool deliverBus(const std::string& recipient, const std::string& receipt, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why,
                     SessionId target = 0, bool native = false);
-    // The receipt keys of a Nexus AI's message `id` to session `session`: held by Nexus, given to its driver, delivered
+    // The receipt keys of a Nexus AI's message `id` to session `session`: held by nexus, given to its driver, delivered
     // in a turn, met a failed start.
     static std::string heldKey(SessionId session, const std::string& id);
     static std::string mailKey(SessionId session, const std::string& id);
@@ -922,7 +949,7 @@ private:
     std::function<bool()> takers_;
     std::function<std::uint64_t()> clock_;
     std::function<std::uint64_t()> goalClock_ = [] { return std::uint64_t(0); };
-    // Nexus AIs' messages Nexus holds for a recipient that cannot take them yet, oldest first (sendBus, deliverHeld):
+    // Nexus AIs' messages nexus holds for a recipient that cannot take them yet, oldest first (sendBus, deliverHeld):
     // read from the store (each held message's transcript entry and receipt) at the first use after a start.
     struct HeldMail {
         SessionId session;
@@ -940,6 +967,22 @@ private:
         std::uint64_t given = 0, delivered = 0, wakeFailed = 0;
     };
     std::map<std::string, MailTimes> mailTimes_;
+    // Coming back: what each session is owed at its next turn (each a sentence; `hard` when it shows with nothing in
+    // flight), the account and the time of its last turn's prompt, the declarations already asked about at their
+    // until time (by "<ai>:<id>"), and each AI's presence as the store holds it (read at first use, then kept here, the
+    // hub being its one writer). In memory: a server that starts again owes every session a summary (serverStarted).
+    struct Owed {
+        std::vector<std::string> said;
+        bool hard = false;
+    };
+    std::map<SessionId, Owed> owed_;
+    std::map<SessionId, std::string> lastAccount_;
+    std::map<SessionId, std::uint64_t> lastTurnMs_;
+    std::set<std::string> askedUntil_;
+    mutable std::map<std::string, std::pair<std::uint64_t, Presence>> presence_;
+    void owe(SessionId id, std::string said, bool hard);
+    std::vector<Ownership> ownedBy(const std::string& ai) const;
+    std::string setDuty(SessionId from, const std::string& ai, const LedgerAsk& ask, std::string& why);
 
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;   // each asker's asks in the last kSecretAskWindowMs
     std::function<LoginAsk(const accounts::Account&)> loginAsk_;

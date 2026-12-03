@@ -3284,6 +3284,89 @@ void testBusBacklog() {
     }
 }
 
+// ---- coming back (docs/coming-back.md; models/Ledger.tla): presence and the return summary ----
+
+// A supervisor whose presence is `duty` and whose return summary is `owed` (taken when a turn's prompt is written), with
+// a steering driver holding turn 1 of "hi" open.
+Supervisor present(const sync::Duty& duty, std::string& owed, std::vector<std::string> features = kSteering) {
+    Config c = config();
+    c.maxEntryBytes = 32 * 1024;
+    c.presence = [&duty] { return duty; };
+    c.returnSummary = [&owed](const std::vector<std::string>&) { return std::exchange(owed, std::string()); };
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("hi", kStart);
+    s.message(Hello{1, "h", std::move(features)}, kStart + 1);
+    CHECK(s.phase() == Phase::Working && s.state().openTurn == 1);
+    return s;
+}
+
+void testComingBack() {
+    const auto a = busMessage("nx-1-a", "one"), b = busMessage("nx-1-b", "two");
+    {
+        // Available: another AI's message never goes into the running turn (AvailableNoSteer); it opens the next.
+        sync::Duty duty = sync::Duty::Available;
+        std::string owed;
+        Supervisor s = present(duty, owed);
+        Output o = s.bus(a, kStart + 2);
+        CHECK(written(o).empty() && s.state().waiting == std::vector<std::string>{a});
+        s.message(Settled{1, false}, kStart + 3);
+        o = s.message(doneOf(1), kStart + 3);
+        CHECK(sends(o, 2, a));
+        // On duty again: into the running turn, as always.
+        duty = sync::Duty::On;
+        o = s.bus(b, kStart + 4);
+        CHECK(written(o).size() == 1 && std::holds_alternative<Steer>(written(o)[0]));
+    }
+    {
+        // Off duty: a message that waits is not written; the person's prompt behind it goes first (PersonAlwaysGoes,
+        // NoneWhileOff), and with only the message left the AI shows stopped, grey, never busy.
+        sync::Duty duty = sync::Duty::Off;
+        std::string owed;
+        Supervisor s = present(duty, owed);
+        s.bus(a, kStart + 2);
+        s.prompt("person", kStart + 2);
+        s.message(Settled{1, false}, kStart + 3);
+        Output o = s.message(doneOf(1), kStart + 3);
+        CHECK(sends(o, 2, "person"));
+        CHECK(s.state().waiting == std::vector<std::string>{a});
+        s.message(Settled{2, false}, kStart + 4);
+        o = s.message(doneOf(2), kStart + 4);
+        CHECK(written(o).empty() && s.state().openTurn == 0 && s.activity() == sync::Activity::Idle);
+        o = s.presenceSeen(kStart + 5);
+        CHECK(written(o).empty());
+        // Back on duty: what waited goes at the next look, with the summary owed before it.
+        duty = sync::Duty::On;
+        owed = "[nexus: since you were last here]\nYour presence: on duty.\n\n";
+        const std::string back = owed;
+        o = s.presenceSeen(kStart + 6);
+        CHECK(sends(o, 3, back + a));
+        CHECK(owed.empty() && s.state().waiting.empty());
+        o = s.presenceSeen(kStart + 7);
+        CHECK(written(o).empty());
+    }
+    {
+        // The summary opens the next turn's prompt, before anything else, once; a turn the harness woke itself for
+        // carries none, and leaves it for the next.
+        sync::Duty duty = sync::Duty::On;
+        const std::string summary = "[nexus: since you were last here]\nNothing is in flight.\n\n";
+        std::string owed;
+        Supervisor s = present(duty, owed, {});
+        owed = summary;
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        Output o = s.message(Wake{"Sub-agents finished."}, kStart + 3);
+        CHECK(written(o).size() == 1 && written(o)[0] == ServerMessage(Send{2, "Sub-agents finished.", true}));
+        CHECK(owed == summary);
+        s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+        o = s.prompt("back", kStart + 5);
+        CHECK(sends(o, 3, summary + "back"));
+        CHECK(owed.empty());
+        s.message(Done{3, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 6);
+        o = s.prompt("again", kStart + 7);
+        CHECK(sends(o, 4, "again"));
+    }
+}
+
 // ---- a message steered into the running turn stands where it was taken in (Glenn, 2026-11-30: "Ignore the CLA should
 // have been below all that."; models/SteerPlace.tla Placed) ----
 
@@ -3889,6 +3972,7 @@ const Group kGroups[] = {
     {"signin", testSignIn},
     {"steering", testSteering},
     {"bus_backlog", testBusBacklog},
+    {"coming_back", testComingBack},
 };
 
 } // namespace

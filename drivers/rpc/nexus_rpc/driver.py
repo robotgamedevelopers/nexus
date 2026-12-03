@@ -583,6 +583,16 @@ class Turn:
             lines.append(f"Sub-agents: {self.agent_count} running; {self.harness} reports no slot limit to nexus.")
         return {"isError": False, "content": [{"type": "text", "text": "\n".join(lines)}]}
 
+    async def ask_ledger(self, name, args):
+        """nexus_own and nexus_duty (docs/coming-back.md): one ledger line, answered as a bus-send is."""
+        from .bus_tool import ledger_args
+        def result(message, failed=False):
+            return {"isError": failed, "content": [{"type": "text", "text": message}]}
+        fields = ledger_args(name, args)
+        if fields is None:
+            return result("Invalid ledger call: see the tool's schema.", True)
+        return await self.mail_request("ledger", fields, result)
+
     async def mail_request(self, kind, args, result, wait=30):
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
@@ -810,7 +820,8 @@ class Turn:
                 self.tool_link = ToolLink(self.harness)
                 room, socket = await resources.enter_async_context(project_tools(
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
-                    native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None,
+                    ledger=self.ask_ledger if getattr(self, "ledger_ask", False) else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
@@ -1238,6 +1249,7 @@ async def serve(args, reader=None):
                 args.native_bus = "native-bus" in msg["features"]
                 args.asker.features(msg["features"])
                 args.bus_status = "bus-status" in msg["features"]
+                args.ledger_ask = "ledger" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)

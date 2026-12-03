@@ -156,6 +156,13 @@ struct Config {
     int maxFailedStarts = kMaxFailedStarts;
     bool autoAccount = false;
     std::function<std::string()> continuationContext{};
+    // Coming back (docs/coming-back.md, models/Ledger.tla): the AI's presence as it set it (the hub's; on duty when
+    // empty), and the return summary owed to the session, taken as a turn's prompt is written (Hub::returnSummary;
+    // empty when none), given what still waits once the turn has taken its prompt. Available: another AI's message never goes into a running turn (bus). Off duty: another AI's
+    // message that waits here is not written until the AI is back; the person's prompt behind it goes (writeNext), and
+    // the AI shows stopped meanwhile (activity).
+    std::function<sync::Duty()> presence{};
+    std::function<std::string(const std::vector<std::string>& waiting)> returnSummary{};
     std::size_t maxEntryBytes = 32 * 1024;  // the hub's text limit: longer text is split into several entries
     // Recovery of a broken session (kMaxRecoveries): how many within a window, the window, and the wait before each,
     // by the number already run in the window (the last repeats). 0 recoveries turns it off.
@@ -312,6 +319,9 @@ public:
     Output exited(const std::string& how, Millis now);
     // The clock: a deadline at or before `now` passes.
     Output tick(Millis now);
+    // The AI's presence changed since the last look (Config::presence; docs/coming-back.md): back from off duty, what
+    // waited goes on. Nothing when it has not changed.
+    Output presenceSeen(Millis now);
     // The server is stopping: the driver is ended, and none is started again.
     Output shutdown(Millis now);
 
@@ -456,6 +466,10 @@ public:
     std::uint64_t throttledUntil() const { return credits_.waitUntil(); }
     // A wake kept through a provider's stated wait, to go once it passes (OutOfCredits.tla due).
     bool wakeHeld() const { return heldWake_.has_value(); }
+    // Off duty: other AIs' messages that wait are not written (Config::presence).
+    bool mailHeld() const;
+    // Something waits that may be written now: a prompt that is not another AI's message held by mailHeld.
+    bool deliverable() const;
 
     // Steering, for the window and the walk: what was written into the open turn (oldest first), the driver's last
     // whole queue report, each id the driver reported and the harness has since taken in, whether the open turn has
@@ -668,6 +682,7 @@ private:
     // A wake that came while only a provider's stated wait held the account (OutOfCredits.tla Arrive): sent once the wait
     // passes (tick; Deliver), taken by the next turn sent before then. In memory only, as the wait is.
     std::optional<std::string> heldWake_;
+    sync::Duty lastDuty_ = sync::Duty::On;   // the presence presenceSeen last saw
     // Set by takeQueue: the next take joins the queued prompts with this text into one prompt. In memory only: a
     // server that restarts takes its queue one prompt per turn, each once, as before.
     std::optional<std::string> joinNext_;

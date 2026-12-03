@@ -49,6 +49,11 @@ add_executable(bus_mail_walk bus_mail_walk.cpp)
 target_link_libraries(bus_mail_walk PRIVATE nexus_supervisor nexus_durable)
 target_compile_options(bus_mail_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk bus_mail_walk)
+# An AI's presence, held mail, declarations and return summary, by the hub and its supervisor (models/Ledger.tla).
+add_executable(ledger_walk ledger_walk.cpp)
+target_link_libraries(ledger_walk PRIVATE nexus_supervisor nexus_durable)
+target_compile_options(ledger_walk PRIVATE ${warnings})
+add_dependencies(supervisor_walk ledger_walk)
 
 add_executable(peer_talk_walk peer_talk_walk.cpp)
 target_link_libraries(peer_talk_walk PRIVATE nexus_supervisor)
@@ -152,7 +157,7 @@ endif()
 add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supervisor_test secrets_test signin_test server_pass_test pass_walk)
 add_dependencies(model_checks resume_walk)
 
-foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
+foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
@@ -706,6 +711,30 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_peer_talk_trace_faulty_keeps_rejected PeerTalkTrace PeerTalkTrace.cfg deadlock
          SIMPLEWALK peer_talk_walk DATA PeerTalkTraceData SEED 1 STEPS 300 FAULTY keeps)
+
+# Coming back (models/Ledger.tla, docs/coming-back.md; AIs living in Nexus, 2026-12-01): no message lost or given
+# while the AI is off duty, the person's prompt always given, nothing steered into a turn while available, a
+# declaration ended only by its release, the ledger true, the return summary exact and given after each interruption,
+# the presence the AI's alone, and a fresh conversation (new, or cleared by the person) owed nothing. The spec on
+# two messages and two declarations; each reversed witness rejected (one bug each); the hub's and the supervisor's
+# walks (ledger_walk, with restarts and clears over the same store) checked against the spec, and a walk whose
+# supervisor is blind to the presence rejected.
+tlc_test(tlc_ledger Ledger Ledger.cfg pass)
+foreach(pair DropOff:NoLoss DeliverOff:NoneWhileOff HoldPerson:PersonAlwaysGoes SteerAvailable:AvailableNoSteer
+             Forget:NeverDroppedSilently Expire:NeverDroppedSilently Stale:LedgerTrue MailOnly:SummaryExact
+             NoSummary:SummaryAfterInterruption NexusSets:OnlyTheAISetsPresence FreshToo:NoneWhenFresh)
+    string(REPLACE ":" ";" parts ${pair})
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
+    string(TOLOWER ${fault} lower)
+    tlc_test(tlc_ledger_witness_${lower} Ledger witnesses/WLedger${fault}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3)
+    tlc_test(tlc_ledger_trace_seed_${seed} LedgerTrace LedgerTrace.cfg pass SIMPLEWALK ledger_walk
+             DATA LedgerTraceData SEED ${seed} STEPS 160)
+endforeach()
+tlc_test(tlc_ledger_trace_faulty_blind_rejected LedgerTrace LedgerTrace.cfg deadlock
+         SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY blind)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the
