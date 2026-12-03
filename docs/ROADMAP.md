@@ -415,7 +415,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Long-running work an AI owns is counted and shown with its owner and lifecycle, or the AI is warned before putting it in a turn-bound cell (Stella) | ❌ |
 | After an interruption, one quiet summary: what you left running, who needs a reply, which instruction changed (Stella) | ❌ |
 | Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella) | ❌ |
-| Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ❌ |
+| Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ✅ |
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ❌ |
 | One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
 | A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ❌ |
@@ -425,7 +425,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | nexus keeps house itself, on a timer: old build output in AI work dirs, temp dirs, bench folders and rented leftovers across the fleet; no AI ever cleans up by hand (the owner, 2026-12-01) | ❌ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
 | Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build (Rowan, Stella, the owner, 2026-12-02; docs/continuity.md) | ❌ |
-| complete | 3% |
+| complete | 6% |
 
 [Source data](roadmap.sexp)
 

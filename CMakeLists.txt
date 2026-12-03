@@ -581,7 +581,7 @@ if(NEXUS_WINDOW_LOGIC)
     # and the sprint tab's (where the board is served, which events go to it, the script nexus adds to it).
     add_library(nexus_window_logic STATIC src/command.cpp src/remote.cpp src/sprint.cpp src/tab_order.cpp
         src/client_home.cpp src/client_restart.cpp src/server_choice.cpp src/frame_trace.cpp
-        src/transcript_find.cpp src/bus_line.cpp)
+        src/transcript_find.cpp src/bus_line.cpp src/peer_talk.cpp)
     target_include_directories(nexus_window_logic PUBLIC src)
     target_compile_options(nexus_window_logic PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::core_cpp)

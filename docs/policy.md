@@ -599,6 +599,16 @@ reason. An answer to the person's own command shows whatever the profile says, a
 (`answer`, "The command table" below): `/info`, `/usage`, `/model` and `/effort` alone (their lists) and their refusals, `/goal`'s status,
 "Context compacted", and why a command or prompt of the person's was not taken.
 
+Peer talk folds (docs/peer-talk.md; Glenn, 2026-12-01: "i'm totally OK with this."): a turn another AI's bus
+message opened is peer talk, the message, the AI's text and its tool lines, and in hide mode a run of it is one quiet
+line in the bus ink, "3 messages with Stella and Emma" (`ui_text.peer_talk_one`, `peer_talk_many`, `peer_talk_none`
+when no message is in the run, `peer_talk_and`), with a small Show button (`peer_talk_show`) that draws the run whole
+in place, and Hide (`peer_talk_hide`) that folds it again. The count is the bus messages in and the AI's sends out
+(`nexus_bus_send`). A turn the person started is never peer talk, nor anything after the person writes into a peer
+turn, nor a notice; the AI's text that ends a peer turn with a question for the person shows under the line.
+`transcript_style.hide_mode.peer_talk` is `"fold"` (stock) or `"show"`, which draws peer talk as any entry of
+its kind (the AI's text shown, its bus messages and tool lines hidden by `kinds`).
+
 The working strip and the prompt stay. With it off, every entry shows as it always has, under `show_tools`,
 `show_notices` and `hidden_notice_fragments` above.
 

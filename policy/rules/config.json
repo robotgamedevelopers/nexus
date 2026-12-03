@@ -234,7 +234,8 @@
     ],
     "hide_mode": {
       "kinds": ["tool", "bus"],
-      "notice_fragments": []
+      "notice_fragments": [],
+      "peer_talk": "fold"
     },
     "notice_ink": "#ffffff",
     "panel_fill": "#15171b",
@@ -484,6 +485,12 @@
     "attachment_more": "+{count}",
     "attachment_failed": "Attachment failed: {reason}",
     "bus_label": "message from {sender}",
+    "peer_talk_one": "1 message with {names}",
+    "peer_talk_many": "{count} messages with {names}",
+    "peer_talk_none": "Talk with the other AIs",
+    "peer_talk_and": " and ",
+    "peer_talk_show": "Show",
+    "peer_talk_hide": "Hide",
     "find_count": "{current} of {total}",
     "find_count_loading": "{current} of {total}, history still loading",
     "find_none": "No matches",

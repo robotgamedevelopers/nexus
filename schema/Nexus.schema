@@ -116,6 +116,9 @@ table EntryChange
     // into the turn mid-block or at the entry limit: the window draws the two as one text (docs/formats.md). Absent, as
     // an older server leaves it: an entry of its own.
     continues bool
+    // Peer talk (docs/peer-talk.md): another AI's message that opens a turn, and the AI's text and tool lines in that
+    // turn before the person wrote into it. Absent, as an older server leaves it: shown as any entry, which claims least.
+    peer bool
 }
 
 // One session of a sessions diff. Unchanged (`changed` false): the state diffed from holds it as it is, and nothing
@@ -327,6 +330,7 @@ table StoreEntry
     account_email_end uint32
     detail_start uint32
     answer bool
+    peer bool
 }
 
 // A session's driver as the server keeps it across restarts: the next turn number, the turn open (0: none), the last

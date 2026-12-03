@@ -442,6 +442,10 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_problem_tab PROPERTIES LABELS functional TIMEOUT 30)
     # Compact work groups: the latest three lines, a double-click that quotes every line and draws no popup, and a
     # double-click on every kind of block.
+    # Peer talk (docs/peer-talk.md): in hide mode a run of it is one quiet line, Show draws it whole, a turn the person
+    # started is never folded, a question that ends a peer turn shows, peer text growing is never drawn whole first.
+    add_test(NAME window_functional_peer_talk COMMAND nexus_input_tests --peer)
+    set_tests_properties(window_functional_peer_talk PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_work_groups COMMAND nexus_input_tests --work)
     set_tests_properties(window_functional_work_groups PROPERTIES LABELS functional TIMEOUT 30)
     # The prompt's quotes rendered: a bar and muted lines for the Markdown quote, one unit to Backspace, Delete, the

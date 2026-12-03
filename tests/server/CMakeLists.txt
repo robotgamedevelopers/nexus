@@ -50,6 +50,12 @@ target_link_libraries(bus_mail_walk PRIVATE nexus_supervisor nexus_durable)
 target_compile_options(bus_mail_walk PRIVATE ${warnings})
 add_dependencies(supervisor_walk bus_mail_walk)
 
+add_executable(peer_talk_walk peer_talk_walk.cpp)
+target_link_libraries(peer_talk_walk PRIVATE nexus_supervisor)
+target_include_directories(peer_talk_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../sync)
+target_compile_options(peer_talk_walk PRIVATE ${warnings})
+add_dependencies(supervisor_walk peer_talk_walk)
+
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
 target_compile_options(supervisor_test PRIVATE ${warnings})
@@ -147,7 +153,7 @@ add_dependencies(model_checks grey_cursor_walk credits_walk supervisor_walk supe
 add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
-              hub_ai_removed queue take_queue take_queue_keeps_agents steer_place shutdown restart continuation settings account place limit activity
+              hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
@@ -685,6 +691,21 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_bus_mail_trace_faulty_untracked_rejected BusMailTrace BusMailTrace.cfg deadlock
          SIMPLEWALK bus_mail_walk DATA BusMailTraceData SEED 1 STEPS 120 FAULTY untracked)
+
+# Peer talk (docs/peer-talk.md, models/PeerTalk.tla): which entries are peer talk, and the window's fold over them. The
+# spec at 5 entries per PR and 6 nightly, a reversed witness per bug class, and the supervisor's walks (peer_talk_walk)
+# checked against the spec, with a walk that leaves a peer turn's mark on after the person writes into it rejected.
+tlc_test(tlc_peer_talk PeerTalk PeerTalkSmall.cfg pass)
+tlc_test(tlc_peer_talk_wide PeerTalk PeerTalk.cfg pass NIGHTLY)
+tlc_test(tlc_peer_talk_witness_keeps PeerTalk witnesses/WPeerTalkKeeps.cfg invariant PROPERTY JoinedIsPerson)
+tlc_test(tlc_peer_talk_witness_busmarks PeerTalk witnesses/WPeerTalkBusmarks.cfg invariant PROPERTY PersonTurnNeverPeer)
+tlc_test(tlc_peer_talk_witness_foldall PeerTalk witnesses/WPeerTalkFoldall.cfg invariant PROPERTY FoldKeepsShown)
+foreach(seed 1 2 3)
+    tlc_test(tlc_peer_talk_trace_seed_${seed} PeerTalkTrace PeerTalkTrace.cfg pass SIMPLEWALK peer_talk_walk
+             DATA PeerTalkTraceData SEED ${seed} STEPS 300)
+endforeach()
+tlc_test(tlc_peer_talk_trace_faulty_keeps_rejected PeerTalkTrace PeerTalkTrace.cfg deadlock
+         SIMPLEWALK peer_talk_walk DATA PeerTalkTraceData SEED 1 STEPS 300 FAULTY keeps)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the
