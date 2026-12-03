@@ -1696,7 +1696,7 @@ void Server::healthScan(Millis now) {
     } else {
         world.table = parseDriverTable("", paths_.home);
     }
-    world.signedIn = hub_->signedIn();
+    world.signedIn = hub_->usableAccounts();    // unknown counts as signed in: only a refusal in this run is out
     for (const sync::SessionId id : store_.ids()) {
         if (const auto* row = store_.find(id)) world.sessions.emplace_back(row->info.aiName, row->info.account);
     }
@@ -2063,7 +2063,8 @@ bool Server::endDrivers() {
 }
 
 // Each stored login's end (server/login_life.h): a notice in its account's sessions 30, 7 and 1 days ahead, and on the
-// day it is signed out and a new one asked for in the window, saying why.
+// day itself a notice too: the sign-in card comes only when the vendor refuses a turn for it (Hub::refused), never
+// from this check (the owner, 2026-11-30: "Stop false signing in please").
 void Server::checkLogins() {
     const accounts::Registry* registry = hub_->accounts();
     if (registry == nullptr) {
@@ -2082,11 +2083,7 @@ void Server::checkLogins() {
         }
     }
     for (const LoginWatch::Notice& n : loginWatch_.check(logins, static_cast<std::uint64_t>(wallMs()))) {
-        if (n.expired) {
-            hub_->needsSignIn(n.account, n.text);
-        } else {
-            hub_->tellAccount(n.account, n.text);
-        }
+        hub_->tellAccount(n.account, n.text);
     }
 }
 

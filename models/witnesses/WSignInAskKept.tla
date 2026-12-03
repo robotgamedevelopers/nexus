@@ -7,6 +7,7 @@ EXTENDS MCSignIn
 WriteKeepsAsk(a, v) ==
     IF disk = "ok"
     THEN /\ file' = [file EXCEPT ![a] = v] /\ signedin' = [signedin EXCEPT ![a] = TRUE] /\ UNCHANGED <<held, ask>>
+         /\ refused' = [refused EXCEPT ![a] = FALSE]
     ELSE WriteCorrect(a, v)
 
 BrokenSpec == Init /\ [][ServerNextWith(Need, Receive, LAMBDA a, v : PrintWith(WriteKeepsAsk, a, v), Timeout) \/

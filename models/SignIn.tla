@@ -5,9 +5,13 @@
 (* browser sign-in, no paste and no AI ever seeing the URL, the code or    *)
 (* the token.                                                              *)
 (*                                                                         *)
-(* The server marks an account needed when it has no login (its driver    *)
-(* said no credential, or no token is stored): a flow is minted, its id    *)
-(* durable and never reused, and offered in the state every window gets.  *)
+(* The server marks an account needed when it has no login and its vendor *)
+(* refused a turn for it in this run of the server (refused; never read    *)
+(* from disk, so a restart forgets it): an account the server has not     *)
+(* heard from counts as signed in, and asks for nothing (the owner,        *)
+(* 2026-11-30: "Stop false signing in please. That's the bug."). A flow is *)
+(* minted, its id durable and never reused, and offered in the state      *)
+(* every window gets.                                                      *)
 (* A window the person has just shown (armed) claims the oldest offer it   *)
 (* has not claimed. The first claim the server takes for a needed flow     *)
 (* starts the unmodified `claude setup-token` for the account (started);   *)
@@ -60,7 +64,8 @@ VARIABLES
     cbs,        \* ghost: how many callbacks the server replayed to each flow's listener
     badcb,      \* ghost: the flows a callback was replayed to whose state did not match
     signedin,   \* each account's sign-in, as the server holds it
-    losses,     \* how many logins were lost
+    refused,    \* each account's vendor refused a turn for auth in this run (Hub::refused_): only these are needed
+    losses,    \* how many logins were lost
     conn,       \* which windows have a link to the server
     armed,      \* the window was just shown by the person: its next claim may go
     view,       \* the offers each window last received in its state
@@ -80,10 +85,10 @@ VARIABLES
     log,        \* the lines the last step wrote to server.log
     ask         \* each account's paste asked for in the window instead of a sign-in (the secret dialog), while open
 
-vars == <<next, flow, proc, procs, cbs, badcb, signedin, losses, conn, armed, view, claimed, opened, browser, gate, up,
-          file, held, disk, failures, taken, lost, restarts, said, log, ask>>
+vars == <<next, flow, proc, procs, cbs, badcb, signedin, refused, losses, conn, armed, view, claimed, opened, browser,
+          gate, up, file, held, disk, failures, taken, lost, restarts, said, log, ask>>
 win == <<conn, armed, view, claimed, opened, browser, gate>>
-srv == <<next, flow, proc, procs, cbs, badcb, signedin, losses, ask>>
+srv == <<next, flow, proc, procs, cbs, badcb, signedin, refused, losses, ask>>
 store == <<file, held, disk, failures, taken, lost, restarts, said>>
 
 None == "none"
@@ -117,6 +122,7 @@ Init ==
     /\ cbs = [i \in Ids |-> 0]
     /\ badcb = {}
     /\ signedin = [a \in Accounts |-> FALSE]
+    /\ refused = [a \in Accounts |-> FALSE]
     /\ losses = 0
     /\ conn = [c \in Clients |-> TRUE]
     /\ armed = [c \in Clients |-> FALSE]
@@ -146,16 +152,25 @@ NeedWith(B(_), a) ==
     /\ flow' = [flow EXCEPT ![next] = [st |-> "needed", acct |-> a, opener |-> None, denied |-> FALSE]]
     /\ next' = next + 1
     /\ log' = {[id |-> next, event |-> "needed"]}
-    /\ UNCHANGED <<proc, procs, cbs, badcb, signedin, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
+    /\ UNCHANGED <<proc, procs, cbs, badcb, signedin, refused, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
 
-\* No flow while a paste is asked for the account (the desk is busy with it: Hub::needSignIn).
-Need(a) == NeedWith(LAMBDA x : LiveOf(x) = {} /\ held[x] = None /\ ~ask[x], a)
+\* Only an account its vendor refused in this run (Hub::needAll, Hub::reportSignedIn); no flow while a paste is asked
+\* for the account (the desk is busy with it: Hub::needSignIn).
+Need(a) == NeedWith(LAMBDA x : refused[x] /\ LiveOf(x) = {} /\ held[x] = None /\ ~ask[x], a)
 
-\* A signed-in account loses its login: its driver said no credential, or its year ended.
+\* A signed-in account loses its login: its driver said no credential. That is its vendor refusing it (refused).
 Lose(a) ==
     /\ signedin[a] /\ losses < MaxLosses
     /\ signedin' = [signedin EXCEPT ![a] = FALSE] /\ losses' = losses + 1 /\ log' = {}
+    /\ refused' = [refused EXCEPT ![a] = TRUE]
     /\ UNCHANGED <<next, flow, proc, procs, cbs, badcb, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
+
+\* The vendor refuses a turn on an account with no login the server holds (its driver said no credential): after a
+\* start, a restart or a reload the server has heard nothing, so only this makes it needed (Hub::reportSignedIn).
+Refuse(a) ==
+    /\ ~signedin[a] /\ ~refused[a]
+    /\ refused' = [refused EXCEPT ![a] = TRUE] /\ log' = {}
+    /\ UNCHANGED <<next, flow, proc, procs, cbs, badcb, signedin, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
 
 \* Flow i's process, if one serves it, is told to end (it ends a step later: End).
 Kill(i) ==
@@ -176,12 +191,13 @@ FallBack(i) ==
        /\ Kill(i)
        /\ ask' = [ask EXCEPT ![a] = @ \/ (~signedin[a] /\ held[a] = None)]
     /\ log' = {[id |-> i, event |-> "dropped"]}
-    /\ UNCHANGED <<next, cbs, badcb, signedin, losses, up>> /\ UNCHANGED win /\ UNCHANGED store
+    /\ UNCHANGED <<next, cbs, badcb, signedin, refused, losses, up>> /\ UNCHANGED win /\ UNCHANGED store
 
 \* The paste asked for ends without a value: the person cancels it, or its deadline passes.
 AskEnds(a) ==
     /\ ask[a] /\ ask' = [ask EXCEPT ![a] = FALSE] /\ log' = {}
-    /\ UNCHANGED <<next, flow, proc, procs, cbs, badcb, signedin, losses, up>> /\ UNCHANGED win /\ UNCHANGED store
+    /\ UNCHANGED <<next, flow, proc, procs, cbs, badcb, signedin, refused, losses, up>> /\ UNCHANGED win
+    /\ UNCHANGED store
 
 \* A claim the server takes. For a needed flow it starts the account's process; for a running one no window holds, the
 \* window takes it over and nothing starts; any other is late.
@@ -236,7 +252,7 @@ ReceiveWith(C(_), O(_), B(_), m) ==
     /\ CASE m.kind = "claim"    -> C(m) /\ UNCHANGED <<cbs, badcb>>
          [] m.kind = "opened"   -> O(m) /\ UNCHANGED <<proc, procs, cbs, badcb>>
          [] m.kind = "callback" -> B(m) /\ UNCHANGED procs
-    /\ UNCHANGED <<next, signedin, losses, ask>> /\ UNCHANGED win /\ UNCHANGED store
+    /\ UNCHANGED <<next, signedin, refused, losses, ask>> /\ UNCHANGED win /\ UNCHANGED store
 
 Receive(m) == ReceiveWith(ClaimCorrect, OpenedCorrect, CallbackCorrect, m)
 
@@ -246,16 +262,16 @@ Url(a) ==
     /\ proc' = [proc EXCEPT ![a].st = "url"]
     /\ flow' = [flow EXCEPT ![proc[a].id].st = "url-sent"]
     /\ log' = {[id |-> proc[a].id, event |-> "url"]}
-    /\ UNCHANGED <<next, procs, cbs, badcb, signedin, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
+    /\ UNCHANGED <<next, procs, cbs, badcb, signedin, refused, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
 
 \* The token, captured from the process's output straight into the one-chance store: durable now, or held. Durable,
 \* the account is signed in, and a paste asked for it is answered and closed (SecretDesk::satisfied): nobody is asked
-\* to paste a login that is there. W(a, v) is what the store does with it.
+\* to paste a login that is there, and a refusal of it is forgotten. W(a, v) is what the store does with it.
 WriteCorrect(a, v) ==
     IF disk = "ok"
     THEN /\ file' = [file EXCEPT ![a] = v] /\ signedin' = [signedin EXCEPT ![a] = TRUE] /\ UNCHANGED held
-         /\ ask' = [ask EXCEPT ![a] = FALSE]
-    ELSE /\ held' = [held EXCEPT ![a] = v] /\ UNCHANGED <<file, signedin, ask>>
+         /\ ask' = [ask EXCEPT ![a] = FALSE] /\ refused' = [refused EXCEPT ![a] = FALSE]
+    ELSE /\ held' = [held EXCEPT ![a] = v] /\ UNCHANGED <<file, signedin, ask, refused>>
 
 \* The process prints its token. In time (its flow running), the flow is captured. Late (the flow ended while the
 \* process, told to end, still ran: its deadline passed during the callback, or in the grace after), the token is
@@ -287,7 +303,7 @@ Exit(a) ==
        /\ flow' = [flow EXCEPT ![i].st = IF flow[i].denied THEN "cancelled" ELSE "failed", ![i].opener = None]
        /\ log' = {[id |-> i, event |-> IF flow[i].denied THEN "cancelled" ELSE "failed"]}
     /\ proc' = [proc EXCEPT ![a] = NoProc] /\ procs' = [procs EXCEPT ![a] = @ - 1]
-    /\ UNCHANGED <<next, cbs, badcb, signedin, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
+    /\ UNCHANGED <<next, cbs, badcb, signedin, refused, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
 
 \* A running flow's deadline passes: it expires, and its process is told to end (K(i)); it ends a step later (End).
 TimeoutWith(K(_), i) ==
@@ -295,7 +311,7 @@ TimeoutWith(K(_), i) ==
     /\ flow' = [flow EXCEPT ![i].st = "expired", ![i].opener = None]
     /\ K(i)
     /\ log' = {[id |-> i, event |-> "expired"]}
-    /\ UNCHANGED <<next, cbs, badcb, signedin, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
+    /\ UNCHANGED <<next, cbs, badcb, signedin, refused, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
 
 Timeout(i) == TimeoutWith(Kill, i)
 
@@ -304,14 +320,14 @@ End(a) ==
     /\ proc[a].st # "none" /\ proc[a].ending
     /\ proc' = [proc EXCEPT ![a] = NoProc] /\ procs' = [procs EXCEPT ![a] = @ - 1]
     /\ log' = {}
-    /\ UNCHANGED <<next, flow, cbs, badcb, signedin, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
+    /\ UNCHANGED <<next, flow, cbs, badcb, signedin, refused, losses, up, ask>> /\ UNCHANGED win /\ UNCHANGED store
 
-\* A held token is written again: the disk takes it, the account is signed in (a paste asked for it closed), and the
-\* memory of it is wiped.
+\* A held token is written again: the disk takes it, the account is signed in (a paste asked for it closed, a refusal
+\* of it forgotten), and the memory of it is wiped.
 Retry(a) ==
     /\ held[a] # None /\ disk = "ok"
     /\ file' = [file EXCEPT ![a] = held[a]] /\ held' = [held EXCEPT ![a] = None]
-    /\ signedin' = [signedin EXCEPT ![a] = TRUE]
+    /\ signedin' = [signedin EXCEPT ![a] = TRUE] /\ refused' = [refused EXCEPT ![a] = FALSE]
     /\ ask' = [ask EXCEPT ![a] = FALSE]
     /\ log' = {}
     /\ UNCHANGED <<next, flow, proc, procs, cbs, badcb, losses, up, disk, failures, taken, lost, restarts, said>>
@@ -327,7 +343,8 @@ DiskHeals ==
     /\ UNCHANGED <<file, held, failures, taken, lost, restarts, said>> /\ UNCHANGED srv /\ UNCHANGED win /\ UNCHANGED up
 
 \* The server ends and starts again: every live flow is dropped, every process ends with it, every held token is
-\* lost. The flow counter is durable. Windows keep their stale views until they sync.
+\* lost. The flow counter is durable. Windows keep their stale views until they sync. Every refusal is forgotten: the
+\* new server has heard from no driver (Hub::refused_ is never read from disk).
 Restart ==
     /\ restarts < MaxRestarts
     /\ restarts' = restarts + 1
@@ -338,6 +355,7 @@ Restart ==
     /\ lost' = lost \cup {i \in Ids : taken[i] # None /\ held[flow[i].acct] = taken[i]}
     /\ log' = {[id |-> i, event |-> "dropped"] : i \in {j \in Ids : flow[j].st \in Live}}
     /\ ask' = [a \in Accounts |-> FALSE]
+    /\ refused' = [a \in Accounts |-> FALSE]
     /\ UNCHANGED <<next, cbs, badcb, signedin, losses, up, file, disk, failures, taken, said>> /\ UNCHANGED win
 
 ----------------------------------------------------------------------------
@@ -407,7 +425,7 @@ RedirectWith(G(_, _, _), c, i, ok) ==
                        ELSE proc
             /\ UNCHANGED <<up, gate>>
     /\ UNCHANGED <<conn, armed, view, claimed, opened>>
-    /\ UNCHANGED <<next, flow, procs, cbs, badcb, signedin, losses, ask>> /\ UNCHANGED store /\ Quiet
+    /\ UNCHANGED <<next, flow, procs, cbs, badcb, signedin, refused, losses, ask>> /\ UNCHANGED store /\ Quiet
 
 Redirect(c, i, ok) == RedirectWith(GateCorrect, c, i, ok)
 
@@ -436,7 +454,7 @@ Disconnect(c) ==
     /\ armed' = [armed EXCEPT ![c] = FALSE] /\ gate' = [gate EXCEPT ![c] = 0]
     /\ flow' = [i \in Ids |-> IF flow[i].opener = c THEN [flow[i] EXCEPT !.opener = None] ELSE flow[i]]
     /\ UNCHANGED <<claimed, opened, browser, up>> /\ UNCHANGED store /\ Quiet
-    /\ UNCHANGED <<next, proc, procs, cbs, badcb, signedin, losses, ask>>
+    /\ UNCHANGED <<next, proc, procs, cbs, badcb, signedin, refused, losses, ask>>
 
 Connect(c) ==
     /\ ~conn[c] /\ conn' = [conn EXCEPT ![c] = TRUE]
@@ -445,7 +463,7 @@ Connect(c) ==
 ----------------------------------------------------------------------------
 
 ServerNextWith(N(_), R(_), P(_, _), T(_)) ==
-    \/ \E a \in Accounts : N(a) \/ Lose(a) \/ Url(a) \/ Exit(a) \/ End(a) \/ Retry(a) \/ AskEnds(a)
+    \/ \E a \in Accounts : N(a) \/ Lose(a) \/ Refuse(a) \/ Url(a) \/ Exit(a) \/ End(a) \/ Retry(a) \/ AskEnds(a)
     \/ \E a \in Accounts, v \in Tokens : P(a, v)
     \/ \E m \in up : R(m)
     \/ \E i \in Ids : T(i) \/ FallBack(i)
@@ -487,6 +505,7 @@ TypeOK ==
     /\ lost \subseteq Ids /\ badcb \subseteq Ids
     /\ disk \in {"ok", "failing"}
     /\ ask \in [Accounts -> BOOLEAN]
+    /\ refused \in [Accounts -> BOOLEAN]
 
 \* At most one flow is live for an account, and at most one `claude setup-token` runs for it.
 OneFlowPerAccount == \A a \in Accounts : Cardinality(LiveOf(a)) <= 1
@@ -521,6 +540,8 @@ HeldOnlyCaptured ==
 SignedInHasLogin == \A a \in Accounts : signedin[a] => file[a] # None
 \* Nobody is asked to paste the login of an account that is signed in.
 NoAskWhenSignedIn == \A a \in Accounts : signedin[a] => ~ask[a]
+\* An account refused in this run is not signed in: a sign-in forgets the refusal.
+RefusedIsSignedOut == \A a \in Accounts : refused[a] => ~signedin[a]
 \* No token reaches server.log or any window's state.
 NoTokenInLog == \A x \in log : NoValueIn(x)
 NoTokenToWindows == \A c \in Clients : \A p \in view[c] : NoValueIn(p)
@@ -529,6 +550,11 @@ NoTokenToWindows == \A c \in Clients : \A p \in view[c] : NoValueIn(p)
 ProcessOnlyFromNeeded ==
     [][\A a \in Accounts : procs'[a] > procs[a] =>
            \E i \in Ids : flow[i].acct = a /\ flow[i].st = "needed" /\ flow'[i].st = "started"]_vars
+\* A flow is minted only for an account its vendor refused in this run: a start, a restart or a reload asks for nothing,
+\* an account the server has not heard from counting as signed in (the owner, 2026-11-30: "Stop false signing in
+\* please. That's the bug."; WSignInNeedUnrefused is the reversed witness).
+NeedOnlyAfterRefusal ==
+    [][\A i \in Ids : flow[i].st = "unused" /\ flow'[i].st = "needed" => refused[flow'[i].acct]]_vars
 \* A flow that ended never changes again, and its id is never used again.
 EndedStaysEnded ==
     [][\A i \in Ids : flow[i].st \in {"captured", "failed", "cancelled", "expired", "dropped"} => flow'[i] = flow[i]]_vars

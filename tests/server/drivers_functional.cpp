@@ -1020,7 +1020,16 @@ void account(Server& s, const std::string& dir, const std::string& fake) {
 
 // ada's accounts become `r`'s, which leave out work, the account her session was made on (Server): the server moves the
 // session to no account and says so, once, for that session alone; anything else it says is a failure.
+// r's accounts are refused by their vendor first (an account never refused counts as signed in, Hub::refused_), so
+// that none is signed in until a case signs one in: they join the registry beside ada's links as they are, are
+// refused, and then ada is linked to them.
 void relinkFromWork(Server& s, const accounts::Registry& r) {
+    accounts::Registry joined = s.hub->accounts() ? *s.hub->accounts() : accounts::Registry{};
+    for (const accounts::Account& a : r.accounts) {
+        if (joined.account(a.name) == nullptr) joined.accounts.push_back(a);
+    }
+    s.hub->useAccounts(joined, nullptr);
+    for (const accounts::Account& a : r.accounts) s.hub->reportSignedIn(a.name, false);
     const std::vector<std::string> notes = s.hub->useAccounts(r, nullptr);
     if (notes.size() != 1 || !has(notes, "work")) {
         for (const std::string& note : notes) std::fprintf(stderr, "  relink note: %s\n", note.c_str());
@@ -1691,7 +1700,8 @@ void aiBackMoved(Server& s, const std::string& dir, const std::string& fake) {
     inA.ais = {{"ada", {"a1"}, "a1", {{"here", kHost, dir + "/a"}}, true}};
     CHECK(!s.hub->useAccounts(inA, nullptr).empty());
     s.hub->reportSignedIn("a1", true);
-    CHECK(s.hub->adoptDefaults().size() == 1);
+    // a1, never refused, counts as signed in (Hub::refused_): the session landed on it with the accounts already.
+    CHECK(s.hub->adoptDefaults().empty() && s.store.find(kAda)->info.account == "a1");
     s.send("go");
     CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "q1")));
@@ -1799,7 +1809,9 @@ void setUpInstance(Server& s, const std::string& dir, const std::string& fake, c
     r.accounts = {{"a1", "fake"}};
     r.ais = {{"ada", {"a1"}, "a1", {instance}}};
     CHECK(has(s.hub->useAccounts(r, nullptr), "session 1 (ada): instance none -> " + instance.name));
-    CHECK(s.hub->adoptDefaults().size() == 1);
+    // a1, never refused, counts as signed in (Hub::refused_): the session landed on it with the accounts, so there is
+    // no default left to adopt.
+    CHECK(s.hub->adoptDefaults().empty());
     CHECK(s.store.find(kAda)->info.instance == instance.name && s.store.find(kAda)->info.account == "a1");
 }
 
