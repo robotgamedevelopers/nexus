@@ -7,7 +7,7 @@ process_wall.work_roots, and each AI's own directory on this machine) and config
 what can be made again (build output, node_modules, caches past their size, TLC states, nexus's own temporary
 directories, ssh jobs whose exit came home) goes, and whole clones are listed only. The server drops any root that is
 the root, the home directory or above it, or in ~/.nexus, ~/.ssh, ~/.config, ~/Library or a person's own folders
-(~/Documents and the like), whatever this returns
+(housekeeping.cpp kPersonal), whatever this returns
 (src/server/housekeeping.cpp rootFloor).
 """
 
