@@ -444,7 +444,18 @@ public:
     // turn but the person's own prompt opens on the account. A wake is dropped (the driver gives its turn what it held),
     // a queued prompt stays queued (and lifts no hold), a recovery owed waits, a prompt of the server's is not taken
     // (Drivers refuses a bus message, which stays in its inbox and is delivered again later, and skips a goal reminder).
+    // The same holds while a wait the provider stated with a rate limit or an overload has not passed (Credits::waits;
+    // OutOfCredits.tla waits): nothing the person did not ask for goes to the provider before it, and nothing shows; a
+    // wake that comes then is kept and sent once the wait passes (wakeHeld, tick).
     bool creditsHeld() const;
+    // The two parts of creditsHeld, for the walk: out of credits with a reset time ahead, and a provider's stated wait
+    // ahead.
+    bool outHeld() const;
+    bool throttleHeld() const;
+    // When the provider's stated wait ends, Unix seconds; 0 when none was stated.
+    std::uint64_t throttledUntil() const { return credits_.waitUntil(); }
+    // A wake kept through a provider's stated wait, to go once it passes (OutOfCredits.tla due).
+    bool wakeHeld() const { return heldWake_.has_value(); }
 
     // Steering, for the window and the walk: what was written into the open turn (oldest first), the driver's last
     // whole queue report, each id the driver reported and the harness has since taken in, whether the open turn has
@@ -588,6 +599,9 @@ public:
     const std::string& endedJobs() const { return endedJobs_; }
 
 private:
+    // A wake could open the next turn now: a driver at rest, nothing open or waiting, nothing that keeps it from
+    // starting (the credits' holds are the caller's).
+    bool wakeable(const std::string& prompt) const;
     Supervisor() = default;
     void effect(Effect::What what, std::string text, std::uint64_t turn = 0);
     void command(Command::Kind kind, std::vector<std::string> argv = {}, std::string line = {});
@@ -651,6 +665,9 @@ private:
     // AI. Reset, with the count, when the driver exits. models/RpcWake.tla sBusy, GreyMeansStopped.
     bool harnessBusy_ = false;
     bool wakeNext_ = false;             // the oldest waiting prompt is the driver's wake: its send says so
+    // A wake that came while only a provider's stated wait held the account (OutOfCredits.tla Arrive): sent once the wait
+    // passes (tick; Deliver), taken by the next turn sent before then. In memory only, as the wait is.
+    std::optional<std::string> heldWake_;
     // Set by takeQueue: the next take joins the queued prompts with this text into one prompt. In memory only: a
     // server that restarts takes its queue one prompt per turn, each once, as before.
     std::optional<std::string> joinNext_;

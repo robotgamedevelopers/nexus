@@ -595,6 +595,14 @@ bool Supervisor::creditsHeld() const {
     return config_.wallMs && credits_.holds(config_.wallMs());
 }
 
+bool Supervisor::outHeld() const {
+    return config_.wallMs && credits_.heldOut(config_.wallMs());
+}
+
+bool Supervisor::throttleHeld() const {
+    return config_.wallMs && credits_.waits(config_.wallMs());
+}
+
 // models/Supervisor.tla ForgetRecoveries: the window passes with nothing owed and the AI well.
 std::optional<Millis> Supervisor::forgetDue() const {
     if (recoveries_ == 0 || owed_ || crashed_ || turnErrored_) {
@@ -911,6 +919,11 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             out_.limitResetAt = e->resetsAt.value_or(0);
             credits_.limitReported(e->resetsAt, driverAccount_);
         }
+        // A rate limit or an overload of the open turn: the wait the provider stated, if it did, holds what the person did
+        // not ask for (Credits::throttled; OutOfCredits.tla Throttle).
+        if (e->code == ErrorCode::RateLimit && current && phase_ != Phase::Stopping) {
+            credits_.throttled(e->resetsAt);
+        }
         if (e->code == ErrorCode::NoCredential) {
             out_.account = driverAccount_;
             out_.signedIn = false;
@@ -937,12 +950,20 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // (docs/policy.md, "Nothing depends on remembering").
         // While the credits are held (creditsHeld) it is dropped too: before the reset time the harness gave, a wake is
         // no check of the credits, only the person's own prompt is (OutOfCredits.tla Held).
-        if (phase_ == Phase::Idle && open == 0 && state_.waiting.empty() && state_.continuationPrompt.empty() &&
-            !held_ && !down_ && !creditsHeld() && config_.here && config_.present &&
-            encode(sendOf(state_.nextTurn, w->prompt)).error.empty()) {
-            // No notice: the wake is the system's, not a word anyone said, so the transcript shows only the AI's turn.
-            putFirst(w->prompt);
-            wakeNext_ = true;
+        // While only a provider's stated wait holds the account (throttleHeld, after a rate limit), the wake is kept
+        // and sent once the wait passes (tick; OutOfCredits.tla Arrive, Deliver, HeldDeliversAfterWait): the AI's
+        // sub-agents did finish, and the wait says when to come back, not that the credits are gone.
+        if (wakeable(w->prompt)) {
+            if (outHeld()) {
+                // dropped, as above
+            } else if (throttleHeld()) {
+                heldWake_ = w->prompt;
+            } else {
+                // No notice: the wake is the system's, not a word anyone said, so the transcript shows only the AI's
+                // turn.
+                putFirst(w->prompt);
+                wakeNext_ = true;
+            }
         }
     } else if (std::holds_alternative<Unknown>(message) || std::holds_alternative<AskSecret>(message)) {
         // a kind this version does not know: skipped; an ask for a secret is the server's (Drivers), not the turn's
@@ -1265,7 +1286,21 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     return finish();
 }
 
+bool Supervisor::wakeable(const std::string& prompt) const {
+    return phase_ == Phase::Idle && state_.openTurn == 0 && state_.waiting.empty() &&
+        state_.continuationPrompt.empty() && !held_ && !down_ && config_.here && config_.present &&
+        encode(sendOf(state_.nextTurn, prompt)).error.empty();
+}
+
 Output Supervisor::tick(Millis now) {
+    // A wake kept through a provider's stated wait goes once nothing holds the account (OutOfCredits.tla Deliver), as
+    // it would have when it came; until the AI is at rest for it, it stays kept, and the next turn sent takes it.
+    if (heldWake_ && !creditsHeld() && wakeable(*heldWake_)) {
+        putFirst(*std::exchange(heldWake_, std::nullopt));
+        wakeNext_ = true;
+        advance(now);
+        return finish();
+    }
     if (!deadline_ || now < *deadline_) {
         // No phase deadline has passed: a recovery owed, or else the end of the recoveries' window, in its turn.
         if (const std::optional<Millis> at = recoveryDue(); at && now >= *at) {
@@ -1586,6 +1621,8 @@ void Supervisor::writeNext() {
     send.wake = wake && prefix.empty() && !state_.goalTurn;
     send.goalCommand = state_.goalTurn;
     command(Command::Kind::Write, {}, encode(send).line);
+    // A wake kept through a stated wait is this turn's: the driver gives the turn what it held (heldWake_).
+    heldWake_.reset();
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
     turnErrored_ = false;

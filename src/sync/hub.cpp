@@ -1058,7 +1058,8 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
     if (!session->queue.empty())
         return name + " has prompts the person queued ahead of it; nexus gives it to " + name + " after them.";
     if (responder_ && responder_->busHeld(id))
-        return name + "'s account is out of credits until its reset time; nexus gives it to " + name + " then.";
+        return name + "'s account is out of credits until its reset time, or its provider asked it to wait after a "
+               "rate limit; nexus gives it to " + name + " then.";
     for (const auto& h : held_)
         if (olderHeld && h.session == id) return "older messages to " + name + " wait ahead of it; it goes after them.";
     return {};

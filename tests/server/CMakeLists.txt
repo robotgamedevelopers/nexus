@@ -154,7 +154,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
+              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held fable_only_limit
               credits_kept credits_switch credits_cursor stale_build stale_kept)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -1393,15 +1393,17 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # limit with no time writing over the known reset time (lost), a switch of account keeping the old account's credits
 # and hold (switch), a lookup's result given to the account the session is on by then (stale), no bubble drawn from
 # what is known (blind: the window before the check), an "out" answer kept past its reset time (reset), Fable's own
-# limit taken as the account's (modelout), and a /model to another model that kept the model limit's hold (modelkept).
+# limit taken as the account's (modelout), and a /model to another model that kept the model limit's hold (modelkept),
+# and a turn the person did not type opened before a wait a provider stated with a rate limit (waitsent); the walks
+# keep what comes during that wait and send it after (a wake, a bus message).
 # Seeds whose walks reach every part, the model limit's too (the walk fails one that does not).
-foreach(seed 1 10 19 30)
+foreach(seed 2 107 150 157)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept)
+foreach(fault stack said stays sent lost switch red stale blind reset modelout modelkept waitsent)
     tlc_test(tlc_out_of_credits_trace_faulty_${fault}_rejected OutOfCreditsTrace OutOfCreditsTrace.cfg deadlock
-             SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 1 STEPS 1000 FAULTY ${fault})
+             SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED 2 STEPS 1000 FAULTY ${fault})
 endforeach()
 
 # The swap's pure pieces (src/server/swap_record.h, docs/builds.md "The swap"): the record's codec and refusals, the
