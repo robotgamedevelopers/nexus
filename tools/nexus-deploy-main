@@ -1,0 +1,126 @@
+#!/bin/bash
+# Build nexus main on the Studio (incremental), unit-test the exact bytes, place with evidence,
+# install the client, and install the build in place of the running server (no restart, no handover by hand).
+# One program (#193, docs/builds.md "One program"): Nexus.app is the window and the server; the server is
+# `Nexus.app/Contents/MacOS/Nexus server <verb>`, and bin/nexus-server is a link to it. No nexus-server.app.
+# Shipped by the repo (tools/nexus-deploy-main); run a copy of it kept outside the checkout it deploys from, since the
+# checkout is moved to <commit> while it runs. NEXUS_DEPLOY_SRC (the checkout, default $WORK/nexus-cfe8810) and
+# NEXUS_DEPLOY_WORK (logs and stages, default ~/NexusWorkspaces) say where it works. The claude driver's non-compiled
+# files are copied by the list in drivers/claude/package.json (tools/nexus-deploy-driver-files.cmake), never a list here.
+# Usage: nexus-deploy-main [<commit>]   (default origin/main)
+#        DRY_RUN=1 nexus-deploy-main [<commit>]   build, test, stage and place only; print the install it would run
+set -euo pipefail
+trap 'echo "deploy: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
+export PATH=/opt/homebrew/bin:$PATH
+WORK=${NEXUS_DEPLOY_WORK:-$HOME/NexusWorkspaces}
+SRC=${NEXUS_DEPLOY_SRC:-$WORK/nexus-cfe8810}
+DIR=~/.nexus/server
+DRY_RUN=${DRY_RUN:-0}
+cd "$SRC"
+git fetch -q origin
+REF=${1:-origin/main}
+git checkout -q --detach "$REF"
+SHA=$(git rev-parse --short=8 HEAD)
+echo "deploy: $SHA $(git log -1 --format=%s)"
+[ "$DRY_RUN" = 1 ] && echo "deploy: dry run: build, test, stage and place only"
+nice -n 10 ninja -C build-release -j 6 > build-$SHA.log 2>&1 || { tail -30 build-$SHA.log; exit 1; }
+[ -x build-release/Nexus.app/Contents/MacOS/Nexus ] || { echo "deploy: build-release/Nexus.app/Contents/MacOS/Nexus missing; is $SHA a build of the one program (#193)?"; exit 1; }
+(cd build-release && nice -n 10 ctest -L unit -j 8 --output-on-failure > ../ctest-$SHA.log 2>&1) || { tail -30 ctest-$SHA.log; echo "deploy: unit tests failed"; exit 1; }
+PASS=$(grep -oE '[0-9]+% tests passed[^\n]*' ctest-$SHA.log | tail -1)
+S=$WORK/nexus-main-$SHA-stage
+rm -rf "$S"; mkdir -p "$S"
+CUR=$(readlink "$DIR/builds/active/current"); CUR="$DIR/builds/active/$CUR"
+# the drivers and the helpers not rebuilt below (nexus-claude-auth, nexus-policy) come from the current build; the
+# programs that are now the one program (nexus-server, nexus-signin-open, the old nexus-server.app) never do
+cp -Rp "$CUR/drivers" "$S/"; mkdir -p "$S/bin"; cp -Rp "$CUR/bin/." "$S/bin/"; chmod -R u+w "$S"
+rm -rf "$S/bin/nexus-server.app" "$S/bin/nexus-server" "$S/bin/nexus-signin-open" "$S/bin/nexus-link-relay" "$S/bin/nexus"
+# the sign-in helper and the policy tool are this commit's too, never the current build's: a carried-over nexus-claude-auth
+# ran an old sign-in for a day (2026-12-01)
+cp build-release/nexus-claude-auth "$S/bin/nexus-claude-auth"; chmod 755 "$S/bin/nexus-claude-auth"
+cp build-release/nexus-policy "$S/bin/nexus-policy"; chmod 755 "$S/bin/nexus-policy"
+cmp -s src/server/nexus-claude-auth "$S/bin/nexus-claude-auth" || { echo "deploy: staged nexus-claude-auth is not this commit's"; exit 1; }
+# drivers: the node claude driver is rebuilt from this commit (dist/ replaced; node_modules kept unless the lock changed)
+LAST=$(cat "$WORK/nexus-deployed-sha")
+if ! git diff --quiet "$LAST" HEAD -- drivers/claude/package-lock.json; then echo "deploy: drivers/claude/package-lock.json changed since $LAST; refresh node_modules first"; exit 1; fi
+(cd drivers/claude && PATH=~/.nexus/studio-recovery/bin:$PATH && node node_modules/typescript/bin/tsc -p tsconfig.json && cmake -DDRIVER=. -DFROM=../rpc/nexus_rpc -DTO=dist/src -P ../../tools/nexus-deploy-driver-files.cmake) > npm-build-$SHA.log 2>&1 || { tail -20 npm-build-$SHA.log; echo "deploy: claude driver build failed"; exit 1; }
+rsync -a --delete drivers/claude/dist/ "$S/drivers/claude/dist/"
+cp -p drivers/claude/package.json "$S/drivers/claude/package.json"
+for d in rpc codex-rpc; do
+  P="$S/drivers/$d/lib/python3.13/site-packages/nexus_rpc"
+  [ -d "$P" ] || { echo "deploy: missing $P"; exit 1; }
+  rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$P/"
+done
+# the Go helpers beside the server are rebuilt from this commit (CMakeLists.txt flags), never carried over from the
+# current build; nexus-secrets, nexus-sops and nexus-age-keygen are staged by the repo's own tools/secrets/stage.py
+GO=/opt/homebrew/bin/go
+GB=$WORK/nexus-main-$SHA-go; rm -rf "$GB"; mkdir -p "$GB"
+for h in roadmap cairn reserve tools sandbox secrets config sprint nova; do
+  d=tools/$h; [ "$h" = tools ] && d=tools/toolkit
+  (cd "$d" && CGO_ENABLED=0 GOTOOLCHAIN=local nice -n 10 "$GO" build -trimpath -buildvcs=false -o "$GB/nexus-$h" .) > go-build-$h-$SHA.log 2>&1 || { tail -20 go-build-$h-$SHA.log; echo "deploy: go helper nexus-$h build failed"; exit 1; }
+done
+for dep in sops age-keygen; do
+  pkg=filippo.io/age/cmd/age-keygen; [ "$dep" = sops ] && pkg=github.com/getsops/sops/v3/cmd/sops
+  (cd tools/secrets/deps && CGO_ENABLED=0 GOTOOLCHAIN=local nice -n 10 "$GO" build -mod=readonly -trimpath -ldflags='-s -w' -o "$GB/nexus-$dep" "$pkg") > go-build-$dep-$SHA.log 2>&1 || { tail -20 go-build-$dep-$SHA.log; echo "deploy: go helper nexus-$dep build failed"; exit 1; }
+done
+for h in roadmap cairn reserve tools sandbox config sprint nova; do
+  d=tools/$h; [ "$h" = tools ] && d=tools/toolkit
+  cp "$GB/nexus-$h" "$S/bin/nexus-$h"; chmod 755 "$S/bin/nexus-$h"; if [ -f "$d/LICENSE" ]; then cp "$d/LICENSE" "$S/bin/nexus-$h.LICENSE"; fi
+done
+python3 -I tools/secrets/stage.py "$GB" "$S/bin" --go "$GO" > go-stage-$SHA.log 2>&1 || { tail -20 go-stage-$SHA.log; echo "deploy: tools/secrets/stage.py failed"; exit 1; }
+for h in roadmap cairn reserve tools sandbox secrets config sprint nova sops age-keygen; do cmp -s "$GB/nexus-$h" "$S/bin/nexus-$h" || { echo "deploy: staged nexus-$h is not this commit's build"; exit 1; }; done
+echo "deploy: go helpers rebuilt from $SHA"
+# the one program, whole, at the top of the stage, and its names in bin/ as relative links inside the tree
+# (docs/builds.md "Staging a build of the one program"); never one carried over from the current build
+ditto build-release/Nexus.app "$S/Nexus.app"
+ln -s ../Nexus.app/Contents/MacOS/Nexus "$S/bin/nexus"
+ln -s nexus "$S/bin/nexus-server"
+ln -s nexus "$S/bin/nexus-signin-open"
+N="$S/Nexus.app/Contents/MacOS/Nexus"
+"$N" server builds formats > "$S/formats"
+H=$("$N" server builds hash "$S")
+printf 'nexus-test-evidence 1\ntree %s\nresult pass\nrun %s main: Studio Release ctest -L unit (%s) on these bytes, %s rowan\n' "$H" "$SHA" "$PASS" "$(date +%F)" > "$S.evidence"
+"$N" server builds place "$S" --evidence "$S.evidence" --dir "$DIR"
+if [ "$DRY_RUN" = 1 ]; then
+  echo "deploy: dry run: placed $H; nothing installed, the policy runtime and the client left as they are"
+  echo "deploy: dry run: would update the policy runtime in $DIR/policy-runtime from $SHA"
+  echo "deploy: dry run: would run: python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app"
+  echo "deploy: dry run: would run: $N server install $H --dir $DIR ${INSTALL_FLAGS:-}"
+  exit 0
+fi
+# install swaps the running server for this build without ending a turn or an agent (docs/builds.md "Install"); it
+# rolls back and exits nonzero if the new build does not serve; it never writes or changes the launch agent
+# INTERRUPT=1 (Glenn's live yes only): `install <hash> --interrupt` (#334) never swaps: it drains with the handover's
+# interrupt grace, stops the work, ends a supervisor that cannot read the target, starts the job and confirms. Never
+# plain `handover` here: it leaves an old supervisor in place (the 2026-11-30 outage).
+if [ "${INTERRUPT:-0}" = 1 ]; then
+  set +e; "$N" server install "$H" --interrupt --dir "$DIR"; IRC=$?; set -e; echo "deploy: install --interrupt exit $IRC"
+else
+  set +e; "$N" server install "$H" --dir "$DIR" ${INSTALL_FLAGS:-}; IRC=$?; set -e; echo "deploy: install exit $IRC"
+fi
+# the new build can take more than 8 s to serve; wait up to 90 s for it, then show the status whole (warnings too)
+SERVES=0
+for i in $(seq 1 45); do if "$N" server status --dir "$DIR" 2>/dev/null | grep -q "^SERVING"; then SERVES=1; break; fi; sleep 2; done
+set +e; "$N" server status --dir "$DIR" 2>&1; set -e
+[ "$SERVES" = 1 ] || echo "deploy: NO SERVER ANSWERS after the install; read $DIR/server.log and the supervisor's log before anything else"
+# docs/builds.md, deploy order: the install comes first; only on exit 0 are the policy runtime, the window and the
+# client policy placed. A failed install leaves the old server with its old runtime, window and policy (2026-12-01:
+# a rolled-back install had already replaced all three).
+[ "$SERVES" = 1 ] || exit 1
+[ "$IRC" -eq 0 ] || { echo "deploy: install failed (exit $IRC); the old build serves, and its policy runtime, window and client policy are left as they were"; exit 1; }
+# the policy runtimes the driver lines run (outside the build tree): this commit's policy modules and nexus_rpc, old copies kept
+BK="$WORK/policy-runtime-bak-$SHA"; mkdir -p "$BK"
+for V in "$DIR/policy-runtime"; do
+  SP="$V/lib/python3.13/site-packages"; [ -d "$SP" ] || continue
+  tag=$(basename "$V"); mkdir -p "$BK/$tag"
+  cp -p "$SP"/nexus_policy.py "$BK/$tag/" 2>/dev/null || true; [ -d "$SP/nexus_rpc" ] && cp -Rp "$SP/nexus_rpc" "$BK/$tag/" || true
+  cp -p policy/nexus_policy.py policy/ai_identity.py policy/nova_steer.py "$SP/"
+  [ -d "$SP/nexus_rpc" ] && rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$SP/nexus_rpc/"
+  "$V/bin/python" -I -c 'import nexus_policy, nova_steer' || { echo "deploy: $V cannot import the new policy"; exit 1; }
+done
+# the window: its own copy of the same program at a stable path (docs/README.md; install does not place the client)
+python3 -I tools/nexus-update-client build-release/Nexus.app ~/Applications/Nexus.app
+# the window's policy bundle is this commit's too (the old copy kept), applied before the window restarts
+cp -p ~/.nexus/client/policy.bundle.json "$WORK/client-policy-bak-$SHA.json"; build-release/nexus-policy apply client policy/rules; echo "deploy: client policy applied from $SHA"
+osascript -e 'quit app id "com.robotgamedevelopers.nexus"' >/dev/null 2>&1 || true; sleep 3; open -g ~/Applications/Nexus.app
+git rev-parse HEAD > "$WORK/nexus-deployed-sha"
+echo "deploy: done $SHA $H"
