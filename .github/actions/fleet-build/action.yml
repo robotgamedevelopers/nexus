@@ -57,6 +57,10 @@ runs:
           caches="$HOME/.cache/nexus-ci"
           cores=$(nproc)
         fi
+        # The nightly's tests on a Mac share it with per-pull-request jobs that have 2 minutes (mini-m5, 2026-12-03: ctest -j 18
+        # of TLC javas took its load to 367): a third of the cores there. Every other job keeps all of them.
+        tests=$cores
+        if [ "$RUNNER_OS" = macOS ] && [ "$GITHUB_WORKFLOW" = nightly ]; then tests=$(( (cores + 2) / 3 )); fi
         build="$RUNNER_WORKSPACE/fleet-build/$NAME"
         case "$build" in "$GITHUB_WORKSPACE"/*) echo "::error::the build directory $build is inside the checkout"; exit 1 ;; esac
         mkdir -p "$build" "$caches/ccache" "$caches/$RUNNER_NAME/prax-downloads" "$RUNNER_WORKSPACE/fleet-build/cargo-target-$NAME"
@@ -115,6 +119,6 @@ runs:
           echo "NEXUS_CARGO_TARGET_DIR=$RUNNER_WORKSPACE/fleet-build/cargo-target-$NAME"
           echo "JOBS=$cores"
           echo "CARGO_BUILD_JOBS=$cores"
-          echo "TEST_JOBS=$cores"
+          echo "TEST_JOBS=$tests"
         } >> "$GITHUB_ENV"
         echo "$(hostname -s) ($RUNNER_NAME): $cores cores; build directory $build ($(du -sh "$build" | cut -f1))"
