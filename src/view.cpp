@@ -7353,6 +7353,8 @@ struct Builder {
         field.key = prHashString(sv("server-field"), 0);
         const std::string_view typed = choice->typed();
         field.text = sv(typed);
+        // What an address looks like, in the empty field (the owner 2026-12-02: "I have no idea what to put in.").
+        field.placeholder = sv(look.words.server_placeholder);
         field.inputKind = PrAppTextInputKind_Email;   // a keyboard with @, and no capitals put in
         const PrLayoutNode edit = prKitTextField(kit, body, field, PrKitFieldStyle{});
         view.textFields.push_back(edit);

@@ -22,6 +22,9 @@
 # window_ios_server_dialog: the window at first launch, with no server kept (src/server_choice.h), asking for one,
 # with a host typed and no user, and the reason under the field; its reversed witness,
 # window_ios_server_dialog_planted, is the same window with no dialog, which must not match.
+# window_ios_server_dialog_empty: the same dialog at an iPhone's size with nothing typed, its field showing what an
+# address looks like (ui_text server_placeholder); its reversed witness, window_ios_server_dialog_empty_planted, is the
+# dialog with a host typed, which must not match.
 
 set(state ${PROJECT_SOURCE_DIR}/tests/window/fixtures/busy.state)
 set(golden ${PROJECT_SOURCE_DIR}/tests/ios/golden)
@@ -60,6 +63,14 @@ set_tests_properties(window_ios_server_dialog PROPERTIES LABELS "functional;ios"
 add_test(NAME window_ios_server_dialog_planted
     COMMAND nexus_ios_shot - ${work}/server-planted.png 1032 1376 2 --compare ${golden}/server.png)
 set_tests_properties(window_ios_server_dialog_planted PROPERTIES LABELS "functional;ios" TIMEOUT 60 WILL_FAIL TRUE)
+add_test(NAME window_ios_server_dialog_empty
+    COMMAND nexus_ios_shot - ${work}/server-empty.png 402 874 3 --ask-server "" --compare ${golden}/server-empty.png)
+set_tests_properties(window_ios_server_dialog_empty PROPERTIES LABELS "functional;ios" TIMEOUT 60)
+add_test(NAME window_ios_server_dialog_empty_planted
+    COMMAND nexus_ios_shot - ${work}/server-empty-planted.png 402 874 3 --ask-server mac
+        --compare ${golden}/server-empty.png)
+set_tests_properties(window_ios_server_dialog_empty_planted PROPERTIES LABELS "functional;ios" TIMEOUT 60
+    WILL_FAIL TRUE)
 
 # window_ios_account_menu_<device>: the account menu dropped from the active AI's tab, a finger slid onto the second
 # account, at an iPhone's and an iPad's size; window_ios_account_dialog: the /account dialog on an iPad (docs/accounts.md,
@@ -93,6 +104,8 @@ if(NEXUS_IOS_SIMULATOR)
             --status ${status_line}
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> - ${golden}/server.png 1032 1376 2
             --ask-server mac
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> - ${golden}/server-empty.png 402 874 3
+            --ask-server ""
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
             ${golden}/account-menu-iphone.png 402 874 3 --accounts menu
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
@@ -100,7 +113,7 @@ if(NEXUS_IOS_SIMULATOR)
         COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:nexus_ios_shot> ${state}
             ${golden}/account-dialog.png 1032 1376 2 --accounts dialog
         DEPENDS nexus_ios_shot
-        COMMENT "Writing tests/ios/golden/iphone.png, ipad.png, status.png, server.png and the account menu's on the simulator; look at each before committing"
+        COMMENT "Writing tests/ios/golden/iphone.png, ipad.png, status.png, server.png, server-empty.png and the account menu's on the simulator; look at each before committing"
         VERBATIM)
 endif()
 

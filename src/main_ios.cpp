@@ -779,6 +779,12 @@ int main(int argc, char** argv) {
         a.linked = true;
         a.home = home;
         keepHome(a, home);
+        // A server named at launch is kept, when none is, for the next launch from the home screen.
+        if (server != nullptr) {
+            std::string warning;
+            keepGivenServer(fileServerStore(home), server, true, &warning);
+            if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
+        }
         if (server != nullptr || clientConfig().serverSet) {
             startLink(server != nullptr ? std::string(server) : clientConfig().serverHost);
         } else {
