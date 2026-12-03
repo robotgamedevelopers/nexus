@@ -20,6 +20,15 @@ def read(path):
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
+def state_format():
+    # The state format this build's window reads (src/sync/formats.h kStateFormat), stated as the window states it: a
+    # number written here goes stale when the server's floor passes it, as 5 did at format 6.
+    text = (Path(__file__).resolve().parents[2] / "src" / "sync" / "formats.h").read_text(encoding="utf-8")
+    found = re.search(r"constexpr std::uint32_t kStateFormat = (\d+);", text)
+    assert found, "src/sync/formats.h states no kStateFormat"
+    return found.group(1)
+
+
 def roster(home, *senders):
     # Only the recipient has an inbox grant. Peers can send through other harnesses or hosts.
     rows = ["nexus-bus-roster-v1", "bob\tcodex\t127.0.0.1:6379",
@@ -278,7 +287,7 @@ def exercise(home, binary, driver, probe):
                 if run == 2:
                     # Only now does the first headless client connect, by the same bootstrap as a window.
                     connect = subprocess.check_output([binary, "new"], timeout=8, env={
-                        **env, "NEXUS_STATE_FORMAT": "5", "NEXUS_ASK_RUNNING": "1"})
+                        **env, "NEXUS_STATE_FORMAT": state_format(), "NEXUS_ASK_RUNNING": "1"})
                     subprocess.run([probe, "bob", home / "short.expected", home / "large.expected", home / "unknown.fragment"],
                                    env=env, input=connect, timeout=12, check=True)
                 assert (home / "redis.pid").exists(), "the bus's Redis service did not start"
